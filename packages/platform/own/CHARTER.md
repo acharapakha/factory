@@ -23,12 +23,15 @@ One place to read and change what the user of this factory keeps in the own fold
 - `listOwn(root)` returns each entry with its `kind`, `name`, `digest` (SHA-256 over `<sha256> <x|-> <path>\n` in byte order of paths) and last change (`commit`, `time`, `why`), or `[]` when `root` has no entries.
 - `undoOwn(root, commit)` reverts one commit with a new commit and returns the new commit ID, or changes nothing and throws one sentence when later changes stand in the way.
 - `acceptedOwn(root, kind)` returns the connectors whose `connector.yaml` has the line `kind: <kind>` (`work-source` or `worker-runtime`): `accepted`, as `listOwn` gives them, and `waiting`, only their names.
+  It reads the files' digests, connector kinds and stored approvals under the own repository lock.
   A connector is accepted only while its digest is the one in `accepted.yaml`, so any change of its files makes it wait again.
   A connector without a known kind is in neither list.
   Everything that runs own code with the user's logins takes it only from `accepted`.
-- `findOwnConnector(root, name)` returns one connector as `listOwn` gives it, with its `connectorKind`, for the question to the user.
+- `findOwnConnector(root, name, copyTo?)` returns one connector as `listOwn` gives it, with its `connectorKind`, for the question to the user.
+  When given a destination inside the launcher's private temporary folder, it copies the connector there and measures the digest and kind from that copy.
 - `acceptOwn(root, name, digest)` stores the user's yes in `accepted.yaml`, or returns `false` and stores nothing when the files have another digest.
   Only `factory.ts own accept` calls it, after the user's yes in a terminal.
+  It waits briefly for the own repository lock, then reads the stored approvals, checks the live digest and replaces `accepted.yaml` atomically under that lock.
   It makes no commit; the next call that lists or changes entries commits the file as `Changed by hand`.
 - Files changed on disk by hand are committed first as `Changed by hand` before `addOwn`, `listOwn` or `undoOwn` acts (initializing `root`'s Git repository when `root` already holds files), and an overlapping call or Git lock collision leaves no uncommitted changes from the refused call and is reported as `Try again.`
 

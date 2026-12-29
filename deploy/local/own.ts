@@ -1,8 +1,10 @@
 // `factory.ts own secret <connector> <name>` stores a login for one of the user's own connectors.
 // `factory.ts own accept <connector>` asks the user whether the factory may run it.
 
-import { spawnSync } from "node:child_process";
-import { lstatSync, readdirSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { lstatSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
@@ -43,22 +45,53 @@ async function askLine(question: string, input: NodeJS.ReadableStream, output: N
 const missing = (home: string) =>
   new Error(`There is no own connector of this name in ${join(home, "own/connectors")}.`);
 
-/** Text of an agent on one line. No code in it can change what the terminal shows. */
-const plain = (text: string) =>
-  text
-    .trim()
-    .replace(/\s*\n\s*/g, " ")
-    .replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (code) => `\\u{${code.codePointAt(0)?.toString(16)}}`);
+/** Hide terminal controls without dropping any characters. */
+const visible = (text: string) =>
+  text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (code) => `\\u{${code.codePointAt(0)?.toString(16)}}`);
+
+const plain = (text: string) => visible(text.trim().replace(/\s*\n\s*/g, " "));
 
 /** Runs the suite of the connector's interface. Returns the failed cases, or why there is no result. */
-function failedCases(kind: string, folder: string): string[] {
+async function failedCases(kind: string, folder: string): Promise<string[]> {
   const script = join(import.meta.dirname, "../../packages/ports/scripts/check-connector.ts");
-  const run = spawnSync(process.execPath, [script, kind, folder], { env: {}, encoding: "utf8" });
-  if (run.status === 0) return [];
-  if (run.error) return [run.error.message];
-  const [, report = ""] = run.stdout.split("✖ failing tests:");
+  const child = spawn(process.execPath, [script, kind, folder], {
+    detached: true,
+    env: {},
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (part) => (stdout = (stdout + part).slice(-1_000_000)));
+  child.stderr.setEncoding("utf8").on("data", (part) => (stderr = (stderr + part).slice(-1_000_000)));
+  // The checker starts the suite in its own child, so stop the whole group.
+  const stop = () => {
+    if (child.pid === undefined) return;
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+  };
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  for (const signal of signals) process.once(signal, stop);
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    stop();
+  }, 120_000);
+  try {
+    const [exit] = await once(child, "close");
+    if (late) return ["It took more than 2 minutes and was stopped."];
+    if (exit === 0) return [];
+  } catch (error) {
+    return [plain(String(error))];
+  } finally {
+    clearTimeout(timer);
+    for (const signal of signals) process.off(signal, stop);
+  }
+  const [, report = ""] = stdout.split("✖ failing tests:");
   const cases = Array.from(report.matchAll(/^✖ (.*?)(?: \([\d.]+ms\))?$/gm), ([, name = ""]) => name);
-  return (cases.length ? cases : [run.stderr || "It ended without a result."]).map(plain);
+  return (cases.length ? cases : [stderr || "It ended without a result."]).map(plain);
 }
 
 async function accept(
@@ -69,32 +102,40 @@ async function accept(
 ): Promise<string> {
   if (!input.isTTY || !output.isTTY) throw new Error("This command needs a terminal, so that only you can say yes.");
   const root = join(home, "own");
-  const found = await findOwnConnector(root, name);
-  if (!found) throw missing(home);
-  const { connectorKind: kind, digest, why } = found;
-  const folder = join(root, "connectors", name);
-  if (!kind) throw new Error(`${folder}/connector.yaml needs the line kind: work-source or kind: worker-runtime.`);
-  const failed = failedCases(kind, folder);
-  if (failed.length) throw new Error([`The check of ${name} failed, so it can't be accepted:`, ...failed].join("\n  "));
-  const files = readdirSync(folder, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => plain(relative(folder, join(entry.parentPath, entry.name))))
-    .sort();
-  const about = [
-    `Connector: ${name}`,
-    `Kind: ${kind}`,
-    `Folder: ${folder}`,
-    "Files:",
-    ...files.map((file) => `  ${file}`),
-    ...(why ? [`Last change: ${plain(why)}`] : []),
-    "It passed its check. Once accepted, it runs with your logins.",
-  ];
-  output.write(`${about.join("\n")}\n`);
-  const answer = await askLine("Type yes to accept it: ", input, output, true);
-  if (answer?.trim() !== "yes") throw new Error("There was no yes, so nothing was stored.");
-  if (!(await acceptOwn(root, name, digest)))
-    throw new Error("A file of the connector changed after the check, so nothing was stored.");
-  return `Accepted the connector ${name}.`;
+  const temporary = mkdtempSync(join(tmpdir(), "factory-own-check-"));
+  // The checker compares the connector ID to the basename, and imports relative to its files.
+  const copy = join(temporary, name);
+  try {
+    const found = await findOwnConnector(root, name, copy);
+    if (!found) throw missing(home);
+    const { connectorKind: kind, digest, why } = found;
+    const folder = join(root, "connectors", name);
+    if (!kind) throw new Error(`${folder}/connector.yaml needs the line kind: work-source or kind: worker-runtime.`);
+    const failed = await failedCases(kind, copy);
+    if (failed.length)
+      throw new Error([`The check of ${name} failed, so it can't be accepted:`, ...failed].join("\n  "));
+    const files = readdirSync(copy, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => relative(copy, join(entry.parentPath, entry.name)))
+      .sort();
+    const about = [
+      `Connector: ${name}`,
+      `Kind: ${kind}`,
+      `Folder: ${folder}`,
+      "Files:",
+      ...files.map((file) => `  ${visible(file.trim() === file ? file : JSON.stringify(file))}`),
+      ...(why ? [`Last change: ${plain(why)}`] : []),
+      "It passed its check. Once accepted, it runs with your logins.",
+    ];
+    output.write(`${about.join("\n")}\n`);
+    const answer = await askLine("Type yes to accept it: ", input, output, true);
+    if (answer?.trim() !== "yes") throw new Error("There was no yes, so nothing was stored.");
+    if (!(await acceptOwn(root, name, digest)))
+      throw new Error("A file of the connector changed after the check, so nothing was stored.");
+    return `Accepted the connector ${name}.`;
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
 }
 
 export async function ownCommand(

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import processes, { type SpawnOptions, type SpawnSyncOptionsWithStringEncoding, spawnSync } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
@@ -13,6 +13,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
@@ -119,13 +120,14 @@ test("without a terminal the command refuses and prints no value", (t) => {
 });
 
 /** The guide's example as the own connector `tracker`. */
-async function example(t: TestContext, edit = (source: string) => source) {
+async function example(t: TestContext, edit = (source: string) => source, extraPath?: string) {
   const { user, at } = home(t);
   const root = join(at, "own");
   const files = ["connector.yaml", "index.ts", "conformance.ts"].map((path) => {
     const source = readFileSync(join(repository, "packages/ports/guide/work-source", path), "utf8");
     return { path, bytes: edit(source.replaceAll("connector-example", "tracker")) };
   });
+  if (extraPath !== undefined) files.push({ path: extraPath, bytes: "" });
   // The reason tries to clear the terminal.
   await addOwn(root, { kind: "connector", name: "tracker", files, why: "Read the tracker\n\u001b[2Jnow" });
   const state = async () => {
@@ -139,7 +141,7 @@ const WAITS = { accepted: [], waiting: ["tracker"] };
 
 // Why: own code runs with the user's logins, so the user must see what it is before the yes counts.
 test("a yes accepts the connector that was shown, until a file changes", async (t) => {
-  const { at, folder, state } = await example(t);
+  const { at, folder, state } = await example(t, undefined, " notes\u202e ");
   assert.deepEqual(await state(), WAITS);
   const shown = await typing(at, "yes\r", ACCEPT);
   const about = [
@@ -147,6 +149,7 @@ test("a yes accepts the connector that was shown, until a file changes", async (
     "Kind: work-source",
     `Folder: ${folder}`,
     "Files:",
+    '  " notes\\u{202e} "',
     "  conformance.ts",
     "  connector.yaml",
     "  index.ts",
@@ -176,6 +179,51 @@ test("a connector whose suite fails is not asked about, and the case is named", 
   assert.match(shown, /^The check of tracker failed, so it can't be accepted:\n {2}capabilities and health /);
   assert.doesNotMatch(shown, /Type yes/);
   assert.equal(existsSync(stored), false);
+});
+
+test("swapping in a passing version for the suite can't approve the failing version", async (t) => {
+  const { at, folder, stored } = await example(t, (source) => source.replace("polling: true,", "polling: false,"));
+  const entry = join(folder, "index.ts");
+  const failing = readFileSync(entry, "utf8");
+  let checked: string | undefined;
+  const swap = (args: readonly string[]) => {
+    if (!args[0]?.endsWith("/check-connector.ts")) return false;
+    checked = args[2];
+    writeFileSync(entry, failing.replace("polling: false,", "polling: true,"));
+    return true;
+  };
+  const { spawn, spawnSync: runSync } = processes;
+  t.mock.method(
+    processes,
+    "spawnSync",
+    (command: string, args: readonly string[], options: SpawnSyncOptionsWithStringEncoding) => {
+      const swapped = swap(args);
+      try {
+        return runSync(command, args, options);
+      } finally {
+        if (swapped) writeFileSync(entry, failing);
+      }
+    },
+  );
+  t.mock.method(processes, "spawn", (command: string, args: readonly string[], options: SpawnOptions) => {
+    const swapped = swap(args);
+    const child = spawn(command, args, options);
+    if (swapped) child.once("close", () => writeFileSync(entry, failing));
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  const shown = await typing(at, "yes\r", ACCEPT);
+  assert.ok(checked);
+  assert.equal(readFileSync(entry, "utf8"), failing);
+  assert.match(shown, /^The check of tracker failed/);
+  assert.doesNotMatch(shown, /Type yes/);
+  assert.equal(existsSync(stored), false);
+  assert.equal(existsSync(checked), false);
 });
 
 test("a connector that can't be checked is refused with the reason", async (t) => {

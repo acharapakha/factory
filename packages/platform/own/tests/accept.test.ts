@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -80,4 +81,60 @@ test("a yes to files that are no longer there stores nothing", async (t) => {
   assert.equal(await acceptOwn(root, "tracker", found.digest), false);
   assert.equal(await acceptOwn(root, "absent", found.digest), false);
   assert.equal(existsSync(join(root, "accepted.yaml")), false);
+});
+
+test("overlapping approvals keep both yeses", async (t) => {
+  const root = folder(t);
+  await add(root, "first", "work-source");
+  await add(root, "second", "work-source");
+  const first = await findOwnConnector(root, "first");
+  const second = await findOwnConnector(root, "second");
+  assert.ok(first && second);
+
+  const writing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const write = fs.writeFile;
+  t.mock.method(fs, "writeFile", async (...args: Parameters<typeof write>) => {
+    if (args[1] === `first: ${first.digest}\n`) {
+      writing.resolve();
+      await release.promise;
+    }
+    return write(...args);
+  });
+  const one = acceptOwn(root, "first", first.digest);
+  await writing.promise;
+  const two = acceptOwn(root, "second", second.digest);
+  // Give an unlocked second write time to finish while the first is still pending.
+  const timer = setTimeout(release.resolve, 500);
+  void two.then(
+    () => release.resolve(),
+    () => release.resolve(),
+  );
+  try {
+    assert.deepEqual(await Promise.all([one, two]), [true, true]);
+    assert.deepEqual(await seen(root, "work-source"), { accepted: ["first", "second"], waiting: [] });
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+test("an interrupted write keeps the earlier approvals", async (t) => {
+  const root = folder(t);
+  await add(root, "first", "work-source");
+  await add(root, "second", "work-source");
+  await accept(root, "first");
+  const file = join(root, "accepted.yaml");
+  const earlier = readFileSync(file, "utf8");
+  const second = await findOwnConnector(root, "second");
+  assert.ok(second);
+
+  const write = fs.writeFile;
+  t.mock.method(fs, "writeFile", async (...[path, data, options]: Parameters<typeof write>) => {
+    if (typeof data !== "string" || !data.includes(`second: ${second.digest}`)) return write(path, data, options);
+    await write(path, data.slice(0, 10), options);
+    throw new Error("Write interrupted.");
+  });
+  await assert.rejects(acceptOwn(root, "second", second.digest), /Write interrupted/);
+  assert.equal(readFileSync(file, "utf8"), earlier);
+  assert.deepEqual(await seen(root, "work-source"), { accepted: ["first"], waiting: ["second"] });
 });
