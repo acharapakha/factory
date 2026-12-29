@@ -108,7 +108,7 @@ describe("ci jobs", () => {
     expect(unitJob).toContain("TURBO_SCM_HEAD: HEAD");
     expect(unitJob).toContain("fetch-depth: 2");
     expect(rootScripts.scripts["test:changed"]).toBe(
-      `bun test --tsconfig-override=$PWD/tsconfig.tests.json --changed=\${BASE:-origin/main} --parallel ./apps ./packages ./scripts ./deploy/local/test`,
+      `bun test --tsconfig-override=$PWD/tsconfig.tests.json --changed=\${BASE:-origin/main} --parallel --path-ignore-patterns='**/jaeger.test.mjs' ./apps ./packages ./scripts ./deploy/local/test`,
     );
     expect(rootScripts.scripts.test).toMatch(/turbo run test .*--continue=always/);
     expect(rootScripts.scripts.test).toContain(
