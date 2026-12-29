@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { isDeepStrictEqual } from "node:util";
 import { type ActorRef, validateProjectId } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { compile } from "@acharapakha/factory-domain/policy";
@@ -8,18 +9,20 @@ import {
   hasOpenItems,
   type openRepositories,
   readEndedRuns,
+  readLaunchBinding,
   readMailbox,
   readPresentation,
   readRunEvidence,
   readRunSettings,
   readRunState,
   readSettingsLayer,
+  readTogether,
   readTurnOrigin,
   recordTurnTiming,
   recordTurnUsage,
   StorageRefusal,
 } from "@acharapakha/factory-platform-db";
-import { ask, HOST_KEY, HOST_PATH, type HostQuestions, MAX_BYTES, readJson } from "../questions.ts";
+import { answers, ask, HOST_KEY, HOST_PATH, type HostQuestions, MAX_BYTES, readJson } from "../questions.ts";
 import type { Execution } from "../samples.ts";
 import { type activityBuffer, isCurrent } from "./activity.ts";
 import type { outputBuffer } from "./output.ts";
@@ -75,6 +78,17 @@ export function hostStore({
       throw new StorageRefusal("attempt_superseded");
   }
   return {
+    async joins(receipt) {
+      const { projectId, runId, attemptId, generation } = receipt;
+      const context = await scopeOf(projectId);
+      const launch = await readLaunchBinding(context, { runId, attemptId, generation });
+      if (!isDeepStrictEqual(launch.receipt, receipt) || !launch.content.workspace?.start)
+        throw new StorageRefusal("scope_mismatch");
+      const records = await readTogether(context, (read) => read.shipRecords("joined", launch.assembly.itemId));
+      const copies = records.flatMap((r) => (r && typeof r === "object" && "joined" in r ? [r.joined] : []));
+      if (!answers.joins(copies)) throw new Error("Invalid joined copy");
+      return copies.map(({ headRevision, mirror }) => ({ headRevision, mirror }));
+    },
     binding: async (request) => checkRunTokenBinding(await scopeOf(request.projectId), request),
     original: async (request) => {
       if (request.logicalTurn.projectId !== served) throw new StorageRefusal("scope_mismatch");

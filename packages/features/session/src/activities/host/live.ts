@@ -52,6 +52,7 @@ export function liveAnswers(options: {
     throw new Error("no_live_answer");
   }
   return {
+    joins: (receipt) => call("joins", receipt, answers.joins),
     binding: (request) => call("binding", request, answers.binding),
     original: async (request) => (await call("original", request, answers.original)) ?? undefined,
     policy: (execution: TurnExecution) => call("policy", execution, answers.policy),

@@ -296,6 +296,50 @@ for (const [name, script] of [
   }
 `,
   ],
+  ...[false, true].map(
+    (pushed) =>
+      [
+        `a joined change returned by review, push before join ${pushed}`,
+        `
+  [main, head, pass] = [mains[0], works[0], "first"];
+  const proof = { ...proofOf({headRevision: head}), baseSha: began };
+  const first = await joined(${pushed ? "proof" : ""});
+  const { headRevision, diffDigest } = summaries.get(first.headRevision);
+  const review = { headRevision, phase: "completed", answer: { headRevision, diffDigest, answer: "ask_owner" } };
+  read.review = async () => review;
+  const entry = { kind: "review_return", recordId: "finding", approvalId: "asked", number: 1 };
+  history.push({ ...entry, body: { ...ids, ...entry, headRevision, diffDigest, traversalId: "second" } });
+  read.itemAttemptUsage = async () => [];
+  const start = await resolver.earlier({ ...ids, traversalId: "w" }, read);
+  assert.deepEqual(start, { headRevision, journalId: "of-" + head });
+  const corrected = join(root, "corrected.git");
+  cpSync(first.mirror.path, corrected, { recursive: true });
+  const git = (...args) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.org", ...args],
+    { cwd: corrected, encoding: "utf8" }).trim();
+  git("read-tree", start.headRevision);
+  const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: corrected, input: "fixed", encoding: "utf8" }).trim();
+  git("update-index", "--cacheinfo", "100644," + blob + ",ours");
+  head = git("commit-tree", git("write-tree"), "-p", start.headRevision, "-m", "Correction");
+  cpSync(corrected, join(root, ids.projectId, "host", "of-" + head + ".git"), { recursive: true });
+  summaries.set(head, { ...summaries.get(headRevision), headRevision: head, diffDigest: digest("corrected") });
+  writerVisit = "new-writer";
+  pass = "new-ship";
+  read.runStart = async () => start;
+  const next = await resolver.reviewed("item", pass, read);
+  assert.equal(next.workspace.baseRevision, head);
+  assert.equal(next.review.baseRevision, main);
+  assert.equal(next.review.joinedMirror, undefined);
+  assert.equal(next.review.diffDigest, digest("corrected"));
+  const sent = await resolves();
+  assert.equal(sent.headRevision, head);
+  assert.equal(sent.baseRevision, main);
+  assert.equal(git("diff", "--name-only", main, head), "ours");
+  assert.doesNotMatch(sent.body, /main only/);
+  await publish(sent);
+  assert.equal((await resolves()).expectedOldRevision, head);
+  `,
+      ] as const,
+  ),
   [
     "a reviewed change",
     `

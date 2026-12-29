@@ -236,12 +236,14 @@ export function controlActivities(options: ControlOptions): readonly Implemented
           const start = scope.delegation
             ? await read.runStart(scope.delegation.parentRunId)
             : await resolver.earlier(scope, read);
+          const prior = start && (await read.changeSummary(scope.itemId, start.headRevision));
+          if (start && !prior) throw new Error("Missing summary of the writer's starting commit");
           const continueFrom = await read.continuation(scope.runId);
           const earlier =
             start || continueFrom || scope.delegation ? undefined : await resolver.clashed(scope.itemId, read);
           return {
             repository,
-            baseRevision,
+            baseRevision: prior?.baseRevision ?? baseRevision,
             ...(start && { start }),
             ...(continueFrom && { continueFrom }),
             ...(earlier && { earlier }),

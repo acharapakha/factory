@@ -23,7 +23,7 @@ import type {
   WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
 import type { Workspace } from "@acharapakha/factory-ports/workspace";
-import type { TurnUsed } from "../../questions.ts";
+import type { JoinedCopy, TurnUsed } from "../../questions.ts";
 import type { OutputHost } from "./output.ts";
 import type { PushHost, PushInput } from "./push.ts";
 
@@ -130,6 +130,7 @@ export interface SessionHostOptions {
   proxy?: { containerId: string; settingsFile: string };
   repository(id: string): Promise<{ path: string; hosts: readonly string[] }>;
   skill(id: string, digest: string): Promise<readonly { path: string; bytes: Uint8Array; executable: boolean }[]>;
+  joins?(receipt: AssemblyReceipt): Promise<JoinedCopy[]>;
   readLaunch(receipt: AssemblyReceipt): Promise<LaunchBinding>;
   readTurn(execution: TurnExecution): Promise<{ execution: TurnExecution; content: unknown }>;
   /**

@@ -52,8 +52,7 @@ describe("the shipped type with a review, beside a join and a return", () => {
   });
 
   /** Each shared move displaces one review. Only the desk signals approval, even for an automatic yes. */
-  function moving(shared: number, scenario?: "after push" | "doubt") {
-    const afterPush = scenario === "after push";
+  function moving(shared: number, scenario?: "after push" | "doubt", afterPush = scenario === "after push") {
     const { host, fakes } = restless(0, "gate");
     const assess = fakes["gate.assess.v1"];
     const dispatch = fakes["effect.dispatch.v1"];
@@ -70,13 +69,14 @@ describe("the shipped type with a review, beside a join and a return", () => {
         return dispatch(request);
       },
       "gate.assess.v1": async (request) => {
-        if (!joined && shared && (!afterPush || host.base > 1)) {
+        if (!joined && shared && (scenario !== "doubt" || host.head === host.base) && (!afterPush || host.base > 1)) {
           joined = true;
           return { variant: "failed", assessmentRef: "move", reasonCode: "head_moved" };
         }
         const verdict = await assess(request);
         if (verdict.variant !== "owner_required") return verdict;
-        if (!joined) return scenario === "doubt" ? { ...verdict, reasons: ["unfavourable"] } : verdict;
+        if (!joined)
+          return scenario === "doubt" && host.base > host.head ? { ...verdict, reasons: ["unfavourable"] } : verdict;
         joined = false;
         shared--;
         return { ...verdict, reviewAfterJoin: true };
@@ -127,15 +127,70 @@ describe("the shipped type with a review, beside a join and a return", () => {
       });
     });
 
-  // Why: only a failed ticket is tried again by itself. An open request would leave the objection to a person.
-  test("an objection to the joined change ends the ticket without asking for an approval", async () => {
-    const { host, calls } = moving(1, "doubt");
-    await lab.item(reviewed(), calls, async (item) => {
-      const end = await item.result();
-      assert.partialDeepStrictEqual(end.item, { tag: "failed", reasonRef: "review_objected" });
-      assert.equal(end.edgeCounters.review_passed, 2);
-      assert.deepEqual(item.inputs("approval.request.v1"), []);
-      assert.deepEqual(host.sent, []);
+  // Every new target displaces one review. Only the objections spend writer returns.
+  for (const pushed of [false, true])
+    test(`an objection to the joined change goes back, is corrected, reviewed and shipped, push before join ${pushed}`, async () => {
+      const { host, calls } = moving(1, "doubt", pushed);
+      const gate: Fakes = {
+        ...calls,
+        "gate.returnReview.v1": async () =>
+          host.base > host.head
+            ? { variant: "returned", number: host.head++, ref: "finding-1" }
+            : { variant: "not_needed" },
+      };
+      await lab.item({ ...reviewed(), historySoftLimit: 1 }, gate, async (item) => {
+        await item.called("approval.request.v1");
+        if (pushed) {
+          await approve(item, "appr-1");
+          await item.called("approval.request.v1", 2);
+        }
+        await approve(item, pushed ? "appr-1-next" : "appr-2.2");
+        const end = await item.result();
+        assert.equal(end.item.tag, "closed");
+        assert.deepEqual(end.edgeCounters, {
+          impl_passed: 2,
+          review_passed: 3,
+          ship_review_again: 1,
+          ship_sent_back: 1,
+          ship_passed: 1,
+        });
+        assert.equal(item.inputs("gate.joinBase.v1").length, 1);
+        assert.equal(item.inputs("approval.request.v1").length, pushed ? 2 : 1);
+        assert.deepEqual(host.sent, [...(pushed ? MERGED("1").slice(0, 2) : []), ...MERGED("2.2")]);
+      });
+    });
+
+  for (const spent of [true, false])
+    test(`an objection to the joined change ends the ticket when the return is ${spent ? "spent" : "withheld"}`, async () => {
+      const { host, calls } = moving(spent ? 3 : 1, "doubt");
+      const gate: Fakes = {
+        ...calls,
+        "gate.returnReview.v1": async () =>
+          spent ? { variant: "returned", number: host.head++, ref: "finding" } : { variant: "not_needed" },
+      };
+      await lab.item(reviewed(), gate, async (item) => {
+        const end = await item.result();
+        assert.partialDeepStrictEqual(end.item, { tag: "failed", reasonRef: "review_objected" });
+        assert.equal(end.edgeCounters.ship_sent_back ?? 0, spent ? 2 : 0);
+        assert.equal(end.edgeCounters.review_passed, spent ? 6 : 2);
+        assert.equal(item.inputs("gate.returnReview.v1").length, spent ? 2 : 1);
+        assert.deepEqual(item.inputs("approval.request.v1"), []);
+        assert.deepEqual(host.sent, []);
+      });
+    });
+
+  // Without a return edge there is no patch marker. Replay the old stop with the current edge available.
+  test("an objection to the joined change replays without a return marker", async () => {
+    const { calls } = moving(1, "doubt");
+    const start = reviewed();
+    start.workDefinition = {
+      ...entry.definition,
+      edges: entry.definition.edges.filter((edge) => edge.onOutcome !== "sent_back"),
+    };
+    await lab.item(start, calls, async (item) => {
+      assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: "review_objected" });
+      assert.deepEqual(item.inputs("gate.returnReview.v1"), []);
+      await lab.replayWithDefinition(item, entry.definition);
     });
   });
 

@@ -3,13 +3,18 @@ import { dirname, isAbsolute, join } from "node:path";
 import type { LaunchContent } from "@acharapakha/factory-contracts";
 import { skillDigest } from "@acharapakha/factory-contracts/digest";
 import { SAFE_ID } from "@acharapakha/factory-ports/container-runtime";
+import type { JoinedCopy } from "../../questions.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { objectId } from "./git.ts";
 import { mirrorPath } from "./mirrors.ts";
 import { requireHost } from "./private.ts";
 import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
 
-export async function localSource(host: SessionHostOptions, { workspace, review, research }: LaunchContent) {
+export async function localSource(
+  host: SessionHostOptions,
+  { workspace, review, research }: LaunchContent,
+  copies: readonly JoinedCopy[],
+) {
   if (!workspace) return { hosts: [] };
   // A review reads the host's sealed copy of the finished change, or the checked copy of its join. It needs no network, so it gets none.
   if (review) {
@@ -22,9 +27,13 @@ export async function localSource(host: SessionHostOptions, { workspace, review,
   requireHost(isAbsolute(path) && !path.startsWith("//"), "local_repository_required");
   const { baseRevision } = workspace;
   const start = workspace.continueFrom ?? workspace.start;
-  // The repository never had the earlier commit. The mirror of the turn that made it has it with all before it.
+  // A return pins the writer's journal even when only the checked copy has the joined head.
+  const copy = !workspace.continueFrom && copies.find((c) => c.headRevision === start?.headRevision);
   const repository = start
-    ? { path: mirrorPath(host.root, start.journalId), baseRevision: start.headRevision }
+    ? {
+        path: copy ? join(dirname(host.root), "joined", copy.mirror) : mirrorPath(host.root, start.journalId),
+        baseRevision: start.headRevision,
+      }
     : { path, baseRevision };
   return { repository, hosts: research ? [] : hosts };
 }

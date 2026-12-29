@@ -280,6 +280,7 @@ export async function openSessionHost(
         throw error;
       }),
     readLaunch: readers.readLaunch,
+    joins: answers.joins,
     async readTurn(execution) {
       // The host compares this with what it was told to run. A file can't tell what was reserved for this attempt.
       const stored = await answers.turn(execution);

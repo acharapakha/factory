@@ -61,6 +61,7 @@ async function open(t: TestContext, change: Partial<HostQuestions> = {}, answerM
   };
   const server = await serveHostQuestions(
     {
+      ...(host.joins && { joins: noting("joins", host.joins) }),
       binding: noting("binding", host.binding),
       original: noting("original", host.original),
       policy: noting("policy", host.policy),
@@ -85,6 +86,20 @@ const post = (url: string, body: unknown, headers: Record<string, string> = {}) 
     body: typeof body === "string" ? body : JSON.stringify(body),
     signal: AbortSignal.timeout(4_000),
   });
+
+test("the runner asks for the joins of its launch and refuses a path in place of a copy name", async (t) => {
+  const { receipt } = fixtureHost(t);
+  const copies = [{ headRevision: "a".repeat(40), mirror: "item.copy" }];
+  const { live } = await open(t, {
+    joins: async (request) => {
+      assert.deepEqual(request, receipt);
+      return copies;
+    },
+  });
+  assert.deepEqual(await live.joins(receipt), copies);
+  copies.push({ headRevision: "b".repeat(40), mirror: "../other" });
+  await assert.rejects(live.joins(receipt), /no_live_answer/);
+});
 
 // Why: the host's checks of the live run are only as good as the answers that reach it.
 test("the host gets the answers of the store", async (t) => {

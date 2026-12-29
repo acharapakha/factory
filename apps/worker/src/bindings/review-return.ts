@@ -6,7 +6,7 @@ import {
   readReviewReturn,
   recordReviewReturn,
 } from "@acharapakha/factory-features/human-desk/activities";
-import { lastJoin, type ReviewReturns } from "@acharapakha/factory-features/ship/activities";
+import { joinsOf, lastJoin, type ReviewReturns } from "@acharapakha/factory-features/ship/activities";
 import { type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
 import { cleanFinding, type ShippingOptions, type shipping } from "./shipping.ts";
 
@@ -37,11 +37,20 @@ export function reviewReturns(
     const review = await read.review(itemId);
     if (review?.traversalId !== previous.traversalId || review.phase !== "completed" || !review.answer) return null;
     const change = await writer(request, read);
-    if (!change || change.headRevision !== review.headRevision) return null;
-    // A join before the gate changes the assessed commit. The objection is still about the writer's own.
+    if (!change) return null;
+    // The target may have moved again since the review. Bind the words to the reviewed diff
+    // and the return to the assessment, checking that both still belong to this writer.
     const joined = await lastJoin(read, request);
+    if (joined && joined.from !== change.headRevision) return null;
     const assessed = joined ? await read.changeSummary(itemId, joined.headRevision) : change;
-    return assessed && { change, review, assessed };
+    if (!assessed) return null;
+    if (review.headRevision === change.headRevision) return { change, review, assessed };
+    if (!joined) return null;
+    const reviewed = (await joinsOf(read, itemId)).find(
+      (j) => j.from === change.headRevision && j.headRevision === review.headRevision,
+    );
+    const summary = reviewed && (await read.changeSummary(itemId, reviewed.headRevision));
+    return summary ? { change: { ...change, ...summary }, review, assessed } : null;
   }
 
   return {

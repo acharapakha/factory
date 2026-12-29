@@ -55,6 +55,7 @@ export interface PushInput {
   };
   /** Earlier joins of this change. One with two parents has the target branch as the second. */
   readonly joins?: readonly string[];
+  readonly requiredAncestor?: string;
 }
 
 type Verdict = { readonly headRevision: string; readonly digest: Digest };
@@ -241,6 +242,8 @@ async function collect(input: PushInput, joined: boolean, add: (part: Part) => v
   const { baseRevision, headRevision } = input;
   const git = mirror(input.mirrorPath, headRevision.length);
   const commits = await git.fetch(input.runPath, baseRevision, headRevision);
+  if (input.requiredAncestor && !commits.some(({ id }) => id === input.requiredAncestor))
+    throw new GitFailed("returned_join");
   const combined = await git.changes(baseRevision, headRevision);
   // Include intermediate versions and raw blob bytes, even when the final diff is empty or binary.
   const paths = new Set(combined.files.map((file) => file.path));

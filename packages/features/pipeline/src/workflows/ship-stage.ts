@@ -112,7 +112,11 @@ export async function ship(
     // The agent went on from its own commit, which can lack what a join added to the pushed one.
     if (state.secondLookAt) delete state.secondLookAt;
     else if (state.reviewingJoin) delete state.reviewingJoin;
-    else if (state.pushProved) Object.assign(state, { pushTried: false, joinFirst: true });
+    else if (state.pushProved) {
+      state.pushTried = false;
+      if (state.joinFirst === false && patched("return-joined-review")) delete state.joinFirst;
+      else state.joinFirst = true;
+    }
   } else move(run, "runtime_revoked");
   for (let voids = 0; ; ) {
     state.approval = null;
@@ -210,17 +214,9 @@ export async function ship(
       }
     }
 
-    // The writer never saw the joined commit, so a new try on today's target branch is the way on.
-    if (joinReviewed && verdict.variant === "owner_required" && verdict.reasons.includes("unfavourable"))
-      return leaveUnsent(run, scope, "gate_failed", {
-        result: "finding",
-        findingId: verdict.assessmentRef,
-        kind: "local_fix",
-        reason: "review_objected",
-      });
-
+    const objected = joinReviewed && verdict.variant === "owner_required" && verdict.reasons.includes("unfavourable");
     const { approvalId, scopeDigest } = decision.scope;
-    if (state.usedApprovals.some((used) => used.approvalId === approvalId)) {
+    if (!objected && state.usedApprovals.some((used) => used.approvalId === approvalId)) {
       return leaveUnsent(run, scope, "gate_unusable", escalated("approval_reused", approvalId));
     }
     // The owner and the gate use the same return edge. Each correction needs a fresh approval.
@@ -231,26 +227,37 @@ export async function ship(
     // So does an approval whose commit was replaced by a join, and one that only published.
     const beyond = state.usedApprovals.length - (MAX_APPROVALS + returned);
     const replaced = state.usedApprovals.filter((used) => used.joined || used.published).length;
-    if (beyond >= replaced) {
+    if (!objected && beyond >= replaced) {
       return leaveUnsent(run, scope, "gate_unusable", escalated("approvals_exhausted", approvalId));
     }
     const before = state.usedApprovals.findLast((used) => used.traversalId === scope.traversalId);
     const decide =
       !before && run.reviewReturn === "available" && reviewReturn(def, state.nextStageId, state.edgeCounters);
-    if (decide) {
+    if (decide && (!objected || patched("return-joined-review"))) {
       await run.running();
       run.reviewReturn = {};
       const answer = await run.outlast(orNull(run.call.returnReview({ ...stageRequest(run, scope), approvalId })));
       const { revoked } = run.reviewReturn;
       run.reviewReturn = null;
       const exit = decide(answer);
-      if (exit) return leave(run, "sent_back", exit);
+      if (exit) {
+        // The correction will already contain the joined commit and any push it proved.
+        if (objected && state.pushProved) state.joinFirst = false;
+        return leave(run, "sent_back", exit);
+      }
       const denied = await recordedNo(run, scope);
       if (denied) return leave(run, ...saidNo(denied));
       // A stored return ends this pass. Only an approval still needs a live runtime.
-      if (revoked) await run.revoke(revoked);
+      if (revoked && !objected) await run.revoke(revoked);
       await run.running();
     }
+    if (objected)
+      return leaveUnsent(run, scope, "gate_failed", {
+        result: "finding",
+        findingId: verdict.assessmentRef,
+        kind: "local_fix",
+        reason: "review_objected",
+      });
     if (mergeStepId && verdict.variant === "owner_required" && verdict.secondLook && state.closedTraversalId) {
       const edge = def.definition.edges.find((e) => e.from === state.nextStageId && e.onOutcome === "second_look");
       if (
@@ -564,7 +571,10 @@ async function join(
   }
   // Known before a revoked runtime can end this pass. The next one ships what is stored.
   const first = run.state.joinFirst;
-  if (first && asked.answer.variant !== "refused") run.state.joinFirst = false;
+  if (first && asked.answer.variant !== "refused") {
+    if (patched("return-joined-review")) delete run.state.joinFirst;
+    else run.state.joinFirst = false;
+  }
   // A withdrawal, a no and a return have limits of their own.
   const last = run.state.usedApprovals.at(-1);
   if (

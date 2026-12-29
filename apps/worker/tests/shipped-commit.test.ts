@@ -174,6 +174,20 @@ test("a second writer goes on from the first one's commit, and the review knows 
     assert.deepEqual(await earlier({...document, traversalId: "again"}, {
       ...read, item: async () => ({workType, route: [route[0], {stageId: "document", traversalId: "again"}]}),
     }), {headRevision: "${built}", journalId: journal("t1-0")});
+
+    const docsJoin = { from: "${built}", previousBase: base, baseRevision: "${commit("e")}", headRevision: "${commit("f")}", mirror: "copy" };
+    const againDocs = { ...document, traversalId: "again" };
+    const returned = {
+      ...read,
+      item: async () => ({workType, route: [route[0], {stageId: "document", traversalId: "again"}]}),
+      returns: async () => [{kind: "review_return", recordId: "finding"}],
+      shipRecord: async () => ({ body: { itemId, assignmentId: "docs", headRevision: docsJoin.headRevision,
+        diffDigest: "diff-" + docsJoin.headRevision } }),
+      shipRecords: async () => [{ request: { number: 1 }, result: { variant: "joined" }, joined: docsJoin }],
+      review: async () => ({headRevision: docsJoin.headRevision}),
+    };
+    assert.deepEqual(await earlier(againDocs, returned), {headRevision: docsJoin.headRevision, journalId: journal("t1-0")});
+    await assert.rejects(earlier({...againDocs, assignmentId: "code"}, returned));
   `;
   const stages = [
     { stageId: "implement", runs: [{ ...ended("completed", replaced, "first"), assignmentId: "code" }] },

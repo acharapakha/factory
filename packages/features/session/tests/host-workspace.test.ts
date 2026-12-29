@@ -151,6 +151,57 @@ for (const [corrects, does, files, continued = false] of [
     await b.end();
   });
 
+// A pushed join has the target as its second parent. Its private text belongs to the target.
+for (const drops of [false, true])
+  test(`a writer starts at the checked join and ${drops ? "cannot discard it" : "corrects it on the new base"}`, async (t) => {
+    const f = changed(t);
+    const { workspace } = f;
+    git(workspace, "checkout", "-qb", "main", "HEAD~1");
+    writeFileSync(join(workspace, "target"), secondEmail);
+    git(workspace, "add", "target");
+    git(workspace, "commit", "-qm", "main only");
+    const baseRevision = git(workspace, "rev-parse", "HEAD");
+    git(workspace, "checkout", "-q", "work");
+    git(workspace, "merge", "--no-ff", "-qm", "join", "main");
+    const headRevision = git(workspace, "rev-parse", "HEAD");
+    const start = { headRevision, journalId: `journal-${"1".repeat(64)}` };
+    f.launch.workspace = { repository: "repo", baseRevision, start };
+    f.launch.writer = true;
+    f.options.joins = async () => [{ headRevision, mirror: "item.copy" }];
+    const { prepare } = f.options.workspace;
+    f.options.workspace.prepare = async (request) => {
+      assert.deepEqual(request.repository, {
+        path: join(f.root, "..", "joined", "item.copy"),
+        baseRevision: headRevision,
+      });
+      if (drops) git(workspace, "reset", "--quiet", "--hard", baseRevision);
+      writeFileSync(join(workspace, "file"), "corrected");
+      git(workspace, "add", "file");
+      git(workspace, "commit", "-qm", "correction");
+      f.state.head = git(workspace, "rev-parse", "HEAD");
+      return prepare(request);
+    };
+    let saved: ChangeSummary | undefined;
+    f.options.stage = async (_id, summary) => {
+      saved = summary;
+    };
+    const host = await f.open();
+    await host.ready();
+    if (drops) {
+      await assert.rejects(host.run(execution));
+      assert.ok(f.errors.includes("untrusted_fetch:returned_join"));
+      assert.equal(saved, undefined);
+    } else {
+      await host.run(execution);
+      assert.equal(saved?.baseRevision, baseRevision);
+      assert.deepEqual(
+        saved?.files.map(({ path }) => path),
+        ["file"],
+      );
+    }
+    await host.end();
+  });
+
 // Why: the agent wrote the address into its commit, so it has it. Another try could commit it in another form.
 test("a commit with another account address ends the turn for good", async (t) => {
   const f = changed(t, secondEmail);

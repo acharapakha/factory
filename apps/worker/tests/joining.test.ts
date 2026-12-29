@@ -111,6 +111,7 @@ const RETURNED = `
     stageFinal: async () => null,
     delegation: async () => null,
     earlierPass: async () => "work",
+    earlierLabels: async () => [],
     publications: async () => [],
     returns: async () => [],
     traversalRuns: async () => [run],

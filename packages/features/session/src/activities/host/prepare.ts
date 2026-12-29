@@ -63,7 +63,8 @@ export async function prepare(
     "image_mismatch",
   );
   requireHost((await read(attemptPath(root, receipt))) === undefined, "turn_lost");
-  const source = await localSource(host, content);
+  const copies = workspace?.start && host.joins ? await host.joins(receipt) : [];
+  const source = await localSource(host, content, copies);
   const proxyToken = source.hosts.length ? randomBytes(32).toString("hex") : undefined;
   requireHost(!proxyToken || host.proxy, "proxy_missing");
   const resources = new Resources(host, {
@@ -213,6 +214,7 @@ export async function prepare(
       ready,
       box,
       revision,
+      joins: copies.map(({ headRevision }) => headRevision),
       note,
       content,
       factoryTools: binding.factoryTools,

@@ -224,12 +224,21 @@ export function shipping({
       const { headRevision } = run;
       const summary = await read.changeSummary(itemId, headRevision);
       const journalId = change?.journalId ?? (await read.runResult(run.runId));
-      if (summary?.baseRevision !== intake.baseRevision || !journalId) return null;
+      if (!summary || !journalId) return null;
+      const { baseRevision } = summary;
+      const movedBase = baseRevision !== intake.baseRevision;
+      if (movedBase) {
+        // Only a writer continuing a returned join can have left the intake base.
+        if (!(await joinsOf(read, itemId)).some((j) => j.baseRevision === baseRevision)) return null;
+        const start = await read.runStart(run.runId);
+        if (!start || (await read.changeSummary(itemId, start.headRevision))?.baseRevision !== baseRevision)
+          return null;
+      }
       if (
         secondWriter(item) &&
         (summary.repository !== repoId ||
           summary.headRevision !== headRevision ||
-          headRevision === intake.baseRevision ||
+          headRevision === baseRevision ||
           !isGitObjectId(headRevision) ||
           !/^journal-[0-9a-f]{64}$/.test(journalId))
       )
@@ -241,8 +250,8 @@ export function shipping({
       const { ticket, record } = original;
       const named = { identifier: ticket.identifier, id: record.sourceObject.sourceObjectId };
       const { uSources: ownSources } = ticket.objective.labels;
-      const { baseRevision } = intake;
       return {
+        movedBase,
         item,
         itemId,
         runId: run.runId,
@@ -389,8 +398,10 @@ export function shipping({
     const joins = (await joinsOf(read, itemId)).sort((a, b) => b.number - a.number);
     const made = joins.find(({ headRevision }) => headRevision === proof?.headRevision);
     const after = joins.find(({ pushed }) => pushed);
-    // Every push after a pushed join must itself contain that join or a later one.
-    if (after?.pushed && (made?.number ?? 0) < after.number) {
+    // A correction of a returned join can itself be published on the new base.
+    const corrected =
+      proof && !made && proof.baseRevision === after?.baseRevision && proof.headRevision !== after.pushed?.headRevision;
+    if (after?.pushed && !corrected && (made?.number ?? 0) < after.number) {
       const { headRevision, baseSha, prNumber, representationDigest } = after.pushed;
       const { from, mirror } = after;
       return {
@@ -413,7 +424,10 @@ export function shipping({
     const moved = pushed.baseRevision !== change.baseRevision;
     // A stored approval of this join includes the host's base even if the host had already refreshed it.
     const ownJoin = "joinedHead" in pushed && pushed.joinedHead === change.headRevision;
-    if ((moved && !change.joined) || ("assignmentId" in pushed && pushed.assignmentId !== change.assignmentId))
+    if (
+      (moved && !change.joined && !change.movedBase) ||
+      ("assignmentId" in pushed && pushed.assignmentId !== change.assignmentId)
+    )
       throw new StorageRefusal("invalid_request", "the change does not match the returned work");
     return {
       publishedDigest:
@@ -498,7 +512,9 @@ export function shipping({
 
   async function description(change: Change, read: Reads, texts: Awaited<ReturnType<typeof rangeOf>>) {
     // A join can fold several messages into one. Only the writer's mirror still has their boundaries.
-    const writer = change.joined ? await rangeOf(change.joined, [], null, "effect.propose.v1") : texts;
+    const writer = change.joined
+      ? await rangeOf(change.joined, await joinsOf(read, change.itemId), null, "effect.propose.v1")
+      : texts;
     const values = (await accountEmails()).map((asciiCaseInsensitive) => ({ asciiCaseInsensitive }));
     async function clean(text: string) {
       const bytes = Buffer.from(text);
@@ -603,7 +619,29 @@ export function shipping({
       const other = pushed && "assignmentId" in pushed && pushed.assignmentId !== assignmentId;
       if (!change || other || ((pushed || second) && change.assignmentId !== assignmentId))
         throw new StorageRefusal("invalid_request", "the earlier change of this stage can't be found");
-      const moved = pushed && !pushed.mirror && pushed.baseRevision !== change.baseRevision;
+      const last = (await read.returns(itemId)).at(-1);
+      const joins =
+        last?.kind === "review_return"
+          ? (await joinsOf(read, itemId)).filter((j) => j.from === change.headRevision)
+          : [];
+      if (last && joins.length) {
+        const body = (await read.shipRecord(last.kind, last.recordId))?.body;
+        const review = await read.review(itemId, true);
+        if (!record(body) || body.itemId !== itemId || body.assignmentId !== assignmentId || !review)
+          throw new StorageRefusal("invalid_request", "the returned review is missing");
+        // An objection made before the first join still belongs to the writer's own commit.
+        if (review.headRevision !== change.headRevision) {
+          const joined = joins.find((j) => j.headRevision === body.headRevision);
+          if (
+            !joined ||
+            !joins.some((j) => j.headRevision === review.headRevision) ||
+            (await read.changeSummary(itemId, joined.headRevision))?.diffDigest !== body.diffDigest
+          )
+            throw new StorageRefusal("invalid_request", "the returned join does not match the writer");
+          return { headRevision: joined.headRevision, journalId: change.journalId };
+        }
+      }
+      const moved = pushed && !pushed.mirror && pushed.baseRevision !== change.baseRevision && !change.movedBase;
       if (moved || (pushed?.latest && pushed.from !== change.headRevision))
         throw new StorageRefusal("invalid_request", "an automatic return requires the writer's own commit and base");
       return { headRevision: change.headRevision, journalId: change.journalId };
@@ -713,7 +751,7 @@ export function shipping({
         headRevision,
         latestBase: last?.baseRevision ?? baseRevision,
         joined: !!last,
-        labels: finished.summary.labels,
+        labels: (await withEarlierLabels(finished, finished.headRevision, read)).summary.labels,
         joins: joins.map((join) => join.headRevision),
         ...(onto && {
           onto: {

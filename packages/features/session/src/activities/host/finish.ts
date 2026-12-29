@@ -188,7 +188,7 @@ async function freeze(
     content.workspace && folders.workspace && resources.plan.workspace === "isolated_clone",
     "workspace_missing",
   );
-  const { repository, baseRevision } = content.workspace;
+  const { repository, baseRevision, start } = content.workspace;
   let summaryDigest: Digest | undefined;
   const checked = await checkPush(
     {
@@ -201,6 +201,8 @@ async function freeze(
     },
     {
       ...(await host.policy(request, revision)),
+      ...(p.joins.length && { joins: p.joins }),
+      ...(start && p.joins.includes(start.headRevision) && { requiredAncestor: start.headRevision }),
       repository,
       baseRevision,
       headRevision: revision,

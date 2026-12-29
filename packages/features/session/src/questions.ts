@@ -1,4 +1,5 @@
 import {
+  type AssemblyReceipt,
   type BindRunTokenRequest,
   type Digest,
   type JournalRequest,
@@ -9,9 +10,11 @@ import {
   type RunId,
   type SessionProbeRequest,
   type TurnExecution,
+  validateAssemblyReceipt,
   validateBindRunTokenRequest,
   validateContract,
   validateDigest,
+  validateId,
   validateJournalRequest,
   validateLabels,
   validateProjectId,
@@ -63,8 +66,14 @@ export interface TurnUsed {
   readonly outputTokens: number;
 }
 export const MAX_RUNS = 100;
+export interface JoinedCopy {
+  readonly headRevision: string;
+  readonly mirror: string;
+}
+
 /** What the session host may ask. */
 export interface HostQuestions {
+  joins?(receipt: AssemblyReceipt): Promise<JoinedCopy[]>;
   binding(request: BindRunTokenRequest): Promise<"bound" | "unbound" | "attempt_superseded">;
   /** What the named attempt was given to run, or `undefined` when it held the turn and was never given a batch. */
   original(request: JournalRequest): Promise<TurnOrigin | undefined>;
@@ -163,6 +172,16 @@ export const isUsage = (value: unknown): value is TurnUsed => {
 };
 
 export const answers = {
+  joins: (value: unknown): value is JoinedCopy[] =>
+    isList(value) &&
+    value.every(
+      (copy) =>
+        isObject(copy) &&
+        "headRevision" in copy &&
+        validateId(copy.headRevision) &&
+        "mirror" in copy &&
+        validateId(copy.mirror),
+    ),
   binding: (value: unknown): value is "bound" | "unbound" | "attempt_superseded" =>
     value === "bound" || value === "unbound" || value === "attempt_superseded",
   original: (value: unknown): value is TurnOrigin | null =>
@@ -200,6 +219,8 @@ export function ask(
   projectId?: string,
 ): Promise<unknown> | undefined {
   const matches = (actual: string) => projectId === undefined || actual === projectId;
+  if (name === "joins")
+    return validateAssemblyReceipt(question) && matches(question.projectId) ? host.joins?.(question) : undefined;
   if (name === "binding")
     return validateBindRunTokenRequest(question) && matches(question.projectId) ? host.binding(question) : undefined;
   if (name === "original")

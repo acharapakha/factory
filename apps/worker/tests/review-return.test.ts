@@ -34,7 +34,7 @@ test("the worker withholds private review text, retries outages and checks both 
     recordReviewReturn: async (_, input, finding, verify) => {
       assert.equal(finding.digest, digestBytes(bytes));
       const commit = joins.length ? shipped : change;
-      assert.partialDeepStrictEqual(finding, { ...commit, assignmentId: "writer", provenance: { sourceRevision: "head" } });
+      assert.partialDeepStrictEqual(finding, { ...commit, assignmentId: "writer", provenance: { sourceRevision: review.headRevision } });
       const id = await verify(read, input);
       if (!id) return { variant: "ineligible", reason: "stale_revision" };
       assert.equal(id, review.runId);
@@ -82,6 +82,9 @@ test("the worker withholds private review text, retries outages and checks both 
   joins.push({ request: { ...request, number: 1 }, result: { variant: "joined" },
     joined: { from: "head", previousBase: "old", baseRevision: "base", headRevision: "joined", mirror: "mirror" } });
   assert.deepEqual(await check(), yes);
+  Object.assign(review, shipped);
+  assert.deepEqual(await check(), yes);
+  await none({ text: "READER%40example.org" });
   `;
   execFileSync(process.execPath, ["--experimental-test-module-mocks", "--input-type=module", "--eval", script], {
     cwd: new URL("../", import.meta.url),
