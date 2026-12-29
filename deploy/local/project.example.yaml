@@ -1,5 +1,5 @@
-# Copy this file to ~/.factory/project.yaml and replace the values in angle brackets.
-# `pnpm factory:up` reads it at each start. It holds no password: logins stay with the installed programs.
+# `pnpm factory:up` writes ~/.factory/project.yaml by itself. To write your own, copy this file there and replace the values in angle brackets.
+# It is read at each start. It holds no password: logins stay with the installed programs.
 
 # Any new UUID in lower case. It is this project's name for ever. Make one with: uuidgen | tr A-F a-f
 projectId: <uuid>

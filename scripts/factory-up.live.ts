@@ -5,11 +5,12 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { type IncomingMessage, request } from "node:http";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { factoryHome, run } from "./factory-up-home.ts";
 import { inRepository, repository } from "./first-ticket-machine.ts";
 
@@ -65,7 +66,7 @@ test("an empty home is told everything it lacks, and once it has it the factory 
     assert.equal(missing.length, expected.length, missing.join("\n"));
   };
 
-  const project = /Write the project file/;
+  const project = /There is no project file/;
   const linear = /No Claude plugin brings Linear/;
   // Without a project nothing names a tracker, so nothing asks for its needs yet.
   says(await refused(), project);
@@ -91,7 +92,13 @@ test("an empty home is told everything it lacks, and once it has it the factory 
       encoding: "utf8",
     }).trim();
 
+  // The first setup leaves this note with the file that it wrote.
+  const note = join(at.home, ".starts-tickets");
+  copyFileSync(join(at.home, "project.yaml"), note);
   const stop = await started("", boardApp);
+  while (existsSync(note)) await setTimeout(500);
+  const mode = await run(process.execPath, ["apps/cli/src/main.ts", "admission"], { cwd: repository, env });
+  assert.match(mode.stdout, /Mode: auto\. Open items: 0 of 1/);
   const versions = await fetch(`http://127.0.0.1:${env.FACTORY_PORT}/versions`);
   assert.equal(versions.status, 200);
   // The board repo also runs this against its built server.

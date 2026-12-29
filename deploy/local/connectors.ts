@@ -1,11 +1,19 @@
 // The catalogue of what a person can connect, and whether each is ready. It works without a project and while the
 // factory doesn't run. No line holds an address, a path or a login.
 
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { findGitHubRepositories } from "../../packages/connectors/github/src/index.ts";
-import { linearPlugin } from "../../packages/connectors/linear-agent/src/index.ts";
+import { linearAgentSettings } from "../../apps/api/src/bindings/linear-tracker.ts";
+import { findGitHubRepositories, findGitHubRepository } from "../../packages/connectors/github/src/index.ts";
+import {
+  linearAgentRequirements,
+  linearPlugin,
+  listLinearTeams,
+} from "../../packages/connectors/linear-agent/src/index.ts";
 import { PROVIDERS } from "../../packages/connectors/providers/src/index.ts";
+import type { CodeHostSettings, TrackerSettings } from "../../packages/features/projects/src/api/index.ts";
 import { installed } from "../../packages/platform/host-program/src/find.ts";
 import { type ProviderConnector, RuntimeFault } from "../../packages/ports/src/worker-runtime/index.ts";
 
@@ -18,12 +26,30 @@ interface Found {
   readonly next?: string;
 }
 
+/** One thing that a first project can use. */
+export interface Choice<Settings> {
+  /** How its owner knows it. */
+  readonly name: string;
+  /** What its owner needs to know to use it. */
+  readonly note?: string;
+  /** Its tickets are written for the factory, so nobody is asked before they start. */
+  readonly forFactory?: true;
+  /** Its part of the project file, or what its owner does first. */
+  settings(): Promise<Settings | { readonly next: string }>;
+}
+
 export interface Connector {
   /** The name of its folder in `packages/connectors`. */
   readonly id: string;
   readonly name: string;
   readonly purpose: string;
+  /** It does the work of tickets. */
+  readonly worker?: true;
   check(env: NodeJS.ProcessEnv): Promise<Found>;
+  /** The repositories to choose from. `origin` is the remote of the folder that the owner stands in. */
+  repositories?(env: NodeJS.ProcessEnv, origin?: string): Promise<readonly Choice<CodeHostSettings>[]>;
+  /** The places of tickets to choose from. `data` is the factory's data folder. */
+  tickets?(env: NodeJS.ProcessEnv, data: string): Promise<readonly Choice<TrackerSettings>[]>;
 }
 
 const LONGEST_MS = 120_000;
@@ -32,6 +58,7 @@ export const providerEntry = (provider: ProviderConnector): Connector => ({
   id: `runtime-${provider.id}`,
   name: provider.title,
   purpose: "does the work of a ticket",
+  worker: true,
   check: async (env) => {
     const { install, signIn } = provider;
     const program = provider.find(env);
@@ -55,7 +82,7 @@ export const providerEntry = (provider: ProviderConnector): Connector => ({
   },
 });
 
-export const githubEntry = (find: () => Promise<{ readonly ok: boolean }> = findGitHubRepositories): Connector => ({
+export const githubEntry = (find = findGitHubRepositories, findOne = findGitHubRepository): Connector => ({
   id: "github",
   name: "GitHub",
   purpose: "holds the repositories and the pull requests",
@@ -67,18 +94,58 @@ export const githubEntry = (find: () => Promise<{ readonly ok: boolean }> = find
           detail: "its program gh gave no answer from GitHub",
           next: "If gh is missing, install it, on a Mac with brew install gh. If it isn't signed in, run gh auth login. Otherwise check the network.",
         },
+  repositories: async (_env, origin) => {
+    const found = await find(origin);
+    if (!found.ok) return [];
+    return found.repositories.map(({ owner, name }) => ({
+      name: `${owner}/${name}`,
+      settings: async () => {
+        const one = await findOne(`${owner}/${name}`);
+        if (one.ok) return one.settings;
+        const empty = one.code === "repository_empty";
+        return {
+          next: empty ? `${owner}/${name} is empty. Push a first commit to it.` : `${owner}/${name}: ${one.code}.`,
+        };
+      },
+    }));
+  },
 });
+
+const LINEAR_SIGN_IN = "Run claude, enter /mcp and sign in to Linear.";
 
 const linearEntry: Connector = {
   id: "linear-agent",
   name: "Linear",
   purpose: "holds the tickets",
   check: async (env) => {
-    const signIn = "Run claude, enter /mcp and sign in to Linear.";
     if (!installed(env, "claude") || !(env.FACTORY_LINEAR_PLUGIN ?? linearPlugin(env.HOME ?? homedir())))
-      return { state: "not_installed", next: `Install a plugin with Linear's server in Claude Code. ${signIn}` };
+      return {
+        state: "not_installed",
+        next: `Install a plugin with Linear's server in Claude Code. ${LINEAR_SIGN_IN}`,
+      };
     // Only a model turn could ask for its login.
-    return { state: "unclear", detail: "installed, login not checked", next: `If it isn't signed in: ${signIn}` };
+    return {
+      state: "unclear",
+      detail: "installed, login not checked",
+      next: `If it isn't signed in: ${LINEAR_SIGN_IN}`,
+    };
+  },
+  tickets: async (env) => {
+    const needs = linearAgentRequirements(env);
+    if (!needs.env) return [];
+    const list = async () => {
+      const agent = linearAgentSettings(needs.env);
+      return agent && listLinearTeams({ agent });
+    };
+    const found = await list().catch(() => undefined);
+    // It is installed, so its owner may want it. Leaving it out would quietly choose another place.
+    if (!found?.ok || !found.teams.length)
+      return [{ name: "Linear, which gave no teams", settings: async () => ({ next: LINEAR_SIGN_IN }) }];
+    const { connectorInstanceId } = found;
+    return found.teams.map(({ id, key, name }) => ({
+      name: `Linear, team ${name} (${key})`,
+      settings: async () => ({ connector: "connector-linear", connectorInstanceId, allowedTeamIds: [id] }),
+    }));
   },
 };
 
@@ -91,6 +158,19 @@ const folderEntry: Connector = {
     state: "ready",
     next: "In the project file, write connector: connector-tickets-folder, connectorInstanceId: folder:NOTES and allowedTeamIds: [NOTES]. Put the tickets into tickets/NOTES in the factory's data folder, the first as 1.md.",
   }),
+  tickets: async (_env, data) => {
+    const all = join(data, "tickets");
+    const names = (existsSync(all) ? readdirSync(all) : []).filter((name) => /^[A-Z][A-Z0-9]{0,15}$/.test(name));
+    return (names.length ? names : ["TASK"]).map((name) => ({
+      name: `the folder ${join(all, name)}`,
+      note: "Save each ticket there as a Markdown file with a heading, the first as 1.md.",
+      forFactory: true,
+      settings: async () => {
+        mkdirSync(join(all, name), { recursive: true, mode: 0o700 });
+        return { connector: "connector-tickets-folder", connectorInstanceId: `folder:${name}`, allowedTeamIds: [name] };
+      },
+    }));
+  },
 };
 
 export const CONNECTORS: readonly Connector[] = [
