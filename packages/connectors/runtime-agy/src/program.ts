@@ -88,7 +88,7 @@ export const programReader = (
     complete: async (program) => Object.freeze({ ...program, configDigest: settings.digest }),
   });
 
-export const pathMissing = (path: string): Promise<boolean> =>
+const pathMissing = (path: string): Promise<boolean> =>
   lstat(path).then(
     () => false,
     (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT",
