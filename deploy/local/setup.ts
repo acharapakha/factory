@@ -2,7 +2,7 @@
 // project file. It names no product: each connector says what it offers and gives its own part of the settings.
 
 import { randomUUID } from "node:crypto";
-import { existsSync, globSync, lstatSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, globSync, lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { trackerNamed, trackers } from "../../apps/api/src/bindings/trackers.ts";
@@ -193,10 +193,8 @@ export async function firstProject(
   const projectId = randomUUID();
   const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
   const text = newProjectFile({ projectId, ...found }, defaults);
-  // Its owner had time to write one meanwhile.
-  if (hasProject(at)) return;
+  writeFileSync(file, text, { mode: 0o600, flag: "wx" });
   if (found.automatic) writePrivate(startsLater(at), text);
-  writePrivate(file, text);
   const starts = found.automatic
     ? "Starts: ready tickets start by themselves, one at a time."
     : `Starts: no ticket starts by itself. To change that, run: factory ${automaticStarts(projectId).join(" ")}`;
@@ -208,7 +206,13 @@ export async function startTickets(at: Places, env: NodeJS.ProcessEnv, checkout:
   if (!existsSync(startsLater(at))) return;
   const text = readFileSync(startsLater(at), "utf8");
   const projectId = /^projectId: (\S+)$/m.exec(text)?.[1];
-  if (!projectId || readFileSync(join(at.home, "project.yaml"), "utf8") !== text) {
+  let current: string | undefined;
+  try {
+    current = readFileSync(join(at.home, "project.yaml"), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  if (!projectId || current !== text) {
     rmSync(startsLater(at));
     return "The project file was changed, so no ticket starts by itself.";
   }

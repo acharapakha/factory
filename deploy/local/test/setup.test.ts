@@ -105,10 +105,16 @@ test("with one of each nothing is asked, and the written file is one that a star
     assert.doesNotMatch(readFileSync(file, "utf8"), /provider|model|effort|profileId/);
     assert.ok(existsSync(join(at.data, "tickets/TASK")));
     const note = join(at.home, ".starts-tickets");
-    assert.equal(readFileSync(note, "utf8"), readFileSync(file, "utf8"));
+    const original = readFileSync(note, "utf8");
+    assert.equal(original, readFileSync(file, "utf8"));
 
     // Other tickets than those that were agreed to need a yes of their own.
-    writeFileSync(file, readFileSync(file, "utf8").replaceAll("TASK", "OTHER"));
+    writeFileSync(file, original.replaceAll("TASK", "OTHER"));
+    assert.match((await startTickets(at, { HOME: user }, "/none")) ?? "", /was changed, so no ticket starts/);
+    assert.ok(!existsSync(note));
+
+    writeFileSync(note, original);
+    rmSync(file);
     assert.match((await startTickets(at, { HOME: user }, "/none")) ?? "", /was changed, so no ticket starts/);
     assert.ok(!existsSync(note));
   }
