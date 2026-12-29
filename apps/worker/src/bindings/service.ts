@@ -83,6 +83,7 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
     connectorInstanceId: repo.codeHostInstanceId,
     place: codeHost.place,
     openCodeHost: codeHost.open,
+    multipleProviders: new Set(release.manifest.profiles.map((profile) => profile.provider)).size > 1,
     used,
   };
 }

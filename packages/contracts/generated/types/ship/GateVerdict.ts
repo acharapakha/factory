@@ -29,4 +29,8 @@ export type GateVerdict =
        */
       reviewAfterJoin?: boolean;
       approvalScope: ApprovalScope;
+      /**
+       * The objection to this version can be checked again before merge approval.
+       */
+      secondLook?: boolean;
     };

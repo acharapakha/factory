@@ -68,7 +68,8 @@ export function kindOfWork({
       if (to.variant === "terminate") continue;
       if (to.variant !== "stage") return err("two writers cannot start other tasks or items");
       if (from === "ship" && onOutcome === "sent_back" && to.stageId === secondWriter) continue;
-      if (from === "ship" && onOutcome === "review_after_join" && to.stageId === "review") continue;
+      if (from === "ship" && ["review_after_join", "second_look"].includes(onOutcome) && to.stageId === "review")
+        continue;
       if (next.get(from) === to.stageId && (onOutcome === "passed" || from === "review")) continue;
       return err(`stage ${from} cannot lead to ${to.stageId} on ${onOutcome}`);
     }

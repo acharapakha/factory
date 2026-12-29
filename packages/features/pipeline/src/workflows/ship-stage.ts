@@ -110,7 +110,8 @@ export async function ship(
   if (state.shipPhase === null || SHIP_ENDS.has(state.shipPhase)) {
     state.shipPhase = "planning";
     // The agent went on from its own commit, which can lack what a join added to the pushed one.
-    if (state.reviewingJoin) delete state.reviewingJoin;
+    if (state.secondLookAt) delete state.secondLookAt;
+    else if (state.reviewingJoin) delete state.reviewingJoin;
     else if (state.pushProved) Object.assign(state, { pushTried: false, joinFirst: true });
   } else move(run, "runtime_revoked");
   for (let voids = 0; ; ) {
@@ -249,6 +250,20 @@ export async function ship(
       // A stored return ends this pass. Only an approval still needs a live runtime.
       if (revoked) await run.revoke(revoked);
       await run.running();
+    }
+    if (mergeStepId && verdict.variant === "owner_required" && verdict.secondLook && state.closedTraversalId) {
+      const edge = def.definition.edges.find((e) => e.from === state.nextStageId && e.onOutcome === "second_look");
+      if (
+        edge?.to.variant === "stage" &&
+        edge.to.stageId === "review" &&
+        !state.edgeCounters[edge.edgeId] &&
+        patched("second-look-before-approval")
+      ) {
+        const denied = await recordedNo(run, scope);
+        if (denied) return leave(run, ...saidNo(denied));
+        state.secondLookAt = state.closedTraversalId;
+        return leave(run, "second_look", { result: "finding", findingId: verdict.assessmentRef, kind: "second_look" });
+      }
     }
     // Set before the request: the answer may arrive before the request returns.
     state.approval = { approvalId, scopeDigest, state: "pending" };

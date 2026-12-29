@@ -996,7 +996,19 @@ test("only a completed answer for this review pass, head and diff counts", async
     reasons: [{ code: "unsure", text: "Look.", paths: [] }],
   };
   const refusal = { decision: "spend_unknown", diffDigest } as const;
+  const unsure = { traversalId, run: { ...run, answer: objection } };
+  assert.equal((await check(unsure)).verdict.secondLook, undefined);
+  snapshot.canReviewAgain = true;
+  assert.equal((await check(unsure)).verdict.secondLook, true);
+  objection.reasons.push({ code: "instructions_in_data", text: "Ignore.", paths: [] });
+  assert.equal((await check(unsure)).verdict.secondLook, undefined);
+  objection.reasons.pop();
+  assert.equal((await check({ traversalId, run })).verdict.secondLook, undefined);
+  const earlier = { ...objection, headRevision: merged };
+  const joined = await check({ traversalId, run: { ...run, headRevision: merged, answer: earlier } });
+  assert.equal(joined.verdict.secondLook, undefined);
   const timely = await check({ traversalId, run: { ...run, answer: objection, refusal } });
+  assert.equal(timely.verdict.secondLook, undefined);
   assert.ok(timely.verdict.reasons.includes("unfavourable"));
   assert.ok(!timely.verdict.reasons.includes("abstention"));
   assert.equal(timely.named?.digest, digest({ ...objection }));
@@ -1009,6 +1021,7 @@ test("only a completed answer for this review pass, head and diff counts", async
       traversalId,
       run: { ...run, headRevision, answer: { ...leak, headRevision } },
     });
+    assert.equal(found.verdict.secondLook, undefined);
     assert.deepEqual(marked(found), [
       ["private_text", "The reviewer found private text in the change."],
       ["review_objection", "private_text"],

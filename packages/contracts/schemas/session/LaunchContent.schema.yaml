@@ -123,3 +123,11 @@ properties:
         skillId: { $ref: "urn:factory:common:Id:1" }
         digest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
   rules: { type: string }
+  objections:
+    description: Scanned JSON from the earlier review, quoted as untrusted data in the objective.
+    type: object
+    additionalProperties: false
+    required: [text, labels]
+    properties:
+      text: { type: string, minLength: 1 }
+      labels: { $ref: "urn:factory:common:Labels:1" }
