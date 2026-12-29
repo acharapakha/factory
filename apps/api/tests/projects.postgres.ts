@@ -3436,7 +3436,7 @@ test("the source of an unserved deny survives an interrupted setup and an unchan
 
 // Why: the list of denials only grew, so a project set up before the factory shipped a skill would never get it.
 test("the next setup takes back its own denial of a skill that now ships, and no other one", async (t) => {
-  const { projectId, run, write } = project("skills");
+  const { projectId, file: path, run, write } = project("skills");
   const file = `policy.hard_deny: ["skill:tdd"]
   policy.protected_paths: ["skill:least-change"]
   session.skills: [extra_skill]`;
@@ -3469,6 +3469,28 @@ test("the next setup takes back its own denial of a skill that now ships, and no
   // Only denials can be taken back: a protected path with the same text stays.
   assert.deepEqual(after.values["policy.protected_paths"], before.values["policy.protected_paths"]);
   assert.ok(after.values["policy.protected_paths"].includes("skill:least-change"));
+
+  // Only the owner's code can lift the one that stayed. A skill that doesn't ship isn't offered.
+  const { env: credentials, code } = confirmation();
+  const env = { ...credentials, FACTORY_PROJECT_FILE: path };
+  const offer = (await setting(projectId, "explain", hardDeny, env)).questions;
+  assert.match(offer, /: skill:tdd\. To allow it, run .* 2$/);
+  const allow = () => start(["settings", "allow-questions", projectId, "2"], { env, terminal: true });
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','busy','ticket_with_review','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+  assert.match((await allow().ended).output, /ticket is still open/);
+  await within(projectId, "update public.items_projection set status='closed'");
+  await resetCodes(projectId);
+  const pending = allow();
+  pending.child.stdin.end(`${code()}\n`);
+  const answer = await pending.ended;
+  assert.ok(answer.ok, answer.output);
+  assert.match(answer.output, /for new tickets: skill:tdd\./);
+  assert.deepEqual((await read()).denied, ["extra_skill"]);
+  await run();
+  assert.deepEqual((await read()).denied, ["extra_skill"]);
 });
 
 test("questions survive a deferred update until a setup that no longer serves them", async (t) => {
@@ -3593,7 +3615,8 @@ test("only the owner's confirmed removal releases questions, once, for later tic
     ...defaults,
     pack: { common: { ...common, commonTools: [...common.commonTools, "new_tool"] }, presets },
   };
-  assert.equal(await questionOffer(db, login.value, projectId, changed, read), 1);
+  const offered = await questionOffer(db, login.value, projectId, changed, read);
+  assert.deepEqual(offered, { revision: 1, removals: [questionDeny] });
   assert.equal(await questionOffer(db, login.value, projectId, defaults, read), undefined);
   const commandId = "pack";
   assert.ok(validateCommandId(commandId));

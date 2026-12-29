@@ -827,11 +827,14 @@ test("the entry exposes the rules and no helper", async () => {
 test("allowing questions matches setup with the original defaults and the next project revision", () => {
   const deny = "policy.hard_deny";
   const tools = "session.tools";
+  const skills = "session.skills";
+  const removals = ["skill:tdd", "tool:pipeline_ask"];
   const installed = { ...BASE.pack, common: { ...COMMON_DEFAULTS, commonTools: ["other", "pipeline_ask"] } };
   for (const source of ["project", "user", "neither"]) {
-    const user = { revision: 3, values: source === "user" ? { [tools]: ["pipeline_ask"] } : {} };
+    const user = { revision: 3, values: source === "user" ? { [tools]: ["pipeline_ask"], [skills]: ["tdd"] } : {} };
     const values = {
-      [deny]: ["other", "tool:pipeline_ask"],
+      [deny]: ["other", ...removals],
+      [skills]: source === "project" ? ["tdd", "own"] : ["own"],
       [tools]: source === "project" ? ["pipeline_ask", "usage_get"] : ["usage_get"],
       "decide.thresholds.{kind}": { triage: 0.7 },
     };
@@ -839,7 +842,7 @@ test("allowing questions matches setup with the original defaults and the next p
     const before = mustResolve(withLayers(layers));
     const project = { revision: 5, values: { ...values, [deny]: ["other"] } };
     const { values: expected, provenance } = mustResolve(withLayers({ user, project }));
-    assert.deepEqual(resolveQuestionChange(before, layers, installed), {
+    assert.deepEqual(resolveQuestionChange(before, layers, installed, removals), {
       ok: true,
       value: { values: expected, provenance },
     });
@@ -847,17 +850,21 @@ test("allowing questions matches setup with the original defaults and the next p
 });
 
 test("a denial from the stored pack, the user or an installed preset still holds", () => {
-  const values = { "policy.hard_deny": ["tool:pipeline_ask"] };
+  const removals = ["tool:pipeline_ask"];
+  const values = { "policy.hard_deny": removals };
   const project = { revision: 2, values: { ...values, "policy.preset": "observe" as const } };
   const layers = { project, user: { revision: 1, values: {} } };
   const before = mustResolve(withLayers(layers));
   const common = { ...COMMON_DEFAULTS, hardDenyFloor: [...COMMON_DEFAULTS.hardDenyFloor, "tool:pipeline_ask"] };
   const fromPack = mustResolve(withPack({ common }));
-  assert.equal(resolveQuestionChange(fromPack, layers, BASE.pack).ok, false);
-  assert.equal(resolveQuestionChange(before, { project, user: { revision: 1, values } }, BASE.pack).ok, false);
+  assert.equal(resolveQuestionChange(fromPack, layers, BASE.pack, removals).ok, false);
+  assert.equal(
+    resolveQuestionChange(before, { project, user: { revision: 1, values } }, BASE.pack, removals).ok,
+    false,
+  );
   for (const id of ["observe", "supervised"]) {
     const presets = PRESETS.map((p) => (p.presetId === id ? { ...p, extraHardDeny: ["tool:pipeline_ask"] } : p));
-    assert.equal(resolveQuestionChange(before, layers, { ...BASE.pack, presets }).ok, false);
+    assert.equal(resolveQuestionChange(before, layers, { ...BASE.pack, presets }, removals).ok, false);
   }
 });
 

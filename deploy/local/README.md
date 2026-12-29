@@ -345,9 +345,9 @@ While the factory is being started, updated or backed up, `settings add` refuses
 
 If you lose the answer, repeat the same command with `--command-id <id>` to recover the receipt. A saved change needs no new code. If the change never committed, review it again and use a fresh code. Use `settings history` or `settings explain` in place of `settings add` and omit the path to inspect the setting.
 
-## Let agents ask you questions
+## Let agents ask you questions and use new skills
 
-A project that was set up before agents could ask needs this once. Use the owner's terminal login with the database running. Open tickets don't matter: they go on without questions, and new ones may ask.
+A project that was set up before agents could ask, or before the factory brought a skill along, needs this once. Use the owner's terminal login with the database running. The command names what it takes back. For questions open tickets don't matter: they go on without them, and new ones may ask. For a skill no ticket may be open. A skill that the project file denies stays denied.
 
 ```sh
 node deploy/local/factory.ts project settings allow-questions "$projectId" "$revision"
