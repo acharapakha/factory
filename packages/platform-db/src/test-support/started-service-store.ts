@@ -18,6 +18,7 @@ import { openRepositoriesFor } from "../repositories/activity.ts";
 import * as approvalSql from "../statements/approvals.ts";
 import * as assembliesSql from "../statements/assemblies.ts";
 import * as capacitySql from "../statements/capacity.ts";
+import * as channelSql from "../statements/channel.ts";
 import * as coreSql from "../statements/core.ts";
 import * as deliverySql from "../statements/delivery.ts";
 import * as effectsSql from "../statements/effects.ts";
@@ -26,8 +27,10 @@ import * as itemsSql from "../statements/items.ts";
 import * as lostSql from "../statements/lost-items.ts";
 import * as projectSql from "../statements/project-active.ts";
 import * as relaySql from "../statements/relay.ts";
+import * as remarksSql from "../statements/remarks.ts";
 import * as runSql from "../statements/runs.ts";
 import * as spendSql from "../statements/spend.ts";
+import * as talkSql from "../statements/talk.ts";
 import type { Statement } from "../statements.ts";
 import type { ProjectTx } from "../transaction.ts";
 
@@ -65,6 +68,8 @@ export function openMemoryProject(id: string = crypto.randomUUID()) {
     projectId: id,
     grants: new Map<string, number>(),
     intakes: new Map<string, IntakeRow>(),
+    items: new Map<string, Row>(),
+    traversalRuns: [] as Row[],
     runs: new Map<string, RunRow>(),
     receipts: new Map<string, CommandReceipt>(),
     outbox: [] as OutboxRow[],
@@ -189,6 +194,25 @@ function transaction(project: Project): ProjectTx {
           },
         ];
       }
+      case itemsSql.item: {
+        const item = project.items.get(String(first));
+        return item ? [item] : [];
+      }
+      case itemsSql.itemsOf:
+        return [...project.items.values()].filter(({ item_id }) => Array.isArray(first) && first.includes(item_id));
+      case itemsSql.traversalRuns:
+        return project.traversalRuns.filter(
+          ({ item_id, traversal_id }) =>
+            Array.isArray(first) &&
+            Array.isArray(second) &&
+            first.some((id, i) => id === item_id && second[i] === traversal_id),
+        );
+      case channelSql.sequence:
+        return [{ last: "0" }];
+      case remarksSql.writer:
+      case remarksSql.remarks:
+      case talkSql.questions:
+      case itemsSql.factTimes:
       case assembliesSql.lastReviews:
       case assembliesSql.workRuns:
       case coreSql.head:
@@ -203,8 +227,6 @@ function transaction(project: Project): ProjectTx {
       case itemsSql.anyShipment:
       case itemsSql.deliveryClaims:
       case itemsSql.stageTurns:
-      case itemsSql.item:
-      case itemsSql.itemsOf:
       case lostSql.missingWorkflows:
       case runSql.itemTurns:
       case runSql.itemUsage:

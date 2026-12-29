@@ -3,13 +3,15 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer, request } from "node:http";
 import { connect } from "node:net";
-import { validateLogicalTurn, validateProjectId } from "@acharapakha/factory-contracts";
+import { validateLogicalTurn, validateProjectId, validateWorkStatus } from "@acharapakha/factory-contracts";
+import { statusSentence } from "@acharapakha/factory-contracts/words";
 import { StorageRefusal } from "@acharapakha/factory-platform-db";
 import { aFence } from "@acharapakha/factory-testkit";
 import { liveAnswers, Refusal } from "../src/activities/host/index.ts";
 import { type HostQuestions, outputBuffer, serveHostQuestions } from "../src/api/index.ts";
 import { email, execution, fixtureHost, hash, scope } from "./host-fixture.ts";
-import { closeLiveOutputs, streamText } from "./live-output.ts";
+import { closeLiveOutputs, streamText, textTurn } from "./live-output.ts";
+import { Observer } from "./turn-observer.ts";
 
 const { fence } = execution;
 const key = randomBytes(32).toString("base64url");
@@ -140,6 +142,18 @@ async function observeText(messages: string[][], waitFor: number, provider?: str
   );
   const snapshot = () => buffer.read(scope.projectId, fence.runId, execution);
   return { ...f, snapshot, questions, ready: ready.promise };
+}
+
+function observeReports(messages: string[][]) {
+  const buffer = outputBuffer();
+  const ready = Promise.withResolvers<void>();
+  let received = 0;
+  const observer = new Observer(undefined, ({ output, logicalTurn, fence }) => {
+    if (!output) return;
+    buffer.publish({ ...output, logicalTurn, fence });
+    if (++received === messages.length) ready.resolve();
+  });
+  return { ...textTurn(messages, execution, observer), buffer, ready: ready.promise };
 }
 
 const timeout = 15_000;
@@ -776,6 +790,76 @@ describe("questions", () => {
       const { omitted, messages } = f.snapshot();
       if (!omitted) expect.unreachable();
       expect(messages.map((m) => m.text)).toStrictEqual(["0", "1", "2", "3", "4", "5", "6", "7"]);
+    },
+    timeout,
+  );
+
+  it(
+    "only the newest valid progress line of a live message changes now, even when estimates fall",
+    async () => {
+      const f = observeReports([
+        ["Progress: coding | 80% | 5 min"],
+        ["Checking again.\nProgress: reading | 70% | 10 min\nProgress: writing tests | 60% | 15 min\nMore text."],
+        [
+          [
+            "Progress: broken | 101% | 1 min",
+            "Progress: broken | 1% | 1441 min",
+            "Progress: broken | 1% | 3 min extra",
+            "Progress: a\u001bb | 1% | 3 min",
+            `Progress: ${"a".repeat(61)} | 1% | 2 min`,
+          ].join("\n"),
+        ],
+      ]);
+      const running = f.run();
+      await Promise.race([f.ready, running]);
+      f.finish();
+      expect((await running).variant).toBe("completed");
+      const report = f.buffer.report(execution);
+      if (!report) expect.unreachable();
+      const work = {
+        projectId: scope.projectId,
+        itemId: "item",
+        status: "running",
+        stage: { stageId: "implement", traversalSeq: 1, state: "running" },
+        tasks: {
+          variant: "known",
+          omitted: 0,
+          items: [
+            {
+              assignmentId: execution.logicalTurn.assignmentId,
+              state: "running",
+              run: { runId: fence.runId, phase: "in_turn" },
+            },
+          ],
+        },
+        openSteers: { variant: "unknown" },
+        spend: { variant: "unknown" },
+      };
+      if (!validateWorkStatus(work)) expect.unreachable();
+      const facts = { work, progress: {}, reason: {}, openApprovals: 0, reports: [report] };
+      const at = Date.parse(report.at);
+      const fresh = statusSentence(facts, at + 120_000);
+      expect(fresh.now).toBe(
+        "An agent is working on the change: writing tests, 60 % done, about 15 more minutes (said 2 min ago).",
+      );
+      expect(fresh.next).toBe(statusSentence({ ...facts, reports: [] }, at).next);
+      expect(statusSentence(facts, at + 720_000).now).toBe("An agent is working on the change: no report for 12 min.");
+      f.buffer.end(execution);
+      expect(f.buffer.report(execution)).toBeUndefined();
+    },
+    timeout,
+  );
+
+  it(
+    "a progress line containing a protected value never reaches the live report",
+    async () => {
+      const f = observeReports([["Progress: previous-bearer | 20% | 10 min"]]);
+      const running = f.run();
+      await Promise.race([f.ready, running]);
+      f.finish();
+      await expect(running).rejects.toMatchObject({ type: "turn_lost" });
+      expect(f.buffer.read(scope.projectId, fence.runId, execution).state).toBe("withheld");
+      expect(f.buffer.report(execution)).toBeUndefined();
     },
     timeout,
   );
