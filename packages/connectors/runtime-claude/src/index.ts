@@ -19,12 +19,14 @@ import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import {
   checkUrls,
   faultsOf,
+  findProgram,
   HostProblem,
   receiveToken,
   type ServerUrls,
   sameProgram,
 } from "@acharapakha/factory-platform/host-program";
 import {
+  type ProviderConnector,
   RuntimeFault,
   type RuntimeValues,
   type SessionHandle,
@@ -32,6 +34,7 @@ import {
   type SessionSpec,
   type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
+import { readModels } from "./models.ts";
 import { type Program, programReader } from "./program.ts";
 import { readQuota } from "./quota.ts";
 import { openSession } from "./session.ts";
@@ -212,3 +215,11 @@ export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
       }),
   };
 }
+
+export const claudeProvider: ProviderConnector<typeof claudeRuntime> = {
+  id: "claude",
+  title: "Claude",
+  find: (env) => findProgram("claude", env),
+  models: readModels,
+  open: claudeRuntime,
+};
