@@ -384,8 +384,7 @@ const refusals: Record<SetupRefused["code"], string> = {
   owner_proof: "This setting loosens a protection and needs the owner's proof. Setup doesn't support that yet.",
   unknown_work_type: "No shipped pack has this workType.",
   ticket_only: "Choose a ticket type for the project. You can select research when starting an individual ticket.",
-  needs_validator:
-    "This work type needs a validator whose report is stored for the later stages, and that isn't supported yet.",
+  cannot_run: "This workType can't run",
   repository_ids: "Two repository IDs differ only in upper and lower case.",
   model_profile: "The profile ID, its model or its effort isn't valid.",
 };
@@ -510,9 +509,9 @@ export function setupMessage(error: unknown): string {
     return error.message;
   if (error instanceof LoginError) return operatorError(error);
   if (error instanceof SetupRefused) {
-    const { code, line, workTypes } = error;
+    const { code, line, workTypes, why } = error;
     const usable = workTypes.length > 0 ? ` Use one of these: ${workTypes.join(", ")}.` : "";
-    return `${line === undefined ? "" : `Project file, line ${line}: `}${refusals[code]}${usable}`;
+    return `${line === undefined ? "" : `Project file, line ${line}: `}${refusals[code]}${why === undefined ? "" : `: ${why}.`}${usable}`;
   }
   if (error instanceof ProvisionError) return provisionMessage(error);
   if (error instanceof SetupStepFailed)
