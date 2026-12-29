@@ -22,13 +22,12 @@ import { checkStreamQuota } from "./stream-quota.ts";
 type Events = RuntimeEvent<ClaudeValues>[];
 const refusal = (reason: string) => (error: unknown) => error instanceof RuntimeFault && error.reason === reason;
 
-// Why: the port's own rules for every connector, over real processes and pipes. One checked installation serves
-// every case, so the check runs once.
+// Why: the port's own rules for every connector, over real processes and pipes.
 const shared = install();
-const checked = shared.probe().then(() => startedRef(shared));
+const reference = startedRef(shared);
 after(() => shared.dispose());
 workerRuntimeConformance("claude", async () => {
-  const ref = await checked;
+  const ref = await reference;
   shared.set({ scenario: "completed", text: DECEPTIVE_TEXT });
   const count = () => shared.launches().length;
   const opened = count();
@@ -59,7 +58,6 @@ async function startedRef(installed: Installed) {
 let fake: Installed;
 before(async () => {
   fake = install();
-  assert.equal((await fake.probe()).outcome, "isolated");
 });
 after(() => fake.dispose());
 afterEach(() => {
@@ -273,7 +271,7 @@ describe("a session that isn't the closed one asked for is stopped", () => {
       );
     });
 
-  // Why: a reviewer has fewer tools than were checked. It must get exactly those, and never one that wasn't checked.
+  // Why: a reviewer has fewer tools than were configured. It must get exactly those, and never one that wasn't configured.
   test("a session with fewer tools must name exactly those", async () => {
     const tools = TOOLS.slice(0, 1);
     const last = async (init: object) => (await play({ scenario: "override", init }, { ...fake.spec, tools })).at(-1);
@@ -552,7 +550,6 @@ describe("quota observations", () => {
   // Why: a warning informs scheduling of remaining allowance and reset time without interrupting an allowed turn.
   test("a warning records remaining percentage, UTC reset and configured account, and completes", async () => {
     const runtime = fake.open({ providerAccountRef: "claude-acct-1" });
-    assert.equal((await runtime.probe(await fake.request())).outcome, "isolated");
     fake.set(
       quotaTurn([
         rateLimit({
@@ -794,7 +791,7 @@ describe("quota observations", () => {
 });
 
 describe("the start", () => {
-  // Why: this is the whole list. An argument or a variable more could open a route that no check has seen.
+  // Why: this is the whole list. An argument or a variable more could open a route to the host.
   test("has exactly the closed arguments and the allowed variables, and the token in one private file", async () => {
     // Node hands this one to every child by itself.
     process.env.NODE_V8_COVERAGE = join(fake.root, "coverage");
@@ -869,17 +866,17 @@ describe("the start", () => {
     assert.match(lastLaunch().input, /Requests given up earlier: .*publicationSlot/);
   });
 
-  // Why: each of these would run something other than what was checked, or give the token away.
+  // Why: each of these would run something other than what was configured, or give the token away.
   const refused: readonly (readonly [string, Partial<SessionSpec<ClaudeValues>>, string])[] = [
-    ["another model", { profile: { model: "claude-opus-5-6", effort: "low" } }, "profile_not_checked"],
+    ["another model", { profile: { model: "claude-opus-5-6", effort: "low" } }, "profile_mismatch"],
     ["no rules", { prompt: " " }, "prompt_missing"],
     ["a gateway on another machine", { gatewayUrl: "https://example.com/mcp" }, "tool_server_url_invalid"],
     ["tools on another machine", { workspaceToolsUrl: "https://example.com/mcp" }, "tool_server_url_invalid"],
     ["a name that could lead elsewhere", { gatewayUrl: "http://localhost:1/mcp" }, "tool_server_url_invalid"],
     ["a login in an address", { gatewayUrl: "http://a:b@127.0.0.1/mcp" }, "tool_server_url_invalid"],
     ["an address with a variable", { gatewayUrl: "http://127.0.0.1/$HOME" }, "tool_server_url_invalid"],
-    ["a tool that was not checked", { tools: ["Read"] }, "tools_not_checked"],
-    ["a session without a tool", { tools: [] }, "tools_not_checked"],
+    ["a tool that was not configured", { tools: ["Read"] }, "tools_mismatch"],
+    ["a session without a tool", { tools: [] }, "tools_mismatch"],
   ];
   for (const [name, change, reason] of refused)
     test(`refuses ${name}`, async () => {
@@ -935,7 +932,6 @@ describe("the run folder", () => {
     for (const [runToken, detail] of answers) {
       const runtime: ClaudeRuntime = fake.open({ runToken });
       fake.set({ leaks: [] });
-      await runtime.probe(await fake.request());
       const events = await read(await runtime.start(fake.spec));
       assert.deepEqual(events, [{ type: "error", errorClass: "fatal", detail }]);
     }
@@ -992,17 +988,6 @@ describe("resume", () => {
     assert.throws(() => fake.runtime.sessionRef(nativeSessionId), refusal("session_unknown"));
     await assert.rejects(fake.runtime.resume({ ...ref, nativeSessionId }, fake.spec), refusal("session_unknown"));
     await assert.rejects(fake.open().resume(ref, fake.spec), refusal("session_unknown"));
-  });
-
-  test("needs a passed check too", async () => {
-    fake.set({ scenario: "completed", leaks: [] });
-    const ref = await startedRef(fake);
-    fake.set({ leaks: ["Read"] });
-    await fake.probe();
-    await assert.rejects(fake.runtime.resume(ref, fake.spec), refusal("check_missing"));
-    fake.set({ leaks: [] });
-    await fake.probe();
-    await (await fake.runtime.resume(ref, fake.spec)).close();
   });
 });
 

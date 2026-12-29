@@ -1,4 +1,4 @@
-// The installed program: which files it is, its version and its digest. A pass of the check holds for exactly these.
+// The installed program: which files it is, its version and its digest.
 
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";

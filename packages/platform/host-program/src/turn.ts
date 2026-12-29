@@ -219,7 +219,7 @@ class Turn<P, E> {
     let last: Ended = failure("transient", "reader_left");
     const late = setTimeout(() => void this.stop("turn_time").catch(() => {}), TURN_MS).unref();
     try {
-      // A fixed answer shape would add a tool that the check didn't see.
+      // A fixed answer shape would add a tool outside the configured list.
       if (input.outputSchema !== undefined) throw new HostProblem("fatal", "output_schema_unsupported");
       if (input.objective.text.trim() === "") throw new HostProblem("fatal", "objective_missing");
       const { program, running } = await this.#start(this.#plan.format(presentation(input)));

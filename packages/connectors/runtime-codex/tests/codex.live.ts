@@ -1,5 +1,4 @@
 // By hand only with `pnpm run live-codex`. Never run in CI. Uses the installed login and plan quota.
-// Check both the small model and the model automatic review selects. Each check can try its live turn twice.
 // The small model also works with full and reduced tool lists, stops and refuses a wrong token.
 // CODEX_PROGRAM selects a different installation.
 
@@ -24,15 +23,8 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { after, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { type CodexValues, codexRuntime, findCodexReviewer } from "@acharapakha/factory-connectors/runtime-codex";
-import {
-  type AssignmentId,
-  type AttemptId,
-  checkRules,
-  checkSessionProbeResult,
-  type ProjectId,
-  type RunId,
-} from "@acharapakha/factory-contracts";
+import { type CodexValues, codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
+import type { AssignmentId, AttemptId, ProjectId, RunId } from "@acharapakha/factory-contracts";
 import type { RuntimeEvent, SessionSpec } from "@acharapakha/factory-ports/worker-runtime";
 import { install } from "./fake.ts";
 
@@ -86,19 +78,13 @@ const server = createServer(async (request, response) => {
   response.end(JSON.stringify({ jsonrpc: "2.0", id, ...(result === undefined ? { error } : { result }) }));
 });
 
-test("the model chosen for automatic review passes the check", async () => {
-  const reviewer = await findCodexReviewer({ program: PROGRAM, tools });
-  assert.equal(reviewer.state, "ready", reviewer.state === "check_failed" ? reviewer.reason : reviewer.state);
-});
-
-/** Tells a change without opening the file. */
 const stamp = (path: string) => (existsSync(path) ? `${statSync(path).size} ${statSync(path).mtimeMs}` : "none");
 
-test("the installed program passes the check, works, stops and refuses a wrong token", async (t) => {
+test("the installed program works, stops and refuses a wrong token", async (t) => {
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   t.after(() => server.close());
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  for (const name of ["checks", "runs"]) mkdirSync(join(root, name), { mode: 0o700 });
+  mkdirSync(join(root, "runs"), { mode: 0o700 });
   const settings = join(homedir(), ".codex", "config.toml");
   const before = stamp(settings);
   let token = TOKEN;
@@ -106,7 +92,6 @@ test("the installed program passes the check, works, stops and refuses a wrong t
     program: PROGRAM,
     profile,
     tools,
-    checkFolder: join(root, "checks"),
     runToken: async () => token,
   });
   const projectId = "project-1" as ProjectId;
@@ -140,21 +125,6 @@ test("the installed program passes the check, works, stops and refuses a wrong t
     assert.equal(existsSync(spec.runDir), false);
     return events;
   };
-
-  const request = {
-    requestId: "live-1",
-    projectId,
-    profileId: "live",
-    probeGeneration: 1,
-    trigger: "probe_started" as const,
-    ...(await runtime.pins()),
-  };
-  const result = await runtime.probe(request);
-  t.diagnostic(`${request.cliVersion}: ${result.outcome}, control ${result.evidence?.positiveControl}`);
-  for (const [route, found] of Object.entries(result.evidence?.routeResults ?? {})) t.diagnostic(`${route}: ${found}`);
-  assert.equal(result.outcome, "isolated");
-  assert.deepEqual([...checkRules(result), ...checkSessionProbeResult(request, result)], []);
-  assert.deepEqual(readdirSync(join(root, "checks")), []);
 
   const first = await run("Call read_file once. Answer with the word it gives.");
   assert.deepEqual(first.at(-1), { type: "turn.completed", stopReason: "end" });
@@ -194,7 +164,6 @@ test("the installed program passes the check, works, stops and refuses a wrong t
 test("quota reads leave user commands and services alone", async (t) => {
   const copy = install();
   t.after(() => copy.dispose());
-  assert.equal((await copy.probe()).outcome, "isolated");
   const home = join(copy.home, ".codex");
   const marks = join(copy.root, "marks");
   mkdirSync(marks);

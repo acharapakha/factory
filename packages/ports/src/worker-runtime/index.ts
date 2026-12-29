@@ -107,7 +107,7 @@ export interface SessionSpec<V extends RuntimeValues> {
   readonly profile: SessionProfile;
   /** The original authority ceiling. */
   readonly ceiling: V["ref"];
-  /** The checked tools that this session gets, when it is not all of them. A name outside the checked list is refused. */
+  /** The configured tools that this session gets, when it is not all of them. A name outside the configured list is refused. */
   readonly tools?: readonly string[];
 }
 
@@ -203,7 +203,8 @@ export interface WorkerRuntime<V extends RuntimeValues> {
   readonly quietMs?: number;
   capabilities(): V["capabilities"];
   health(): Promise<RuntimeHealth>;
-  probe(input: V["probeInput"]): Promise<V["probeResult"]>;
+  /** Only runtimes that require a preflight check implement this. */
+  probe?(input: V["probeInput"]): Promise<V["probeResult"]>;
   /** Prepares a new session identity. Sends nothing to the model. */
   start(spec: SessionSpec<V>): Promise<SessionHandle<V>>;
   /**
