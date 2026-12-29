@@ -2,7 +2,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { dockerRuntime } from "@acharapakha/factory-connectors/container-docker";
@@ -167,7 +167,7 @@ export async function openSessionHost(
   lifetime?: AsyncDisposableStack,
   tracing?: ReturnType<typeof runnerTracing>,
 ) {
-  const { dataRoot, live, proxy, image, claudeProgram } = settings;
+  const { dataRoot, live, proxy, image, claudeProgram, ownRoot } = settings;
   const accountEmails = await readAccountEmails(settings.accountFile);
   const key = await runnerKey(live.keyFile);
   if (key.length < MIN_VALUE_BYTES) throw new Error(`${live.keyFile} must hold at least ${MIN_VALUE_BYTES} bytes`);
@@ -274,7 +274,7 @@ export async function openSessionHost(
       return { path: join(dataRoot, "sources", projectId, id), hosts: proxy?.hosts ?? [] };
     },
     skill: (id, digest) =>
-      readSkill(id, digest).catch((error: Error) => {
+      readSkill(id, digest, ownRoot ? pathToFileURL(join(ownRoot, "skills")) : undefined).catch((error: Error) => {
         // The host keeps the text of an error to itself.
         report(error.message);
         throw error;

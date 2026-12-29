@@ -513,6 +513,21 @@ test("native resume refuses a skill outside the manifest projection", () => {
   );
 });
 
+// Why: no release has the user's own skills, so a resumed run would be refused if they weren't handed over.
+test("own skills join the assembly unless denied, and native resume keeps those of the first one", () => {
+  const ownSkills = [component("skill", "mine", 40), component("skill", "taken", 41)];
+  const request = { ...input(), hardDeny: ["skill:taken"], ownSkills };
+  const original = assembled(request);
+  const [mine] = ownSkills;
+  assert.deepEqual(original.skillDigests, [mine?.digest]);
+  assert.deepEqual(
+    original.resolvedComponents.filter(({ kind }) => kind === "skill"),
+    [mine],
+  );
+  assert.deepEqual(assembled({ ...request, resumeFrom: original }), original);
+  refused({ ...request, ownSkills: [], resumeFrom: original }, "ceiling_mismatch");
+});
+
 // Why: filtering tools alone cannot guarantee an independent, read-only validator.
 test("validators require independent context and no write access", () => {
   const request = input();

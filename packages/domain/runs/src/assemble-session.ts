@@ -60,6 +60,8 @@ export interface AssemblyInput {
   /** The effective hard-deny set, including the policy floor. */
   readonly hardDeny: readonly string[];
   readonly toolEntries: readonly ToolCatalogueEntry[];
+  /** The user's own skills, which no release has. For a resumed session those of its first assembly. */
+  readonly ownSkills?: readonly ComponentRef[];
   readonly revokedDigests: readonly string[];
   /** Restrictions pinned at stage entry and those in force for the session both apply. */
   readonly binding?: SettingsValues["project.bindings.{role}"][string];
@@ -287,6 +289,8 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
     else if (matches.length > 1) errors.push({ rejected: "invalid_manifest" });
     else skills.push(match);
   }
+  const { ownSkills = [] } = input;
+  skills.push(...ownSkills.filter(({ family }) => !denied.has(`skill:${family}`)));
 
   function exceedsCeilings(entry: ToolCatalogueEntry): boolean {
     if (role.writeAccess === "none" && (entry.name.startsWith("propose_") || entry.effects.length > 0)) return true;
@@ -361,7 +365,7 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
     return err([{ rejected: "invalid_assembly" }]);
   }
   if (resumeFrom === undefined) return ok({ ...candidate, contractVersions: { ...candidate.contractVersions } });
-  const projection = [...runtime, ...manifest.skills, ...manifest.tools];
+  const projection = [...runtime, ...manifest.skills, ...ownSkills, ...manifest.tools];
   return withinOriginal(candidate, resumeFrom, projection, exceedsCeilings, entries, input)
     ? ok(resumeFrom)
     : err([{ rejected: "ceiling_mismatch" }]);

@@ -29,6 +29,7 @@ imports:
   - platform-db
   - platform-own
   - platform-packs
+  - platform-skills
   - platform-temporal
   - ports/artifact-store
   - ports/code-host
@@ -59,7 +60,7 @@ Owns the process of the control worker: its settings, its connections, and the b
 | `FACTORY_INSTANCE_ID`, `FACTORY_WORKFLOW_BUILD`, `FACTORY_SANDBOX_IMAGE` | As the project was set up. Another build or image is refused                                                                        |
 | `FACTORY_CRITICAL_PATHS`                                                 | A JSON list of path patterns whose change is critical (`project_path`). Default none                                                |
 | `FACTORY_HELPERS`                                                        | Optional. `on` lets the agent that writes a change split it among helpers. The launcher sets it from `helpers` in the project file  |
-| `FACTORY_OWN_ROOT`                                                       | Optional. The user's own folder, whose instructions are added to the rules of a run. The launcher sets it to `own` in its home      |
+| `FACTORY_OWN_ROOT`                                                       | Optional. The user's own folder, whose instructions and skills are added to a run. The launcher sets it to `own` in its home        |
 | `FACTORY_SCANNER`                                                        | The runner's program for checking joined changes, pull request text and failed check logs for secrets                               |
 | `FACTORY_ACCOUNT_FILE`                                                   | Place of the runner's file of known account addresses, looked for in pull request text and check logs. The file may be missing      |
 | `FACTORY_PASSTHROUGH`                                                    | `false` (the default) or the ID of the worker's project. With `false` an approval that a program gave no longer lets a step be sent |
@@ -70,6 +71,8 @@ Owns the process of the control worker: its settings, its connections, and the b
 - `src/bindings/service.ts` puts everything together. `serve(config, report, outside)` takes another code host for a test on this machine.
 - While serving the project, the worker inspects stage turns once a minute independently of the relay. It uses workflow history, checks the host marker and asks the broker to probe outstanding operations. It reports lost items for owner cancellation and retries failed inspections.
 - `src/bindings/activities.ts` lists the control activities, and every activity the workflows call on this queue. **While a called activity has no entry, the worker refuses to start** and names it, because its caller would wait for ever. `tests/activities.test.ts` compares the list with the features' charters. The worker serves the GitHub read step. It judges local reports. Migrations get a final refusal.
+- For each new session the worker reads the skills in `skills/` of the user's own folder.
+  Its log says in one sentence which skill can't be used and why, and which one a run goes on without because a deny names it.
 - `src/bindings/check-log.ts` binds the scanner to the code host's check logs, which GitHub's entry reads on github.com only. Each read looks for the addresses that are in the account file then. A failed scan withholds the extract. A scanned extract is always untrusted and is sensitive unless two reads prove the repository public. The broker supplies the first read for a refused merge. The second comes with the log.
 - For a repair, `check-log.ts` reads the accepted commit and its first parent again, looking past failures that predate the change. It checks visibility through `liveFacts` before requesting the log. Only a scanned finding for a repeated failure can start work. A sensitive extract stays in the activity. The check name always carries its untrusted source.
 - `src/bindings/ci-return.ts` matches the denied merge to the completed writer before reading the log and again under lock. Only the scanned extract goes in the project file store. The desk registers it with its labels when the return commits.
