@@ -391,7 +391,10 @@ describe("ship storage", () => {
     const landPush = () => {
       ref = tip.head;
     };
-    return { host, sent, land, landPush, checks, pull };
+    const landMerge = () => {
+      isMerged = true;
+    };
+    return { host, sent, land, landPush, landMerge, checks, pull };
   }
 
   function shipSource(branch: string, tip: Tip): ShipSource {
@@ -519,6 +522,9 @@ describe("ship storage", () => {
         "found-twice",
         "found-late",
         "found-unsure",
+        "round-absent-merge",
+        "round-refused-pr",
+        "round-queued-merge",
         "questions-only",
         "changed-tools",
       ])
@@ -577,7 +583,7 @@ describe("ship storage", () => {
       { scope: { projectId: service.projectId }, applyPoint: "next_session" },
       initial,
     );
-    const { host, sent, land, landPush, checks, pull } = fakeHost(branch, tip, lateMerge, lookup?.pushed);
+    const { host, sent, land, landPush, landMerge, checks, pull } = fakeHost(branch, tip, lateMerge, lookup?.pushed);
     // Runs after a commit of the broker, where a crash or another writer can come in between.
     // `body` stands in for an operation record that no longer decodes.
     // `waited` moves the clock of the broker on. `access` is what the rules say.
@@ -792,6 +798,7 @@ describe("ship storage", () => {
         appear,
         db,
         landPush,
+        landMerge,
         after,
         approvalId,
         approve,
@@ -1966,6 +1973,156 @@ describe("ship storage", () => {
       );
     return { ...f, look, before: sent, settle, uses };
   }
+  const roundProbe = (f: Awaited<ReturnType<typeof factory>>, stepId: string, operationId = f.operationId) =>
+    f.broker["effect.settleRound.v1"]({ operationId, scope: f.proposal.scope, stepId });
+
+  async function nextRound(f: Awaited<ReturnType<typeof factory>>) {
+    const {
+      service,
+      request: { itemId },
+    } = f;
+    // The seeded item is already in ship. Give it the delivery turn that stage entry must release.
+    await asOperator(
+      `insert into public.stage_turns
+       select $1,$2,'pass','delivery',coalesce(max(sequence),0)+1,false,true,now(),'claim',now(),null from public.stage_turns`,
+      [service.projectId, itemId],
+    );
+    const pipeline = pipelineActivities({
+      context: service,
+      producer: control,
+      servingBuild: "test",
+      closeApprovals: (id) => closeItemApprovals(service, id),
+    });
+    const enteredStage = { stageId: "implement", traversalId: "next-round", turnKind: "agent" } as const;
+    expect(
+      await pipeline["pipeline.recordTransition.v1"]({
+        projectId: service.projectId,
+        itemId,
+        workflowId: `wi/${itemId}`,
+        effectSeq: 1,
+        fromState: "running",
+        toState: "running",
+        expectedRevision: 1,
+        causation: { variant: "root", correlationId: "next-round" },
+        enteredStage,
+      }),
+    ).toMatchObject({ revision: 2 });
+    const item = await readTogether(service, (read) => read.item(itemId));
+    expect(item?.route.at(-1)).toMatchObject({ stageId: enteredStage.stageId, traversalId: enteredStage.traversalId });
+  }
+
+  it("a proved absent merge closes its approval and lets the item enter its next round", async () => {
+    const f = await unsent("round-absent-merge", "merge");
+    expect((await readApproval(f.service, f.approvalId))?.state.tag).toBe("approved");
+    f.after.waited = 6 * MINUTE;
+    expect(await roundProbe(f, "merge")).toMatchObject({ variant: "absent", authoritative: true });
+    expect((await f.operation()).state).toBe("abandoned");
+    expect((await readApproval(f.service, f.approvalId))?.state.tag).toBe("voided");
+    expect(f.sent).toStrictEqual(["push", "pr"]);
+    await nextRound(f);
+  });
+
+  it("a recovered push with a refused PR closes its approval and lets the item enter its next round", async () => {
+    const f = await factory("round-refused-pr");
+    const plan = await f.gate["gate.planPublication.v1"](f.request);
+    if (plan.variant !== "planned") expect.unreachable();
+    const { proposal } = plan.plan;
+    const { operationId } = await f.broker["effect.propose.v1"](proposal);
+    if (!operationId) expect.unreachable();
+    const asked = await f.gate["gate.assess.v1"]({
+      gateKind: "ship",
+      scope: proposal.scope,
+      operationKey: proposal.operationKey,
+    });
+    if (asked.variant !== "owner_required") expect.unreachable();
+    const { approvalId } = asked.approvalScope;
+    await f.approve(asked);
+    const send = f.host.pushBranch;
+    f.host.pushBranch = async (input) => {
+      await send(input);
+      throw new Error("connection reset");
+    };
+    expect(await f.dispatch("push", asked, operationId)).toMatchObject({ receiptState: "uncertain" });
+    expect(await roundProbe(f, "push", operationId)).toMatchObject({ variant: "present_matching" });
+    expect((await readApproval(f.service, approvalId))?.state.tag).toBe("approved");
+    f.after.access = "acl_deny";
+    expect(await f.dispatch("pr", asked, operationId)).toMatchObject({
+      receiptState: "denied",
+      recoveryRef: "access_withdrawn",
+    });
+    const effect = await readTogether(f.service, (read) => read.effect(operationId));
+    expect(effect?.state).toBe("abandoned");
+    expect((await readApproval(f.service, approvalId))?.state.tag).toBe("voided");
+    expect(f.sent).toStrictEqual(["push"]);
+    await nextRound(f);
+  });
+
+  it("a queued merge with a stored absence stays open and completes when the queue merges it", async () => {
+    const f = await factory("round-queued-merge");
+    await shipToMerge(f);
+    const entry = {
+      id: "entry",
+      state: "queued",
+      position: 1,
+      enqueuedAt: checkedAt,
+      headSha: head,
+      groupBaseSha: null,
+      groupHeadSha: null,
+    } as const;
+    let status: "not_queued" | "waiting" | "merged" = "not_queued";
+    const readQueue = f.host.readQueue;
+    f.host.readQueue = async (target) => {
+      const read = await readQueue(target);
+      if (!read.ok) return read;
+      const { current } = read.value;
+      const observed =
+        status === "waiting"
+          ? { ...current, status, entry }
+          : status === "merged"
+            ? { ...current, status, mergeCommitSha: merged }
+            : current;
+      return { ok: true, value: { ...read.value, enabled: true, current: observed } };
+    };
+    const enqueued = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<typeof entry>();
+    f.host.enqueuePr = async () => {
+      status = "waiting";
+      enqueued.resolve();
+      return { ok: true, value: await reply.promise };
+    };
+    const sending = f.dispatch("merge");
+    cleanups.push(async () => {
+      reply.resolve(entry);
+      await sending;
+    });
+    await Promise.race([
+      enqueued.promise,
+      sending.then(() => expect.unreachable("the host did not receive the enqueue")),
+    ]);
+    f.after.waited = 6 * MINUTE;
+    const {
+      operationId,
+      proposal: { scope },
+    } = f;
+    expect(
+      await f.broker["effect.probe.v1"]({ operationId, scope, stepId: "merge", from: "reconciling" }),
+    ).toMatchObject({ variant: "absent", authoritative: true });
+    // The host's answer reaches the broker too late to settle the released invocation.
+    reply.resolve(entry);
+    await sending;
+    const approved = (await readApproval(f.service, f.approvalId))?.state;
+    expect(approved?.tag).toBe("approved");
+    expect(await roundProbe(f, "merge")).toMatchObject({ retryable: true });
+    expect((await f.operation()).state).toBe("in_progress");
+    expect((await readApproval(f.service, f.approvalId))?.state).toStrictEqual(approved);
+
+    status = "merged";
+    f.landMerge();
+    expect(await roundProbe(f, "merge")).toMatchObject({ variant: "present_matching" });
+    expect(await f.operation()).toMatchObject({ state: "complete", completion: { mergedRevision: merged } });
+    expect(f.sent).toStrictEqual(["push", "pr"]);
+  });
+
   const spent = (count: number) => Array.from({ length: count }, () => "consumed");
 
   // Nothing left the worker, so the host has nothing to find. Only stored rows can tell that from a lost answer: the use

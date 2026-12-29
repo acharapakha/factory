@@ -136,12 +136,6 @@ describe("auto start", () => {
     expect(lines).toStrictEqual([refused(first, "malformed_payload"), started("EX-2")]);
   });
 
-  // Why: finished work that waits behind untouched tickets clashes again.
-  it("a ticket whose finished change clashed starts before the others of its priority, but after a more urgent one", async () => {
-    const { events } = await run("clashed");
-    expect(events).toStrictEqual(["minute", "queue", "submit EX-3", "submit EX-1", ...end]);
-  });
-
   it("a ticket with an open dependency is not started", async () => {
     const { events, lines } = await run("blocked");
     expect(events).toStrictEqual(["minute", "queue", "submit EX-2", ...end]);

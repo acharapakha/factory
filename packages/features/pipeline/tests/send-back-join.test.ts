@@ -1,6 +1,6 @@
 // What the owner says about a change whose target branch moves or whose runtime is revoked.
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { ReleaseRevoked } from "@acharapakha/factory-contracts";
 import { approvalPending, approve, codeHost, restless, sendBack } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -16,10 +16,10 @@ const revocation: ReleaseRevoked = {
 
 describe("the owner's no beside a join and a revoked runtime", () => {
   let lab: Lab;
-  beforeAll(async () => {
-    lab = await Lab.open();
+  beforeEach(async () => {
+    lab = await Lab.legacy();
   });
-  afterAll(() => lab.env.teardown());
+  afterEach(() => lab.env.teardown());
 
   const { entry, stagePlans } = shippedType("ticket-first");
   const given = { stagePlans, workDefinition: entry.definition };

@@ -16,6 +16,7 @@ import type { OperationDecisionRequest } from "../types/pipeline/OperationDecisi
 import type { OwnerCommand } from "../types/pipeline/OwnerCommand.ts";
 import type { OwnerCommandDisposition } from "../types/pipeline/OwnerCommandDisposition.ts";
 import type { PipelineApprovalResolved } from "../types/pipeline/PipelineApprovalResolved.ts";
+import type { RoundState } from "../types/pipeline/RoundState.ts";
 import type { RunWaitSignal } from "../types/pipeline/RunWaitSignal.ts";
 import type { SpawnRequestedSignal } from "../types/pipeline/SpawnRequestedSignal.ts";
 import type { StageAssessment } from "../types/pipeline/StageAssessment.ts";
@@ -52,6 +53,7 @@ export declare const validateOperationDecisionRequest: Validator<OperationDecisi
 export declare const validateOwnerCommand: Validator<OwnerCommand>;
 export declare const validateOwnerCommandDisposition: Validator<OwnerCommandDisposition>;
 export declare const validatePipelineApprovalResolved: Validator<PipelineApprovalResolved>;
+export declare const validateRoundState: Validator<RoundState>;
 export declare const validateRunWaitSignal: Validator<RunWaitSignal>;
 export declare const validateSpawnRequestedSignal: Validator<SpawnRequestedSignal>;
 export declare const validateStageAssessment: Validator<StageAssessment>;

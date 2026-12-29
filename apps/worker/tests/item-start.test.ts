@@ -62,6 +62,9 @@ describe("item start", () => {
     let denial: string | undefined;
     let readable = false;
     let broken = false;
+    let restoreOnRestart = false;
+    const accessRounds: string[] = [];
+    let countAccessRounds = false;
     let copies = 0;
     let waiting = Promise.withResolvers<string>();
     let credentialReads = 0;
@@ -111,10 +114,15 @@ describe("item start", () => {
       producer: actor,
       servingBuild: "test",
       closeApprovals: async () => {},
+      refresh: async () => ({ repository: "repo-1", baseRevision: base }),
     });
     const bound: ImplementedActivity[] = [
       // Every observation uses a fresh GitHub reader.
       implementActivity("humanDesk.openStep.v1", async (input) => {
+        if (countAccessRounds) {
+          accessRounds.push(input.stepId);
+          if (accessRounds.length === 2) denial = undefined;
+        }
         if (broken) throw new ActivityContractError("invalid_request", "humanDesk.openStep.v1", []);
         return desk["humanDesk.openStep.v1"](input);
       }),
@@ -125,6 +133,10 @@ describe("item start", () => {
       }),
       ...steps,
       implementActivity("intake.dismissAdmission.v1", intake["intake.dismissAdmission.v1"]),
+      implementActivity("pipeline.readRound.v1", async (input) => {
+        if (restoreOnRestart) denial = undefined;
+        return pipeline["pipeline.readRound.v1"](input);
+      }),
       implementActivity("intake.prepareAdmission.v1", intake["intake.prepareAdmission.v1"]),
       implementActivity("pipeline.recordTransition.v1", pipeline["pipeline.recordTransition.v1"]),
       implementActivity("pipeline.takeTurn.v1", pipeline["pipeline.takeTurn.v1"]),
@@ -273,18 +285,38 @@ describe("item start", () => {
     if ((await readItemIntake(context, held))?.record.disposition !== "admitted") expect.unreachable();
 
     denial = "auth_failed";
+    countAccessRounds = true;
+    working = Promise.withResolvers<void>();
     const again = await next("again");
+    await env.sleep("2m");
+    expect(accessRounds).toHaveLength(2);
+    expect(new Set(accessRounds).size).toBe(2);
+    countAccessRounds = false;
+    await env.skipUntil(working.promise);
+    expect((await readItemIntake(context, again))?.record.disposition).toBe("admitted");
+    expect<unknown>(copies).toBe(8);
+    expect(await step(again)).toStrictEqual([
+      { state: "done", waiter: "done" },
+      { state: "done", waiter: "done" },
+    ]);
+    expect(await relay()).toBe("delivered");
+    expect(await relay()).toBe("delivered");
+    await cancel("end-again", again);
     await result(again);
-    if ((await readItemIntake(context, again))?.record.rejectionRef !== "access_lost_again") expect.unreachable();
-    expect<unknown>(copies).toBe(6);
-    await relay(); // Closing signal to the already finished item.
 
+    restoreOnRestart = true;
     broken = true;
+    denial = "auth_failed";
+    working = Promise.withResolvers<void>();
     const failed = await next("broken");
-    await expect(result(failed)).rejects.toThrow();
-    if ((await readItemIntake(context, failed))?.record.disposition !== "dismissed") expect.unreachable();
+    await env.skipUntil(working.promise);
+    expect((await readItemIntake(context, failed))?.record.disposition).toBe("admitted");
+    await cancel("end-broken", failed);
+    await result(failed);
     expect(await step(failed)).toStrictEqual([{ state: "cancelled", waiter: "cancelled" }]);
 
+    restoreOnRestart = false;
+    denial = "auth_failed";
     broken = false;
     readable = false;
     waiting = Promise.withResolvers<string>();

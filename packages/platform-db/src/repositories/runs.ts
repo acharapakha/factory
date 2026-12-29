@@ -261,8 +261,10 @@ export async function reserved(
 async function take(tx: Tx, request: C.TurnReservationRequest, runs: RecoveryRules, journal?: C.JournalRef) {
   const { projectId, assignmentId, adoption, fence } = request;
   const current = await assertFence(tx, fence);
+  if (current.ended) superseded("the run has ended");
   if (!adoption) {
     if (!(await tx.query(sql.eligible, ...execution(fence), assignmentId))[0]) superseded();
+    await tx.query(sql.releaseEndedTurn, assignmentId);
     const [logicalTurnSeq] = await tx.query(
       sql.reserve,
       projectId,

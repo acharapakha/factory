@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { DelegationNext, DelegationProgress } from "@acharapakha/factory-contracts";
 import { aFence } from "@acharapakha/factory-testkit";
 import { ApplicationFailure } from "@temporalio/workflow";
@@ -50,11 +50,11 @@ async function current(item: Item, helper: boolean) {
 }
 
 describe("delegation", () => {
-  beforeAll(async () => {
-    lab = await Lab.open();
+  beforeEach(async () => {
+    lab = await Lab.legacy();
   });
 
-  afterAll(() => lab.env.teardown());
+  afterEach(() => lab.env.teardown());
 
   // A failed part skips its dependent. The next independent part and the next round still belong to this pass.
   it("parts run in order, and a refusal leaves one last writer before review", async () => {
@@ -363,10 +363,10 @@ describe("delegation", () => {
   // Why: a question that is open until the stage ends leaves no time to use its answer.
   it("each run of a timed stage learns when its question has to end, and an untimed one has no such end", async () => {
     await lab.item(given, { [advance]: async () => done }, async (item) => {
-      const beforeAll = await lab.env.currentTimeMs();
+      const beforeEach = await lab.env.currentTimeMs();
       await item.result();
       const [writer, review] = await item.runStarts();
-      const ends = Date.parse(writer?.askUntil ?? "") - beforeAll;
+      const ends = Date.parse(writer?.askUntil ?? "") - beforeEach;
       // The stage has an hour, and a quarter of it stays for the work.
       if (!(ends >= 45 * 60_000 && ends < 50 * 60_000)) expect.unreachable(String(ends));
       if (review?.askUntil !== undefined) expect.unreachable();

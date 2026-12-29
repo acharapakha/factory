@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { StepDispatchRequest, StepDisposition } from "@acharapakha/factory-contracts";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
-import { operationTransition } from "@acharapakha/factory-domain/effects";
+import { operationTransition, partialState } from "@acharapakha/factory-domain/effects";
 import {
   BASE_MOVED,
   baseMoved,
@@ -38,6 +38,7 @@ import {
   waitingFor,
 } from "./authority.ts";
 import { bindingOf, snapshotOf, sourceProblem } from "./facts.ts";
+import { closeShipment } from "./probe.ts";
 import { answered, move, operation, Refusal, receipt, required, step } from "./records.ts";
 import type {
   Attempt,
@@ -511,6 +512,18 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
     const own =
       op.approvalId === request.approval?.approvalId &&
       op.attempts.at(-1)?.request.dispatchAttemptId === request.dispatchAttemptId;
+    // A definitive pre-send refusal can close a partial shipment only for its own approval, with no earlier call in doubt.
+    if (
+      own &&
+      "receiptState" in reserved &&
+      reserved.receiptState === "denied" &&
+      (op.plan.tag === "in_progress" || op.plan.tag === "needs_owner") &&
+      (step(op, stepId).action === "open_pr" || step(op, stepId).action === "update_pr") &&
+      !partialState(op.plan.steps).unresolved.length &&
+      receipt(op, stepId).attempts === 0 &&
+      !op.attempts.some((a) => a.request.stepId === stepId && (a.receipt || a.check?.result === "allowed"))
+    )
+      await closeShipment(tx, op, request.dispatchAttemptId);
     return {
       reserved,
       queue:

@@ -5,6 +5,25 @@ import { closeLiveProjects, openProject, startRun } from "./live-run.ts";
 describe("ended turns", () => {
   afterEach(closeLiveProjects);
 
+  it("a replacement reserves the next turn after the previous run ends", async () => {
+    const project = await openProject();
+    const { context, asOwner } = project;
+    const first = await startRun(project, "first");
+    const sameTicket = { item: "first", assignment: "first" };
+    await expect(startRun(project, "competing", sameTicket)).rejects.toThrow(/turn_already_reserved/);
+    await asOwner("update public.run_fences set run_state=$2 where run_id=$1", [
+      first.runId,
+      JSON.stringify({ runId: first.runId, tag: "failed", reason: "recovery_exhausted" }),
+    ]);
+    const next = await startRun(project, "next", sameTicket);
+    expect(next.logicalTurn.logicalTurnSeq - first.logicalTurn.logicalTurnSeq).toBe(1);
+    expect((await readRunState(context, first.runId))?.turn).toBeNull();
+    expect((await readRunState(context, next.runId))?.turn).toStrictEqual({
+      logicalTurn: next.logicalTurn,
+      fence: next.fence,
+    });
+  });
+
   // A run can store its failure and die before giving back the turn. Its stage can already be gone.
   for (const active of [true, false])
     it(`a closed run gives back its turn with a ${active ? "held" : "released"} claim`, async () => {

@@ -27,6 +27,7 @@ import {
   recordStageFinal,
   recoverStageTurns,
   relayOnce,
+  reserveTurn,
   stageDelegation,
   TransactionError,
 } from "../src/index.ts";
@@ -417,6 +418,43 @@ describe("activity", () => {
   afterEach(() => {
     jest.useRealTimers();
     mock.restore();
+  });
+
+  it("a new run can reserve only after the previous holder has ended", async () => {
+    const fence = aFence({ runId: "next" });
+    const { assignmentId } = aLogicalTurn();
+    let tag = "stopped";
+    let reserved = true;
+    const ctx = await session((sql, params) => {
+      if (sql.includes("from public.run_fences") && sql.endsWith("for share"))
+        return [
+          {
+            run_id: fence.runId,
+            generation: String(fence.generation),
+            attempt_id: fence.attemptId,
+            prior_attempt_id: fence.attemptId,
+            reason: "new_attempt",
+            terminal: false,
+            run_state: { tag: "idle", runId: fence.runId },
+          },
+        ];
+      if (sql.includes("join public.assembly_results")) return [{}];
+      if (sql.includes("update public.turns") && params[0] === assignmentId) {
+        if (sql.includes(`'${tag}'`)) reserved = false;
+        return [];
+      }
+      if (sql.includes("insert into public.turns")) return reserved ? [] : [{ logical_turn_seq: "2" }];
+      return [];
+    });
+    const reserve = () =>
+      reserveTurn(ctx, { projectId: ctx.projectId, assignmentId, fence, requestId: "next" }, testRunRules);
+    await expect(reserve()).rejects.toThrow(/turn_already_reserved/);
+    for (tag of ["completed", "cancelled", "superseded", "failed"]) {
+      reserved = true;
+      expect(await reserve()).toStrictEqual(
+        aLogicalTurn({ projectId: ctx.projectId, assignmentId, logicalTurnSeq: 2 }),
+      );
+    }
   });
 
   it("a tracker queue conflict without a switch-off record fails reconciliation", async () => {

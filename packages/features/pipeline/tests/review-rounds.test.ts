@@ -1,6 +1,6 @@
 // A change that is reviewed, and then joined with a target branch that moved or sent back by the owner.
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";
 import { approvalPending, approve, restless, sendBack } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -8,10 +8,10 @@ import { approvalScope, type Item, Lab, PROJECT, shippedType, stage, task } from
 
 describe("the shipped type with a review, beside a join and a return", () => {
   let lab: Lab;
-  beforeAll(async () => {
-    lab = await Lab.open();
+  beforeEach(async () => {
+    lab = await Lab.legacy();
   });
-  afterAll(() => lab.env.teardown());
+  afterEach(() => lab.env.teardown());
 
   const { entry, stagePlans } = shippedType("ticket-with-review");
   const reviewed = (profile = "default") => ({

@@ -218,7 +218,9 @@ function reviewRules(role: RoleDefinition, { workspace, review, objections }: Re
             "The change is big, so another reviewer judges at the same time whether it is correct. Your task is its security and design: input from outside is checked, no secret or private text gets out, no guard gets weaker, each part is in the right place, and nothing is there that the ticket doesn't need.",
           ]
         : []),
-    `The commit under review is ${head}. It was made on ${base}. Use read_file and search to inspect files.`,
+    review.previousMirror
+      ? `Judge commit ${head}. Review the changes since the last reviewed commit ${base}. Use read_file and search to inspect files.`
+      : `The commit under review is ${head}. It was made on ${base}. Use read_file and search to inspect files.`,
     "The run tool accepts only these commands. Replace PATH with one literal path, including spaces, without adding quotes.",
     `git diff ${base} ${head}`,
     `git diff --stat ${base} ${head}`,
@@ -638,6 +640,8 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
             ? reviewRules(role, reviewed)
             : rulesFor(itemId, role, workType, workspace, canAsk, launchDelegation, secondWriter && stageId),
   };
+  if (stage.round?.traversalId === traversalId)
+    content.rules = `Previous round ended with ${stage.round.reason}.\n${content.rules}`;
   const text = await ownText(host, request, {
     roleId: role.roleId,
     stageId,

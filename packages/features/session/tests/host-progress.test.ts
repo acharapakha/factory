@@ -552,6 +552,11 @@ describe("host progress", () => {
         },
         open: () => expect.unreachable("nothing is reproduced"),
       };
+      let saved: { baseRevision: string; headRevision: string; mirror: string } | undefined;
+      if (mode === "clash")
+        f.options.stage = async (_id, { baseRevision, headRevision }, _diff, mirror) => {
+          saved = { baseRevision, headRevision, mirror };
+        };
       const host = await f.open();
       const { earlierChangeResult } = await host.ready();
       const used = mode === "clash" || mode === "no clash" || mode === "objected";
@@ -573,7 +578,21 @@ describe("host progress", () => {
       expect(refused).toStrictEqual(
         mode === "unusable" ? ["The earlier change was not applied: patch does not apply"] : [],
       );
-      await host.run(execution);
+      if (mode === "clash") {
+        writeFileSync(path("file"), "theirs and mine\n");
+        git(f.workspace, "add", ".");
+        git(f.workspace, "commit", "-qm", "resolve");
+        f.state.head = git(f.workspace, "rev-parse", "HEAD");
+      }
+      const result = await host.run(execution);
+      if (mode === "clash") {
+        expect(result.wipCommit).toBe(f.state.head);
+        await host.end();
+        if (!saved) expect.unreachable("The resolved change was not staged");
+        expect(saved.baseRevision).toBe(target);
+        expect(f.state.head).toBe(saved.headRevision);
+        expect(git(saved.mirror, "show", `${saved.headRevision}:file`)).toBe("theirs and mine");
+      }
       const objective = f.inputs[0]?.objective.text ?? "";
       if (!used) expect(objective).toBe(text.objective);
       else if (mode === "objected") {
@@ -622,4 +641,35 @@ describe("host progress", () => {
       if (!(journal.variant === "found" && journal.loss?.reason === reason)) expect.unreachable();
       if (!f.steps.includes("workspace")) expect.unreachable();
     }, 5000);
+
+  it("review compares against the last reviewed commit while checked out at the new head", async () => {
+    const f = watching();
+    const { git, source, baseRevision } = repository(f, "review");
+    const previousMirror = `journal-${"4".repeat(64)}`;
+    writeFileSync(join(source, "file"), "first pass");
+    git(source, "commit", "-qam", "first pass");
+    const previous = git(source, "rev-parse", "HEAD");
+    git(source, "clone", "--bare", "-q", source, join(f.root, `${previousMirror}.git`));
+    git(source, "reset", "--hard", baseRevision);
+    writeFileSync(join(source, "file"), "first pass");
+    writeFileSync(join(source, "correction"), "second pass");
+    git(source, "add", ".");
+    git(source, "commit", "-qm", "resolved");
+    const head = git(source, "rev-parse", "HEAD");
+    delete f.launch.writer;
+    f.state.head = head;
+    f.launch.workspace = { repository: "repo", baseRevision: head };
+    f.launch.review = {
+      baseRevision: previous,
+      previousMirror,
+      diffDigest: hash("diff"),
+      journalId: `journal-${"3".repeat(64)}`,
+    };
+    const host = await f.open();
+    await host.ready();
+    expect(existsSync(join(f.workspace, ".git", "objects", previous.slice(0, 2), previous.slice(2)))).toBe(true);
+    expect(git(f.workspace, "rev-parse", "HEAD")).toBe(head);
+    expect(git(f.workspace, "diff", "--name-only", previous, "HEAD")).toBe("correction");
+    await host.end();
+  });
 });

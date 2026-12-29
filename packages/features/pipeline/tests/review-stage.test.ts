@@ -1,6 +1,6 @@
 // A stage whose agent only reads the finished change, between the work and its shipping.
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { ApplicationFailure } from "@temporalio/workflow";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -14,10 +14,10 @@ const reviewRuns = (state: WorkItemSnapshot) =>
 // still ends the item, because the owner has to find out how the agent got it.
 describe("the shipped type with a review", () => {
   let lab: Lab;
-  beforeAll(async () => {
-    lab = await Lab.open();
+  beforeEach(async () => {
+    lab = await Lab.legacy();
   });
-  afterAll(() => lab.env.teardown());
+  afterEach(() => lab.env.teardown());
 
   const { entry, stagePlans } = shippedType("ticket-with-review");
   const reviewed = (profile: string, plan = {}) => ({

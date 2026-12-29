@@ -302,6 +302,35 @@ describe("storage", () => {
     }
   });
 
+  it("a shipment closed with its absence proof no longer holds the round", async () => {
+    const { asOwner, context, projectId, request } = await setup();
+    const { itemId } = request({});
+    const traversalId = "ship-traversal";
+    const proposal = { scope: { projectId, itemId, traversalId }, effectClass: "merge" };
+    await asOwner("insert into public.operations values ($1,'ship','ship','digest',$2,'in_progress','digest','{}')", [
+      projectId,
+      JSON.stringify(proposal),
+    ]);
+    await asOwner(
+      `insert into public.steps values
+       ($1,'ship','merge',0,'{"action":"merge"}','{"tag":"reconciling","applied":"unknown"}')`,
+      [projectId],
+    );
+    const outstanding = () => readTogether(context, (read) => read.roundShipment(itemId, traversalId));
+    expect(await outstanding()).toMatchObject({ operationId: "ship", stepId: "merge", traversalId });
+    await asOwner(
+      `update public.operations set state='abandoned',body='{"plan":{"decisionRef":"absence"}}'
+       where project_id=$1 and operation_id='ship'`,
+      [projectId],
+    );
+    await asOwner(
+      `update public.steps set receipt='{"tag":"abandoned","applied":"not_applied","decisionRef":"absence"}'
+       where project_id=$1 and operation_id='ship'`,
+      [projectId],
+    );
+    expect(await outstanding()).toBeNull();
+  });
+
   // Why: a task can run its sink and then fail. A different end on retry makes the dispatch uncertain for good.
   it("a repeated workflow task records one dispatch and a conflict stays incomplete", async () => {
     const project = await openProject();

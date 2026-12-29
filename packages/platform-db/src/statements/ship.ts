@@ -107,6 +107,29 @@ export const returns = declare<
   },
 );
 
+/** Return bodies and their relation to the turn's round from one snapshot. */
+export const turnReturns = declare<
+  [string, number | null],
+  Pick<ReturnType<typeof returns.decode>, "kind" | "number" | "body"> & { prior: boolean }
+>(
+  "callback",
+  `select h.kind,h.record_id,h.body,coalesce(
+     (h.kind in ('automatic_return','review_return') and s.sequence<b.sequence)
+     or (h.kind='sent_back' and a.opened_at<extract(epoch from b.queued_at)*1000),false) as prior
+   from public.ship_records h
+   left join public.stage_turns b on (b.project_id,b.item_id,b.sequence)=(h.project_id,h.subject_id,$2::bigint)
+   left join public.stage_turns s on (s.project_id,s.item_id,s.traversal_id)=
+     (h.project_id,h.subject_id,h.body->>'traversalId')
+   left join public.approvals a on (a.project_id,a.item_id,a.approval_id)=
+     (h.project_id,h.subject_id,h.record_id) and h.kind='sent_back'
+   where h.kind in ('sent_back','automatic_return','review_return') and h.subject_id=$1
+   order by (h.body->>'number')::int`,
+  (row) => {
+    const { kind, number, body } = returns.decode(row);
+    return { kind, number, body, prior: row.prior === true };
+  },
+);
+
 /** The oldest first. */
 export const sentBack = declare<[string], SentBack>(
   "callback",

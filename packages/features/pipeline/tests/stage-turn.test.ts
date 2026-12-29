@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { StageTurnRequest, TransitionRecordRequest } from "@acharapakha/factory-contracts";
 import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -33,11 +33,11 @@ const revocation = {
 const delivery = { stagePlans: { ship: SHIP } };
 
 describe("stage turn", () => {
-  beforeAll(async () => {
-    lab = await Lab.open();
+  beforeEach(async () => {
+    lab = await Lab.legacy();
   });
 
-  afterAll(() => lab.env.teardown());
+  afterEach(() => lab.env.teardown());
 
   // Neither runtime selection nor the queue costs the review time. Each wait lasts longer than the review.
   it("a review gets its minute from the grant, even when the wait took longer", async () => {

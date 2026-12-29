@@ -72,6 +72,10 @@ What crosses every boundary of the factory: JSON Schema 2020-12 shapes, the Open
 
 ## Interface
 
+The draft round read carries the stored position, decision and latest finished head.
+A transition can name a verified refusal as the cause of cancellation or a completed merge as proof of delivery with a note.
+The draft launch can name a previous mirror for comparison without changing the review answer.
+
 - `.` exports `buildAttachCommand`, which builds read-only attach arguments from a grant and structured target.
 - `.` exports `foldPath`, `foldPlainPath`, `foldLiteralRoot` and `unsupportedGlobSyntax` so policy and delegation compare repository paths with the same Unicode and syntax rules. These functions inspect spellings only.
 - The `attach-display-command` rule requires `displayCommand` to match the canonical attach arguments joined by spaces.

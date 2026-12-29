@@ -1,6 +1,6 @@
 // The ship stage of WorkItemWorkflow, from its plan to the recorded merge.
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { ReleaseRevoked, TransitionRecordRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";
@@ -36,10 +36,10 @@ const revocation: ReleaseRevoked = {
 
 describe("the ship stage", () => {
   let lab: Lab;
-  beforeAll(async () => {
-    lab = await Lab.open();
+  beforeEach(async () => {
+    lab = await Lab.legacy();
   });
-  afterAll(() => lab.env.teardown());
+  afterEach(() => lab.env.teardown());
 
   const stagePlans = { build: stage(task("t1")), ship: SHIP };
 
@@ -568,7 +568,7 @@ describe("the ship stage", () => {
     }
 
     // Why: neither a wait nor another approval can help then, and "a step was refused" would tell the owner nothing.
-    for (const [step, beforeAll, reason] of [
+    for (const [step, sends, reason] of [
       ["push", 0, "base_moved"],
       ["pr", 1, "base_moved"],
       ["merge", 2, "base_moved_after_push"],
@@ -588,7 +588,7 @@ describe("the ship stage", () => {
         await lab.item(given, moved, async (item) => {
           await approve(item, "appr-1");
           await endsWith(item, reason);
-          if (host.sent.length !== beforeAll) expect.unreachable();
+          expect(host.sent.length).toBe(sends);
           if (item.inputs("approval.request.v1").length !== 1) expect.unreachable();
         });
       });

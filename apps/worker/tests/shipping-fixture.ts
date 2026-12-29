@@ -93,7 +93,6 @@ export function read(overrides: Partial<Reads> = {}) {
     returns: async () => [],
     shipRecords: async () => [],
     review: async () => null,
-    tryBefore: async () => ({ ...stored, status: "failed", endReason: "head_moved" }),
     ...overrides,
   });
 }

@@ -30,7 +30,6 @@ import {
   publicationApprovalHolds,
   reviewApprovalHolds,
 } from "@acharapakha/factory-features/human-desk/api";
-import { sameTicket } from "@acharapakha/factory-features/intake/api";
 import { isBigChange, stageChange } from "@acharapakha/factory-features/pipeline/activities";
 import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
 import {
@@ -50,6 +49,7 @@ import { approverStillCounts, criticalFacts } from "./critical.ts";
 import { copies, copiesOf, type JoiningOptions, joinChange } from "./joining.ts";
 
 type Item = NonNullable<Awaited<ReturnType<Reads["item"]>>>;
+const itemRound = (item: Item) => item.route.findLast((step) => step.round)?.round;
 const SECOND_LOOK = "trv_second_look_";
 
 export interface ShippingOptions extends Pick<JoiningOptions, "files" | "scanner" | "updateSource" | "report"> {
@@ -113,6 +113,7 @@ const branchOf = (itemId: string) => `factory/${itemId}`;
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
 interface ForRuns {
+  lastChange(itemId: string, read: Reads): Promise<string | undefined>;
   /** The writer whose sealed change was pushed on this pass, before a possible join. */
   writer(
     scope: { itemId: string; traversalId: string },
@@ -120,13 +121,15 @@ interface ForRuns {
   ): Promise<
     ({ assignmentId: AssignmentId } & Pick<ChangeSummary, "headRevision" | "baseRevision" | "diffDigest">) | null
   >;
+  /** The clone and any eligible change to start the run with. */
+  workspace(scope: Parameters<AssemblyHost["workspace"]>[0], read: Reads): ReturnType<AssemblyHost["workspace"]>;
   /** The assignment's earlier change, or the first writer's change when the second begins. */
   earlier(
     scope: { readonly itemId: string; readonly assignmentId: string; readonly traversalId: string },
     read: Reads,
   ): Promise<{ readonly headRevision: string; readonly journalId: string } | undefined>;
-  /** The stored change of the ticket's try before, after a clash with the target branch or an objection to the join. */
-  clashed(itemId: string, read: Reads): Promise<NonNullable<LaunchContent["workspace"]>["earlier"]>;
+  /** The last finished change of this item, with any verifiable objection to it. */
+  carry(itemId: string, headRevision: string, read: Reads): Promise<NonNullable<LaunchContent["workspace"]>["earlier"]>;
   /** What a review in this stage is about: the agent's finished change, or its last join with the target branch. */
   reviewed(itemId: string, traversalId: string, read: Reads): ReturnType<AssemblyHost["reviewed"]>;
 }
@@ -232,12 +235,20 @@ export function shipping(
       const { headRevision } = run;
       const summary = await read.changeSummary(itemId, headRevision);
       const journalId = change?.journalId ?? (await read.runResult(run.runId));
-      if (summary?.baseRevision !== intake.baseRevision || !journalId) return null;
+      const round = itemRound(item);
+      const baseRevision = round?.baseRevision ?? intake.baseRevision;
+      if (
+        !summary ||
+        (round && (summary.repository !== repoId || summary.headRevision !== headRevision)) ||
+        summary.baseRevision !== baseRevision ||
+        !journalId
+      )
+        return null;
       if (
         secondWriter(item) &&
         (summary.repository !== repoId ||
           summary.headRevision !== headRevision ||
-          headRevision === intake.baseRevision ||
+          headRevision === baseRevision ||
           !isGitObjectId(headRevision) ||
           !/^journal-[0-9a-f]{64}$/.test(journalId))
       )
@@ -249,7 +260,7 @@ export function shipping(
       const { ticket, record } = original;
       const named = { identifier: ticket.identifier, id: record.sourceObject.sourceObjectId };
       const { uSources: ownSources } = ticket.objective.labels;
-      const { baseRevision } = intake;
+
       return {
         item,
         itemId,
@@ -315,7 +326,7 @@ export function shipping(
       for (const attempt of attempts) providers.add(attempt.provider);
       return { delegated, providers: [...providers] };
     }
-    if ((await read.returns(itemId)).length) {
+    if (itemRound(item) || (await read.returns(itemId)).length) {
       const type = workTypes.find(({ definition }) => definition.typeId === item.workType);
       const attempts = await read.itemAttemptUsage(itemId);
       for (const pass of new Set(attempts.filter((a) => a.stageId === null).map((a) => a.traversalId))) {
@@ -579,23 +590,76 @@ export function shipping(
   });
 
   return {
+    async lastChange(itemId, read) {
+      const item = await read.item(itemId);
+      if (!item) return;
+      const round = itemRound(item);
+      for (const step of item.route.toReversed()) {
+        if (writes(item.workType, step.stageId)) {
+          const finished = await changeIn(itemId, item, [step.traversalId], read);
+          if (finished) {
+            const joined = await lastJoin(read, { itemId, traversalId: step.traversalId });
+            return joined?.from === finished.headRevision ? joined.headRevision : finished.headRevision;
+          }
+        }
+        if (step.round) break;
+      }
+      // A return trims the writer from the route before its replacement makes a commit.
+      const current = item.route.at(-1);
+      if (current && current.traversalId !== round?.traversalId && (await read.returns(itemId)).length) {
+        const previous = await read.earlierPass(itemId, null, current.traversalId);
+        const change = previous && (await changeIn(itemId, item, [previous], read));
+        if (change) {
+          const joined = (await joinsOf(read, itemId))
+            .filter((j) => j.from === change.headRevision)
+            .sort((a, b) => b.number - a.number)[0];
+          return joined?.headRevision ?? change.headRevision;
+        }
+      }
+      return round?.headRevision;
+    },
     async writer({ itemId, traversalId }, read) {
       const change = await finishedChange(itemId, traversalId, read);
       if (!change) return null;
       const { assignmentId, headRevision, baseRevision } = change;
       return { assignmentId, headRevision, baseRevision, diffDigest: change.summary.diffDigest };
     },
+    async workspace(scope, read) {
+      const { repository, baseRevision } = (await read.intake(scope.itemId)) ?? {};
+      if (!repository || !baseRevision) return undefined;
+      const item = await read.item(scope.itemId);
+
+      const round = item?.route.findLast((step) => step.round)?.round;
+      const fresh = !scope.delegation && round?.traversalId === scope.traversalId;
+      const start = fresh
+        ? undefined
+        : scope.delegation
+          ? await read.runStart(scope.delegation.parentRunId)
+          : await this.earlier(scope, read);
+      const continueFrom = await read.continuation(scope.runId);
+      const head = fresh && round.headRevision;
+      const earlier = head && !continueFrom ? await this.carry(scope.itemId, head, read) : undefined;
+      return {
+        repository,
+        baseRevision: round?.baseRevision ?? baseRevision,
+        ...(start && { start }),
+        ...(continueFrom && { continueFrom }),
+        ...(earlier && { earlier }),
+      };
+    },
     async earlier({ itemId, assignmentId, traversalId }, read) {
       const item = await read.item(itemId);
       const stage = item?.route.find((step) => step.traversalId === traversalId);
       if (item && stage && !writes(item.workType, stage.stageId)) return undefined;
       const pushed = await lastPush(itemId, read);
-      const pass = await read.earlierPass(itemId, assignmentId, traversalId);
+      const round = item && itemRound(item);
       const second = item && secondWriter(item);
+      // A new implementation supersedes the second writer's pass from the preceding round.
+      const pass = await read.earlierPass(itemId, round && second ? null : assignmentId, traversalId);
       if (second && !stage) throw new StorageRefusal("invalid_request", "the writing stage is missing from the route");
-      if (item && second && stage?.stageId === second && !pass && !pushed) {
+      if (item && second && stage?.stageId === second && (round ? pass === round.traversalId : !pass && !pushed)) {
         const [first, next] = item.route;
-        if (first?.stageId !== "implement" || next !== stage || (await read.returns(itemId)).length)
+        if (first?.stageId !== "implement" || next !== stage || (!round && (await read.returns(itemId)).length))
           throw new StorageRefusal("invalid_request", "the second writer has no matching earlier pass");
         const prior = await changeIn(itemId, item, [first.traversalId], read);
         if (!prior || prior.assignmentId === assignmentId)
@@ -611,39 +675,26 @@ export function shipping(
       const other = pushed && "assignmentId" in pushed && pushed.assignmentId !== assignmentId;
       if (!change || other || ((pushed || second) && change.assignmentId !== assignmentId))
         throw new StorageRefusal("invalid_request", "the earlier change of this stage can't be found");
-      const moved = pushed && !pushed.mirror && pushed.baseRevision !== change.baseRevision;
+      const moved = !round && pushed && !pushed.mirror && pushed.baseRevision !== change.baseRevision;
       if (moved || (pushed?.latest && pushed.from !== change.headRevision))
         throw new StorageRefusal("invalid_request", "an automatic return requires the writer's own commit and base");
       return { headRevision: change.headRevision, journalId: change.journalId };
     },
-    async clashed(itemId, read) {
-      const [now, before] = [await read.intake(itemId), await read.tryBefore(itemId)];
-      const reason = before?.endReason?.split(":")[0];
-      if (
-        before?.status !== "failed" ||
-        (reason !== "base_clash" && reason !== "head_moved" && reason !== "review_objected") ||
-        // Bug work starts from the original clone.
-        now?.workType === "bug" ||
-        now?.workType !== before.workType ||
-        !sameTicket(now.ticket.objective.text, before.ticket.objective.text)
-      )
+    async carry(itemId, headRevision, read) {
+      const summary = await read.changeSummary(itemId, headRevision);
+      if (!summary || summary.repository !== repoId || summary.headRevision !== headRevision || summary.truncated)
         return undefined;
-      const item = await read.item(before.itemId);
-      const change = await changeOf(before.itemId, item?.route.at(-1)?.traversalId, read);
-      // A run may not go on with private sources that it never read itself.
-      if (!change?.summary || change.summary.truncated || change.summary.labels.sensitive) return undefined;
-      const { diffDigest, labels } = change.summary;
-      if (reason !== "review_objected") return { diffDigest, labels };
-      const review = await read.review(before.itemId, true);
-      const reviewPass = item?.route.at(-2);
-      if (
-        !change.joined ||
-        reviewPass?.stageId !== "review" ||
-        review?.phase !== "completed" ||
-        review.traversalId !== reviewPass.traversalId ||
-        review.headRevision !== change.headRevision
-      )
-        return undefined;
+      const joined = (await joinsOf(read, itemId)).find((j) => j.headRevision === headRevision);
+      const earlier = await read.earlierLabels(itemId, joined?.from ?? headRevision);
+      const labels = earlier.reduce(joinLabels, summary.labels);
+      if (labels.sensitive) return undefined;
+      const { diffDigest } = summary;
+      const change = { diffDigest, labels };
+      const review = await read.review(itemId, true);
+      if (review?.phase !== "completed" || review.headRevision !== headRevision) return change;
+      const objection = reviewFinding(review.answer, summary);
+      if (objection === null || !(await cleanFinding(Buffer.from(objection), accountEmails, joining.scanner)))
+        return change;
       let known = labels;
       // The objection of a big change holds the words of both reviewers.
       for (const runId of [review.runId, ...(review.other?.answer ? [review.other.runId] : [])]) {
@@ -654,13 +705,10 @@ export function shipping(
           checkRules(reviewLabels).length > 0 ||
           reviewLabels.sensitive
         )
-          return undefined;
+          return change;
         known = joinLabels(known, reviewLabels);
       }
-      const objection = reviewFinding(review.answer, change.summary);
-      if (objection === null || !(await cleanFinding(Buffer.from(objection), accountEmails, joining.scanner)))
-        return undefined;
-      const provenanceId = digest(["review", before.itemId, review.traversalId, review.runId]);
+      const provenanceId = digest(["review", itemId, review.traversalId, review.runId]);
       return {
         diffDigest,
         labels: joinLabels(known, {
@@ -711,6 +759,8 @@ export function shipping(
       const afterPush = proved || published;
       // The pushed change is the first parent of a join after a push. Any other goes on top of the last push, if there is one.
       const onto = afterPush ? null : onHost;
+      const fresh = itemRound(finished.item);
+      const journal = fresh && onto && !onto.mirror && (await read.changeJournal(itemId, onto.headRevision));
       const change = {
         itemId,
         from: finished.headRevision,
@@ -728,6 +778,7 @@ export function shipping(
             from: onto.from,
             baseRevision: onto.baseRevision,
             headRevision: onto.headRevision,
+            ...(journal && { path: join(dataRoot, projectId, "host", `${journal}.git`) }),
             ...(onto.mirror && { path: join(copiesOf(dataRoot, projectId), onto.mirror) }),
           },
         }),
@@ -754,11 +805,31 @@ export function shipping(
       const second = traversalId.startsWith(SECOND_LOOK);
       const quoted = second && (await objections(change, traversalId.slice(SECOND_LOOK.length), read));
       if (second && !quoted) return undefined;
+      // Use the gate's combined, unrevoked verdict. Individual answers cannot establish approval.
+      const previous = !second && itemRound(change.item) ? await read.review(itemId) : null;
+      const prior =
+        previous?.phase === "completed" &&
+        previous.answer?.answer === "approve" &&
+        previous.answer.headRevision === previous.headRevision &&
+        previous.headRevision;
+      let comparison: { baseRevision: string; previousMirror: string } | undefined;
+      if (prior && prior !== headRevision && (await read.changeSummary(itemId, prior))?.baseRevision === baseRevision) {
+        const previousMirror =
+          (await joinsOf(read, itemId)).find((j) => j.headRevision === prior)?.mirror ??
+          (await read.changeJournal(itemId, prior));
+        if (previousMirror) comparison = { baseRevision: prior, previousMirror };
+      }
       return {
         writers,
         ...(quoted ? { objections: quoted } : isBigChange(summary.files) && { big: true }),
         workspace: { repository: repoId, baseRevision: headRevision },
-        review: { baseRevision, diffDigest: summary.diffDigest, journalId, ...(joinedMirror && { joinedMirror }) },
+        review: {
+          baseRevision,
+          ...comparison,
+          diffDigest: summary.diffDigest,
+          journalId,
+          ...(joinedMirror && { joinedMirror }),
+        },
       };
     },
     async source({ itemId, traversalId }, read) {

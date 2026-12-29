@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { RunId } from "@acharapakha/factory-contracts/kernel";
 import { approve, codeHost } from "./code-host.ts";
 import { AT, DIGEST, type Item, Lab, PROJECT, resolved, shippedType, stage, task } from "./harness.ts";
@@ -15,10 +15,10 @@ async function running(item: Item) {
 
 describe("replacing a run within its role binding", () => {
   let lab: Lab;
-  beforeAll(async () => {
-    lab = await Lab.open();
+  beforeEach(async () => {
+    lab = await Lab.legacy();
   });
-  afterAll(() => lab.env.teardown());
+  afterEach(() => lab.env.teardown());
 
   // A result can arrive while a pause or a stop holds up the next start. A late request cannot start one more.
   for (const [variant, resume] of [

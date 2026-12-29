@@ -1,6 +1,6 @@
 // Every way in which the run of a review can end, with the real item and run workflows, and whether the item goes on.
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { JournalRef, LogicalTurn, RunId } from "@acharapakha/factory-contracts";
 import { validateAssignmentId, validateItemId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
@@ -336,7 +336,7 @@ const STOPPED: readonly Row[] = [
 ];
 
 // Why: the item goes on without a review that was ended, so a protected value that it met, or an agent that still works,
-// would be passed over in silence. Only the run's own word lets it go on, so a new way to fail ends the item.
+// would be passed over in silence. Only the run's own word lets it go on, so a new way to fail ends the round.
 // The server skips no time any more once a turn outlived its workflow, so the rows that need that have their own.
 for (const [title, rows] of [
   ["the end of a review's run", ROWS],
@@ -345,10 +345,10 @@ for (const [title, rows] of [
 ] as const)
   describe(title, () => {
     let lab: Lab;
-    beforeAll(async () => {
+    beforeEach(async () => {
       lab = await Lab.open();
     });
-    afterAll(() => lab.close());
+    afterEach(() => lab.close());
 
     async function start(projectId: Parameters<typeof itemStart>[0]): Promise<WorkItemStart> {
       const itemId = checked("item-1", validateItemId);
@@ -368,8 +368,19 @@ for (const [title, rows] of [
     for (const [name, lines, end, steps = []] of rows)
       it(`${name}: ${end}`, async () => {
         const named = new Set(lines.map((line) => line.name));
+        let previousRound: { plans: number; summaries: number; turns: number; runs: number } | undefined;
+        const beforeRestart = standIn("pipeline.readRound.v1", (world) => async (input) => {
+          previousRound ??= {
+            plans: world.count("gate.planShip.v1"),
+            summaries: world.count("context.recordSummary.v1"),
+            turns: world.count("session.runTurn.v1"),
+            runs: world.runs.size,
+          };
+          return item.readRound(world)(input);
+        });
         const usual = [
-          ...TABLE.filter(({ name }) => name !== "session.runTurn.v1"),
+          ...TABLE.filter(({ name }) => name !== "session.runTurn.v1" && name !== beforeRestart.name),
+          beforeRestart,
           standIn("session.runTurn.v1", works),
         ];
         const table = [...usual.filter((line) => !named.has(line.name)), ...lines];
@@ -399,13 +410,18 @@ for (const [title, rows] of [
               const { item: ended, edgeCounters } = await ticket.end();
               expect([ended.tag, edgeCounters[end]]).toStrictEqual(["closed", 1]);
             } else {
-              const { item: ended, lastEscalation } = await ticket.end();
-              expect([ended.tag, lastEscalation]).toStrictEqual(["failed", end]);
-              expect(ticket.world.count("gate.planShip.v1")).toBe(0);
-              if (name.endsWith(" failing")) expect(ticket.world.count("context.recordSummary.v1")).toBe(1);
+              expect(await ticket.skipping(ticket.world.roundStarted.next())).toBe(end);
+              if (!previousRound) expect.unreachable("the round must read stored state before restarting");
+              expect(previousRound.plans).toBe(0);
+              if (name.endsWith(" failing")) expect(previousRound.summaries).toBe(1);
+              await ticket.command("cancel");
+              expect((await ticket.end()).item.tag).toBe("cancelled");
             }
-            if (named.has("session.meterTurn.v1"))
-              expect(ticket.world.count("session.runTurn.v1")).toBe(ticket.world.runs.size - 1);
+            if (named.has("session.meterTurn.v1")) {
+              const turns = previousRound?.turns ?? ticket.world.count("session.runTurn.v1");
+              const runs = previousRound?.runs ?? ticket.world.runs.size;
+              expect(turns).toBe(runs - 1);
+            }
           },
           start,
         );

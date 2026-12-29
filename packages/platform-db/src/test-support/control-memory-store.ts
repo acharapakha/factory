@@ -139,6 +139,18 @@ export class ControlMemory {
           undefined,
       ),
     );
+    on(runs.releaseEndedTurn, (d, assignment) => {
+      for (const turn of d.turns.values()) {
+        if (
+          turn.logicalTurn.assignmentId === assignment &&
+          !turn.reason &&
+          !turn.committed &&
+          d.fences.get(turn.fence.runId)?.ended
+        )
+          turn.reason = "stop_or_cancel";
+      }
+      return [];
+    });
     on(runs.reserve, (d, _, assignment, runId, generation, attemptId, lineage) => {
       const prior = [...d.turns.values()].filter((row) => row.logicalTurn.assignmentId === assignment);
       if (prior.some((row) => !row.reason && !row.committed)) return [];

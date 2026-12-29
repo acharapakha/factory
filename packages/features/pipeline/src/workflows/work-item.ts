@@ -15,19 +15,33 @@ import type {
   WorkDefinition,
 } from "@acharapakha/factory-contracts";
 import { type ItemEvent, type ValidWorkType, validateWorkType } from "@acharapakha/factory-domain/work";
-import { ApplicationFailure, allHandlersFinished, defineQuery, setHandler, workflowInfo } from "@temporalio/workflow";
+import {
+  ApplicationFailure,
+  allHandlersFinished,
+  defineQuery,
+  setHandler,
+  uuid4,
+  workflowInfo,
+} from "@temporalio/workflow";
 import {
   commandRefusal,
   hasEnded,
   intakeEvaluation,
+  isOver,
   migrationTarget,
+  type NextStage,
+  nextRound,
   noteAnswer,
   planProblem,
   sameCommand,
 } from "./decisions.ts";
 import { continueAsNew, receiveSignal, receiveUpdate } from "./generated/calls.ts";
-import { ItemEnded, ItemRun, reasonOf } from "./item-run.ts";
-import { traverse } from "./traversal.ts";
+import { orNull } from "./io.ts";
+import { ItemEnded, ItemRun, RoundEnded, reasonOf } from "./item-run.ts";
+import { type EndReason, reported } from "./reasons.ts";
+import { roundsEnabled } from "./round-patch.ts";
+import { finishMerge } from "./ship-stage.ts";
+import { resumePublication, routeShip, traverse } from "./traversal.ts";
 import {
   WORK_ITEM_CURSOR_QUERY,
   WORK_ITEM_STATE_QUERY,
@@ -99,17 +113,6 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
   const state =
     input.kind === "start" ? initialState(input, config.workDefinition.initialStage) : { ...added(), ...input.state };
   const run = new ItemRun(state);
-  let def: ValidWorkType;
-  try {
-    def = validWorkType(config.workDefinition);
-    const problem = planProblem(def, config.stagePlans);
-    if (problem !== null) throw ApplicationFailure.nonRetryable(problem, "invalid_request");
-  } catch (error) {
-    const [unstored] = await recordFailure(run);
-    if (unstored === undefined) throw error;
-    throw ApplicationFailure.nonRetryable(`${reasonOf(error)}; ${unstored}`, "cleanup_failed");
-  }
-
   setHandler(receiveSignal("pipeline.intakeReceived.v1"), (raw) => {
     const signal = raw as BoundIntakeSignal;
     if (signal.projectId === state.projectId) run.intakeSignal = signal;
@@ -170,35 +173,34 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
   }));
 
   let goesOn = false;
-  try {
+  if (!isOver(state.item)) {
     try {
-      goesOn = await work(run, def);
+      const def = validWorkType(config.workDefinition);
+      const problem = planProblem(def, config.stagePlans);
+      if (problem !== null) throw ApplicationFailure.nonRetryable(problem, "invalid_request");
+      if (state.round?.settling && roundsEnabled()) {
+        delete state.round.settling;
+        goesOn = await restart(run, state.round.reason, true);
+      } else goesOn = await work(run, def);
     } catch (error) {
-      if (!(error instanceof ItemEnded)) throw error;
+      if (!(error instanceof ItemEnded)) {
+        if (!roundsEnabled()) return legacyFailure(run, error);
+        goesOn = await restart(run, error instanceof RoundEnded ? error.reason : "workflow_failed");
+      }
     }
-    if (state.item.tag === "stopping") await finishCancel(run);
-    if (state.item.tag === "delivered") {
-      await run.settle(() => false, state.observeWindowMs);
-      await run.item({ type: "observe_window_elapsed" });
+  }
+  while (state.item.tag === "stopping" || state.item.tag === "delivered") {
+    goesOn = false;
+    try {
+      if (state.item.tag === "stopping") await finishCancel(run);
+      else {
+        await run.settle(() => false, state.observeWindowMs);
+        await run.item({ type: "observe_window_elapsed" });
+      }
+    } catch (error) {
+      if (!roundsEnabled()) return legacyFailure(run, error);
+      await restart(run, state.lastEscalation ?? "workflow_failed", true);
     }
-  } catch (error) {
-    // A defect or a refused call: nothing the item owns may outlive it, and what could not be ended is named.
-    const left: string[] = await run.cancelTasks("workflow_failed").then(
-      () => [],
-      (cleanup: Error) => [cleanup.message],
-    );
-    // A run can still push, so the next item must not start before.
-    await run.runsClosed();
-    left.push(...(await recordFailure(run)));
-    if (left.length > 0 && error instanceof Error) {
-      throw ApplicationFailure.create({
-        message: [reasonOf(error), ...left].join("; "),
-        type: "cleanup_failed",
-        nonRetryable: true,
-        cause: error,
-      });
-    }
-    throw error;
   }
   if (goesOn) {
     state.continuedRuns += 1;
@@ -211,36 +213,208 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
   return { intake: state.intake, item, effectSeq, edgeCounters, continuedRuns, lastEscalation };
 }
 
+/** A refusal here has the same consequence as one in the stage. Never abandon a merge or a cancellation. */
+async function restart(run: ItemRun, reason: EndReason, retry = false): Promise<boolean> {
+  const { state } = run;
+  for (;;) {
+    try {
+      if (retry) {
+        state.round ??= { reason, delayMs: 0 };
+        await waitForRound(run, reason, state.round.headRevision);
+      }
+      const resumed = await resumeStored(run, reason, retry);
+      if (resumed !== null) return resumed;
+      const { historyLength, continueAsNewSuggested } = workflowInfo();
+      if (state.round && (historyLength >= state.historySoftLimit || continueAsNewSuggested)) {
+        await run.settle(allHandlersFinished);
+        state.round.settling = true;
+        return !isOver(state.item);
+      }
+      retry = true;
+    } catch (error) {
+      if (error instanceof RoundEnded) reason = error.reason;
+      retry = true;
+    }
+  }
+}
+
+/** No task, setup request or command handler can cross the round boundary. */
+async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): Promise<boolean | null> {
+  const { state } = run;
+  const { projectId, itemId } = state;
+  await run.cancelTasks("workflow_failed").catch(() => run.tellRuns("workflow_failed"));
+  await run.runsClosed();
+  await run.settle(() => !run.openRuns().length && !run.asksForSetup() && allHandlersFinished());
+  const read = () => run.call.readRound({ projectId, itemId });
+  let stored = await read();
+  // Before the first transition there is legitimately no projection. A recorded revision cannot disappear.
+  const lost = stored.revision < (state.revision ?? 0);
+  state.revision = stored.revision;
+  if (run.pendingMove?.tag === stored.status) state.item = run.pendingMove;
+  if (stored.status === "delivered" || stored.status === "closed" || stored.status === "cancelled")
+    state.item = { tag: stored.status, itemId };
+  if (stored.status === "failed") state.item = { tag: "failed", itemId, reasonRef: "workflow_failed" };
+  if (hasEnded(state.item)) return false;
+  reason = run.shown() ?? reason;
+  state.lastEscalation = reason;
+  if (lost) {
+    if (stored.status === "received" && "waiters" in state.item)
+      state.item = { tag: "received", itemId, waiters: state.item.waiters };
+    await run.item({ type: "pipeline_stopped", reasonRef: "workflow_failed" });
+    return false;
+  }
+  while (stored.shipment && !run.merged && !stored.mergedOperationId && state.item.tag !== "stopping") {
+    const { traversalId, operationId, stepId, publication } = stored.shipment;
+    const scope = { projectId, itemId, traversalId };
+    let settled = false;
+    let refusal: EndReason | undefined;
+    if (publication) {
+      if (state.item.tag === "running") {
+        const answer = await run.finish(
+          orNull(run.call.dispatchStep({ operationId, stepId, scope, ...publication, dispatchAttemptId: uuid4() })),
+        );
+        settled =
+          answer?.receiptState === "observed" ||
+          answer?.receiptState === "verified" ||
+          answer?.receiptState === "uncertain" ||
+          answer?.receiptState === "denied";
+        if (answer?.receiptState === "denied") {
+          refusal = reported(answer.recoveryRef ?? "approval_outdated");
+          await run.finish(orNull(run.call.settleRound({ operationId, stepId, scope })));
+        }
+      }
+    } else {
+      const proof = await run.finish(orNull(run.call.settleRound({ operationId, stepId, scope })));
+      if (proof && "variant" in proof) {
+        const absent = proof.variant === "absent" && proof.authoritative;
+        settled = proof.variant === "present_matching" || absent;
+        if (absent) refusal = stepId === "merge" ? "merge_refused" : "ship_refused";
+      } else if (proof?.code === "shipment_refused") {
+        settled = true;
+        refusal = reason === "workflow_failed" ? "ship_refused" : reason;
+      }
+    }
+    if (settled) {
+      const next = await read();
+      if (
+        next.shipment?.operationId !== operationId ||
+        next.shipment.stepId !== stepId ||
+        (publication && !next.shipment.publication)
+      ) {
+        stored = next;
+        state.revision = stored.revision;
+        if (refusal) reason = state.lastEscalation = refusal;
+        continue;
+      }
+    }
+    if (!state.round || state.round.headRevision !== stored.headRevision)
+      state.round = nextRound(undefined, reason, stored.headRevision);
+    return null;
+  }
+  if (stored.mergedOperationId) {
+    await run.runningAfterMerge();
+    const acceptance = stored.mergedAcceptance;
+    const traversalId = acceptance?.scope.traversalId;
+    if (
+      acceptance &&
+      traversalId &&
+      (!run.merged ||
+        state.shipPhase === "recording" ||
+        state.shipPhase === "verifying_main" ||
+        state.shipPhase === "waiting_repair")
+    ) {
+      const scope = { projectId, itemId, traversalId };
+      state.shipPhase = "recording";
+      const exit = await finishMerge(run, scope, acceptance, stored.mergedOperationId, {
+        ...scope,
+        stageId: state.nextStageId,
+        assessmentRef: acceptance.approvalId,
+        outputs: [],
+        checkpoints: [],
+      });
+      const next = await routeShip(run, validWorkType(state.workDefinition), scope, exit);
+      if (next.to !== "stopped") {
+        state.lastEscalation = null;
+        return advanceStage(run, next);
+      }
+      reason = state.lastEscalation = next.reason;
+    }
+    run.merged ??= { operationId: stored.mergedOperationId };
+  }
+  if (run.merged) {
+    await run.runningAfterMerge();
+    await run.item(
+      { type: "pipeline_completed", committedOutputs: state.committedOutputs ?? [], dispositions: [] },
+      { operationId: run.merged.operationId },
+      run.merged.evidence?.acceptedRevisionRef ? run.merged.evidence : undefined,
+      reason,
+    );
+    return false;
+  }
+  if (state.item.tag === "stopping") return false;
+  if (stored.denied) {
+    await run.item({ type: "human_cancel", openTasks: [] }, { causeRef: itemId });
+    return false;
+  }
+  const published = stored.completedPublication;
+  if (published && state.operation?.operationKey === published.operationKey) {
+    const next = await resumePublication(
+      run,
+      validWorkType(state.workDefinition),
+      published.traversalId,
+      published.operationKey,
+    );
+    if (next.to !== "stopped" || next.afterMerge) {
+      state.lastEscalation = null;
+      return advanceStage(run, next);
+    }
+    reason = state.lastEscalation = next.reason;
+  }
+  if (run.intakeSignal) state.admission = run.intakeSignal;
+  if (state.item.tag === "parked_runtime") await run.item({ type: "runtime_available" });
+  state.enteringRound = true;
+  state.nextStageId = stored.implemented ? "implement" : state.workDefinition.initialStage;
+  state.stage = null;
+  state.tasks = {};
+  state.setups = {};
+  state.revokedRuns = {};
+  state.stoppedRuns = [];
+  state.unfinishable = null;
+  state.awaitedEvidence = null;
+  state.approval = null;
+  state.operation = null;
+  state.ciWaitUntil = null;
+  state.shipPhase = null;
+  delete state.reviewingJoin;
+  delete state.secondLookAt;
+  if (state.pushTried || state.pushProved !== undefined) Object.assign(state, { pushTried: false, joinFirst: true });
+  state.edgeCounters = {};
+  state.joinsBeforeRound = state.joins;
+  state.replacements = 0;
+  state.usedApprovals = state.usedApprovals.slice(-1);
+  if (!waited || stored.headRevision !== state.round?.headRevision)
+    await waitForRound(run, reason, stored.headRevision);
+  else await run.settle(allHandlersFinished);
+  return true;
+}
+
+async function waitForRound(run: ItemRun, reason: EndReason, headRevision?: string) {
+  const { state } = run;
+  state.round = nextRound(state.round, reason, headRevision);
+  const finishing = isOver(state.item);
+  await run.settle(() => !finishing && isOver(state.item), state.round.delayMs);
+  await run.settle(allHandlersFinished);
+}
+
 /** Takes the item through its stages. True when its history is long enough to go on as a new run, which holds no run. */
 async function work(run: ItemRun, def: ValidWorkType): Promise<boolean> {
   const { state } = run;
-  if (state.item.tag === "received" && !(await admit(run, def))) return false;
+  if (["received", "triaging", "ready", "awaiting_type"].includes(state.item.tag) && !(await admit(run, def)))
+    return false;
   for (;;) {
     await migrate(run);
     const next = await traverse(run, def);
-    state.edgeCounters = next.counters;
-    const merged =
-      next.to !== "stage" &&
-      (run.outsideMerged ||
-        state.operation?.tag === "complete" ||
-        state.shipPhase === "shipped" ||
-        (next.to === "stopped" && next.afterMerge));
-    await (merged ? run.runningAfterMerge() : run.running());
-    if (next.to === "stopped") {
-      if (next.afterMerge && state.item.tag === "stopping") {
-        await finishCancel(run, true);
-        return false;
-      }
-      await run.stop(next.reason);
-    }
-    if (next.to === "delivered") {
-      const committedOutputs = [...(state.committedOutputs ?? []), ...next.evidence.outputs.map((o) => o.outputId)];
-      state.lastEscalation = next.note ?? state.lastEscalation;
-      const completed: ItemEvent = { type: "pipeline_completed", committedOutputs, dispositions: [] };
-      await run.item(completed, undefined, next.evidence, next.note);
-      return false;
-    }
-    if (next.to === "stage") state.nextStageId = next.stageId;
+    if (!(await advanceStage(run, next))) return false;
     const { historyLength, continueAsNewSuggested } = workflowInfo();
     if (historyLength < state.historySoftLimit && !continueAsNewSuggested) continue;
     // No run is open here; with every handler answered, `state` is all there is to carry.
@@ -249,10 +423,55 @@ async function work(run: ItemRun, def: ValidWorkType): Promise<boolean> {
   }
 }
 
-/**
- * Stores that this workflow failed, whatever the item was doing, and gives what kept that from being stored. Without a
- * stored end the item would look at work for ever, and no other could start. A delivery stays one, and closes.
- */
+async function advanceStage(run: ItemRun, next: NextStage): Promise<boolean> {
+  const { state } = run;
+  state.edgeCounters = next.counters;
+  const merged =
+    next.to !== "stage" &&
+    (run.outsideMerged ||
+      state.operation?.tag === "complete" ||
+      state.shipPhase === "shipped" ||
+      (next.to === "stopped" && next.afterMerge));
+  await (merged ? run.runningAfterMerge() : run.running());
+  if (next.to === "stopped") {
+    if (next.afterMerge && state.item.tag === "stopping" && !roundsEnabled()) {
+      await finishCancel(run, true);
+      return false;
+    }
+    await run.stop(next.reason);
+  }
+  if (next.to === "delivered") {
+    const committedOutputs = [...(state.committedOutputs ?? []), ...next.evidence.outputs.map((o) => o.outputId)];
+    state.lastEscalation = next.note ?? (state.round ? null : state.lastEscalation);
+    const completed: ItemEvent = { type: "pipeline_completed", committedOutputs, dispositions: [] };
+    await run.item(completed, undefined, next.evidence, next.note);
+    return false;
+  }
+  if (next.to === "stage") state.nextStageId = next.stageId;
+  return true;
+}
+
+/** Only histories before same-item-rounds record a terminal failure here. */
+async function legacyFailure(run: ItemRun, error: unknown): Promise<never> {
+  // A defect or a refused call: nothing the item owns may outlive it, and what could not be ended is named.
+  const left: string[] = await run.cancelTasks("workflow_failed").then(
+    () => [],
+    (cleanup: Error) => [cleanup.message],
+  );
+  // A run can still push, so the next item must not start before.
+  await run.runsClosed();
+  left.push(...(await recordFailure(run)));
+  if (left.length > 0 && error instanceof Error) {
+    throw ApplicationFailure.create({
+      message: [reasonOf(error), ...left].join("; "),
+      type: "cleanup_failed",
+      nonRetryable: true,
+      cause: error,
+    });
+  }
+  throw error;
+}
+
 async function recordFailure(run: ItemRun): Promise<string[]> {
   const { item } = run.state;
   if (item.tag !== "delivered" && hasEnded(item)) return [];
@@ -284,27 +503,31 @@ async function admit(run: ItemRun, def: ValidWorkType): Promise<boolean> {
   const { state } = run;
   const { projectId, itemId, lineageDepth, riskRef, typeConfidence } = state;
   const { typeId, lineageRules } = def.definition;
-  for (let admitted = false; !admitted; ) {
+  if (state.admission && !run.intakeSignal) run.intakeSignal = state.admission;
+  while (state.intake.tag !== "admitted") {
     // A held record is assessed again on its next signal.
     await run.waitUntil(() => run.intakeSignal !== null);
     const intakeId = run.takeIntakeSignal();
     const input = { projectId, intakeId };
-    let assessment = await run.during(run.call.prepareAdmission(input));
-    if (assessment.variant === "held" && assessment.reasonRef === "repository_read") {
-      await run.intake(intakeEvaluation(assessment, lineageDepth, lineageRules.maximumDepth));
-      const outcome = await run.restoreAccess(intakeId);
-      if (outcome === "done") assessment = await run.during(run.call.prepareAdmission(input));
-      if (assessment.variant === "held") {
-        const reason = outcome === "done" ? "access_lost_again" : outcome;
-        assessment = await run.during(run.call.dismissAdmission({ ...input, reason }));
+    if (state.intake.tag !== "admitting") {
+      let assessment = await run.during(run.call.prepareAdmission(input));
+      if (assessment.variant === "held" && assessment.reasonRef === "repository_read") {
+        await run.intake(intakeEvaluation(assessment, lineageDepth, lineageRules.maximumDepth));
+        const outcome = await run.restoreAccess(intakeId);
+        if (outcome === "done") assessment = await run.during(run.call.prepareAdmission(input));
+        if (assessment.variant === "held") {
+          const reason = outcome === "done" ? "access_lost_again" : outcome;
+          if (roundsEnabled()) await run.stop(reported(reason));
+          assessment = await run.during(run.call.dismissAdmission({ ...input, reason }));
+        }
       }
+      const tag = await run.intake(
+        intakeEvaluation(assessment, lineageDepth, lineageRules.maximumDepth),
+        assessment.variant === "refused_depth" ? assessment.triggerId : undefined,
+      );
+      if (tag === "dismissed" || tag === "refused_depth") return false;
+      if (tag !== "admitting") continue;
     }
-    const tag = await run.intake(
-      intakeEvaluation(assessment, lineageDepth, lineageRules.maximumDepth),
-      assessment.variant === "refused_depth" ? assessment.triggerId : undefined,
-    );
-    if (tag === "dismissed" || tag === "refused_depth") return false;
-    if (tag !== "admitting") continue;
     const manifest = await run.during(
       run.call.resolveManifest({ projectId, itemId, admissionId: intakeId, workType: typeId, riskRef }),
     );
@@ -315,12 +538,13 @@ async function admit(run: ItemRun, def: ValidWorkType): Promise<boolean> {
       itemManifestRef: manifest.manifestId,
       pinnedRuntimeRef: manifest.pinnedRuntimeRef ?? manifest.admittedReleaseRef,
     });
-    admitted = true;
+    delete state.admission;
   }
   const { value: confidence, threshold: confidenceThreshold } = typeConfidence ?? { value: 1, threshold: 1 };
   const workType = { id: typeId, requiredOutputs: def.definition.requiredOutputs.map(({ outputId }) => outputId) };
-  await run.item({ type: "triage_started" });
-  await run.item({ type: "type_proposed", workType, confidence, confidenceThreshold });
+  if (state.item.tag === "received") await run.item({ type: "triage_started" });
+  if (state.item.tag === "triaging")
+    await run.item({ type: "type_proposed", workType, confidence, confidenceThreshold });
   // `confirm_type` is still refused, so an unsure type waits here until the owner cancels.
   await run.waitUntil(() => state.item.tag === "ready");
   await run.item({ type: "pipeline_started" });

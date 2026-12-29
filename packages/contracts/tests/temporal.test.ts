@@ -175,6 +175,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "stepKey",
   },
   {
+    id: "effect.settleRound.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "stepKey",
+  },
+  {
     id: "gate.assess.v1",
     kind: "activity",
     execution: "control",
@@ -539,6 +546,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     execution: "control",
     callers: ["pipeline.WorkItemWorkflow"],
     identity: "commandKey",
+  },
+  {
+    id: "pipeline.readRound.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "none",
   },
   {
     id: "pipeline.recordTransition.v1",

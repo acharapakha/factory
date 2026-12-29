@@ -1,6 +1,6 @@
 // The owner's answer as storage has it. Its signal can be late or lost, so each of these tests sends none. In a process
 // of its own for the reason that ship-stage.test.ts gives.
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { ApprovalAnswer, ReleaseRevoked } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
@@ -21,10 +21,10 @@ const NOS = [
 
 describe("the stored answer of the owner", () => {
   let lab: Lab;
-  beforeAll(async () => {
-    lab = await Lab.open();
+  beforeEach(async () => {
+    lab = await Lab.legacy();
   });
-  afterAll(() => lab.env.teardown());
+  afterEach(() => lab.env.teardown());
 
   const { entry, stagePlans } = shippedType("ticket-first");
   const given = { stagePlans, workDefinition: entry.definition };

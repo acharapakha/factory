@@ -7,6 +7,7 @@ function unexpected(): never {
 export function database(rows: Partial<Reads>): Reads {
   return {
     item: unexpected,
+    roundShipment: unexpected,
     canClosePublication: unexpected,
     publicationUpdates: unexpected,
     repairWaits: unexpected,
@@ -14,7 +15,6 @@ export function database(rows: Partial<Reads>): Reads {
     repairIntake: unexpected,
     deliveryOrder: unexpected,
     intake: unexpected,
-    tryBefore: unexpected,
     work: unexpected,
     workRuns: unexpected,
     startedWork: unexpected,
@@ -37,6 +37,7 @@ export function database(rows: Partial<Reads>): Reads {
     settingsSnapshotByRef: unexpected,
     ledger: unexpected,
     changeSummary: unexpected,
+    changeJournal: unexpected,
     earlierLabels: unexpected,
     bugInput: unexpected,
     untrustedReproduction: unexpected,
@@ -71,7 +72,6 @@ export function database(rows: Partial<Reads>): Reads {
     sentBack: unexpected,
     automaticPlaces: unexpected,
     openIntakes: unexpected,
-    clashedTickets: unexpected,
     ticketsAtWork: unexpected,
     ...rows,
   };

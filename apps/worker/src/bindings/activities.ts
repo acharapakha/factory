@@ -235,24 +235,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
             ? "alone"
             : "writer",
       snapshot,
-      workspace: (scope) =>
-        readTogether(context, async (read) => {
-          const { repository, baseRevision } = (await read.intake(scope.itemId)) ?? {};
-          if (!repository || !baseRevision) return undefined;
-          const start = scope.delegation
-            ? await read.runStart(scope.delegation.parentRunId)
-            : await resolver.earlier(scope, read);
-          const continueFrom = await read.continuation(scope.runId);
-          const earlier =
-            start || continueFrom || scope.delegation ? undefined : await resolver.clashed(scope.itemId, read);
-          return {
-            repository,
-            baseRevision,
-            ...(start && { start }),
-            ...(continueFrom && { continueFrom }),
-            ...(earlier && { earlier }),
-          };
-        }),
+      workspace: (scope) => readTogether(context, (read) => resolver.workspace(scope, read)),
       reviewed: (itemId, traversalId) => readTogether(context, (read) => resolver.reviewed(itemId, traversalId, read)),
       ...(ownRoot && {
         ownText: async (scope) => {
@@ -298,6 +281,11 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         hostId: machineId,
         producer: service,
         servingBuild: build,
+        lastChange: resolver.lastChange,
+        refresh: async () => {
+          const result = await options.updateSource();
+          return result.ok ? result.value : undefined;
+        },
         closeApprovals: (itemId) => closeItemApprovals(context, itemId),
         isAccepted: acceptedLookup(context),
         readResult: journalFiles(options).readResult,
@@ -351,6 +339,7 @@ export const calledActivities: readonly ActivityName[] = [
   "effect.probe.v1",
   "effect.propose.v1",
   "effect.reconcile.v1",
+  "effect.settleRound.v1",
   "gate.assess.v1",
   "gate.joinBase.v1",
   "gate.outsideReview.v1",
@@ -381,6 +370,7 @@ export const calledActivities: readonly ActivityName[] = [
   "pipeline.advanceDelegation.v1",
   "pipeline.assessStage.v1",
   "pipeline.endWait.v1",
+  "pipeline.readRound.v1",
   "pipeline.recordTransition.v1",
   "pipeline.startWait.v1",
   "pipeline.takeTurn.v1",

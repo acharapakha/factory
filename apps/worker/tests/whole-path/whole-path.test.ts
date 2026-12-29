@@ -1,9 +1,9 @@
 // The item and run workflows together, from intake to a merged change, on the activities of table.ts.
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { startFromTicket, ticketSource } from "./intake-start.ts";
-import { mergeOf, takeTurn } from "./item-stand-ins.ts";
+import { mergeOf, readRound, takeTurn } from "./item-stand-ins.ts";
 import { Lab, type Ticket } from "./lab.ts";
 import * as run from "./run-stand-ins.ts";
 import { standIn, TABLE } from "./table.ts";
@@ -22,10 +22,10 @@ function nothingShipped({ world }: Ticket): void {
 
 describe("the whole path", () => {
   let lab: Lab;
-  beforeAll(async () => {
+  beforeEach(async () => {
     lab = await Lab.open();
   });
-  afterAll(() => lab.close());
+  afterEach(() => lab.close());
 
   // Why: this is the product. The commit the run made, and no other, is merged once, after the owner approved it.
   it("a ticket goes from its start to a merged change", async () => {
@@ -157,17 +157,18 @@ describe("the whole path", () => {
     );
   });
 
-  for (const [state, escalation] of [
-    ["denied", "rejected"],
-    ["expired", "approval_expired"],
-  ] as const) {
-    // Why: without a yes from the owner nothing may leave the machine, and the item must end instead of waiting on.
+  for (const state of ["denied", "expired"] as const) {
     it(`an approval that is ${state} ships nothing`, async () => {
       await lab.ticket(TABLE, async (ticket) => {
         await ticket.start();
-        await ticket.resolve(await ticket.asked(), state);
-        const { item, lastEscalation } = await ticket.end();
-        expect([item.tag, lastEscalation]).toStrictEqual(["failed", escalation]);
+        const first = await ticket.asked();
+        await ticket.resolve(first, state);
+        if (state === "expired") {
+          const next = await ticket.asked();
+          expect(next.scope.approvalId).not.toBe(first.scope.approvalId);
+          await ticket.resolve(next, "denied");
+        }
+        expect((await ticket.end()).item.tag).toBe("cancelled");
         nothingShipped(ticket);
         clean(ticket);
       });
@@ -221,18 +222,31 @@ describe("the whole path", () => {
     });
   });
 
-  // Why: a host that is lost each time must end the item with nothing shipped and nothing held.
-  it("a run that is lost each time ends the item", async () => {
-    await lab.ticket(TABLE, async (ticket) => {
-      const { world } = ticket;
-      world.losses = Number.POSITIVE_INFINITY;
-      await ticket.start();
-      const { item, lastEscalation } = await ticket.end();
-      expect([item.tag, lastEscalation]).toStrictEqual(["failed", "task_failed_after_retries"]);
-      nothingShipped(ticket);
-      clean(ticket);
+  for (const reason of ["task_failed_after_retries", "run_needs_another_provider"] as const) {
+    it(`${reason} starts another round on the same ticket`, async () => {
+      const recover = standIn("pipeline.readRound.v1", (world) => async (input) => {
+        world.losses = 0;
+        world.providerGone = false;
+        return readRound(world)(input);
+      });
+      await lab.ticket(
+        TABLE.map((line) => (line.name === recover.name ? recover : line)),
+        async (ticket) => {
+          const { world } = ticket;
+          world.losses = Number.POSITIVE_INFINITY;
+          world.providerGone = reason === "run_needs_another_provider";
+          await ticket.start();
+          const approval = await ticket.asked();
+          nothingShipped(ticket);
+          expect(world.count("pipeline.readRound.v1")).toBe(1);
+          expect(await world.roundStarted.next()).toBe(reason);
+          await ticket.resolve(approval, "approved");
+          expect((await ticket.end()).item.tag).toBe("closed");
+          clean(ticket);
+        },
+      );
     });
-  });
+  }
 
   // Why: a run waits for an answer to a due check-in before it goes on. Nobody looks at one yet, so the item has to let
   // the run go on, or both wait for ever.
@@ -247,21 +261,6 @@ describe("the whole path", () => {
       const { item } = await ticket.end();
       if (item.tag !== "closed") expect.unreachable();
       expect(world.count("session.runTurn.v1")).toBe(2);
-      clean(ticket);
-    });
-  });
-
-  // Why: a run that has to leave its provider ends without a result. No other run is started for it, so the item must
-  // end and say why.
-  it("a run that needs another provider ends the item with that reason", async () => {
-    await lab.ticket(TABLE, async (ticket) => {
-      const { world } = ticket;
-      world.losses = 1;
-      world.providerGone = true;
-      await ticket.start();
-      const { item, lastEscalation } = await ticket.end();
-      expect([item.tag, lastEscalation]).toStrictEqual(["failed", "run_needs_another_provider"]);
-      nothingShipped(ticket);
       clean(ticket);
     });
   });
@@ -302,9 +301,10 @@ describe("the whole path", () => {
       TABLE.filter(({ name }) => name !== missing),
       async (ticket) => {
         await ticket.start();
-        // The item fails on the refused call, or handles it: the world has noted it either way.
-        await Promise.allSettled([ticket.end()]);
+        expect(await ticket.world.roundStarted.next()).toBe("workflow_failed");
         expect(ticket.world.problems).toStrictEqual([`${missing} was called, but has no line`]);
+        await ticket.command("cancel");
+        await ticket.end();
       },
     );
   });

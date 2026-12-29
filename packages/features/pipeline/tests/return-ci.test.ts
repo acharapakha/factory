@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { AutomaticReturn, AutomaticReturnRequest, StepDispatchRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approve, codeHost, restless, sendBack, withdraw } from "./code-host.ts";
@@ -7,10 +7,10 @@ import { ANOTHER_RUNTIME, AT, DIGEST, Lab, PROJECT, shippedType } from "./harnes
 
 describe("a merge denied for a failed check", () => {
   let lab: Lab;
-  beforeAll(async () => {
-    lab = await Lab.open();
+  beforeEach(async () => {
+    lab = await Lab.legacy();
   });
-  afterAll(() => lab.env.teardown());
+  afterEach(() => lab.env.teardown());
 
   const { entry, stagePlans } = shippedType("ticket-first");
   const ticket = { stagePlans, workDefinition: entry.definition };

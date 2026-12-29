@@ -51,9 +51,9 @@ import {
   run,
   scope,
   stored,
-  ticket,
   writer,
 } from "./shipping-fixture.ts";
+import { gitHistory } from "./stand-ins/code-host-programs.ts";
 import { diskCodeHost } from "./stand-ins/remote.ts";
 
 const joined = {
@@ -267,12 +267,12 @@ describe("shipped commit", () => {
   // A retry must never inherit sensitive text or a partial diff from the previous try.
   it("accepts only safe complete prior changes", async () => {
     const ship = resolver();
-    expect(await ship.clashed("next", read())).toMatchObject({ diffDigest: change.diffDigest });
+    expect(await ship.carry(itemId, headRevision, read())).toMatchObject({ diffDigest: change.diffDigest });
     for (const summary of [
       { ...change, truncated: true },
       { ...change, labels: { ...labels, sensitive: true, sSources: ["private"] } },
     ]) {
-      expect(await ship.clashed("next", read({ changeSummary: async () => summary }))).toBeUndefined();
+      expect(await ship.carry(itemId, headRevision, read({ changeSummary: async () => summary }))).toBeUndefined();
     }
   });
 
@@ -281,14 +281,22 @@ describe("shipped commit", () => {
     const store = (from: string) =>
       read({
         shipRecords: async () => [
-          { request: { ...scope, number: 1 }, result: { variant: "joined" }, joined: { ...joined, from } },
+          {
+            request: { ...scope, number: 1 },
+            writerTraversalId: "writer",
+            result: { variant: "joined" },
+            joined: { ...joined, from },
+          },
         ],
         changeSummary: async (_, head) =>
           head === joined.headRevision ? { ...change, ...joined, diffDigest: digest("joined") } : change,
       });
     const ship = resolver();
-    expect(await ship.clashed("next", store("other"))).toBeUndefined();
-    expect(await ship.clashed("next", store(headRevision))).toMatchObject({ diffDigest: digest("joined") });
+    expect(await ship.lastChange(itemId, store("other"))).toBe(headRevision);
+    expect(await ship.lastChange(itemId, store(headRevision))).toBe(joined.headRevision);
+    expect(await ship.carry(itemId, joined.headRevision, store(headRevision))).toMatchObject({
+      diffDigest: digest("joined"),
+    });
     expect(await ship.writer(scope, store(headRevision))).toMatchObject({ headRevision });
   });
 
@@ -499,15 +507,15 @@ describe("shipped commit", () => {
 
   // A new writer may not see a reviewer’s sensitive input or an account address in an objection.
   it("requires complete public provenance for a joined objection", async () => {
-    const { clashed } = resolver();
+    const { carry } = resolver();
     const diffDigest = digest("joined");
     const reviewer = ids.runId;
 
     const retry = (sensitive: boolean, summary: string) =>
-      clashed(
-        "next",
+      carry(
+        itemId,
+        joined.headRevision,
         read({
-          tryBefore: async () => ({ ...stored, status: "failed", endReason: "review_objected" }),
           shipRecords: async () => [{ request: { ...scope, number: 1 }, result: { variant: "joined" }, joined }],
           changeSummary: async (_, head) =>
             head === joined.headRevision ? { ...change, ...joined, diffDigest } : change,
@@ -535,8 +543,8 @@ describe("shipped commit", () => {
         }),
       );
     expect((await retry(false, "Missing test"))?.labels.uSources).toContain("reviewer");
-    expect(await retry(true, "Missing test")).toBeUndefined();
-    expect(await retry(false, "owner%40example.org")).toBeUndefined();
+    expect((await retry(true, "Missing test"))?.objection).toBeUndefined();
+    expect((await retry(false, "owner%40example.org"))?.objection).toBeUndefined();
   });
 
   // A missing second result must never promote the first commit or let a contributor review it.
@@ -637,6 +645,27 @@ describe("shipped commit", () => {
       "former",
     ]);
     await expect(ship.earlier(request, store([second], history))).rejects.toThrow(/no matching earlier pass/);
+    const round = {
+      traversalId: "implement",
+      baseRevision,
+      headRevision,
+      reason: "workflow_failed",
+    };
+    const nextImplementation = { ...prior, headRevision: "f".repeat(40) };
+    const nextRound = store([second], {
+      ...history,
+      item: async () => ({
+        ...item,
+        workType,
+        route: [{ stageId: "implement", traversalId: "implement", round }, ...route("document", "review", "ship")],
+      }),
+      traversalRuns: async (_, traversal) => (traversal === "implement" ? [nextImplementation] : [second]),
+      earlierPass: async (_, assignment) => (assignment === null ? "implement" : "old-docs"),
+    });
+    expect(await ship.earlier(request, nextRound)).toEqual({
+      headRevision: nextImplementation.headRevision,
+      journalId: journal(nextImplementation.runId),
+    });
     const dbAfterReturn = store([second], {
       ...history,
       earlierPass: async () => "document",
@@ -653,6 +682,50 @@ describe("shipped commit", () => {
       headRevision,
       journalId: journal(second.runId),
     });
+  });
+
+  it("after an objection to a.ts the reviewer still sees it when only b.ts changed", async () => {
+    const git = gitHistory();
+    const base = git.commit("Base", {});
+    const prior = git.commit("First", { "a.ts": "problem" }, base);
+    const head = git.commit("Later", { "a.ts": "problem", "b.ts": "problem" }, prior);
+    expect(git.paths(git.filesAt(prior), git.filesAt(head))).toEqual(["b.ts"]);
+    const round = { traversalId: "implement", baseRevision: base, headRevision: prior, reason: "review_objected" };
+    const answer: ReviewAnswer = {
+      schemaVersion: 1,
+      answer: "ask_owner",
+      headRevision: prior,
+      diffDigest: digest(prior),
+      summary: "There is a problem.",
+      reasons: [{ code: "not_the_ticket", text: "A problem remains.", paths: ["a.ts"] }],
+      lookedAt: ["a.ts"],
+    };
+    const db = read({
+      intake: async () => ({ ...stored, baseRevision: base }),
+      item: async () => ({
+        ...item,
+        workType: "ticket_with_review",
+        route: [{ stageId: "implement", traversalId: "implement", round }, ...route("review")],
+      }),
+      traversalRuns: async (_, id) => (id === "implement" ? [{ ...run, headRevision: head }] : []),
+      itemAttemptUsage: async () => [],
+      changeSummary: async (_, revision) => ({ ...change, headRevision: revision, baseRevision: base }),
+      review: async () => ({
+        runId: ids.runId,
+        traversalId: "review",
+        phase: "completed",
+        headRevision: prior,
+        answer,
+      }),
+      reviews: async () => [{ runId: ids.runId, answer }],
+      changeJournal: async () => "old",
+    });
+    const result = await (await ticketShipping()).reviewed(itemId, "review", db);
+    if (!result) return expect.unreachable();
+    expect(git.paths(git.filesAt(result.review.baseRevision), git.filesAt(result.workspace.baseRevision))).toEqual([
+      "a.ts",
+      "b.ts",
+    ]);
   });
 
   // A helper can contribute to the change but only the recorded final journal can be resumed or shipped.
@@ -865,26 +938,15 @@ describe("shipped commit", () => {
     expect(await ship.reviewed(itemId, "review", db)).toBeUndefined();
   });
 
-  // A different ticket or a failed scan may never inherit the previous attempt's diff.
-  it("carries earlier labels only across retries of the same ticket", async () => {
-    for (const endReason of ["head_moved", "base_clash:path", "scan_failed"]) {
-      for (const same of [true, false]) {
-        const found = await resolver().clashed(
-          "next",
-          read({
-            tryBefore: async () => ({
-              ...stored,
-              status: "failed",
-              endReason,
-              ticket: same ? ticket : { ...ticket, objective: { ...ticket.objective, text: "another" } },
-            }),
-            earlierLabels: async () => [{ ...labels, uSources: ["prior"] }],
-          }),
-        );
-        if (same && endReason !== "scan_failed") expect(found?.labels.uSources).toContain("prior");
-        else expect(found).toBeUndefined();
-      }
-    }
+  it("carries earlier labels from the requested change of the same item", async () => {
+    const db = read({
+      earlierLabels: async (id, revision) =>
+        id === itemId && revision === headRevision ? [{ ...labels, uSources: ["prior"] }] : [],
+    });
+    const ship = resolver();
+    expect((await ship.carry(itemId, headRevision, db))?.labels.uSources).toContain("prior");
+    expect((await ship.carry("other-item", headRevision, db))?.labels.uSources).not.toContain("prior");
+    expect(await ship.carry(itemId, baseRevision, db)).toBeUndefined();
   });
 
   // A pushed join proves the original writer, but a new pass cannot reuse that join as its own result.

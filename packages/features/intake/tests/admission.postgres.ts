@@ -133,18 +133,17 @@ describe("admission", () => {
   });
 
   // Why: work on an old state of the repository would conflict or undo others' work, and nobody would know why.
-  it("a failed fetch refuses the start and keeps the reason", async () => {
+  it("a failed fetch leaves the same intake ready to resume", async () => {
     const { context, admission, texts } = await setup();
     await expect(admission({ updateSource: () => Promise.reject(new Error("the network is down")) })()).rejects.toThrow(
       /the network is down/,
     );
-    const refused = { variant: "dismissed", reasonRef: "source_update_failed" };
-    expect<unknown>(await admission({ updateSource: async () => ({ ok: false, error: "auth" }) })()).toStrictEqual(
-      refused,
-    );
-    expect<unknown>(await admission({})()).toStrictEqual(refused);
+    await expect(admission({ updateSource: async () => ({ ok: false, error: "auth" }) })()).rejects.toMatchObject({
+      type: "unroutable",
+    });
     expect(await texts()).toStrictEqual([]);
-    if ((await readWork(context, "item-1"))?.intake?.baseRevision !== null) expect.unreachable();
+    expect((await readWork(context, "item-1"))?.intake?.baseRevision).toBeNull();
+    expect(await admission({})()).toStrictEqual({ variant: "admit" });
     await expect(admission({})("intake-unknown")).rejects.toMatchObject({
       type: "invalid_request",
       nonRetryable: true,

@@ -276,7 +276,7 @@ describe("factory up tickets", () => {
       expectNoPasswords(factory, first.text + last.text);
     }));
 
-  it("a changed program ends its ticket instead of starting", async () =>
+  it("a changed program starts a new round of its ticket instead of the program", async () =>
     withStartLock(async () => {
       const factory = recoveryHome(undefined, standInFor);
       const claude = install();
@@ -332,10 +332,13 @@ describe("factory up tickets", () => {
           await pinned.close();
         }
         expect(await ticket.command("resume", fence.runId)).toBeNull();
-        const ended = await ticket.end();
-        if (ended.item.tag !== "failed") expect.unreachable(ended.item.tag);
-        expect(await statusOf(ticket, factory.at.home, ended.item.tag)).toMatchObject({ status: "failed" });
+        // The ticket doesn't end. A new round starts, and never with the changed program.
+        await ticket.skipping(world.roundStarted.next());
         expect(claude.launches()).toHaveLength(1);
+        await ticket.command("cancel");
+        const ended = await ticket.end();
+        if (ended.item.tag !== "cancelled") expect.unreachable(ended.item.tag);
+        expect(await statusOf(ticket, factory.at.home, ended.item.tag)).toMatchObject({ status: "cancelled" });
       });
     }));
 

@@ -42,11 +42,7 @@ type Source = (context: ProjectContext) => Promise<(IntakeSource & { reader: Tic
 const queueStorage = {
   places: (context: ProjectContext) => readTogether(context, (read) => read.automaticPlaces()),
   tickets(context: ProjectContext, connectorInstanceId: string) {
-    return readTogether(context, async (read) => ({
-      atWork: await read.ticketsAtWork(connectorInstanceId),
-      // Their work is finished. The longer they wait, the more the target branch moves away from it.
-      first: await read.clashedTickets(connectorInstanceId),
-    }));
+    return readTogether(context, (read) => read.ticketsAtWork(connectorInstanceId));
   },
 };
 interface Options {
@@ -126,7 +122,7 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
       report(workType.error);
       return true;
     }
-    const { atWork, first } = await storage.tickets(context, project.connectorInstanceId);
+    const atWork = await storage.tickets(context, project.connectorInstanceId);
     const local = new Map<string, "working" | "failed">();
     for (const id of atWork.keys()) local.set(id, "working");
     known.asked = { wall: Date.now(), steady: performance.now() };
@@ -142,7 +138,6 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
         workType: workType.value,
         workTypes: setup.workTypes,
         local,
-        first,
         onLabelRefusal: report,
       });
       if (!selected.ok) {

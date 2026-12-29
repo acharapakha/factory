@@ -66,6 +66,7 @@ export type { PartialDisposition } from "./types/effects/PartialDisposition.ts";
 export type { ProbeFailure } from "./types/effects/ProbeFailure.ts";
 export type { ProbeResult } from "./types/effects/ProbeResult.ts";
 export type { ReceiptState } from "./types/effects/ReceiptState.ts";
+export type { RoundSettlementRequest } from "./types/effects/RoundSettlementRequest.ts";
 export type { StepDispatchRequest } from "./types/effects/StepDispatchRequest.ts";
 export type { StepDisposition } from "./types/effects/StepDisposition.ts";
 export type { StepProbeRequest } from "./types/effects/StepProbeRequest.ts";
@@ -230,6 +231,7 @@ export type { OperationDecisionRequest } from "./types/pipeline/OperationDecisio
 export type { OwnerCommand } from "./types/pipeline/OwnerCommand.ts";
 export type { OwnerCommandDisposition } from "./types/pipeline/OwnerCommandDisposition.ts";
 export type { PipelineApprovalResolved } from "./types/pipeline/PipelineApprovalResolved.ts";
+export type { RoundState } from "./types/pipeline/RoundState.ts";
 export type { RunWaitSignal } from "./types/pipeline/RunWaitSignal.ts";
 export type { SpawnRequestedSignal } from "./types/pipeline/SpawnRequestedSignal.ts";
 export type { StageAssessment } from "./types/pipeline/StageAssessment.ts";
@@ -661,6 +663,7 @@ export {
   validateProbeFailure,
   validateProbeResult,
   validateReceiptState,
+  validateRoundSettlementRequest,
   validateStepDispatchRequest,
   validateStepDisposition,
   validateStepProbeRequest,
@@ -841,6 +844,7 @@ export {
   validateOwnerCommand,
   validateOwnerCommandDisposition,
   validatePipelineApprovalResolved,
+  validateRoundState,
   validateRunWaitSignal,
   validateSpawnRequestedSignal,
   validateStageAssessment,

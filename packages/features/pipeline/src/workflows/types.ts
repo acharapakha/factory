@@ -2,6 +2,7 @@
 // continue-as-new carries all of it and a new field cannot be forgotten.
 
 import type {
+  BoundIntakeSignal,
   CheckInOccurrence,
   HumanStepRefusal,
   HumanStepRequest,
@@ -128,6 +129,10 @@ export interface WorkItemState extends ItemConfig {
   effectSeq: number;
   itemManifestRef: Id | null;
   nextStageId: string;
+  admission?: BoundIntakeSignal;
+  round?: { reason: EndReason; delayMs: number; headRevision?: string; settling?: true };
+  enteringRound?: boolean;
+  joinsBeforeRound?: number;
   traversalSeq: number;
   /** The last traversal that closed: a migration is checked at its boundary. Null before the first stage. */
   closedTraversalId: Id | null;
@@ -183,7 +188,7 @@ export interface WorkItemState extends ItemConfig {
   stoppedRuns: readonly RunId[];
   lastRefusal: HumanStepRefusal | null;
   /** Why the last stage escalated or the item stopped. */
-  lastEscalation: string | null;
+  lastEscalation: EndReason | null;
   /** Why no run can finish the stage any more, once that is known; the item then ends with this reason. */
   unfinishable: EndReason | null;
   /** The check-ins runs reported as due. Nobody looked at any of them: each was released for the run to go on. */

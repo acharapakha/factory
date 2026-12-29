@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { MainVerification } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approve } from "./code-host.ts";
@@ -16,11 +16,11 @@ const refused = { variant: "refused", reason: "ineligible" } as const;
 const noRepair = { "intake.startRepair.v1": async () => refused };
 
 describe("main verification", () => {
-  beforeAll(async () => {
+  beforeEach(async () => {
     lab = await Lab.open();
   });
 
-  afterAll(() => lab.env.teardown());
+  afterEach(() => lab.env.teardown());
 
   for (const [name, answers, end, reason] of [
     ["green", [green], "closed", null],
@@ -82,15 +82,13 @@ describe("main verification", () => {
           if ((await item.state()).item.tag !== "stopping") expect.unreachable();
           const result = await item.result();
           if (!(polls >= 2)) expect.unreachable();
-          if (outcome !== causedHere) {
-            if (result.item.tag !== "closed") expect.unreachable();
-          } else {
-            expect<unknown>(result.item.tag).toBe("cancelled");
-            if (result.lastEscalation !== "cancelled_after_merge") expect.unreachable();
-            expect(item.inputs("pipeline.recordTransition.v1").at(-1)).toMatchObject({
-              toState: "cancelled",
-              reasonRef: "cancelled_after_merge",
-            });
+          expect(result.item.tag).toBe("closed");
+          if (outcome === causedHere) {
+            expect(result.lastEscalation).toBe("main_red:unit");
+            const delivered = item
+              .inputs("pipeline.recordTransition.v1")
+              .find((r) => Object(r).toState === "delivered");
+            expect(delivered).toMatchObject({ toState: "delivered", reasonRef: "main_red:unit" });
           }
           if (item.inputs("effect.dispatch.v1").length !== 3) expect.unreachable();
         },
@@ -122,7 +120,7 @@ describe("main verification", () => {
           );
           if (state.item.tag !== "paused") expect.unreachable();
           await item.command({ variant: "resume" });
-          expect((await item.result()).item.tag).toBe(answer.variant === "passed" ? "closed" : "failed");
+          expect((await item.result()).item.tag).toBe("closed");
           if (polls !== 2) expect.unreachable();
           if (item.inputs("effect.dispatch.v1").length !== 3) expect.unreachable();
         },

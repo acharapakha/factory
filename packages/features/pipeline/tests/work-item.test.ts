@@ -1,7 +1,7 @@
 // WorkItemWorkflow through a Temporal client. Every request, answer, child and signal is checked against its
 // contract, in every history (harness.ts, contract-checks.ts).
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { inspect } from "node:util";
 import type {
   LeaseReleaseActivityInput,
@@ -52,10 +52,10 @@ const NEVER_RAN = { fromState: "received", toState: "failed", reasonRef: "workfl
 
 describe("WorkItemWorkflow", () => {
   let lab: Lab;
-  beforeAll(async () => {
-    lab = await Lab.open();
+  beforeEach(async () => {
+    lab = await Lab.legacy();
   });
-  afterAll(() => lab.env.teardown());
+  afterEach(() => lab.env.teardown());
 
   // Temporal applies each child's close policy even if a terminated item cannot run its cleanup.
   it("parent close conformance for admission, shared steps and task runs", async () => {
@@ -890,37 +890,43 @@ describe("WorkItemWorkflow", () => {
     });
   });
 
-  // Why: what arrives in one run of the workflow must hold in the next: the count, the commands and a migration.
-  it("continue-as-new carries the state, the command keys and a pending migration", async () => {
-    const stagePlans = { build: stage(task("t1", "held")), check: stage(task("t2")) };
-
-    const own = await Lab.open();
-    await own.item({ stagePlans, historySoftLimit: 1 }, {}, async (item) => {
-      await item.until("running", running(1));
-      const key = crypto.randomUUID();
-      const migration = { variant: "request_migration", targetManifestRef: "man-2", planRef: "plan-1" } as const;
-      const answer = await item.command(migration, key);
-      await item.command({ ...migration, targetManifestRef: "man-3" });
-      const { effectSeq } = await item.query<WorkflowCursor>(WORK_ITEM_CURSOR_QUERY);
-      await item.finishRun("t1");
-      await item.called("releases.checkMigration.v1");
-      const parked = await item.until("parked", ({ item: now }) => now.tag === "parked_migration");
-      if (parked.continuedRuns !== 1) expect.unreachable();
-      if (!(parked.effectSeq > effectSeq)) expect.unreachable();
-      const checked = item.inputs("releases.checkMigration.v1") as MigrationRequest[];
-      expect(checked[0]).toMatchObject({
-        workflowId: `wi/${item.itemId}`,
-        checkKey: { variant: "command", commandKey: key },
-      });
-      expect(checked.map(({ target }) => target.variant === "planned" && target.targetManifestRef)).toStrictEqual([
-        "man-2",
-        "man-3",
-      ]);
-      expect(await item.command(migration, key)).toStrictEqual(answer);
-      await item.command({ variant: "cancel" });
-      if ((await item.result()).item.tag !== "cancelled") expect.unreachable();
+  describe("continue-as-new", () => {
+    let own: Lab;
+    beforeEach(async () => {
+      own = await Lab.open();
     });
-    await own.env.teardown();
+    afterEach(() => own?.env.teardown());
+
+    // Why: what arrives in one run of the workflow must hold in the next: the count, the commands and a migration.
+    it("continue-as-new carries the state, the command keys and a pending migration", async () => {
+      const stagePlans = { build: stage(task("t1", "held")), check: stage(task("t2")) };
+
+      await own.item({ stagePlans, historySoftLimit: 1 }, {}, async (item) => {
+        await item.until("running", running(1));
+        const key = crypto.randomUUID();
+        const migration = { variant: "request_migration", targetManifestRef: "man-2", planRef: "plan-1" } as const;
+        const answer = await item.command(migration, key);
+        await item.command({ ...migration, targetManifestRef: "man-3" });
+        const { effectSeq } = await item.query<WorkflowCursor>(WORK_ITEM_CURSOR_QUERY);
+        await item.finishRun("t1");
+        await item.called("releases.checkMigration.v1");
+        const parked = await item.until("parked", ({ item: now }) => now.tag === "parked_migration");
+        if (parked.continuedRuns !== 1) expect.unreachable();
+        if (!(parked.effectSeq > effectSeq)) expect.unreachable();
+        const checked = item.inputs("releases.checkMigration.v1") as MigrationRequest[];
+        expect(checked[0]).toMatchObject({
+          workflowId: `wi/${item.itemId}`,
+          checkKey: { variant: "command", commandKey: key },
+        });
+        expect(checked.map(({ target }) => target.variant === "planned" && target.targetManifestRef)).toStrictEqual([
+          "man-2",
+          "man-3",
+        ]);
+        expect(await item.command(migration, key)).toStrictEqual(answer);
+        await item.command({ variant: "cancel" });
+        if ((await item.result()).item.tag !== "cancelled") expect.unreachable();
+      });
+    });
   });
 
   // Why: a migration without a plan cannot be checked, so it must park the item rather than be lost.

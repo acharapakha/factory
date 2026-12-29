@@ -15,6 +15,7 @@ activities:
     - effect.probe.v1
     - effect.propose.v1
     - effect.reconcile.v1
+    - effect.settleRound.v1
 api:
   imports: [contracts, domain-effects, domain-policy, ports/code-host]
 ---
@@ -59,7 +60,9 @@ It reads the broker's own calls and probes, never the title or text of the chang
   A new pull request uses the approved text and operation ID without a preliminary host read.
   An update checks the previous text on the named pull request.
   A push whose approved lease and head are the same can succeed by reading that exact branch and commit without writing.
-- `effect.probe.v1` checks the recorded target. A matching observation verifies a reported success.
+- `effect.probe.v1` checks the recorded target.
+  A matching observation verifies a reported success.
+- `effect.settleRound.v1` reconciles the old traversal at a round boundary, leaving an inconclusive receipt open for another probe.
 - `effect.reconcile.v1` verifies an uncertain call using the broker's own matching probe evidence.
   The workflow cannot make an owner decision.
 - `closeForJoin` closes a delivery whose merge was denied because the target moved, after checking the verified push and matching open, unmerged pull request. A retry reads the stored evidence. After the new push, a pull request still showing the previous base waits for the host to catch up.

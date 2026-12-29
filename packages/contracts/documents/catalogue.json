@@ -409,6 +409,12 @@
       "major": 1,
       "digest": "sha256:3053e68fb88422878a99114936264df3bc3a9580a692f211b11ada16878c9be5"
     },
+    "urn:factory:effects:RoundSettlementRequest:1": {
+      "family": "effects",
+      "name": "RoundSettlementRequest",
+      "major": 1,
+      "digest": "sha256:dec890530ff282686d516363d40a87a7759042df56735a11fdf3ca7d50909c34"
+    },
     "urn:factory:effects:StepDispatchRequest:1": {
       "family": "effects",
       "name": "StepDispatchRequest",
@@ -1393,6 +1399,12 @@
       "major": 1,
       "digest": "sha256:ef8b55a4dd27c21fd23987002bf42e7c4b5e0e0ba3acd2796deba31acf2b2091"
     },
+    "urn:factory:pipeline:RoundState:1": {
+      "family": "pipeline",
+      "name": "RoundState",
+      "major": 1,
+      "digest": "sha256:0f6db828134764a0db167a1c9ec28e98e499a959c9119e364b29a8eeeb8142ea"
+    },
     "urn:factory:pipeline:RunWaitSignal:1": {
       "family": "pipeline",
       "name": "RunWaitSignal",
@@ -2327,7 +2339,7 @@
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:e44b00cf5bf2328e9b8d7729c2d1725022c741aa510be6b0e4ae23c340353717"
+      "digest": "sha256:a4de6ff2886d17bf0505275a8188af810154952411349a81b5673884e3c62900"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",
@@ -3706,6 +3718,27 @@
       "version": "1.0.0"
     },
     {
+      "id": "effect.settleRound.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "broker",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:effects:RoundSettlementRequest:1",
+      "inputDigest": "sha256:dec890530ff282686d516363d40a87a7759042df56735a11fdf3ca7d50909c34",
+      "output": ["urn:factory:effects:ProbeResult:1", "urn:factory:effects:ProbeFailure:1"],
+      "outputDigests": {
+        "urn:factory:effects:ProbeResult:1": "sha256:a6007c95714622db9c80dc8408843e4aa223e5f5005d14bd01e8cb58f1736102",
+        "urn:factory:effects:ProbeFailure:1": "sha256:7192bd7ea3e6c3c8eb3025c6a5944433232a7d23ba93e325e5df74eb6ae92d0e"
+      },
+      "identity": "stepKey",
+      "authority": "policyDecision",
+      "evidence": ["StepProbed"],
+      "failures": ["invalid_request", "access_denied"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "gate.assess.v1",
       "kind": "activity",
       "execution": "control",
@@ -4741,6 +4774,26 @@
       "authority": "workflowControl",
       "evidence": ["OperationDecisionRead"],
       "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "stale_revision"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.readRound.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "pipeline",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:common:Scope:1",
+      "inputDigest": "sha256:cca7329f140a260f87bf263931aaa4608c3998721ac0b7a3a81c58a00a6b7249",
+      "output": ["urn:factory:pipeline:RoundState:1"],
+      "outputDigests": {
+        "urn:factory:pipeline:RoundState:1": "sha256:0f6db828134764a0db167a1c9ec28e98e499a959c9119e364b29a8eeeb8142ea"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": ["invalid_request", "access_denied"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },

@@ -1,24 +1,24 @@
+// Which change a new round of an item is given, with the worker's own resolver.
 import { describe, expect, it } from "bun:test";
-import { type ChangeSummary, type Labels, type ReviewAnswer, validateRunId } from "@acharapakha/factory-contracts";
+import {
+  type ChangeSummary,
+  type Labels,
+  type ReviewAnswer,
+  validateItemId,
+  validateRunId,
+} from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import { shipping } from "../src/bindings/shipping.ts";
-import { baseRevision, change, headRevision, options, read, stored, ticket } from "./shipping-fixture.ts";
+import { baseRevision, change, headRevision, item, options, read, run } from "./shipping-fixture.ts";
 
 const first = "first";
-const second = "second";
 const moved = "c".repeat(40);
 const joined = "d".repeat(40);
 const diff = digest("diff");
 const joinedDiff = digest("joined diff");
 const labels: Labels = { untrusted: true, sensitive: false, uSources: ["website"], sSources: [] };
-const text = (revision: string, title = "Same") =>
-  `Implement the ticket.\n${JSON.stringify({ title: { text: title, source: { revision } } })}`;
-const target = (revision: string, title?: string) => ({
-  ...ticket,
-  objective: { text: text(revision, title), labels },
-});
-const { clashed } = shipping({
+const ship = shipping({
   ...options,
   accountEmails: async () => ["secret@example.org"],
   scanner: {
@@ -30,9 +30,10 @@ const { clashed } = shipping({
     }),
   },
 });
+const { carry, lastChange, reviewed, writer } = ship;
 const join = {
-  request: { traversalId: "ship", number: 1 },
-  writerTraversalId: "w",
+  request: { traversalId: "writer", number: 1 },
+  writerTraversalId: "writer",
   result: { variant: "joined" },
   joined: {
     from: headRevision,
@@ -46,13 +47,6 @@ const reviewer = "reviewer";
 const other = "other";
 if (!validateRunId(reviewer) || !validateRunId(other)) throw new Error("invalid reviewers");
 const reviewerLabels = { ...labels, uSources: ["website", "reviewer-input"] };
-const beforeTry = {
-  ...stored,
-  itemId: first,
-  status: "failed" as const,
-  endReason: "base_clash:package.json",
-  ticket: target("1"),
-};
 type Review = Awaited<ReturnType<Reads["review"]>>;
 interface Extra {
   joins?: (typeof join)[];
@@ -60,72 +54,78 @@ interface Extra {
   reviewLabels?: Labels | null;
   otherLabels?: Labels;
 }
-function given(
-  before: (Partial<Omit<typeof beforeTry, "status">> & { status?: "failed" | "cancelled" }) | null = {},
-  now: Partial<typeof stored> = {},
-  summary: Partial<ChangeSummary> = {},
-  extra: Extra = {},
-) {
-  return clashed(
-    second,
-    read({
-      tryBefore: async () => before && { ...beforeTry, ...before },
-      intake: async (id) => ({ ...stored, ticket: target(id === second ? "2" : "1"), ...(id === second ? now : {}) }),
-      earlierLabels: async () => [{ ...labels, uSources: ["pass before"] }],
-      shipRecords: async () => extra.joins ?? [],
-      changeSummary: async (_, revision) =>
-        revision === joined
-          ? { ...change, baseRevision: moved, headRevision: joined, diffDigest: joinedDiff, labels, ...summary }
-          : { ...change, diffDigest: diff, labels, ...summary },
-      review: async (_, evenRevoked) => (evenRevoked ? (extra.review ?? null) : null),
-      reviewLabels: async (id) =>
-        id === other
-          ? (extra.otherLabels ?? null)
-          : id !== reviewer
-            ? null
-            : "reviewLabels" in extra
-              ? (extra.reviewLabels ?? null)
-              : reviewerLabels,
-    }),
-  );
+function reads(summary: Partial<ChangeSummary> = {}, extra: Extra = {}) {
+  return read({
+    traversalRuns: async (_, traversal) => (traversal === "writer" ? [run] : []),
+    earlierLabels: async () => [{ ...labels, uSources: ["pass before"] }],
+    shipRecords: async () => extra.joins ?? [],
+    changeSummary: async (_, revision) =>
+      revision === joined
+        ? { ...change, baseRevision: moved, headRevision: joined, diffDigest: joinedDiff, labels, ...summary }
+        : { ...change, diffDigest: diff, labels, ...summary },
+    review: async (_, evenRevoked) => (evenRevoked ? (extra.review ?? null) : null),
+    reviewLabels: async (id) =>
+      id === other
+        ? (extra.otherLabels ?? null)
+        : id !== reviewer
+          ? null
+          : "reviewLabels" in extra
+            ? (extra.reviewLabels ?? null)
+            : reviewerLabels,
+  });
 }
 
 describe("earlier try", () => {
-  for (const endReason of ["base_clash:package.json", "head_moved"]) {
-    it(`a new try after ${endReason} gets the writer's finished change on the same ticket`, async () => {
-      const before = { endReason };
-      const next = await given(before);
-      expect(next?.diffDigest).toBe(diff);
+  it("the last finished change of the item survives a round, including joins and labels", async () => {
+    for (const [revision, digest, joins] of [
+      [headRevision, diff, []],
+      [joined, joinedDiff, [join]],
+    ] as const) {
+      const db = reads({}, { joins: [...joins] });
+      expect(await lastChange(first, db)).toBe(revision);
+      const next = await carry(first, revision, db);
+      expect(next?.diffDigest).toBe(digest);
       expect(next?.objection).toBeUndefined();
       expect(new Set(next?.labels.uSources)).toEqual(new Set(["website", "pass before"]));
-      const cases: [string, ...Parameters<typeof given>][] = [
-        ["first try", null],
-        ["another end", { endReason: "scan_failed" }],
-        ["cancelled", { status: "cancelled" }],
-        ["another ticket text", { ...before, ticket: target("1", "Other") }],
-        ["another kind of work", { ...before, workType: "other" }],
-        ["bug work", { ...before, workType: "bug" }, { workType: "bug" }],
-        ["cut summary", before, {}, { truncated: true }],
-        ["private sources", before, {}, { labels: { ...labels, sensitive: true, sSources: ["mail"] } }],
-      ];
-      for (const [why, ...facts] of cases) expect(await given(...facts), why).toBeUndefined();
-    });
-  }
-
-  it("a try after head_moved gets the recorded join and its labels", async () => {
-    const next = await given({ endReason: "head_moved" }, {}, {}, { joins: [join] });
-    expect(next?.diffDigest).toBe(joinedDiff);
-    expect(next?.objection).toBeUndefined();
-    expect(new Set(next?.labels.uSources)).toEqual(new Set(["website", "pass before"]));
+    }
+    for (const summary of [
+      { truncated: true },
+      { repository: "other" },
+      { headRevision: baseRevision },
+      { labels: { ...labels, sensitive: true, sSources: ["private"] } },
+    ])
+      expect(await carry(first, headRevision, reads(summary))).toBeUndefined();
   });
 
-  it("a try after head_moved rejects a join based on a foreign branch head", async () => {
+  it("a round ignores a join based on a foreign branch head", async () => {
     const foreign = { ...join, joined: { ...join.joined, from: "4".repeat(40) } };
-    expect(await given({ endReason: "head_moved" }, {}, {}, { joins: [foreign] })).toBeUndefined();
+    expect(await lastChange(first, reads({}, { joins: [foreign] }))).toBe(headRevision);
   });
 
-  // After a join, a new try can go on with the joined change and the objection.
-  it("a try after an objection to the joined change gets the joined diff, objection and both labels", async () => {
+  const unusable: Partial<ChangeSummary>[] = [
+    { truncated: true },
+    { labels: { ...labels, sensitive: true, sSources: ["private"] } },
+  ];
+  it.each(unusable)("starts on the refreshed base when the saved change cannot be carried (%j)", async (summary) => {
+    const round = { traversalId: "writer", baseRevision: moved, headRevision: joined, reason: "workflow_failed" };
+    const db = reads(summary, { joins: [join] });
+    const { itemId } = run;
+    if (!validateItemId(itemId)) expect.unreachable();
+    const workspace = await ship.workspace(
+      { itemId, assignmentId: run.assignmentId, traversalId: "writer", runId: run.runId },
+      {
+        ...db,
+        item: async () => ({ ...item, route: [{ stageId: "writer", traversalId: "writer", round }] }),
+        continuation: async () => null,
+        review: async () => {
+          throw new Error("Protected objection must not be read");
+        },
+      },
+    );
+    expect(workspace).toStrictEqual({ repository: change.repository, baseRevision: moved });
+  });
+
+  it("only verified review words about this commit accompany the change", async () => {
     const reason = { code: "not_the_ticket" as const, text: "Misses an edge case.", paths: ["a.ts"] };
     const answer: ReviewAnswer = {
       schemaVersion: 1,
@@ -137,8 +137,7 @@ describe("earlier try", () => {
       lookedAt: ["a.ts"],
     };
     const review = { runId: reviewer, traversalId: "review", phase: "completed", headRevision: joined, answer };
-    const objected = (before: Parameters<typeof given>[0] = {}, extra: Extra = {}) =>
-      given({ endReason: "review_objected", ...before }, {}, {}, { joins: [join], review, ...extra });
+    const objected = (extra: Extra = {}) => carry(first, joined, reads({}, { joins: [join], review, ...extra }));
     const next = await objected();
     expect(next?.diffDigest).toBe(joinedDiff);
     expect(JSON.parse(next?.objection ?? "")).toEqual({
@@ -150,49 +149,98 @@ describe("earlier try", () => {
       new Set(["website", "pass before", "reviewer-input", digest(["review", first, "review", reviewer])]),
     );
     const both = { ...review, other: { runId: other, answer } };
-    const two = await objected({}, { review: both, otherLabels: { ...labels, uSources: ["other-input"] } });
+    const two = await objected({ review: both, otherLabels: { ...labels, uSources: ["other-input"] } });
     expect(two?.labels.uSources).toEqual(expect.arrayContaining(["reviewer-input", "other-input"]));
     expect(
-      await objected({}, { review: { ...both, other: { runId: other, answer: null } } }),
+      await objected({ review: { ...both, other: { runId: other, answer: null } } }),
       "a silent reviewer adds no words",
     ).toBeDefined();
-    for (const [why, before, extra] of [
-      ["changed ticket", { ticket: target("1", "Other") }, {}],
-      ["missing review", {}, { review: null }],
-      ["missing answer", {}, { review: { ...review, answer: null } }],
-      ["unfinished", {}, { review: { ...review, phase: "running" } }],
-      ["other pass", {}, { review: { ...review, traversalId: "r1" } }],
-      [
-        "writer commit",
-        {},
-        { review: { ...review, headRevision, answer: { ...answer, headRevision, diffDigest: diff } } },
-      ],
-      ["other commit", {}, { review: { ...review, answer: { ...answer, headRevision } } }],
-      ["unjoined", {}, { joins: [] }],
-      ["unsure", {}, { review: { ...review, answer: { ...answer, reasons: [{ ...reason, code: "unsure" }] } } }],
+    for (const [why, extra] of [
+      ["missing review", { review: null }],
+      ["missing answer", { review: { ...review, answer: null } }],
+      ["unfinished", { review: { ...review, phase: "running" } }],
+      ["writer commit", { review: { ...review, headRevision, answer: { ...answer, headRevision, diffDigest: diff } } }],
+      ["other commit", { review: { ...review, answer: { ...answer, headRevision } } }],
+      ["unsure", { review: { ...review, answer: { ...answer, reasons: [{ ...reason, code: "unsure" }] } } }],
       [
         "private_text",
-        {},
         { review: { ...review, answer: { ...answer, reasons: [{ ...reason, code: "private_text" }] } } },
       ],
-      ["withheld secret", {}, { review: { ...review, answer: { ...answer, summary: "Quotes SECRET_KEY." } } }],
+      ["withheld secret", { review: { ...review, answer: { ...answer, summary: "Quotes SECRET_KEY." } } }],
       [
         "withheld email",
-        {},
         {
           review: { ...review, answer: { ...answer, reasons: [{ ...reason, text: "Mentions secret@example.org." }] } },
         },
       ],
-      ["sensitive reviewer", {}, { reviewLabels: { ...labels, sensitive: true, sSources: ["private"] } }],
-      ["unverified review labels", {}, { reviewLabels: null }],
-      ["invalid review labels", {}, { reviewLabels: { ...labels, sensitive: false, sSources: ["private"] } }],
+      ["sensitive reviewer", { reviewLabels: { ...labels, sensitive: true, sSources: ["private"] } }],
+      ["unverified review labels", { reviewLabels: null }],
+      ["invalid review labels", { reviewLabels: { ...labels, sensitive: false, sSources: ["private"] } }],
       [
         "sensitive second reviewer",
-        {},
         { review: both, otherLabels: { ...labels, sensitive: true, sSources: ["private"] } },
       ],
-      ["unverified labels of the second reviewer", {}, { review: both }],
-    ] satisfies [string, Parameters<typeof given>[0], Extra][])
-      expect(await objected(before, extra), why).toBeUndefined();
+      ["unverified labels of the second reviewer", { review: both }],
+    ] satisfies [string, Extra][])
+      expect((await objected(extra))?.objection, why).toBeUndefined();
+  });
+
+  it("a later writer and review use the round base and compare with the previous head", async () => {
+    const round = { traversalId: "writer", baseRevision: moved, headRevision: joined, reason: "workflow_failed" };
+    const approved = {
+      runId: reviewer,
+      traversalId: "review",
+      phase: "completed",
+      headRevision: joined,
+      answer: {
+        schemaVersion: 1,
+        answer: "approve",
+        headRevision: joined,
+        diffDigest: joinedDiff,
+        summary: "Approved",
+        reasons: [],
+        lookedAt: [],
+      },
+    } satisfies NonNullable<Review>;
+    let previous: Review = approved;
+    const db: Reads = {
+      ...reads({ baseRevision: moved, files: [] }),
+      item: async () => ({
+        ...item,
+        route: [{ stageId: "writer", traversalId: "writer", round }, ...item.route.slice(1)],
+      }),
+      review: async () => previous,
+      itemAttemptUsage: async () => [],
+      changeJournal: async (_, revision) => (revision === joined ? "previous" : undefined),
+    };
+    const finish = { itemId: first, traversalId: "ship" };
+    const current = await writer(finish, db);
+    expect(current?.baseRevision).toBe(moved);
+    expect(current?.headRevision).toBe(headRevision);
+    const review = await reviewed(first, "review", db);
+    expect(review?.workspace.baseRevision).toBe(headRevision);
+    expect(review?.review.baseRevision).toBe(joined);
+    expect(review?.review.previousMirror).toBe("previous");
+    expect(review?.review.diffDigest).toBe(diff);
+    for (const prior of [
+      null,
+      { ...approved, answer: null },
+      { ...approved, phase: "running" },
+      {
+        ...approved,
+        answer: {
+          ...approved.answer,
+          answer: "ask_owner",
+          reasons: [{ code: "not_the_ticket", text: "Missing a case", paths: ["a.ts"] }],
+        },
+      },
+    ] satisfies Review[]) {
+      previous = prior;
+      const full = await reviewed(first, "review", db);
+      expect(full?.review.baseRevision).toBe(moved);
+      expect(full?.review.previousMirror).toBeUndefined();
+    }
+    round.baseRevision = baseRevision;
+    expect(await writer(finish, db)).toBeNull();
   });
 });

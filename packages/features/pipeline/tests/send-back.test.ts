@@ -1,16 +1,16 @@
 // What each answer of the owner to a finished change leads to.
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { codeHost } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
 import { approvalScope, Lab, scopeDigest, shippedType } from "./harness.ts";
 
 describe("the owner's answer to a finished change", () => {
   let lab: Lab;
-  beforeAll(async () => {
-    lab = await Lab.open();
+  beforeEach(async () => {
+    lab = await Lab.legacy();
   });
-  afterAll(() => lab.env.teardown());
+  afterEach(() => lab.env.teardown());
   const { entry, stagePlans } = shippedType("ticket-first");
 
   // Why: an answer decides whether more work is paid for, whether anything ships, and what. What was sent back never

@@ -29,8 +29,8 @@ properties:
           journalId: { type: string, pattern: "^journal-[0-9a-f]{64}$" }
       earlier:
         description: >-
-          The stored diff of the ticket's try before, after a clash with the target branch or an objection to the joined
-          commit. The host lays it over the clone and gives the first turn any objection. The run takes over its labels.
+          The stored diff of the last finished change. The host applies it to the round's clone and gives the first turn
+          any verified objection. The run takes over its labels.
         type: object
         additionalProperties: false
         required: [diffDigest, labels]
@@ -38,7 +38,7 @@ properties:
           diffDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
           labels: { $ref: "urn:factory:common:Labels:1" }
           objection:
-            description: Quoted JSON finding from the reviewer's objection to the joined commit.
+            description: Quoted JSON finding from the reviewer's objection to that commit.
             type: string
             minLength: 1
             maxLength: 16384
@@ -68,6 +68,10 @@ properties:
     required: [baseRevision, diffDigest, journalId]
     properties:
       baseRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+      previousMirror:
+        description: Sealed journal or checked join holding the last reviewed commit for the comparison only.
+        type: string
+        pattern: "^(journal-[0-9a-f]{64}|[A-Za-z0-9][A-Za-z0-9._~-]*[.][0-9a-f-]{36})$"
       joinedMirror: { $ref: "urn:factory:common:Id:1" }
       diffDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
       journalId: { type: string, pattern: "^journal-[0-9a-f]{64}$" }

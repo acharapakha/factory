@@ -29,6 +29,11 @@ export const codeHost = (
     if (check === "red") denied.set(operationKey, "ci_failed");
     return check === "pending" ? "proposed" : check === "red" ? "denied" : "observed";
   };
+  const probe: NonNullable<Fakes["effect.settleRound.v1"]> = async ({ stepId }) => {
+    probes += 1;
+    if (!host.sent.some((sent) => sent.endsWith(` ${stepId}`))) expect.unreachable("only a sent step is probed");
+    return { variant: "present_matching", targetRef: targetOf(stepId), evidenceRef: `ev-${probes}` };
+  };
   const fakes: Fakes = {
     "gate.planShip.v1": async (request) => shipPlan(request, plannedOn()),
     "approval.request.v1": async (request) => {
@@ -53,11 +58,8 @@ export const codeHost = (
       const red = stepId === "merge" && receiptState === "denied" && denied.get(operationKey) === "ci_failed";
       return { operationId, stepId, receiptState, observationRefs: [], ...(red && { recoveryRef: "ci_failed" }) };
     },
-    "effect.probe.v1": async ({ stepId }) => {
-      probes += 1;
-      if (!host.sent.some((sent) => sent.endsWith(` ${stepId}`))) expect.unreachable("only a sent step is probed");
-      return { variant: "present_matching", targetRef: targetOf(stepId), evidenceRef: `ev-${probes}` };
-    },
+    "effect.probe.v1": probe,
+    "effect.settleRound.v1": probe,
     "gate.assess.v1": async ({ operationKey, previousApprovalId }) => {
       const assessmentRef = `assess-${operationKey}`;
       const reasonCode = denied.get(operationKey);

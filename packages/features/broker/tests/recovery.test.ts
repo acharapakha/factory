@@ -4,6 +4,8 @@ import { fixture, head, merged, old } from "./fakes.ts";
 
 type Fixture = ReturnType<typeof fixture>;
 const MINUTE = 60_000;
+const roundProbe = (f: Fixture, stepId: string) =>
+  f.api["effect.settleRound.v1"]({ operationId: f.store.op.operationId, scope: f.proposal.scope, stepId });
 
 /** Ships up to the step, whose sender then dies after its reservation was stored and before the call. */
 async function dies(f: Fixture, stepId: string) {
@@ -17,6 +19,14 @@ async function dies(f: Fixture, stepId: string) {
 }
 const uses = (f: Fixture) => f.store.grant?.rows.map(({ state }) => state).at(-1);
 const receiptOf = (f: Fixture, stepId: string) => f.store.op.plan.steps.find((s) => s.stepKey === stepId)?.receipt.tag;
+
+function enableEmptyQueue(f: Fixture) {
+  const { readQueue } = f.host;
+  f.host.readQueue = async (target) => {
+    const read = await readQueue(target);
+    return read.ok ? { ok: true, value: { ...read.value, enabled: true } } : read;
+  };
+}
 
 /** What the host shows after the merge: the target branch is at the merge commit, and the pull request is closed. */
 function mergeLands(f: Fixture) {
@@ -120,6 +130,254 @@ describe("recovery", () => {
     expect<unknown>(f.store.grant?.rows[0]?.state).toBe("consumed");
     if (f.sends.length !== 1) expect.unreachable();
     await f.send("pr");
+  });
+
+  it("a round can still prove a sent merge after its ordinary probe budget was spent", async () => {
+    const f = fixture();
+    await f.ready();
+    await f.send("push");
+    await f.send("pr");
+    const send = f.host.mergePr;
+    f.host.mergePr = async (input) => {
+      const merged = await send(input);
+      f.store.failCommit = true;
+      return merged;
+    };
+    const { operationId, stepId, scope, ...rest } = f.request("merge");
+    await expect(f.dispatch({ operationId, stepId, scope, ...rest })).rejects.toThrow(/commit_failed/);
+    const probe = f.host.probeMerge;
+    f.host.probeMerge = async () => ({
+      ok: false,
+      failure: { code: "timeout", retryable: true, reason: "offline" },
+    });
+    f.time.value += 3 * 60 * MINUTE;
+    await f.probe("merge", "reconciling");
+    expect([receiptOf(f, stepId), uses(f)]).toStrictEqual(["needs_owner", "reserved"]);
+
+    const recover = () => f.api["effect.settleRound.v1"]({ operationId, stepId, scope });
+    await expect(recover()).resolves.toMatchObject({ code: "timeout" });
+    await expect(recover()).resolves.toMatchObject({ code: "timeout" });
+    expect([receiptOf(f, stepId), uses(f)]).toStrictEqual(["needs_owner", "reserved"]);
+    f.host.probeMerge = probe;
+    await expect(recover()).resolves.toMatchObject({ variant: "present_matching" });
+    expect([f.store.op.plan.tag, uses(f), f.sends.length]).toStrictEqual(["complete", "consumed", 3]);
+  });
+
+  it("closes a merge that never reached the host even after the base moves", async () => {
+    const f = fixture();
+    await dies(f, "merge");
+    f.remote.target = head;
+    f.host.probeMerge = async ({ repo, prNumber }) => ({
+      ok: true,
+      result: {
+        variant: "present_conflicting",
+        targetId: `${repo.owner}/${repo.name}#${prNumber}`,
+        difference: {
+          summary: "The base moved and the pull request is unmerged",
+          mismatches: [{ field: "baseSha", expected: f.store.op.source.baseRevision, actual: f.remote.target }],
+        },
+        evidence: { probe: "pr_merged_at_sha", merged: false, prNumber, observedAtMs: f.time.value },
+      },
+    });
+    f.time.value += 6 * MINUTE;
+    const proof = await roundProbe(f, "merge");
+    expect(proof).toMatchObject({ variant: "absent", authoritative: true });
+    expect([f.store.op.plan.tag, uses(f), f.sends.length]).toStrictEqual(["abandoned", "released", 2]);
+    expect(f.store.grant?.state).toMatchObject({ tag: "voided", cause: "item_cancelled" });
+  });
+
+  it("closes a merge only on a fresh reading, never on an absence stored before", async () => {
+    const f = fixture();
+    await dies(f, "merge");
+    f.time.value += 6 * MINUTE;
+    expect(await f.probe("merge", "reconciling")).toMatchObject({ variant: "absent", authoritative: true });
+    expect(uses(f)).toBe("released");
+    const { probeMerge } = f.host;
+    const before = structuredClone([f.store.op, f.store.grant]);
+    f.host.probeMerge = async () => {
+      throw new Error("The host can't be reached");
+    };
+    expect(await roundProbe(f, "merge")).toMatchObject({ code: "probe_unavailable", retryable: true });
+    expect([f.store.op, f.store.grant]).toStrictEqual(before);
+    f.host.probeMerge = probeMerge;
+    const proof = await roundProbe(f, "merge");
+    expect(proof).toMatchObject({ variant: "absent", authoritative: true });
+    expect(f.store.op.plan).toMatchObject({
+      tag: "abandoned",
+      decisionRef: "evidenceRef" in proof ? proof.evidenceRef : expect.unreachable(),
+    });
+    expect(uses(f)).toBe("released");
+    expect(f.store.grant?.state.tag).toBe("voided");
+  });
+
+  it("closes a definitively refused pull request after proving the push", async () => {
+    const f = fixture();
+    await f.ready();
+    const send = f.host.pushBranch;
+    f.host.pushBranch = async (input) => {
+      const result = await send(input);
+      f.store.failCommit = true;
+      return result;
+    };
+    await expect(f.dispatch(f.request())).rejects.toThrow(/commit_failed/);
+    expect(await roundProbe(f, "push")).toMatchObject({ variant: "present_matching" });
+    Object.assign(f.store.access, { access: "deny" });
+    expect(await f.dispatch(f.request("pr"))).toMatchObject({
+      receiptState: "denied",
+      recoveryRef: "access_withdrawn",
+    });
+    expect([f.store.op.plan.tag, uses(f), f.sends.length]).toStrictEqual(["abandoned", "consumed", 1]);
+    expect(f.store.grant?.state.tag).toBe("voided");
+  });
+
+  it.each(["absent", "merged"] as const)(
+    "rechecks a rate-limited enqueue after withdrawal when the queue is empty and the merge is %s",
+    async (outcome) => {
+      const f = fixture();
+      await f.ready();
+      await f.send("push");
+      await f.send("pr");
+      enableEmptyQueue(f);
+      f.host.enqueuePr = async () => ({ ok: false, error: { kind: "rate_limited", retryAfterMs: 1000 } });
+      expect(await f.dispatch(f.request("merge"))).toMatchObject({ receiptState: "proposed" });
+      expect(f.store.op.queued).toBe(true);
+      f.store.access.revocationClear = false;
+      const show = f.hide();
+      const before = structuredClone([f.store.op, f.store.grant]);
+
+      f.time.value += 4 * MINUTE;
+      expect(await roundProbe(f, "merge")).toMatchObject({ variant: "absent", authoritative: false });
+      expect([f.store.op, f.store.grant]).toStrictEqual(before);
+
+      f.time.value += 2 * MINUTE;
+      if (outcome === "merged") {
+        show();
+        const { probeMerge } = f.host;
+        let reads = 0;
+        f.host.probeMerge = async (target) => {
+          reads++;
+          return probeMerge(target);
+        };
+        expect(await roundProbe(f, "merge")).toMatchObject({ code: "queue_unsettled", retryable: true });
+        expect(reads).toBe(1);
+        expect([f.store.op, f.store.grant]).toStrictEqual(before);
+      } else {
+        expect(await roundProbe(f, "merge")).toMatchObject({ variant: "absent", authoritative: true });
+        expect(f.store.op.plan.tag).toBe("abandoned");
+        expect(f.store.grant?.state).toMatchObject({ tag: "voided", cause: "item_cancelled" });
+      }
+    },
+  );
+
+  it("rechecks a lagging empty queue without using an earlier attempt's absence", async () => {
+    const f = fixture();
+    enableEmptyQueue(f);
+    await dies(f, "merge");
+    f.time.value += 6 * MINUTE;
+    expect(await f.probe("merge", "reconciling")).toMatchObject({ variant: "absent", authoritative: true });
+    f.host.enqueuePr = async () => ({
+      ok: true,
+      value: {
+        id: "entry",
+        state: "queued",
+        position: 1,
+        enqueuedAt: new Date(f.time.value).toISOString(),
+        headSha: head,
+        groupBaseSha: null,
+        groupHeadSha: null,
+      },
+    });
+    expect(await f.dispatch(f.request("merge"))).toMatchObject({ receiptState: "proposed" });
+    expect(f.store.op.queued).toBe(true);
+    const before = structuredClone([f.store.op, f.store.grant]);
+    expect(await roundProbe(f, "merge")).toMatchObject({ variant: "absent", authoritative: false });
+    expect([f.store.op, f.store.grant]).toStrictEqual(before);
+
+    // The settle time passes while the queue is read, so its answer can still be too old.
+    const { readQueue } = f.host;
+    f.host.readQueue = async (target) => {
+      const read = await readQueue(target);
+      f.time.value += 6 * MINUTE;
+      return read;
+    };
+    expect(await roundProbe(f, "merge")).toMatchObject({ variant: "absent", authoritative: false });
+    expect([f.store.op, f.store.grant]).toStrictEqual(before);
+  });
+
+  it.each(["proposed", "needs_owner", "denied"] as const)(
+    "checks the queue before using a stored merge absence with a %s receipt",
+    async (receipt) => {
+      const f = fixture();
+      await f.ready();
+      await f.send("push");
+      await f.send("pr");
+      const entry = {
+        id: "entry",
+        state: "queued",
+        position: 1,
+        enqueuedAt: new Date(f.time.value).toISOString(),
+        headSha: head,
+        groupBaseSha: null,
+        groupHeadSha: null,
+      } as const;
+      const readQueue = f.host.readQueue;
+      let status: "not_queued" | "waiting" | "unreadable" | "merged" = "not_queued";
+      let queueCommit = old;
+      f.host.readQueue = async (target) => {
+        if (status === "unreadable") throw new Error("offline");
+        const read = await readQueue(target);
+        if (!read.ok) return read;
+        const { current } = read.value;
+        const observed =
+          status === "waiting"
+            ? { ...current, status, entry }
+            : status === "merged"
+              ? { ...current, status, mergeCommitSha: queueCommit }
+              : current;
+        return { ok: true, value: { ...read.value, enabled: true, current: observed } };
+      };
+      f.host.enqueuePr = async () => {
+        status = "waiting";
+        f.store.failCommit = true;
+        return { ok: true, value: entry };
+      };
+      await expect(f.dispatch(f.request("merge"))).rejects.toThrow(/commit_failed/);
+      const show = f.hide();
+      f.time.value += (receipt === "needs_owner" ? 180 : 6) * MINUTE;
+      expect(await f.probe("merge", "reconciling")).toMatchObject({ variant: "absent", authoritative: true });
+      if (receipt === "denied") {
+        status = "not_queued";
+        f.store.access.revocationClear = false;
+        expect(await f.dispatch(f.request("merge"))).toMatchObject({ receiptState: "denied" });
+        status = "waiting";
+      }
+      expect(receiptOf(f, "merge")).toBe(receipt);
+      const before = structuredClone([f.store.op, f.store.grant]);
+      await expect(roundProbe(f, "merge")).resolves.toMatchObject({ retryable: true });
+      status = "unreadable";
+      await expect(roundProbe(f, "merge")).resolves.toMatchObject({ retryable: true });
+      expect([f.store.op, f.store.grant]).toStrictEqual(before);
+
+      status = "merged";
+      // A queue result still needs matching merge evidence.
+      await expect(roundProbe(f, "merge")).resolves.toMatchObject({ retryable: true });
+      show();
+      await expect(roundProbe(f, "merge")).resolves.toMatchObject({ retryable: true });
+      expect([f.store.op, f.store.grant]).toStrictEqual(before);
+      queueCommit = merged;
+      await expect(roundProbe(f, "merge")).resolves.toMatchObject({ variant: "present_matching" });
+      expect(f.store.op.plan.tag).toBe("complete");
+      expect(f.sends).toHaveLength(2);
+    },
+  );
+
+  it("an unknown round probe keeps the operation and invocation as stored", async () => {
+    const f = fixture();
+    await dies(f, "merge");
+    const before = structuredClone(f.store.op);
+    expect(await roundProbe(f, "merge")).toMatchObject({ variant: "absent", authoritative: false });
+    expect(f.store.op).toStrictEqual(before);
+    expect(uses(f)).toBe("reserved");
   });
 
   // A lost open response must recover the PR number by operation marker, without another creation.

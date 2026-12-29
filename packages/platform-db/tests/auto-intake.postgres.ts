@@ -225,191 +225,21 @@ describe("auto intake", () => {
     if ((await auto("two")).variant !== "applied") expect.unreachable();
   });
 
-  // Why: a failure must not need a person, and what a person decided or may already be on main must not be done again.
-  it("a failed ticket starts again by itself, at most twice, and only if nothing speaks against it", async () => {
-    const { enable, race, auto, asOwner, context, projectId } = project;
+  it("even after a failure automatic intake cannot replace an item", async () => {
+    const { enable, race, auto, manual, asOwner, context, projectId } = project;
     await enable();
-    const again = () => auto("one", [], setupDigest, 1);
     const first = await auto();
     if (first.variant !== "applied") expect.unreachable();
     const intakeId = first.resultingRef.provenanceRef;
-    const stays = { ...refused("earlier_try"), itemId: "item-one-1", intakeId };
     await recordAdmission(context, intakeId, { variant: "admitted", repository: "repo", baseRevision: "base" });
-    const ends = (n: number, reason: string) =>
-      asOwner(
-        `insert into public.items_projection values
-       ($1,$2,$3,'failed',0,'{"variant":"stable"}',null,'[]',4,'end',$4)`,
-        [projectId, `item-one-${n}`, workType, reason],
-      );
-    await ends(1, "base_clash:package.json");
-
-    await asOwner(
-      `insert into public.operations values
-     ($1,'ship','ship','digest',$2,'complete','digest','{}')`,
-      [
-        projectId,
-        JSON.stringify({ scope: { itemId: "item-one-1" }, steps: [{ stepId: "merge", actionContract: "merge" }] }),
-      ],
-    );
-    const step = (receipt: object) =>
-      asOwner(
-        `insert into public.steps values ($1,'ship','merge',0,'{}',$2)
-       on conflict (project_id,operation_id,step_id) do update set receipt=excluded.receipt`,
-        [projectId, JSON.stringify(receipt)],
-      );
-    await step({ tag: "verified", applied: "unknown" });
-    expect<unknown>(await again(), "the change is merged").toStrictEqual(stays);
-    await step({ tag: "denied", applied: "not_applied" });
-    const attempts = (body: unknown) =>
-      asOwner("update public.operations set body=$1::jsonb where proposal#>>'{scope,itemId}'='item-one-1'", [
-        JSON.stringify(body),
-      ]);
-    await attempts({ attempts: [{ request: { stepId: "merge" }, receipt: {} }] });
-    expect<unknown>(await again(), "the host reported the merge after a probe").toStrictEqual(stays);
-    const seen = (variant: string) => ({ stepId: "merge", result: { variant, authoritative: true } });
-    await attempts({ attempts: [], observations: [seen("absent"), seen("present")] });
-    expect<unknown>(await again(), "a later look found the merge").toStrictEqual(stays);
-    await attempts({ attempts: [{ request: { stepId: "merge" } }], observations: [seen("absent")] });
-    const ended = (status: string, reason: string) =>
-      asOwner("update public.items_projection set status=$1,end_reason=$2 where item_id='item-one-1'", [
-        status,
-        reason,
-      ]);
-    for (const reason of [
-      "rejected",
-      "runtime_revoked:rejected",
-      "direction_declined",
-      "answer_unreadable",
-      "workflow_gone",
-      "workflow_gone_while_shipping:ship",
-      "workflow_end_unproven",
-      "protected_value_shown",
-      "spend_limit",
-      "spend_unknown",
-    ]) {
-      await ended("failed", reason);
-      expect<unknown>(await again(), reason).toStrictEqual(stays);
-    }
-    for (const status of ["cancelled", "closed", "running"]) {
-      await ended(status, "end");
-      expect<unknown>(await again(), status).toStrictEqual(stays);
-    }
-    await ended("failed", "base_clash:package.json");
-
-    // The owner's cancel of the only run ends the item as failed.
-    await asOwner(
-      `insert into public.outbox select (jsonb_populate_record(o,jsonb_build_object('id',gen_random_uuid(),
-       'dedupe_key','cancel','contract','urn:factory:pipeline:OwnerCommand:1','delivery_outcome','applied',
-       'payload','{"variant":"cancel","runId":"run"}'::jsonb))).*
-     from public.outbox o where dedupe_key=$1`,
-      [intakeId],
-    );
-    expect<unknown>(await again(), "cancelled").toStrictEqual(stays);
-    await asOwner("delete from public.outbox where dedupe_key='cancel'");
-
-    await asOwner(
-      `insert into public.tracker_updates values
-     ($1,'item-one-1',$2,'unstarted','started','todo','confirmed',null,1,1)`,
-      [projectId, intakeId],
-    );
-    expect<unknown>(await auto(), "the ticket was read before the factory's own change").toStrictEqual(
-      refused("ticket_changed"),
-    );
-    const clashed = () => readTogether(context, (read) => read.clashedTickets("tracker"));
-    expect([...(await clashed())]).toStrictEqual(["one"]);
-    const [a, b] = await race(again, again);
-    if (a.variant !== "applied") expect.unreachable();
-    if (a.resultingRef.id !== "item-one-2") expect.unreachable();
-    // Its next try is at work, so nothing waits any more.
-    expect([...(await clashed())]).toStrictEqual([]);
-    if ((b.variant === "refused" && b.reason) !== "earlier_try") expect.unreachable();
-    const before = (itemId: string) => readTogether(context, (read) => read.tryBefore(itemId));
-    expect(await before("item-one-1")).toBe(null);
-    expect(await before("item-one-2")).toMatchObject({
-      itemId: "item-one-1",
-      status: "failed",
-      endReason: "base_clash:package.json",
-      ticket: { objective: { text: "Quoted ticket" } },
-    });
-
-    await recordAdmission(context, a.resultingRef.provenanceRef, {
-      variant: "dismissed",
-      reason: "source_update_failed",
-    });
-    const third = await again();
-    if (third.variant !== "applied") expect.unreachable();
-    if (third.resultingRef.id !== "item-one-3") expect.unreachable();
-    // The second one never had an item.
-    expect(await before("item-one-3")).toMatchObject({ itemId: "item-one-1", status: "failed" });
-    await ends(3, "scan_failed");
-    expect<unknown>(await again()).toStrictEqual({
-      ...refused("earlier_try"),
-      itemId: "item-one-3",
-      intakeId: third.resultingRef.provenanceRef,
-    });
-
-    const other = await auto("two");
-    if (other.variant !== "applied") expect.unreachable();
     await asOwner(
       `insert into public.items_projection values
-     ($1,'item-two-1',$2,'failed',0,'{"variant":"stable"}',null,'[]',4,'end','workflow_failed')`,
+       ($1,'item-one-1',$2,'failed',0,'{"variant":"stable"}',null,'[]',4,'end','workflow_failed')`,
       [projectId, workType],
     );
-    await asOwner(
-      `insert into public.research_directions
-     select project_id,'item-two-1','last','result','decline',command_key from public.command_receipts limit 1`,
-    );
-    const declined = await auto("two");
-    if ((declined.variant === "refused" && declined.reason) !== "earlier_try") expect.unreachable();
-  });
-
-  // Why: each update of the factory cancels the open tickets, which must cost them neither a try nor their finished change.
-  it("a cancelled try takes neither an automatic try nor the finished change from its ticket", async () => {
-    const { enable, auto, manual, asOwner, context, projectId } = project;
-    await enable();
-    const start = async (id: string, n: number) => {
-      const { resultingRef } = await manual(id, `start-${id}-${n}`);
-      if (!resultingRef) expect.unreachable();
-      expect(resultingRef.id).toBe(`item-${id}-${n}`);
-      return resultingRef.provenanceRef;
-    };
-    const ends = (item: string, status: string, reason: string) =>
-      asOwner(
-        `insert into public.items_projection values
-       ($1,$2,$3,$4,0,'{"variant":"stable"}',null,'[]',4,'end',$5)`,
-        [projectId, item, workType, status, reason],
-      );
-    const next = async (id: string) => {
-      const answer = await auto(id);
-      return answer.variant === "applied" ? answer.resultingRef.id : answer.reason;
-    };
-    const before = (item: string) => readTogether(context, (read) => read.tryBefore(item));
-
-    for (const n of [1, 2]) {
-      await start("two", n);
-      await ends(`item-two-${n}`, "cancelled", "cancelled");
-    }
-    await start("two", 3);
-    expect(await before("item-two-3")).toBe(null);
-    await ends("item-two-3", "failed", "base_clash:package.json");
-    expect(await next("two")).toBe("item-two-4");
-    await ends("item-two-4", "failed", "scan_failed");
-
-    await start("one", 1);
-    await ends("item-one-1", "failed", "base_clash:package.json");
-    await start("one", 2);
-    await ends("item-one-2", "cancelled", "cancelled");
-    expect(await next("one"), "only a person goes on after a cancelled try").toBe("earlier_try");
-    const notFetched = await start("one", 3);
-    const clash = { itemId: "item-one-1", status: "failed", endReason: "base_clash:package.json" };
-    expect(await before("item-one-3")).toMatchObject(clash);
-    await recordAdmission(context, notFetched, { variant: "dismissed", reason: "source_update_failed" });
-    expect(await next("one")).toBe("item-one-4");
-    expect(await before("item-one-4")).toMatchObject(clash);
-    await ends("item-one-4", "failed", "scan_failed");
-    expect(await next("one"), "three tries that weren't cancelled").toBe("earlier_try");
-    await start("one", 5);
-    expect(await before("item-one-5")).toMatchObject({ itemId: "item-one-4", endReason: "scan_failed" });
+    for (const result of await race(auto, auto))
+      expect<unknown>(result).toStrictEqual({ ...refused("earlier_try"), itemId: "item-one-1", intakeId });
+    expect((await manual("one", "start-again")).resultingRef?.id).toBe("item-one-2");
   });
 
   for (const first of ["owner", "automatic"]) {

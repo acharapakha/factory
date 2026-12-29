@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { ItemId } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approve } from "./code-host.ts";
@@ -16,11 +16,11 @@ const started = { variant: "started", repairItemId } as const;
 const repairing = { [verify]: async () => red, [start]: async () => started };
 
 describe("main repair", () => {
-  beforeAll(async () => {
+  beforeEach(async () => {
     lab = await Lab.open();
   });
 
-  afterAll(() => lab.env.teardown());
+  afterEach(() => lab.env.teardown());
 
   for (const variant of ["repaired", "failed"] as const) {
     it(`an independent repair ends as ${variant}`, async () => {
@@ -35,7 +35,7 @@ describe("main repair", () => {
           expect(item.inputs(start).length).toBe(1);
           expect(polls).toBe(2);
           expect(item.inputs(poll)[0]).toMatchObject({ repairItemId });
-          expect(result.item.tag).toBe(variant === "repaired" ? "closed" : "failed");
+          expect(result.item.tag).toBe("closed");
           expect(result.lastEscalation).toBe(variant === "repaired" ? null : "main_red:unit:repair-example");
           expect(item.inputs("pipeline.assessStage.v1").length).toBe(variant === "repaired" ? 1 : 0);
         },
@@ -49,8 +49,8 @@ describe("main repair", () => {
       await item.called(poll);
       await item.command({ variant: "cancel" });
       const result = await item.result();
-      expect(result.item.tag).toBe("cancelled");
-      expect(result.lastEscalation).toBe("cancelled_after_merge");
+      expect(result.item.tag).toBe("closed");
+      expect(result.lastEscalation).toBe("main_red:unit:repair-example");
       expect(item.inputs(poll).length).toBe(1);
     });
   });
@@ -89,7 +89,7 @@ describe("main repair", () => {
       async (item) => {
         await approve(item, "appr-1");
         const result = await item.result();
-        expect(result.item.tag).toBe("failed");
+        expect(result.item.tag).toBe("closed");
         expect(result.lastEscalation).toBe("main_red:unit");
         expect(starts).toBe(2);
         expect(item.inputs(poll).length).toBe(0);

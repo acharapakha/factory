@@ -32,7 +32,6 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
 - `chooseLabeledWorkType(labels, projectKind, workTypes)` checks the label choice and whether the chosen kind can run.
   The automatic selector and queue use the same check.
 - `selectReadyTicket(query)` requires a kind that `kindOfWork` of `domain-work` calls a change and a fresh complete queue from the project's connector.
-  The tickets in `first` lead those of their priority.
   Missing ticket revisions, missing or invalid source IDs, conflicting identities and tracker failures end the choice.
   One read checks each eligible candidate and its blockers together without comments.
   A changed candidate revision, changed dependencies, unknown relations, inaccessible tickets and unconfirmed completion make it try the next candidate.
@@ -61,9 +60,18 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
   A ship stage gets no agent because the item workflow plans the ship step from the work.
   Apart from research and read-only kinds without required outputs, human checkpoints or completion predicates, a work type that `kindOfWork` refuses is refused with `unsupported_work_type` and its reason.
   Item identity stays stable across ticket edits within a try.
-  Increment the try number to restart an ended item.
+  The owner can explicitly start another item after the preceding one has ended.
 
-- `./activities` exports `intakeActivities({ context, producer, files, updateSource })` for one project's control worker. `intake.prepareAdmission.v1` brings the repository's copy up to date with `updateSource`, stores the ticket's text for the first turn with its untrusted labels, and admits the intake with the fetched revision as its base. An authentication or permission failure holds the intake for the owner. `intake.dismissAdmission.v1` ends that wait if the desk refuses or access fails again. Another error of `updateSource` ends the start with `source_update_failed`; an old copy is never used. A file store that can never keep the text ends it with `ticket_not_stored`. A thrown failure is tried again. The first outcome stays. Updates run one after another, so a try that Temporal gave up never works on the copy together with the next one, and a heartbeat every ten seconds shows that a long one is alive.
+- `./activities` exports `intakeActivities({ context, producer, files, updateSource })` for one project's control worker.
+  `intake.prepareAdmission.v1` brings the repository's copy up to date with `updateSource`, stores the ticket's text for the first turn with its untrusted labels, and admits the intake with the fetched revision as its base.
+  An authentication or permission failure holds the intake for the owner.
+  `intake.dismissAdmission.v1` ends that wait if the desk refuses or access fails again.
+  A failed fetch leaves the observed intake in place for the next round.
+  The worker never uses a stale copy.
+  A file store that can never keep the text ends it with `ticket_not_stored`.
+  A thrown failure is tried again.
+  The first outcome stays.
+  Updates run one after another, so a try that Temporal gave up never works on the copy together with the next one, and a heartbeat every ten seconds shows that a long one is alive.
 
 - `intake.startRepair.v1` calls `startRepair`, which reads the accepted merge and asks the worker for a fresh scanned finding. A repeated failure starts an independent item with the original plans and fresh task IDs. A synthetic source names the original item and has no tracker state. The quoted ticket keeps its top-level fields, with the finding under `repair`. If the worker withholds the log, the objective asks the agent to run the check. Admission keeps all original labels and adds the untrusted source of the check.
 - `settleDisabledUpdates(context, enabled)` handles switch-off before delivery. A pending update with zero claims and no target becomes superseded. Other pending updates, sending and verifying go to the owner with `status_updates_off`. Confirmed, superseded and owner decisions stay as they are. Only new owner decisions are returned.

@@ -117,12 +117,26 @@ export const boundRun = declare<[string], { itemId: C.ItemId; assignmentId: C.As
     return { itemId: r.item_id, assignmentId: r.assignment_id };
   },
 );
-/** Earlier passes through the run's stage. A successor in the same pass is not one. */
-export const earlierPasses = declare<[string], number>(
+/** The round that contains the run's traversal, even after the route has moved past the entry. */
+export const objectiveRound = declare<[string], { sequence: number; carryExpected: boolean }>(
+  "callback",
+  `select b.sequence,t.sequence=b.sequence and step->'round' ? 'headRevision' as carry_expected
+  from public.runs r join public.items_projection i using(project_id,item_id)
+  join public.stage_turns t using(project_id,item_id,traversal_id)
+  join public.stage_turns b on (b.project_id,b.item_id)=(r.project_id,r.item_id) and b.sequence<=t.sequence
+  join lateral jsonb_array_elements(i.route) step on step->'round'->>'traversalId'=b.traversal_id
+  where r.run_id=$1 order by b.sequence desc limit 1`,
+  ({ sequence, carry_expected }) => ({ sequence: counter(sequence), carryExpected: carry_expected === true }),
+);
+
+/** Earlier passes through the run's stage in this round. A successor in the same pass is not one. */
+export const earlierPasses = declare<[string, number | null], number>(
   "callback",
   `select count(distinct e.traversal_id) as n from public.runs r join public.runs e
  on e.project_id=r.project_id and e.item_id=r.item_id and e.assignment_id=r.assignment_id and e.traversal_id<>r.traversal_id
- where r.run_id=$1`,
+ left join public.stage_turns s on (s.project_id,s.item_id,s.traversal_id)=(e.project_id,e.item_id,e.traversal_id)
+ left join public.stage_turns t on (t.project_id,t.item_id,t.traversal_id)=(r.project_id,r.item_id,r.traversal_id)
+ where r.run_id=$1 and ($2::bigint is null or (s.sequence >= $2 and s.sequence < t.sequence))`,
   (r) => counter(r.n),
 );
 export const openTurn = declare<[string, number, string], number>(

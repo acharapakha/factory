@@ -49,6 +49,15 @@ Owns the process of the control worker: its settings, its connections, and the b
 
 ## Interface
 
+The worker refreshes the target on entry to a new round and finds the item's last finished change, including a recorded join.
+The writer receives an eligible diff with its labels and any verified, scanned objection to the same change.
+When the diff cannot be carried, the writer starts from the refreshed base and its objective says that the earlier change and objection were left out.
+Shipping checks the pinned base of this round and retains the item's branch and pull request.
+A return or a second writer starts from the finished work of the current round.
+A later reviewer compares with the previous head only when a complete review on the same base approved that commit and its runtime still stands.
+Otherwise the reviewer sees the full change from the pinned base.
+The answer always covers the current head.
+
 `pnpm start` serves the one project in `FACTORY_PROJECTS` until `SIGINT` or `SIGTERM`. It prints `Worker ready for <project ID>` when it takes work, and ends with exit code 1 and the reason when it can't go on. It refuses to start while `FACTORY_FAULTS`, the switch of the crash tests, is set.
 
 | Setting                                                                  | Meaning                                                                                                                                      |

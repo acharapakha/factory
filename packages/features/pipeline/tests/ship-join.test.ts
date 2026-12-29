@@ -1,6 +1,6 @@
 // A change whose target branch moved, from the first question to the end.
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { ApprovalScope, BaseJoinRequest, ReleaseRevoked } from "@acharapakha/factory-contracts";
 import { activityInfo, CompleteAsyncError, heartbeat } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/workflow";
@@ -18,10 +18,10 @@ const revocation: ReleaseRevoked = {
 
 describe("a target branch that moved", () => {
   let lab: Lab;
-  beforeAll(async () => {
-    lab = await Lab.open();
+  beforeEach(async () => {
+    lab = await Lab.legacy();
   });
-  afterAll(() => lab.env.teardown());
+  afterEach(() => lab.env.teardown());
 
   const { entry, stagePlans } = shippedType("ticket-first");
   const given = { stagePlans, workDefinition: entry.definition };
@@ -313,8 +313,8 @@ describe("a target branch that moved", () => {
       await approve(item, "appr-1");
       const { ciWaitUntil } = await item.until("waiting", (s) => s.shipPhase === "awaiting_ci");
       await item.signal("pipeline.runtimeRevoked.v1", revocation);
-      const afterAll = await item.state();
-      expect([afterAll.shipPhase, afterAll.ciWaitUntil]).toStrictEqual(["awaiting_ci", ciWaitUntil]);
+      const afterEach = await item.state();
+      expect([afterEach.shipPhase, afterEach.ciWaitUntil]).toStrictEqual(["awaiting_ci", ciWaitUntil]);
       if ((await item.result()).item.tag !== "closed") expect.unreachable();
       onePass(item);
       expect(host.sent).toStrictEqual(["op-key-1 push", "op-key-1 pr", "op-key-1 merge"]);
