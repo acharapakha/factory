@@ -125,7 +125,10 @@ export function readProjects(
     const source = draft && file === destination ? draft.file : file;
     const text = readProjectFile(source, single, notices);
     const parsed = parseProjectFileWithLaunch(text, defaults);
-    if (!parsed.ok) throw new Error(`${file}, line ${parsed.error.line}: ${parsed.error.code}`);
+    if (!parsed.ok) {
+      const { error } = parsed;
+      throw new Error(`${file}, line ${error.line}: ${"message" in error ? error.message : error.code}`);
+    }
     const { project, launch } = parsed.value;
     const previous = ids.get(project.projectId);
     if (previous) throw new ProjectConflict("projectId", file, previous);

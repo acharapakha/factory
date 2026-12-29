@@ -30,6 +30,9 @@ The caller supplies host and pack defaults. The feature binds the owner's proof 
 
 Both parsers validate the optional `allowedHosts` list against the runner's hostname grammar. `parseProjectFileWithLaunch(text, defaults)` returns the same setup result alongside the launch switches, including `allowedHosts` when specified. The caller decides whether to supply the legacy host list when this field is absent.
 
+The parsers accept `merge: direct`, `merge: queue` and files that omit `merge`.
+They refuse `merge: external` with a fixed message.
+
 The optional launch switch `trackerStatusTeamIds` lists distinct IDs from `allowedTeamIds`. Omitting it or supplying an empty list disables status changes. Otherwise the launcher gets those teams together with the project's work-source connector ID. This permission stays out of stored setup.
 
 `newProjectFile({ projectId, codeHost, tracker }, defaults)` writes the file of a first project from what the two connectors gave, without provider, model or roles, and validates it. `connections(codeHost, tracker)` gives only the lines about the two connectors.
