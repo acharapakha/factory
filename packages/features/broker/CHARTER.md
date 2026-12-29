@@ -114,7 +114,7 @@ for it, and a probe proves it.
 
 A fact that can't be read says nothing about the target.
 The step is then `proposed` with `host_unreadable`, whatever its action, and the approval stays.
-When the broker reads the target, a known change voids the approval even if another fact is unavailable.
+A known change stops the step even when another fact is unavailable.
 
 The approval covers the repository even if its readers, integrations or upstream workflows change.
 The broker does not list them or predict which jobs will run.
@@ -125,7 +125,10 @@ Before the first reservation it returns `approval_withdrawn` so the gate can ask
 After shipping has begun it returns `approval_outdated` for a new write.
 
 A missing target branch voids the approval with `base_moved`.
-A different target commit does the same at a push or a direct merge unless a required queue permits the push.
+A different target commit stops a push or direct merge unless a required queue permits the push.
+Before the operation spends any use the decision stays available for a proved join.
+The broker checks the joined assessment under the original approval lock and still requires the current binding, step digest, live conditions and green checks for the exact joined head.
+The publication rule can cover an update of the same pull request without spending the merge use.
 Once the operation's own push is verified, it can open or update its pull request even if the head lacks the new target commit.
 An update may also show the target commit read in the same look.
 Publication proof keeps the approved base.

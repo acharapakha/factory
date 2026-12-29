@@ -36,6 +36,7 @@ test("no package entry opens a transaction", () => {
     "answerSuggestion",
     "bindBatch",
     "bindRunToken",
+    "carriedApproval",
     "changeAdmission",
     "checkRunTokenBinding",
     "commitTurn",

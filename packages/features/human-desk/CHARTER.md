@@ -129,7 +129,11 @@ observation can prove completion. An owner decline or the final withdrawal cance
   - `readChange` gives the exact change the approval is bound to, before and after the decision, to whoever may read the card. Its bytes come from `files` by the digest in the evidence. When they are missing or damaged, the answer is `POLICY_STORE_UNAVAILABLE`, never a part of the change. Other evidence is not served.
   - The card shows every commit message, because a push publishes them. A long one is shortened, with its length, so that it never prevents a decision. The search for the ticket covers all of it. When the change names its ticket, the title and the first lines of the text say so and where. The owner can still approve.
   - `readMark` says whether the change is critical, from the mark that the gate stored and the approval's evidence names. The card begins with the reasons. A mark that is missing or has another digest is `unknown`. The change isn't judged a second time. What was said since then is read again: a remark, a question, a return or a newer review can make the mark `unknown`. The first line asks for an answer to a question only while one is open, and the reasons below call a closed one closed. An older mark that says in its words that an earlier answer is unknown is read that way, not as a refusal. The first line also names a private objection of the verified review when an older mark doesn't.
-  - The card names a missing review or an objection. A program has to name either as checked. An objection about private text stays the owner's. A favourable answer must match the evidence for the current pass, commit and diff before a program can approve.
+  - The card names a missing review or an objection.
+    A program has to name either as checked.
+    An objection about private text stays the owner's.
+    A favourable answer must match the evidence for the current pass, commit and diff before a program can approve.
+    For a proved clean join the desk checks the review of the original diff and the gate's evidence linking it to the joined head.
   - The card warns that people outside the project may see the change and that workflows and integrations may run.
   - The card is plain text with one fact per line.
     It states the rule the merge really follows and names what nobody checked.

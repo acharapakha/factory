@@ -52,6 +52,8 @@ The worker refreshes the target on entry to a new round and finds the item's las
 The writer receives that diff with its labels and any verified, scanned objection to the same change.
 Shipping checks the pinned base of this round and retains the item's branch and pull request.
 A later reviewer compares with the last reviewed head and answers for the current one.
+The worker stores the Git host's proof with each clean join and uses it to describe the original review on the pull request.
+Sandbox results identify the writer's commit, and the repository checks run on the joined commit.
 
 `pnpm start` serves the one project in `FACTORY_PROJECTS` until `SIGINT` or `SIGTERM`. It prints `Worker ready for <project ID>` when it takes work, and ends with exit code 1 and the reason when it can't go on. It refuses to start while `FACTORY_FAULTS`, the switch of the crash tests, is set.
 

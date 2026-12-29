@@ -113,7 +113,7 @@ const STEPS = `
     if (made.variant !== "joined") return made;
     const { headRevision, baseRevision } = made.summary;
     summaries.set(headRevision, made.summary);
-    joins.push({ writerTraversalId: writerVisit, request, result: { variant: "joined" }, joined: { ...made, headRevision, baseRevision, pushed } });
+    joins.push({ writerTraversalId: writerVisit, request, result: { variant: "joined", headRevision, baseRevision }, joined: { ...made, headRevision, baseRevision, pushed } });
     // Neither what the owner reads nor what is scanned names a file that only main changed.
     assert.deepEqual(made.summary.files.map(({ path }) => path), ["ours"]);
     const input = await resolves();
@@ -345,10 +345,10 @@ for (const [name, script] of [
   assert.equal(join(root, ids.projectId, "joined", review.joinedMirror), first.mirror.path);
   Object.assign(answer, { headRevision: first.headRevision, diffDigest: review.diffDigest });
   assert.match((await resolves()).body, /A second agent reviewed this change/);
-  // Another join takes a yes away, but never an objection to the join before it.
+  // A clean join keeps the review of the previous, unsent head.
   main = mains[1];
   await joined();
-  assert.match((await resolves()).body, /No valid second review/);
+  assert.match((await resolves()).body, /A second agent reviewed this change/);
   answer.answer = "ask_owner";
   assert.match((await resolves()).body, /A second agent raised an objection/);
 `,
@@ -376,7 +376,7 @@ for (const [name, script] of [
   summaries.get(head).checks = [{ command: "pnpm one", end: { variant: "exited", exitCode: 1 } }];
   const second = await joined();
   updates(second, first);
-  assert.match(second.body, /before the join.*FAILED with exit code 1: \`pnpm one\`/s);
+  assert.match(second.body, /Sandbox results on the agent's commit.*FAILED with exit code 1: \`pnpm one\`/s);
   assert.doesNotMatch(second.body, /pnpm two/);
   assert.deepEqual(second.published.commits.map(({ message }) => message), ["First", "Second"]);
   const facts = await resolver.facts({ scope: scope() }, second, read, first);

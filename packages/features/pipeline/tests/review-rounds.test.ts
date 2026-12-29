@@ -6,7 +6,7 @@ import { after, before, describe, test } from "node:test";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";
 import { approvalPending, approve, restless, sendBack } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { approvalScope, type Item, Lab, PROJECT, shippedType, stage, task } from "./harness.ts";
+import { approvalScope, type Item, Lab, PROJECT, shippedType, stage, stepDigest, task } from "./harness.ts";
 
 describe("the shipped type with a review, beside a join and a return", () => {
   let lab: Lab;
@@ -50,6 +50,39 @@ describe("the shipped type with a review, beside a join and a return", () => {
       assert.equal((await item.runStarts()).length, 2);
     });
   });
+
+  for (const moves of [1, 2]) {
+    test(`one review and one approval cover ${moves} clean joins`, async () => {
+      const { host, fakes } = restless(moves, "broker");
+      const dispatch = fakes["effect.dispatch.v1"];
+      assert.ok(dispatch);
+      const calls: Fakes = {
+        ...fakes,
+        "gate.assess.v1": async ({ operationKey }) => ({
+          variant: "owner_required",
+          assessmentRef: operationKey,
+          reasons: ["evidence_missing"],
+          approvalScope: approvalScope("appr-1", undefined, operationKey),
+        }),
+        "effect.dispatch.v1": async (request) => {
+          if (host.base <= moves) return dispatch(request);
+          const { operationId, operationKey, stepId, approval } = request;
+          assert.equal(approval?.approvalId, "appr-1");
+          assert.equal(approval.stepScopeDigest, stepDigest(stepId, operationKey));
+          host.sent.push(`${operationKey} ${stepId}`);
+          return { operationId, stepId, receiptState: "observed", observationRefs: [] };
+        },
+      };
+      await lab.item(reviewed(), calls, async (item) => {
+        await approve(item, "appr-1");
+        const end = await item.result();
+        assert.equal(end.item.tag, "closed");
+        assert.equal(end.edgeCounters.review_passed, 1);
+        assert.equal(item.inputs("approval.request.v1").length, 1);
+        assert.deepEqual(host.sent, MERGED(`1.${moves + 1}`));
+      });
+    });
+  }
 
   /** Each shared move displaces one review. Only the desk signals approval, even for an automatic yes. */
   function moving(shared: number, scenario?: "after push" | "doubt") {

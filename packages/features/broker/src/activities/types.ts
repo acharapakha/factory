@@ -124,6 +124,8 @@ export interface ShipSource {
 }
 
 export interface BrokerApproval {
+  /** The publication rule pays for the update, leaving the merge decision open. */
+  republish?: boolean;
   state: ApprovalState;
   rows: InvocationRow[];
   notifications: ApprovalEffect[];

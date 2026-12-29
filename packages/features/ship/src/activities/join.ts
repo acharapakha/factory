@@ -1,5 +1,3 @@
-// A finished change whose target branch moved before the push or merge is joined with it. The result is another commit, so the
-// next plan, assessment and approval are new. Nothing that was said of the earlier commit counts for this one.
 import {
   type BaseJoin,
   type BaseJoinRequest,
@@ -13,6 +11,12 @@ import { GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { recordId } from "./identity.ts";
 import { PLAN_KINDS, shipKey } from "./plan.ts";
 
+export interface JoinProof {
+  readonly approved: string;
+  readonly target: string;
+  readonly joined: string;
+}
+
 /** What the join made. `reason` and `files` say why there is none. */
 export type JoinOutcome =
   | {
@@ -23,6 +27,7 @@ export type JoinOutcome =
       /** The name of the checked copy that holds the joined commit. */
       readonly mirror: string;
       readonly summary: ChangeSummary;
+      readonly proof?: JoinProof;
       /** Removes the copy when another attempt's join was stored instead. */
       discard(): Promise<void>;
     }
@@ -39,6 +44,7 @@ export interface PushedChange {
 /** The change that ships instead of the finished one. */
 export interface JoinedChange {
   readonly number: number;
+  readonly proof?: JoinProof;
   readonly pushed?: PushedChange;
   readonly from: string;
   readonly previousBase: string;
@@ -76,7 +82,17 @@ function joinedIn(body: unknown): JoinedChange | null {
     !validateId(mirror)
   )
     throw new Error("Invalid join");
-  const change = { number, from, previousBase, baseRevision, headRevision, mirror };
+  const { proof } = joined;
+  const clean =
+    record(proof) &&
+    validateId(proof.approved) &&
+    proof.target === baseRevision &&
+    proof.joined === headRevision &&
+    body.result.headRevision === headRevision &&
+    body.result.baseRevision === baseRevision
+      ? { approved: proof.approved, target: baseRevision, joined: headRevision }
+      : null;
+  const change = { number, from, previousBase, baseRevision, headRevision, mirror, ...(clean && { proof: clean }) };
   const { pushed } = joined;
   if (!request.pushed && pushed === undefined) return change;
   if (!record(pushed)) throw new Error("Invalid pushed change");
@@ -106,19 +122,41 @@ export function writerOf(item: Pick<Item, "route"> | null | undefined) {
  * The last join of this change, also when the joined commit was reviewed since. An earlier pass of the writer shipped
  * another change of the item. Its joins count only for the number, which goes on over the whole item.
  */
-export async function lastJoin(
+async function passJoins(
   read: Pick<Reads, "shipRecords"> & { item(itemId: string): Promise<Pick<Item, "route"> | null | undefined> },
   { itemId, traversalId }: { readonly itemId: string; readonly traversalId: string },
-): Promise<JoinedChange | null> {
+) {
   const writer = writerOf(await read.item(itemId));
-  const joins = (await read.shipRecords("joined", itemId)).flatMap((body) => {
+  return (await read.shipRecords("joined", itemId)).flatMap((body) => {
     const joined = joinedIn(body);
     if (!joined || !record(body) || !record(body.request)) return [];
     // A join from before the writer was stored counts for its own pass.
     const own = body.request.traversalId === traversalId || (writer && body.writerTraversalId === writer);
     return own ? [joined] : [];
   });
+}
+
+export async function lastJoin(...args: Parameters<typeof passJoins>): Promise<JoinedChange | null> {
+  const joins = await passJoins(...args);
   return joins.reduce<JoinedChange | null>((last, next) => (last && last.number > next.number ? last : next), null);
+}
+
+/** Each link starts at the head proved by the preceding join on this pass. */
+export async function cleanJoins(read: Reads, itemId: string, traversalId: string, head: string, base: string) {
+  const joins = (await passJoins(read, { itemId, traversalId })).sort((a, b) => b.number - a.number);
+  const path: JoinProof[] = [];
+  if (joins[0]?.headRevision !== head || joins[0].baseRevision !== base) return path;
+  for (const join of joins) {
+    if (join.headRevision !== head || !join.proof) break;
+    path.push(join.proof);
+    head = join.proof.approved;
+  }
+  return path;
+}
+
+export function proofFrom(path: readonly JoinProof[], head: string) {
+  const at = path.findIndex((proof) => proof.approved === head);
+  return at < 0 ? undefined : path.slice(0, at + 1);
 }
 
 /** Every commit that a join of the item made, over all its passes. */
@@ -171,7 +209,15 @@ export function joinRecord(request: BaseJoinRequest, outcome: JoinOutcome, pushe
   return {
     request,
     result: { variant: "joined", headRevision, baseRevision },
-    joined: { from, previousBase, baseRevision, headRevision, mirror, ...(pushed && { pushed }) },
+    joined: {
+      from,
+      previousBase,
+      baseRevision,
+      headRevision,
+      mirror,
+      ...(outcome.proof && { proof: outcome.proof }),
+      ...(pushed && { pushed }),
+    },
   };
 }
 

@@ -7,6 +7,7 @@ import * as sql from "../statements/effects.ts";
 import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
 import { saveApproval } from "./approvals.ts";
+import { carriedApproval } from "./carried.ts";
 import { type Reads, reads } from "./reads.ts";
 
 interface Operation {
@@ -24,6 +25,8 @@ interface Operation {
   approvalId?: string;
 }
 interface Grant {
+  original?: C.ApprovalScope;
+  republish?: boolean;
   state: ApprovalState;
   rows: sql.Invocation[];
   bindingDigest: C.Digest;
@@ -117,7 +120,7 @@ async function flushGrant(tx: Tx, op: Operation, prior: Operation, before: Grant
   }
   if (!same(before.state, after.state)) {
     if (after.state.tag !== "voided" && after.state.tag !== "consumed") throw invalid("broker decision");
-    await saveApproval(tx, op.proposal.scope.projectId, after.state);
+    await saveApproval(tx, op.proposal.scope.projectId, { ...after.state, scope: before.original ?? scope });
   }
 }
 
@@ -166,16 +169,19 @@ export function effectTransaction<T extends Operation, R>(
         }
         requested = approvalId;
         const [a] = await tx.query(lock, approvalId);
-        if (
-          !a ||
-          !prior ||
-          a.waiter.itemId !== prior.proposal.scope.itemId ||
-          !a.state.scope.steps.some((s) => s.operationKey === prior.proposal.operationKey)
-        )
-          return null;
+        if (!a || !prior || !stored || a.waiter.itemId !== prior.proposal.scope.itemId) return null;
+        const direct = a.state.scope.steps.every((s) => s.operationKey === prior.proposal.operationKey);
+        const carried = direct ? null : await carriedApproval(draft.read, a, stored);
+        if (!direct && !carried) return null;
         await tx.query(sql.lockSteps, id);
         const rows = await tx.query(sql.invocations, approvalId);
         const before: Grant = { state: a.state, rows: [...rows], bindingDigest: a.bindingDigest };
+        if (carried) {
+          before.original = a.state.scope;
+          before.republish = carried.republish;
+          before.state = { ...a.state, scope: carried.scope };
+          before.bindingDigest = carried.bindingDigest;
+        }
         locked = { before, after: structuredClone(before) };
         return locked.after;
       },

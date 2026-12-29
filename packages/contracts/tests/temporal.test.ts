@@ -1855,7 +1855,7 @@ test("implementActivity enforces cross-field rules without falsely rejecting voi
   });
   assert.equal(ref.state, "voided");
 
-  // gate.assess.v1 must reject a verdict granting another operation or reusing previousApprovalId.
+  // gate.assess.v1 must reject a verdict granting another operation.
   const ownerScope = (operationKey: string, approvalId: string) => ({
     variant: "owner_required" as const,
     assessmentRef: "assess-1",
@@ -1915,15 +1915,7 @@ test("implementActivity enforces cross-field rules without falsely rejecting voi
     },
   );
   const reusedPrevAssess = implementActivity("gate.assess.v1", async () => ownerScope("op-1", "appr-prev"));
-  await assert.rejects(
-    () => reusedPrevAssess.run(shipInput),
-    (err: unknown) => {
-      assert.ok(err instanceof ActivityContractError);
-      assert.equal(err.code, "contract_violation");
-      assert.ok(err.details.some((d) => d.includes("gate-approval-bound")));
-      return true;
-    },
-  );
+  assert.equal((await reusedPrevAssess.run(shipInput)).variant, "owner_required");
   const validOwnerAssess = implementActivity("gate.assess.v1", async () => ownerScope("op-1", "appr-new"));
   const okVerdict = await validOwnerAssess.run(shipInput);
   assert.equal(okVerdict.variant, "owner_required");

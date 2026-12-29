@@ -13,6 +13,8 @@ export interface JoinRequest {
   readonly branch: string;
   /** The finished change in its sealed mirror, and where it began. */
   readonly change: { readonly path: string; readonly baseRevision: string; readonly headRevision: string };
+  /** The last unsent join, when its tree is being rebuilt from the same writer. */
+  readonly previous?: { readonly path: string; readonly headRevision: string };
   /** The target branch now, in the factory's own bare copy. */
   readonly main: { readonly path: string; readonly revision: string };
   /** A verified push must stay the first parent so the next push is a fast-forward. */
@@ -38,7 +40,11 @@ export interface JoinRequest {
 const MAX_BYTES = 4 * 1024 ** 3;
 
 export type Join =
-  | { readonly variant: "joined"; readonly summary: ChangeSummary }
+  | {
+      readonly variant: "joined";
+      readonly summary: ChangeSummary;
+      readonly proof?: { approved: string; target: string; joined: string };
+    }
   | { readonly variant: "clash"; readonly files: readonly string[] }
   /** The target branch already holds everything that the change does. */
   | { readonly variant: "contained" }
@@ -79,7 +85,8 @@ export async function joinBase(host: Pick<PushHost, "scanner" | "stage">, reques
     await git.init();
     const taken = await git.take(change.path, headRevision, maxBytes);
     const both = taken + (await git.take(main.path, main.revision, maxBytes - taken));
-    if (onto?.path) await git.take(onto.path, onto.headRevision, maxBytes - both);
+    let remaining = maxBytes - both;
+    if (onto?.path) remaining -= await git.take(onto.path, onto.headRevision, remaining);
     else if (onto && !(await git.isAncestor(onto.headRevision, headRevision)))
       return { variant: "refused", kind: "non_fast_forward" };
     for (const began of [baseRevision, ...(onto ? [onto.baseRevision] : [])])
@@ -130,7 +137,22 @@ export async function joinBase(host: Pick<PushHost, "scanner" | "stage">, reques
     );
     if (!checked.ok) return { variant: "refused", kind: checked.error.kind };
     if (!summary) throw new Error("The joined change has no summary");
-    return { variant: "joined", summary };
+    // Bind the actual sealed commit, including every byte and mode, to Git's conflict-free result.
+    // An unsent join stays out of the history, but can itself be the reviewed or approved head.
+    const { previous } = request;
+    if (previous) await git.take(previous.path, previous.headRevision, remaining);
+    const approved = previous?.headRevision ?? headRevision;
+    const expected = previous ? await git.merge(main.revision, approved) : merged;
+    const exact =
+      !("clashes" in expected) &&
+      summary.headRevision === joined &&
+      summary.baseRevision === main.revision &&
+      (await git.treeOf(joined)) === expected.tree;
+    return {
+      variant: "joined",
+      summary,
+      ...(exact && { proof: { approved, target: main.revision, joined } }),
+    };
   } catch (error) {
     if (error instanceof TooLarge) return { variant: "refused", kind: "too_large" };
     if (error instanceof Interrupted) throw error;

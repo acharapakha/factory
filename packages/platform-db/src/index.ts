@@ -43,6 +43,7 @@ export {
   recordCapacityPool,
   releaseCapacitySlot,
 } from "./repositories/capacity.ts";
+export { carriedApproval } from "./repositories/carried.ts";
 export {
   bindBatch,
   commitTurn,

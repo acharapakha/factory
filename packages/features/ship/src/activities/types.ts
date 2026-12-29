@@ -24,6 +24,7 @@ import type { GateFacts } from "@acharapakha/factory-domain/decisions";
 import type { ApprovalState, ChangedFile, CriticalGateFacts } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import type { CodeHostRepo, MergeMethod } from "@acharapakha/factory-ports/code-host";
+import type { JoinProof } from "./join.ts";
 import type { MainStore } from "./verify-main.ts";
 
 /** Immutable inputs behind the proposal's target references. Null denotes a confirmed absence. */
@@ -54,6 +55,8 @@ export interface ShipSnapshot {
     proposal: EffectProposal;
     state: OperationState;
     bindingDigest: Digest;
+    unchanged?: Digest;
+    previous?: { scope: ApprovalScope; proofs: JoinProof[]; unchanged: Digest; prDigest: Digest };
     /** A denied merge after a verified push and PR may be diagnosed, never approved again. */
     mergeDenied: boolean;
   } | null;
@@ -64,7 +67,11 @@ export interface ShipSnapshot {
   settings: { snapshotId: string; policy: GateFacts["policy"]; mergePolicy: GateFacts["mergePolicy"] } | null;
   validation: GateFacts["validation"];
   /** Null only on a route without a review stage. */
-  reviewer: { traversalId: string; run: Awaited<ReturnType<Reads["review"]>> } | null;
+  reviewer: {
+    original?: { headRevision: string; diffDigest: Digest; proofs: JoinProof[] };
+    traversalId: string;
+    run: Awaited<ReturnType<Reads["review"]>>;
+  } | null;
   declaredScope: { globs: string[]; contractTests: string[]; evidenceRefs: string[] } | null;
   /** All owner citations on the item, including those received in earlier passes. */
   ownerInput: (
@@ -107,6 +114,9 @@ export type AssessmentFacts = GateFacts &
 
 export interface AssessmentRecord {
   assessment: GateAssessment;
+  unchanged?: Digest;
+  reviewProof?: NonNullable<ShipSnapshot["reviewer"]>["original"];
+  carried?: { scopeDigest: Digest; proofs: JoinProof[]; republish: boolean };
   /** Exact review bytes are the canonical JSON of this assessment before the approval link. */
   review?: GateAssessment;
   facts?: AssessmentFacts;

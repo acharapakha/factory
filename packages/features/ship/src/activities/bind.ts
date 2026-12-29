@@ -188,19 +188,20 @@ async function observe(
   };
 }
 
-/** A return can produce the same bytes. A join can keep the diff but change the commit. Neither inherits a vote. */
+/** Only a proved join may use the original review and its original diff. */
 function reviewOf(
-  { traversalId, run }: NonNullable<ShipSnapshot["reviewer"]>,
-  { headRevision, diffDigest }: ChangeSummary,
+  { traversalId, run, original }: NonNullable<ShipSnapshot["reviewer"]>,
+  summary: ChangeSummary,
   bundle: ApprovalEvidenceBundle,
   projectId: GateAssessmentInput["scope"]["projectId"],
 ): Pick<AssessmentFacts, "reviewedChange" | "review" | "reviewReasons"> {
+  const { headRevision, diffDigest } = original ?? summary;
   const current = run?.traversalId === traversalId ? run : null;
   const reviewedChange = { traversalId, runId: current?.runId ?? null, headRevision, diffDigest };
   if (!current) return { reviewedChange, review: "not_started" };
   const { answer, phase, refusal, runId } = current;
   if (current.headRevision !== headRevision) {
-    // A join keeps the warning about the earlier commit, never its approval evidence.
+    // An unproved join keeps the warning about the earlier commit.
     const objected =
       phase === "completed" && answer?.answer === "ask_owner" && answer.headRevision === current.headRevision;
     if (objected) return { reviewedChange, review: "ask_owner", reviewReasons: answer.reasons.map(({ code }) => code) };
@@ -225,6 +226,19 @@ function reviewOf(
         provenanceRef: traversalId,
       },
     });
+    if (original)
+      bundle.items.push({
+        variant: "other",
+        digest: fingerprint(original),
+        ref: {
+          projectId,
+          kind: "review_after_clean_join",
+          id: summary.headRevision,
+          labels: bundle.labels,
+          provenanceRef: runId,
+          schemaId: "urn:factory:ship:ChangeSummary:1",
+        },
+      });
     const reviewReasons = answer.reasons.map(({ code }) => code);
     return { reviewedChange, review: answer.answer, ...(reviewReasons.length && { reviewReasons }) };
   }

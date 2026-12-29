@@ -1102,7 +1102,10 @@ test("a moved or missing target is distinguished from one that cannot be read", 
   const deny = ["denied", "base_moved", "voided"] as const;
   for (const step of ["push", "pr", "merge"]) {
     for (const [base_ref, expected] of [
-      [{ status: "known", state: "present", sha: old }, step === "pr" ? wait : deny],
+      [
+        { status: "known", state: "present", sha: old },
+        step === "pr" ? wait : step === "push" ? ["denied", "base_moved", "approved"] : deny,
+      ],
       [{ status: "known", state: "absent" }, deny],
       [{ status: "unknown", reason: "timeout" }, wait],
     ] as const) {

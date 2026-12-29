@@ -855,9 +855,8 @@ test("merge-step-bound requires merge revisions and matching base_precondition a
   );
 });
 
-// Why: a gate verdict may only grant operations requested by its own input, and must never reuse
-// the input's previousApprovalId.
-test("checkGateVerdict rejects cross-operation grants and reused previousApprovalId", () => {
+// Why: a gate verdict may only grant operations requested by its own input, including after a proved join.
+test("checkGateVerdict rejects cross-operation grants even for a previous approval", () => {
   const input: GateAssessmentInput = {
     gateKind: "ship",
     scope: {
@@ -899,9 +898,11 @@ test("checkGateVerdict rejects cross-operation grants and reused previousApprova
     ...validVerdict,
     approvalScope: { ...validVerdict.approvalScope, approvalId: "appr-prev" },
   };
-  assert.deepEqual(
-    checkGateVerdict(input, reusedPrev).map((v) => v.rule),
-    ["gate-approval-bound"],
+  assert.deepEqual(checkGateVerdict(input, reusedPrev), []);
+  assert.equal(
+    checkGateVerdict(input, { ...wrongOp, approvalScope: { ...wrongOp.approvalScope, approvalId: "appr-prev" } })
+      .length,
+    1,
   );
 
   // Unsupported gateKind (deploy) must fail with unsupported_gate_kind and never accept an approval.

@@ -193,7 +193,9 @@ export const update = declare<[string, string, string | null, string | null, str
   `update public.approvals set changed_at=${ms},voided_at=case when $2::varchar='voided' then ${ms} end,
  state=$2,void_cause=$3,approver=coalesce(approver,$4),decision=coalesce(decision,$5),challenge_id=coalesce(challenge_id,$6)
  where approval_id=$1 and ($2::varchar<>'consumed' or
- (select count(*) from public.step_invocations i where i.approval_id=$1 and i.state='consumed')=jsonb_array_length(scope->'steps'))
+ not exists(select from jsonb_array_elements(scope->'steps') step
+   where not exists(select from public.step_invocations i where i.approval_id=$1
+     and i.state='consumed' and i.step_id=step->>'stepId')))
  returning item_id,run_id,assignment_id`,
   (r) => waiter(r.item_id, r.run_id, r.assignment_id),
 );

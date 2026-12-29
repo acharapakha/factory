@@ -941,7 +941,7 @@ test("migration and SQL paths are one-way by default", async () => {
   assert.equal(record?.questions.find((q) => q.question === "reversibility")?.answer, "one_way");
 });
 
-// Why: a join changes the commit, and a return can reproduce the very same diff. Neither can inherit a favourable review.
+// Why: an unproved join or a return can reproduce the same diff. Neither can inherit a favourable review.
 test("only a completed answer for this review pass, head and diff counts", async () => {
   const { snapshot, assess, store } = await fixture();
   for (const item of snapshot.evidence)
@@ -982,7 +982,7 @@ test("only a completed answer for this review pass, head and diff counts", async
   ]) {
     const { verdict, record, named } = await check({ traversalId, run: other });
     assert.ok(verdict.reasons.includes("abstention"));
-    // The review of a commit before a join is made again. No other missing one is.
+    // An unproved join needs review again. No other missing one is.
     const joined = other.traversalId === traversalId && other.headRevision === merged;
     assert.equal(verdict.reviewAfterJoin, joined || undefined);
     assert.ok(record.mark?.hits.some((hit) => hit.rule === "missing_review"));

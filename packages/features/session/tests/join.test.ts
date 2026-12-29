@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import childProcess, { type ExecFileOptionsWithBufferEncoding, execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -108,6 +108,45 @@ function fixture(t: TestContext, first: Files, changed: Files, moved: Files, for
   }
   return { root, source, change, main, baseRevision, headRevision, revision, git, commit, run, joined };
 }
+
+test("only Git's clean tree proves the join, even one extra byte loses the proof", async (t) => {
+  const f = fixture(t, { f: "a" }, { f: "b" }, { g: "c" });
+  const clean = (await f.run()).made;
+  assert.equal(clean.variant, "joined");
+  assert.deepEqual(clean.proof, { approved: f.headRevision, target: f.revision, joined: clean.summary.headRevision });
+
+  const { execFile } = childProcess;
+  t.mock.method(
+    childProcess,
+    "execFile",
+    (
+      file: string,
+      args: string[],
+      options: ExecFileOptionsWithBufferEncoding,
+      done: (error: Error | null, stdout: Buffer, stderr: Buffer) => void,
+    ) => {
+      const index = args.indexOf("commit-tree");
+      if (index >= 0) {
+        const git = (...params: string[]) =>
+          execFileSync("git", params, { cwd: options.cwd, env: options.env, encoding: "utf8" }).trim();
+        git("read-tree", args[index + 1] ?? "");
+        const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+          cwd: options.cwd,
+          env: options.env,
+          input: "b!",
+          encoding: "utf8",
+        }).trim();
+        git("update-index", "--cacheinfo", `100644,${blob},f`);
+        args[index + 1] = git("write-tree");
+      }
+      return execFile(file, args, options, done);
+    },
+  );
+  const altered = (await f.run()).made;
+  assert.equal(altered.variant, "joined");
+  assert.notEqual(altered.summary.headRevision, clean.summary.headRevision);
+  assert.equal(altered.proof, undefined);
+});
 
 for (const format of ["sha1", "sha256"]) {
   // Why: a crash repeats the join. The same commit must come out, or an approval could be of one that is gone. The
