@@ -188,7 +188,10 @@ export function shipping({
       const [first, last, review] = item.route;
       if (first?.stageId !== "implement" || last?.stageId !== second || review?.stageId !== "review" || at < 2)
         return null;
-      return changeIn(itemId, item, [last.traversalId], read);
+      const [prior, change] = await Promise.all(
+        [first, last].map((step) => changeIn(itemId, item, [step.traversalId], read)),
+      );
+      return prior && change && prior.headRevision !== change.headRevision ? change : null;
     }
     const before = item.route.slice(0, Math.max(at, 0)).reverse();
     const change = await changeIn(

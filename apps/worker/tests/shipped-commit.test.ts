@@ -155,6 +155,9 @@ test("a second writer goes on from the first one's commit, and the review knows 
     const missing = {...read, traversalRuns: async (_, id) => id === "t1" ? [] : runs};
     assert.equal(await reviewed(itemId, "t2", missing), undefined);
     assert.equal(await source(ship, missing), null);
+    // A second writer that went back to the first one's commit has finished nothing.
+    const back = {...read, traversalRuns: async (_, id) => id === "t1" ? [{...runs[0], assignmentId: "docs"}] : runs};
+    assert.equal(await source(ship, back), null);
 
     const attempts = await read.itemAttemptUsage();
     assert.equal(await reviewed(itemId, "t2", {...read, itemAttemptUsage: async () => attempts.slice(1)}), undefined);
