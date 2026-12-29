@@ -266,17 +266,17 @@ async function once(context: ProjectContext, request: AssemblyRequest, value?: A
 
 /**
  * The user's text for this session, null without one, and false if it can't be used. It is read once: a retry after a
- * lost answer has to decide the same, also when the file has changed since.
+ * lost answer has to decide the same, also when the file or the worker's settings have changed since.
  */
 async function ownText({ context, ownText: read }: AssemblyHost, request: AssemblyRequest, scope: OwnScope) {
-  if (!read) return null;
   const key = { ...sessionKey(request), effectSeq: 1, operation: "session.readOwnText.v1" };
   const saved = await stored(
     recordActivity(context, key, async () => ({
-      result: await read(scope).then(
-        (text) => text ?? null,
-        () => false,
-      ),
+      result:
+        (await read?.(scope).then(
+          (text) => text ?? null,
+          () => false,
+        )) ?? null,
     })),
   );
   return typeof saved === "string" || saved === false ? saved : null;
