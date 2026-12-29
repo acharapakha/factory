@@ -8,6 +8,7 @@ import {
   validateProjectId,
   validateSettingsPatchForProject,
 } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import {
   type ModelProfileMap,
@@ -316,6 +317,61 @@ export const changeProjectFile = (
   taken: readonly string[],
   defaults: ResolutionInputs,
 ) => changeFile(parseProjectFileWithLaunch, text, change, taken, defaults);
+
+/** What a code host's connector gives for one repository. */
+export interface CodeHostSettings {
+  readonly connector: string;
+  readonly connectorInstanceId: string;
+  readonly externalRepoId: string;
+  readonly baseRef: string;
+}
+/** What a tracker's connector gives for one place of tickets. */
+export interface TrackerSettings {
+  readonly connector: string;
+  readonly connectorInstanceId: string;
+  readonly allowedTeamIds: readonly string[];
+}
+
+/** The lines of a project file that say where its code and its tickets are. */
+export function connections(codeHost: CodeHostSettings, tracker: TrackerSettings) {
+  const connector = (connectorInstanceId: string) => ({
+    connectorInstanceId,
+    slot: "main",
+    requiredCapabilities: [],
+    enrollmentGeneration: 1,
+    configDigest: digest({ connectorInstanceId }),
+  });
+  const { connectorInstanceId: codeHostInstanceId, externalRepoId, baseRef } = codeHost;
+  return {
+    allowedTeamIds: [...tracker.allowedTeamIds],
+    configuration: {
+      configId: "main",
+      repos: [{ repoId: "main", codeHostInstanceId, externalRepoId, baseRef }],
+      connectors: [
+        { port: "code-host" as const, connector: codeHost.connector, ...connector(codeHostInstanceId) },
+        { port: "work-source" as const, connector: tracker.connector, ...connector(tracker.connectorInstanceId) },
+      ],
+      profileImports: [],
+    },
+  };
+}
+
+/** The file of a first project. It names no provider or model: those are found at each start. */
+export function newProjectFile(
+  given: { projectId: string; codeHost: CodeHostSettings; tracker: TrackerSettings },
+  defaults: ResolutionInputs,
+) {
+  const text = stringify({
+    projectId: given.projectId,
+    approvalCode: false,
+    workType: "ticket_with_review",
+    ...connections(given.codeHost, given.tracker),
+  });
+  const parsed = parseProjectFileWithLaunch(text, defaults);
+  if (!parsed.ok)
+    throw new Error(`The new project file has a mistake in line ${parsed.error.line}: ${parsed.error.code}`);
+  return text;
+}
 
 /** Inherit file choices only from the setup in force. A terminal addition changes the snapshot, not the file digest. */
 export function draftProjectFile(

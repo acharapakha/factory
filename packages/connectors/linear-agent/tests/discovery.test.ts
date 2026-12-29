@@ -24,6 +24,7 @@ test("one team is listed with its organization, through the real gate and withou
   assert.deepEqual(await listLinearTeams(agentOptions(fake)), {
     ok: true,
     organization: ORG,
+    connectorInstanceId: `linear:agent:${ORG.id}:${ORG.slug}`,
     teams: [docs],
     complete: true,
   });
@@ -39,6 +40,7 @@ test("several teams over two pages make one complete list", async () => {
   assert.deepEqual(await listLinearTeams(agentOptions(fake)), {
     ok: true,
     organization: ORG,
+    connectorInstanceId: `linear:agent:${ORG.id}:${ORG.slug}`,
     teams: [docs, web],
     complete: true,
   });
@@ -54,6 +56,7 @@ test("a list still unfinished at the page cap says that it is incomplete", async
   assert.deepEqual(await listLinearTeams(agentOptions(fake)), {
     ok: true,
     organization: ORG,
+    connectorInstanceId: `linear:agent:${ORG.id}:${ORG.slug}`,
     teams: [0, 1, 2, 3, 4].map(team),
     complete: false,
   });
