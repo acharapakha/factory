@@ -25,7 +25,9 @@ Runs the Antigravity program (`agy`) that is installed and logged in on this mac
 - `pins` says what is installed. It refuses while the user has a hook, a tool server or a plugin that brings one, so the profile isn't offered then.
 - `start` refuses another profile or a tool that isn't in the list. The program is looked at again directly before it starts, and another one than at the beginning is refused with `program_changed`.
 - `pollQuota(account)` asks the installed program.
-- `resume` is refused: every turn is a new conversation.
+- `resume` continues a conversation opened by the same runtime for the same project, assignment, rules and installed program.
+  It starts in the new turn's private folder with that turn's tools and token.
+  A different conversation reported by the program fails the turn with `session_changed`.
 - `agyProvider.ask` checks the user's hooks, plugins and servers before selecting the fast model from the program's list.
   The model turn uses a closed agent with private rules, no servers or run token, and the question on standard input.
   It uses the user's home to find the installed Keychain login and passes a private Gemini directory for conversation files.
@@ -64,7 +66,7 @@ No answer, or one in an unknown form, is refused as `user_programs_unknown`. A c
 The program finds its Keychain login through the user's home, so sessions use that home.
 Regular turns keep conversation records and copies of tool descriptions in `.gemini/antigravity-cli` of that home.
 The run token was in none of them.
-The check shows that such a copy doesn't reach a later session.
+The check shows that such a copy doesn't reach a newly started conversation.
 
 ## Several programs with one login
 
@@ -113,4 +115,6 @@ The program never puts a file into the prompt only because the prompt names it, 
 
 ## State
 
-`host_session` of `platform-host-program` is the life of one turn. The digests of unchanged program files are remembered in the process.
+`host_session` of `platform-host-program` is the life of one turn.
+The digests of unchanged program files are remembered in the process.
+The runtime keeps the references to conversations it started in memory.

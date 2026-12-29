@@ -2,6 +2,7 @@
 
 import type {
   AssignmentId,
+  Digest,
   Fence,
   Id,
   Labels,
@@ -11,6 +12,7 @@ import type {
   SessionProbeRequest,
   SessionProbeResult,
 } from "@acharapakha/factory-contracts";
+import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import {
   checkUrls,
   faultsOf,
@@ -24,6 +26,7 @@ import {
   RuntimeFault,
   type RuntimeValues,
   type SessionProfile,
+  type SessionSpec,
   type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { readModels } from "./models.ts";
@@ -31,11 +34,21 @@ import { openSession } from "./process.ts";
 import { checkUserPrograms, confirmProgram, type Program, programReader, readVersion, userHome } from "./program.ts";
 import { askAgy } from "./question.ts";
 import { readQuota } from "./quota.ts";
-import { ADAPTER_VERSION, fixSettings } from "./settings.ts";
+import { ADAPTER_VERSION, fixSettings, isConversationId } from "./settings.ts";
 
 const faults = faultsOf(RuntimeFault);
 
 const QUOTA_TIMEOUT_MS = 20_000;
+
+interface AgySessionRef {
+  readonly nativeSessionId: string;
+  readonly project: ProjectId;
+  readonly assignment: AssignmentId;
+  readonly promptDigest: Digest;
+  readonly cliVersion: string;
+  readonly cliDigest: Digest;
+  readonly configDigest: Digest;
+}
 
 export interface AgyValues extends RuntimeValues {
   readonly project: ProjectId;
@@ -46,7 +59,8 @@ export interface AgyValues extends RuntimeValues {
   readonly requestIdentity: RequestIdentity;
   readonly account: Id;
   readonly quota: QuotaObservation;
-  readonly capabilities: { readonly runsOn: "host"; readonly resume: false };
+  readonly capabilities: { readonly runsOn: "host"; readonly resume: true };
+  readonly sessionRef: AgySessionRef;
   readonly probeInput: SessionProbeRequest;
   readonly probeResult: SessionProbeResult;
 }
@@ -75,6 +89,8 @@ export type AgyPins = Pick<
 >;
 
 export interface AgyRuntime extends WorkerRuntime<AgyValues> {
+  /** The reference to a conversation opened by this runtime. */
+  sessionRef(nativeSessionId: string): AgySessionRef;
   /** Reads the installed program afresh. */
   pins(signal?: AbortSignal): Promise<AgyPins>;
   /** Reads the installed program's plan. The host supplies the opaque reference for its login. */
@@ -95,9 +111,72 @@ export function agyRuntime(options: AgyRuntimeOptions): AgyRuntime {
     expectedTools: [...tools],
   });
 
+  const started = new Map<string, AgySessionRef>();
+  const sessionRef = (nativeSessionId: unknown): AgySessionRef => {
+    if (!isConversationId(nativeSessionId)) throw new HostProblem("fatal", "session_id_invalid");
+    const ref = started.get(nativeSessionId);
+    if (ref === undefined) throw new HostProblem("fatal", "session_unknown");
+    return ref;
+  };
+
+  const prepare = async (given: SessionSpec<AgyValues>, ref?: AgySessionRef) => {
+    // The caller keeps its object, so the turn works on a copy.
+    const spec = structuredClone(given);
+    if (spec.profile.model !== profile.model || spec.profile.effort !== profile.effort)
+      throw new HostProblem("fatal", "profile_mismatch");
+    if (spec.prompt.trim() === "") throw new HostProblem("fatal", "prompt_missing");
+    const own = spec.tools ?? tools;
+    if (own.length === 0 || !own.every((tool) => tools.includes(tool)))
+      throw new HostProblem("fatal", "tools_mismatch");
+    const urls: ServerUrls = { factory: spec.gatewayUrl, sandbox: spec.workspaceToolsUrl };
+    checkUrls(urls);
+    const first = await readProgram();
+    const binding = {
+      project: spec.project,
+      assignment: spec.assignment,
+      promptDigest: digestBytes(Buffer.from(spec.prompt)),
+      cliVersion: first.version,
+      cliDigest: first.digest,
+    };
+    if (
+      ref !== undefined &&
+      !(Object.keys(binding) as (keyof typeof binding)[]).every((key) => ref[key] === binding[key])
+    )
+      throw new HostProblem("fatal", "session_changed");
+    return faults.handle(
+      openSession<AgyValues>({
+        conversation: ref?.nativeSessionId,
+        onStarted: (nativeSessionId) => {
+          if (ref === undefined)
+            started.set(
+              nativeSessionId,
+              Object.freeze({ nativeSessionId, ...binding, configDigest: first.configDigest }),
+            );
+        },
+        profile,
+        tools: own,
+        runDir: spec.runDir,
+        program: async (signal) => {
+          const program = await readProgram(signal);
+          if (!sameProgram(program, first)) throw new HostProblem("fatal", "program_changed");
+          return program;
+        },
+        rules: spec.prompt,
+        urls,
+        // Only the turn may give up the wait. What the host checks before it releases the token has to finish.
+        token: (signal) =>
+          faults.inward(async () => {
+            const token = await runToken(spec.fence, signal);
+            return typeof token === "string" ? token : () => faults.inward(token);
+          }),
+      }),
+    );
+  };
+
   return {
     provider: "agy",
-    capabilities: () => ({ runsOn: "host", resume: false }),
+    capabilities: () => ({ runsOn: "host", resume: true }),
+    sessionRef: (id) => faults.outward(() => sessionRef(id)),
     // Whoever has a hook or a tool server gets no session, so the profile isn't offered either.
     pins: (signal) =>
       faults.outward(async () => {
@@ -113,43 +192,14 @@ export function agyRuntime(options: AgyRuntimeOptions): AgyRuntime {
         return { status: "unavailable", checkId: "agy.program_missing" };
       }
     },
-    start: (given) =>
-      faults.outward(async () => {
-        // The caller keeps its object, so the turn works on a copy.
-        const spec = structuredClone(given);
-        if (spec.profile.model !== profile.model || spec.profile.effort !== profile.effort)
-          throw new HostProblem("fatal", "profile_mismatch");
-        if (spec.prompt.trim() === "") throw new HostProblem("fatal", "prompt_missing");
-        const own = spec.tools ?? tools;
-        if (own.length === 0 || !own.every((tool) => tools.includes(tool)))
-          throw new HostProblem("fatal", "tools_mismatch");
-        const urls: ServerUrls = { factory: spec.gatewayUrl, sandbox: spec.workspaceToolsUrl };
-        checkUrls(urls);
-        const first = await readProgram();
-        return faults.handle(
-          openSession<AgyValues>({
-            profile,
-            tools: own,
-            runDir: spec.runDir,
-            program: async (signal) => {
-              const program = await readProgram(signal);
-              if (!sameProgram(program, first)) throw new HostProblem("fatal", "program_changed");
-              return program;
-            },
-            rules: spec.prompt,
-            urls,
-            // Only the turn may give up the wait. What the host checks before it releases the token has to finish.
-            token: (signal) =>
-              faults.inward(async () => {
-                const token = await runToken(spec.fence, signal);
-                return typeof token === "string" ? token : () => faults.inward(token);
-              }),
-          }),
-        );
+    start: (spec) => faults.outward(() => prepare(spec)),
+    resume: (ref, spec) =>
+      faults.outward(() => {
+        const known = sessionRef(ref?.nativeSessionId);
+        if (!(Object.keys(known) as (keyof AgySessionRef)[]).every((key) => ref[key] === known[key]))
+          throw new HostProblem("fatal", "session_changed");
+        return prepare(spec, known);
       }),
-    resume: async () => {
-      throw new RuntimeFault("fatal", "resume_unsupported");
-    },
     pollQuota: (account) =>
       faults.outward(async () => {
         const signal = AbortSignal.timeout(3 * askTimeoutMs);
