@@ -4,7 +4,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type {
   AssignmentId,
-  Digest,
   Fence,
   Id,
   Labels,
@@ -28,13 +27,17 @@ import {
   type ServerUrls,
 } from "@acharapakha/factory-platform/host-program";
 import {
+  type HostCapabilities,
+  type HostRuntime,
+  type Pins,
   type ProviderConnector,
+  type ProviderProgramOptions,
+  type Resume,
+  type RunToken,
   RuntimeFault,
   type RuntimeValues,
   type SessionHandle,
-  type SessionProfile,
   type SessionSpec,
-  type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { readModels } from "./models.ts";
 import { codexPriceList } from "./prices.ts";
@@ -57,16 +60,7 @@ const QUOTA_TIMEOUT_MS = 60_000;
 const QUIET_MS = 30 * 60_000;
 
 /** Everything a resume must share with the turn that opened the thread. */
-export interface CodexSessionRef {
-  readonly nativeSessionId: string;
-  readonly project: ProjectId;
-  readonly assignment: AssignmentId;
-  /** A thread keeps the rules it began with. Other rules need a new one. */
-  readonly promptDigest: Digest;
-  readonly cliVersion: string;
-  readonly cliDigest: Digest;
-  readonly configDigest: Digest;
-}
+export type CodexSessionRef = Resume<ProjectId, AssignmentId>;
 
 export interface CodexValues extends RuntimeValues {
   readonly project: ProjectId;
@@ -77,36 +71,22 @@ export interface CodexValues extends RuntimeValues {
   readonly requestIdentity: RequestIdentity;
   readonly account: Id;
   readonly quota: QuotaObservation;
-  readonly capabilities: { readonly runsOn: "host"; readonly resume: true };
+  readonly capabilities: HostCapabilities<true>;
   readonly probeInput: SessionProbeRequest;
   readonly probeResult: SessionProbeResult;
   readonly sessionRef: CodexSessionRef;
 }
 
-export interface CodexRuntimeOptions {
-  /** Absolute path of the installed program or of the link to it. */
-  readonly program: string;
-  /** The one model and effort this runtime starts. */
-  readonly profile: SessionProfile;
-  /** Every tool of the two servers: `mcp__factory__…` and `mcp__sandbox__…`. */
-  readonly tools: readonly string[];
-  /**
-   * The token of the run this fence names. It is asked for at the start of a turn and goes only into the program's
-   * environment. The signal says that the turn no longer needs it.
-   * A host that needs a local check returns a function that checks and releases the token.
-   */
-  readonly runToken: (fence: Fence, signal: AbortSignal) => Promise<string | (() => Promise<string>)>;
+export interface CodexRuntimeOptions extends Omit<ProviderProgramOptions<Fence>, "runToken"> {
+  readonly runToken: RunToken<Fence, string | (() => Promise<string>)>;
   /** Longest one short question to the program may take. Default: 20 seconds. */
   readonly askTimeoutMs?: number;
 }
 
 /** The installed program and start settings. */
-export type CodexPins = Pick<
-  SessionProbeRequest,
-  "provider" | "adapterVersion" | "cliVersion" | "cliDigest" | "configDigest" | "expectedTools"
->;
+export type CodexPins = Pins;
 
-export interface CodexRuntime extends WorkerRuntime<CodexValues> {
+export interface CodexRuntime extends HostRuntime<CodexValues> {
   /** Reads the installed program afresh. */
   pins(signal?: AbortSignal): Promise<CodexPins>;
   /** Reads the installed program's plan. The host supplies the opaque reference for its login. */

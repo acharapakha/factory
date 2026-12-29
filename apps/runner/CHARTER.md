@@ -20,6 +20,7 @@ imports:
     platform-skills,
     platform-temporal,
     ports/test-runner,
+    ports/worker-runtime,
   ]
 external: []
 ---
@@ -45,6 +46,10 @@ Owns host-runner process startup, the check of its environment, and binding host
   An unknown skill, or an own one whose files changed since the assembly, fails the preparation, and the runner prints which.
 - **Agent places.** The launcher passes the installed number of places in `FACTORY_AGENT_PLACES`. Each project host in the process gets that many sessions. The default is two. An invalid count stops startup before readiness.
 - **Available profiles.** At startup the runner reads each installed program. An unreadable program rules out that profile. So does Antigravity while its user has hooks or tool servers. If no profile is available across the projects or no host recovers, the runner asks about open work in every configured project. It exits with 1 only when all say no. An open ticket or three unanswered attempts for a project give exit code 75, so the factory stays up without the runner. The last line says what the owner can do.
+- **Own providers.** At startup the runner loads accepted worker-runtime connectors from `FACTORY_OWN_ROOT` and reports why any are refused.
+  It looks for their models and opens a profile with the connector whose ID the profile names.
+  An own provider whose installed program offers no models is left out with its reason.
+  The runner supplies only the named provider's program and the inputs for that profile.
 - **New tickets.** Before reading programs, the runner sends an empty report for every project. Only connected workers report available profiles. Withdrawing a profile triggers an immediate replacement. The runner retries an unanswered report every five seconds and refreshes confirmed reports every minute in case the API restarted. On shutdown it cancels pending reports and sends one final empty report with a one-second limit.
 - **Program updates.** The host compares the installed program and settings with the project's release directly before each launch. A difference refuses the launch and says to start the factory again. The runner does not poll while idle, so a ticket can be admitted before the host detects a self-update.
 - **Look before review.** For each look the session host draws one provider from the project's profiles with a configured program and short-question support.

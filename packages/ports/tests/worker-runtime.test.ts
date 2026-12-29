@@ -20,6 +20,18 @@ describe("worker runtime", () => {
     openStandIn("lines", ["limits_before_start", "starts_slowly"]),
   );
 
+  workerRuntimeConformance("stand-in, undifferentiated tool failures", async () =>
+    openStandIn("lines", ["undifferentiated_tool_failures"]),
+  );
+
+  it("rejects a denied call reported as successful when denial and failure are indistinguishable", async () => {
+    const found = workerRuntimeCases(async () =>
+      openStandIn("lines", ["undifferentiated_tool_failures", "reports_denied_tool_ok"]),
+    ).find((candidate) => candidate.name === "denied and failed tool calls keep their status");
+    if (!found) expect.unreachable();
+    await expect(found.run()).rejects.toThrow("error for the denied call");
+  });
+
   // Why: Unsupported resume must be distinguishable from losing a saved session.
   it("fresh-only conformance requires the unsupported resume reason", async () => {
     const cases = (reason: string) =>

@@ -14,7 +14,7 @@ import {
 } from "../../packages/features/projects/src/api/index.ts";
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { ask, PLAIN, pick } from "./command.ts";
-import { type Choice, CONNECTORS, type Connector } from "./connectors.ts";
+import { type Choice, type Connector, machineConnectors } from "./connectors.ts";
 import { type Places, writePrivate } from "./factory.ts";
 
 interface Question {
@@ -169,7 +169,7 @@ export async function firstProject(
   at: Places,
   env: NodeJS.ProcessEnv,
   checkout: string,
-  connectors = CONNECTORS,
+  connectors?: readonly Connector[],
   system = { run: ask, terminal: process.stdin.isTTY && process.stdout.isTTY, say: console.log },
 ): Promise<string | undefined> {
   system.say("There is no project yet. Looking at what this machine has. That can take a minute.");
@@ -178,7 +178,7 @@ export async function firstProject(
   const remote = ["-C", process.cwd(), "remote", "get-url", "origin"];
   const origin = inFactory ? undefined : await system.run("git", remote, pick(env, PLAIN));
   const { terminal } = system;
-  const found = await findSetUp(connectors, {
+  const found = await findSetUp(connectors ?? (await machineConnectors(at.home, system.say)), {
     env,
     data: at.data,
     origin,

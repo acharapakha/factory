@@ -4,7 +4,6 @@
 import { randomUUID } from "node:crypto";
 import {
   type AssignmentId,
-  type Digest,
   type Fence,
   type Id,
   type Labels,
@@ -29,13 +28,17 @@ import {
   sameProgram,
 } from "@acharapakha/factory-platform/host-program";
 import {
+  type HostCapabilities,
+  type HostRuntime,
+  type Pins,
   type ProviderConnector,
+  type ProviderProgramOptions,
+  type Resume,
+  type RunToken,
   RuntimeFault,
   type RuntimeValues,
   type SessionHandle,
-  type SessionProfile,
   type SessionSpec,
-  type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { readModels } from "./models.ts";
 import { claudePriceList } from "./prices.ts";
@@ -54,16 +57,7 @@ const faults = faultsOf(RuntimeFault);
 const QUOTA_TIMEOUT_MS = 20_000;
 
 /** Everything a resume must share with the turn that opened the session. */
-export interface ClaudeSessionRef {
-  readonly nativeSessionId: string;
-  readonly project: ProjectId;
-  readonly assignment: AssignmentId;
-  /** A session keeps the rules it began with. Other rules need a new session. */
-  readonly promptDigest: Digest;
-  readonly cliVersion: string;
-  readonly cliDigest: Digest;
-  readonly configDigest: Digest;
-}
+export type ClaudeSessionRef = Resume<ProjectId, AssignmentId>;
 
 export interface ClaudeValues extends RuntimeValues {
   readonly project: ProjectId;
@@ -74,25 +68,14 @@ export interface ClaudeValues extends RuntimeValues {
   readonly requestIdentity: RequestIdentity;
   readonly account: Id;
   readonly quota: QuotaObservation;
-  readonly capabilities: { readonly runsOn: "host"; readonly resume: true };
+  readonly capabilities: HostCapabilities<true>;
   readonly probeInput: SessionProbeRequest;
   readonly probeResult: SessionProbeResult;
   readonly sessionRef: ClaudeSessionRef;
 }
 
-export interface ClaudeRuntimeOptions {
-  /** Absolute path of the installed program or of the link to it. */
-  readonly program: string;
-  /** The one model and effort this runtime starts. */
-  readonly profile: SessionProfile;
-  /** Every tool of the two servers, as the program names them: `mcp__factory__…` and `mcp__sandbox__…`. */
-  readonly tools: readonly string[];
-  /**
-   * The token of the run this fence names. It is asked for at the start of a turn and goes only into the run
-   * folder. The signal says that the turn no longer needs it.
-   * A host that needs a local check returns a function that checks and releases the token.
-   */
-  readonly runToken: (fence: Fence, signal: AbortSignal) => Promise<string | (() => Promise<string>)>;
+export interface ClaudeRuntimeOptions extends Omit<ProviderProgramOptions<Fence>, "runToken"> {
+  readonly runToken: RunToken<Fence, string | (() => Promise<string>)>;
   /** The account whose login the installed program uses. Default: `host-login`. */
   readonly providerAccountRef?: Id;
   /** Longest one reading of the program's version may take. Default: 10 seconds. */
@@ -100,12 +83,9 @@ export interface ClaudeRuntimeOptions {
 }
 
 /** The installed program and start settings. */
-export type ClaudePins = Pick<
-  SessionProbeRequest,
-  "provider" | "adapterVersion" | "cliVersion" | "cliDigest" | "configDigest" | "expectedTools"
->;
+export type ClaudePins = Pins;
 
-export interface ClaudeRuntime extends WorkerRuntime<ClaudeValues> {
+export interface ClaudeRuntime extends HostRuntime<ClaudeValues> {
   /** Reads the installed program afresh. */
   pins(signal?: AbortSignal): Promise<ClaudePins>;
   /** Reads what is left of the installed program's plan. The host supplies the opaque reference for its login. */

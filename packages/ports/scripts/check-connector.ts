@@ -5,9 +5,10 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { type ConformanceProvider, providerCases } from "../src/conformance/provider.ts";
 import { type OpenWorkSource, workSourceCases } from "../src/conformance/work-source.ts";
 import { type OpenRuntime, workerRuntimeCases } from "../src/conformance/worker-runtime.ts";
-import type { RuntimeValues } from "../src/worker-runtime/index.ts";
+import { isProviderConnector, type RuntimeValues } from "../src/worker-runtime/index.ts";
 import { checkExport, lockOptions } from "./connector-policy.ts";
 
 const SUITES = new Map<string, (open: unknown) => readonly { name: string; run: () => Promise<void> }[]>([
@@ -16,7 +17,7 @@ const SUITES = new Map<string, (open: unknown) => readonly { name: string; run: 
 ]);
 const SCRIPT = fileURLToPath(import.meta.url);
 
-type ConnectorModule = { connector?: unknown; open?: unknown };
+type ConnectorModule = { connector?: unknown; open?: unknown; provider?: unknown };
 interface CheckOptions {
   readonly canStart?: boolean;
   readonly writeError?: (message: string) => void;
@@ -55,22 +56,32 @@ export async function checkConnector(
         throw new Error(`Could not load ${file}: ${message.replace(/\s*[\r\n]\s*/g, " ")}`);
       }
     };
-    if (kind === "work-source") {
-      const { connector } = await loadModule(join(folder, "index.ts"));
-      checkExport(folder, connector);
-    }
+    const { connector } = await loadModule(join(folder, "index.ts"));
+    checkExport(folder, connector);
+    if (kind === "worker-runtime" && !isProviderConnector(connector))
+      return fail(`${join(folder, "index.ts")} must export a ProviderConnector as \`connector\`.`);
     const file = join(folder, "conformance.ts");
-    const { open } = await loadModule(file);
+    const { open, provider } = await loadModule(file);
     if (typeof open !== "function") return fail(`${file} exports no function \`open\`.`);
 
+    const cases = [...suite(open)];
+    const skipped: string[] = [];
+    if (kind === "worker-runtime") {
+      if (typeof provider !== "function") return fail(`${file} exports no function \`provider\`.`);
+      for (const test of providerCases(provider as () => ConformanceProvider)) {
+        if (test.unchecked) skipped.push(test.unchecked);
+        else cases.push({ ...test, run: async () => test.run() });
+      }
+    }
     let status = 0;
-    for (const { name, run: runCase } of suite(open)) {
+    for (const { name, run: runCase } of cases) {
       try {
         await runCase();
       } catch (error) {
         status = fail(`${name} ${error instanceof Error ? error.message : "failed"}`);
       }
     }
+    if (skipped.length) writeError(`Not checked: ${skipped.join(", ")}.`);
     return status;
   } catch (error) {
     return fail(error instanceof Error ? error.message : String(error));

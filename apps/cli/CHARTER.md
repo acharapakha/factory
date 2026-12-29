@@ -34,8 +34,10 @@ A token is never read from the command line. The registry escapes control codes 
   `factory suggestions accept <id>` and `factory suggestions decline <id>` bind the answer to the listed report digest.
 - `factory result <item>` checks the brief or report against its digest before showing it to the owner with its source revision. It quotes each agent text on one line and numbers the directions in order. `factory direction <item> <number|decline>` binds the choice to the current visit, digest and item revision.
 - `FACTORY_HOME` names the factory's folder by absolute path and defaults to `~/.factory`.
-- `factory connector guide <kind>` shows how to build a `work-source` or `worker-runtime` connector with the skill `build-connector`, its interface types and, for `work-source`, an example.
+- `factory connector guide <kind>` shows how to build a `work-source` or `worker-runtime` connector with the skill `build-connector` and the interface types.
+  It shows an example for `work-source` and both conformance suites and their stand-in types for `worker-runtime`.
   `factory connector check <id>` runs `packages/ports/scripts/check-connector.ts` on `own/connectors/<id>` in the factory's folder with the kind from the line `kind:` of its `connector.yaml`.
+  For worker runtimes it names the provider cases that the locked process leaves unchecked.
   A failed check prints the failed cases and exits 1.
   A check over 2 minutes is stopped.
   Both commands only read repository files by path and start that one script.

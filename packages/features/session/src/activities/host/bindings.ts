@@ -16,29 +16,20 @@ import type {
 import type { ContainerRuntime } from "@acharapakha/factory-ports/container-runtime";
 import type { TestRunner } from "@acharapakha/factory-ports/test-runner";
 import type {
-  SessionHandle,
+  HostCapabilities,
+  Pins,
+  HostRuntime as PortHostRuntime,
+  Resume as PortResume,
+  ProviderOpenOptions,
   SessionProfile,
-  SessionSpec,
-  WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
 import type { Workspace } from "@acharapakha/factory-ports/workspace";
 import type { TurnUsed } from "../../questions.ts";
 import type { OutputHost } from "./output.ts";
 import type { PushHost, PushInput } from "./push.ts";
 
-export type Pins = Pick<
-  SessionProbeRequest,
-  "provider" | "adapterVersion" | "cliVersion" | "cliDigest" | "configDigest" | "expectedTools"
->;
-export interface Resume {
-  readonly nativeSessionId: string;
-  readonly project: AssemblyReceipt["projectId"];
-  readonly assignment: AssemblyReceipt["assignmentId"];
-  readonly promptDigest: Digest;
-  readonly cliVersion: string;
-  readonly cliDigest: Digest;
-  readonly configDigest: Digest;
-}
+export type { Pins };
+export type Resume = PortResume<AssemblyReceipt["projectId"], AssemblyReceipt["assignmentId"]>;
 export interface Values {
   project: AssemblyReceipt["projectId"];
   assignment: AssemblyReceipt["assignmentId"];
@@ -48,17 +39,12 @@ export interface Values {
   requestIdentity: RequestIdentity;
   account: string;
   quota: QuotaObservation;
-  capabilities: { runsOn: "host"; resume: boolean };
+  capabilities: HostCapabilities;
   probeInput: SessionProbeRequest;
   probeResult: SessionProbeResult;
-  sessionRef: unknown;
+  sessionRef: Resume;
 }
-export interface HostRuntime extends Omit<WorkerRuntime<Values>, "resume"> {
-  resume(ref: Resume, spec: SessionSpec<Values>): Promise<SessionHandle<Values>>;
-  pins(signal?: AbortSignal): Promise<Pins>;
-  /** Required when the runtime advertises resume support. */
-  sessionRef?(id: string): Resume;
-}
+export type HostRuntime = PortHostRuntime<Values>;
 export type ProgramPins = Pick<Pins, "cliVersion" | "cliDigest" | "adapterVersion" | "configDigest">;
 export interface LaunchBinding extends ProgramPins {
   receipt: AssemblyReceipt;
@@ -88,16 +74,7 @@ export interface SessionHostOptions {
   /** Whether to join assistant text pieces from this provider before publishing. Defaults to whole messages. */
   fragmentedText?(provider: string): boolean;
   onInvalidated?(profileId: string): void;
-  createRuntime(options: {
-    provider: string;
-    profile: SessionProfile;
-    providerAccountRef: string;
-    tools: readonly string[];
-    checkFolder: string;
-    onHostTool(): void;
-    /** Wait for the binding, then run the local program check to release the token. */
-    runToken(fence: Fence, signal: AbortSignal): Promise<() => Promise<string>>;
-  }): HostRuntime;
+  createRuntime(options: Omit<ProviderOpenOptions<Fence>, "program">): HostRuntime;
   containers: Pick<
     ContainerRuntime,
     | "createNetwork"
