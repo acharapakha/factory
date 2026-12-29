@@ -233,7 +233,7 @@ const startingRole = ({ definition, stageBindings }: WorkTypePackEntry) =>
 /** Admits an internal source through the ordinary start checks, without tracker state. */
 export async function admitWithoutTracker(
   context: ProjectContext,
-  { project, setupDigest, shippedPacks }: IntakeSource,
+  { project, setupDigest, shippedPacks, ownWorkTypes }: IntakeSource,
   source: typeof RETRO_SOURCE | typeof SUGGESTION_SOURCE,
   chosen: WorkTypePackEntry,
   id: string,
@@ -274,6 +274,7 @@ export async function admitWithoutTracker(
             id,
           },
           tryNumber,
+          ownWorkTypes?.has(workType),
         );
         return checkStart(
           start,
