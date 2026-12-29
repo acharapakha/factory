@@ -301,6 +301,14 @@ export const triesOfItems = declare<[readonly string[]], LatestTry>(
   decodeTry,
 );
 
+/** The try of the same ticket directly before this item's. */
+export const tryBefore = declare<[string], LatestTry>(
+  "callback",
+  `${latest} (i.connector_id,i.source_object_id,i.try_number)=(
+   select connector_id,source_object_id,try_number-1 from public.intakes where item_id=$1 and try_number is not null)`,
+  decodeTry,
+);
+
 /** The items that were started after the named one in the list, the newest start first. No row's place ever changes. */
 export const startedItems = declare<[string | null, number], { itemId: ItemId; intake: LatestTry; startedAt: Date }>(
   "callback",

@@ -253,6 +253,12 @@ test("status links the pull request, or says what is unknown about it", async (t
     const { stdout } = await (await setup(t, scenario)).run("status", "item-1");
     assert.ok(stdout.includes(`\nPull request: ${line}\n`), stdout);
   }
+  // Why: the owner should see that the finished work of the try before was not thrown away.
+  const again = await (await setup(t, "slot-wait")).run("status", "item-1");
+  assert.match(
+    again.stdout,
+    /\nEarlier try: It clashed with the target branch\. This one goes on with its change if that can be applied\.\n/,
+  );
   // An older server can't say it, and "none" or "unknown" would then be the terminal's own invention.
   const { stdout } = await (await setup(t, "before-progress")).run("status", "item-1");
   assert.doesNotMatch(stdout, /Pull request:/);
