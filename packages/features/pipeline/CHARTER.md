@@ -354,7 +354,9 @@ with fixed kinds and carry no turn content or decision evidence.
   Without a new head the wait grows from one minute to an hour by doubling, even when the reason changes.
   The owner can cancel during the wait.
   A restart after a pass and a routed return to a writing stage both count, and the workflow carries the total and latest ten ends into its next run.
-  From the third return, the minimum wait doubles from one minute to an hour, and every third return supplies the history to the incoming writer.
+  Every third return supplies the history to the incoming writer.
+  From the third return, a round that ended before shipping waits at least one minute, doubling to an hour.
+  A round that ended in shipping has no such wait, because its approval could still be open.
   A workflow exception takes the same path.
   An error reading the item or carrying out the restart gets the same growing wait before another read.
   Only a successful read showing that a stored record was lost or damaged permits failure.

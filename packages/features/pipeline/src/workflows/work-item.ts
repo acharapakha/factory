@@ -35,6 +35,7 @@ import {
   noteAnswer,
   planProblem,
   sameCommand,
+  ships,
 } from "./decisions.ts";
 import { continueAsNew, receiveSignal, receiveUpdate } from "./generated/calls.ts";
 import { orNull } from "./io.ts";
@@ -377,6 +378,7 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
     state.stage && state.stage.tag !== "pending" && roundThinkingEnabled()
       ? endedRound(state.roundHistory, reason, stored.headRevision)
       : undefined;
+  const count = history ? pausingCount(state, history) : 0;
   if (history) state.roundHistory = history;
   state.enteringRound = true;
   state.nextStageId = stored.implemented ? "implement" : state.workDefinition.initialStage;
@@ -387,8 +389,6 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
   state.stoppedRuns = [];
   state.unfinishable = null;
   state.awaitedEvidence = null;
-  // An approval must not stay answerable while nothing waits for it.
-  const count = state.approval?.state === "pending" ? 0 : (history?.count ?? 0);
   state.approval = null;
   state.operation = null;
   state.ciWaitUntil = null;
@@ -418,6 +418,15 @@ function endedRound(history: RoundHistory | undefined, reason: EndReason, headRe
     count: (history?.count ?? 0) + 1,
     ends: [...(history?.ends ?? []).slice(-9), { reason, ...(headRevision && { headRevision }) }],
   };
+}
+
+/**
+ * Only a shipping stage opens approvals, and no other stage is entered while one is open. So after a round that ended
+ * before shipping nobody can answer an approval in vain during the pause. The other rounds wait for checks anyway.
+ */
+function pausingCount({ stage, stagePlans }: WorkItemState, { count }: RoundHistory) {
+  const plan = stage && stagePlans[stage.traversal.stageId];
+  return plan && !ships(plan) ? count : 0;
 }
 
 async function pauseBeforeRound(run: ItemRun, delayMs: number, count: number) {
@@ -476,7 +485,8 @@ async function advanceStage(run: ItemRun, next: NextStage): Promise<boolean> {
   if (next.to === "stage") {
     if (next.returnReason && roundThinkingEnabled()) {
       const history = endedRound(state.roundHistory, next.returnReason);
-      if (history.count >= 3) await pauseBeforeRound(run, 0, history.count);
+      const count = pausingCount(state, history);
+      if (count >= 3) await pauseBeforeRound(run, 0, count);
       state.roundHistory = history;
     }
     state.nextStageId = next.stageId;
