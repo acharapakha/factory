@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { chmodSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { codexProvider } from "@acharapakha/factory-connectors/runtime-codex";
@@ -57,4 +58,13 @@ test("a login with an API key joins no pool", async (t) => {
   const { env, fake } = installed(t);
   fake.set({ account: { type: "apiKey" } });
   await assert.rejects(codexProvider.models(codexProvider.find(env) ?? "", t.signal), { reason: "login_missing" });
+});
+
+// Why: discovery starts a program that the owner never named, so nobody else may be able to change it.
+test("a program that others can write to is never started", async (t) => {
+  const { env, fake } = installed(t);
+  const program = codexProvider.find(env) ?? "";
+  chmodSync(program, 0o777);
+  await assert.rejects(codexProvider.models(program, t.signal), { reason: "program_path_invalid" });
+  assert.equal(fake.allLaunches().length, 0);
 });

@@ -18,7 +18,6 @@ import {
   readLines,
   removeFolder,
 } from "@acharapakha/factory-platform/host-program";
-import { quotaHome, reviewerProgram, reviewModel } from "./program.ts";
 import { quotaArguments } from "./settings.ts";
 
 function kindOf(minutes: number | undefined, name: string): string {
@@ -139,48 +138,4 @@ export async function readQuota(
     await removeFolder({ root });
   }
   return { ...about, variant: "unavailable", observedAt: new Date().toISOString() };
-}
-
-export type CodexReviewer =
-  | { state: "ready"; model: string; effort: "medium" }
-  | { state: "signed_out" | "limit_reached" | "no_model" | "unknown" };
-
-export async function findCodexReviewer({
-  program,
-  model: recorded,
-  // The local server alone took up to 18 seconds to start on a busy machine. This is asked once per start.
-  askTimeoutMs = 60_000,
-  signal: stop,
-}: {
-  program: string;
-  model?: string;
-  askTimeoutMs?: number;
-  signal?: AbortSignal;
-}): Promise<CodexReviewer> {
-  const unknown = { state: "unknown" } as const;
-  try {
-    const timeout = AbortSignal.timeout(askTimeoutMs);
-    const signal = stop ? AbortSignal.any([stop, timeout]) : timeout;
-    const home = await quotaHome();
-    const { path, list } = await reviewerProgram(program, askTimeoutMs, signal);
-    const root = await mkdtemp(join(tmpdir(), "codex-review-"));
-    try {
-      const answer = await ask(path, await privateFolder(root), home, signal, true);
-      if (!answer || signal.aborted) return unknown;
-      const { account, limits } = answer;
-      if (account === null) return { state: "signed_out" };
-      if (!isFields(account)) return unknown;
-      const { type } = account;
-      if (type === "apiKey" || type === "amazonBedrock" || type === "gcp") return { state: "signed_out" };
-      if (type !== "chatgpt") return unknown;
-      if (windowsOf(limits, Date.now())?.some((window) => window.limitReached)) return { state: "limit_reached" };
-      const model = reviewModel(list, recorded);
-      if (!model) return { state: "no_model" };
-      return { state: "ready", model, effort: "medium" };
-    } finally {
-      await removeFolder({ root });
-    }
-  } catch {
-    return unknown;
-  }
 }

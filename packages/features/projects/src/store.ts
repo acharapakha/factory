@@ -102,7 +102,6 @@ export class SetupStepFailed extends Error {
 }
 
 export interface SetupInput {
-  readonly attempt?: boolean;
   readonly places?: number;
   readonly project: Parsed & { readonly file?: Parsed };
   /** Whether the file switches helpers on. Like the other launch switches it isn't stored, but it decides the tools. */
@@ -587,21 +586,6 @@ async function runSteps(
     });
   const tracker = () => step("ticket_tracker", () => host.checkTracker());
 
-  // A refused draft must leave the previous setup available. Never replace an existing copy during an attempt.
-  const attempt = async (values: NonNullable<typeof profile>) => {
-    await prepare();
-    await copy(true);
-    await tracker();
-    const scope = await host.repositories.resolveScope(owner, projectId);
-    const ctx = scope.ok ? scope.value : undefined;
-    const release = await step("runtime_release", () => planRelease(input, host, ctx));
-    const slots = ctx && (await step("capacity", () => planSlots(input, ctx)));
-    const settings =
-      ctx && (await step("settings", async () => planSettings(input, values, ctx, await open("_instance"))));
-    await held();
-    return { release, slots, settings };
-  };
-  const checked = input.attempt && profile ? await attempt(profile) : undefined;
   const claimed = await directory.claim({
     ...identities,
     setup,
@@ -613,31 +597,22 @@ async function runSteps(
   if (position.tag === "provisioning_failed")
     position = await directory.move(identities, advance({ type: "provision_retried" }));
 
-  if (!checked) await prepare();
+  await prepare();
   if (!profile) {
     const { kept } = await step("runtime_release", async () => planRelease(input, host, await open(projectId)));
     await step("capacity", async () => planSlots(input, await open(projectId)));
     return kept;
   }
-  if (!checked) {
-    const opened = position.tag === "active";
-    await copy(opened || claimed.used);
-    // It costs a call of the model. An active project was asked with the same file.
-    if (!opened) await tracker();
-  }
-  const release =
-    checked?.release ?? (await step("runtime_release", async () => planRelease(input, host, await open(projectId))));
-  const slots = checked?.slots ?? (await step("capacity", async () => planSlots(input, await open(projectId))));
+  const opened = position.tag === "active";
+  await copy(opened || claimed.used);
+  // It costs a call of the model. An active project was asked with the same file.
+  if (!opened) await tracker();
+  const release = await step("runtime_release", async () => planRelease(input, host, await open(projectId)));
+  const slots = await step("capacity", async () => planSlots(input, await open(projectId)));
   if (release.kept) return release.kept;
   const settings = await step("settings", async () => {
     const [ctx, instance] = [await open(projectId), await open("_instance")];
-    return recordSettings(
-      input,
-      checked?.settings ?? (await planSettings(input, profile, ctx, instance)),
-      ctx,
-      instance,
-      host.now(),
-    );
+    return recordSettings(input, await planSettings(input, profile, ctx, instance), ctx, instance, host.now());
   });
   await step("runtime_release", async () => recordRelease(release, await open(projectId), host.now()));
   if (slots.length)
