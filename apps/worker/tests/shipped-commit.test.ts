@@ -84,6 +84,107 @@ function asked(stages: Stage[], joined?: Readonly<Record<string, string>>): unkn
   return JSON.parse(stdout);
 }
 
+test("a second writer goes on from the first one's commit, and the review knows both", () => {
+  const script =
+    SETUP +
+    `
+    import assert from "node:assert/strict";
+    import { parse, stringify } from "yaml";
+    import { chooseWorkType } from "@acharapakha/factory-features/intake/api";
+
+    const entry = structuredClone(workTypes.find(w => w.definition.typeId === "ticket_with_review"));
+    const { definition, stageBindings } = entry;
+    definition.typeId = workType;
+    entry.description = "Implement the change in implement. Explain it in document.";
+    definition.stages.splice(1, 0, {stageId: "document"});
+    stageBindings.splice(1, 0, {...stageBindings[0], stageId: "document"});
+    const passed = definition.edges.find(e => e.edgeId === "impl_passed");
+    definition.edges.push({...passed, edgeId: "document_passed", from: "document"});
+    passed.to = {variant: "stage", stageId: "document"};
+    definition.edges.find(e => e.onOutcome === "sent_back").to.stageId = "document";
+    workTypes.push(parse(stringify(entry)));
+    const chosen = chooseWorkType("ticket_with_review", workTypes, workType);
+    assert.ok(chosen.ok, chosen.error);
+    for (const [from, onOutcome, stageId] of [
+      ["implement", "passed", "review"], ["implement", "local_fix", "document"],
+      ["document", "local_fix", "ship"], ["ship", "sent_back", "implement"],
+    ]) {
+      const bad = structuredClone(entry);
+      bad.definition.edges.push({edgeId: "extra", from, onOutcome, to: {variant: "stage", stageId}});
+      assert.equal(chooseWorkType(workType, [bad]).ok, false);
+    }
+    const third = structuredClone(entry);
+    third.definition.stages.push({stageId: "edit"});
+    third.stageBindings.push({...stageBindings[0], stageId: "edit"});
+    const docs = third.definition.edges.find(e => e.from === "document");
+    third.definition.edges.push({...docs, edgeId: "edit_passed", from: "edit"});
+    docs.to = {variant: "stage", stageId: "edit"};
+    assert.equal(chooseWorkType(workType, [third]).ok, false);
+
+    const {itemId} = ship;
+    read.earlierPass = async () => null;
+    const journal = id => "journal-" + (id === "t0-0" ? "1" : "2").repeat(64);
+    read.runResult = async id => journal(id);
+    read.changeSummary = async (_, headRevision) => ({repository: "repo", files: [], baseRevision: base,
+      headRevision, diffDigest: "diff-" + headRevision});
+    read.itemAttemptUsage = async () => [
+      {traversalId: "t0", runId: "t0-0", provider: "first", review: false},
+      {traversalId: "t1", runId: "t1-0", provider: "second", review: false},
+    ];
+    const document = {itemId, assignmentId: "docs", traversalId: "t1"};
+    assert.deepEqual(await earlier(document, read), {headRevision: "${replaced}", journalId: journal("t0-0")});
+    const review = await reviewed(itemId, "t2", read);
+    assert.deepEqual(review.workspace, {repository: "repo", baseRevision: "${built}"});
+    assert.deepEqual(review.review, {baseRevision: base, journalId: journal("t1-0"), diffDigest: "diff-${built}"});
+    const delivery = await source(ship, read);
+    assert.deepEqual([delivery.baseRevision, delivery.headRevision], [base, "${built}"]);
+
+    // Another provider than these is preferred for the review, and required only where a role or binding says so.
+    assert.deepEqual([review.writers.delegated, review.writers.providers.sort()], [false, ["first", "second"]]);
+
+    const { route } = await read.item();
+    const runs = await read.traversalRuns(itemId, "t0");
+    const summary = await read.changeSummary(itemId, "${replaced}");
+    for (const bad of [
+      {traversalRuns: async () => []},
+      {traversalRuns: async () => [...runs, {...runs[0], runId: "other"}]},
+      {runResult: async () => null},
+      {changeSummary: async () => ({...summary, baseRevision: "${built}"})},
+      {changeSummary: async () => ({...summary, headRevision: "${built}"})},
+    ]) await assert.rejects(earlier(document, {...read, ...bad}), /implement must have one finished change/);
+    const missing = {...read, traversalRuns: async (_, id) => id === "t1" ? [] : runs};
+    assert.equal(await reviewed(itemId, "t2", missing), undefined);
+    assert.equal(await source(ship, missing), null);
+    // A second writer that went back to the first one's commit has finished nothing.
+    const back = {...read, traversalRuns: async (_, id) => id === "t1" ? [{...runs[0], assignmentId: "docs"}] : runs};
+    assert.equal(await source(ship, back), null);
+
+    const attempts = await read.itemAttemptUsage();
+    assert.equal(await reviewed(itemId, "t2", {...read, itemAttemptUsage: async () => attempts.slice(1)}), undefined);
+    attempts.push({stageId: null, runId: "old", provider: "former", review: false},
+      {stageId: null, runId: "old-review", provider: "reader", review: true});
+    read.itemAttemptUsage = async () => attempts;
+    read.returns = async () => [{kind: "sent_back"}];
+    const again = await reviewed(itemId, "t2", read);
+    assert.deepEqual(again.writers.providers.sort(), ["first", "former", "second"]);
+    await assert.rejects(earlier(document, read), /no matching earlier pass/);
+    read.earlierPass = async () => "t1";
+    assert.deepEqual(await earlier({...document, traversalId: "again"}, {
+      ...read, item: async () => ({workType, route: [route[0], {stageId: "document", traversalId: "again"}]}),
+    }), {headRevision: "${built}", journalId: journal("t1-0")});
+  `;
+  const stages = [
+    { stageId: "implement", runs: [{ ...ended("completed", replaced, "first"), assignmentId: "code" }] },
+    { stageId: "document", runs: [{ ...ended("completed", built, "second"), assignmentId: "docs" }] },
+    { stageId: "review", runs: [] },
+    { stageId: "ship", runs: [] },
+  ];
+  execFileSync(process.execPath, ["--experimental-test-module-mocks", "--input-type=module", "--eval", script], {
+    cwd: new URL("../", import.meta.url),
+    input: JSON.stringify({ workType: "code-docs", base, stages }),
+  });
+});
+
 // A helper and the closing writer can seal the same head. Only the closing journal can start a review or a return.
 test("one stored result selects the review, ship and return and excludes every contributor after a correction", () => {
   const script =

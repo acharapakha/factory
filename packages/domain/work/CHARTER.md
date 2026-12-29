@@ -34,8 +34,11 @@ Decides how a work item moves: which intake records may be admitted, which stage
 - `orderCandidates` orders normalized queue candidates by priority (none last), creation time and key, with the source IDs in `first` ahead of the others of their priority, and refuses malformed entries, conflicting identities and closed dependencies listed as open tickets. `assessCandidate` derives readiness from tracker facts and local tries. A key alias must agree with the source ID's fact.
 - `kindOfWork({ definition, stageBindings })` classifies a kind by its stages as a change or report, or gives one sentence why it can't run.
   A report runs one researcher per stage and declares no gates or effects.
-  A change has the stage `implement` with the role `lead`, which alone writes, and the stage `ship` with the ship gate.
-  The only other stage is `review` with the role `validator`, and then no way leads to `ship` around it.
+  A change has the stage `implement` with the role `lead` and the stage `ship` with the ship gate.
+  A single writer may pass through `review` with the role `validator`, in which case no way leads to `ship` around it.
+  With two writers, `secondWriter` names the other `lead` stage.
+  Each writer passes directly to the next stage in order, from `implement` through the second writer and `review` to `ship`.
+  A return for correction goes to the second writer and a review after a join goes to `review`.
   Only `ship` may end the work successfully.
   Outputs, checkpoints, completion predicates, parallel agents and other gates are not carried yet.
 - `changeSize(files)` counts the added source lines and the parts of the repository of a change, without tests and generated files.
