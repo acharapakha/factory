@@ -33,7 +33,15 @@ import { itemSpendAttempts, spendAttempts, spendStarts } from "../statements/spe
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
 import { delegation } from "./delegations.ts";
-import { activeTries, automaticPlaces, intakeOf, REPAIR_SOURCE, ticketsAtWork, tryBefore } from "./intakes.ts";
+import {
+  activeTries,
+  automaticPlaces,
+  clashedTickets,
+  intakeOf,
+  REPAIR_SOURCE,
+  ticketsAtWork,
+  tryBefore,
+} from "./intakes.ts";
 import { bugInput, chosenBrief, outlineId, workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
@@ -221,6 +229,7 @@ export function reads(tx: Tx, projectId: string) {
     automaticPlaces: () => automaticPlaces(tx),
     openIntakes: () => activeTries(tx.query),
     /** The keys of the tracker's tickets whose item can still do something. */
+    clashedTickets: (connectorInstanceId: string) => clashedTickets(tx, known(connectorInstanceId)),
     ticketsAtWork: (connectorInstanceId: string) => ticketsAtWork(tx, known(connectorInstanceId)),
   });
 }
