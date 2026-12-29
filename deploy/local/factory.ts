@@ -1104,8 +1104,26 @@ async function lookAtMachine(
   missing.push(...requirements);
   if (!installed(env, "gh")) missing.push("GitHub's program gh is not installed. Install it and run: gh auth login");
   const fetchScanner = join(REPOSITORY, "packages/platform/scan/scripts/fetch-gitleaks.ts");
-  const scanner = await ask(process.execPath, [fetchScanner], pick(env, PLAIN));
-  if (!scanner) missing.push(`The secret scanner can't be fetched. Run: node ${relative(REPOSITORY, fetchScanner)}`);
+  const scannerEnv = { ...pick(env, PLAIN) };
+  // Match readBuild's release selection, including Git worktrees with a .git file.
+  const cache =
+    !lstatSync(join(REPOSITORY, ".git"), { throwIfNoEntry: false }) &&
+    lstatSync(join(REPOSITORY, "build.json"), { throwIfNoEntry: false })
+      ? join(at.home, "scan-cache")
+      : undefined;
+  if (cache) {
+    const problem = folderProblem(at.home);
+    if (problem) throw new Error(problem);
+    privateFolder(cache);
+    scannerEnv.PLATFORM_SCAN_CACHE = cache;
+  }
+  const scanner = await ask(process.execPath, [fetchScanner], scannerEnv);
+  if (!scanner)
+    missing.push(
+      cache
+        ? `The secret scanner can't be fetched into ${cache}.`
+        : `The secret scanner can't be fetched. Run: node ${relative(REPOSITORY, fetchScanner)}`,
+    );
   if (!checkout?.build) missing.push("The factory runs from its Git repository, and Git gives no commit here.");
   if (missing.length > 0) return { missing, projects };
   return dockerSocket && scanner && checkout?.build
