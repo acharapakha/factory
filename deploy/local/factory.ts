@@ -1093,9 +1093,9 @@ async function lookAtMachine(
     } else Object.assign(apiEnv, result.env);
   }
   const needsClaude = projects.some((project) => needs(project, "claude"));
-  // Before the first look at the models nobody knows yet which programs a project uses.
-  const unknown = projects.some(({ profiles }) => !Object.keys(profiles).length);
-  if ((needsClaude || unknown) && !apiEnv.FACTORY_CLAUDE_PROGRAM) {
+  // Setup may discover Claude on the first start or when it refreshes saved models.
+  const mayDiscoverClaude = projects.some(({ profiles, fromModels }) => fromModels || !Object.keys(profiles).length);
+  if ((needsClaude || mayDiscoverClaude) && !apiEnv.FACTORY_CLAUDE_PROGRAM) {
     const claudeProgram = installed(env, "claude");
     if (claudeProgram) apiEnv.FACTORY_CLAUDE_PROGRAM = claudeProgram;
     else if (needsClaude)
