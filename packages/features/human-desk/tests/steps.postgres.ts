@@ -34,7 +34,7 @@ async function desk(t: TestContext, ...answers: StepObservation[]) {
     setupDigest: digest(["setup"]),
     reminders: ["1m", "4h"],
     binding: {
-      bindingRef: "github_read",
+      bindingRef: "shop_read",
       connector: "github",
       status: "failing",
       previousValue: "unknown",
@@ -68,7 +68,7 @@ async function desk(t: TestContext, ...answers: StepObservation[]) {
       assignmentId,
       origin: {
         variant: "missing_credential",
-        bindingRef: "github_read",
+        bindingRef: "repository_read",
         effectClass: "repository_read",
         reason: "binding_failing",
       },
@@ -99,6 +99,15 @@ test("a request without the child assignment does not reserve the item", async (
   delete missing.scope.assignmentId;
   assert.deepEqual(await open(missing), { refused: true, reason: "invalid_parameters" });
   assert.ok("stepId" in (await open(input)));
+});
+
+test("only a request for read access to the repository opens a step", async (t) => {
+  const { handlers, request, install } = await desk(t);
+  await install();
+  const input = request();
+  assert.ok(input.origin.variant === "missing_credential");
+  const other = { ...input, origin: { ...input.origin, effectClass: "repository_write" } };
+  assert.deepEqual(await handlers()["humanDesk.requestStep.v1"](other), { refused: true, reason: "unsupported_step" });
 });
 
 test("an ended item cannot open a step", async (t) => {

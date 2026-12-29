@@ -720,7 +720,7 @@ export class ItemRun {
         commandId: intakeId as CommandId,
         origin: {
           variant: "missing_credential",
-          bindingRef: "github_read",
+          bindingRef: "repository_read",
           effectClass: "repository_read",
           reason: "binding_failing",
         },
