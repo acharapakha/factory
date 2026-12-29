@@ -30,6 +30,7 @@ import {
 } from "@acharapakha/factory-ports/worker-runtime";
 import { readModels } from "./models.ts";
 import { confirmProgram, type Program, programReader, quotaHome, reviewerProgram } from "./program.ts";
+import { askCodex } from "./question.ts";
 import { readQuota } from "./quota.ts";
 import { openSession } from "./session.ts";
 import { ADAPTER_VERSION, EFFORTS } from "./settings.ts";
@@ -160,10 +161,12 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
 export const codexProvider: ProviderConnector<typeof codexRuntime> = {
   id: "codex",
   title: "Codex",
+  trace: { providerName: "openai", models: ["gpt-6-luna", "gpt-6-sol"] },
   install: "Run npm install -g @openai/codex.",
   signIn: "Run codex login.",
   find: (env) => findProgram("codex", env),
   models: readModels,
+  ask: askCodex,
   quota: (program, stop) =>
     faults.outward(() =>
       readQuota(

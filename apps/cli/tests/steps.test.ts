@@ -251,9 +251,9 @@ test("show distinguishes the last result from the next verification", async (t) 
   details.latestNotice = { notice: "instructions", sentAt: "2026-12-22T10:02:00.000Z" };
   assert.equal(
     await show(),
-    `Waiting for GitHub read access to be confirmed for step hs-1.
+    `Waiting for read access to the code host to be confirmed for step hs-1.
 Last notice: instructions at 2026-12-22T10:02:00.000Z
-Last check: GitHub could not be checked. Current access is unknown.
+Last check: The code host could not be checked. Current access is unknown.
 Next check: ${NEXT_CHECK_AT}
 Report at ${pending.receivedAt}: done (accepted).
 ${CANCEL}
@@ -264,7 +264,7 @@ ${CANCEL}
 // Why: no report is needed before handover or after confirmation, and closed steps cannot be cancelled.
 test("show offers only actions still available at each transition", async (t) => {
   const { show, details } = await fixture(t, { ...base, state: "preparing" });
-  assert.equal(await show(), `Checking GitHub access for step hs-1.\n${CANCEL}\n`);
+  assert.equal(await show(), `Checking access to the code host for step hs-1.\n${CANCEL}\n`);
   details.view = { ...base, lastObservation: met };
   assert.equal(await show(), `Step hs-1\nLast check: Read access confirmed.\n${CANCEL}\n`);
   const lateAt = "2026-12-22T10:08:00.000Z";
@@ -284,13 +284,13 @@ Report at ${pending.receivedAt}: done (accepted).
 // Why: a missing repository, an unusable login and a failed check call for different responses.
 test("show explains each check result", async (t) => {
   const { show, details } = await fixture(t);
-  assert.ok((await show()).split("\n").includes("Checking GitHub access."));
+  assert.ok((await show()).split("\n").includes("Checking access to the code host."));
   for (const [lastObservation, sentence] of [
-    [unavailable, "GitHub could not be checked. Current access is unknown."],
+    [unavailable, "The code host could not be checked. Current access is unknown."],
     [missing, "The repository is missing or inaccessible."],
     [unmet("repository_not_accessible"), "The repository is missing or inaccessible."],
     [unmet("missing_permission"), "The account lacks read access."],
-    [unmet("oauth_token_rejected"), "The configured GitHub login could not be used."],
+    [unmet("oauth_token_rejected"), "The configured code host login could not be used."],
   ] as const) {
     details.view = { ...base, lastObservation };
     const lines = (await show()).split("\n");

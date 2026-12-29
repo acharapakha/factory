@@ -29,6 +29,7 @@ import {
 import { readModels } from "./models.ts";
 import { openSession } from "./process.ts";
 import { checkUserPrograms, confirmProgram, type Program, programReader, readVersion, userHome } from "./program.ts";
+import { askAgy } from "./question.ts";
 import { readQuota } from "./quota.ts";
 import { ADAPTER_VERSION, fixSettings } from "./settings.ts";
 
@@ -162,10 +163,12 @@ export function agyRuntime(options: AgyRuntimeOptions): AgyRuntime {
 export const agyProvider: ProviderConnector<typeof agyRuntime> = {
   id: "agy",
   title: "Antigravity",
+  trace: { providerName: "google.gemini", models: ["gemini-4-hydrogen-low", "gemini-4-neon-high"] },
   install: "Install Antigravity's program agy, on a Mac with brew install --cask antigravity-cli.",
   signIn: "Run agy and sign in.",
   find: (env) => findProgram("agy", env),
   models: readModels,
+  ask: askAgy,
   quota: (path, signal) =>
     faults.outward(async () => {
       // Before it may touch the user's login. An old one could delete that.

@@ -71,6 +71,31 @@ export const launchOf = declare<Execution, C.LaunchContent>(
     return content;
   },
 );
+/** The latest recorded launch of each run, across the item's traversals. */
+export const workRuns = declare<[string], C.WorkRuns["runs"][number]>(
+  "callback",
+  `select r.run_id,r.provider,s.model,coalesce(s.review,false) as review
+   from public.runs r
+   left join lateral (
+     select v.launch_content->>'model' as model,v.launch_content ? 'review' as review
+     from public.visible_launch_content v
+     where v.project_id=r.project_id and v.session_id=(
+       select a.session_id from public.session_assemblies a
+       where a.project_id=r.project_id and a.run_id=r.run_id order by a.generation desc limit 1
+     )
+   ) s on true
+   where r.item_id=$1 order by r.run_id`,
+  ({ run_id: runId, provider: program, model, review }) => {
+    if (
+      !C.validateRunId(runId) ||
+      !C.validateId(program) ||
+      (model !== null && typeof model !== "string") ||
+      typeof review !== "boolean"
+    )
+      throw new Error("Invalid stored run identity");
+    return { runId, program, model: model ?? "unknown", part: review ? "reviewed" : "worked" };
+  },
+);
 /** Gives a row if a run of the item was started with the change of the ticket's try before. */
 export const earlierChange = declare<[string], true>(
   "callback",
@@ -147,11 +172,20 @@ export interface StoredReview {
   readonly answer: C.ReviewAnswer | null;
   /** Only a recorded refusal can explain why a review stopped. */
   readonly refusal?: { decision: "spend_limit" | "spend_unknown"; diffDigest: C.Digest };
+  /** The other reviewer of a big change, with its own answer. The one above then speaks for both. */
+  readonly other?: { readonly runId: C.RunId; readonly answer: C.ReviewAnswer | null };
 }
-/** The review of the item that began last. */
-export const lastReview = declare<[string], (StoredReview & { readonly revoked: boolean }) | null>(
+export type ReviewRow = StoredReview & {
+  readonly revoked: boolean;
+  /** Whether a turn of it began, or a refusal explains why none did. */
+  readonly launched: boolean;
+  readonly focus: string | null;
+};
+/** The last review of the item by each assignment, the one that began last first. */
+export const lastReviews = declare<[string], ReviewRow>(
   "callback",
-  `select r.run_id,r.traversal_id,f.run_state->>'tag' as phase,v.launch_content->'workspace'->>'baseRevision' as head_revision,
+  `select * from (select distinct on (r.assignment_id) public.run_began_at(r.run_id) as began,
+ v.launch_content->'review'->>'focus' as focus,r.run_id,r.traversal_id,f.run_state->>'tag' as phase,v.launch_content->'workspace'->>'baseRevision' as head_revision,
  v.launch_content->'review'->>'diffDigest' as diff_digest,
  exists(select from public.runtime_releases l join public.runtime_revocations using(project_id,release_id)
   where l.project_id=r.project_id and l.manifest_id=a.assembly->>'runtimeManifestRef') as revoked,
@@ -166,8 +200,10 @@ export const lastReview = declare<[string], (StoredReview & { readonly revoked: 
  join public.session_assemblies a on (a.project_id,a.run_id)=(r.project_id,r.run_id)
  join public.visible_launch_content v on (v.project_id,v.session_id)=(a.project_id,a.session_id)
  where r.item_id=$1 and v.launch_content->'review' is not null
- order by public.run_began_at(r.run_id) desc nulls last,r.run_id desc,a.generation desc limit 1`,
+ order by r.assignment_id,public.run_began_at(r.run_id) desc nulls last,r.run_id desc,a.generation desc
+ ) reviews order by began desc nulls last,run_id desc`,
   ({
+    focus,
     run_id: runId,
     traversal_id: traversalId,
     phase,
@@ -176,12 +212,13 @@ export const lastReview = declare<[string], (StoredReview & { readonly revoked: 
     decision,
     answer,
     revoked,
-    launched,
+    launched: began,
   }) => {
     // Closing a run bumps its generation but keeps the last attempt ID. Only a new attempt clears a refusal.
-    if (!launched && decision !== "spend_limit" && decision !== "spend_unknown") return null;
+    const launched = began === true || decision === "spend_limit" || decision === "spend_unknown";
     if (
       typeof revoked !== "boolean" ||
+      (focus !== null && typeof focus !== "string") ||
       !C.validateRunId(runId) ||
       !C.validateId(traversalId) ||
       typeof phase !== "string" ||
@@ -200,6 +237,8 @@ export const lastReview = declare<[string], (StoredReview & { readonly revoked: 
       phase,
       headRevision,
       revoked,
+      launched,
+      focus,
       answer: valid ? answer : null,
       ...((decision === "spend_limit" || decision === "spend_unknown") && { refusal: { decision, diffDigest } }),
     };

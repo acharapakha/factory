@@ -10,6 +10,7 @@ export const MODE_GUARD_REASON =
 
 /** What exists only to work the mark out, to pass it on, to refuse by it or to read the switches. Any change counts. */
 const GUARDED = [
+  "packages/domain/work/src/change-size.ts",
   "packages/contracts/src/policy/paths.ts",
   "packages/contracts/schemas/security/SubmitApprovalDecision.schema.yaml",
   "packages/features/human-desk/src/approval-record.ts",
@@ -117,9 +118,10 @@ const WATCHED = new Map([
     ],
   ],
   ["packages/platform-db/src/repositories/projects.ts", ["projectActive"]],
-  ["packages/platform-db/src/statements/assemblies.ts", ["insertSummary", "lastReview", "selectedRun", "summary"]],
+  ["packages/platform-db/src/statements/assemblies.ts", ["insertSummary", "lastReviews", "selectedRun", "summary"]],
   ["packages/platform-db/src/repositories/assemblies.ts", ["checks", "insertChangeSummary"]],
   ["packages/features/session/src/activities/journal.ts", ["readSummary"]],
+  ["packages/features/session/src/activities/assembly.ts", ["big", "focus"]],
   ["packages/platform-db/src/repositories/activity.ts", ["actsFor", "chatOf", "grantee", "isOwner", "sponsor"]],
   ["packages/features/broker/src/activities/authority.ts", ["approverConfigured", "approverEligible"]],
   ["packages/features/broker/src/activities/dispatch.ts", ["approval_not_usable", "approverEligible"]],
@@ -184,6 +186,8 @@ const WATCHED = new Map([
   [
     "apps/worker/src/bindings/shipping.ts",
     [
+      "big",
+      "isBigChange",
       "approverEligible",
       "approverStillCounts",
       "checks",
@@ -286,7 +290,7 @@ const WHOLE = new Set([
   "itemAttempts",
   "itemAttemptUsage",
   "insertSummary",
-  "lastReview",
+  "lastReviews",
   "selectedRun",
   "summary",
 ]);

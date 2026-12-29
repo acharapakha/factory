@@ -208,6 +208,7 @@ import type { GateAssessmentInput } from "../generated/types/ship/GateAssessment
 import type { GateVerdict } from "../generated/types/ship/GateVerdict.ts";
 import type { MainVerification } from "../generated/types/ship/MainVerification.ts";
 import type { MainVerificationRequest } from "../generated/types/ship/MainVerificationRequest.ts";
+import type { OutsideReview } from "../generated/types/ship/OutsideReview.ts";
 import type { PublicationAnswer } from "../generated/types/ship/PublicationAnswer.ts";
 import type { RecordAcceptedInput } from "../generated/types/ship/RecordAcceptedInput.ts";
 import type { RepairStart } from "../generated/types/ship/RepairStart.ts";
@@ -242,6 +243,7 @@ export const activityNames = [
   "effect.reconcile.v1",
   "gate.assess.v1",
   "gate.joinBase.v1",
+  "gate.outsideReview.v1",
   "gate.planPublication.v1",
   "gate.planShip.v1",
   "gate.recordAccepted.v1",
@@ -356,6 +358,7 @@ export const activities = {
   "effect.reconcile.v1": { kind: "activity", name: "effect.reconcile.v1", execution: "control" } as const,
   "gate.assess.v1": { kind: "activity", name: "gate.assess.v1", execution: "control" } as const,
   "gate.joinBase.v1": { kind: "activity", name: "gate.joinBase.v1", execution: "control" } as const,
+  "gate.outsideReview.v1": { kind: "activity", name: "gate.outsideReview.v1", execution: "control" } as const,
   "gate.planPublication.v1": { kind: "activity", name: "gate.planPublication.v1", execution: "control" } as const,
   "gate.planShip.v1": { kind: "activity", name: "gate.planShip.v1", execution: "control" } as const,
   "gate.recordAccepted.v1": { kind: "activity", name: "gate.recordAccepted.v1", execution: "control" } as const,
@@ -539,6 +542,7 @@ export interface AllActivities {
   readonly "effect.reconcile.v1": (input: StepReconciliation) => Promise<StepDisposition>;
   readonly "gate.assess.v1": (input: GateAssessmentInput) => Promise<GateVerdict>;
   readonly "gate.joinBase.v1": (input: BaseJoinRequest) => Promise<BaseJoin>;
+  readonly "gate.outsideReview.v1": (input: RecordAcceptedInput) => Promise<OutsideReview>;
   readonly "gate.planPublication.v1": (input: StageRequest) => Promise<PublicationAnswer>;
   readonly "gate.planShip.v1": (input: StageRequest) => Promise<ShipPlan>;
   readonly "gate.recordAccepted.v1": (input: RecordAcceptedInput) => Promise<AcceptedRevision>;

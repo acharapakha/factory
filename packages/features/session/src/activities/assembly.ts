@@ -26,7 +26,7 @@ import {
   assembleSession,
   type ReviewWriters,
 } from "@acharapakha/factory-domain/runs";
-import { delegationStage, kindOfWork } from "@acharapakha/factory-domain/work";
+import { delegationStage, isSecondReviewer, kindOfWork } from "@acharapakha/factory-domain/work";
 import {
   type ProjectContext,
   readItem,
@@ -87,7 +87,11 @@ export interface AssemblyHost {
 }
 
 /** The commit under review as the workspace, and what the answer is checked against. */
-type Reviewed = Required<Pick<LaunchContent, "workspace" | "review">> & { writers: ReviewWriters };
+type Reviewed = Required<Pick<LaunchContent, "workspace" | "review">> & {
+  writers: ReviewWriters;
+  /** Two reviewers look at it at once, each with a task of its own. */
+  big?: boolean;
+};
 
 interface Assembled {
   assembly: SessionAssembly;
@@ -177,7 +181,7 @@ function rulesFor(
  * form are those of `ReviewAnswer`, and any other last message is no answer.
  */
 function reviewRules(role: RoleDefinition, { workspace, review }: Reviewed) {
-  const { baseRevision: base, diffDigest } = review;
+  const { baseRevision: base, diffDigest, focus } = review;
   const head = workspace.baseRevision;
   const form = { schemaVersion: 1, headRevision: head, diffDigest, answer: "approve" };
   const rest = {
@@ -189,6 +193,15 @@ function reviewRules(role: RoleDefinition, { workspace, review }: Reviewed) {
   return [
     `Role: ${role.description}`,
     "You review one finished change. Your copy of the repository is read-only, and you change nothing.",
+    ...(focus === "correctness"
+      ? [
+          "The change is big, so another reviewer judges its security and design at the same time. Your task is whether it is correct: it does what the ticket asks, nothing else breaks, and its tests show that.",
+        ]
+      : focus === "design"
+        ? [
+            "The change is big, so another reviewer judges at the same time whether it is correct. Your task is its security and design: input from outside is checked, no secret or private text gets out, no guard gets weaker, each part is in the right place, and nothing is there that the ticket doesn't need.",
+          ]
+        : []),
     `The commit under review is ${head}. It was made on ${base}. Use read_file and search to inspect files.`,
     "The run tool accepts only these commands. Replace PATH with one literal path, including spaces, without adding quotes.",
     `git diff ${base} ${head}`,
@@ -346,7 +359,9 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
   if (!machineId || !pinned || !profile || profile.provider !== provider || pinned.provider !== provider)
     return refusal([{ rejected: "missing_component", kind: "profile", name: profileId }]);
 
-  const reviewed = reviews ? await host.reviewed(itemId, traversalId) : undefined;
+  const change = reviews ? await host.reviewed(itemId, traversalId) : undefined;
+  const focus = isSecondReviewer(assignmentId) ? ("design" as const) : ("correctness" as const);
+  const reviewed = change?.big ? { ...change, review: { ...change.review, focus } } : change;
   if (reviews && !reviewed) refuse("The item has no finished change to review");
   if (reviewed && !reviewed.writers) return refusal([{ rejected: "provider_independence_unproven", role: "lead" }]);
   const { stageSettings, questionsHeld } = await stored(

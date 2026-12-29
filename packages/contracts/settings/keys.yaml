@@ -19,6 +19,7 @@
 #   the point depends on another key's value.
 # - widenable: a policy key that a project may widen through policy.widen.{ruleId}.
 # - min_layer: optional floor; only layers from min_layer up to max_layer may set the key.
+# - visibility: secret or private hides the value and earlier contributions from project settings reads.
 # - pending: a proposed key, not yet approved: checked like any other, but not published in the
 #   generated contracts.
 

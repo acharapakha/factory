@@ -241,6 +241,10 @@ export interface ProviderConnector<Open = unknown> {
   readonly id: string;
   /** The name its user knows. */
   readonly title: string;
+  /** Public names permitted in traces. Declare only names that are safe to export. */
+  readonly trace?: { readonly providerName: string; readonly models: readonly string[] };
+  /** Assistant text arrives in pieces to join until the next non-text event. Defaults to whole messages. */
+  readonly fragmentedText?: boolean;
   /** What its user does to install the program and to sign in, each as one sentence. */
   readonly install: string;
   readonly signIn: string;
@@ -250,5 +254,12 @@ export interface ProviderConnector<Open = unknown> {
   models(program: string, signal: AbortSignal): Promise<readonly PoolModel[]>;
   /** What is left of the login's plan, without a model turn. */
   quota(program: string, signal: AbortSignal): Promise<PlanReading>;
+  /** One short model turn with no tools, run token or saved session. Undefined means it failed. */
+  ask?(
+    program: string,
+    question: { readonly rules: string; readonly text: string },
+    timeoutMs: number,
+    signal: AbortSignal,
+  ): Promise<string | undefined>;
   readonly open: Open;
 }

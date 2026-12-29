@@ -61,6 +61,7 @@ const REASONS = [
   "policy_changed",
   "approval_outdated",
   "acceptance_not_recorded",
+  "outside_review_wait_exhausted",
   "main_red",
   "main_red_before",
   "main_red_once",

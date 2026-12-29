@@ -275,27 +275,26 @@ export const machineDefaults = (
   pack,
 });
 
-/** A repository on GitHub through the installed `gh`: `github:gh:<hostname>:<account>` and `<owner>:<name>`. */
-export function githubRepository({ codeHostInstanceId, externalRepoId }: Repository) {
-  const [, hostname, account] = /^github:gh:([^:]+):([^:]+)$/.exec(codeHostInstanceId) ?? [];
-  const [, owner, name] = /^([^:]+):([^:]+)$/.exec(externalRepoId) ?? [];
-  return hostname && account && owner && name ? { hostname, account, repo: { owner, name } } : undefined;
-}
-
 /**
  * What only one project may work on: its repositories, and its teams within one tracker. Spelled as they
  * were found, not as somebody typed them. A part is undefined if the configuration names something else.
  */
-export function claimsOf({
-  configuration,
-  allowedTeamIds,
-}: {
-  readonly configuration: ProjectConfiguration;
-  readonly allowedTeamIds: readonly string[];
-}) {
+export function claimsOf(
+  {
+    configuration,
+    allowedTeamIds,
+  }: {
+    readonly configuration: ProjectConfiguration;
+    readonly allowedTeamIds: readonly string[];
+  },
+  repositoryName: (
+    configuration: Pick<ProjectConfiguration, "connectors">,
+    repository: Repository,
+  ) => string | undefined,
+) {
   const repositories = configuration.repos.flatMap((entry) => {
-    const remote = githubRepository(entry);
-    return remote ? [`${remote.hostname}/${remote.repo.owner}/${remote.repo.name}`.toLowerCase()] : [];
+    const name = repositoryName(configuration, entry);
+    return name === undefined ? [] : [name];
   });
   // Setup uses the first work-source binding. A Linear organization's ID also survives a change of address.
   const tracker = configuration.connectors.find(({ port }) => port === "work-source");

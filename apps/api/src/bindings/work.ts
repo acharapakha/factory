@@ -1,4 +1,3 @@
-import { pullRequestUrl } from "@acharapakha/factory-connectors/github";
 import {
   type OwnerCommand,
   type RunId,
@@ -24,6 +23,7 @@ import {
   readWorkPath,
   START_NOT_DELIVERED,
 } from "@acharapakha/factory-platform-db";
+import { pullRequestUrl } from "./code-hosts.ts";
 import { commandRequest, open, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, type Handler, OperationProblem } from "./http.ts";
 
@@ -333,6 +333,18 @@ export function workBindings(db: Repositories, servingBuild: string): readonly B
       },
     ],
     ["GetWorkStatus", read(statusOf)],
+    [
+      "GetWorkRuns",
+      async (caller, _input, { projectId, id }) => {
+        const context = await open(db, caller, projectId);
+        if (!context || !validateItemId(id)) return undefined;
+        return readTogether(context, async (reads) =>
+          (await reads.work(id))
+            ? { projectId: context.projectId, itemId: id, runs: await reads.workRuns(id) }
+            : undefined,
+        );
+      },
+    ],
     ["GetWorkReason", read(reasonOf)],
     ["GetWorkProgress", read(progressOf)],
     [

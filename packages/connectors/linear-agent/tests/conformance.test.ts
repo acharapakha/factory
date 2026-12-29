@@ -14,13 +14,13 @@ const GAPS: readonly { readonly name: string; readonly missing: string; readonly
   },
   {
     name: "getIssue emits per-revision authorship evidence",
-    missing: "whether a comment was edited, or who made each change to a ticket",
+    missing: "a separate edit timestamp for comments",
     stopsAt: /\+ 1700000401500\n- null/,
   },
   {
     name: "pollChanges drains multi-page windows",
-    missing: "on whose behalf a ticket was written, or whether a comment was edited",
-    stopsAt: /unattributedReason\n[\s\S]*\+ 'edited_unverified'\n- 'bot_or_delegated'/,
+    missing: "a separate edit timestamp for comments",
+    stopsAt: /\+ 1700002002400\n- null/,
   },
 ];
 

@@ -94,6 +94,8 @@ export class ItemRun {
   readonly #inbox: { readonly rank: Rank; readonly job: () => Promise<void> }[] = [];
   /** A revocation took the stage back to selecting its runtime, and the traversal has not yet noticed. */
   #revoked: ResolutionScope["trigger"] | null = null;
+  /** A merge observed on the host needs acceptance and verification under the current traversal. */
+  outsideMerged = false;
   /** Once per traversal. While the gate records a return, keep the stage in gating as for a sent step. */
   reviewReturn: "available" | { revoked?: ReleaseRevoked } | null = null;
   /** A revocation that came while an effect was under way. */
@@ -431,7 +433,7 @@ export class ItemRun {
       if (affectedManifestRefs.some((ref) => stage.componentDigests.includes(ref))) this.reviewReturn.revoked = release;
       return;
     }
-    if (operation !== null && operation.tag !== "planned") {
+    if (this.outsideMerged || (operation !== null && operation.tag !== "planned")) {
       this.#deferred = release;
       return;
     }
@@ -720,7 +722,7 @@ export class ItemRun {
         commandId: intakeId as CommandId,
         origin: {
           variant: "missing_credential",
-          bindingRef: "github_read",
+          bindingRef: "repository_read",
           effectClass: "repository_read",
           reason: "binding_failing",
         },

@@ -1,6 +1,7 @@
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import type { Scanner } from "@acharapakha/factory-platform/scan";
-import { isServingBuild } from "./attributes.ts";
+import { isModelId, isServingBuild } from "./attributes.ts";
+import { GEN_AI_PROVIDER_NAMES } from "./names.ts";
 
 type Http = { readonly mode: "otlp_http"; readonly url: string };
 type Disabled = { readonly mode: "disabled" };
@@ -15,6 +16,8 @@ export interface TelemetryConfig {
   readonly deploymentEnv: "local" | "staging" | "production";
   readonly captureContent: false;
   readonly traces?: TraceExporterConfig;
+  /** Public provider names declared by trusted instrumentation for span export. */
+  readonly traceProviderNames?: readonly string[];
   readonly metrics?: MetricExporterConfig;
   readonly logs?: LogExporterConfig;
   readonly scanner: Scanner;
@@ -74,7 +77,20 @@ export function configure(c: TelemetryConfig): Result<Required<TelemetryConfig>,
     return err({ kind: "invalid-config", field: "metrics" });
   if (!validDestination(logs, true)) return err({ kind: "invalid-config", field: "logs" });
   const { failureThreshold = 3, probeBaseMs = 5000, probeMaxMs = 60000, scanTimeoutMs = 1000 } = c;
-  const config = { ...c, traces, metrics, logs, failureThreshold, probeBaseMs, probeMaxMs, scanTimeoutMs };
+  const { traceProviderNames = GEN_AI_PROVIDER_NAMES } = c;
+  if (!Array.isArray(traceProviderNames) || !traceProviderNames.every(isModelId))
+    return err({ kind: "invalid-config", field: "traceProviderNames" });
+  const config = {
+    ...c,
+    traces,
+    metrics,
+    logs,
+    traceProviderNames: [...traceProviderNames],
+    failureThreshold,
+    probeBaseMs,
+    probeMaxMs,
+    scanTimeoutMs,
+  };
   for (const field of ["failureThreshold", "probeBaseMs", "probeMaxMs", "scanTimeoutMs"] as const)
     if (!positive(config[field])) return err({ kind: "invalid-config", field });
   if (probeMaxMs < probeBaseMs) return err({ kind: "invalid-config", field: "probeMaxMs" });

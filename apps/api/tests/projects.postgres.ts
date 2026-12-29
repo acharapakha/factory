@@ -2150,6 +2150,16 @@ test("a chat reads with a login that was made after the service started", async 
       assert.ok(login.ok);
       const [, read] = items.bindings.find(([name]) => name === "GetAdmission");
       assert.equal((await read(login.value, {}, { projectId }))?.projectId, projectId);
+      const [, settings] = items.bindings.find(([name]) => name === "GetEffectiveSettings");
+      assert.equal(await settings(login.value, {}, { projectId }), undefined);
+      const owner = await logins.clientAuth(process.env.FACTORY_TOKEN).authenticate();
+      assert.ok(owner.ok);
+      const key = "project.parallelism.max_sessions";
+      const listed = await settings(owner.value, {}, { projectId });
+      assert.deepEqual(listed.settings.find((entry) => entry.key === key), { key, value: 1, origin: "project" });
+      const detail = await settings(owner.value, { key }, { projectId });
+      assert.ok(detail.settings[0].overridden.some(({ origin, value }) => origin === "installation" && value === 8));
+      assert.deepEqual(await settings(owner.value, { key: "unknown.key" }, { projectId }), { projectId, settings: [] });
       assert.deepEqual((await items.visibleProjects(login.value)).map((project) => project.projectId), [projectId]);
       const [, list] = items.bindings.find(([name]) => name === "ListInstanceProjects");
       assert.equal((await list(login.value))?.acceptsProjects, false);
@@ -3276,6 +3286,9 @@ helpers: true
   );
   assert.equal(next.settings["project.parallelism.max_sessions"], 1);
   assert.ok(next.settings["policy.hard_deny"]?.includes("effect:git_push"));
+  assert.ok(
+    !next.settings["policy.hard_deny"]?.some((entry) => entry.startsWith("skill:") || entry.startsWith("tool:")),
+  );
   assert.deepEqual(next.settings[protectedPaths], ["**/secrets/**"]);
   // A chat can ask for this draft, and only the owner's own line may switch helpers on.
   assert.deepEqual(launch, {

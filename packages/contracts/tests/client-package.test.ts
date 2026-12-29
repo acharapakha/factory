@@ -66,7 +66,7 @@ test("the tarball installs with working HTTP and words entries, types, and Apple
     "commands/CommandReceipt/accepted-pending.json",
     "work/WorkList/two-items.json",
     "human-desk/ApprovalMark/basic.json",
-    "settings/EffectiveSettings/configuration.json",
+    "settings/ProjectEffectiveSettings/settings.json",
   ]) {
     assert.equal(file(`examples/${example}`), contractFile(`fixtures/valid/${example}`));
   }

@@ -10,10 +10,13 @@ const closed = { close: async () => {} };
 mock.module("@acharapakha/factory-connectors/github", {
   exports: {
     ...github,
-    githubCodeHost: () => ({
-      mergeRule: async () => JSON.parse(process.env.MERGE_RULE ?? ""),
-      dispose: async () => {},
-    }),
+    githubEntry: {
+      ...github.githubEntry,
+      open: () => ({
+        mergeRule: async () => JSON.parse(process.env.MERGE_RULE ?? ""),
+        dispose: async () => {},
+      }),
+    },
   },
 });
 mock.module("@acharapakha/factory-features/projects/api", { exports: { ...projects, setUpProject: async () => {} } });

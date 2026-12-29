@@ -28,13 +28,13 @@ import type {
   LeaseRenewInput,
   PauseWork,
   ProjectLifecycleCommand,
+  ProjectSettingsQuery,
   RequestProjectInput,
   ResourceRegisterInput,
   ResourceRetireInput,
   ResumeWork,
   SendBackApproval,
   SetAdmission,
-  SettingsExplainRequest,
   SpendRollup,
   StepReportPageInput,
   StopWork,
@@ -115,13 +115,14 @@ import {
   validateInstanceSettingsChallenge,
   validateIssueInstanceSettingsChallenge,
   validateIssueSettingsChallenge,
+  validateProjectEffectiveSettings,
+  validateProjectSettingsQuery,
   validateSettingsChallenge,
   validateVerifySettingsChallenge,
 } from "../generated/validators/settings.js";
 import {
   validateEffectiveSettings,
   validateInstanceSettingsExplainRequest,
-  validateSettingsExplainRequest,
 } from "../generated/validators/settings-explain.js";
 import {
   validateUpdateMachineSettings,
@@ -157,6 +158,7 @@ import {
   validateWorkReason,
   validateWorkResult,
   validateWorkReview,
+  validateWorkRuns,
   validateWorkStatus,
   validateWorkTiming,
 } from "../generated/validators/work.js";
@@ -367,6 +369,18 @@ export function createClient(options: ClientOptions) {
         (result) => result.itemId === id,
         undefined,
         { schemaId: "urn:factory:work:WorkStatus:1" },
+      );
+    },
+    async getWorkRuns(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/runs`,
+        "GET",
+        200,
+        validateWorkRuns,
+        call,
+        (result) => result.itemId === id,
+        undefined,
+        { schemaId: "urn:factory:work:WorkRuns:1", noStore: true },
       );
     },
     async getWorkReason(id: string, call?: CallOptions) {
@@ -1755,8 +1769,8 @@ export function createClient(options: ClientOptions) {
         { schemaId: "urn:factory:settings:SettingsChallenge:1" },
       );
     },
-    async getEffectiveSettings(filters: SettingsExplainRequest, call?: CallOptions) {
-      if (!validateSettingsExplainRequest(filters)) throw new TypeError("Invalid request");
+    async getEffectiveSettings(filters: ProjectSettingsQuery = {}, call?: CallOptions) {
+      if (!validateProjectSettingsQuery(filters)) throw new TypeError("Invalid request");
       const query = new URLSearchParams();
       for (const [name, value] of Object.entries(filters)) {
         if (value !== undefined) query.set(name, String(value));
@@ -1765,11 +1779,14 @@ export function createClient(options: ClientOptions) {
         `/v1/projects/${segment(projectId)}/settings/effective${query.size ? `?${query.toString()}` : ""}`,
         "GET",
         200,
-        validateEffectiveSettings,
+        validateProjectEffectiveSettings,
         call,
-        (result) => result.key === filters.key && result.member === filters.member,
+        (result) =>
+          result.projectId === projectId &&
+          (filters.key === undefined ||
+            (result.settings.length <= 1 && result.settings.every(({ key }) => key === filters.key))),
         undefined,
-        { schemaId: "urn:factory:settings:EffectiveSettings:1" },
+        { schemaId: "urn:factory:settings:ProjectEffectiveSettings:1" },
       );
     },
     async updateProjectSettings(

@@ -203,10 +203,13 @@ test("runs only the nearest tests of a change that reaches too many", (t) => {
 
 // Why: the policy test names the source on disk while the project test imports it.
 test("project switches reach both tests and no connector", (t) => {
-  const { cwd, list } = repository(t);
+  const { cwd, git, list } = repository(t);
   execFileSync("git", ["clone", "-q", "--shared", ".", cwd]);
+  // App tests can put this fixture over the limit exercised by the previous test.
+  git("rm", "-q", "--", ":(glob)apps/**/*.test.ts");
+  const base = git("write-tree").toString().trim();
   appendFileSync(join(cwd, "packages/features/projects/src/switches.ts"), "\n");
-  const lines = list("--base", "HEAD");
+  const lines = list("--base", base);
   assert.ok(lines.some((line) => line.endsWith("packages/features/projects/tests/project.test.ts")));
   assert.ok(lines.some((line) => line.endsWith("packages/domain/policy/tests/critical.test.ts")));
   assert.ok(lines.every((line) => !line.includes("packages/connectors/")));

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -6,9 +6,10 @@ import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { dockerRuntime } from "@acharapakha/factory-connectors/container-docker";
-import { agyRuntime } from "@acharapakha/factory-connectors/runtime-agy";
-import { askClaude, claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
-import { codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
+import { PROVIDERS } from "@acharapakha/factory-connectors/providers";
+import { agyProvider, agyRuntime } from "@acharapakha/factory-connectors/runtime-agy";
+import { claudeProvider, claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
+import { codexProvider, codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
 import { workspaceClone } from "@acharapakha/factory-connectors/workspace-clone";
 import { type Digest, type ProjectId, registerActivities, toolCatalogue } from "@acharapakha/factory-contracts";
 import { canonicalJson, digestBytes, type JsonValue } from "@acharapakha/factory-contracts/digest";
@@ -220,6 +221,15 @@ export async function openSessionHost(
         ] as const,
     ),
   );
+  const providers = new Set<string>(Object.values(profiles).map(({ provider }) => provider));
+  const questions = [
+    { connector: claudeProvider, program: claudeProgram },
+    { connector: codexProvider, program: settings.codexProgram },
+    { connector: agyProvider, program: settings.agyProgram },
+  ].flatMap(({ connector, program }) => {
+    const ask = connector.ask?.bind(connector);
+    return program && ask && providers.has(connector.id) ? [{ program, ask }] : [];
+  });
   // When no profile is available, the last line must also tell the owner what to do.
   let advice: string[] | undefined = [];
   await using opening = new AsyncDisposableStack();
@@ -239,6 +249,9 @@ export async function openSessionHost(
     factoryTools: toolCatalogue.flatMap(({ name }) =>
       SERVED_TOOLS.includes(name) || (settings.helpers && name === "delegate") ? [name] : [],
     ),
+    fragmentedText(provider) {
+      return PROVIDERS.find(({ id }) => id === provider)?.fragmentedText === true;
+    },
     createRuntime(options) {
       if (options.provider === "claude" && claudeProgram) return claudeRuntime({ ...options, program: claudeProgram });
       if (options.provider === "codex" && settings.codexProgram)
@@ -313,8 +326,13 @@ export async function openSessionHost(
       await put(diff);
     },
     keepArtifact: put,
-    ...(claudeProgram && {
-      ask: (question, timeoutMs, signal) => askClaude(claudeProgram, question, timeoutMs, signal),
+    ...(questions.length > 0 && {
+      async ask(question, timeoutMs, signal) {
+        const one = questions[randomInt(questions.length)];
+        const answer = one && (await one.ask(one.program, question, timeoutMs, signal));
+        if (!answer?.trim()) throw new Error("No answer to the short question");
+        return answer;
+      },
     }),
     reproduction: {
       async read(digest) {

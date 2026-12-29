@@ -190,7 +190,20 @@ export function controlActivities(options: ControlOptions): readonly Implemented
     ...unsupported,
     ...stepActivities(options),
     ...listed(settingsActivities(settings)),
-    ...listed(promotionActivities({ context, workTypes: packs.packedWorkTypes, snapshot, helpers })),
+    ...listed(
+      promotionActivities({
+        context,
+        workTypes: packs.packedWorkTypes,
+        snapshot,
+        helpers,
+        bigReview: (itemId, traversalId) =>
+          readTogether(context, async (read) => {
+            const stage = (await read.item(itemId))?.route.at(-1);
+            if (stage?.stageId !== "review" || stage.traversalId !== traversalId) return false;
+            return (await resolver.reviewed(itemId, traversalId, read))?.big === true;
+          }),
+      }),
+    ),
     ...listed(
       schedulingActivities({
         context,
@@ -325,6 +338,7 @@ export const calledActivities: readonly ActivityName[] = [
   "effect.reconcile.v1",
   "gate.assess.v1",
   "gate.joinBase.v1",
+  "gate.outsideReview.v1",
   "gate.planPublication.v1",
   "gate.planShip.v1",
   "gate.recordAccepted.v1",

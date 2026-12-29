@@ -391,7 +391,12 @@ const subjects: Record<string, Subject> = {
   },
   "launcher-tests": {
     proves: "The launcher handles the owner's project requests.",
-    globs: ["deploy/local/**", "deploy/local/.env.example", "apps/api/src/bindings/project-requests.ts"],
+    globs: [
+      "deploy/local/**",
+      "deploy/local/.env.example",
+      "apps/api/src/bindings/project-requests.ts",
+      "packages/platform/own/src/**",
+    ],
   },
   "container-runtime": {
     proves: "The Docker connector enforces the sandbox protections.",

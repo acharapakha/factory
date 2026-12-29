@@ -108,6 +108,7 @@ export function install() {
     update,
     program,
     launches,
+    question: () => JSON.parse(readFileSync(`${file}.question`, "utf8")),
     /** Every start for a turn of a run. */
     turns: () => launches().filter(({ cwd }) => cwd.startsWith(join(root, "runs"))),
     runtime: (options: Partial<AgyRuntimeOptions> = {}) =>

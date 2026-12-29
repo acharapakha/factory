@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { validateCommonPackDefaults, validatePolicyPreset } from "@acharapakha/factory-contracts";
+import {
+  validateCommonPackDefaults,
+  validatePolicyPreset,
+  validateProjectEffectiveSettings,
+  validateWorkTypePackEntry,
+} from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
+import { type ResolutionInputs, resolve } from "@acharapakha/factory-domain/settings";
 import { parse } from "yaml";
 import {
   checkWorkType,
@@ -72,6 +77,22 @@ test("resolve a project and report gated changes", () => {
   assert.deepEqual(parsed.value.ownerProof, [{ key: "project.configuration", gate: "t3", line: 9 }]);
 });
 
+test("the effective settings response accepts the resolved caps of a real work type", () => {
+  const path = new URL("../../../packs/pack-ticket/work-types/ticket-with-review.yaml", import.meta.url);
+  const workType: unknown = parse(readFileSync(path, "utf8"));
+  assert.ok(validateWorkTypePackEntry(workType));
+  const resolved = resolve({ ...defaults, pack: { ...defaults.pack, workTypes: [workType] } });
+  assert.ok(resolved.ok);
+  const key = "work_type.{id}.loop_caps.{edge}";
+  const value = resolved.value.values[key];
+  assert.ok(Object.hasOwn(value, "ticket_with_review.ship_review_again"));
+  const memberOrigins = Object.fromEntries(
+    Object.keys(resolved.value.provenance[key]).map((member) => [member, "pack"]),
+  );
+  const answer = { projectId: "0f0e0d0c-0b0a-4908-8706-050403020100", settings: [{ key, value, memberOrigins }] };
+  assert.ok(validateProjectEffectiveSettings(answer), JSON.stringify(validateProjectEffectiveSettings.errors));
+});
+
 test("only a file that names the question deny passes it to a draft", () => {
   for (const named of [false, true]) {
     const parsed = parseProjectFileWithLaunch(
@@ -97,6 +118,33 @@ test("only a file that names the question deny passes it to a draft", () => {
     assert.ok(draft.text.includes("effect:git_push"));
     assert.equal(Boolean(draft.questionNotice), !named);
   }
+});
+
+test("drafts inherit skill and tool denials named in the source file", () => {
+  const denials = ["skill:owner-skill", "tool:owner-tool"];
+  const parsed = parseProjectFileWithLaunch(`${file}\n  policy.hard_deny: [${denials.join(", ")}]`, defaults);
+  assert.ok(parsed.ok);
+  const { project } = parsed.value;
+  const { provider, profileId, workType, allowedTeamIds, configuration, settings } = project;
+  const source = digest(
+    JSON.parse(JSON.stringify({ setup: { provider, profileId, workType, allowedTeamIds, configuration }, settings })),
+  );
+  const values = {
+    ...project.values,
+    "policy.hard_deny": [...denials, "skill:missing-skill", "tool:missing-tool", "effect:git_push"],
+    "policy.protected_paths": ["skill:kept"],
+  };
+  const draft = draftProjectFile(
+    parsed.value,
+    defaults,
+    { digest: source, values },
+    { projectId: project.projectId, allowedTeamIds, configuration },
+  );
+  assert.ok(draft);
+  const next = parseProjectFile(draft.text, defaults);
+  assert.ok(next.ok);
+  assert.deepEqual(next.value.settings["policy.hard_deny"], [...denials, "effect:git_push"]);
+  assert.deepEqual(next.value.settings["policy.protected_paths"], ["skill:kept"]);
 });
 
 test("projects pin checkpoint alongside the served tools", () => {
@@ -471,15 +519,23 @@ test("count the way to merge in the file digest only when it is there", async ()
 });
 
 // Why: two projects must never take tickets of one team, and a stored project must keep its key.
-test("claim the teams of a project's tracker", () => {
-  const teams = (connector: string, connectorInstanceId: string) => {
+test("claim the repositories and the teams of a project's tracker", () => {
+  const claims = (
+    connector: string,
+    connectorInstanceId: string,
+    name: (repository: { externalRepoId: string }) => string | undefined = ({ externalRepoId }) => externalRepoId,
+  ) => {
     const tracker = `{port: work-source, connector: ${connector}, slot: main, requiredCapabilities: [], connectorInstanceId: "${connectorInstanceId}", enrollmentGeneration: 1, configDigest: "sha256:${"a".repeat(64)}"}`;
     const parsed = parseProjectFile(file.replace("  connectors: [", `  connectors: [${tracker}, `), defaults);
     assert.ok(parsed.ok, JSON.stringify(parsed));
-    return claimsOf(parsed.value).teams;
+    return claimsOf(parsed.value, (_configuration, repository) => name(repository));
   };
-  assert.deepEqual(teams("connector-linear", "linear:agent:organization:user"), ['["organization","team"]']);
-  assert.deepEqual(teams("connector-other-2", "other:site:user"), ['["other:site:user","team"]']);
+  assert.deepEqual(claims("connector-linear", "linear:agent:organization:user"), {
+    repositories: ["remote"],
+    teams: ['["organization","team"]'],
+  });
+  assert.equal(claims("connector-linear", "linear:agent:organization:user", () => undefined).repositories, undefined);
+  assert.deepEqual(claims("connector-other-2", "other:site:user").teams, ['["other:site:user","team"]']);
   // A Linear connector without an organization claims nothing that could be compared.
-  assert.equal(teams("connector-linear", "linear:agent:organization"), undefined);
+  assert.equal(claims("connector-linear", "linear:agent:organization").teams, undefined);
 });

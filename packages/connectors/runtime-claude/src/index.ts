@@ -36,12 +36,13 @@ import {
 } from "@acharapakha/factory-ports/worker-runtime";
 import { readModels } from "./models.ts";
 import { type Program, programReader } from "./program.ts";
+import { askClaude } from "./question.ts";
 import { readQuota } from "./quota.ts";
 import { openSession } from "./session.ts";
 import { ADAPTER_VERSION, fixSettings, isSessionId, type NativeSession } from "./settings.ts";
 
 export { type ClaudeAccount, readClaudeAccount } from "./account.ts";
-export { askClaude } from "./question.ts";
+export { askClaude };
 
 const faults = faultsOf(RuntimeFault);
 
@@ -219,10 +220,16 @@ export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
 export const claudeProvider: ProviderConnector<typeof claudeRuntime> = {
   id: "claude",
   title: "Claude",
+  trace: {
+    providerName: "anthropic",
+    models: ["haiku", "sonnet", "opus", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"],
+  },
+  fragmentedText: true,
   install: "Run npm install -g @anthropic-ai/claude-code.",
   signIn: "Run claude and enter /login.",
   find: (env) => findProgram("claude", env),
   models: readModels,
+  ask: askClaude,
   quota: (path, signal) => faults.outward(() => readQuota(path, "claude", QUOTA_TIMEOUT_MS, signal)),
   open: claudeRuntime,
 };

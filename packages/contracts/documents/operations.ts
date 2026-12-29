@@ -354,14 +354,8 @@ export const operations = [
     status: 200,
     input: {
       kind: "fields",
-      schemaId: "urn:factory:settings:SettingsExplainRequest:1",
-      fields: [
-        { name: "itemId", in: "query", integer: false },
-        { name: "runId", in: "query", integer: false },
-        { name: "machineId", in: "query", integer: false },
-        { name: "key", in: "query", integer: false },
-        { name: "member", in: "query", integer: false },
-      ],
+      schemaId: "urn:factory:settings:ProjectSettingsQuery:1",
+      fields: [{ name: "key", in: "query", integer: false }],
     },
   },
   {
@@ -588,6 +582,15 @@ export const operations = [
     path: "/v1/projects/{projectId}/work/{id}/review",
     scope: "project",
     status: 200,
+    input: null,
+  },
+  {
+    operationId: "GetWorkRuns",
+    method: "GET",
+    path: "/v1/projects/{projectId}/work/{id}/runs",
+    scope: "project",
+    status: 200,
+    noStore: true,
     input: null,
   },
   {

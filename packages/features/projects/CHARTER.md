@@ -34,7 +34,15 @@ The optional launch switch `trackerStatusTeamIds` lists distinct IDs from `allow
 
 `newProjectFile({ projectId, codeHost, tracker }, defaults)` writes the file of a first project from what the two connectors gave, without provider, model or roles, and validates it. `connections(codeHost, tracker)` gives only the lines about the two connectors.
 
-`draftProjectFile` takes the first project's parsed file and stored settings, checks the setup digest and validates the new file. It keeps the work type, profiles, role bindings, approval rule and effective hard denies except for a denial of agent questions absent from the source file. The draft reports that omission. When the file exactly matches the generated Codex reviewer, the draft omits that profile and both roles. Paths beginning with `**/` and protections held only in storage carry over. It lists the other file patterns it skipped. The new project copies the effective `approvalCode` and `reviewApproval` values. It has no allowed hosts and passthrough is off.
+`draftProjectFile` takes the first project's parsed file and stored settings, checks the setup digest and validates the new file.
+It keeps the work type, profiles, role bindings, approval rule and effective hard denies, carrying over a `skill:` or `tool:` denial only when the source file names it.
+Setup for the new project adds denials for skills and tools that the factory does not serve at that time.
+The draft reports when it leaves out a stored denial of agent questions.
+When the file exactly matches the generated Codex reviewer, the draft omits that profile and both roles.
+Paths beginning with `**/` and protections held only in storage carry over.
+It lists the other file patterns it skipped.
+The new project copies the effective `approvalCode` and `reviewApproval` values.
+It has no allowed hosts and passthrough is off.
 
 `changeProjectFile(text, change, taken, defaults)` edits the teams, model, effort and work type in a file and keeps its comments. If no value is new, the text stays as it is. If a profile name is `taken` by another project, a new model or effort gets profiles named `p-<first eight characters of the project ID>` and `…-review`, and the roles are bound to them. If that name is taken too, a number follows it. A removed team also leaves `trackerStatusTeamIds`. `custom_profiles` refuses all but new teams where the roles use several models or another provider than the project. A model or effort change keeps the automatic Codex reviewer and binds `lead` to a Claude profile of this project’s own if another project shares the primary name. Choosing `ticket_without_validation` removes the automatic reviewer and keeps any separate Claude profile and its role. The result is parsed again, and everything else must be equal.
 

@@ -427,6 +427,9 @@ export type { IssueSettingsChallenge } from "./types/settings/IssueSettingsChall
 export type { ItemExtensionReceipt } from "./types/settings/ItemExtensionReceipt.ts";
 export type { ItemExtensionRequest } from "./types/settings/ItemExtensionRequest.ts";
 export type { PolicyWidenDelta } from "./types/settings/PolicyWidenDelta.ts";
+export type { ProjectEffectiveSettings } from "./types/settings/ProjectEffectiveSettings.ts";
+export type { ProjectSettingOrigin } from "./types/settings/ProjectSettingOrigin.ts";
+export type { ProjectSettingsQuery } from "./types/settings/ProjectSettingsQuery.ts";
 export type { SettingsApplyPoint } from "./types/settings/SettingsApplyPoint.ts";
 export type { SettingsChallenge } from "./types/settings/SettingsChallenge.ts";
 export type { SettingsExplainRequest } from "./types/settings/SettingsExplainRequest.ts";
@@ -466,6 +469,7 @@ export type { GateReasonCode } from "./types/ship/GateReasonCode.ts";
 export type { GateVerdict } from "./types/ship/GateVerdict.ts";
 export type { MainVerification } from "./types/ship/MainVerification.ts";
 export type { MainVerificationRequest } from "./types/ship/MainVerificationRequest.ts";
+export type { OutsideReview } from "./types/ship/OutsideReview.ts";
 export type { PublicationAnswer } from "./types/ship/PublicationAnswer.ts";
 export type { PublicationPlan } from "./types/ship/PublicationPlan.ts";
 export type { RecordAcceptedInput } from "./types/ship/RecordAcceptedInput.ts";
@@ -567,6 +571,7 @@ export type { WorkProgress } from "./types/work/WorkProgress.ts";
 export type { WorkReason } from "./types/work/WorkReason.ts";
 export type { WorkResult } from "./types/work/WorkResult.ts";
 export type { WorkReview } from "./types/work/WorkReview.ts";
+export type { WorkRuns } from "./types/work/WorkRuns.ts";
 export type { WorkStatus } from "./types/work/WorkStatus.ts";
 export type { WorkTiming } from "./types/work/WorkTiming.ts";
 export {
@@ -1041,6 +1046,9 @@ export {
   validateItemExtensionReceipt,
   validateItemExtensionRequest,
   validatePolicyWidenDelta,
+  validateProjectEffectiveSettings,
+  validateProjectSettingOrigin,
+  validateProjectSettingsQuery,
   validateSettingsApplyPoint,
   validateSettingsChallenge,
   validateSettingsKey,
@@ -1090,6 +1098,7 @@ export {
   validateGateVerdict,
   validateMainVerification,
   validateMainVerificationRequest,
+  validateOutsideReview,
   validatePublicationAnswer,
   validatePublicationPlan,
   validateRecordAcceptedInput,
@@ -1197,6 +1206,7 @@ export {
   validateWorkReason,
   validateWorkResult,
   validateWorkReview,
+  validateWorkRuns,
   validateWorkStatus,
   validateWorkTiming,
 } from "./validators/work.js";
