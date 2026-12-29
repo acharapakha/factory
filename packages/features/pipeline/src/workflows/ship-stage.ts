@@ -802,6 +802,15 @@ async function dispatchAll(
       // A push that was tried can still land, also after a probe proved it absent, and a join would then go over it.
       return plan.tag === "planned" ? "base_moved" : leave(run, "target_moved", baseMoved(approvalId, earlierPush));
     }
+    if (receipt === "denied" && answer.recoveryRef?.startsWith("operation_refused:")) {
+      if (stepId === mergeStepId) move(run, "merge_denied");
+      apply(stepId, { type: "final_check_denied" });
+      return leave(
+        run,
+        stepId === mergeStepId ? "denial_stands" : "operation_stopped",
+        escalated(reported(answer.recoveryRef), approvalId),
+      );
+    }
     if (stepId === mergeStepId && receipt === "denied") {
       move(run, "merge_denied");
       const failed = answer.recoveryRef;

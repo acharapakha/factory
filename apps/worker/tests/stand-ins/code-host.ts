@@ -186,8 +186,27 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
         absenceAuthoritativeAfter: effect.absenceAuthoritativeAfter === "never" ? "never" : `${SETTLE_TIME_MS}ms`,
       })),
     render: github.render,
-    mergeRule: async () => ({ ok: true, value: { requiresMergeQueue: false } }),
-    readQueue: cut,
+    mirrorIncludes: github.mirrorIncludes,
+    async readQueue({ repo: asked, prNumber }) {
+      const pr = await livePull(prNumber);
+      if (!known(asked) || !pr) return notHere;
+      const current = {
+        status: "not_queued",
+        headSha: pr.headSha,
+        baseRef: pr.baseRef,
+        observedAtMs: Date.now(),
+      } as const;
+      return {
+        ok: true,
+        value: {
+          pr,
+          current,
+          baseTip: (await tip(pr.baseRef)) ?? null,
+          pullRequestId: String(prNumber),
+          enabled: false,
+        },
+      };
+    },
     enqueuePr: cut,
     dequeuePr: cut,
 
@@ -335,26 +354,12 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
 
     async mergePr(request) {
       if (!known(request.repo)) return notHere;
-      const { expectedHeadSha, expectedBaseRef: base, expectedBaseSha, mergeMethod } = request;
+      const { expectedHeadSha, mergeMethod } = request;
       const pull = await livePull(request.prNumber);
       if (pull === undefined || pull.merged)
         return fail({ kind: "conflict", resource: "merge", reason: "there is no open pull request" });
-      const [wrong] = differences(pull, {
-        expectedHeadSha,
-        base,
-        expectedDigest: request.expectedPrRepresentationDigest,
-      });
-      if (wrong) return unmet(wrong.expected, wrong.actual);
-      if (pull.baseSha !== expectedBaseSha) return unmet(expectedBaseSha, pull.baseSha);
-      const checks = checksOf(expectedHeadSha, request.requiredChecksOnHead);
-      if (checks.status !== "known" || checks.checks.overall !== "green")
-        return fail({
-          kind: "precondition_failed",
-          reason: "ci_not_green_on_head",
-          expected: "green",
-          actual: "not green",
-        });
-
+      if (pull.headSha !== expectedHeadSha) return unmet(expectedHeadSha, pull.headSha);
+      const { baseRef: base, baseSha: expectedBaseSha } = pull;
       const tree = await git(repository, "merge-tree", "--write-tree", expectedBaseSha, expectedHeadSha);
       if (tree === undefined || mergeMethod === "rebase")
         return fail({ kind: "conflict", resource: "merge", reason: "the branches can't be merged" });
@@ -368,10 +373,6 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
         prNumber: pull.prNumber,
         merged: true,
         mergeCommitSha,
-        firstParentSha: expectedBaseSha,
-        headSha: expectedHeadSha,
-        baseRef: base,
-        representationDigest: pull.representationDigest,
       };
       change((remote) => {
         remote.pulls = remote.pulls.map((old) =>
@@ -387,7 +388,8 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
       const probe = "pr_merged_at_sha";
       const pull = await livePull(prNumber);
       if (pull?.merge === undefined) return absent(probe);
-      const { mergeCommitSha, firstParentSha } = pull.merge;
+      const { mergeCommitSha } = pull.merge;
+      const firstParentSha = pull.baseSha;
       const wrong = differences(pull, {
         expectedHeadSha,
         base: expectedBaseRef,

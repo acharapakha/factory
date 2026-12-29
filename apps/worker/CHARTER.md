@@ -73,7 +73,12 @@ Owns the process of the control worker: its settings, its connections, and the b
 - `src/bindings/activities.ts` lists the control activities, and every activity the workflows call on this queue. **While a called activity has no entry, the worker refuses to start** and names it, because its caller would wait for ever. `tests/activities.test.ts` compares the list with the features' charters. The worker serves the GitHub read step. It judges local reports. Migrations get a final refusal.
 - For each new session the worker reads the skills in `skills/` of the user's own folder.
   Its log says in one sentence which skill can't be used and why, and which one a run goes on without because a deny names it.
-- `src/bindings/check-log.ts` binds the scanner to the code host's check logs, which GitHub's entry reads on github.com only. Each read looks for the addresses that are in the account file then. A failed scan withholds the extract. A scanned extract is always untrusted and is sensitive unless two reads prove the repository public. The broker supplies the first read for a refused merge. The second comes with the log.
+- `src/bindings/check-log.ts` binds the scanner to the code host's check logs, which GitHub's entry reads on github.com only.
+  Each read looks for the addresses that are in the account file then.
+  A failed scan withholds the extract.
+  A scanned extract is always untrusted.
+  It stays sensitive unless both the broker's stored evidence and the log reader prove the repository public.
+  A merge observation without visibility evidence keeps the extract sensitive.
 - For a repair, `check-log.ts` reads the accepted commit and its first parent again, looking past failures that predate the change. It checks visibility through `liveFacts` before requesting the log. Only a scanned finding for a repeated failure can start work. A sensitive extract stays in the activity. The check name always carries its untrusted source.
 - `src/bindings/ci-return.ts` matches the denied merge to the completed writer before reading the log and again under lock. Only the scanned extract goes in the project file store. The desk registers it with its labels when the return commits.
 - In every project, only a service recorded via `publication-rule` can use the fixed rule. Before each send the worker checks the approved scope, stored mark and evidence again. Only a push followed by opening or updating a pull request qualifies. Neither switch grants a client authority under that name.

@@ -243,7 +243,7 @@ export function client(transport: HttpTransport, timeoutMs: number, now: () => n
           ((value.resource === "PullRequest" && value.code === "already_exists") ||
             (typeof value.message === "string" && /\bpull request already exists\b/i.test(value.message)));
         if (duplicate(error) || (record(error) && Array.isArray(error.errors) && error.errors.some(duplicate)))
-          return fail({ kind: "ambiguous", operation: "open_pr", reason: "pr_already_exists_reconcile" });
+          return fail({ kind: "conflict", resource: "pr", reason: "pr_already_exists" });
         return rejected(response, now());
       }
       const commit = method === "GET" && response.status === 422 ? checkedCommit(url) : undefined;
