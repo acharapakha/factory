@@ -235,6 +235,18 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
       throw new Error("connection reset");
     },
     updatePr: async (input) => {
+      // The host can still show the head before the push. The connector then sends nothing.
+      if ((pull.head ?? ref) !== input.expectedHeadSha)
+        return {
+          ok: false,
+          error: {
+            kind: "precondition_failed",
+            expected: input.expectedHeadSha,
+            actual: "unverified",
+            notSent: true,
+            reason: "host_unreadable",
+          },
+        };
       if (input.prNumber === 7 && input.expectedPreviousRepresentationDigest === pr?.expectedRepresentationDigest) {
         sent.push("update");
         pr = input;
