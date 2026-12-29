@@ -1,16 +1,15 @@
 import { realpathSync } from "node:fs";
-import {
-  cruise,
-  type ICruiseOptions,
-  type ICruiseResult,
-  type IForbiddenRuleType,
-  type IRegularForbiddenRuleType,
-  type IViolation,
+import type {
+  ICruiseOptions,
+  ICruiseResult,
+  IForbiddenRuleType,
+  IRegularForbiddenRuleType,
+  IViolation,
 } from "dependency-cruiser";
 import { type CharterFrontMatter, validCharters } from "./charter.ts";
 import { type Finding, RULES } from "./checks.ts";
 import { checkGraph, edgesOf, runtimeImported } from "./import-graph.ts";
-import { checkSources } from "./import-sources.ts";
+import { type Compiler, checkSources } from "./import-sources.ts";
 import { packagesOf, RUNTIME_CONDITIONS, TYPE_CONDITIONS, type Unit } from "./workspace.ts";
 
 /**
@@ -70,10 +69,19 @@ const CONFORMANCE = "^packages/ports/src/(|.*/)conformance(/|\\.ts$)";
 const PRIVATE_PROOF = "^packages/platform-db/tests/postgres\\.ts$";
 const PROVED = "^packages/platform-db/src/(admin|bindings|statements)\\.ts$";
 
+/**
+ * What a unit's own tests may import: its entries. An app exports nothing, so its tests take its bindings, where the
+ * dependencies come in as parameters. Otherwise they could reach an app only as a started program.
+ */
+const openToTests = (unit: Unit): string[] => [
+  ...targetFiles(unit),
+  ...(unit.dir.startsWith("apps/") ? [`${under(unit.dir)}src/bindings/`] : []),
+];
+
 /** The `tests-through-entry-points` allowance, for the files a test reaches through helpers. */
 function testMayImport(unit: Unit, test: string, target: string): boolean {
   if (new RegExp(PRIVATE_PROOF).test(test) && new RegExp(PROVED).test(target)) return true;
-  return targetFiles(unit).some((entry) => new RegExp(entry).test(target));
+  return openToTests(unit).some((entry) => new RegExp(entry).test(target));
 }
 
 const isImportRule = (value: string): value is ImportRule => RULES.C3.some((rule) => rule === value);
@@ -259,13 +267,23 @@ export function depcruiseConfig(
     const entries = contracts.flatMap(({ unit }) =>
       targetFiles(unit, (key) => key === "./sdk" || key === "./words" || (key === "./operations" && allowsOperations)),
     );
+    const client = under(unit.dir);
+    const tests = [
+      `${client}(tests?|__tests__)/`,
+      `${client}.*/(tests?|__tests__)/`,
+      `${client}.*\\.(test|spec)\\.[cm]?[jt]sx?$`,
+    ];
+    const targets = [client, ...entries, INSTALLED, ...notOwnedByEntryRule];
+    const testkits = ofKind("testkit").map(({ unit }) => under(unit.dir));
     add(
-      `client-contracts-only:${unit.folder}`,
-      { path: under(unit.dir) },
-      {
-        pathNot: [under(unit.dir), ...entries, INSTALLED, ...notOwnedByEntryRule],
-        dependencyTypesNot: ["core"],
-      },
+      `client-contracts-only:${unit.folder}:production`,
+      { path: client, pathNot: tests },
+      { pathNot: targets, dependencyTypesNot: ["core"] },
+    );
+    add(
+      `client-contracts-only:${unit.folder}:tests`,
+      { path: tests },
+      { pathNot: [...targets, ...testkits], dependencyTypesNot: ["core"] },
     );
   }
 
@@ -315,7 +333,7 @@ export function depcruiseConfig(
   add("entry-points-only:fixtures", { path: unitPath, pathNot: FIXTURE_TREES }, { path: FIXTURE_TREES });
 
   for (const { unit } of charted) {
-    const entries = targetFiles(unit);
+    const entries = openToTests(unit);
     add(
       `tests-through-entry-points:${unit.folder}`,
       // A tests folder, or a test file anywhere in the unit.
@@ -382,7 +400,20 @@ function describe(violation: IViolation): string {
 }
 
 /** C3: cruises every unit folder with the rules the charters give. Zero modules cruised means it could not run. */
-export async function checkImports(root: string, units: readonly Unit[]): Promise<Finding[]> {
+export interface ImportCommands {
+  compiler(root: string): Compiler;
+  cruise?(
+    root: string,
+    units: readonly Unit[],
+    config: DepcruiseConfig,
+    conditions: readonly string[],
+  ): Promise<unknown>;
+}
+export async function checkImports(
+  root: string,
+  units: readonly Unit[],
+  commands?: ImportCommands,
+): Promise<Finding[]> {
   const charters = validCharters(root, units);
   const config = depcruiseConfig(units, charters);
   // Module paths are reported relative to the base folder, with symlinks resolved.
@@ -390,6 +421,13 @@ export async function checkImports(root: string, units: readonly Unit[]): Promis
   // Twice: an `exports` map can send the type checker and Node to different files, and
   // either one may break a rule. Database entries also check aliases under both conditions.
   const run = async (conditionNames: readonly string[]): Promise<ICruiseResult> => {
+    if (commands?.cruise) {
+      const result = await commands.cruise(base, units, config, conditionNames);
+      if (!isCruiseResult(result)) throw new Error("dependency-cruiser returned no result");
+      if (!result.summary.totalCruised) throw new Error("dependency-cruiser cruised 0 modules");
+      return result;
+    }
+    const { cruise } = await import("dependency-cruiser");
     const result = await cruise(
       units.map((unit) => unit.dir),
       {
@@ -422,16 +460,19 @@ export async function checkImports(root: string, units: readonly Unit[]): Promis
   return [
     ...imports,
     ...graph,
-    ...checkSources({
-      root,
-      units,
-      charters,
-      files,
-      imported: runtimeImported(edgesOf(output), units),
-      edges: [...edgesOf(output), ...edgesOf(types)],
-      reported,
-      testMayImport,
-    }),
+    ...checkSources(
+      {
+        root,
+        units,
+        charters,
+        files,
+        imported: runtimeImported(edgesOf(output), units),
+        edges: [...edgesOf(output), ...edgesOf(types)],
+        reported,
+        testMayImport,
+      },
+      commands?.compiler,
+    ),
   ];
 }
 

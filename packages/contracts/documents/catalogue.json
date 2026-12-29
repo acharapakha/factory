@@ -1393,6 +1393,12 @@
       "major": 1,
       "digest": "sha256:ef8b55a4dd27c21fd23987002bf42e7c4b5e0e0ba3acd2796deba31acf2b2091"
     },
+    "urn:factory:pipeline:RoundState:1": {
+      "family": "pipeline",
+      "name": "RoundState",
+      "major": 1,
+      "digest": "sha256:7565793beb937d18a0562282323204262d3552b2910e28e34f86068bfb0a4cfc"
+    },
     "urn:factory:pipeline:RunWaitSignal:1": {
       "family": "pipeline",
       "name": "RunWaitSignal",
@@ -1529,7 +1535,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:3a28417185fc5e3e1103b561f8af9d89568f6c639154eeca659a264c93a607ee"
+      "digest": "sha256:695d6db56ab7c253b6545c46324d7a92599e8211fbcf75f05c08d006116f4e42"
     },
     "urn:factory:projects:ProjectRepository:1": {
       "family": "projects",
@@ -2327,7 +2333,7 @@
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:e44b00cf5bf2328e9b8d7729c2d1725022c741aa510be6b0e4ae23c340353717"
+      "digest": "sha256:a4de6ff2886d17bf0505275a8188af810154952411349a81b5673884e3c62900"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",
@@ -3438,6 +3444,12 @@
       "name": "SuggestionList",
       "major": 1,
       "digest": "sha256:d69ff8dbcea15fdd462455b42ee8da3afb493650752cee77a923b7350faaf709"
+    },
+    "urn:factory:work:SuggestionWorkList:1": {
+      "family": "work",
+      "name": "SuggestionWorkList",
+      "major": 1,
+      "digest": "sha256:b5e2e58f2fdc08f5a7fd35ba1a9752f357d5bd6a41d4f1f71ae4b4f5d3e58a61"
     },
     "urn:factory:work:TaskStatus:1": {
       "family": "work",
@@ -4735,6 +4747,26 @@
       "authority": "workflowControl",
       "evidence": ["OperationDecisionRead"],
       "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "stale_revision"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.readRound.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "pipeline",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:common:Scope:1",
+      "inputDigest": "sha256:cca7329f140a260f87bf263931aaa4608c3998721ac0b7a3a81c58a00a6b7249",
+      "output": ["urn:factory:pipeline:RoundState:1"],
+      "outputDigests": {
+        "urn:factory:pipeline:RoundState:1": "sha256:7565793beb937d18a0562282323204262d3552b2910e28e34f86068bfb0a4cfc"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": ["invalid_request", "access_denied"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -8150,6 +8182,27 @@
       "status": 200,
       "outputSchemaId": "urn:factory:configuration:OwnList:1",
       "outputDigest": "sha256:f6f305850f3d7c0fb9710cc2ee21da0e5bff4f519b7df6256852913c20aa002b"
+    },
+    {
+      "operationId": "ListSuggestionWork",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/suggestions/work",
+      "noStore": true,
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:work:SuggestionWorkList:1",
+      "outputDigest": "sha256:b5e2e58f2fdc08f5a7fd35ba1a9752f357d5bd6a41d4f1f71ae4b4f5d3e58a61"
     },
     {
       "operationId": "ListSuggestions",

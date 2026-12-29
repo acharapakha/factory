@@ -33,6 +33,7 @@ import type { DockerProfileOptions } from "./translate.ts";
 import { type Client, connect, fail, io, type Outcome, ok, readJson, record } from "./transport.ts";
 
 export interface ContainerOptions extends DockerProfileOptions {
+  readonly sleep?: (ms: number) => Promise<void>;
   /** How long a new sandbox may take to become ready. Defaults to 30 seconds. */
   readonly keeperReadyTimeoutMs?: number;
 }
@@ -86,7 +87,7 @@ const isUncertain = (result: Outcome<unknown>) =>
   !result.ok && ["timeout", "io", "unavailable"].includes(result.error.kind);
 
 export function containers(options: ContainerOptions, translator: Translator) {
-  const { instanceId, dataRoot, keeperReadyTimeoutMs = 30_000 } = options;
+  const { instanceId, dataRoot, sleep: pause = sleep, keeperReadyTimeoutMs = 30_000 } = options;
   const created = new Map<string, Created>();
   // Requests whose create did not answer with a container, until reconciliation finds what they made.
   const unsettled = new Map<string, Created>();
@@ -256,7 +257,7 @@ export function containers(options: ContainerOptions, translator: Translator) {
       if (code.value === 0) return ok(undefined);
       if (code.value === statusFailed) return readbackMismatch(id, "/proc/1/status");
       if (code.value === mountFailed) return readbackMismatch(id, "Mounts");
-      await sleep(50);
+      await pause(50);
     }
     const seen = await look(client, id, target.labels);
     if (!seen.ok) return seen;
@@ -396,6 +397,7 @@ export function containers(options: ContainerOptions, translator: Translator) {
           containerId: id,
           request,
           scanner: request.outputScanner ?? known.scanner,
+          sleep: pause,
           oomBefore: seen.exit.oomKillSeen,
           sandbox: context.kind === "sandbox",
           stream: (stream) => execStreams()(async () => ok(client), stream),

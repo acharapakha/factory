@@ -44,8 +44,18 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 - `pushBranch` atomically updates a SHA-1 or SHA-256 branch with a lease. With a non-null `expectedOldSha`, `headSha` must be a strict descendant in the mirror. An unchanged, amended or rewritten commit is refused with reason `non_fast_forward` once the ancestry is known. Missing or unreadable history is `host_unreadable`. These local refusals are marked `notSent` and precede the request for write access. It rejects linked or alternate object stores before requesting write access. For both `pushBranch` and `headIncludesBase`, the host owns the mirror, fills it by fetch and keeps it stable during a call.
 - `probeRef` compares the remote branch with an expected commit using read access. Callers can reconcile an uncertain push without retrying it.
 - `mirrorRepository({ repo, branch, path })` makes or updates a bare copy of one branch and returns the commit that this call fetched. The port's suite covers a first copy, an update and a missing branch. The credential goes to Git through its environment alone. The copy names its repository. A folder that names another one, two addresses, or any setting Git doesn't write for a new copy is refused. Two calls at the same time each return the commit they fetched themselves. A failed fetch is an error, so an old commit is never returned as the current one. The first copy appears under its name only when it is complete. Each Git step has `mirrorTimeoutMs`, 10 minutes by default.
-- `publishedTexts({ mirrorPath, baseSha, headSha })` reads what a push of these commits would make public: every commit's message as it is stored and as its declared encoding gives it, the names of the files that any of them added, changed or removed, and every added line. What is removed can have any size. It also finds what a later commit removed, needs no login and asks nobody. `joins` names the commits that joins made. One with two parents is compared with the second, the target branch, so the target's own work is left out. A line can then appear twice. The texts are untrusted. An answer is complete or an error.
-- `changedFiles({ mirrorPath, baseSha, headSha }, wanted)` lists the files that differ between the two commits, with both texts of those that `wanted` names. A renamed file is one removed and one added. A side without a text is a link, no UTF-8 or larger than 4 MB. Git only reads objects, so nothing of the change can run.
+- `publishedTexts({ mirrorPath, baseSha, headSha }, executeGit?)` reads what a push of these commits would make public: every commit's message as it is stored and as its declared encoding gives it, the names of the files that any of them added, changed or removed, and every added line.
+  What is removed can have any size.
+  It also finds what a later commit removed, needs no login and asks nobody.
+  `joins` names the commits that joins made.
+  One with two parents is compared with the second, the target branch, so the target's own work is left out.
+  A line can then appear twice.
+  The texts are untrusted.
+  An answer is complete or an error.
+- `changedFiles({ mirrorPath, baseSha, headSha }, wanted, executeGit?)` lists the files that differ between the two commits, with both texts of those that `wanted` names.
+  A renamed file is one removed and one added.
+  A side without a text is a link, no UTF-8 or larger than 4 MB.
+  Git only reads objects, so nothing of the change can run.
 - `pullRequestUrl(connectorInstanceId, repo, number)` gives the address of a pull request on the host that this instance ID names. It asks nobody. Another connector's ID gives nothing.
 - `openPr` and `updatePr` write only rendered text whose digest matches the approval.
   An open sends the request once with a hidden hash of the operation ID.
@@ -63,6 +73,7 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
   A missing check or one from the wrong app leaves the result pending with the check's name.
   Unreadable rules on a protected branch prevent the write and leave verification unavailable.
 - `readQueue` reads the pull request, including its text, head, base, current target tip, queue availability and entry, in one query.
+  It reports a conflict only when GitHub returns `CONFLICTING` on an open pull request.
   The broker checks this observation against the approval and uses `mirrorIncludes` for ancestry of the two pinned commits before a direct merge.
   An incomplete answer fails the read.
   `queue_merge_unconfirmed` means the queue reports a merge that the pull request does not yet show.
@@ -82,7 +93,11 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 - `getPr`, `listPrReviews` and `listPrComments` return numeric account IDs. Who made a later edit stays unknown.
 - `verifyPocBranchProtection` reports `enforced` only for a required check without bypass and the exact active guard workflow on the default branch. GitHub binds the required check only to its name and the Actions app. The audit covers the default branch. The factory refuses workflow changes in every commit it pushes to `poc/*`, but a push outside the factory can still introduce a job with the same name. GitHub counts a skipped required check as passed, so the guard must have no job conditions, job dependencies or trigger filters that can skip it. The factory independently refuses to merge a pull request from a `poc/*` branch.
 - `judgeChecks` is the port's own function, passed on for a stand-in of this host in a test.
-- Tests can supply `gitExec` of type `GitExec`. The executor receives the scoped environment, arguments, working directory, timeout and abort signal. It must stop on cancellation and resolve only after Git exits.
+- Tests can supply `gitExec` of type `GitExec`.
+  The executor receives the scoped environment, arguments, working directory, timeout and abort signal.
+  It must stop on cancellation and resolve only after Git exits.
+  Both text readers accept that same executor as their last argument.
+  Tests can build a `GitExec` with `gitExecutor(spawn)` or a `GhExec` with `ghExecutor(run)` to check the default executors with in-memory stand-ins.
 - REST uses HTTPS except for local tests. Tests can inject the HTTP transport and clock. Errors omit upstream text and credentials.
 - `liveFacts(target)` reads fresh repository state. A known fact requires evidence for the requested repository and commit. Absence requires access proof with the same token. Repository roles alone cannot establish hook or administration permissions.
 - `base_ref` tells where the target branch is, also when `headIncludesBase` is unknown because the mirror lacks that commit.

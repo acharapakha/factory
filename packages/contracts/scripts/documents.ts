@@ -76,14 +76,14 @@ function isLink(path: string): boolean {
 }
 
 /** The documents of every source whose catalogue exists, and the findings of those that cannot build. */
-function buildAll(root: string, sources: readonly DocumentSource[]) {
+function buildAll(root: string, sources: readonly DocumentSource[], format: typeof formatText) {
   const documents = new Map<string, string>();
   const failed: { readonly source: string; readonly findings: readonly Finding[] }[] = [];
   for (const s of sources) {
     if (!existsSync(join(root, s.source))) continue;
     const r = s.build(root);
     if (r.findings.length > 0) failed.push({ source: s.source, findings: r.findings });
-    for (const [path, content] of r.documents) documents.set(path, content);
+    for (const [path, content] of r.documents) documents.set(path, format(content, path));
   }
   return { documents, failed };
 }
@@ -96,8 +96,12 @@ const REGENERATE =
  * A missing, edited or extra file is a finding; so is a catalogue that cannot build, since its documents then
  * cannot be checked.
  */
-export function documentsFreshness(root: string, sources: readonly DocumentSource[]): Finding[] {
-  const { documents, failed } = buildAll(root, sources);
+export function documentsFreshness(
+  root: string,
+  sources: readonly DocumentSource[],
+  format: typeof formatText = formatText,
+): Finding[] {
+  const { documents, failed } = buildAll(root, sources, format);
   if (failed.length > 0) {
     return failed.map(({ source }) => ({
       check: "freshness",
@@ -129,8 +133,12 @@ export function documentsFreshness(root: string, sources: readonly DocumentSourc
 }
 
 /** `contracts generate` for documents/: replaces it with the documents the catalogues build; throws on findings. */
-export function writeDocuments(root: string, sources: readonly DocumentSource[]): readonly string[] {
-  const { documents, failed } = buildAll(root, sources);
+export function writeDocuments(
+  root: string,
+  sources: readonly DocumentSource[],
+  format: typeof formatText = formatText,
+): readonly string[] {
+  const { documents, failed } = buildAll(root, sources, format);
   const findings = failed.flatMap((f) => f.findings);
   if (findings.length > 0) {
     throw new Error(findings.map((f) => `${f.check} ${f.rule} ${f.file}: ${f.what}. ${f.fix}`).join("\n"));

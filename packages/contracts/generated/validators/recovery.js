@@ -1,6 +1,6 @@
 import * as req0__ns from "../../src/formats.ts";
 
-const req0 = req0__ns.default ?? req0__ns;
+const req0 = typeof req0__ns.default === "function" ? req0__ns : (req0__ns.default ?? req0__ns);
 ("use strict");
 export const validateDivergenceReport = validate20;
 const schema31 = {

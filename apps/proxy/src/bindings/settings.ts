@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { isIPv4 } from "node:net";
+import { isAbsolute } from "node:path";
 
 export interface Run {
   readonly file: string;
@@ -51,3 +52,9 @@ export function tokenDigest(header: string | undefined): Buffer | undefined {
 /** The run that a connection belongs to: both its token and the network it arrived on must be that run's. */
 export const findRun = (runs: readonly Run[], digest: Buffer, localAddress: string): Run | undefined =>
   runs.find((run) => run.proxyAddress === localAddress && timingSafeEqual(run.tokenSha256, digest));
+
+export function proxySettings(settingsFile: string | undefined, args: readonly string[]) {
+  if (!settingsFile || !isAbsolute(settingsFile)) throw new Error("FACTORY_PROXY_SETTINGS must be an absolute path");
+  if (args.length) throw new Error("Unexpected arguments");
+  return settingsFile;
+}

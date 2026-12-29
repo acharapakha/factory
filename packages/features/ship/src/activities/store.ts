@@ -137,7 +137,11 @@ function asProposed(source: ShipSource, before: ShipSource | undefined): ShipSou
 }
 
 /** Binds the gate's store to the project's database. */
-export function shipStore(context: ProjectContext, resolver: ShipResolver): ShipStore {
+export function shipStore(
+  context: ProjectContext,
+  resolver: ShipResolver,
+  storage = { readTogether, keepShipRecord },
+): ShipStore {
   const own = (activity: GateActivity, projectId: string | undefined) => {
     if (projectId !== context.projectId) refuse(activity, "projectId");
   };
@@ -269,7 +273,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       const unproved = { variant: "refused", reason: "base_moved_after_push" } as const;
       const before = await final(
         activity,
-        readTogether(context, async (read) => {
+        storage.readTogether(context, async (read) => {
           const stored = await read.shipRecord("joined", joinId(input));
           if (stored) return stored;
           // The owner can stop the item while Git works. The workflow goes on with the answer only after a resume.
@@ -289,7 +293,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       // Another try can have been faster. Its commit is the one that counts, and this one's copy is not used.
       const stored = await final(
         activity,
-        keepShipRecord(context, "joined", joinId(input), async (read) => {
+        storage.keepShipRecord(context, "joined", joinId(input), async (read) => {
           const writerTraversalId = writerOf(await atStage(activity, input, read, true));
           const prior = await beforeJoin(read, input);
           if (!prior || prior.number !== before.prior.number)

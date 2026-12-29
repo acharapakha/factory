@@ -7,6 +7,7 @@ import type { CheckInPreparation } from "../generated/types/check-in/CheckInPrep
 import type { ValidatorRequestedSignal } from "../generated/types/check-in/ValidatorRequestedSignal.ts";
 import type { Fence } from "../generated/types/common/Fence.ts";
 import type { LogicalTurn } from "../generated/types/common/LogicalTurn.ts";
+import type { Scope } from "../generated/types/common/Scope.ts";
 import type { RecordSummaryRequest } from "../generated/types/context/RecordSummaryRequest.ts";
 import type { RecordSummaryResult } from "../generated/types/context/RecordSummaryResult.ts";
 import type { EffectProposal } from "../generated/types/effects/EffectProposal.ts";
@@ -78,6 +79,7 @@ import type { OperationDecisionRequest } from "../generated/types/pipeline/Opera
 import type { OwnerCommand } from "../generated/types/pipeline/OwnerCommand.ts";
 import type { OwnerCommandDisposition } from "../generated/types/pipeline/OwnerCommandDisposition.ts";
 import type { PipelineApprovalResolved } from "../generated/types/pipeline/PipelineApprovalResolved.ts";
+import type { RoundState } from "../generated/types/pipeline/RoundState.ts";
 import type { RunWaitSignal } from "../generated/types/pipeline/RunWaitSignal.ts";
 import type { SpawnRequestedSignal } from "../generated/types/pipeline/SpawnRequestedSignal.ts";
 import type { StageAssessment } from "../generated/types/pipeline/StageAssessment.ts";
@@ -277,6 +279,7 @@ export const activityNames = [
   "pipeline.assessStage.v1",
   "pipeline.endWait.v1",
   "pipeline.readOperationDecision.v1",
+  "pipeline.readRound.v1",
   "pipeline.recordTransition.v1",
   "pipeline.startWait.v1",
   "pipeline.takeTurn.v1",
@@ -408,6 +411,7 @@ export const activities = {
     name: "pipeline.readOperationDecision.v1",
     execution: "control",
   } as const,
+  "pipeline.readRound.v1": { kind: "activity", name: "pipeline.readRound.v1", execution: "control" } as const,
   "pipeline.recordTransition.v1": {
     kind: "activity",
     name: "pipeline.recordTransition.v1",
@@ -576,6 +580,7 @@ export interface AllActivities {
   readonly "pipeline.assessStage.v1": (input: StageRequest) => Promise<StageAssessment>;
   readonly "pipeline.endWait.v1": (input: EndWaitRequest) => Promise<EndWaitResult>;
   readonly "pipeline.readOperationDecision.v1": (input: OperationDecisionRequest) => Promise<OperationDecision>;
+  readonly "pipeline.readRound.v1": (input: Scope) => Promise<RoundState>;
   readonly "pipeline.recordTransition.v1": (input: TransitionRecordRequest) => Promise<TransitionRecordReceipt>;
   readonly "pipeline.startWait.v1": (input: StartWaitRequest) => Promise<StartWaitResult>;
   readonly "pipeline.takeTurn.v1": (input: StageTurnRequest) => Promise<StageTurnResult>;

@@ -1,9 +1,4 @@
-const shellHome = process.env.FACTORY_HOME === undefined ? "$HOME/.factory" : "$FACTORY_HOME";
 const MESSAGES = new Map<string, string>([
-  [
-    "unauthenticated",
-    `FACTORY_TOKEN holds no valid login. It is unset, more than 30 days old, revoked or replaced. In the repository's folder, make a new one with: export FACTORY_TOKEN="$(FACTORY_TOKEN= FACTORY_LOGIN_ROOT="${shellHome}/logins" node apps/api/src/main.ts login create terminal)"`,
-  ],
   ["writer_finished", "There is no active writer. To change finished work, use send-back at approval."],
   ["invalid_request", "The request is invalid."],
   [
@@ -137,8 +132,12 @@ const FOR_AGENTS = new Map<string, string>([
   ],
 ]);
 
-export function refusalMessage(code: string): string {
-  const own = process.env.FACTORY_TOKEN_FILE ? FOR_AGENTS.get(code) : undefined;
+export function refusalMessage(code: string, env: NodeJS.ProcessEnv = process.env): string {
+  const own = env.FACTORY_TOKEN_FILE ? FOR_AGENTS.get(code) : undefined;
   if (own) return own;
+  if (code === "unauthenticated") {
+    const shellHome = env.FACTORY_HOME === undefined ? "$HOME/.factory" : "$FACTORY_HOME";
+    return `FACTORY_TOKEN holds no valid login. It is unset, more than 30 days old, revoked or replaced. In the repository's folder, make a new one with: export FACTORY_TOKEN="$(FACTORY_TOKEN= FACTORY_LOGIN_ROOT="${shellHome}/logins" node apps/api/src/main.ts login create terminal)"`;
+  }
   return MESSAGES.get(code) ?? "The request was refused.";
 }

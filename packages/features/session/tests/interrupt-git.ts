@@ -1,6 +1,10 @@
-import childProcess, { type ExecFileOptionsWithBufferEncoding } from "node:child_process";
+import { afterEach, mock, spyOn } from "bun:test";
 import fs from "node:fs/promises";
-import type { TestContext } from "node:test";
+import { failGit } from "./git.ts";
+
+afterEach(() => {
+  mock.restore();
+});
 
 const MESSAGES = {
   full: "fatal: cannot write private/path: No space left on device\n",
@@ -11,10 +15,10 @@ const MESSAGES = {
 };
 
 /** The first removals fail as on a faulty disk. Later ones run as usual. */
-export function failRemovals(t: TestContext, times: number, name = "", after = () => {}) {
+export function failRemovals(times: number, name = "", after = () => {}) {
   const { rm } = fs;
   let calls = 0;
-  t.mock.method(fs, "rm", async (...args: Parameters<typeof rm>) => {
+  spyOn(fs, "rm").mockImplementation(async (...args: Parameters<typeof rm>) => {
     if (String(args[0]).includes(name) && ++calls <= times)
       throw Object.assign(new Error(`EIO: rm '${args[0]}'`), { code: "EIO" });
     await rm(...args);
@@ -24,30 +28,16 @@ export function failRemovals(t: TestContext, times: number, name = "", after = (
 
 /** Simulate a kill or a full machine, or start a missing executable, in the temporary mirror. Other calls run as usual. */
 export function interruptGit(
-  t: TestContext,
   command: string,
   times = 1,
   cause: "killed" | "missing" | keyof typeof MESSAGES = "killed",
 ) {
-  const { execFile } = childProcess;
   let calls = 0;
-  t.mock.method(
-    childProcess,
-    "execFile",
-    (
-      file: string,
-      args: string[],
-      options: ExecFileOptionsWithBufferEncoding,
-      done: (error: Error | null, stdout: Buffer, stderr: Buffer) => void,
-    ) => {
-      if (file !== "git" || !args.includes(command) || ++calls > times) return execFile(file, args, options, done);
-      if (cause === "missing") return execFile("./missing-git", args, options, done);
-      const how = cause === "killed" ? { killed: true, signal: "SIGKILL" } : { killed: false, code: 128 };
-      const stderr = cause === "killed" ? "" : MESSAGES[cause];
-      const error = Object.assign(new Error("private arguments"), how);
-      queueMicrotask(() => done(error, Buffer.alloc(0), Buffer.from(stderr)));
-      return {};
-    },
-  );
+  failGit((step) => {
+    if (step !== command || ++calls > times) return;
+    if (cause === "missing") return { code: "ENOENT", stderr: "" };
+    if (cause === "killed") return { code: 1, killed: true, stderr: "" };
+    return { code: 128, stderr: MESSAGES[cause] };
+  });
   return () => calls;
 }

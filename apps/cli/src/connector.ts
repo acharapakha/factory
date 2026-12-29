@@ -38,15 +38,13 @@ function guide(kind: string): Outcome {
 }
 
 /** Runs the check script. Its output is collected, since standard output can belong to MCP. */
-async function suite(kind: string, folder: string) {
+async function suite(kind: string, folder: string, collect: (part: string) => void) {
   // The script starts a process of its own for the suite, so the whole group is ended.
   const child = spawn(process.execPath, [path.join(ports, "scripts/check-connector.ts"), kind, folder], {
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  let output = "";
-  for (const stream of [child.stdout, child.stderr])
-    stream.setEncoding("utf8").on("data", (part) => (output = (output + part).slice(-KEPT)));
+  for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", collect);
   const end = () => {
     if (child.pid !== undefined && child.exitCode === null) process.kill(-child.pid, "SIGKILL");
   };
@@ -64,18 +62,23 @@ async function suite(kind: string, folder: string) {
   }, LIMIT_MS);
   try {
     const [exit] = await once(child, "close");
-    return { late, passed: exit === 0, output };
+    return { late, passed: exit === 0 };
   } finally {
     clearTimeout(timer);
     for (const signal of signals) process.off(signal, stop);
   }
 }
 
-async function check(id: string, show: (lines: readonly string[]) => void): Promise<Outcome> {
+async function check(
+  id: string,
+  show: (lines: readonly string[]) => void,
+  env: NodeJS.ProcessEnv,
+  run: typeof suite,
+): Promise<Outcome> {
   // Such an ID can't lead out of the folder.
   if (!/^[a-z0-9-]+$/.test(id))
     return refused("invalid_connector_id", "An ID has only small letters, digits and hyphens.");
-  const home = factoryHome();
+  const home = factoryHome(env);
   if (!home) return { status: "refused", code: "invalid_factory_home" };
   const folder = path.join(home, "own/connectors", id);
   if (!fs.existsSync(folder)) return refused("connector_missing", `There is no folder ${folder}.`);
@@ -86,7 +89,10 @@ async function check(id: string, show: (lines: readonly string[]) => void): Prom
   if (!fs.existsSync(path.join(ports, "scripts/check-connector.ts")))
     return refused("check_unavailable", `The check script is missing in ${ports}.`);
 
-  const { late, passed, output } = await suite(kind, folder);
+  let output = "";
+  const { late, passed } = await run(kind, folder, (part) => {
+    output = (output + part).slice(-KEPT);
+  });
   if (late) return refused("check_timeout", `The check of ${id} took more than 2 minutes and was stopped.`);
   if (passed) {
     const text = `All cases passed: ${id} (${kind}).`;
@@ -105,7 +111,9 @@ async function check(id: string, show: (lines: readonly string[]) => void): Prom
   return refused("check_failed", `The check of ${id} did not pass.`);
 }
 
-export function connectorVerb(): Verb {
+export type RunSuite = typeof suite;
+
+export function connectorVerb(env: NodeJS.ProcessEnv = process.env, run: typeof suite = suite): Verb {
   const use = `use ${PROGRAM} connector guide <kind> or ${PROGRAM} connector check <id>`;
   return {
     name: "connector",
@@ -115,7 +123,7 @@ export function connectorVerb(): Verb {
       const [what, name, ...more] = args;
       if (name !== undefined && !more.length) {
         if (what === "guide") return guide(name);
-        if (what === "check") return check(name, show);
+        if (what === "check") return check(name, show, env, run);
       }
       return { status: "usage", message: use };
     },

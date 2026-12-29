@@ -162,12 +162,13 @@ export const latestTry = declare<[string, string], LatestTry>(
   `${latest} i.connector_id=$1 and i.source_object_id=$2 order by i.try_number desc limit 1`,
   decodeTry,
 );
-/** How many tries a ticket has had. A cancelled one says nothing about the ticket, so it doesn't count. */
-export const countedTries = declare<[string, string], number>(
+/** How many tries a suggestion has had. A cancelled one says nothing about the suggestion, so it doesn't count. */
+export const countedSuggestionTries = declare<[string, string], number>(
   "callback",
   `select count(*)::int as tries from public.intakes i
    left join public.items_projection p on (p.project_id,p.item_id)=(i.project_id,i.item_id)
-   where i.try_number is not null and i.connector_id=$1 and i.source_object_id=$2 and p.status is distinct from 'cancelled'`,
+   where i.try_number is not null and i.connector_id=$1 and i.source_object_id=$2
+     and p.status is distinct from 'cancelled'`,
   ({ tries }) => {
     if (typeof tries !== "number") throw new Error("Invalid stored intake");
     return tries;
@@ -310,30 +311,6 @@ export const triesOfItems = declare<[readonly string[]], LatestTry>(
   "callback",
   `${latest} i.item_id=any($1)`,
   decodeTry,
-);
-
-/** The last earlier try of this item's ticket that had an item and wasn't cancelled. */
-export const tryBefore = declare<[string], LatestTry>(
-  "callback",
-  `${latest} p.status<>'cancelled' and exists(select from public.intakes mine
-   where mine.item_id=$1 and mine.try_number>i.try_number
-     and (mine.connector_id,mine.source_object_id)=(i.connector_id,i.source_object_id))
-   order by i.try_number desc limit 1`,
-  decodeTry,
-);
-
-/** The tickets whose last try ended because its finished change clashed with the target branch. */
-export const clashedTickets = declare<[string], string>(
-  "callback",
-  `select source_object_id from (
-    select distinct on (i.source_object_id) i.source_object_id,p.status,p.end_reason
-    from public.intakes i left join public.items_projection p on (p.project_id,p.item_id)=(i.project_id,i.item_id)
-    where i.try_number is not null and i.connector_id=$1 order by i.source_object_id,i.try_number desc) last
-   where status='failed' and split_part(end_reason,':',1)='base_clash'`,
-  ({ source_object_id: id }) => {
-    if (!validateId(id)) throw new Error("Invalid stored intake");
-    return id;
-  },
 );
 
 /** The items that were started after the named one in the list, the newest start first. No row's place ever changes. */

@@ -1,8 +1,12 @@
-import assert from "node:assert/strict";
+import { afterEach, describe, expect, it } from "bun:test";
 import { once } from "node:events";
 import { type AddressInfo, createServer, type Server } from "node:net";
-import { type TestContext, test } from "node:test";
 import { migrationPlan } from "../src/migrate.ts";
+
+const testCleanups: (() => unknown)[] = [];
+function registerTestCleanup(cleanup: () => unknown): void {
+  testCleanups.push(cleanup);
+}
 
 async function listen(server: Server) {
   server.listen(0, "127.0.0.1");
@@ -11,7 +15,7 @@ async function listen(server: Server) {
 }
 
 /** Answers the start message with an error of this SQLSTATE, as PostgreSQL does, and hangs up. */
-async function refusing(t: TestContext, code: string) {
+async function refusing(code: string) {
   const server = createServer((socket) => {
     socket.on("error", () => {});
     socket.once("data", () => {
@@ -22,7 +26,7 @@ async function refusing(t: TestContext, code: string) {
       socket.end(Buffer.concat([head, fields]));
     });
   });
-  t.after(() => void server.close());
+  registerTestCleanup(() => void server.close());
   return listen(server);
 }
 
@@ -34,19 +38,33 @@ const run = (port: number) =>
     password: () => ({ revealText: () => "password-canary" }),
   });
 
-test("names a database that can't be reached", async () => {
-  const server = createServer();
-  const port = await listen(server);
-  server.close();
-  await once(server, "close");
-  assert.equal(await run(port), "unreachable");
+describe("stopped", () => {
+  it("names a database that can't be reached", async () => {
+    const server = createServer();
+    const port = await listen(server);
+    server.close();
+    await once(server, "close");
+    expect(await run(port)).toBe("unreachable");
+  });
+
+  it("names a refused login", async () => {
+    for (const code of ["28P01", "28000"]) expect(await run(await refusing(code))).toBe("refused login");
+  });
+
+  // Only the named causes get a name of their own.
+  it("stops without a name on any other refusal", async () => {
+    expect(await run(await refusing("53300"))).toBe("stopped");
+  });
 });
 
-test("names a refused login", async (t) => {
-  for (const code of ["28P01", "28000"]) assert.equal(await run(await refusing(t, code)), "refused login");
-});
-
-// Only the named causes get a name of their own.
-test("stops without a name on any other refusal", async (t) => {
-  assert.equal(await run(await refusing(t, "53300")), "stopped");
+afterEach(async () => {
+  const errors: unknown[] = [];
+  for (const cleanup of testCleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
 });

@@ -1,13 +1,21 @@
-import { fileURLToPath } from "node:url";
-import { Client } from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-
-const command = fileURLToPath(new URL("../src/mcp.ts", import.meta.url));
-
-/** The agents' tool as a chat starts it. An answer is the JSON that the chat reads. */
-export async function toolClient(env: Record<string, string>) {
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { createRegistry } from "../src/index.ts";
+import { clock } from "./cli-fixture.ts";
+export async function connectTools(
+  env: NodeJS.ProcessEnv,
+  suite?: NonNullable<Parameters<typeof createRegistry>[1]>["runSuite"],
+) {
   const client = new Client({ name: "test", version: "1.0.0" });
-  await client.connect(new StdioClientTransport({ command, env }));
+  const [local, remote] = InMemoryTransport.createLinkedPair();
+  await createRegistry(env, { ...(suite && { runSuite: suite }), clock: clock() }).connect(remote);
+  await client.connect(local);
+  return client;
+}
+export async function toolClient(
+  env: NodeJS.ProcessEnv,
+  suite?: NonNullable<Parameters<typeof createRegistry>[1]>["runSuite"],
+) {
+  const client = await connectTools(env, suite);
   return {
     close: () => client.close(),
     async call(name: string, input: Record<string, unknown> = {}) {

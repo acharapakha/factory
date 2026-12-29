@@ -635,6 +635,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
           () => readStatus(commands, project, itemId, { ...shown, seen }),
           seconds,
           () => last?.goesOn === true,
+          commands.clock,
         );
         return outcome.status === "ok" && last ? last.complete() : outcome;
       },

@@ -86,14 +86,17 @@ export async function releaseAllowed(get: Get, sha: string) {
   }
 }
 
+export async function verify(get: Get, sha: string, before: string, expected: string) {
+  const run = await proof(get, sha, await runs(get, sha), before);
+  if (!run || String(run) !== expected) throw new Error("Could not confirm the same green run");
+}
 if (process.argv[1] === import.meta.filename) {
   const { GITHUB_SHA: sha = "", BEFORE = "", PROOF = "" } = process.env;
   const mode = process.argv[2];
   if (mode === "release") {
     if (!(await releaseAllowed(github, sha))) throw new Error("Missing green CI for these files");
   } else if (mode === "verify") {
-    const run = await proof(github, sha, await runs(github, sha), BEFORE);
-    if (!run || String(run) !== PROOF) throw new Error("Could not confirm the same green run");
+    await verify(github, sha, BEFORE, PROOF);
   } else {
     const run = await decision(github, sha, BEFORE, Date.now());
     if (run) console.log(run);

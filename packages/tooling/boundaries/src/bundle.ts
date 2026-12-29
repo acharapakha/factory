@@ -1,3 +1,4 @@
+import type { EventEmitter } from "node:events";
 import {
   existsSync,
   globSync,
@@ -11,13 +12,13 @@ import {
   statSync,
   symlinkSync,
 } from "node:fs";
-import { createRequire, findPackageJSON } from "node:module";
+import Module, { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, posix, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { field, identifierName, PARSED, parse, patternNames, stringValue, typeOf, unwrap } from "./ast.ts";
-import type { BundleRequest, BundleResult } from "./bundle-worker.ts";
+import type { BundleRequest, BundleResult } from "./bundle-modules.ts";
 import { type CharterFrontMatter, validCharters } from "./charter.ts";
 import type { Finding } from "./checks.ts";
 import { request as askWorker } from "./worker.ts";
@@ -556,7 +557,15 @@ function contractsRuntime(top: string, contracts: Unit): Map<string, string> {
 const WORKER = fileURLToPath(new URL("./bundle-worker.ts", import.meta.url));
 
 function packageManifest(name: string, from: string): string {
-  const manifest = findPackageJSON(name, from);
+  if (!Module.findPackageJSON) {
+    const req = createRequire(from);
+    for (const dir of req.resolve.paths(name) ?? []) {
+      const file = join(dir, name, "package.json");
+      if (existsSync(file)) return realpathSync(file);
+    }
+    throw Object.assign(new Error(name), { code: "ERR_MODULE_NOT_FOUND" });
+  }
+  const manifest = Module.findPackageJSON(name, from);
   if (!manifest) throw new Error(`cannot resolve the workflow SDK dependency ${name}`);
   return realpathSync(manifest);
 }
@@ -631,60 +640,76 @@ interface Entry {
   readonly file: string;
 }
 
-// A nested thread is terminated with its fixture worker, even if the latter
-// cannot run a finally block. Keep webpack warm between requests.
-let activeWorker: Worker | undefined;
-let workerQueue: Promise<void> = Promise.resolve();
-
-export async function closeBundleWorker(): Promise<void> {
-  const worker = activeWorker;
-  activeWorker = undefined;
-  await worker?.terminate();
-}
-
 // Allow for a cold Temporal/webpack start, then each entry bundled in sequence.
 export function bundleTimeoutMs(zones: number): number {
   return 30_000 + 15_000 * zones;
 }
 
-function startBundleWorker(): Worker {
-  const worker = new Worker(WORKER);
-  worker.once("exit", () => {
-    if (activeWorker === worker) activeWorker = undefined;
-  });
-  return worker;
+type BundleWorker = EventEmitter & {
+  postMessage(message: BundleRequest): void;
+  terminate(): Promise<number>;
+  ref(): void;
+  unref(): void;
+};
+
+export function createBundleSender(spawn: () => BundleWorker = () => new Worker(WORKER)) {
+  // A nested thread is terminated with its fixture worker, even if the latter
+  // cannot run a finally block. Keep webpack warm between requests.
+  let activeWorker: BundleWorker | undefined;
+  let workerQueue: Promise<void> = Promise.resolve();
+
+  async function close(): Promise<void> {
+    const worker = activeWorker;
+    activeWorker = undefined;
+    await worker?.terminate();
+  }
+
+  function startBundleWorker(): BundleWorker {
+    const worker = spawn();
+    worker.once("exit", () => {
+      if (activeWorker === worker) activeWorker = undefined;
+    });
+    return worker;
+  }
+
+  function send(request: BundleRequest): Promise<BundleResult[]> {
+    const run = async (): Promise<BundleResult[]> => {
+      activeWorker ??= startBundleWorker();
+      const worker = activeWorker;
+      worker.ref();
+      try {
+        const reply = await askWorker(worker, request, "bundle worker", bundleTimeoutMs(request.zones.length));
+        const workerError = field(reply, "error");
+        if (typeof workerError === "string") throw new Error(workerError);
+        return parseResults(field(reply, "results"));
+      } catch (error) {
+        await close();
+        throw error;
+      } finally {
+        worker.unref();
+      }
+    };
+    const next = workerQueue.then(run, run);
+    workerQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  return { send, close };
 }
 
-function sendBundleRequest(request: BundleRequest): Promise<BundleResult[]> {
-  const run = async (): Promise<BundleResult[]> => {
-    activeWorker ??= startBundleWorker();
-    const worker = activeWorker;
-    worker.ref();
-    try {
-      const reply = await askWorker(worker, request, "bundle worker", bundleTimeoutMs(request.zones.length));
-      const workerError = field(reply, "error");
-      if (typeof workerError === "string") throw new Error(workerError);
-      return parseResults(field(reply, "results"));
-    } catch (error) {
-      await closeBundleWorker();
-      throw error;
-    } finally {
-      worker.unref();
-    }
-  };
-  const next = workerQueue.then(run, run);
-  workerQueue = next.then(
-    () => undefined,
-    () => undefined,
-  );
-  return next;
-}
+const { send: sendBundleRequest, close: closeBundleWorker } = createBundleSender();
+
+export { closeBundleWorker };
 
 /** Bundles each entry in a persistent worker thread. Workspace units resolve by package name through a temporary folder of links. */
 async function bundleEntries(
   root: string,
   units: readonly Unit[],
   entries: readonly Entry[],
+  send: typeof sendBundleRequest,
 ): Promise<readonly BundleResult[]> {
   // Real paths throughout: the bundler writes its entry point to an in-memory file system at
   // the path it is given, and webpack looks for it at the resolved one (macOS's /var is a link).
@@ -712,7 +737,7 @@ async function bundleEntries(
       zones: entries.map(({ unit, file }) => ({ zone: unit.dir, entry: join(top, file) })),
       modules: [modules],
     };
-    return matchResults(request.zones, await sendBundleRequest(request));
+    return matchResults(request.zones, await send(request));
   } finally {
     rmSync(links, { recursive: true, force: true });
   }
@@ -769,16 +794,21 @@ function exportEntries(root: string, unit: Unit, entry: string): { files: string
 const SDK_IGNORED = ["__temporal_custom_failure_converter", "__temporal_custom_payload_converter"];
 
 /** C7: no source names `ignoreModules`, and every workflow bundle holds only allowlisted modules. */
-export async function checkBundles(root: string, units: readonly Unit[]): Promise<Finding[]> {
+export async function checkBundles(root: string, units: readonly Unit[], send = sendBundleRequest): Promise<Finding[]> {
   const contracts = units.find((unit) => unit.placement.ok && unit.placement.kind === "contracts");
   const sourceOnly =
     contracts?.manifest.name === "@fixture/contracts" &&
     contracts.manifest.sourceOnlyFixture &&
     lstatSync(join(root, contracts.dir, "documents"), { throwIfNoEntry: false }) === undefined;
-  return bundleFindings(root, units, sourceOnly ? undefined : contracts);
+  return bundleFindings(root, units, send, sourceOnly ? undefined : contracts);
 }
 
-async function bundleFindings(root: string, units: readonly Unit[], contracts?: Unit): Promise<Finding[]> {
+async function bundleFindings(
+  root: string,
+  units: readonly Unit[],
+  send: typeof sendBundleRequest,
+  contracts?: Unit,
+): Promise<Finding[]> {
   const findings = ignoreModulesFindings(root);
   const charters = validCharters(root, units);
   for (const { dir, manifest } of packagesOf(units)) {
@@ -837,7 +867,7 @@ async function bundleFindings(root: string, units: readonly Unit[], contracts?: 
   const top = realpathSync(root);
   const runtime = contracts ? contractsRuntime(top, contracts) : new Map<string, string>();
   const kernel = units.find((unit) => unit.placement.ok && unit.placement.kind === "kernel");
-  const results = await bundleEntries(root, units, entries);
+  const results = await bundleEntries(root, units, entries, send);
   for (const [index, result] of results.entries()) {
     const entry = entries[index];
     if (entry === undefined) throw new Error("the bundle worker reported more results than entries");

@@ -1,7 +1,12 @@
-import type { Worker } from "node:worker_threads";
+import type { EventEmitter } from "node:events";
 
 /** One outstanding assignment per worker. Even a successful exit owes us a reply. */
-export function request<T>(worker: Worker, message: unknown, label: string, ms: number): Promise<T> {
+export function request<T>(
+  worker: EventEmitter & { postMessage(message: unknown): void },
+  message: unknown,
+  label: string,
+  ms: number,
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => fail(new Error(`${label} timed out after ${ms}ms`)), ms);
     function cleanup(): void {

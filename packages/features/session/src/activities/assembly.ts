@@ -13,6 +13,7 @@ import {
   type SettingsSnapshotResult,
   type ToolCatalogueEntry,
   validateAssemblyRefusal,
+  validateComponentRef,
   validateId,
   validateLaunchContent,
   validateSessionAssembly,
@@ -83,6 +84,14 @@ export interface AssemblyHost {
   reviewed(itemId: string, traversalId: string): Promise<Reviewed | undefined>;
   /** What the user of this factory wrote for runs of this role and stage. It throws if that can't be used. */
   ownText?(scope: OwnScope): Promise<string | undefined>;
+  /**
+   * The skills that the user of this factory wrote. A denied one has no digest. It throws if another one can't be used.
+   */
+  ownSkills?(
+    denied: (name: string) => boolean,
+  ): Promise<readonly { readonly name: string; readonly digest?: string }[]>;
+  /** Writes one line to the worker's log. */
+  report?(line: string): void;
   /** The project's file store, which the session host reads by digest. */
   readonly artifacts: Pick<ArtifactStore, "put">;
 }
@@ -209,7 +218,9 @@ function reviewRules(role: RoleDefinition, { workspace, review, objections }: Re
             "The change is big, so another reviewer judges at the same time whether it is correct. Your task is its security and design: input from outside is checked, no secret or private text gets out, no guard gets weaker, each part is in the right place, and nothing is there that the ticket doesn't need.",
           ]
         : []),
-    `The commit under review is ${head}. It was made on ${base}. Use read_file and search to inspect files.`,
+    review.previousMirror
+      ? `Judge commit ${head}. Review the changes since the last reviewed commit ${base}. Use read_file and search to inspect files.`
+      : `The commit under review is ${head}. It was made on ${base}. Use read_file and search to inspect files.`,
     "The run tool accepts only these commands. Replace PATH with one literal path, including spaces, without adding quotes.",
     `git diff ${base} ${head}`,
     `git diff --stat ${base} ${head}`,
@@ -301,6 +312,48 @@ async function ownText({ context, ownText: read }: AssemblyHost, request: Assemb
     })),
   );
   return typeof saved === "string" || saved === false ? saved : null;
+}
+
+const OWN_VERSION = "own";
+
+/**
+ * The user's skills for this session and the names of those that a deny leaves out, or false if one can't be used. They
+ * are read once, for the reason above.
+ */
+async function ownSkills(
+  { context, ownSkills: read }: AssemblyHost,
+  request: AssemblyRequest,
+  denied: (name: string) => boolean,
+) {
+  const key = { ...sessionKey(request), effectSeq: 2, operation: "session.readOwnSkills.v1" };
+  const saved = await stored(
+    recordActivity(context, key, async () => ({
+      result:
+        (await read?.(denied).then(
+          (skills) => skills.map(({ name, digest }) => ({ name, ...(digest && { digest }) })),
+          () => false,
+        )) ?? [],
+    })),
+  );
+  if (!Array.isArray(saved)) return false;
+  const skills: ComponentRef[] = [];
+  const left: string[] = [];
+  for (const skill of saved) {
+    const { name, digest } = Object(skill);
+    if (!digest || denied(name)) left.push(name);
+    if (!digest) continue;
+    const component: unknown = {
+      kind: "skill",
+      family: name,
+      version: OWN_VERSION,
+      digest,
+      sourceRevision: OWN_VERSION,
+      provenanceRef: "own-layer",
+      contractRefs: [],
+    };
+    skills.push(validateComponentRef(component) ? component : refuse("Invalid stored own skill"));
+  }
+  return { skills, left };
 }
 
 async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<Assembled | AssemblyRefusal> {
@@ -442,6 +495,14 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
     .map(({ name }) => `tool:${name}`);
   if (questionsHeld) noTools.push(QUESTION_DENY);
   const { hardDeny } = compile(values, { hardDeny: [...packs.common.hardDenyFloor, ...noTools], protectedPaths: [] });
+  const deniesSkill = (name: string) => hardDeny.includes(`skill:${name}`);
+  const own = original
+    ? {
+        skills: original.assembly.resolvedComponents.filter((c) => c.kind === "skill" && c.version === OWN_VERSION),
+        left: [],
+      }
+    : await ownSkills(host, request, deniesSkill);
+  if (!own) return refusal([{ rejected: "own_text_unusable" }]);
   const result = assembleSession({
     session: {
       assignmentId,
@@ -469,14 +530,27 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
     settings: values,
     hardDeny,
     toolEntries: host.catalogue.filter(({ name }) => host.servedTools.includes(name)),
+    ownSkills: own.skills,
     revokedDigests: release.revoked ? [manifest.digest] : [],
     // The login stays outside the sandbox. The session host proves that before each start, or refuses it.
     ...(original && { resumeFrom: original.assembly }),
   });
-  if (!result.ok) return refusal(result.error);
+  if (!result.ok) {
+    // An assembly takes each digest once, and its refusal wouldn't tell the user which skills to change.
+    const held = [...manifest.skills, ...own.skills].filter(({ family }) => !deniesSkill(family));
+    for (const [i, { family, digest }] of held.entries()) {
+      const same = held.slice(0, i).find((skill) => skill.digest === digest);
+      if (!same || !result.error.some(({ rejected }) => rejected === "invalid_assembly")) continue;
+      host.report?.(`The skills "${same.family}" and "${family}" have the same files: change or remove one.`);
+      return refusal([{ rejected: "own_text_unusable" }]);
+    }
+    return refusal(result.error);
+  }
   if (original) return original;
 
   const assembly = result.value;
+  for (const name of own.left)
+    host.report?.(`This run goes on without the own skill "${name}", because a deny names it: rename it to use it.`);
   const given =
     reviewed?.workspace ??
     (await stored(
@@ -566,13 +640,15 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
             ? reviewRules(role, reviewed)
             : rulesFor(itemId, role, workType, workspace, canAsk, launchDelegation, secondWriter && stageId),
   };
-  const own = await ownText(host, request, {
+  if (stage.round?.traversalId === traversalId)
+    content.rules = `Previous round ended with ${stage.round.reason}.\n${content.rules}`;
+  const text = await ownText(host, request, {
     roleId: role.roleId,
     stageId,
     ownTools: assembly.resolvedComponents.some(({ kind, family }) => kind === "tool" && family === "own_tool"),
   });
-  if (own === false) return refusal([{ rejected: "own_text_unusable" }]);
-  if (own) content.rules += `\n${OWN_HEADING}\n${own}`;
+  if (text === false) return refusal([{ rejected: "own_text_unusable" }]);
+  if (text) content.rules += `\n${OWN_HEADING}\n${text}`;
   return once(context, request, { assembly, content, snapshotId: snapshotRef.id });
 }
 

@@ -1,27 +1,22 @@
 // Installs the stand-in in a private folder and makes a folder of its own the home of this process.
 
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import {
   type AgyRuntimeOptions,
   agyRuntime,
+  createAgyProvider,
   fixSettings,
   type Program,
   programReader,
   runCheck,
   type SessionPlan,
 } from "@acharapakha/factory-connectors/runtime-agy";
+
+import { alive, memoryHost } from "./process.ts";
+
+export { alive };
 
 export interface Control {
   version: string;
@@ -58,24 +53,16 @@ export const TOOLS = ["mcp__factory__record_evidence", "mcp__sandbox__read_file"
 export const PROFILE = { model: "gemini-4-hydrogen-low", effort: "low" } as const;
 export const settings = fixSettings(PROFILE, TOOLS);
 
-export function alive(pid: number): boolean {
-  try {
-    return process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-}
-
 export async function until<T>(find: () => T | undefined): Promise<T> {
-  for (let tries = 0; tries < 1000; tries += 1) {
+  for (const deadline = performance.now() + 4000; performance.now() < deadline; ) {
     const found = find();
     if (found !== undefined) return found;
-    await delay(10);
+    await new Promise<void>((resolve) => setImmediate(resolve));
   }
-  throw new Error("It did not happen in 10 s");
+  throw new Error("It did not happen");
 }
 
-export function install() {
+export function install(beforePluginList = async () => {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "agy-")));
   const launcher = join(root, "agy");
   const real = join(root, "real");
@@ -85,24 +72,24 @@ export function install() {
     writeFileSync(path, text);
     chmodSync(path, 0o700);
   };
-  const set = (change: Partial<Control>) => writeFileSync(file, JSON.stringify(Object.assign(control, change)));
-  const fake = join(import.meta.dirname, "fake-agy.ts");
-  const update = (note: string) =>
-    write(real, `#!/bin/sh\n# ${note} ${"x".repeat(5000)}\nexec '${process.execPath}' '${fake}' '${file}' "$@"\n`);
-  // As the package manager installs it: a small script before the program.
-  write(launcher, `#!/bin/bash\nexec "${real}"  "$@"\n`);
+  const set = (change: Partial<Control>) => {
+    Object.assign(control, change);
+  };
+  const update = (note: string) => write(real, note + "x".repeat(5000));
+  // The reader fingerprints the launcher and the file it names.
+  write(launcher, `exec "${real}"  "$@"\n`);
   for (const name of ["checks", "home", "runs"]) mkdirSync(join(root, name), { mode: 0o700 });
-  // Sessions and the last step of the check look here for the user's own programs.
-  const before = process.env.HOME;
-  process.env.HOME = join(root, "home");
   update("first");
-  set({});
-  const lines = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").split("\n").slice(0, -1) : []);
-  const program = (): Promise<Program> => programReader(launcher, settings, 20_000)();
-  const launches = () => lines(`${file}.launches`).map((line): Launch => JSON.parse(line));
+  const starts: Launch[] = [];
+  const home = join(root, "home");
+  const host = memoryHost(home, control, file, (launch) => starts.push(launch), beforePluginList);
+  const program = (): Promise<Program> => programReader(launcher, settings, 20_000, host)();
+  const launches = () => starts.slice();
   return {
     root,
-    home: join(root, "home"),
+    home,
+    host,
+    connector: createAgyProvider(host),
     launcher,
     set,
     update,
@@ -112,21 +99,27 @@ export function install() {
     /** Every start for a turn of a run. */
     turns: () => launches().filter(({ cwd }) => cwd.startsWith(join(root, "runs"))),
     runtime: (options: Partial<AgyRuntimeOptions> = {}) =>
-      agyRuntime({
-        program: launcher,
-        profile: PROFILE,
-        tools: TOOLS,
-        runToken: async () => TOKEN,
-        ...options,
-      }),
+      agyRuntime(
+        {
+          program: launcher,
+          profile: PROFILE,
+          tools: TOOLS,
+          runToken: async () => TOKEN,
+          ...options,
+        },
+        host,
+      ),
     check: async (signal = AbortSignal.timeout(60_000)) =>
-      runCheck({
-        program: await program(),
-        profile: settings.profile,
-        tools: TOOLS,
-        folder: join(root, "checks"),
-        signal,
-      }),
+      runCheck(
+        {
+          program: await program(),
+          profile: settings.profile,
+          tools: TOOLS,
+          folder: join(root, "checks"),
+          signal,
+        },
+        host,
+      ),
     plan: (change: Partial<SessionPlan> = {}): SessionPlan => ({
       profile: settings.profile,
       tools: TOOLS,
@@ -138,7 +131,6 @@ export function install() {
       ...change,
     }),
     dispose: () => {
-      process.env.HOME = before;
       rmSync(root, { recursive: true, force: true });
     },
   };

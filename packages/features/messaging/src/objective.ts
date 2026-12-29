@@ -6,32 +6,37 @@ import type { Derivation, RunEvidence, readTurnSources } from "@acharapakha/fact
 type Source = RunEvidence["artifacts"][number];
 type Citation = RunEvidence["citations"][number];
 
-type TurnSources = Pick<
-  Extract<Awaited<ReturnType<typeof readTurnSources>>, { evidence: RunEvidence }>,
-  "earlierPasses" | "published" | "returns" | "reviewing"
-> & { evidence: Pick<RunEvidence, "artifacts" | "run"> };
+type StoredTurnSources = Extract<Awaited<ReturnType<typeof readTurnSources>>, { evidence: RunEvidence }>;
+type TurnSources = Pick<StoredTurnSources, "earlierPasses" | "published" | "returns" | "reviewing"> & {
+  round?: StoredTurnSources["round"];
+  evidence: Pick<RunEvidence, "artifacts" | "run">;
+};
 
 /** A review needs the return count, never the writer's finding. Null means the pass cannot be explained. */
 export function returnReason(
-  { evidence, earlierPasses, returns, reviewing, published }: TurnSources,
+  { evidence, earlierPasses, returns, reviewing, published, round }: TurnSources,
   words: readonly Citation[],
 ) {
   if (returns.some(({ number }, i) => number !== i + 1)) return null;
   // A review also starts again when its commit was joined with the target branch. That leaves no return and no finding.
   if (reviewing) return { finding: undefined, pushed: false, failedCheck: false };
   const { artifacts, run } = evidence;
-  const findings = artifacts.filter((a) => a.mediaKind === "stage_finding" && a.sourceObjectId === run.assignmentId);
+  const findings = artifacts.filter(
+    (a) => a.mediaKind === "stage_finding" && (!round || a.observedAt >= round.startedAt),
+  );
   // A recorded finding and its return explain just one pass. Only a failed check or a publication proves a push.
   const recorded = returns.map(({ automatic, review }) => (automatic ?? review)?.artifactId);
-  const ordinary = findings.filter((a) => !recorded.includes(a.id));
+  const ordinary = findings.filter((a) => a.sourceObjectId === run.assignmentId && !recorded.includes(a.id));
   const pushed = published || returns.some(({ kind }) => kind === "automatic_return");
-  const extra = earlierPasses - returns.length;
+  const inRound = returns.slice(round?.priorReturns ?? 0);
+  if (round && earlierPasses === 0 && inRound.length === 0) return { finding: undefined, pushed, failedCheck: false };
+  const extra = earlierPasses - inRound.length;
   if (extra > ordinary.length) return null;
 
-  const last = returns.at(-1);
+  const last = inRound.at(-1);
   if (!last || last.kind === "sent_back") {
     const latest = ordinary.at(-1);
-    const note = words.at(-1);
+    const note = inRound.some(({ kind }) => kind === "sent_back") ? words.at(-1) : undefined;
     const finding = !note || (extra > 0 && latest && latest.observedAt >= note.receivedAt) ? latest : undefined;
     return { finding, pushed, failedCheck: false };
   }
@@ -41,12 +46,12 @@ export function returnReason(
   if (!record) return null;
   const { itemId, assignmentId, number, artifactId, digest } = record;
   if (itemId !== run.itemId || number !== last.number) return null;
-  const finding = artifacts.find((a) => a.id === artifactId && a.digest === digest);
-  if (finding?.mediaKind !== "stage_finding" || finding.sourceObjectId !== assignmentId) return null;
+  const finding = findings.find((a) => a.id === artifactId && a.digest === digest);
+  if (!finding || finding.sourceObjectId !== assignmentId) return null;
   if (assignmentId !== run.assignmentId)
     return { finding: extra > 0 ? ordinary.at(-1) : undefined, pushed: published, failedCheck: false };
   // The ship stage asks for an approval when it never learned of a review return. No pass followed that one.
-  if (extra < -returns.slice(0, -1).filter(({ kind }) => kind === "review_return").length) return null;
+  if (extra < -inRound.slice(0, -1).filter(({ kind }) => kind === "review_return").length) return null;
   const { labels, provenanceRef } = finding;
   if (
     !labels.untrusted ||

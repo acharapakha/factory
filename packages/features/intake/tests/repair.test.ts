@@ -1,11 +1,10 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, expect, it } from "bun:test";
 import { type RepairStart, validateItemId, validateMainVerificationRequest } from "@acharapakha/factory-contracts";
 import { type Intake, REPAIR_SOURCE } from "@acharapakha/factory-platform-db";
 import { type ReadFailure, startRepair } from "../src/activities/index.ts";
 
 const request = { projectId: "project", itemId: "original", traversalId: "ship", revisionRef: "accepted" };
-assert.ok(validateMainVerificationRequest(request));
+if (!validateMainVerificationRequest(request)) expect.unreachable();
 const { projectId, itemId } = request;
 const labels = { untrusted: true, sensitive: false, uSources: ["issue"], sSources: [] };
 const ticket = {
@@ -65,34 +64,34 @@ function fixture(connectorInstanceId = "tracker") {
     },
     async submitRepair(_context, _input, job, build) {
       writes++;
-      assert.equal(job, finding.jobId);
+      expect(job).toBe(finding.jobId);
       const { ticket: repair, start } = build(source, "key");
-      assert.equal(repair.tracker, undefined);
-      assert.equal(repair.title, "Repair of original");
-      assert.partialDeepStrictEqual(start, {
+      if (repair.tracker !== undefined) expect.unreachable();
+      if (repair.title !== "Repair of original") expect.unreachable();
+      expect(start).toMatchObject({
         itemId: "repair-key",
         stagePlans: {
           write: { tasks: [{ ...task, taskId: "task-key-0" }] },
           ship: { tasks: [], gates: ["ship_gate"] },
         },
       });
-      assert.deepEqual(repair.objective.labels, {
+      expect(repair.objective.labels).toStrictEqual({
         untrusted: true,
         sensitive: false,
         uSources: ["issue", "log"],
         sSources: [],
       });
       const { text } = repair.objective;
-      assert.doesNotMatch(text, /https:|@writer|#123/);
-      assert.match(text, /Do not weaken, skip or delete/);
-      assert.deepEqual(JSON.parse(text.slice(text.indexOf("\n") + 1)), {
+      expect(text).not.toMatch(/https:|@writer|#123/);
+      expect(text).toMatch(/Do not weaken, skip or delete/);
+      expect(JSON.parse(text.slice(text.indexOf("\n") + 1))).toStrictEqual({
         ticket: ticket.objective.text,
         revision: target.revision,
         check: finding.name,
         extract: finding.extract,
       });
       const repairItemId = start.itemId;
-      assert.ok(validateItemId(repairItemId));
+      if (!validateItemId(repairItemId)) expect.unreachable();
       prior = { variant: "started", repairItemId };
       return prior;
     },
@@ -103,26 +102,31 @@ function fixture(connectorInstanceId = "tracker") {
   };
 }
 
-test("a lost answer recovers the only repair with its quoted and labelled objective", async () => {
-  const f = fixture();
-  const result = await f.run(async () => finding);
-  assert.deepEqual(result, { variant: "started", repairItemId: "repair-key" });
-  assert.deepEqual(await f.run(async () => assert.fail()), result);
-  assert.equal(f.writes(), 1);
-});
-test("a repair cannot start another, and a changed cause needs a fresh verdict", async () => {
-  assert.deepEqual(await fixture(REPAIR_SOURCE).run(async () => assert.fail()), {
-    variant: "refused",
-    reason: "ineligible",
+describe("repair", () => {
+  it("a lost answer recovers the only repair with its quoted and labelled objective", async () => {
+    const f = fixture();
+    const result = await f.run(async () => finding);
+    expect<unknown>(result).toStrictEqual({ variant: "started", repairItemId: "repair-key" });
+    expect(await f.run(async () => expect.unreachable())).toStrictEqual(result);
+    expect(f.writes()).toBe(1);
   });
-  const f = fixture();
-  assert.deepEqual(await f.run(async () => null), { variant: "refused", reason: "unproved" });
-  assert.deepEqual(await f.run(async () => "evidence_changed"), { variant: "refused", reason: "evidence_changed" });
-  await assert.rejects(
-    f.run(async () => {
-      throw new Error(finding.extract);
-    }),
-    { message: "Repair admission unavailable" },
-  );
-  assert.equal(f.writes(), 0);
+
+  it("a repair cannot start another, and a changed cause needs a fresh verdict", async () => {
+    expect(await fixture(REPAIR_SOURCE).run(async () => expect.unreachable())).toStrictEqual({
+      variant: "refused",
+      reason: "ineligible",
+    });
+    const f = fixture();
+    expect(await f.run(async () => null)).toStrictEqual({ variant: "refused", reason: "unproved" });
+    expect(await f.run(async () => "evidence_changed")).toStrictEqual({
+      variant: "refused",
+      reason: "evidence_changed",
+    });
+    await expect(
+      f.run(async () => {
+        throw new Error(finding.extract);
+      }),
+    ).rejects.toMatchObject({ message: "Repair admission unavailable" });
+    expect(f.writes()).toBe(0);
+  });
 });

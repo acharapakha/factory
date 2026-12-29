@@ -192,6 +192,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:pipeline:OperationDecisionRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:OperationDecision:1"], v),
   },
+  "pipeline.readRound.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:common:Scope:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:RoundState:1"], v),
+  },
   "pipeline.recordTransition.v1": {
     validateInput: (v) => contractErrors(["urn:factory:pipeline:TransitionRecordRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:pipeline:TransitionRecordReceipt:1"], v),

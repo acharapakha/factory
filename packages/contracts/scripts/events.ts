@@ -9,7 +9,7 @@ import { Ajv, type ValidateFunction } from "ajv";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { parseDocument } from "yaml";
 import type { Finding } from "./checks.ts";
-import { DOCUMENTS, type DocumentSource, formatJson } from "./documents.ts";
+import { DOCUMENTS, type DocumentSource } from "./documents.ts";
 import { bundle, expand, lintedSchemas } from "./generate.ts";
 import { isTemplate } from "./profile.ts";
 import { type Authored, isJson, isObject, type Json, type JsonObject, mapSchema, parseId } from "./schemas.ts";
@@ -277,14 +277,17 @@ function asyncApiDocument(catalogue: Catalogue, schemas: readonly Authored[]): J
 }
 
 /** The catalogue's findings and, when it has none, the AsyncAPI document keyed by its path. */
-export function buildEvents(root: string): {
+export function buildEvents(
+  root: string,
+  input?: ReturnType<typeof lintedSchemas>,
+): {
   readonly findings: readonly Finding[];
   readonly documents: ReadonlyMap<string, string>;
 } {
   const none = { findings: [], documents: new Map<string, string>() };
   const catalogue = loadEvents(root);
   if (Array.isArray(catalogue)) return { ...none, findings: catalogue };
-  const { schemas } = lintedSchemas(root);
+  const { schemas } = input ?? lintedSchemas(root);
   if (schemas === undefined) {
     return {
       ...none,
@@ -330,7 +333,7 @@ export function buildEvents(root: string): {
       ],
     };
   }
-  return { findings: [], documents: new Map([[ASYNCAPI_FILE, formatJson(document, ASYNCAPI_FILE)]]) };
+  return { findings: [], documents: new Map([[ASYNCAPI_FILE, JSON.stringify(document)]]) };
 }
 
 /**
@@ -377,7 +380,7 @@ export const EVENTS_DOCUMENTS: DocumentSource = { source: EVENTS_FILE, build: bu
  * The `events` check: the catalogue rules. A package with schemas must have its event catalogue, so deleting
  * it (with or without the document) fails; the document's freshness is the `freshness` check's.
  */
-export function eventsCheck(root: string): readonly Finding[] {
+export function eventsCheck(root: string, input?: ReturnType<typeof lintedSchemas>): readonly Finding[] {
   if (!existsSync(join(root, EVENTS_FILE))) {
     if (!existsSync(join(root, "schemas"))) return [];
     return [
@@ -388,5 +391,5 @@ export function eventsCheck(root: string): readonly Finding[] {
       ),
     ];
   }
-  return buildEvents(root).findings;
+  return buildEvents(root, input).findings;
 }

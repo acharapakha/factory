@@ -41,16 +41,25 @@ The typed contracts the factory uses for any product a user might swap: trackers
 
 - **Owns:** port interfaces, their capability declarations, their error unions, their conformance suites.
 - **Does not own:** any implementation (connectors), the choice of connector (apps register, settings bind).
-- **May import:** nothing at run time; no runtime dependencies (C2). Each port is its own entry point, with no barrel. A conformance suite may use Node's built-in test modules: it is dev-only and runs only inside a connector's tests or `scripts/check-connector.ts`. That script is dev-only too and may use Node's built-in modules. The command line program starts it as a process of its own for a user who develops a connector, and never imports it. The example in `guide/` takes only types from the ports and may use Node's built-in modules.
+- **May import:** nothing at run time, with no runtime dependencies (C2).
+  Each port is its own entry point, with no barrel.
+  Conformance suites are dev-only and use Bun's test API and Node's built-in modules.
+  The cases shared with `scripts/check-connector.ts` use only Node's built-in modules and the port.
+  That script is dev-only too and may use Node's built-in modules.
+  The command line program starts it as a process of its own for a user who develops a connector, and never imports it.
+  The example in `guide/` takes only types from the ports and may use Node's built-in modules.
 
 ## Interface
 
 - `./artifact-store` exposes the `ArtifactStore` port for per-project, content-addressed binary artifacts keyed by `sha256:<64 lowercase hex>` under a lowercase RFC 9562 project UUID. `put` writes privately, checks the digest (and optional expected digest) and publishes atomically; `get` re-verifies the digest on read; `has` checks presence without exposing another project's bytes. Deletion is omitted.
 - `./artifact-store/conformance` exports `artifactStoreConformance(label, open)`, covering capabilities, health, binary and empty round-trips, expected-digest verification, absent reads, cross-project isolation for identical digests, invalid project/digest refusal, and concurrent puts.
 - `./attach-view` exposes `AttachView`. A host starts a private view, appends validated metadata and opens read-only terminals under a continuously verified grant. Handles are local. Close and stop are idempotent.
-- `./attach-view/conformance` registers `attachViewConformance(label, open)` with synthetic grants and real terminals. It checks isolation, bounded display, input rejection, renewal and teardown.
+- `./attach-view/conformance` registers `attachViewConformance(label, open)` with synthetic grants, test terminals and a fake clock.
+  It checks isolation, bounded display, input rejection, renewal and teardown.
 - `./client-auth` authenticates a request-bound client and returns its verified principal, `unauthenticated`, or `unavailable`. The caller binds the principal type.
-- `./client-auth/conformance` exposes `clientAuthConformance(label, open, samples, validatePrincipal)`. It checks human, delegated and run-origin identity, owner verification, missing and revoked logins, invalid stored records, expiry on one login with an injected clock, store outages, and bearer-token disclosure in results, errors and output.
+- `./client-auth/conformance` exposes `clientAuthConformance(label, open, samples, validatePrincipal)`.
+  `clientAuthCases(open, samples, validatePrincipal)` returns the same cases for checking faulty bindings.
+  It checks human, delegated and run-origin identity, owner verification, missing and revoked logins, invalid stored records, expiry on one login with an injected clock, store outages, and bearer-token disclosure in results, errors and output.
 - `./step-up` exposes the `StepUp` port for one authenticated owner. `capabilities()` identifies the connector and `health()` checks readiness without changing owner state.
   - `challenge(approvalId, aggregateDigest, session?)` returns a challenge ID on success. `verify(challengeId, code, expectedDigest)` returns a `StepUpRef` bound to that challenge, approval and digest. Both use `StepUpResult`. No answer or seed leaves the port.
   - The method `yes` says that no code was asked for. It proves the owner's login, not that a person answered. A connector for it has nothing to guess and counts no failures, so the conformance suite and the next rule are for codes.
@@ -135,11 +144,13 @@ The typed contracts the factory uses for any product a user might swap: trackers
 - `./code-host` exposes the separate read-only `CheckEvidenceReader`. Given the refused checks and the head and base commits, `readCheckEvidence` returns `CheckEvidence`. It gives either an unavailable reason or the failed `CheckExecution`, the passing one if the job ran on the base, step number and scanned, untrusted JSON extract. Keep the extract out of workflow results and diagnostics.
 - `./code-host` exposes `MergeQueue`.
   `readQueue` returns the pull request, current target tip, queue availability and status together.
+  The pull request carries `conflict` only when the host confirms a merge conflict on an open request.
   An incomplete observation is an error.
   `enqueuePr` uses that pull request ID and the approved head, and `dequeuePr` removes an entry.
   Only the merge probe proves delivery.
 - `./code-host/conformance` exports `codeHostConformance(label, open)` for every connector.
-  It checks health, capabilities, declarations, a local Git mirror, rendering, sanitization, ref leases, exploratory protection and pull request updates.
+  `codeHostCases(open)` returns the same cases for checking faulty connectors.
+  It checks health, capabilities, declarations, rendering, sanitization, ref leases, exploratory protection and pull request updates.
   It exercises recovery by operation ID, ambiguous history, guarded merges, drift, probe failures and lost replies.
   It also checks fresh `liveFacts`, authorship, webhook verification and secret handling.
 - `./comms`: the `Comms<Body>` effect port, one owner notice through one channel binding. `Body` is the notice's structured content in its labelled envelope; the feature and each connector bind it to the generated contract type.
@@ -149,13 +160,16 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - `render(destination, notice, labels)` accepts only an inert destination of its own binding, refuses a plain text over `maxBytes` instead of cutting it, and only ever adds labels, sources and provenance. The digest covers every field of the result. The bytes hold no text labelled untrusted or sensitive.
   - `send(operation, rendered)` observes the binding again and refuses unless every fact is proven safe and the notice is the pinned one. The delivery reference follows the whole operation. `uncertain` means the notice may have been sent, and only a probe settles it; every other error means that this call sent nothing.
   - `probe(operation, observation)` compares what the caller just read with the pinned operation. A failed read or an unsafe binding is a failure, never an absence.
-- `./comms/conformance`: `commsConformance(label, open)` registers the suite for a factory that opens a fixture for any target, and `commsCases(open)` returns the same cases for testing the suite itself. The fixture controls what the connector observes and plants a login that must never come back out. A connector that dispatches also exposes its channel, so the suite can count deliveries and lose replies; for one that does not, the lost-reply case is skipped by name. Reach and step states are left to the policy and effects domains.
+- `./comms/conformance`: `commsConformance(label, open)` registers the suite for a factory that opens a fixture for any target, and `commsCases(open)` returns the same cases for testing the suite itself.
+  The fixture controls what the connector observes and plants a login that must never come back out.
+  A connector that dispatches also exposes its channel, so the suite can count deliveries and lose replies; for one that does not, the lost-reply case returns `no_channel`.
+  Reach and step states are left to the policy and effects domains.
 - `./test-runner` runs one sealed test. Untrusted code reports the assertion and outcome and can fabricate either. Red may let the writer begin. Neither report replaces review of the whole diff or approval. Helpers remain mutable. Green lists all other changed paths in the test's base package, so reviewers can see a changed helper. Treat names and paths as untrusted. Both calls accept cancellation. Check `cleanup_failed` before retrying.
 - `./test-runner/conformance` checks both reports and refusals on a disposable Git repository.
 - `./workspace`: the `Workspace` port, the private folders of one run on the host.
   - `prepare({ scope, repository?, signal? })` creates an isolated Git copy at a full commit ID, an empty home and an empty skills folder, and returns their paths. The source is a repository on the same host. Each refusal has its own kind and leaves no folder. Existing folders are never reused.
   - `remove(scope)` removes these folders and nothing else of the run. `not_emptied` means that the agent left folders the host can't open.
-- `./workspace/conformance`: `workspaceConformance(label, open)` registers the suite on real repositories: no shared file between runs, no remote, login or hook in the copy, clear refusals, private and empty folders, and exact removal.
+- `./workspace/conformance`: `workspaceConformance(label, open)` registers the suite on local Git fixtures and checks for no shared file between runs, no remote, login or hook in the copy, clear refusals, private and empty folders, and exact removal.
 - `./connector-resolver` exposes the type-only `ConnectorResolver<P>`. It takes a structural project ID and returns the bound port or a closed refusal.
 - `node packages/ports/scripts/check-connector.ts <kind> <folder>` runs the `work-source` or `worker-runtime` suite against the connector in a folder, whose `conformance.ts` exports `open`. The suite runs in its own process with an empty environment and `--permission`: it may read only that folder and this package, and can't write, start a program or use the network. For work sources, the same locked process checks the shape of the `connector` export and compares its ID to the folder name before running the suite. A folder that holds a symbolic link is refused, since the lock would follow it. Exit 0 means every case passed; 1 means a failed case or a refusal. The connector shares the suite's process, so the result is no proof against one written to fake it.
 - `guide/` is what an agent of a user reads to build a connector: the skill `build-connector/SKILL.md` and, in `work-source/`, the smallest connector that the check passes. The command line program reads these files and each port's `src/<kind>` types by path.

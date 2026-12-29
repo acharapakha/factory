@@ -230,6 +230,7 @@ export type { OperationDecisionRequest } from "./types/pipeline/OperationDecisio
 export type { OwnerCommand } from "./types/pipeline/OwnerCommand.ts";
 export type { OwnerCommandDisposition } from "./types/pipeline/OwnerCommandDisposition.ts";
 export type { PipelineApprovalResolved } from "./types/pipeline/PipelineApprovalResolved.ts";
+export type { RoundState } from "./types/pipeline/RoundState.ts";
 export type { RunWaitSignal } from "./types/pipeline/RunWaitSignal.ts";
 export type { SpawnRequestedSignal } from "./types/pipeline/SpawnRequestedSignal.ts";
 export type { StageAssessment } from "./types/pipeline/StageAssessment.ts";
@@ -571,6 +572,7 @@ export type { StopWork } from "./types/work/StopWork.ts";
 export type { SubmitDirection } from "./types/work/SubmitDirection.ts";
 export type { SubmitSteer } from "./types/work/SubmitSteer.ts";
 export type { SuggestionList } from "./types/work/SuggestionList.ts";
+export type { SuggestionWorkList } from "./types/work/SuggestionWorkList.ts";
 export type { TaskStatus } from "./types/work/TaskStatus.ts";
 export type { WorkDefinition } from "./types/work/WorkDefinition.ts";
 export type { WorkList } from "./types/work/WorkList.ts";
@@ -840,6 +842,7 @@ export {
   validateOwnerCommand,
   validateOwnerCommandDisposition,
   validatePipelineApprovalResolved,
+  validateRoundState,
   validateRunWaitSignal,
   validateSpawnRequestedSignal,
   validateStageAssessment,
@@ -1215,6 +1218,7 @@ export {
   validateSubmitDirection,
   validateSubmitSteer,
   validateSuggestionList,
+  validateSuggestionWorkList,
   validateTaskStatus,
   validateWorkDefinition,
   validateWorkList,

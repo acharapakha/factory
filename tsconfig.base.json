@@ -11,6 +11,6 @@
     "rewriteRelativeImportExtensions": true,
     "allowImportingTsExtensions": true,
     "skipLibCheck": true,
-    "types": ["node"]
+    "types": ["node", "bun"]
   }
 }

@@ -29,13 +29,14 @@ imports:
   - platform-db
   - platform-own
   - platform-packs
+  - platform-skills
   - platform-temporal
   - ports/artifact-store
   - ports/code-host
 external:
   - { name: "@temporalio/workflow", verdict: direct, reason: Temporal's bundler resolves it from the bundle's entry }
-  - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Time-skipping server for the whole-path test }
-  - { name: yaml, verdict: direct, dev: true, reason: Reads the shipped work type in the whole-path test }
+  - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Temporal server for the live item test }
+  - { name: yaml, verdict: direct, dev: true, reason: Reads feature charters and the shipped work type in tests }
 ---
 
 # worker (app)
@@ -48,32 +49,43 @@ Owns the process of the control worker: its settings, its connections, and the b
 
 ## Interface
 
+The worker refreshes the target on entry to a new round and finds the item's last finished change, including a recorded join.
+The writer receives that diff with its labels and any verified, scanned objection to the same change.
+Shipping checks the pinned base of this round and retains the item's branch and pull request.
+A return or a second writer starts from the finished work of the current round.
+A later reviewer compares with the previous head only when a complete review on the same base approved that commit and its runtime still stands.
+Otherwise the reviewer sees the full change from the pinned base.
+The answer always covers the current head.
+
 `pnpm start` serves the one project in `FACTORY_PROJECTS` until `SIGINT` or `SIGTERM`. It prints `Worker ready for <project ID>` when it takes work, and ends with exit code 1 and the reason when it can't go on. It refuses to start while `FACTORY_FAULTS`, the switch of the crash tests, is set.
 
-| Setting                                                                  | Meaning                                                                                                                                  |
-| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `TEMPORAL_ADDRESS`                                                       | Default `127.0.0.1:7233`                                                                                                                 |
-| `PGHOST`, `PGPORT`, `PGDATABASE`, `FACTORY_SECRETS_ROOT`                 | The database, and the folder with its password                                                                                           |
-| `FACTORY_DATA_ROOT`                                                      | The runner's data folder                                                                                                                 |
-| `FACTORY_HOST_ID`                                                        | This machine, as the runner names it. Each release profile needs a pool on this machine                                                  |
-| `FACTORY_INSTANCE_ID`, `FACTORY_WORKFLOW_BUILD`, `FACTORY_SANDBOX_IMAGE` | As the project was set up. Another build or image is refused                                                                             |
-| `FACTORY_CRITICAL_PATHS`                                                 | A JSON list of path patterns whose change is critical (`project_path`). Default none                                                     |
-| `FACTORY_HELPERS`                                                        | Optional. `on` lets the agent that writes a change split it among helpers. The launcher sets it from `helpers` in the project file       |
-| `FACTORY_OWN_ROOT`                                                       | Optional. The user's own folder. The worker adds instructions and, for writers with `own_tool`, approved tool descriptions to run rules. |
-| `FACTORY_SCANNER`                                                        | The runner's program for checking joined changes, pull request text and failed check logs for secrets                                    |
-| `FACTORY_ACCOUNT_FILE`                                                   | Place of the runner's file of known account addresses, looked for in pull request text and check logs. The file may be missing           |
-| `FACTORY_PASSTHROUGH`                                                    | `false` (the default) or the ID of the worker's project. With `false` an approval that a program gave no longer lets a step be sent      |
-| `FACTORY_REVIEW_APPROVAL`                                                | `false` (the default) or this project's ID. Only the named project accepts independent reviews as approvals                              |
-| `FACTORY_APPROVAL_CODE`                                                  | Must be `false` when `FACTORY_PASSTHROUGH` or `FACTORY_REVIEW_APPROVAL` names the project                                                |
+| Setting                                                                  | Meaning                                                                                                                                      |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TEMPORAL_ADDRESS`                                                       | Default `127.0.0.1:7233`                                                                                                                     |
+| `PGHOST`, `PGPORT`, `PGDATABASE`, `FACTORY_SECRETS_ROOT`                 | The database, and the folder with its password                                                                                               |
+| `FACTORY_DATA_ROOT`                                                      | The runner's data folder                                                                                                                     |
+| `FACTORY_HOST_ID`                                                        | This machine, as the runner names it. Each release profile needs a pool on this machine                                                      |
+| `FACTORY_INSTANCE_ID`, `FACTORY_WORKFLOW_BUILD`, `FACTORY_SANDBOX_IMAGE` | As the project was set up. Another build or image is refused                                                                                 |
+| `FACTORY_CRITICAL_PATHS`                                                 | A JSON list of path patterns whose change is critical (`project_path`). Default none                                                         |
+| `FACTORY_HELPERS`                                                        | Optional. `on` lets the agent that writes a change split it among helpers. The launcher sets it from `helpers` in the project file           |
+| `FACTORY_OWN_ROOT`                                                       | Optional. The user's own folder. The worker adds its instructions and skills and, for writers with `own_tool`, approved tool texts to a run. |
+| `FACTORY_SCANNER`                                                        | The runner's program for checking joined changes, pull request text and failed check logs for secrets                                        |
+| `FACTORY_ACCOUNT_FILE`                                                   | Place of the runner's file of known account addresses, looked for in pull request text and check logs. The file may be missing               |
+| `FACTORY_PASSTHROUGH`                                                    | `false` (the default) or the ID of the worker's project. With `false` an approval that a program gave no longer lets a step be sent          |
+| `FACTORY_REVIEW_APPROVAL`                                                | `false` (the default) or this project's ID. Only the named project accepts independent reviews as approvals                                  |
+| `FACTORY_APPROVAL_CODE`                                                  | Must be `false` when `FACTORY_PASSTHROUGH` or `FACTORY_REVIEW_APPROVAL` names the project                                                    |
 
 - `src/bindings/code-hosts.ts` is the one list of code hosts. The `code-host` connector that the repository names picks the entry by its name. A repository without one, a name that the list doesn't have, or repository IDs that the entry can't read, stop the worker.
 - `src/bindings/service.ts` puts everything together. `serve(config, report, outside)` takes another code host for a test on this machine.
 - While serving the project, the worker inspects stage turns once a minute independently of the relay. It uses workflow history, checks the host marker and asks the broker to probe outstanding operations. It reports lost items for owner cancellation and retries failed inspections.
 - `src/bindings/activities.ts` lists the control activities, and every activity the workflows call on this queue. **While a called activity has no entry, the worker refuses to start** and names it, because its caller would wait for ever. `tests/activities.test.ts` compares the list with the features' charters. The worker serves the GitHub read step. It judges local reports. Migrations get a final refusal.
+- For each new session the worker reads the skills in `skills/` of the user's own folder.
+  Its log says in one sentence which skill can't be used and why, and which one a run goes on without because a deny names it.
 - `src/bindings/check-log.ts` binds the scanner to the code host's check logs, which GitHub's entry reads on github.com only.
   Each read looks for the addresses that are in the account file then.
   A failed scan withholds the extract.
-  A scanned extract stays untrusted and sensitive unless both the broker's stored evidence and the log reader prove the repository public.
+  A scanned extract is always untrusted.
+  It stays sensitive unless both the broker's stored evidence and the log reader prove the repository public.
   A merge observation without visibility evidence keeps the extract sensitive.
 - For a repair, `check-log.ts` reads the accepted commit and its first parent again, looking past failures that predate the change. It checks visibility through `liveFacts` before requesting the log. Only a scanned finding for a repeated failure can start work. A sensitive extract stays in the activity. The check name always carries its untrusted source.
 - `src/bindings/ci-return.ts` matches the denied merge to the completed writer before reading the log and again under lock. Only the scanned extract goes in the project file store. The desk registers it with its labels when the return commits.
@@ -83,7 +95,7 @@ Owns the process of the control worker: its settings, its connections, and the b
 - `src/bindings/relay.ts` delivers what the other programs stored. Nobody listens for wakes: every reader asks again after a while.
 - `src/bindings/workflows.ts` lists the feature workflows and is the entry of the one workflow bundle.
 - `tests/ship-storage/` proves the ship gate and the broker together on PostgreSQL. `packages/platform-db/tests/postgres.sh` runs it on the database it has just migrated.
-- `tests/item-start.live.ts` takes one item from its stored start to a cancel, through the relay and a real Temporal server. The same script runs it.
+- `tests/item-start.test.ts` exercises stored starts, admission, and cancellation through the relay and workflow code using in-memory storage and Temporal stand-ins.
 
 ## When something is gone
 

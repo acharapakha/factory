@@ -94,7 +94,26 @@ const validate = new Ajv({ allErrors: true }).compile<CharterFrontMatter>(schema
 export function parseCharter(text: string): Result<Charter, readonly string[]> {
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/.exec(text);
   if (match?.[1] === undefined) return err(["no YAML front matter between --- lines at the top"]);
-  const doc = parseDocument(match[1]);
+  const frontMatter = parseFrontMatter(match[1]);
+  return frontMatter.ok ? ok({ frontMatter: frontMatter.value, body: match[2] ?? "" }) : frontMatter;
+}
+
+// Fixture trees and checks share charter contents. Key by text so edits are visible
+// even when a caller checks the same path again.
+const frontMatterCache = new Map<string, Result<CharterFrontMatter, readonly string[]>>();
+
+function parseFrontMatter(text: string): Result<CharterFrontMatter, readonly string[]> {
+  const cached = frontMatterCache.get(text);
+  if (cached !== undefined) return cached;
+  const parsed = readFrontMatter(text);
+  // Bound memory when the checker is used by a long-lived caller.
+  if (frontMatterCache.size >= 512) frontMatterCache.clear();
+  frontMatterCache.set(text, parsed);
+  return parsed;
+}
+
+function readFrontMatter(text: string): Result<CharterFrontMatter, readonly string[]> {
+  const doc = parseDocument(text);
   if (doc.errors.length > 0)
     return err(doc.errors.map((e) => `front matter is not valid YAML: ${e.message.split("\n")[0]}`));
   const data: unknown = doc.toJS();
@@ -108,7 +127,7 @@ export function parseCharter(text: string): Result<Charter, readonly string[]> {
       }),
     );
   }
-  return ok({ frontMatter: data, body: match[2] ?? "" });
+  return ok(data);
 }
 
 /** The sections every charter needs; a domain also defines its language. */

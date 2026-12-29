@@ -1,7 +1,7 @@
 import { isAbsolute } from "node:path";
 import { type CodeHostResult, GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { environment, objectStore } from "./git.ts";
-import { type Command, gitRunner } from "./git-runner.ts";
+import { type Command, type GitExec, gitRunner } from "./git-runner.ts";
 import { invalid, ok, unavailable } from "./http.ts";
 
 export interface PublishedRange {
@@ -179,6 +179,7 @@ export async function openObjects(execute: Command, objects: string, sha: string
 /** Reads what a push of these commits would publish. An answer is complete or an error, and nothing leaves this machine. */
 export async function publishedTexts(
   range: PublishedRange & { joins?: readonly string[] },
+  executeGit?: GitExec,
 ): Promise<CodeHostResult<PublishedTexts>> {
   const { mirrorPath, baseSha, headSha, joins } = range;
   if (!GIT_OBJECT_ID.test(baseSha) || !GIT_OBJECT_ID.test(headSha) || baseSha.length !== headSha.length)
@@ -186,7 +187,7 @@ export async function publishedTexts(
   if (!isAbsolute(mirrorPath) || mirrorPath.includes("\0")) return invalid("mirrorPath");
   const objects = await objectStore(mirrorPath);
   if (!objects) return invalid("mirrorPath");
-  const runner = gitRunner(TIMEOUT_MS);
+  const runner = gitRunner(TIMEOUT_MS, executeGit);
   try {
     return await runner.run(async (execute) => {
       const { run, whole } = await openObjects(execute, objects, headSha);

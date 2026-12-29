@@ -17,6 +17,13 @@ external:
     }
   - { name: json-schema-to-typescript, verdict: direct, reason: "standard schema-to-type generator", dev: true }
   - { name: yaml, verdict: direct, reason: "authoring format parser", dev: true }
+  - {
+      name: "@typescript/typescript-wasip1-wasm",
+      verdict: direct,
+      reason: "typechecks the packaged client in memory",
+      dev: true,
+    }
+  - { name: prettier, verdict: direct, reason: "parses generated TypeScript for the gate test", dev: true }
   - { name: rolldown, verdict: direct, reason: "bundles the client release entries", dev: true }
   - {
       name: acorn,
@@ -64,6 +71,10 @@ What crosses every boundary of the factory: JSON Schema 2020-12 shapes, the Open
 - **May import:** `kernel`; `ajv` and `canonicalize` at runtime. The generator and the gate in `scripts/` are dev-only: never exported, and their tools are devDependencies.
 
 ## Interface
+
+The draft round read carries the stored position, decision and latest finished head.
+A transition can name a verified refusal as the cause of cancellation or a completed merge as proof of delivery with a note.
+The draft launch can name a previous mirror for comparison without changing the review answer.
 
 - `.` exports `buildAttachCommand`, which builds read-only attach arguments from a grant and structured target.
 - `.` exports `foldPath`, `foldPlainPath`, `foldLiteralRoot` and `unsupportedGlobSyntax` so policy and delegation compare repository paths with the same Unicode and syntax rules. These functions inspect spellings only.

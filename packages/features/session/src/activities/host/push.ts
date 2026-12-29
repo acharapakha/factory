@@ -21,6 +21,7 @@ import { type ScanHost, type ScanReason, scan, withhold } from "./scan.ts";
 type PushReason = ScanReason | "secret_detected";
 
 export interface PushHost extends ScanHost<PushReason> {
+  readonly runGit?: import("./git.ts").RunGit | undefined;
   readonly scanner: Scanner;
   /** Private, labelled storage bound to this run and diff reference. */
   stage(summary: ChangeSummary, bytes: Uint8Array): Promise<void>;
@@ -237,9 +238,9 @@ interface Part {
   readonly patch?: true;
 }
 
-async function collect(input: PushInput, joined: boolean, add: (part: Part) => void) {
+async function collect(input: PushInput, runGit: PushHost["runGit"], joined: boolean, add: (part: Part) => void) {
   const { baseRevision, headRevision } = input;
-  const git = mirror(input.mirrorPath, headRevision.length);
+  const git = mirror(input.mirrorPath, headRevision.length, runGit);
   const commits = await git.fetch(input.runPath, baseRevision, headRevision);
   const combined = await git.changes(baseRevision, headRevision);
   // Include intermediate versions and raw blob bytes, even when the final diff is empty or binary.
@@ -349,7 +350,7 @@ async function collect(input: PushInput, joined: boolean, add: (part: Part) => v
 type Collected = Awaited<ReturnType<typeof collect>>;
 
 /** What a check does with the content, whoever made it. */
-interface Inspector extends Pick<PushHost, "scanner" | "stage"> {
+interface Inspector extends Pick<PushHost, "runGit" | "scanner" | "stage"> {
   readonly joined?: boolean;
   /** Compares the content with the values in use, such as the agent's login. */
   exact(bytes: Buffer): Promise<PushReason | "too_large" | undefined>;
@@ -552,7 +553,7 @@ async function inspect(host: Inspector, input: PushInput): Promise<CheckResult> 
   let total = 0;
   let collected: Collected;
   try {
-    collected = await collect(input, host.joined === true, (part) => {
+    collected = await collect(input, host.runGit, host.joined === true, (part) => {
       const length = part.bytes.length;
       if (!length) return;
       total += length;
@@ -664,6 +665,7 @@ export async function checkPush(
     cause = kind;
   };
   const inspector: Inspector = {
+    runGit: host.runGit,
     scanner: host.scanner,
     stage: (summary, bytes) => host.stage(summary, bytes),
     exact: (bytes) => scan(host, bytes, failed),
@@ -716,9 +718,10 @@ export async function checkPush(
  * are looked for again. A join takes whole lines and whole files from either side, and a login is one line, so it can't
  * put one together. Nothing is kept of a refused join.
  */
-export async function checkJoin(host: Pick<PushHost, "scanner" | "stage">, request: PushInput) {
+export async function checkJoin(host: Pick<PushHost, "runGit" | "scanner" | "stage">, request: PushInput) {
   const result = await check(
     {
+      runGit: host.runGit,
       scanner: host.scanner,
       stage: (summary, bytes) => host.stage(summary, bytes),
       joined: true,

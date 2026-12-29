@@ -523,4 +523,6 @@ An earlier version of the factory can't read any login once this one exists, and
 - Each project runs with one repository, a worker and a runner. If either process fails, its partner stops. Other projects keep running.
 - Finished turns leave files in `~/.factory/data`. Only the Git copies of ended tickets are removed.
 
-`scripts/factory-up.live.ts` proves this page from an empty home, and `scripts/factory-up-tickets.live.ts` with open tickets, with stand-ins for Claude, GitHub and Linear.
+`scripts/factory-up.test.ts` covers setup from an empty home, and `scripts/factory-up-tickets.test.ts` covers open tickets through restarts and updates. Both use stand-ins.
+
+Use `scripts/find-project.ts` by hand to verify a known GitHub repository and Linear team. Use `scripts/check-log.ts` to verify that the scanner can read a known failed GitHub check.

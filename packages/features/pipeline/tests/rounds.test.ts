@@ -1,0 +1,316 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import type { TransitionRecordRequest } from "@acharapakha/factory-contracts";
+import { ApplicationFailure } from "@temporalio/workflow";
+import { decisions, END_REASONS } from "../src/workflows/index.ts";
+
+import { approvalPending, approve, restless } from "./code-host.ts";
+import { healthy, Lab, SHIP, shippedType, stage, task } from "./harness.ts";
+
+const { nextRound } = decisions;
+const writer = stage(task("writer"));
+
+describe("ticket rounds", () => {
+  let lab: Lab;
+  beforeEach(async () => {
+    lab = await Lab.open();
+  });
+  afterEach(() => lab.env.teardown());
+
+  it("every stop starts the same item again with its reason", async () => {
+    let index = 0;
+    await lab.item(
+      { stagePlans: { implement: writer } },
+      {
+        "pipeline.assessStage.v1": async ({ requestId, ...scope }) => {
+          const reasonRef = END_REASONS[index++];
+          return reasonRef
+            ? { variant: "finding", kind: "rejected", findingId: requestId, reasonRef }
+            : { variant: "passed", evidence: { ...scope, assessmentRef: requestId, outputs: [], checkpoints: [] } };
+        },
+      },
+      async (item) => {
+        expect((await item.result()).item.tag).toBe("closed");
+        const transitions = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+        expect(transitions.every((t) => t.itemId === item.itemId && t.toState !== "failed")).toBe(true);
+        expect(transitions.filter((t) => t.enteredStage).map((t) => t.reasonRef)).toStrictEqual([
+          undefined,
+          ...END_REASONS,
+        ]);
+      },
+    );
+  });
+
+  it("an exception resumes from storage at implement", async () => {
+    let once = true;
+    await lab.item(
+      { stagePlans: { start: writer, implement: writer, review: writer } },
+      {
+        "pipeline.assessStage.v1": async ({ requestId, ...scope }) => {
+          if (scope.stageId === "review" && once) {
+            once = false;
+            throw ApplicationFailure.nonRetryable("lost", "invalid_request");
+          }
+          return { variant: "passed", evidence: { ...scope, assessmentRef: requestId, outputs: [], checkpoints: [] } };
+        },
+      },
+      async (item) => {
+        expect((await item.result()).item.tag).toBe("closed");
+        const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+        expect(records.flatMap((t) => (t.enteredStage ? [t.enteredStage.stageId] : []))).toStrictEqual([
+          "start",
+          "implement",
+          "review",
+          "implement",
+          "review",
+        ]);
+      },
+    );
+  });
+
+  it("an owner denial cancels without another stage", async () => {
+    await lab.item({ stagePlans: { ship: SHIP } }, {}, async (item) => {
+      await item.until("approval", approvalPending);
+      await item.resolveApproval("denied");
+      expect((await item.result()).item.tag).toBe("cancelled");
+      expect(item.inputs("effect.dispatch.v1").length).toBe(0);
+    });
+  });
+
+  it("a confirmed merge stays delivered when recording acceptance fails", async () => {
+    await lab.item(
+      { stagePlans: { ship: SHIP } },
+      {
+        "gate.recordAccepted.v1": async () => {
+          throw ApplicationFailure.nonRetryable("lost", "invalid_request");
+        },
+      },
+      async (item) => {
+        await approve(item, "appr-1");
+        const result = await item.result();
+        expect([result.item.tag, result.lastEscalation]).toStrictEqual(["closed", "acceptance_not_recorded"]);
+      },
+    );
+  });
+
+  it("the same head waits even when the reason changes, doubling to one hour", () => {
+    let round = nextRound(undefined, "host_unreadable", "one");
+    for (const minutes of [0, 1, 2, 4, 8, 16, 32, 60, 60]) {
+      expect(round.delayMs).toBe(minutes * 60_000);
+      round = nextRound(round, "host_unreadable", "one");
+    }
+    expect(nextRound(round, "host_unreadable", "two").delayMs).toBe(0);
+    expect(nextRound(round, "workflow_failed", "one").delayMs).toBe(3_600_000);
+  });
+
+  it("cancel interrupts the repeat wait", async () => {
+    await lab.item(
+      { stagePlans: { implement: writer } },
+      {
+        "pipeline.assessStage.v1": async ({ requestId }) => ({
+          variant: "finding",
+          kind: "rejected",
+          reasonRef: "host_unreadable",
+          findingId: requestId,
+        }),
+      },
+      async (item) => {
+        await item.called("pipeline.readRound.v1", 2);
+        await item.until("backoff", (state) => state.round?.delayMs === 60_000);
+        await item.command({ variant: "cancel" });
+        expect((await item.result()).item.tag).toBe("cancelled");
+        expect(item.inputs("pipeline.assessStage.v1").length).toBe(2);
+      },
+    );
+  });
+
+  it("a conflict starts a second implementation and only its reviewed resolution ships", async () => {
+    const { entry, stagePlans } = shippedType("ticket-with-review");
+    const { host, fakes } = restless(1, "gate", async () => {
+      host.head++;
+      return { variant: "refused", reason: "base_clash:src_a.ts" };
+    });
+    await lab.item({ stagePlans, workDefinition: entry.definition }, fakes, async (item) => {
+      await approve(item, "appr-2");
+      expect((await item.result()).item.tag).toBe("closed");
+      const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+      expect(records.flatMap((t) => (t.enteredStage ? [t.enteredStage.stageId] : []))).toStrictEqual([
+        "implement",
+        "review",
+        "ship",
+        "implement",
+        "review",
+        "ship",
+      ]);
+      expect(records.find((t) => t.reasonRef)?.reasonRef).toBe("base_clash:src_a.ts");
+      expect(host.sent).toStrictEqual(["op-key-2 push", "op-key-2 pr", "op-key-2 merge"]);
+    });
+  });
+
+  it("an interrupted admission resumes with the same intake signal", async () => {
+    let calls = 0;
+    await lab.item(
+      { stagePlans: { start: writer, implement: writer } },
+      {
+        "intake.prepareAdmission.v1": async () => {
+          if (!calls++) throw ApplicationFailure.nonRetryable("fetch failed", "unroutable");
+          return { variant: "admit" };
+        },
+      },
+      async (item) => {
+        expect((await item.result()).item.tag).toBe("closed");
+        const attempts = item.inputs("intake.prepareAdmission.v1");
+        expect(attempts.length).toBe(2);
+        expect(attempts[0]).toStrictEqual(attempts[1]);
+        const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+        expect(records.find((t) => t.enteredStage)?.enteredStage?.stageId).toBe("start");
+      },
+    );
+  });
+
+  it("the store can be away for several reads and the same ticket goes on", async () => {
+    const factory = healthy();
+    const read = factory["pipeline.readRound.v1"];
+    const assess = factory["pipeline.assessStage.v1"];
+    if (!read || !assess) expect.unreachable();
+    let reads = 0;
+    await lab.item(
+      { stagePlans: { implement: writer } },
+      {
+        ...factory,
+        "pipeline.assessStage.v1": async (input) => {
+          if (!reads) throw ApplicationFailure.nonRetryable("lost", "invalid_request");
+          return assess(input);
+        },
+        "pipeline.readRound.v1": async (input) => {
+          if (++reads < 3) throw ApplicationFailure.nonRetryable("offline", "invalid_request");
+          return read(input);
+        },
+      },
+      async (item) => {
+        expect((await item.result()).item.tag).toBe("closed");
+        expect(reads).toBe(3);
+        expect(item.inputs("pipeline.assessStage.v1").length).toBe(2);
+      },
+    );
+  });
+
+  it("the store reports no record for an item that already had a revision", async () => {
+    const before = healthy();
+    const empty = healthy();
+    const record = before["pipeline.recordTransition.v1"];
+    const after = empty["pipeline.recordTransition.v1"];
+    if (!record || !after) expect.unreachable();
+    await lab.item(
+      { stagePlans: { implement: writer } },
+      {
+        ...empty,
+        "pipeline.recordTransition.v1": (request) => (request.toState === "failed" ? after(request) : record(request)),
+        "pipeline.assessStage.v1": async () => {
+          throw ApplicationFailure.nonRetryable("lost", "invalid_request");
+        },
+      },
+      async (item) => expect((await item.result()).item.tag).toBe("failed"),
+    );
+  });
+
+  it("a refused access step retries the same admission", async () => {
+    let blocked = true;
+    await lab.item(
+      { stagePlans: { implement: writer } },
+      {
+        "intake.prepareAdmission.v1": async () => {
+          if (!blocked) return { variant: "admit" };
+          blocked = false;
+          return { variant: "held", reasonRef: "repository_read" };
+        },
+      },
+      async (item) => {
+        expect((await item.result()).item.tag).toBe("closed");
+        expect(item.inputs("intake.dismissAdmission.v1").length).toBe(0);
+        expect(item.inputs("intake.prepareAdmission.v1").length).toBe(2);
+      },
+    );
+  });
+
+  it("a cancel with a lost receipt answers the owner and retries its refused finish", async () => {
+    const factory = healthy();
+    const record = factory["pipeline.recordTransition.v1"];
+    if (!record) expect.unreachable();
+    let finishes = 0;
+    await lab.item(
+      { stagePlans: { ship: SHIP } },
+      {
+        ...factory,
+        "pipeline.recordTransition.v1": async (input) => {
+          if (input.toState === "cancelled" && !finishes++)
+            throw ApplicationFailure.nonRetryable("refused", "invalid_request");
+          const receipt = await record(input);
+          if (input.toState === "stopping") throw ApplicationFailure.nonRetryable("lost", "invalid_request");
+          return receipt;
+        },
+      },
+      async (item) => {
+        await item.until("approval", approvalPending);
+        await item.command({ variant: "cancel" });
+        expect((await item.result()).item.tag).toBe("cancelled");
+        expect(finishes).toBe(2);
+      },
+    );
+  });
+
+  it("an unproved push still calls for a join before planning the next round", async () => {
+    let first = true;
+    const dispatch = healthy()["effect.dispatch.v1"];
+    if (!dispatch) expect.unreachable();
+    await lab.item(
+      { stagePlans: { ship: SHIP } },
+      {
+        "effect.dispatch.v1": async (input) => {
+          if (first) {
+            first = false;
+            throw ApplicationFailure.nonRetryable("lost", "invalid_request");
+          }
+          return dispatch(input);
+        },
+      },
+      async (item) => {
+        await approve(item, "appr-1");
+        await approve(item, "appr-1-next");
+        expect((await item.result()).item.tag).toBe("closed");
+        expect(
+          item.calls
+            .map((c) => c.name)
+            .filter((name) => name === "gate.joinBase.v1" || name === "gate.planPublication.v1"),
+        ).toStrictEqual(["gate.planPublication.v1", "gate.joinBase.v1", "gate.planPublication.v1"]);
+      },
+    );
+  });
+
+  for (const missing of ["ready", "closed"] as const)
+    it(`the stored move to ${missing} survives a lost receipt`, async () => {
+      const original = healthy();
+      const record = original["pipeline.recordTransition.v1"];
+      if (!record) expect.unreachable();
+      let once = true;
+      await lab.item(
+        { stagePlans: { implement: writer } },
+        {
+          ...original,
+          "pipeline.recordTransition.v1": async (request) => {
+            const accepted = await record(request);
+            if (once && request.toState === missing) {
+              once = false;
+              throw ApplicationFailure.nonRetryable("lost", "invalid_request");
+            }
+            return accepted;
+          },
+        },
+        async (item) => {
+          expect((await item.result()).item.tag).toBe("closed");
+          const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+          expect(records.filter((t) => t.toState === missing).length).toBe(1);
+          expect(item.inputs("pipeline.readRound.v1").length).toBe(1);
+        },
+      );
+    });
+});

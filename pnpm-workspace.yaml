@@ -5,6 +5,7 @@ packages:
 # protobufjs's script only prints a version check.
 allowBuilds:
   "@swc/core": false
+  bun: true
   protobufjs: false
 # Two packages that need each other can be neither built nor moved alone.
 disallowWorkspaceCycles: true

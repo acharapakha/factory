@@ -20,7 +20,10 @@ One deterministic answer to "does this contain a secret", used wherever content 
 ## Interface
 
 - `openScanner({ binaryPath, limits? }): Promise<Result<TrustedScanner, ScanError>>`
-  - `binaryPath` is absolute, with no link anywhere on it, and names a regular file whose SHA-256 is `GITLEAKS.targets[<platform>-<arch>].binarySha256`. Anything else is refused (`binary-is-link`, `binary-checksum-mismatch`, …). Only darwin and linux on arm64 and x64 are pinned.
+  - `binaryPath` is absolute, with no link anywhere on it, and names a regular file whose SHA-256 is `GITLEAKS.targets[<platform>-<arch>].binarySha256`.
+    Anything else is refused (`binary-is-link`, `binary-checksum-mismatch`, …).
+    Only darwin and linux on arm64 and x64 are pinned.
+    Tests can supply an engine stand-in or substitute the runner while still checking the pinned binary.
   - Every open checks for a regular file before opening it without waiting, then verifies its hash through a descriptor that refuses a link. The first scan writes a private executable and closes its folder for writing (both mode 0500). Every scan and extraction verifies that copy against the pin again before running it in a fresh working directory, recreating a missing copy once from the verified bytes. A process running as the same user can still modify or replace the copy. Replacing the original has no effect.
   - `Scanner.scan(bytes, signal?): Promise<Result<readonly Finding[], ScanError>>`. Same bytes, same findings, in the same order (line, column, rule). Aborting the signal stops the child and returns `aborted`.
   - `Finding` carries the rule id and location from the redacted report. The trusted scanner adds `scanDigest`, a SHA-256 digest of the engine version, rules, decode depth and complete input. Keep it with the audited finding. Scan-only callers can still use findings without it.
@@ -33,8 +36,12 @@ One deterministic answer to "does this contain a secret", used wherever content 
   - Pass a value as `{ asciiCaseInsensitive: text }` to ignore ASCII letter case in the input and decoded views. Strings and bytes match exactly.
   - Values shorter than `MIN_VALUE_BYTES` (8) are refused: they would match by chance.
 - `GITLEAKS` (the pin), `gitleaksTarget(platform, arch)`, `FACTORY_RULE_IDS`, `DEFAULT_LIMITS`, `LIMIT_CEILINGS`, `EXACT_LIMITS`, `EXACT_DECODE_DEPTH`, `ENCODINGS`.
-- `./engine`: `runEngine(run)`, which runs an executable with bytes on stdin under a time and output limit. `openScanner` runs gitleaks through it; it is an entry so its failure handling is tested with stand-in executables. Callers scan through `openScanner`. Any failure fails the run: a timeout, too much output, a spawn error, a non-zero exit, or stdin not fully written (`stdin-failed`: the engine stopped reading, so what it scanned is partial).
-- `scripts/fetch-gitleaks.ts` puts the pinned release for this machine in `.cache/` (gitignored; `PLATFORM_SCAN_CACHE` overrides it, for tests) and prints the binary's path. It checks the archive and the binary against the pin, unpacks the archive in-process (no `tar` from `PATH`), refuses a link anywhere in the cache, and reuses a verified archive it already holds. The `test` script runs it first.
+- `./engine`: `runEngine(run, start?)`, which runs an executable with bytes on stdin under a time and output limit.
+  `openScanner` runs gitleaks through it; the optional start function supplies the process streams and lifecycle.
+  Callers scan through `openScanner`.
+  Any failure fails the run: a timeout, too much output, a spawn error, a non-zero exit, or stdin not fully written (`stdin-failed`: the engine stopped reading, so what it scanned is partial).
+- `scripts/fetch-gitleaks.ts` puts the pinned release for this machine in `.cache/` (gitignored; `PLATFORM_SCAN_CACHE` overrides it, for tests) and prints the binary's path.
+  It checks the archive and the binary against the pin, unpacks the archive in-process (no `tar` from `PATH`), refuses a link anywhere in the cache, and reuses a verified archive it already holds.
 
 ### Rules
 
@@ -53,7 +60,7 @@ codex's ChatGPT login tokens are JWTs and are found by gitleaks' default `jwt` r
 - `gitleaks stdin` with the rules passed as content (`GITLEAKS_CONFIG_TOML`), an empty environment otherwise, and an empty temporary working folder, so no config, ignore file or proxy setting from the caller or the input applies.
 - `--ignore-gitleaks-allow`: untrusted input cannot exempt itself with a `gitleaks:allow` comment.
 - Scans use `--redact=100` and JSON on stdout. The extraction template filters by rule and coordinates and compares captures inside gitleaks. It writes only the byte count and the single unambiguous raw capture to a private pipe. The scanner verifies the length and clears the report. Both runs discard stderr. No error carries engine output.
-- gitleaks reads nothing but stdin and makes no network call; the tests prove the same findings come back inside an OS sandbox that denies network.
+- gitleaks reads nothing but stdin and makes no network call.
 
 ### Limits
 

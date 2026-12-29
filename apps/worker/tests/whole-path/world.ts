@@ -145,6 +145,7 @@ export class World {
   /** Every dispatch attempt with its one answer. */
   readonly attempts = new Map<string, { readonly request: string; readonly answer: StepDisposition }>();
   readonly approvals = new Map<string, ApprovalRow>();
+  readonly roundStarted = new Events<string>();
   readonly approvalAsked = new Events<ApprovalRow>();
   readonly turnCommitted = new Events<TurnRow>();
   readonly turnBegun = new Events<TurnRow>();

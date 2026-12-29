@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import {
   applyStepEvent,
@@ -32,7 +32,7 @@ export function plan(operationKey: string, steps: readonly (readonly [string, re
     },
     null,
   );
-  assert.ok(result.ok, JSON.stringify(result));
+  if (!result.ok) expect.unreachable(JSON.stringify(result));
   return result.value;
 }
 
@@ -45,7 +45,7 @@ export function drive(
   const effects: EffectsEffect[] = [];
   for (const [stepKey, event] of events) {
     const next = applyStepEvent(current, stepKey, event);
-    assert.ok(next.ok, `${stepKey} ${event.type}: ${JSON.stringify(next)}`);
+    if (!next.ok) expect.unreachable(`${stepKey} ${event.type}: ${JSON.stringify(next)}`);
     current = next.value.plan;
     effects.push(...next.value.effects);
   }
@@ -58,7 +58,7 @@ export function step(start: StepState, events: readonly StepEvent[]): { state: S
   const effects: EffectsEffect[] = [];
   for (const event of events) {
     const next = stepTransition(state, event);
-    assert.ok(next.ok, `${state.tag} ${event.type}`);
+    if (!next.ok) expect.unreachable(`${state.tag} ${event.type}`);
     state = next.value.state;
     effects.push(...next.value.effects);
   }

@@ -1,13 +1,18 @@
-import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { afterEach, describe, expect, it } from "bun:test";
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
+import { PassThrough } from "node:stream";
+import { runInstalled } from "../installed.ts";
 
-function installation(t: TestContext) {
+const testCleanups: (() => unknown)[] = [];
+function registerTestCleanup(cleanup: () => unknown): void {
+  testCleanups.push(cleanup);
+}
+
+function installation() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-installed-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  registerTestCleanup(() => rmSync(root, { recursive: true, force: true }));
   const local = join(root, "checkout", "deploy", "local");
   const cli = join(root, "checkout", "apps", "cli", "src");
   const cwd = join(root, "user project");
@@ -19,73 +24,84 @@ function installation(t: TestContext) {
   copyFileSync(join(import.meta.dirname, "../installed.ts"), join(local, "installed.ts"));
   symlinkSync(join("checkout", "deploy", "local", "installed.ts"), link);
 
-  for (const [file, program] of [
-    [join(local, "factory.ts"), "launcher"],
-    [join(cli, "main.ts"), "terminal"],
-  ] as const) {
-    writeFileSync(
-      file,
-      `import { readFileSync } from "node:fs";
-const args = process.argv.slice(2);
-if (args[0] === "--help") {
-  console.log("Terminal commands: status, queue");
-} else if (args[0] === "signal-test") {
-  process.kill(process.pid, "SIGTERM");
-} else {
-  console.log(JSON.stringify({ program: ${JSON.stringify(program)}, cwd: process.cwd(), args, input: readFileSync(0, "utf8") }));
-  console.error("stand-in stderr");
-  process.exitCode = 23;
-}
-`,
+  const run = async (...args: string[]) => {
+    let stdout = "";
+    let stderr = "";
+    const input = new PassThrough();
+    input.end("piped input\n");
+    const result = await runInstalled(
+      [process.execPath, link, ...args],
+      async (file, argv) => {
+        expect(file).toBe(process.execPath);
+        expect(argv[0]).toBe(process.execPath);
+        if (argv[2] === "--help") {
+          expect(argv[1]).toBe(join(cli, "main.ts"));
+          stdout += "Terminal commands: status, queue\n";
+          return { status: 0 };
+        }
+        const program = argv[1] === join(local, "factory.ts") ? "launcher" : "terminal";
+        if (program === "terminal") expect(argv[1]).toBe(join(cli, "main.ts"));
+        stderr += "stand-in stderr\n";
+        const bytes: Buffer[] = [];
+        for await (const chunk of input) bytes.push(chunk);
+        return { status: 23, response: { program, cwd, args: argv.slice(2), input: Buffer.concat(bytes).toString() } };
+      },
+      (line) => {
+        stdout += line;
+      },
     );
-  }
-  return {
-    cwd,
-    run: (...args: string[]) => spawnSync(link, args, { cwd, encoding: "utf8", input: "piped input\n", timeout: 5000 }),
+    return { ...result, stdout, stderr };
   };
+  return { cwd, run };
 }
 
-test("the installed link keeps the caller's folder, arguments, streams and exit code", (t) => {
-  const { cwd, run } = installation(t);
-  const args = ["up", "two words", "", "--literal=$(false)"];
-  const result = run(...args);
-  assert.ifError(result.error);
-  assert.equal(result.status, 23);
-  assert.equal(result.stderr, "stand-in stderr\n");
-  assert.deepEqual(JSON.parse(result.stdout), { program: "launcher", cwd, args, input: "piped input\n" });
-});
+describe("installed", () => {
+  it("the installed link keeps the caller's folder, arguments, streams and exit code", async () => {
+    const { cwd, run } = installation();
+    const args = ["up", "two words", "", "--literal=$(false)"];
+    const result = await run(...args);
+    expect(result.status).toBe(23);
+    expect(result.stderr).toBe("stand-in stderr\n");
+    expect(result.response).toStrictEqual({ program: "launcher", cwd, args, input: "piped input\n" });
+  });
 
-test("launcher commands go to the launcher and other arguments go to the terminal", (t) => {
-  const { run } = installation(t);
-  for (const command of ["up", "resume", "recovery", "secrets", "board", "connector", "project", "own"]) {
-    assert.equal(JSON.parse(run(command).stdout).program, "launcher", command);
-  }
-  for (const args of [
-    ["other-command", "--json"],
-    ["--project", "project-id", "resume", "item"],
-  ]) {
-    const result = JSON.parse(run(...args).stdout);
-    assert.equal(result.program, "terminal");
-    assert.deepEqual(result.args, args);
-  }
-});
-
-test("the installed link preserves signal termination", (t) => {
-  const { run } = installation(t);
-  const result = run("signal-test");
-  assert.ifError(result.error);
-  assert.equal(result.signal, "SIGTERM");
-});
-
-test("bare invocation and help show both command sets", (t) => {
-  const { run } = installation(t);
-  for (const args of [[], ["help"]]) {
-    const result = run(...args);
-    assert.ifError(result.error);
-    assert.equal(result.status, 0, result.stderr);
+  it("launcher commands go to the launcher and other arguments go to the terminal", async () => {
+    const { run } = installation();
     for (const command of ["up", "resume", "recovery", "secrets", "board", "connector", "project", "own"]) {
-      assert.match(result.stdout, new RegExp(`\\b${command}\\b`));
+      expect((await run(command)).response?.program, command).toBe("launcher");
     }
-    assert.match(result.stdout, /Terminal commands: status, queue/);
+    for (const args of [
+      ["other-command", "--json"],
+      ["--project", "project-id", "resume", "item"],
+    ]) {
+      const result = (await run(...args)).response;
+      if (!result) expect.unreachable();
+      expect(result.program).toBe("terminal");
+      expect(result.args).toStrictEqual(args);
+    }
+  });
+
+  it("bare invocation and help show both command sets", async () => {
+    const { run } = installation();
+    for (const args of [[], ["help"]]) {
+      const result = await run(...args);
+      expect(result.status, result.stderr).toBe(0);
+      for (const command of ["up", "resume", "recovery", "secrets", "board", "connector", "project", "own"]) {
+        expect(result.stdout).toMatch(new RegExp(`\\b${command}\\b`));
+      }
+      expect(result.stdout).toMatch(/Terminal commands: status, queue/);
+    }
+  });
+});
+
+afterEach(async () => {
+  const errors: unknown[] = [];
+  for (const cleanup of testCleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
   }
+  if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
 });

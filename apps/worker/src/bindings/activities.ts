@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { PROVIDERS } from "@acharapakha/factory-connectors/providers";
 import {
   ActivityContractError,
@@ -51,6 +52,7 @@ import {
 } from "@acharapakha/factory-features/ship/activities";
 import { readOwnText, readOwnToolText } from "@acharapakha/factory-platform/own";
 import type { loadPacks } from "@acharapakha/factory-platform/packs";
+import { listOwnSkills } from "@acharapakha/factory-platform/skills";
 import { type ProjectContext, readQuotaAccount, readTogether } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import type { CodeHost } from "@acharapakha/factory-ports/code-host";
@@ -74,7 +76,7 @@ export interface ControlOptions extends Omit<ShippingOptions, "workTypes" | "wri
   readonly reader: StepOptions["reader"];
   readonly build: string;
   readonly helpers?: boolean;
-  /** The user's own folder. Without it no run gets own instructions. */
+  /** The user's own folder. Without it no run gets own instructions or skills. */
   readonly ownRoot?: string | undefined;
   readonly packs: Packs;
   readonly defaults: Parameters<typeof takeSnapshot>[0]["defaults"];
@@ -165,6 +167,10 @@ export function approvalDeps({
 export function controlActivities(options: ControlOptions): readonly ImplementedActivity[] {
   const { context, brokerContext, machineId, build, packs, defaults, files, host, repository, service } = options;
   const { helpers = false, ownRoot, report } = options;
+  const logged = (error: Error) => {
+    report(error.message);
+    throw error;
+  };
   const { catalogue, common, roles, workTypes, shippedPacks } = packs;
   const settings = { context, machineId, workTypes, defaults };
   const snapshot: AssemblyHost["snapshot"] = (identity, request) => takeSnapshot(settings, identity, request);
@@ -233,15 +239,22 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         readTogether(context, async (read) => {
           const { repository, baseRevision } = (await read.intake(scope.itemId)) ?? {};
           if (!repository || !baseRevision) return undefined;
-          const start = scope.delegation
-            ? await read.runStart(scope.delegation.parentRunId)
-            : await resolver.earlier(scope, read);
+          const item = await read.item(scope.itemId);
+
+          const round = item?.route.findLast((step) => step.round)?.round;
+          const fresh = !scope.delegation && round?.traversalId === scope.traversalId;
+          const start = fresh
+            ? undefined
+            : scope.delegation
+              ? await read.runStart(scope.delegation.parentRunId)
+              : await resolver.earlier(scope, read);
           const continueFrom = await read.continuation(scope.runId);
-          const earlier =
-            start || continueFrom || scope.delegation ? undefined : await resolver.clashed(scope.itemId, read);
+          const head = fresh && round.headRevision;
+          const earlier = head && !continueFrom ? await resolver.carry(scope.itemId, head, read) : undefined;
+          if (head && !continueFrom && !earlier) throw new Error("The earlier change is unavailable");
           return {
             repository,
-            baseRevision,
+            baseRevision: round?.baseRevision ?? baseRevision,
             ...(start && { start }),
             ...(continueFrom && { continueFrom }),
             ...(earlier && { earlier }),
@@ -259,7 +272,9 @@ export function controlActivities(options: ControlOptions): readonly Implemented
             throw error;
           }
         },
+        ownSkills: (denied) => listOwnSkills(pathToFileURL(join(ownRoot, "skills")), denied).catch(logged),
       }),
+      report,
       artifacts: files,
     }),
     ...listed(
@@ -290,6 +305,11 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         hostId: machineId,
         producer: service,
         servingBuild: build,
+        lastChange: resolver.lastChange,
+        refresh: async () => {
+          const result = await options.updateSource();
+          return result.ok ? result.value : undefined;
+        },
         closeApprovals: (itemId) => closeItemApprovals(context, itemId),
         isAccepted: acceptedLookup(context),
         readResult: journalFiles(options).readResult,
@@ -373,6 +393,7 @@ export const calledActivities: readonly ActivityName[] = [
   "pipeline.advanceDelegation.v1",
   "pipeline.assessStage.v1",
   "pipeline.endWait.v1",
+  "pipeline.readRound.v1",
   "pipeline.recordTransition.v1",
   "pipeline.startWait.v1",
   "pipeline.takeTurn.v1",

@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
   validateCommonPackDefaults,
@@ -12,7 +12,8 @@ const pack = (path: string): unknown => parse(readFileSync(new URL(`../../../pac
 const common = pack("pack-core/defaults/common.yaml");
 const preset = pack("pack-core/policy/presets/supervised.yaml");
 const entry = pack("pack-ticket/work-types/ticket-first.yaml");
-assert.ok(validateCommonPackDefaults(common) && validatePolicyPreset(preset) && validateWorkTypePackEntry(entry));
+if (!(validateCommonPackDefaults(common) && validatePolicyPreset(preset) && validateWorkTypePackEntry(entry)))
+  expect.unreachable();
 /** A shipped work type. */
 export const ticket = entry;
 const disabled = { adapter: "disabled", image: "disabled" };

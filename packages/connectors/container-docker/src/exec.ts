@@ -17,6 +17,7 @@ export interface ExecRun {
   /** Whether the daemon had already recorded a memory kill before this exec. */
   readonly oomBefore: boolean;
   readonly stream: (options: ExecStreamOptions) => Promise<Outcome<number>>;
+  readonly sleep: (ms: number) => Promise<void>;
   readonly oomKilled: () => Promise<Outcome<boolean>>;
   /** Whether the daemon confirms that this exec has ended. */
   readonly ended: () => Promise<boolean>;
@@ -102,7 +103,7 @@ export function startExec(run: ExecRun): ExecHandle {
     let killed = await run.oomKilled();
     if (killed.ok && !killed.value) {
       // The daemon can record a memory kill shortly after the exec has ended.
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await run.sleep(500);
       killed = await run.oomKilled();
     }
     return killed.ok ? ok({ exitCode: exit.value, oomKilledDuringExec: killed.value }) : killed;

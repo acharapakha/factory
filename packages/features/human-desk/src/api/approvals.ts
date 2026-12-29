@@ -69,7 +69,10 @@ export type ApprovalProblem =
   | "POLICY_STORE_UNAVAILABLE";
 type Answer<T> = Promise<Result<T, ApprovalProblem>>;
 
+const approvalStore = { isOwner, readApproval, readTogether };
+
 export interface ApprovalApiDeps {
+  readonly store?: typeof approvalStore;
   /** Opens a project, or `_instance`, exactly as far as this caller may. */
   resolve(principal: ActorRef | ClientPrincipal, ref: string): Promise<Result<ProjectContext, "not_found">>;
   /** The one person who may approve everything. Nobody else can, whatever they may open. */
@@ -272,11 +275,12 @@ function entryOf(stored: StoredApproval, view: ApprovalView): DeskEntry {
 }
 
 export function approvalApi(deps: ApprovalApiDeps) {
+  const store = deps.store ?? approvalStore;
   const cardOf = async (ctx: ProjectContext, stored: StoredApproval) => {
     // The same conditions as for the approval itself.
     const programs =
       deps.passthrough(ctx.projectId) && !deps.approvalCode(ctx.projectId) && (await isProjectActive(ctx));
-    return card(ctx, stored, programs, deps.criticalPaths(ctx.projectId));
+    return store.readTogether(ctx, (read) => card(read, stored, programs, deps.criticalPaths(ctx.projectId)));
   };
   const roleOfCaller = ({ principal, projectId }: Caller) => roleOf(principal, deps.owner, deps.passthrough(projectId));
 
@@ -294,7 +298,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
     if (pending && principal.actor.via === "publication-rule") return null;
     return (
       pending
-        ? await readTogether(ctx, (read) => programOffer(read, stored, deps.criticalPaths(ctx.projectId)))
+        ? await store.readTogether(ctx, (read) => programOffer(read, stored, deps.criticalPaths(ctx.projectId)))
         : programMayWithdraw(principal, stored.approver)
     )
       ? role
@@ -330,12 +334,12 @@ export function approvalApi(deps: ApprovalApiDeps) {
     if (!owner && roleOfCaller(caller) !== "program") return null;
     const project = await deps.resolve(principal, projectId);
     // Owning the installation is not enough. A plain member of a project decides nothing in it.
-    if (!project.ok || (owner && !isOwner(project.value))) return null;
+    if (!project.ok || (owner && !store.isOwner(project.value))) return null;
     return withCard(project.value, owner, approvalId);
   }
 
   async function withCard(ctx: ProjectContext, owner: ProjectContext | null, approvalId: string) {
-    const stored = await readApproval(ctx, approvalId);
+    const stored = await store.readApproval(ctx, approvalId);
     // Without evidence there is no card. An approval inside a run has no receiver for its answer yet.
     return stored?.waiter.kind === "item" && stored.bundle ? { ctx, owner, stored } : null;
   }
@@ -344,7 +348,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
   const mayAskReturns = async ({ ctx, owner, stored }: NonNullable<Awaited<ReturnType<typeof open>>>) =>
     owner !== null ||
     (!deps.approvalCode(ctx.projectId) &&
-      (await readTogether(ctx, (read) => programMay(deps.criticalPaths(ctx.projectId))(read, stored))));
+      (await store.readTogether(ctx, (read) => programMay(deps.criticalPaths(ctx.projectId))(read, stored))));
 
   /** `open` for a read. A chat of the owner gets no further than this, and only while the owner owns the installation. */
   async function openToRead(caller: Caller, approvalId: string) {
@@ -496,7 +500,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         if (after === null || snapshotId !== undefined) return err("cursor_expired");
         const role = roleOfCaller(caller);
         // The owner answers only with the owner's right on the project and on the installation.
-        const asked = role === "owner" && !(isOwner(ctx) && (await ownerScope(caller))) ? null : role;
+        const asked = role === "owner" && !(store.isOwner(ctx) && (await ownerScope(caller))) ? null : role;
         const takenAt = Date.now();
         const found = await listApprovals(ctx, {
           open: state === "open",
@@ -583,7 +587,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const found = await openToRead(caller, approvalId);
         if (!found) return err("access_denied");
         const { ctx, stored } = found;
-        const mark = await readTogether(ctx, (read) => markOf(read, stored));
+        const mark = await store.readTogether(ctx, (read) => markOf(read, stored));
         return ok({ projectId: caller.projectId, approvalId, scopeDigest: stored.state.scope.scopeDigest, ...mark });
       }),
 
@@ -610,7 +614,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const checked = payload.checked?.slice();
         const mayApprove = programDecision(checked, deps.criticalPaths(ctx.projectId));
         const { request, identity, resultingRef } = commandOf(caller, DECIDE, approvalId, command);
-        const may = owner || (await readTogether(ctx, async (read) => Boolean(await mayApprove(read, stored))));
+        const may = owner || (await store.readTogether(ctx, async (read) => Boolean(await mayApprove(read, stored))));
         if (!may && !(await answeredBefore(ctx, request))) return err("access_denied");
         await command.check?.();
         // A repeated command gets its first answer and spends no second code.
@@ -699,7 +703,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const found = await open(caller, approvalId);
         if (!found || !(await mayAskReturns(found))) return err("access_denied");
         const { ctx, stored } = found;
-        const returns = await readTogether(ctx, (read) => returnsOf(read, stored));
+        const returns = await store.readTogether(ctx, (read) => returnsOf(read, stored));
         return ok({ projectId: caller.projectId, approvalId, scopeDigest: stored.state.scope.scopeDigest, ...returns });
       }),
 

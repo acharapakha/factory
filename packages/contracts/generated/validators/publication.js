@@ -1,6 +1,6 @@
 import * as req0__ns from "ajv/dist/runtime/equal.js";
 
-const req0 = req0__ns.default ?? req0__ns;
+const req0 = typeof req0__ns.default === "function" ? req0__ns : (req0__ns.default ?? req0__ns);
 ("use strict");
 export const validatePublication = validate20;
 const schema31 = {

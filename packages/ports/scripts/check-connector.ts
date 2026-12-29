@@ -3,87 +3,80 @@
 // The script starts itself again with `--permission` and an empty environment, and runs the suite there.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, realpathSync } from "node:fs";
-import { basename, join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { type OpenWorkSource, workSourceConformance } from "../src/work-source/conformance.ts";
-import { type OpenRuntime, workerRuntimeConformance } from "../src/worker-runtime/conformance.ts";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { type OpenWorkSource, workSourceCases } from "../src/conformance/work-source.ts";
+import { type OpenRuntime, workerRuntimeCases } from "../src/conformance/worker-runtime.ts";
 import type { RuntimeValues } from "../src/worker-runtime/index.ts";
+import { checkExport, lockOptions } from "./connector-policy.ts";
 
-const SUITES = new Map<string, (label: string, open: unknown) => void>([
-  ["work-source", (label, open) => workSourceConformance(label, open as OpenWorkSource)],
-  ["worker-runtime", (label, open) => workerRuntimeConformance(label, open as OpenRuntime<RuntimeValues>)],
+const SUITES = new Map<string, (open: unknown) => readonly { name: string; run: () => Promise<void> }[]>([
+  ["work-source", (open) => workSourceCases(open as OpenWorkSource)],
+  ["worker-runtime", (open) => workerRuntimeCases(open as OpenRuntime<RuntimeValues>, 15_000)],
 ]);
+const SCRIPT = fileURLToPath(import.meta.url);
 
-function refuse(message: string): never {
-  console.error(message);
-  process.exit(1);
+type ConnectorModule = { connector?: unknown; open?: unknown };
+interface CheckOptions {
+  readonly canStart?: boolean;
+  readonly writeError?: (message: string) => void;
+  readonly run?: (lock: ReturnType<typeof lockOptions>) => number | null | Promise<number | null>;
+  readonly load?: (file: string) => Promise<ConnectorModule>;
 }
 
-const [kind = "", folder = "", locked] = process.argv.slice(2);
-const suite = SUITES.get(kind);
-if (suite === undefined || folder === "") {
-  refuse(`Usage: check-connector.ts <kind> <folder>. The known kinds are: ${[...SUITES.keys()].join(", ")}.`);
-}
+export async function checkConnector(
+  [kind = "", folder = "", locked]: readonly string[],
+  {
+    canStart = process.permission?.has("child") !== false,
+    writeError = console.error,
+    run = ({ args, cwd, env }) => spawnSync(process.execPath, args, { cwd, env, stdio: "inherit" }).status,
+    load = (file) => import(pathToFileURL(file).href),
+  }: CheckOptions = {},
+): Promise<number> {
+  const fail = (message: string): number => {
+    writeError(message);
+    return 1;
+  };
 
-// Only this script passes `--locked`. A caller's own `--permission` doesn't make this the locked process.
-if (locked !== "--locked") {
-  if (process.permission?.has("child") === false) {
-    refuse("Node's permissions don't let this script start its locked process.");
+  const suite = SUITES.get(kind);
+  if (suite === undefined || folder === "") {
+    return fail(`Usage: check-connector.ts <kind> <folder>. The known kinds are: ${[...SUITES.keys()].join(", ")}.`);
   }
-  if (!existsSync(join(folder, "conformance.ts"))) refuse(`There is no conformance.ts in ${folder}.`);
-  const real = realpathSync(folder);
-  const readable = [real, join(import.meta.dirname, "..")];
-  // Node reads a `*` in a permission path as a wildcard, even where it is part of a name.
-  const wildcard = readable.find((path) => path.includes("*"));
-  if (wildcard !== undefined) refuse(`${wildcard} can't be locked: Node's permissions read its * as a wildcard.`);
-  const entries = readdirSync(real, { recursive: true, withFileTypes: true });
-  const modules = entries.find((entry) => entry.name === "node_modules");
-  if (modules !== undefined) {
-    refuse(`${join(modules.parentPath, modules.name)} can't be there: a connector uses only Node's own modules.`);
+
+  try {
+    // Only this script passes `--locked`. A caller's own `--permission` doesn't make this the locked process.
+    if (locked !== "--locked") return (await run(lockOptions(folder, kind, SCRIPT, canStart))) === 0 ? 0 : 1;
+
+    const loadModule = async (file: string) => {
+      try {
+        return await load(file);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`Could not load ${file}: ${message.replace(/\s*[\r\n]\s*/g, " ")}`);
+      }
+    };
+    if (kind === "work-source") {
+      const { connector } = await loadModule(join(folder, "index.ts"));
+      checkExport(folder, connector);
+    }
+    const file = join(folder, "conformance.ts");
+    const { open } = await loadModule(file);
+    if (typeof open !== "function") return fail(`${file} exports no function \`open\`.`);
+
+    let status = 0;
+    for (const { name, run: runCase } of suite(open)) {
+      try {
+        await runCase();
+      } catch (error) {
+        status = fail(`${name} ${error instanceof Error ? error.message : "failed"}`);
+      }
+    }
+    return status;
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : String(error));
   }
-  // The lock follows a symbolic link out of the folders it allows.
-  const link = entries.find((entry) => entry.isSymbolicLink());
-  if (link !== undefined) {
-    refuse(`${join(link.parentPath, link.name)} is a symbolic link. A connector's folder can't hold one.`);
-  }
-  const locked = spawnSync(
-    process.execPath,
-    [
-      "--permission",
-      ...readable.map((path) => `--allow-fs-read=${path}`),
-      import.meta.filename,
-      kind,
-      real,
-      "--locked",
-    ],
-    { cwd: real, env: {}, stdio: "inherit" },
-  );
-  process.exit(locked.status === 0 ? 0 : 1);
 }
 
-async function load(file: string): Promise<{ connector?: unknown; open?: unknown }> {
-  return import(pathToFileURL(file).href).catch((error: unknown) => {
-    const message = error instanceof Error ? error.message : String(error);
-    refuse(`Could not load ${file}: ${message.replace(/\s*[\r\n]\s*/g, " ")}`);
-  });
+if (import.meta.main) {
+  process.exitCode = await checkConnector(process.argv.slice(2));
 }
-
-if (kind === "work-source") {
-  const entry = join(folder, "index.ts");
-  const { connector } = await load(entry);
-  const fields =
-    typeof connector === "object" && connector !== null && Object.getPrototypeOf(connector) === Object.prototype
-      ? Object.getOwnPropertyDescriptors(connector)
-      : undefined;
-  const id: unknown = fields?.id?.value;
-  if (typeof id !== "string" || typeof fields?.title?.value !== "string" || typeof fields?.open?.value !== "function") {
-    refuse(`${entry} must export a plain object \`connector\` with id, title and open.`);
-  }
-  if (id !== basename(folder)) refuse(`${entry} must use the folder name as its connector id.`);
-}
-
-const file = join(folder, "conformance.ts");
-const { open } = await load(file);
-if (typeof open !== "function") refuse(`${file} exports no function \`open\`.`);
-suite(kind, open);

@@ -1,14 +1,7 @@
-import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { once } from "node:events";
+import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { type TestContext, test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { factoryEnvironment } from "./terminal-fixture.ts";
+import { cli, clock, closeCliFixtures, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
-const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
 const OPERATIONS = ["ListWork", "GetWriterConversation", "GetInbox", "ListHumanSteps"];
@@ -38,10 +31,10 @@ function approvalPage() {
 /** What one read of the inbox gets. The last one holds for every later read. */
 type Look = "empty" | "approval" | "lost";
 
-async function factory(t: TestContext, looks: readonly Look[], operations: readonly string[] = OPERATIONS) {
+async function factory(looks: readonly Look[], operations: readonly string[] = OPERATIONS) {
   let inboxReads = 0;
   let requests = 0;
-  const server = createServer((request, response) => {
+  const baseUrl = fakeApi((request, response) => {
     requests++;
     const { pathname } = new URL(request.url ?? "", "http://localhost");
     const send = (body: unknown) =>
@@ -60,81 +53,88 @@ async function factory(t: TestContext, looks: readonly Look[], operations: reado
     }
     return response.writeHead(404).end();
   });
-  t.after(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const env = await factoryEnvironment(t, `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+
+  const env = await factoryEnvironment(baseUrl);
+  const timer = clock();
   return {
-    run: (...args: string[]) =>
-      new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
-        execFile(process.execPath, [MAIN, "waiting", ...args], { env, timeout: 40_000 }, (error, stdout, stderr) =>
-          resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
-        );
-      }),
+    elapsed: timer.now,
+    run: (...args: string[]) => cli(env, ["waiting", ...args], undefined, timer),
     inboxReads: () => inboxReads,
     requests: () => requests,
   };
 }
 
-test("the wait ends at the look that finds something, with the answer of waiting", async (t) => {
-  const { run, inboxReads } = await factory(t, ["empty", "approval"]);
-  const waited = await run("--wait", "60");
-  assert.equal(waited.status, 0, waited.stderr);
-  assert.equal(inboxReads(), 2);
-  assert.match(waited.stdout, /^Approval /);
-  assert.deepEqual(waited, await run());
-});
+describe("waiting", () => {
+  afterEach(closeCliFixtures);
 
-test("something that waits already ends the wait at the first look", async (t) => {
-  const { run, inboxReads } = await factory(t, ["approval"]);
-  const { status, stdout, stderr } = await run("--wait", "60", "--json");
-  assert.equal(status, 0, stderr);
-  assert.equal(inboxReads(), 1);
-  assert.deepEqual(Object.keys(JSON.parse(stdout)), ["approvals", "questions", "steps", "stopped", "unknown", "more"]);
-});
+  // Why: The answer that wakes the owner must include the pending decision.
+  it("the wait ends at the look that finds something, with the answer of waiting", async () => {
+    const { run, inboxReads } = await factory(["empty", "approval"]);
+    const waited = await run("--wait", "60");
+    expect(waited.status, waited.stderr).toBe(0);
+    expect(inboxReads()).toBe(2);
+    expect(waited.stdout).toMatch(/^Approval /);
+    expect(waited).toStrictEqual(await run());
+  });
 
-test("a wait ends when its time is over", async (t) => {
-  const { run } = await factory(t, ["empty"]);
-  const started = performance.now();
-  assert.deepEqual(await run("--wait", "1"), { status: 0, stdout: "Nothing waits for the owner.\n", stderr: "" });
-  const took = performance.now() - started;
-  assert.ok(took >= 1000 && took < 8000, `took ${took} ms`);
-});
+  // Why: An existing decision deserves an immediate response.
+  it("something that waits already ends the wait at the first look", async () => {
+    const { run, inboxReads } = await factory(["approval"]);
+    const { status, stdout, stderr } = await run("--wait", "60", "--json");
+    expect(status, stderr).toBe(0);
+    expect(inboxReads()).toBe(1);
+    expect(Object.keys(JSON.parse(stdout))).toStrictEqual([
+      "approvals",
+      "questions",
+      "steps",
+      "stopped",
+      "unknown",
+      "more",
+    ]);
+  });
 
-// Why: the factory is restarted for an update while somebody waits for it.
-test("a connection lost after an answer doesn't end the wait", async (t) => {
-  const { run, inboxReads } = await factory(t, ["empty", "lost", "approval"]);
-  const { status, stdout, stderr } = await run("--wait", "60");
-  assert.equal(status, 0, stderr);
-  assert.match(stdout, /^Approval /);
-  assert.equal(inboxReads(), 3);
-});
+  // Why: An empty wait must take one final look at the deadline.
+  it("a wait ends when its time is over", async () => {
+    const { elapsed, inboxReads, run } = await factory(["empty"]);
+    expect(await run("--wait", "1")).toStrictEqual({ status: 0, stdout: "Nothing waits for the owner.\n", stderr: "" });
+    expect(inboxReads()).toBe(2);
+    expect(elapsed()).toBe(1000);
+  });
 
-test("a connection lost at the first look ends the wait", async (t) => {
-  const { run, inboxReads } = await factory(t, ["lost"]);
-  const { status, stdout, stderr } = await run("--wait", "60", "--json");
-  assert.deepEqual({ status, stdout }, { status: 1, stdout: "" });
-  assert.equal(JSON.parse(stderr).code, "request_failed");
-  assert.equal(inboxReads(), 1);
-});
+  // Why: the factory is restarted for an update while somebody waits for it.
+  it("a connection lost after an answer doesn't end the wait", async () => {
+    const { run, inboxReads } = await factory(["empty", "lost", "approval"]);
+    const { status, stdout, stderr } = await run("--wait", "60");
+    expect(status, stderr).toBe(0);
+    expect(stdout).toMatch(/^Approval /);
+    expect(inboxReads()).toBe(3);
+  });
 
-// Why: silence must never look like "nothing waits".
-test("a part that can't be read ends the wait at the first look", async (t) => {
-  const operations = OPERATIONS.filter((operation) => operation !== "ListHumanSteps");
-  const { run, inboxReads } = await factory(t, ["empty"], operations);
-  const answer = { status: 0, stdout: "Unknown, because it can't be read: steps.\n", stderr: "" };
-  assert.deepEqual(await run("--wait", "60"), answer);
-  assert.equal(inboxReads(), 1);
-});
+  // Why: Without a first answer there is no evidence that the factory was reachable.
+  it("a connection lost at the first look ends the wait", async () => {
+    const { run, inboxReads } = await factory(["lost"]);
+    const { status, stdout, stderr } = await run("--wait", "60", "--json");
+    expect({ status, stdout }).toStrictEqual({ status: 1, stdout: "" });
+    expect(JSON.parse(stderr).code).toBe("request_failed");
+    expect(inboxReads()).toBe(1);
+  });
 
-test("a wait that is no whole number from 1 to 86400 is wrong usage and asks nothing", async (t) => {
-  const { run, requests } = await factory(t, ["empty"]);
-  for (const value of ["0", "-1", "1.5", "soon", "86401"]) {
-    const { status, stdout } = await run("--wait", value);
-    assert.deepEqual({ value, status, stdout }, { value, status: 2, stdout: "" });
-  }
-  assert.equal(requests(), 0);
+  // Why: silence must never look like "nothing waits".
+  it("a part that can't be read ends the wait at the first look", async () => {
+    const operations = OPERATIONS.filter((operation) => operation !== "ListHumanSteps");
+    const { run, inboxReads } = await factory(["empty"], operations);
+    const answer = { status: 0, stdout: "Unknown, because it can't be read: steps.\n", stderr: "" };
+    expect(await run("--wait", "60")).toStrictEqual(answer);
+    expect(inboxReads()).toBe(1);
+  });
+
+  // Why: Out-of-range waits must fail before discovery.
+  it("a wait that is no whole number from 1 to 86400 is wrong usage and asks nothing", async () => {
+    const { run, requests } = await factory(["empty"]);
+    for (const value of ["0", "-1", "1.5", "soon", "86401"]) {
+      const { status, stdout } = await run("--wait", value);
+      expect({ value, status, stdout }).toStrictEqual({ value, status: 2, stdout: "" });
+    }
+    expect(requests()).toBe(0);
+  });
 });

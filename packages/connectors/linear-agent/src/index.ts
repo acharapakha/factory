@@ -56,6 +56,7 @@ export {
   createTickets,
   type PlannedText,
 } from "./create.ts";
+export { gateCommand } from "./gate.ts";
 export { type ChangedTicket, type OrderTicketsInput, type OrderTicketsResult, orderTickets } from "./order.ts";
 export { type PublishPlanInput, type PublishPlanResult, publishPlan } from "./plan.ts";
 export type { AgentCommand, AgentProcess, AgentReply } from "./process.ts";

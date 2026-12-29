@@ -94,7 +94,11 @@ async function failedCases(kind: string, folder: string): Promise<string[]> {
   return (cases.length ? cases : [stderr || "It ended without a result."]).map(plain);
 }
 
+type RunGit = Parameters<typeof findOwnConnector>[3];
+
 async function acceptConnector(
+  git: RunGit,
+  check: typeof failedCases,
   name: string,
   home: string,
   input: Terminal<NodeJS.ReadableStream>,
@@ -106,12 +110,12 @@ async function acceptConnector(
   // The checker compares the connector ID to the basename, and imports relative to its files.
   const copy = join(temporary, name);
   try {
-    const found = await findOwnConnector(root, name, copy);
+    const found = await findOwnConnector(root, name, copy, git);
     if (!found) throw missing(home);
     const { connectorKind: kind, digest, why } = found;
     const folder = join(root, "connectors", name);
     if (!kind) throw new Error(`${folder}/connector.yaml needs the line kind: work-source or kind: worker-runtime.`);
-    const failed = await failedCases(kind, copy);
+    const failed = await check(kind, copy);
     if (failed.length)
       throw new Error([`The check of ${name} failed, so it can't be accepted:`, ...failed].join("\n  "));
     const files = readdirSync(copy, { recursive: true, withFileTypes: true })
@@ -130,7 +134,7 @@ async function acceptConnector(
     output.write(`${about.join("\n")}\n`);
     const answer = await askLine("Type yes to accept it: ", input, output, true);
     if (answer?.trim() !== "yes") throw new Error("There was no yes, so nothing was stored.");
-    if (!(await acceptOwn(root, name, digest)))
+    if (!(await acceptOwn(root, name, digest, "connector", git)))
       throw new Error("A file of the connector changed after the check, so nothing was stored.");
     return `Accepted the connector ${name}.`;
   } finally {
@@ -139,6 +143,7 @@ async function acceptConnector(
 }
 
 async function acceptTool(
+  git: RunGit,
   name: string,
   home: string,
   input: Terminal<NodeJS.ReadableStream>,
@@ -146,7 +151,7 @@ async function acceptTool(
 ): Promise<string> {
   if (!input.isTTY || !output.isTTY) throw new Error("This command needs a terminal, so that only you can say yes.");
   const root = join(home, "own");
-  const tool = await findOwnTool(root, name);
+  const tool = await findOwnTool(root, name, git);
   if (!tool) throw new Error("There is no own tool of this name to accept.");
   const about = [
     `Tool: ${tool.name}`,
@@ -158,7 +163,7 @@ async function acceptTool(
   output.write(`${about.join("\n")}\n`);
   if ((await askLine("Type yes to accept it: ", input, output, true))?.trim() !== "yes")
     throw new Error("There was no yes, so nothing was stored.");
-  if (!(await acceptOwn(root, name, tool.digest, "tool")))
+  if (!(await acceptOwn(root, name, tool.digest, "tool", git)))
     throw new Error("A file of the tool changed before acceptance, so nothing was stored.");
   return `Accepted the tool ${name}.`;
 }
@@ -168,10 +173,12 @@ export async function ownCommand(
   home: string,
   input: Terminal<NodeJS.ReadableStream> = process.stdin,
   output: Terminal<NodeJS.WritableStream> = process.stdout,
+  check: typeof failedCases = failedCases,
+  git?: RunGit,
 ): Promise<string> {
   const [what, connector = "", name = ""] = args;
-  if (what === "accept" && args.length === 2) return acceptConnector(connector, home, input, output);
-  if (what === "accept" && connector === "tool" && args.length === 3) return acceptTool(name, home, input, output);
+  if (what === "accept" && args.length === 2) return acceptConnector(git, check, connector, home, input, output);
+  if (what === "accept" && connector === "tool" && args.length === 3) return acceptTool(git, name, home, input, output);
   // No message repeats what was given: somebody may have put the value there.
   if (what !== "secret" || args.length !== 3)
     throw new Error(

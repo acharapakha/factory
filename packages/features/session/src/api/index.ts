@@ -28,10 +28,12 @@ export { type HostQuestions, profileCheck, type StoredPolicy } from "../question
 export { activityBuffer, readRunActivity } from "./activity.ts";
 export { outputBuffer, readAgentReport, readRunOutput } from "./output.ts";
 export {
+  quoteRetroData,
   type RetroItem,
   type RetroNumbers,
   readRetroNumbers,
   readRetroObjective,
+  readSuggestionWork,
   retroNumbers,
   retroObjective,
   retroSuggestions,

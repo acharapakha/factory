@@ -170,13 +170,14 @@ export async function firstProject(
   env: NodeJS.ProcessEnv,
   checkout: string,
   connectors = CONNECTORS,
+  system = { run: ask, terminal: process.stdin.isTTY && process.stdout.isTTY, say: console.log },
 ): Promise<string | undefined> {
-  console.log("There is no project yet. Looking at what this machine has. That can take a minute.");
+  system.say("There is no project yet. Looking at what this machine has. That can take a minute.");
   const own = relative(checkout, process.cwd());
   const inFactory = own !== ".." && !own.startsWith(`..${sep}`);
   const remote = ["-C", process.cwd(), "remote", "get-url", "origin"];
-  const origin = inFactory ? undefined : await ask("git", remote, pick(env, PLAIN));
-  const terminal = process.stdin.isTTY && process.stdout.isTTY;
+  const origin = inFactory ? undefined : await system.run("git", remote, pick(env, PLAIN));
+  const { terminal } = system;
   const found = await findSetUp(connectors, {
     env,
     data: at.data,
@@ -186,7 +187,7 @@ export async function firstProject(
   });
   const file = join(at.home, "project.yaml");
   if ("missing" in found) {
-    if (!terminal) console.log(JSON.stringify(found));
+    if (!terminal) system.say(JSON.stringify(found));
     const questions = found.choose.map(({ question }) => `${question} Run this in a terminal to choose.`);
     return [`There is no project file ${file} yet.`, ...found.missing, ...questions].join("\n    ");
   }
@@ -198,11 +199,11 @@ export async function firstProject(
   const starts = found.automatic
     ? "Starts: ready tickets start by themselves, one at a time."
     : `Starts: no ticket starts by itself. To change that, run: factory ${automaticStarts(projectId).join(" ")}`;
-  console.log([...found.lines, starts, `These settings are in ${file}.`, ""].join("\n"));
+  system.say([...found.lines, starts, `These settings are in ${file}.`, ""].join("\n"));
 }
 
 /** Once the factory runs. Only a project that the first setup made has the note, so every other one keeps its mode. */
-export async function startTickets(at: Places, env: NodeJS.ProcessEnv, checkout: string) {
+export async function startTickets(at: Places, env: NodeJS.ProcessEnv, checkout: string, run: typeof ask = ask) {
   if (!existsSync(startsLater(at))) return;
   const text = readFileSync(startsLater(at), "utf8");
   const projectId = /^projectId: (\S+)$/m.exec(text)?.[1];
@@ -218,7 +219,7 @@ export async function startTickets(at: Places, env: NodeJS.ProcessEnv, checkout:
   }
   const command = automaticStarts(projectId);
   const settings = pick(env, [...PLAIN, "FACTORY_HOME"]);
-  const done = await ask(process.execPath, [join(checkout, "apps/cli/src/main.ts"), ...command], settings);
+  const done = await run(process.execPath, [join(checkout, "apps/cli/src/main.ts"), ...command], settings);
   if (done === undefined) return `Ready tickets don't start by themselves yet. Run: factory ${command.join(" ")}`;
   rmSync(startsLater(at), { force: true });
 }

@@ -47,7 +47,7 @@ async function download(url: string, headers: Record<string, string>, pause: num
     }
     if (final || end.aborted || attempt === 4)
       throw new Error(`Cannot read the last client release: ${problem} from ${url}`);
-    await sleep(pause * attempt);
+    if (pause > 0) await sleep(pause * attempt);
   }
 }
 
@@ -80,14 +80,22 @@ export async function newestRelease(pause = 3000, end = AbortSignal.timeout(60_0
  * The package released last, unpacked into the empty `folder`. Undefined before the first release. CI names a file in
  * CLIENT_ARCHIVE that it keeps for the next runs. Kept or downloaded, it has to match the checksum of the release.
  */
-export async function lastReleased(folder: string, pause = 3000, limit = 120_000): Promise<string | undefined> {
+export async function lastReleased(
+  folder: string,
+  pause = 3000,
+  limit = 120_000,
+  extract: (file: string, folder: string) => void | Promise<void> = (file, folder) => {
+    execFileSync("tar", ["-xzf", file, "-C", folder]);
+  },
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string | undefined> {
   // For all requests together. The job in CI has five minutes.
   const end = AbortSignal.timeout(limit);
   const newest = await newestRelease(pause, end);
   if (!newest) return undefined;
   const name = `factory-client-${newest.version}.tgz`;
   const digest = newest.release.assets.find((asset) => asset.name === name)?.digest;
-  const { CLIENT_ARCHIVE: kept } = process.env;
+  const { CLIENT_ARCHIVE: kept } = env;
   const fits = (data: Buffer) => `sha256:${createHash("sha256").update(data).digest("hex")}` === digest;
   let file = kept && existsSync(kept) ? readFileSync(kept) : undefined;
   if (!file || !fits(file)) {
@@ -97,7 +105,7 @@ export async function lastReleased(folder: string, pause = 3000, limit = 120_000
     if (kept) writeFileSync(kept, file);
   }
   writeFileSync(join(folder, name), file);
-  execFileSync("tar", ["-xzf", join(folder, name), "-C", folder]);
+  await extract(join(folder, name), folder);
   return join(folder, "package");
 }
 

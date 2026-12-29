@@ -16,7 +16,11 @@ Purpose: The factory command: a registry of verbs with safe terminal output.
 
 ## Boundary
 
-The command-line client. It owns startup, command registration, terminal input and output and exit codes, never business rules or server state. Of the workspace it may import only the generated client (`contracts/sdk`), the HTTP operation metadata (`contracts/operations`) and shared text (`contracts/words`). It can also use Node built-ins and declared packages.
+The command-line client.
+It owns startup, command registration, terminal input and output and exit codes, never business rules or server state.
+Of the workspace it may import the generated client (`contracts/sdk`), the HTTP operation metadata (`contracts/operations`) and shared text (`contracts/words`).
+Its tests may also import the process testkit.
+It can also use Node built-ins and declared packages.
 
 A token is never read from the command line. The registry escapes control codes in all command output. The separate read-only viewer draws activity on the terminal during attach.
 
@@ -86,7 +90,9 @@ A token is never read from the command line. The registry escapes control codes 
   The server authorizes each operation.
   The tools `factory_own_list`, `factory_own_add` and `factory_own_undo` are the exception to the check for a chat's login: the server takes only the owner's login for them, so they send whatever login the file holds.
   Every other tool still refuses the owner's login.
-- `.`: `createRegistry()`, where each feature of the app adds its verbs, and the types a verb uses. A verb gets its input and the named project from the registry and returns its outcome; it never writes to a stream.
+- `.` exports `createRegistry(env?)`, where each feature of the app adds its verbs, and the types a verb uses.
+  The registry and the login bindings use the process environment unless the caller supplies one.
+  A verb gets its input and the named project from the registry and returns its outcome without writing to a stream.
 
 ## State
 

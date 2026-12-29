@@ -1,17 +1,15 @@
-// Black-box tests for the enum-to-machine check through the contracts CLI.
+// Black-box tests for the enum-to-machine check through the machine check.
 // Each test copies only the mapped schemas and machine files into a temporary tree so the real
 // package stays untouched.
 
-import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { describe, expect, it } from "bun:test";
 import { cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { test } from "node:test";
+import { machinesCheck } from "../scripts/machines.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
 const PACKAGES = resolve(PACKAGE, "..");
-const CLI = join(PACKAGE, "scripts", "cli.ts");
 
 const MAPPED_SCHEMAS = [
   "effects/ReceiptState.schema.yaml",
@@ -44,7 +42,7 @@ function findMachineSource(filename: string): string {
   return join(PACKAGES, found);
 }
 
-function findingsOf(args: readonly string[]): {
+function findingsOf(root: string): {
   readonly code: number | null;
   readonly findings: readonly {
     readonly check: string;
@@ -53,10 +51,8 @@ function findingsOf(args: readonly string[]): {
     readonly what: string;
   }[];
 } {
-  const r = spawnSync(process.execPath, [CLI, ...args, "--json"], { encoding: "utf8" });
-  assert.equal(r.stderr, "", `unexpected stderr: ${r.stderr}`);
-  const parsed: { findings: { check: string; rule: string; file: string; what: string }[] } = JSON.parse(r.stdout);
-  return { code: r.status, findings: parsed.findings };
+  const findings = machinesCheck(root);
+  return { code: findings.length ? 1 : 0, findings };
 }
 
 function withMachinesTree(body: (dir: string) => void): void {
@@ -77,87 +73,91 @@ function withMachinesTree(body: (dir: string) => void): void {
   }
 }
 
-// Why: the real package's state enums must agree with the repo's authoritative machine files.
-test("machines check passes on this package with no findings", () => {
-  const r = findingsOf(["check", "--only", "machines"]);
-  assert.equal(r.code, 0);
-  assert.deepEqual(r.findings, []);
-});
-
-// Why: adding an undeclared state to a contract enum must fail the machines check so wire enums
-// cannot drift from the state machine that owns them.
-test("machines check rejects a schema enum that drifts from its machine file", () => {
-  withMachinesTree((dir) => {
-    const schemaPath = join(dir, "schemas", "inventory", "ContractLifecycleState.schema.yaml");
-    const text = readFileSync(schemaPath, "utf8");
-    writeFileSync(schemaPath, text.replace("retired]", "retired, archived]"));
-
-    const r = findingsOf(["check", "--root", dir, "--only", "machines"]);
-    assert.equal(r.code, 1);
-    assert.equal(r.findings.length, 1);
-    assert.equal(r.findings[0]?.check, "machines");
-    assert.equal(r.findings[0]?.rule, "state-mismatch");
-    assert.match(r.findings[0]?.what ?? "", /archived/);
+describe("machines", () => {
+  // Why: the real package's state enums must agree with the repo's authoritative machine files.
+  it("machines check passes on this package with no findings", () => {
+    const r = findingsOf(PACKAGE);
+    expect(r.code).toBe(0);
+    expect(r.findings).toStrictEqual([]);
   });
-});
 
-// Why: removing a state from a machine file (or adding one to the machine without updating the
-// schema) must fail the machines check.
-test("machines check rejects a machine file whose states diverge from the schema enum", () => {
-  withMachinesTree((dir) => {
-    const machinePath = join(dir, "machines", "contract_lifecycle.machine.json");
-    const machine: { states: string[] } = JSON.parse(readFileSync(machinePath, "utf8"));
-    machine.states.push("zombie");
-    writeFileSync(machinePath, JSON.stringify(machine, null, 2));
+  // Why: adding an undeclared state to a contract enum must fail the machines check so wire enums
+  // cannot drift from the state machine that owns them.
+  it("machines check rejects a schema enum that drifts from its machine file", () => {
+    withMachinesTree((dir) => {
+      const schemaPath = join(dir, "schemas", "inventory", "ContractLifecycleState.schema.yaml");
+      const text = readFileSync(schemaPath, "utf8");
+      writeFileSync(schemaPath, text.replace("retired]", "retired, archived]"));
 
-    const r = findingsOf(["check", "--root", dir, "--only", "machines"]);
-    assert.equal(r.code, 1);
-    assert.equal(r.findings[0]?.rule, "state-mismatch");
-    assert.match(r.findings[0]?.what ?? "", /zombie/);
+      const r = findingsOf(dir);
+      expect(r.code).toBe(1);
+      expect(r.findings.length).toBe(1);
+      expect(r.findings[0]?.check).toBe("machines");
+      expect(r.findings[0]?.rule).toBe("state-mismatch");
+      expect(r.findings[0]?.what ?? "").toMatch(/archived/);
+    });
   });
-});
 
-// Why: a missing machine file must fail closed rather than silently skipping the comparison.
-test("machines check fails closed when a mapped machine file is missing", () => {
-  withMachinesTree((dir) => {
-    rmSync(join(dir, "machines", "contract_lifecycle.machine.json"));
+  // Why: removing a state from a machine file (or adding one to the machine without updating the
+  // schema) must fail the machines check.
+  it("machines check rejects a machine file whose states diverge from the schema enum", () => {
+    withMachinesTree((dir) => {
+      const machinePath = join(dir, "machines", "contract_lifecycle.machine.json");
+      const machine: { states: string[] } = JSON.parse(readFileSync(machinePath, "utf8"));
+      machine.states.push("zombie");
+      writeFileSync(machinePath, JSON.stringify(machine, null, 2));
 
-    const r = findingsOf(["check", "--root", dir, "--only", "machines"]);
-    assert.equal(r.code, 1);
-    assert.equal(r.findings[0]?.check, "machines");
-    assert.equal(r.findings[0]?.rule, "missing-machine");
+      const r = findingsOf(dir);
+      expect(r.code).toBe(1);
+      expect(r.findings[0]?.rule).toBe("state-mismatch");
+      expect(r.findings[0]?.what ?? "").toMatch(/zombie/);
+    });
   });
-});
 
-// Why: renaming or deleting a mapped state schema must fail closed instead of silently dropping
-// its machine drift check.
-test("machines check fails when a mapped schema is missing or renamed", () => {
-  withMachinesTree((dir) => {
-    const schemaPath = join(dir, "schemas", "messaging", "DeliveryState.schema.yaml");
-    const text = readFileSync(schemaPath, "utf8");
-    writeFileSync(schemaPath, text.replace("DeliveryState:1", "DeliveryStateRenamed:1"));
+  // Why: a missing machine file must fail closed rather than silently skipping the comparison.
+  it("machines check fails closed when a mapped machine file is missing", () => {
+    withMachinesTree((dir) => {
+      rmSync(join(dir, "machines", "contract_lifecycle.machine.json"));
 
-    const r = findingsOf(["check", "--root", dir, "--only", "machines"]);
-    assert.equal(r.code, 1);
-    assert.ok(
-      r.findings.some((f) => f.check === "machines" && f.rule === "missing-schema" && f.file.includes("DeliveryState")),
-      `expected missing-schema finding, got ${JSON.stringify(r.findings)}`,
-    );
+      const r = findingsOf(dir);
+      expect(r.code).toBe(1);
+      expect(r.findings[0]?.check).toBe("machines");
+      expect(r.findings[0]?.rule).toBe("missing-machine");
+    });
   });
-});
 
-// Why: marking a state-machine enum open causes the generated validator to accept arbitrary states
-// like "zombie" even when the authored enum list still matches the machine.
-test("machines check rejects a mapped state enum marked open with x-factory-open", () => {
-  withMachinesTree((dir) => {
-    const schemaPath = join(dir, "schemas", "messaging", "TurnState.schema.yaml");
-    writeFileSync(schemaPath, `${readFileSync(schemaPath, "utf8")}x-factory-open: true\n`);
+  // Why: renaming or deleting a mapped state schema must fail closed instead of silently dropping
+  // its machine drift check.
+  it("machines check fails when a mapped schema is missing or renamed", () => {
+    withMachinesTree((dir) => {
+      const schemaPath = join(dir, "schemas", "messaging", "DeliveryState.schema.yaml");
+      const text = readFileSync(schemaPath, "utf8");
+      writeFileSync(schemaPath, text.replace("DeliveryState:1", "DeliveryStateRenamed:1"));
 
-    const r = findingsOf(["check", "--root", dir, "--only", "machines"]);
-    assert.equal(r.code, 1);
-    assert.ok(
-      r.findings.some((f) => f.check === "machines" && f.rule === "open-enum" && f.file.includes("TurnState")),
-      `expected open-enum finding, got ${JSON.stringify(r.findings)}`,
-    );
+      const r = findingsOf(dir);
+      expect(r.code).toBe(1);
+      expect(
+        r.findings.some(
+          (f) => f.check === "machines" && f.rule === "missing-schema" && f.file.includes("DeliveryState"),
+        ),
+        `expected missing-schema finding, got ${JSON.stringify(r.findings)}`,
+      ).toBeTruthy();
+    });
+  });
+
+  // Why: marking a state-machine enum open causes the generated validator to accept arbitrary states
+  // like "zombie" even when the authored enum list still matches the machine.
+  it("machines check rejects a mapped state enum marked open with x-factory-open", () => {
+    withMachinesTree((dir) => {
+      const schemaPath = join(dir, "schemas", "messaging", "TurnState.schema.yaml");
+      writeFileSync(schemaPath, `${readFileSync(schemaPath, "utf8")}x-factory-open: true\n`);
+
+      const r = findingsOf(dir);
+      expect(r.code).toBe(1);
+      expect(
+        r.findings.some((f) => f.check === "machines" && f.rule === "open-enum" && f.file.includes("TurnState")),
+        `expected open-enum finding, got ${JSON.stringify(r.findings)}`,
+      ).toBeTruthy();
+    });
   });
 });

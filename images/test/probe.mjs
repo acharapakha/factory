@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { createSocket } from "node:dgram";
 import { lookup, Resolver } from "node:dns/promises";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 
 const environment = () =>
@@ -235,6 +235,19 @@ process.stdout.write(
             return [m.mountPoint, readdirSync(m.mountPoint).length];
           } catch (error) {
             return [m.mountPoint, `unreadable: ${error.code}`];
+          }
+        }),
+    ),
+    nullDevices: Object.fromEntries(
+      mounts
+        .filter((m) => m.root === "/null")
+        .map((m) => {
+          try {
+            const stat = lstatSync(m.mountPoint, { bigint: true });
+            // Linux encodes major 1, minor 3 as 0x103.
+            return [m.mountPoint, stat.isCharacterDevice() && stat.rdev === 0x103n];
+          } catch {
+            return [m.mountPoint, false];
           }
         }),
     ),

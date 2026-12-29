@@ -1,13 +1,8 @@
-import { parseHosts, parseRunnerConfig, runRunner } from "./bindings/runner.ts";
-import { NoAgent } from "./bindings/session.ts";
+import { startRunner } from "./bindings/runner.ts";
 
-try {
-  const config = parseRunnerConfig(process.env);
-  const settings = parseHosts(process.env, config);
-  const report = (line: string) => process.stderr.write(`${line}\n`);
-  await runRunner(config, settings, report, (line) => process.stdout.write(`${line}\n`));
-} catch (error) {
-  process.stderr.write(`Runner stopped: ${error instanceof Error ? error.message : String(error)}\n`);
-  // Not by exit code alone: a session's listener, or a worker whose server is gone, would keep the process alive.
-  process.exit(error instanceof NoAgent ? 75 : 1);
-}
+await startRunner(process.env, {
+  report: (line) => process.stderr.write(`${line}\n`),
+  ready: (line) => process.stdout.write(`${line}\n`),
+  // An open session listener or a worker whose server is gone may keep the process alive.
+  exit: (code) => process.exit(code),
+});

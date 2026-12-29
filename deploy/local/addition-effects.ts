@@ -106,7 +106,9 @@ export function additionEffects({
   unchanged,
   rehearse,
   say,
+  lookup = inventory,
 }: {
+  lookup?: typeof inventory;
   home: string;
   folder: string;
   jobs: Programs;
@@ -132,7 +134,7 @@ export function additionEffects({
   async function stored(signal: AbortSignal, ticketOf?: string) {
     const { command, ...job } = rehearse(jobs.inventory);
     await sameBuild();
-    return inventory({ ...job, command: ticketOf ? [...command, ticketOf] : command }, signal);
+    return lookup({ ...job, command: ticketOf ? [...command, ticketOf] : command }, signal);
   }
   /** Runs a step as this project's only program, so a stop ends it like every other one. */
   async function step(projectId: string, program: Program, beside = "") {

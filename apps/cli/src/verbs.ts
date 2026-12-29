@@ -1,24 +1,38 @@
 import { admissionVerb } from "./admission.ts";
 import { attachVerb } from "./attach.ts";
-import { settingsVerb } from "./commands.ts";
-import { connectorVerb } from "./connector.ts";
+import { commandVerb, createCommands, settingsVerb } from "./commands.ts";
+import { connectorVerb, type RunSuite } from "./connector.ts";
 import { guideVerb } from "./guide.ts";
-import { commandVerb, createCommands, createRegistry } from "./index.ts";
 import { ownVerb } from "./own.ts";
 import { projectVerb } from "./project.ts";
 import { queueVerb } from "./queue.ts";
+import { emptyRegistry, type Registry } from "./registry.ts";
 import { spendVerb } from "./spend-verb.ts";
 import { terminalVerbs } from "./terminal-commands.ts";
 import { waitingVerb } from "./waiting.ts";
 
+export type FactoryOptions = NonNullable<Parameters<typeof createCommands>[1]> & {
+  runSuite?: RunSuite;
+  spawnViewer?: Parameters<typeof attachVerb>[1];
+};
+
 /** Every verb of the factory, for the command and for the tool server. */
-export function factoryRegistry(...options: Parameters<typeof createCommands>) {
-  const registry = createRegistry();
-  const commands = createCommands(...options);
-  const verbs = [guideVerb(), connectorVerb(), commandVerb(commands), projectVerb(commands), admissionVerb(commands)];
+export function factoryRegistry(
+  binding: Parameters<typeof createCommands>[0],
+  options: FactoryOptions = {},
+  registry: Registry = emptyRegistry(options.env),
+) {
+  const commands = createCommands(binding, options);
+  const verbs = [
+    guideVerb(),
+    connectorVerb(options.env, options.runSuite),
+    commandVerb(commands),
+    projectVerb(commands),
+    admissionVerb(commands),
+  ];
   verbs.push(
     ownVerb(commands),
-    attachVerb(commands),
+    attachVerb(commands, options.spawnViewer),
     queueVerb(commands),
     waitingVerb(commands),
     spendVerb(commands),

@@ -26,6 +26,7 @@ import {
   checkLauncher,
   clearAdditionHold,
   freezeUpdate,
+  type MaintenanceSystem,
   offline,
   onlyMaintenance,
   projectFiles,
@@ -97,8 +98,15 @@ type Project = { projectId: ProjectId; lifecycle: string; effects: { state: stri
 >;
 
 /** Also used after stopping the old API. A start on a build without drains can race even the last read. */
-export async function blockers(at: Places, stack: Stack, served: readonly string[], history: readonly string[] = []) {
-  const { stdout } = await run(process.execPath, ["apps/migrate/src/main.ts", "inventory"], {
+export async function blockers(
+  at: Places,
+  stack: Stack,
+  served: readonly string[],
+  history: readonly string[] = [],
+  execute: UpdateRun = run,
+  inspect?: MaintenanceSystem["inspect"],
+) {
+  const { stdout } = await execute(process.execPath, ["apps/migrate/src/main.ts", "inventory"], {
     env: databaseEnv(at, stack),
     ...limits,
   }).catch(() => {
@@ -106,6 +114,13 @@ export async function blockers(at: Places, stack: Stack, served: readonly string
       "The installed build's inventory command failed. A build without it must first update to one that has it.",
     );
   });
+  const { found, current } = inventoryBlockers(stdout, served, history);
+  if (found.length) return found;
+  const failed = new Set(current.filter(failedWithoutWork).map((p) => p.projectId));
+  return outsideWork(at, stack, current, inspect, (id) => failed.has(id));
+}
+
+export function inventoryBlockers(stdout: string, served: readonly string[], history: readonly string[] = []) {
   const { state, projects }: { state: string; projects: Project[] } = JSON.parse(stdout);
   if (state !== "complete" || !served.every((id) => projects.some((p) => p.projectId === id)))
     throw new Refused("The installed inventory is incomplete.");
@@ -134,9 +149,7 @@ export async function blockers(at: Places, stack: Stack, served: readonly string
       if (count) found.push(`${projectId} ${name}: ${count}`);
     }
   }
-  if (found.length) return found;
-  const failed = new Set(current.filter(failedWithoutWork).map((p) => p.projectId));
-  return outsideWork(at, stack, current, undefined, (id) => failed.has(id));
+  return { found, current };
 }
 
 /** Leave the old build in charge, including on timeout. An explicit abort must not be undone by the next poll. */
@@ -146,8 +159,10 @@ export async function waitForUpdate(
   inspect: () => Promise<string[]>,
   withinMs = hour,
   home?: Places,
+  system: MaintenanceSystem = {},
 ) {
-  const end = Date.now() + withinMs;
+  const now = system.now ?? Date.now;
+  const end = now() + withinMs;
   if (home) requireClear(home);
   let gates = owner ? await change(owner, projects, true) : [];
   for (;;) {
@@ -159,7 +174,7 @@ export async function waitForUpdate(
       const before = gates;
       gates = await admission(owner, projects, true);
       if (gates.some((gate, i) => gate.revision !== before[i]?.revision)) {
-        if (Date.now() >= end) throw new Refused("Update timed out. Admission changed during inspection.");
+        if (now() >= end) throw new Refused("Update timed out. Admission changed during inspection.");
         continue;
       }
       pending = gates.flatMap((gate) => gate.activeItemIds);
@@ -168,10 +183,10 @@ export async function waitForUpdate(
       if (home) requireClear(home);
       return;
     }
-    const remaining = end - Date.now();
+    const remaining = end - now();
     if (remaining <= 0) throw new Refused(`Update timed out. Still waiting for ${pending.join(", ")}.`);
-    console.error(`Waiting for ${pending.join(", ")}.`);
-    await pause(Math.min(remaining, 30_000));
+    (system.output ?? console).error(`Waiting for ${pending.join(", ")}.`);
+    await (system.sleep ?? pause)(Math.min(remaining, 30_000));
     if (owner) gates = await admission(owner, projects, true);
   }
 }
@@ -190,17 +205,29 @@ export function servedProjects(at: Places, env: NodeJS.ProcessEnv, local: readon
   return projects;
 }
 
-async function main(env: NodeJS.ProcessEnv) {
-  const [action, ...command] = process.argv.slice(2);
+type UpdateRun = (
+  file: string,
+  args: string[],
+  options: { env: NodeJS.ProcessEnv; cwd?: string; timeout: number; maxBuffer: number },
+) => Promise<{ stdout: string }>;
+
+export async function updateCommand(
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  system: MaintenanceSystem & { run?: UpdateRun } = {},
+) {
+  const execute = system.run ?? run;
+  const now = system.now ?? Date.now;
+  const [action, ...command] = args;
   if (!action || !["drain", "legacy", "stopped", "abort"].includes(action) || (command.length && action !== "stopped"))
     throw new Refused("Usage: update.ts drain|legacy|stopped [COMMAND [ARG...]]|abort");
-  const home = places();
-  if (command.length) return offline(home, env, command, "update");
-  using _command = onlyMaintenance(home);
+  const home = places(undefined, env);
+  if (command.length) return offline(home, env, command, "update", { ...system, inventory: execute });
+  using _command = onlyMaintenance(home, system.openLock);
   using _held = action === "stopped" ? onlyStart(home) : undefined;
-  const until = Date.now() + hour;
+  const until = now() + hour;
   if (action === "drain") requireClear(home);
-  const launcher = action === "drain" ? await waitForAdditions(home, "update", until) : undefined;
+  const launcher = action === "drain" ? await waitForAdditions(home, "update", until, system) : undefined;
   // An unfinished addition must not keep the owner from opening admission again.
   const files =
     action === "abort"
@@ -235,19 +262,21 @@ async function main(env: NodeJS.ProcessEnv) {
     if (writable.length) await reopen(owner, writable);
     requireClear(home);
     clearAdditionHold(home);
-    console.log(writable.length ? "Admission is open." : "Every project is archived. There was nothing to reopen.");
+    (system.output ?? console).log(
+      writable.length ? "Admission is open." : "Every project is archived. There was nothing to reopen.",
+    );
   };
   if (action === "abort" && owner && projects.length && !history.length) return abort(owner);
-  const { at, env: chosen, config: managed } = selected(home, env, "deploy/local");
+  const { at, env: chosen, config: managed } = selected(home, env, "deploy/local", system.docker);
   if (action === "stopped") {
-    const found = await previousStart(at, env, "stopped");
+    const found = await (system.previousStart ?? previousStart)(at, env, "stopped");
     if (found.length) throw new Refused(found.join("\n"));
   }
   const { FACTORY_TOKEN: _token, ...settings } = chosen;
   const config =
     managed ??
     (
-      await run("docker", ["compose", "config", "--format", "json"], {
+      await execute("docker", ["compose", "config", "--format", "json"], {
         cwd: "deploy/local",
         env: settings,
         ...limits,
@@ -255,8 +284,8 @@ async function main(env: NodeJS.ProcessEnv) {
     ).stdout;
   const stack = readStack(config);
   if (owner && (action === "abort" || !writable.length)) {
-    if (managed) verifiedStorage(at, managed, settings, "running");
-    const states = await directory(databaseEnv(at, stack));
+    if (managed) verifiedStorage(at, managed, settings, "running", system.docker);
+    const states = await (system.directory ?? directory)(databaseEnv(at, stack));
     if (history.some((id) => states.get(id)?.lifecycle !== "archived"))
       throw new Refused("A project served only for history is not archived.");
     const others = [...states].flatMap(([id, { lifecycle }]) =>
@@ -274,17 +303,18 @@ async function main(env: NodeJS.ProcessEnv) {
     owner,
     writable,
     () => {
-      if (managed) verifiedStorage(at, managed, settings, "running");
-      return blockers(at, stack, projects, history);
+      if (managed) verifiedStorage(at, managed, settings, "running", system.docker);
+      return blockers(at, stack, projects, history, execute, system.inspect);
     },
-    action === "stopped" ? 0 : Math.max(0, until - Date.now()),
+    action === "stopped" ? 0 : Math.max(0, until - now()),
     home,
+    system,
   );
-  if (launcher) await checkLauncher(home, launcher);
+  if (launcher) await (system.checkLauncher ?? checkLauncher)(home, launcher);
 }
 
 if (import.meta.main) {
-  void main(process.env).catch((error: unknown) => {
+  void updateCommand(process.argv.slice(2), process.env).catch((error: unknown) => {
     console.error(error instanceof Refused ? error.message : "Could not verify admission or outstanding work.");
     process.exitCode = 1;
   });

@@ -25,6 +25,8 @@ export interface Traversal {
   traversalId: string;
   /** Which traversal of the item this is, counted from 1. Absent for one that was recorded without it. */
   traversalSeq?: number;
+  /** Pinned for the writer even after the route has dropped the preceding pass. */
+  round?: { traversalId: string; baseRevision: string; headRevision?: string; reason: string };
 }
 export interface Item {
   status: ItemState;
@@ -49,6 +51,16 @@ export function traversal(v: unknown): v is Traversal {
     validateId(v.stageId) &&
     "traversalId" in v &&
     validateId(v.traversalId) &&
+    (!("round" in v) ||
+      (!!v.round &&
+        typeof v.round === "object" &&
+        "traversalId" in v.round &&
+        validateId(v.round.traversalId) &&
+        "reason" in v.round &&
+        validateId(v.round.reason) &&
+        "baseRevision" in v.round &&
+        validateId(v.round.baseRevision) &&
+        (!("headRevision" in v.round) || validateId(v.round.headRevision)))) &&
     (!("traversalSeq" in v) || Number.isSafeInteger(v.traversalSeq))
   );
 }
@@ -523,15 +535,30 @@ export const traversalRuns = declare<[items: readonly string[], traversals: read
     return { itemId, runId, assignmentId, provider, phase, headRevision };
   },
 );
+export const changeJournal = declare<[string, string], string>(
+  "callback",
+  `select t.checkpoint->'outcome'->>'resultRef' as journal from public.runs r
+  join public.run_fences f using (project_id,run_id)
+  join public.turns t using (project_id,run_id)
+  where r.item_id=$1 and r.head_revision=$2 and f.run_state->>'tag'='completed'
+    and t.checkpoint->'outcome'->>'turnOutcome'='result'
+  order by public.run_began_at(r.run_id) desc,t.logical_turn_seq desc limit 1`,
+  ({ journal }) => {
+    if (typeof journal !== "string" || !/^journal-[0-9a-f]{64}$/.test(journal))
+      throw new Error("Invalid change journal");
+    return journal;
+  },
+);
+
 /**
- * The last other pass in which this assignment finished a change. The stored route can't say it: it forgets a pass once
+ * The last other pass with a finished change, optionally for one assignment. The stored route can't say it: it forgets a pass once
  * its stage is entered again.
  */
-export const earlierPass = declare<[item: string, assignment: string, traversal: string], string>(
+export const earlierPass = declare<[item: string, assignment: string | null, traversal: string], string>(
   "callback",
   `select r.traversal_id from public.runs r join public.run_fences f on (f.project_id,f.run_id)=(r.project_id,r.run_id)
  join public.visible_change_summaries s on (s.project_id,s.item_id,s.head_revision)=(r.project_id,r.item_id,r.head_revision)
- where r.item_id=$1 and r.assignment_id=$2 and r.traversal_id<>$3 and f.run_state->>'tag'='completed'
+ where r.item_id=$1 and ($2::varchar is null or r.assignment_id=$2) and r.traversal_id<>$3 and f.run_state->>'tag'='completed'
  order by public.run_began_at(r.run_id) desc,r.run_id desc limit 1`,
   ({ traversal_id: traversalId }) => {
     if (!validateId(traversalId)) throw new Error("Invalid stored run");

@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { once } from "node:events";
 import type { ActorRef } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
@@ -42,12 +42,12 @@ export function write(ctx: db.ProjectContext, call: TurnWrite) {
 }
 
 if (import.meta.main) {
-  assert.ok(process.send);
+  if (!process.send) expect.unreachable();
   const [{ port, worker, projectId }] = (await once(process, "message")) as [
     { port: number; worker: ActorRef; projectId: string },
   ];
   const password = process.env.FACTORY_APP_PASSWORD;
-  assert.ok(password);
+  if (!password) expect.unreachable();
   const dbs = db.openRepositories({
     host: "127.0.0.1",
     port,
@@ -57,9 +57,9 @@ if (import.meta.main) {
     ready: { open: true },
   });
   const scope = await dbs.resolveScope(worker, projectId);
-  assert.ok(scope.ok);
+  if (!scope.ok) expect.unreachable();
   process.send("ready");
   const [call] = (await once(process, "message")) as [TurnWrite];
   await write(scope.value, call);
-  assert.fail("The worker received an answer before it was killed");
+  expect.unreachable("The worker received an answer before it was killed");
 }

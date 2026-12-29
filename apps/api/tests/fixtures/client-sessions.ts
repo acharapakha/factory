@@ -16,7 +16,7 @@ export function principal(id: string): ClientPrincipal {
 }
 
 /** What `login create <device> --chats` makes of this owner. */
-export function chatOf(owner: ClientPrincipal): ClientPrincipal {
+export function chatOf(owner: ClientPrincipal): Extract<ClientPrincipal, { origin: "chat" }> {
   const { instanceId, actorId } = owner.actor;
   return {
     kind: "client",
@@ -44,10 +44,6 @@ export function sessions() {
     ["resource-1", "alice"],
     ["resource-2", "bob"],
   ]);
-  process.on("message", (message) => {
-    if (message === "observed") process.send?.({ checks, calls });
-  });
-
   function clientAuth(credential: string): ClientAuth<ClientPrincipal> {
     return {
       async authenticate() {
@@ -83,6 +79,7 @@ export function sessions() {
 
   return {
     clientAuth,
+    observed: () => ({ checks, calls }),
     retire(...args: [ClientPrincipal, unknown, Readonly<Record<string, string>>]) {
       calls.push(args);
       const [caller, , params] = args;

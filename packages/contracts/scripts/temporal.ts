@@ -18,7 +18,7 @@ import { HTTP_STATUS } from "../src/problems.ts";
 import { RULES } from "../src/rules.ts";
 import { closureGaps, type Published } from "./authority.ts";
 import type { Finding } from "./checks.ts";
-import { DOCUMENTS, type DocumentSource, formatJson, formatText } from "./documents.ts";
+import { DOCUMENTS, type DocumentSource } from "./documents.ts";
 import { EVENTS_FILE } from "./events.ts";
 import { bundle, expand, lintedSchemas } from "./generate.ts";
 import { catalogueOperations } from "./http.ts";
@@ -617,7 +617,7 @@ function renderTemporalModule(
     "} as const;",
     "",
   ];
-  return formatText(lines.join("\n"), TEMPORAL_MODULE_FILE);
+  return lines.join("\n");
 }
 
 /** Emits documents/activity-validators.ts: runtime validator map for implementActivity (never imported by ./temporal). */
@@ -644,7 +644,7 @@ function renderActivityValidators(declarations: readonly TemporalDeclaration[]):
     "};",
     "",
   ];
-  return formatText(lines.join("\n"), ACTIVITY_VALIDATORS_FILE);
+  return lines.join("\n");
 }
 
 /** Emits documents/signal-validators.ts: runtime validator map for checkSignal (never imported by ./temporal). */
@@ -668,7 +668,7 @@ function renderSignalValidators(declarations: readonly TemporalDeclaration[]): s
     "};",
     "",
   ];
-  return formatText(lines.join("\n"), SIGNAL_VALIDATORS_FILE);
+  return lines.join("\n");
 }
 
 /** Reads events/events.yaml entries for catalogue.json (empty when absent or unreadable). */
@@ -790,7 +790,7 @@ function renderCatalogue(
     operations: catalogueOperations(root, schemas),
     rules: [...RULES].sort(),
   };
-  return formatJson(catalogue, CATALOGUE_FILE);
+  return JSON.stringify(catalogue);
 }
 
 function collectDeclaredFieldNames(published: Published): readonly string[] {
@@ -864,18 +864,21 @@ function renderSchemaValidators(schemas: ReadonlyMap<string, SchemaInfo>, publis
     "]);",
     "",
   ];
-  return formatText(lines.join("\n"), SCHEMA_VALIDATORS_FILE);
+  return lines.join("\n");
 }
 
 /** Validates temporal/ and, with no findings, builds the Temporal module, validator maps and catalogue. */
-export function buildTemporal(root: string): {
+export function buildTemporal(
+  root: string,
+  input?: ReturnType<typeof lintedSchemas>,
+): {
   readonly findings: readonly Finding[];
   readonly documents: ReadonlyMap<string, string>;
 } {
   const none = { findings: [], documents: new Map<string, string>() };
   const { loaded, findings: loadFindings } = loadDeclarations(root);
   if (loadFindings.length > 0) return { ...none, findings: loadFindings };
-  const { schemas } = lintedSchemas(root);
+  const { schemas } = input ?? lintedSchemas(root);
   if (schemas === undefined) {
     return {
       ...none,
@@ -911,7 +914,7 @@ export function buildTemporal(root: string): {
 export const TEMPORAL_DOCUMENTS: DocumentSource = { source: TEMPORAL_DIR, build: buildTemporal };
 
 /** The `temporal` check: validates temporal/ declarations; a package with schemas must have temporal/. */
-export function temporalCheck(root: string): readonly Finding[] {
+export function temporalCheck(root: string, input?: ReturnType<typeof lintedSchemas>): readonly Finding[] {
   if (!existsSync(join(root, TEMPORAL_DIR))) {
     if (!existsSync(join(root, "schemas"))) return [];
     return [
@@ -923,5 +926,5 @@ export function temporalCheck(root: string): readonly Finding[] {
       ),
     ];
   }
-  return buildTemporal(root).findings;
+  return buildTemporal(root, input).findings;
 }

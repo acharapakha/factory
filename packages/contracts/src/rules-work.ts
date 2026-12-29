@@ -938,8 +938,8 @@ function itemEffect(node: Node, path: string): Violation[] {
   const requiresCommand =
     (fromState === "awaiting_type" && toState === "ready") ||
     (fromState === "paused" && toState === "running") ||
-    toState === "stopping" ||
-    toState === "cancelled";
+    // A stored refusal also cancels its item. Control checks the request against the owner's answer.
+    ((toState === "stopping" || toState === "cancelled") && !(isRecord(causation) && causation.variant === "request"));
   if (
     (commandKey === undefined) === (causation === undefined) ||
     (isRecord(causation) && causation.variant === "command") ||
@@ -956,7 +956,9 @@ function itemEffect(node: Node, path: string): Violation[] {
     (fromState === "running" && (toState === "running" || toState === "delivered")) ||
     (fromState === "stopping" && toState === "delivered");
   if (
-    (toState === "delivered" && !isRecord(stageEvidence)) ||
+    (toState === "delivered" &&
+      !isRecord(stageEvidence) &&
+      !(exit && isRecord(causation) && causation.variant === "operation" && typeof node.reasonRef === "string")) ||
     (isRecord(stageEvidence) && (!exit || stageEvidence.itemId !== itemId))
   ) {
     out.push({
