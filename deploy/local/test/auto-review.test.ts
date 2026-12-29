@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { reviewFile } from "../../../packages/features/projects/src/api/index.ts";
 import { readProjectYaml } from "../../../packages/features/projects/src/project-yaml.ts";
-import { checkReviewRecords, reviewAccounts } from "../auto-review.ts";
+import { checkReviewRecords } from "../auto-review.ts";
 import type { LocalProject } from "../factory.ts";
 import { id, PROJECT } from "./home.ts";
 import { factory } from "./launcher.ts";
@@ -33,7 +33,6 @@ async function fixture(t: TestContext) {
   const folder = join(home, "automatic-review");
   const record = join(folder, `${PROJECT}.json`);
   const original = read(file);
-  const first = read(account);
   mkdirSync(join(f.env.HOME, ".codex"), { mode: 0o700 });
   const install = (signedIn = true) => {
     // The test's program is first on PATH. With none, keep the harness's explicit missing path.
@@ -70,7 +69,7 @@ exec '${process.execPath}' '${f.root}/packages/connectors/runtime-codex/tests/fa
   };
   const start = async (verb = "up") => {
     const up = await launch(verb);
-    const safe = (text: string) => assert.ok(!text.includes(address) && !text.includes(first));
+    const safe = (text: string) => assert.ok(!text.includes(address));
     safe(up.text());
     assert.ok(!up.ended(), up.text());
     safe(read(join(home, "readiness.json")));
@@ -78,7 +77,7 @@ exec '${process.execPath}' '${f.root}/packages/connectors/runtime-codex/tests/fa
     assert.deepEqual(f.readiness().ready, [PROJECT]);
     await up.stop();
     safe(up.text());
-    assert.ok(!read(account).includes(address));
+    assert.ok(!existsSync(account));
     return up.text();
   };
   const parsed = () => {
@@ -88,18 +87,10 @@ exec '${process.execPath}' '${f.root}/packages/connectors/runtime-codex/tests/fa
   };
   const unchanged = () => {
     assert.equal(read(file), original);
-    assert.ok(read(account) === first);
     assert.ok(!existsSync(record));
   };
-  return { ...f, launch, start, file, account, folder, record, original, first, install, parsed, unchanged };
+  return { ...f, launch, start, file, folder, record, original, install, parsed, unchanged };
 }
-
-test("an address that stands in the file stays, and a missing one repeats the Claude address", () => {
-  const before = "agy: another@example.invalid\ncodex: prior@example.invalid\nclaude: primary@example.invalid\n";
-  assert.ok(reviewAccounts(before) === before);
-  const both = "claude: primary@example.invalid\ncodex: primary@example.invalid\n";
-  assert.ok(reviewAccounts("primary@example.invalid\n") === both);
-});
 
 test("even empty profiles are a choice, but an empty role chain is not", () => {
   assert.ok(reviewFile("profiles: {}").chosen);
@@ -146,7 +137,6 @@ test("setup and runner agree on the new reviewer, a second start writes nothing,
   });
   assert.deepEqual(project.profiles[id], { provider: "codex", model, effort: "medium", modelClass: "review" });
   assert.ok(read(f.file).includes("# The Linear teams"));
-  assert.ok(read(f.account).trim() === `claude: ${f.first}\ncodex: ${f.first}`);
   assert.deepEqual(
     f.lines("first-setup").map((line) => JSON.parse(line).review),
     [true],
@@ -156,11 +146,7 @@ test("setup and runner agree on the new reviewer, a second start writes nothing,
   assert.equal(statSync(f.folder).mode & 0o777, 0o700);
   for (const name of readdirSync(f.folder)) assert.equal(statSync(join(f.folder, name)).mode & 0o777, 0o600);
   assert.ok(readdirSync(f.folder).some((name) => read(join(f.folder, name)) === f.original));
-  const snapshot = () => [
-    read(f.file),
-    read(f.account),
-    ...readdirSync(f.folder).map((name) => read(join(f.folder, name))),
-  ];
+  const snapshot = () => [read(f.file), ...readdirSync(f.folder).map((name) => read(join(f.folder, name)))];
   const before = snapshot();
   await f.start();
   assert.ok(JSON.stringify(snapshot()) === JSON.stringify(before));

@@ -131,6 +131,11 @@ export const invocations = declare<[string], Invocation>(
     return { approvalId, stepScopeDigest, state };
   },
 );
+export const otherWrite = declare<[string], boolean>(
+  "callback",
+  "select from public.step_invocations where operation_id<>$1 and state='reserved' limit 1",
+  () => true,
+);
 export const invoke = declare<[string, string, string, string, string, string], boolean>(
   "callback",
   "select public.apply_invocation($1,$2,$3,$4,$5,$6) as saved",

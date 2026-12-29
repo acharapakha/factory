@@ -86,10 +86,7 @@ export function planProblem(def: ValidWorkType, plans: Readonly<Record<string, S
     if (plan === undefined) return `stage ${stageId} has no plan`;
     if (
       (research || (bug && stageId !== "implement")) &&
-      (plan.gates.length ||
-        plan.tasks.length !== 1 ||
-        plan.tasks[0]?.roleMode !== "code" ||
-        plan.tasks[0].provider !== "claude")
+      (plan.gates.length || plan.tasks.length !== 1 || plan.tasks[0]?.roleMode !== "code")
     )
       return "research requires a single read-only code researcher";
     if (bug && (plan.gates.length || plan.tasks.length !== 1)) return "bug stages require one task and no gates";

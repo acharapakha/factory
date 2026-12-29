@@ -107,6 +107,22 @@ test("a change edits only what it names", () => {
   assert.deepEqual(read(text).project.bindings.validator, { chain: ["main-review"] });
 });
 
+// Every provider can be the only one of a project. Neither a review nor another model may bring Claude back.
+test("a project with Codex alone stays with Codex", () => {
+  const codex = file.replace("provider: claude", "provider: codex");
+  for (const [taken, id] of [
+    [[], "main"],
+    [["main"], "p-0f0e0d0c"],
+  ] as const) {
+    const change = { model: "new-model", workType: "ticket_with_review" };
+    const { project } = read(changed(codex, change, [...taken]).text);
+    assert.equal(project.provider, "codex");
+    assert.deepEqual(project.bindings, { lead: { chain: [id] }, validator: { chain: [`${id}-review`] } });
+    for (const { provider } of Object.values(project.profiles)) assert.equal(provider, "codex");
+    assert.equal(project.profiles[`${id}-review`]?.model, "new-model");
+  }
+});
+
 test("without a new value the file keeps its exact text", () => {
   const odd = file.replace("[ team-1, team-2 ]", "[  team-1,team-2 ]");
   const same = { teamIds: ["team-2", "team-1"], model: "old-model", effort: "high" };

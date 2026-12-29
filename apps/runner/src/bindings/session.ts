@@ -17,11 +17,12 @@ import { contentReaders } from "@acharapakha/factory-features/messaging/activiti
 import {
   createSessionHost,
   liveAnswers,
-  parseAccountEmails,
   profileCheck,
+  readAccountEmails,
   removeEndedMirrors,
 } from "@acharapakha/factory-features/session/activities/host";
 import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan";
+import { readSkill } from "@acharapakha/factory-platform/skills";
 import type { HostSettings } from "./runner.ts";
 import { openTestRunner, recoverReproductions } from "./test-runner.ts";
 import type { runnerTracing } from "./tracing.ts";
@@ -119,7 +120,7 @@ export async function checkReports(
       }
       return send();
     }
-    // Withdraw the previous runner's checks before probing. Never publish partial probe results.
+    // Withdraw the previous report before reading the programs.
     await replace([]);
     return {
       passed,
@@ -153,8 +154,8 @@ function observe(url: string, key: string, projectId: ProjectId, opening: AsyncD
 
 /**
  * Opens the session host of one project on this machine and checks each configured profile before any work is taken.
- * The values that no output may contain are the run's token with its digest, the runner's key and all listed account
- * addresses. A sandbox gets no secret, so there is no secret store to read.
+ * The values that no output may contain are the run's token with its digest, the runner's key and all known
+ * account addresses. A sandbox gets no secret, so there is no secret store to read.
  */
 export async function openSessionHost(
   settings: HostSettings,
@@ -165,12 +166,8 @@ export async function openSessionHost(
   lifetime?: AsyncDisposableStack,
   tracing?: ReturnType<typeof runnerTracing>,
 ) {
-  const { dataRoot, live, proxy, image, claude } = settings;
-  const accounts = parseAccountEmails(
-    await privateText(settings.accountFile, "Write the provider addresses into this file"),
-    Object.values(settings.profiles).map(({ provider }) => provider),
-  );
-  if (!accounts.ok) throw new Error(`${settings.accountFile} ${accounts.error}`);
+  const { dataRoot, live, proxy, image, claudeProgram } = settings;
+  const accountEmails = await readAccountEmails(settings.accountFile);
   const key = await runnerKey(live.keyFile);
   if (key.length < MIN_VALUE_BYTES) throw new Error(`${live.keyFile} must hold at least ${MIN_VALUE_BYTES} bytes`);
   const answers = liveAnswers({ url: live.url, key, projectId });
@@ -223,7 +220,7 @@ export async function openSessionHost(
         ] as const,
     ),
   );
-  // When no program passes, the last line must also tell the owner what to do.
+  // When no profile is available, the last line must also tell the owner what to do.
   let advice: string[] | undefined = [];
   await using opening = new AsyncDisposableStack();
   const host = await createSessionHost({
@@ -237,13 +234,13 @@ export async function openSessionHost(
       reports?.invalidate(id);
     },
     accountKind: "cli_login",
-    accountEmails: accounts.value,
+    accountEmails,
     gatewayUrl: settings.toolsUrl,
     factoryTools: toolCatalogue.flatMap(({ name }) =>
       SERVED_TOOLS.includes(name) || (settings.helpers && name === "delegate") ? [name] : [],
     ),
     createRuntime(options) {
-      if (options.provider === "claude") return claudeRuntime({ ...options, program: claude.program });
+      if (options.provider === "claude" && claudeProgram) return claudeRuntime({ ...options, program: claudeProgram });
       if (options.provider === "codex" && settings.codexProgram)
         return codexRuntime({ ...options, program: settings.codexProgram });
       if (options.provider === "agy" && settings.agyProgram)
@@ -263,9 +260,12 @@ export async function openSessionHost(
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) throw new Error("Invalid repository");
       return { path: join(dataRoot, "sources", projectId, id), hosts: proxy?.hosts ?? [] };
     },
-    skill: async () => {
-      throw new Error("No skill is installed on this machine");
-    },
+    skill: (id, digest) =>
+      readSkill(id, digest).catch((error: Error) => {
+        // The host keeps the text of an error to itself.
+        report(error.message);
+        throw error;
+      }),
     readLaunch: readers.readLaunch,
     async readTurn(execution) {
       // The host compares this with what it was told to run. A file can't tell what was reserved for this attempt.
@@ -293,7 +293,7 @@ export async function openSessionHost(
       contain: async (reason) => report(`Output of run ${runId} was withheld: ${reason}`),
     }),
     ...observe(live.url, key, projectId, opening),
-    ...tracing?.(key, accounts.value),
+    ...tracing?.(key, accountEmails),
     used: answers.used,
     async facts(execution) {
       const staged = await answers.staged(execution);
@@ -313,7 +313,9 @@ export async function openSessionHost(
       await put(diff);
     },
     keepArtifact: put,
-    ask: (question, timeoutMs, signal) => askClaude(claude.program, question, timeoutMs, signal),
+    ...(claudeProgram && {
+      ask: (question, timeoutMs, signal) => askClaude(claudeProgram, question, timeoutMs, signal),
+    }),
     reproduction: {
       async read(digest) {
         // Retry only the read. The test itself must run at most once.
@@ -331,7 +333,11 @@ export async function openSessionHost(
           projectId,
           hostId,
           repository,
-          protectedValues: [key, ...accounts.value, ...digests].map((s) => Buffer.from(s)),
+          protectedValues: [
+            key,
+            ...digests,
+            ...accountEmails.map((asciiCaseInsensitive) => ({ asciiCaseInsensitive })),
+          ],
         }),
     },
     progress: report,
@@ -341,31 +347,33 @@ export async function openSessionHost(
     },
   });
 
-  // Each connector keeps its own pass in memory. A failed check rules out just that profile.
+  // An unavailable program rules out only its own profile.
   const probe = registerActivities(host.activities)["session.probe.v1"];
   for (const [profileId, { provider }] of Object.entries(profiles)) {
     try {
       const pins = await host.pins(profileId);
-      const result = await probe({
-        ...pins,
-        requestId: `start-${randomUUID()}`,
-        projectId,
-        profileId,
-        probeGeneration: 1,
-        trigger: "probe_started",
-      });
-      if (result.outcome === "isolated") {
+      const result =
+        host.needsProbe(profileId) &&
+        (await probe({
+          ...pins,
+          requestId: `start-${randomUUID()}`,
+          projectId,
+          profileId,
+          probeGeneration: 1,
+          trigger: "probe_started",
+        }));
+      if (!result || result.outcome === "isolated") {
         passed.set(profileId, profileCheck(profileId, pins));
         continue;
       }
     } catch {
       // The host reports the fixed cause. Never copy program output into the log.
     }
-    report(`Profile ${profileId} (${provider}) did not pass the check of its closed settings.`);
+    report(`Profile ${profileId} (${provider}) is unavailable.`);
   }
   if (!passed.size)
     throw new ProgramCheckFailed(
-      `The configured profiles did not pass the check. ${[...new Set(advice)].join(" ")} No agent runs until a profile passes at startup.`,
+      `No configured profile is available. ${[...new Set(advice)].join(" ")} No agent runs until a profile is available at startup.`,
     );
 
   advice = undefined;

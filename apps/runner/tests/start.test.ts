@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { type HostQuestions, serveHostQuestions } from "@acharapakha/factory-features/session/api";
-import { ACCOUNT, KEY, machine, PROJECT, runnerAnswers } from "./machine.ts";
+import { ACCOUNT, KEY, MAIN, machine, PROJECT, runnerAnswers } from "./machine.ts";
 import "@acharapakha/factory-testkit/leftovers";
 
 const second = "22222222-aaaa-4111-8111-111111111111";
@@ -25,26 +25,19 @@ function start(env: Readonly<Record<string, string>>) {
   return stderr;
 }
 
-// Why: only the connection is missing here, so everything before it passed: files, scanner, the check of the program
-// and an answer for every called activity. A runner that took work without the check would have to refuse each start.
-test("the runner checks the program before it connects", (t) => {
+test("the runner reads the program before it connects", (t) => {
   const { env } = machine(t);
   const output = start({ ...env, FACTORY_PROJECTS: `${PROJECT},${second}` });
   assert.match(output, /Runner stopped: .*(connect|transport)/i);
 });
 
-// A failed check must leave the other program available. Reaching the closed Temporal port proves it did.
+// A missing program must leave the other program available. Reaching the closed Temporal port proves it did.
 for (const missing of ["claude", "codex", "agy"])
-  test(`the runner still connects when only ${missing} fails its check`, (t) => {
-    const { env, home } = machine(t, { loggedOut: missing === "claude" });
-    writeFileSync(
-      join(home, "account"),
-      `claude: ${ACCOUNT}\ncodex: worker@example.invalid\nagy: worker@example.invalid\n`,
-    );
+  test(`the runner still connects when only ${missing} is missing`, (t) => {
+    const { env, home } = machine(t);
+    const address = "worker@example.invalid";
+    writeFileSync(join(home, "account"), `claude: ${address}\ncodex: ${address}\nagy: ${address}\n`);
     const program = join(home, "codex");
-    // The stand-in recognizes check turns by this folder name.
-    const checks = join(home, "checks");
-    mkdirSync(checks);
     const model = "gpt-6-luna";
     if (missing === "claude") {
       const fake = fileURLToPath(
@@ -66,13 +59,13 @@ for (const missing of ["claude", "codex", "agy"])
     const other = { provider: agy ? "agy" : "codex", model: agy ? "gemini-test" : model };
     const output = start({
       ...env,
-      TMPDIR: checks,
+      ...(missing === "claude" && { FACTORY_CLAUDE_PROGRAM: "", PATH: "/usr/bin:/bin" }),
       [agy ? "FACTORY_AGY_PROGRAM" : "FACTORY_CODEX_PROGRAM"]: program,
-      FACTORY_PROFILES: JSON.stringify({ second: { ...other, effort: "low", modelClass: "review" } }),
+      FACTORY_PROFILES: JSON.stringify({ ...MAIN, second: { ...other, effort: "low", modelClass: "review" } }),
     });
     assert.match(output, /Runner stopped: .*(connect|transport)/i);
-    assert.ok(output.includes(`(${missing}) did not pass`), output);
-    assert.ok(output.includes(missing === "claude" ? "Claude is not logged in" : `${missing} --version`), output);
+    assert.ok(output.includes(`(${missing}) is unavailable`), output);
+    assert.ok(output.includes(`${missing} --version`), output);
   });
 
 // Why: a session's own listener and a worker that can't stop outlive a failure. The start would wait for this program.
@@ -111,9 +104,9 @@ async function startBeside(
     return true;
   });
   if (separate) {
-    const host = { profileId: "main", model: "test", effort: "low", extraProfiles: {}, allowedHosts: [] };
+    const host = { profiles: MAIN, allowedHosts: [] };
     env.FACTORY_PROJECT_HOSTS = JSON.stringify(Object.fromEntries(projects.map((id) => [id, host])));
-    for (const key of ["FACTORY_PROFILE_ID", "FACTORY_CLAUDE_MODEL", "FACTORY_CLAUDE_EFFORT"]) delete env[key];
+    delete env.FACTORY_PROFILES;
   }
   const child = spawn(process.execPath, ["src/main.ts"], {
     cwd: new URL("../", import.meta.url),
@@ -128,35 +121,30 @@ async function startBeside(
 }
 
 // A restarted runner must withdraw the previous pass before checking a possibly different program.
-test("a failed connection or probe clears all projects before and after the start", async (t) => {
+test("a failed connection or missing version clears all projects before and after the start", async (t) => {
   const good = await startBeside(t, () => false, {});
   assert.deepEqual(good.reports, [`${PROJECT}=0`, `${PROJECT}=0`]);
-  const failed = await startBeside(t, () => true, { loggedOut: true }, [PROJECT, second]);
+  const failed = await startBeside(t, () => true, { version: "none" }, [PROJECT, second]);
   assert.deepEqual(failed.reports.sort(), [`${PROJECT}=0`, `${PROJECT}=0`, `${second}=0`, `${second}=0`]);
 });
 
-// Why: Claude updates itself and its login ends. If the runner then took the API down, nobody could see or cancel the
+// Why: Claude updates itself. If the runner then took the API down, nobody could see or cancel the
 // open ticket. Exit code 75 tells the start to go on without the runner. Without open work nothing is lost by stopping.
 test("with open work a runner without a usable program sits out and says why", async (t) => {
-  for (const [made, why] of [
-    [{ leaks: ["extraTool"] }, "Install the version that last passed"],
-    [{ version: "none" }, "claude --version"],
-    [{ loggedOut: true }, "Claude is not logged in"],
-  ] as const) {
-    const { code, last } = await startBeside(t, () => true, made);
-    assert.equal(code, 75, last);
-    assert.match(last, /^Runner stopped: .*did not pass.*No agent runs.*open ticket/);
-    assert.ok(last.includes(why), last);
-    // The last line is what the owner sees of a start that ended, so there it must say what to do, too.
-    const closed = await startBeside(t, () => false, made);
-    assert.equal(closed.code, 1, closed.last);
-    assert.ok(closed.last.includes(why) && !closed.last.includes("open ticket"), closed.last);
-  }
+  const made = { version: "none" };
+  const { code, last } = await startBeside(t, () => true, made);
+  assert.equal(code, 75, last);
+  assert.match(last, /^Runner stopped: .*No configured profile.*No agent runs.*open ticket/);
+  assert.ok(last.includes("claude --version"), last);
+  // The last line is what the owner sees of a start that ended, so there it must say what to do, too.
+  const closed = await startBeside(t, () => false, made);
+  assert.equal(closed.code, 1, closed.last);
+  assert.ok(closed.last.includes("claude --version") && !closed.last.includes("open ticket"), closed.last);
 });
 
 // Why: the login is shared. A ticket in either project must keep the board available.
-test("a failed check counts every project, including one that cannot answer", async (t) => {
-  const made = { loggedOut: true };
+test("an unavailable program counts every project, including one that cannot answer", async (t) => {
+  const made = { version: "none" };
   for (const projects of [
     [PROJECT, second],
     [second, PROJECT],
@@ -198,34 +186,27 @@ test("without an answer the runner asks again, and then doesn't claim that nothi
   assert.match(once.last, /cancel the open ticket/);
   const never = await startBeside(t, () => assert.fail("busy"), { version: "none" });
   assert.equal(never.code, 75, never.last);
-  assert.match(never.last, /did not pass.*could not be found out whether a ticket is open/);
+  assert.match(never.last, /No configured profile.*could not be found out whether a ticket is open/);
 });
 
 // Why: without the address or the key the host could not find them in an output, or could not ask for the live run.
-test("a missing or readable private file stops the start and names its place", (t) => {
-  for (const name of ["account", "key"]) {
-    const { env, home } = machine(t);
-    const path = join(home, name);
-    writeFileSync(path, "a@b.co");
-    assert.match(start(env), /at least 8 bytes/);
-    chmodSync(path, 0o644);
-    assert.ok(start(env).includes(`chmod 600 '${path}'`));
-    rmSync(path);
-    assert.ok(start(env).includes(`(${path})`));
-  }
+test("a missing or readable key stops the start and names its place", (t) => {
   const { env, home } = machine(t);
-  writeFileSync(join(home, "account"), "not an address");
-  assert.match(start(env), /account must hold one e-mail address/);
+  const path = join(home, "key");
+  writeFileSync(path, "short");
+  assert.match(start(env), /at least 8 bytes/);
+  chmodSync(path, 0o644);
+  assert.ok(start(env).includes(`chmod 600 '${path}'`));
+  rmSync(path);
+  assert.ok(start(env).includes(`(${path})`));
 });
 
 // Why: each forgotten setting must be named at the start, not in the middle of the first run.
 test("every setting of the host is required, and a repeated project is refused", (t) => {
   const { env } = machine(t);
-  for (const name of Object.keys(env).filter((key) => key.startsWith("FACTORY_"))) {
+  for (const name of Object.keys(env).filter((key) => key.startsWith("FACTORY_") && key !== "FACTORY_CLAUDE_PROGRAM")) {
     const { [name]: _, ...others } = env;
-    // Without the word that allows it, the stand-in is what is wrong. Without the stand-in, the real program is missing.
-    const missing =
-      { FACTORY_TEST_STAND_INS: "FACTORY_CLAUDE_PROGRAM", FACTORY_CLAUDE_PROGRAM: "not in PATH" }[name] ?? name;
+    const missing = name === "FACTORY_TEST_STAND_INS" ? "FACTORY_CLAUDE_PROGRAM" : name;
     assert.ok(start({ ...others, PATH: "/usr/bin:/bin" }).includes(missing), name);
   }
   assert.match(start({ ...env, FACTORY_TEST_STAND_INS: "1" }), /Unset FACTORY_CLAUDE_PROGRAM/);
@@ -238,15 +219,15 @@ test("every setting of the host is required, and a repeated project is refused",
 });
 
 // Why: a malformed profile must stop startup without showing its contents or falling back to the primary model.
-test("the runner refuses malformed extra profiles and requires the configured program and address", (t) => {
-  const { env, home } = machine(t);
+test("the runner refuses malformed extra profiles and requires the configured program", (t) => {
+  const { env } = machine(t);
   const profile = { provider: "codex", model: "test", effort: "low", modelClass: "review" };
   for (const value of [
     "canary",
     "null",
     "[]",
     '{"second":null}',
-    JSON.stringify({ profile }),
+    "{}",
     JSON.stringify({ second: { ...profile, provider: "other" } }),
     JSON.stringify({ second: { ...profile, model: "a b" } }),
     JSON.stringify({ second: { ...profile, token: "canary" } }),
@@ -257,10 +238,13 @@ test("the runner refuses malformed extra profiles and requires the configured pr
     ["codex", "FACTORY_CODEX_PROGRAM"],
     ["agy", "FACTORY_AGY_PROGRAM"],
   ] as const) {
-    const both = { ...env, FACTORY_PROFILES: JSON.stringify({ second: { ...profile, provider } }) };
+    // Without a Claude profile the runner needs no Claude.
+    const { FACTORY_CLAUDE_PROGRAM: _, FACTORY_TEST_STAND_INS: __, ...without } = env;
+    const alone = { ...without, PATH: "", FACTORY_PROFILES: JSON.stringify({ first: { ...profile, provider } }) };
+    assert.match(start(alone), new RegExp(`Set ${name}`));
+    const both = { ...env, FACTORY_PROFILES: JSON.stringify({ ...MAIN, second: { ...profile, provider } }) };
     assert.match(start(both), new RegExp(`Set ${name}`));
     assert.match(start({ ...both, [name]: "relative" }), /must be an absolute path/);
-    assert.match(start({ ...both, [name]: join(home, provider) }), /one e-mail address per provider/);
   }
 });
 
@@ -301,32 +285,21 @@ test("killing the runner ends a stuck version question", async (t) => {
   }
 });
 
-// A project whose model fails the probe must not keep another host from connecting.
-test("only the project with a failed program check sits out", (t) => {
-  const { env, home } = machine(t);
-  const wrapper = join(home, "check");
-  writeFileSync(
-    wrapper,
-    `#!/bin/sh
-case "$*" in *bad-model*) exit 1 ;; esac
-exec '${env.FACTORY_CLAUDE_PROGRAM}' "$@"
-`,
-    { mode: 0o700 },
-  );
-  const { FACTORY_CLAUDE_MODEL: model, FACTORY_CLAUDE_EFFORT: effort, FACTORY_PROFILE_ID: profileId, ...common } = env;
-  const host = { profileId, model, effort, extraProfiles: {}, allowedHosts: [] };
-  const hosts = { [PROJECT]: { ...host, model: "bad-model" }, [second]: host };
+test("the runner validates separate project hosts", (t) => {
+  const { env } = machine(t);
+  const { FACTORY_PROFILES: _, ...common } = env;
+  const host = { profiles: MAIN, allowedHosts: [] };
+  const hosts = {
+    [PROJECT]: { ...host, profiles: { profile: { ...MAIN.profile, model: "bad-model" } } },
+    [second]: host,
+  };
   const run = (input: object, more = {}) =>
     start({
       ...more,
       ...common,
-      FACTORY_CLAUDE_PROGRAM: wrapper,
       FACTORY_PROJECTS: `${PROJECT},${second}`,
       FACTORY_PROJECT_HOSTS: JSON.stringify(input),
     });
-  const output = run(hosts);
-  assert.ok(output.includes(`Runner skipped project ${PROJECT}`), output);
-  assert.match(output, /Runner stopped: .*(connect|transport)/i);
   for (const invalid of [
     { [PROJECT]: host },
     { ...hosts, other: host },
@@ -337,10 +310,10 @@ exec '${env.FACTORY_CLAUDE_PROGRAM}' "$@"
   assert.equal(run(hosts, { FACTORY_HELPERS: "on" }), "Runner stopped: Invalid FACTORY_PROJECT_HOSTS\n");
 });
 
-test("when every project fails its program check the last line explains how to fix it", async (t) => {
-  const { code, last } = await startBeside(t, () => false, { loggedOut: true }, [PROJECT, second], false, true);
+test("when every project lacks an available profile the last line explains how to fix it", async (t) => {
+  const { code, last } = await startBeside(t, () => false, { version: "none" }, [PROJECT, second], false, true);
   assert.equal(code, 1, last);
-  assert.match(last, /Runner stopped: .*Claude is not logged in/);
+  assert.match(last, /Runner stopped: .*claude --version/);
 });
 
 // Start the real runner with a stand-in for Temporal. The API can keep answering while the child runs.
@@ -365,8 +338,8 @@ test("each session host gets the installed places and a bad count stops the runn
     assert.match(start({ ...env, FACTORY_AGENT_PLACES: places }), /FACTORY_AGENT_PLACES must be a whole number/);
   const shared = await connected({ ...env, FACTORY_AGENT_PLACES: "4" }, "places");
   assert.match(shared.stdout, new RegExp(`Places ${PROJECT} 4\nRunner ready`));
-  const { FACTORY_CLAUDE_MODEL: model, FACTORY_CLAUDE_EFFORT: effort, FACTORY_PROFILE_ID: profileId, ...common } = env;
-  const host = { profileId, model, effort, extraProfiles: {}, allowedHosts: [] };
+  const { FACTORY_PROFILES: _, ...common } = env;
+  const host = { profiles: MAIN, allowedHosts: [] };
   const separate = await connected(
     {
       ...common,
@@ -379,7 +352,7 @@ test("each session host gets the installed places and a bad count stops the runn
   assert.match(separate.stdout, new RegExp(`Places ${PROJECT} 3\nPlaces ${second} 3\nRunner ready`));
 });
 
-test("the first withdrawal can time out before probing and workers still connect", async (t) => {
+test("the first withdrawal can time out before reading programs and workers still connect", async (t) => {
   const { env, home } = machine(t);
   const wrapper = join(home, "claude");
   writeFileSync(
@@ -427,23 +400,6 @@ test("a stop aborts an in-flight report and withdraws immediately", async (t) =>
   const { stdout, stderr } = await connected(env, "stop");
   assert.equal(stdout, `Runner ready for ${PROJECT} on host mac-1\n`);
   assert.equal(stderr, "");
-});
-
-// A replacement probe invalidates only its own earlier pass, even with the first answer still in flight.
-test("the API loses one pass on a new probe and the remaining pass on shutdown", async (t) => {
-  const { env } = machine(t);
-  const reports: (readonly string[])[] = [];
-  env.FACTORY_RUNNER_URL = await runnerAnswers(t, [PROJECT], assert.fail, async ({ passed }) => {
-    reports.push(passed);
-    return true;
-  });
-  env.FACTORY_PROFILES = JSON.stringify({
-    reviewer: { provider: "claude", model: env.FACTORY_CLAUDE_MODEL, effort: "low", modelClass: "review" },
-  });
-  await connected(env, "withdraw");
-  const both = reports[1];
-  assert.ok(both && new Set(both).size === 2);
-  assert.deepEqual(reports, [[], both, [both[1]], []]);
 });
 
 // Both workers answer the same activity names. Only the registered host may answer for each project.

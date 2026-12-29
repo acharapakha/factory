@@ -50,6 +50,57 @@ function lost(reason: string) {
     error.details[0].reason === reason;
 }
 
+async function direct(t: TestContext) {
+  const f = fixtureHost(t);
+  const create = f.options.createRuntime;
+  f.options.createRuntime = (options) => {
+    const { probe: _, ...runtime } = create(options);
+    return runtime;
+  };
+  const withdrawn: string[] = [];
+  f.options.onInvalidated = (id) => withdrawn.push(id);
+  const host = await f.open(false);
+  return { f, host, withdrawn };
+}
+
+test("a runtime without a probe starts work with its installed start options", async (t) => {
+  const { host } = await direct(t);
+  assert.equal((await host.ready()).credentialIsolationEvidenceRef, "claude-adapter");
+  assert.equal((await host.run(execution)).variant, "completed");
+});
+
+// Why: the report is what new tickets are admitted on. A program that updated itself would refuse each of them.
+test("an updated program without a probe withdraws its report", async (t) => {
+  const { f, host, withdrawn } = await direct(t);
+  await host.pins("profile");
+  assert.deepEqual(withdrawn, []);
+  f.pins.cliVersion = "2.2";
+  assert.equal((await host.calls["session.provision.v1"](f.receipt)).variant, "provision_failed");
+  assert.deepEqual(withdrawn, ["profile"]);
+});
+
+// Why: another login wouldn't help here, and trying again would only repeat the refusal.
+test("a login with an API key ends the turn for good and says so", async (t) => {
+  const { f, host } = await direct(t);
+  f.state.turn = async function* () {
+    yield { type: "error", errorClass: "auth", detail: "account_kind_unsupported" };
+  };
+  await host.ready();
+  await assert.rejects(host.run(execution), lost("account_kind_unsupported"));
+  assert.match(f.advice[0] ?? "", /API key/);
+});
+
+test("a login refused during work tells the owner how to sign in", async (t) => {
+  const { f, host } = await direct(t);
+  f.state.turn = async function* () {
+    yield { type: "error", errorClass: "auth", detail: "login_refused" };
+  };
+  await host.ready();
+  await assert.rejects(host.run(execution), lost("provider_unavailable"));
+  assert.deepEqual(f.errors, ["incomplete", "not_logged_in"]);
+  assert.match(f.advice[0] ?? "", /Claude.*refused.*\/login/);
+});
+
 const exposed = {
   fileRead: "blocked",
   shell: "exposed",
@@ -81,14 +132,6 @@ const causes: readonly (readonly [
   ["a tool that isn't ours", { check: "failed", evidence: { reportedTools: ["Read"] } }, "own_tools_on"],
   ["a tool that is missing", { check: "failed", evidence: { reportedTools: [] } }, "check_failed"],
   ["a check that saw nothing", { check: "failed", evidence: { positiveControl: "missed" } }, "check_failed"],
-  [
-    "a missing tool list",
-    {
-      check: "inconclusive",
-      evidence: { failure: "tool_list_missing", positiveControl: "indeterminate", reportedTools: [] },
-    },
-    "tool_list_missing",
-  ],
   ["no verdict", { check: "inconclusive" }, "check_failed"],
   ["another code", fault("program_changed"), "check_failed"],
 ];
@@ -102,10 +145,6 @@ for (const [name, state, code] of causes)
     // The installed program goes away after the request was built.
     const answer = await a.check(1, "profile", () => Object.assign(f.state, { pinsFault }));
     assert.notEqual(answer.outcome, "isolated");
-    if (code === "tool_list_missing") {
-      assert.equal(answer.outcome, "inconclusive");
-      assert.match(f.advice[0] ?? "", /model did not give its tool list/);
-    }
     assert.deepEqual(f.errors, [code]);
     assert.match(f.advice[0] ?? "", /start again/i);
     assert.equal(f.advice[0]?.includes("Code: program_changed."), name === "another code");
@@ -228,12 +267,10 @@ for (const [kind, code] of [
   ["google_cloud", "google_cloud_unsupported"],
   ["api_key", "api_key_unsupported"],
   ["unknown", "account_kind_unsupported"],
-  ["cli_login", "account_email_required"],
 ] as const)
   test(`closed start: ${code}`, async (t) => {
     const f = fixtureHost(t);
     f.options.accountKind = kind;
-    if (kind === "cli_login") f.options.accountEmails = [];
     const a = await f.open(false);
     const result = await a.calls["session.provision.v1"](f.receipt);
     assert.equal(result.variant === "provision_failed" && result.failingCheck, code);
@@ -1173,6 +1210,24 @@ test("a test release's skill mounts", async (t) => {
   const a = await f.open();
   assert.equal((await a.calls["session.provision.v1"](f.receipt)).variant, "ready");
   await a.end();
+});
+
+// The agent reads a skill only if it is told to.
+test("the prompt tells the agent to read its skills, and says nothing without one", async (t) => {
+  for (const skills of [["sample"], []]) {
+    const f = fixtureHost(t);
+    const { manifest } = aRelease({ skills: Object.fromEntries(skills.map((name) => [name, "text"])) });
+    f.launch.skills = manifest.skills.map(({ family, digest }) => ({ skillId: family, digest }));
+    f.options.skill = async () => [{ path: "SKILL.md", bytes: Buffer.from("text"), executable: false }];
+    const a = await f.open();
+    await a.ready();
+    await a.run(execution);
+    const prompt = f.specs[0]?.prompt ?? "";
+    const sentence = "Read the SKILL.md in each of these folders before you start: /etc/factory/skills/sample.";
+    assert.equal(prompt.split("\n").includes(sentence), skills.length > 0);
+    assert.equal(prompt.includes("/etc/factory/skills"), skills.length > 0);
+    await a.end();
+  }
 });
 
 // After process loss the new worker cannot turn an old provision into a fresh dispatch.

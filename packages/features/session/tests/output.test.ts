@@ -96,6 +96,15 @@ test("every output checks all account addresses", async () => {
   }
 });
 
+// Why: the program may not say which account it uses. The other values are still looked for.
+test("without a known account address the scan checks the other values", async () => {
+  const activeValues = () => ({ ...active, provider: [], accountEmails: [] });
+  const { host, released } = fixture();
+  assert.equal((await session.handleOutput({ ...host, activeValues }, output("journal", "fine"))).ok, true);
+  assert.equal(released.length, 1);
+  await blocked(output("journal", bearer), "exact_match", { activeValues });
+});
+
 // Why: even a clean transcript must keep native IDs, tool data and text out of the public result.
 test("only the content sink receives clean transcript text", async () => {
   const { host, released } = fixture();
@@ -181,7 +190,6 @@ test("a project containing a path separator cannot select a secret scope", async
 
 // Why: an empty or incomplete set of trusted values would let a clean scan prove too little.
 const missing: Record<string, Partial<session.OutputHost>> = {
-  "absent login": { activeValues: () => ({ ...active, provider: [] }) },
   "absent bearer": { activeValues: () => ({ ...active, runToken: Buffer.alloc(0) }) },
   "failed refresh": {
     activeValues: () => {

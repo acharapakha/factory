@@ -101,7 +101,7 @@ and uses the actual first parent, which can differ from the approved base.
   log. A repeat gets the first stored answer. Only a reference and ordinal or a
   fixed refusal cross the activity boundary. Without this binding the gate answers `ci_evidence_unsupported`.
 - `gate.returnReview.v1` returns a change before approval when the immediately preceding review
-  objects to that commit and diff for reasons the writer can correct. The worker supplies
+  objects to the writer's commit and diff for reasons they can correct, also when a join followed. The worker supplies
   `ReviewReturns` to scan the quoted finding and verify the change and review again under lock.
   A repeat gets the first answer, including `not_needed` for a withheld finding or an ineligible return.
   The finding must be safe for the writer with the review run's labels. Only `returned` sends the

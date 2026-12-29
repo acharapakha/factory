@@ -118,6 +118,11 @@ describe("code-host conformance rejects faulty connectors", { concurrency: true 
       why: "a stale non-null lease rejection must redact credentials",
     },
     {
+      fault: "copy-is-never-updated",
+      expectedFailedTest: "mirrorRepository makes a bare copy, follows new commits and refuses a missing branch",
+      why: "a run must not start from the commit of an earlier copy",
+    },
+    {
       fault: "merge-declares-t2",
       expectedFailedTest: "manifest declares the four effect classes with reach floors, reach facts and settle times",
       why: "merge must declare T3",

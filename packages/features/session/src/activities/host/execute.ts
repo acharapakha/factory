@@ -70,7 +70,7 @@ export async function execute(
     gatewayUrl: host.gatewayUrl,
     workspaceToolsUrl: tools.url,
     profile,
-    // The program must report the exact tools of this session, even when its probe checked more.
+    // Limit the session to the tools of this role.
     tools: [...factoryTools.map((name) => `mcp__factory__${name}`), ...tools.names.map(sandboxTool)],
     prompt: [
       content.rules,
@@ -104,7 +104,11 @@ export async function execute(
         : [
             "Never put the ticket's code, a link to it or any of its text into a commit message, a branch name or a file.",
           ]),
-      ...content.skills.map((s) => `/etc/factory/skills/${s.skillId}`),
+      ...(content.skills.length > 0
+        ? [
+            `Read the SKILL.md in each of these folders before you start: ${content.skills.map((s) => `/etc/factory/skills/${s.skillId}`).join(", ")}.`,
+          ]
+        : []),
     ].join("\n"),
   };
   using observation = observe?.(

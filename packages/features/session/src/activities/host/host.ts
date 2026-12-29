@@ -13,6 +13,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digestBytes, readStageResult, verifyTurnContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
+import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import { asyncLocalStorage, CancelledFailure } from "@temporalio/activity";
 import type { SessionHostOptions } from "./bindings.ts";
 import { reportCause } from "./check-cause.ts";
@@ -98,9 +99,6 @@ export async function createSessionHost(options: SessionHostOptions) {
     await privateParent(root);
     requireHost(Number.isSafeInteger(maxSessions) && maxSessions > 0, "invalid_session_limit");
     await recover(host);
-    await privateParent(checkFolder);
-    await rm(checkFolder, { recursive: true });
-    await privateParent(checkFolder);
   } catch {
     throw failure("host_recovery_failed");
   }
@@ -123,7 +121,21 @@ export async function createSessionHost(options: SessionHostOptions) {
       });
       profiles.set(profileId, checks(host, profileId, runtime, tools));
     } catch (error) {
-      reportCause(host.report, provider, "check_failed", error);
+      reportCause(
+        host.report,
+        provider,
+        provider === "agy" || error instanceof RuntimeFault ? "check_failed" : "program_unusable",
+        error,
+      );
+    }
+  }
+  if ([...profiles.values()].some((profile) => profile.probe)) {
+    try {
+      await privateParent(checkFolder);
+      await rm(checkFolder, { recursive: true });
+      await privateParent(checkFolder);
+    } catch {
+      throw failure("host_recovery_failed");
     }
   }
   const { retry: retryUsage, send } = await recoverUsage(host);
@@ -243,6 +255,7 @@ export async function createSessionHost(options: SessionHostOptions) {
         unsent = true;
       });
       // A call can outlive the program that made it, and what its output shows decides about the turn.
+      if (first.end.type === "turn.limit") reportCause(host.report, p.check.provider, "plan_limit");
       await p.tools.endCalls();
       interrupted(signal);
       const extra = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, extraUntil - Date.now()))]);
@@ -254,7 +267,7 @@ export async function createSessionHost(options: SessionHostOptions) {
           return await execute(host, p, input, { ...text, objective }, extra, usage, observe, live, () => {});
         } catch (error) {
           // The work is finished without it. Only what forbids any result still ends the turn.
-          if (!(error instanceof RuntimeLoss) && !extra.aborted) throw error;
+          if (error instanceof RuntimeLoss ? error.message === "host_tool_answered" : !extra.aborted) throw error;
           host.report("second_go_failed");
           return undefined;
         } finally {
@@ -280,6 +293,7 @@ export async function createSessionHost(options: SessionHostOptions) {
     } catch (error) {
       p?.resources.trace(() => endTrace?.(true));
       if (owned && p) await p.tools.endCalls();
+      if (p && error instanceof RuntimeLoss) reportCause(host.report, p.check.provider, undefined, error.message);
       let loss = lossOf(error, started && !unsent);
       const stall = loss.reason === "progress_silent" || loss.reason === "progress_loop" ? loss.reason : undefined;
       const earlier =
@@ -376,7 +390,8 @@ export async function createSessionHost(options: SessionHostOptions) {
       checkProgram(async () => {
         const { requestId, projectId, profileId, probeGeneration } = request;
         const check = profiles.get(profileId);
-        if (!check) return { requestId, projectId, profileId, probeGeneration, outcome: "inconclusive" } as const;
+        if (!check?.probe)
+          return { requestId, projectId, profileId, probeGeneration, outcome: "inconclusive" } as const;
         return check.probe(request);
       }),
     ),
@@ -495,7 +510,7 @@ export async function createSessionHost(options: SessionHostOptions) {
         )
       )
         throw failure("access_denied");
-      // Profiles can share a login. Only a current isolation pass permits starting the program.
+      // Profiles can share a login. Use the first available profile.
       const signal = AbortSignal.timeout(10_000);
       for (const check of profiles.values()) {
         if (check.provider !== provider || check.providerAccountRef !== providerAccountRef || !check.runtime.pollQuota)
@@ -516,11 +531,12 @@ export async function createSessionHost(options: SessionHostOptions) {
   return {
     activities,
     retryUsage,
+    needsProbe: (profileId: string) => !!profiles.get(profileId)?.probe,
     pins: async (profileId: string) => {
       const check = profiles.get(profileId);
       if (!check) throw failure("runtime_configuration_invalid");
       try {
-        return await check.runtime.pins();
+        return await check.pins();
       } catch (error) {
         reportCause(host.report, check.provider, "check_failed", error);
         throw failure("program_unavailable");

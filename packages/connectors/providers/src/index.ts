@@ -1,0 +1,47 @@
+// The one place that knows every provider. A new one needs its own package and an entry here.
+
+import { agyProvider } from "@acharapakha/factory-connectors/runtime-agy";
+import { claudeProvider } from "@acharapakha/factory-connectors/runtime-claude";
+import { codexProvider } from "@acharapakha/factory-connectors/runtime-codex";
+import { type PoolModel, type ProviderConnector, RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
+
+export const PROVIDERS = [claudeProvider, codexProvider, agyProvider] as const;
+
+export interface FoundProvider {
+  readonly id: string;
+  readonly title: string;
+  readonly program: string;
+  readonly models: readonly PoolModel[];
+}
+
+/** Asks every installed program once. One that gives no model is left out this time, and `report` gets a line about it. */
+export async function findModels({
+  env,
+  signal,
+  report,
+  providers = PROVIDERS,
+}: {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly signal: AbortSignal;
+  readonly report: (line: string) => void;
+  readonly providers?: readonly ProviderConnector[];
+}): Promise<readonly FoundProvider[]> {
+  const found = await Promise.all(
+    providers.map(async (provider) => {
+      const { id, title } = provider;
+      try {
+        const program = provider.find(env);
+        if (!program) return [];
+        const models = await provider.models(program, signal);
+        if (models.length > 0) return [{ id, title, program, models }];
+        report(`${title} takes no work: it offers no model that the factory knows.`);
+      } catch (error) {
+        // Never the text of another error: it could quote the program's answer.
+        const code = error instanceof RuntimeFault ? error.reason : "no_answer";
+        report(`${title} takes no work: ${code === "login_missing" ? "it isn't signed in" : code}.`);
+      }
+      return [];
+    }),
+  );
+  return found.flat();
+}
