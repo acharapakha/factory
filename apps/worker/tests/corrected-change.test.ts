@@ -461,7 +461,7 @@ test("a change that another provider corrected names both writers without helper
   const script = `
   pass = "ship";
   history.push({ kind: "sent_back", number: 1, recordId: "owner" });
-  summaries.set("second", { baseRevision: began, diffDigest: digest("diff"), labels });
+  summaries.set("second", { files: [], baseRevision: began, diffDigest: digest("diff"), labels });
   read.itemAttemptUsage = async () => [{ traversalId: "earlier", stageId: null }];
   const run = (runId, provider) => [{ runId, provider, phase: "completed", assignmentId: "writer", headRevision: runId }];
   read.traversalRuns = async (_, id) => (id === "earlier" ? run("first", "one") : run("second", "other"));

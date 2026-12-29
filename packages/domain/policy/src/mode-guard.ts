@@ -121,6 +121,7 @@ const WATCHED = new Map([
   ["packages/platform-db/src/statements/assemblies.ts", ["insertSummary", "lastReviews", "selectedRun", "summary"]],
   ["packages/platform-db/src/repositories/assemblies.ts", ["checks", "insertChangeSummary"]],
   ["packages/features/session/src/activities/journal.ts", ["readSummary"]],
+  ["packages/features/session/src/activities/assembly.ts", ["big", "focus"]],
   ["packages/platform-db/src/repositories/activity.ts", ["actsFor", "chatOf", "grantee", "isOwner", "sponsor"]],
   ["packages/features/broker/src/activities/authority.ts", ["approverConfigured", "approverEligible"]],
   ["packages/features/broker/src/activities/dispatch.ts", ["approval_not_usable", "approverEligible"]],
@@ -185,6 +186,7 @@ const WATCHED = new Map([
   [
     "apps/worker/src/bindings/shipping.ts",
     [
+      "isBigChange",
       "approverEligible",
       "approverStillCounts",
       "checks",
@@ -203,7 +205,7 @@ const WATCHED = new Map([
       "reviewApproval",
     ],
   ],
-  ["apps/worker/src/bindings/activities.ts", ["approvalDeps", "bigReview", "reviewApproval", "privateText"]],
+  ["apps/worker/src/bindings/activities.ts", ["approvalDeps", "reviewApproval", "privateText"]],
   ["apps/worker/src/bindings/service.ts", ["criticalPaths", "passthrough", "reviewApproval"]],
   [
     "apps/worker/src/bindings/worker.ts",

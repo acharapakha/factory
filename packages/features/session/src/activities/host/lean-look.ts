@@ -23,7 +23,7 @@ function sizeOf(numstat: string) {
     .split("\0")
     .filter(Boolean)
     .map((line) => line.split("\t"));
-  return changeSize(files.map(([lines, , path = ""]) => ({ path, additions: Number(lines) || 0 })));
+  return changeSize(files.map(([lines, , ...path]) => ({ path: path.join("\t"), additions: Number(lines) || 0 })));
 }
 
 /** The points of a "yes". Undefined for a "no", and an error for anything that is neither. */
@@ -70,7 +70,7 @@ export async function leanLook(
   }
   try {
     const range = [baseRevision, revision, "--", "."];
-    const size = sizeOf(await diff("--numstat", "-z", ...range));
+    const size = sizeOf(await diff("--numstat", "-z", ...range, ...GENERATED));
     const change = await diff(...range, ...GENERATED);
     // The texts as they are, since JSON writes a quote or a line end differently.
     if (!(await clean([ticket, ...size.parts, change].join("\n")))) throw new Error("withheld");

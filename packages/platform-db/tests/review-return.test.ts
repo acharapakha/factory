@@ -135,6 +135,8 @@ async function session(t: TestContext, history: string[]) {
       return [{ body: assessment }];
     }
     if (sql.includes("from public.approvals")) return [];
+    // No second reviewer.
+    if (sql.includes("visible_launch_content")) return [];
     if (sql.includes("public.run_labels")) return [{ value: { ...labels, sensitive: true, sSources: ["private"] } }];
     if (sql.includes("public.item_evidence")) return [{ evidence: { artifacts: [check], entries: [] } }];
     if (sql.includes("insert into public.ship_records")) {
