@@ -30,7 +30,7 @@ An existing `project.yaml` that others can read still works as the only project 
 
 Open the copy and replace every value in angle brackets. The comments say what each one is. Linear's teams and organization are named by their IDs, not by their short keys. Linear doesn't show the organization's ID. Write `linear:agent:unknown:unknown`: the first start then stops at step `ticket_tracker` and names the right value. Put it into the file and start again. The file holds no password. The first start asks Linear whether the organization and the teams are right.
 
-`provider`, `model` and `effort` name what the agents run with: `claude`, `codex` or `agy`. If you use Codex, there or in a profile of your own, put `codex` in `PATH` or set `FACTORY_CODEX_PROGRAM` to its absolute path. For an Antigravity profile (`provider: agy`) it is `agy` or `FACTORY_AGY_PROGRAM`. Setup and the runner use the same path. If setup cannot read a program for an unused profile, it skips that profile and warns you. Open tickets keep their original pins.
+The file names no model: see "Which models do the work". If you use Codex, put `codex` in `PATH` or set `FACTORY_CODEX_PROGRAM` to its absolute path. For an Antigravity profile (`provider: agy`) it is `agy` or `FACTORY_AGY_PROGRAM`. Setup and the runner use the same path. If setup cannot read a program for an unused profile, it skips that profile and warns you. Open tickets keep their original pins.
 
 An Antigravity profile takes only a model whose name begins with `gemini-`. It needs version 1.6.1 or later: with an older one, two programs that renew the login at the same moment could sign you out everywhere. Stop the factory before you log in to Antigravity with another account, or a running turn can bring the old one back. Antigravity runs your own hooks and tool servers in every session, and no setting stops that. So the factory starts it only when `~/.gemini/config` has none.
 
@@ -40,9 +40,9 @@ You can always change the lines `approvalCode`, `criticalPaths`, `reviewApproval
 
 At each full start the factory asks every installed and signed-in program (Claude, Codex, Antigravity) which models it offers. Each provider gives its best fitting model for writing, for reviews and for research. A provider without a model of its own for one of these is only used for it when no other provider has one. A model that would cost extra beyond your plan is never used. All providers are equal: each ticket draws up to two of them at random, the one with more of its plan left writes, and the other one reviews. With one provider, that one does both.
 
-The start says which models it found and keeps them in `~/.factory/models.json`. A ticket that is open keeps the models it started with. If no program answers, the projects keep the models they had. The lines `provider`, `model` and `effort` of the project file count only until a program has answered once.
+The start says which models it found and keeps them in `~/.factory/models.json`. A ticket that is open keeps the models it started with. If no program answers, the projects keep the models they had. A project without a model from any start can't be set up then: sign in to one of the programs and start again. An older project file may still have the lines `provider`, `profileId`, `model` and `effort`. Leave them there: they are part of what was set up, and count only until a program has answered once.
 
-To choose for yourself, name the roles under `project.bindings.{role}` in the project file, for example `lead: { chain: [main] }`, and further models under `profiles`. The factory then uses exactly those.
+To choose for yourself, write all four lines `provider`, `profileId`, `model` and `effort`, name the roles under `project.bindings.{role}` in the project file, for example `lead: { chain: [main] }`, and further models under `profiles`. The factory then uses exactly those.
 
 ### More than one project
 
@@ -308,13 +308,13 @@ node apps/cli/src/main.ts --project <projectId> start <ticket>
 
 At each full start the launcher checks how much memory and how many processors Docker has. It keeps 2 GiB for the stack, proxy and short helpers, then counts one agent per 2 GiB left and one per processor, because an agent mostly waits for its model. The smaller count wins, up to 14 agents. Each agent takes one of Docker's roughly 30 networks and the stack takes nine, so a few stay free for test stacks. A sandbox can still use up to 4 GiB.
 
-Each project gets at least two places, even if that exceeds the estimate or Docker can't report its resources. The projects after the first in launch order share a quarter of all places, and the first gets the rest. A suspended project keeps its share. Archived projects take none. Projects never borrow from each other. For example, 14 GiB and 16 processors give six places. With two projects the first gets four and the second gets two. 28 GiB and 16 processors give thirteen: ten and three. A project added while the factory runs gets two until the next full start.
+All projects share these places, so one project can use all of them while the others have nothing to do. A project with nothing at work still gets one agent when all places are taken, so for a while there can be one more agent for each other project. There are always at least two places, also if Docker can't report its resources. For example, 14 GiB and 16 processors give six places, and 28 GiB and 16 processors give thirteen. A project added while the factory runs can use two until the next full start.
 
-`admission status` shows the project's limit on open tickets. It defaults to one. Use `admission manual --max-open 5` to start tickets yourself or `admission auto --max-open 5` to let the factory start ready tickets. **A ticket in delivery counts too.** With four agent places, five open tickets allow four agents and one delivery. Each project delivers one change at a time. Raising the ticket limit cannot give the project more agents.
+`admission status` shows the project's limit on open tickets. It defaults to one. Use `admission manual --max-open 5` to start tickets yourself or `admission auto --max-open 5` to let the factory start ready tickets. **A ticket in delivery counts too.** When four agents can work, five open tickets allow four agents and one delivery. Each project delivers one change at a time. Raising the ticket limit cannot give the machine more agents.
 
 An automatic start waits for a free agent. A ticket you start yourself can wait for one. Each agent has its own sandbox and repository copy. Agents of the same provider share its login and plan. An agent waiting for your answer or its plan keeps its place. You can answer, stop or cancel the ticket. Lowering the limit lets existing work finish and limits how many turns can run together. Draining stops new starts and lets existing work continue.
 
-An update keeps the stored mode and ticket limit. If you already use `auto` with a high limit, more agents can start as soon as the project has more places. Lower `--max-open` before updating if you want fewer. With open tickets the project keeps its old number of agents until the next full start without open tickets. A resume uses the installed number. Until then the other projects get at most the places that are left, but at least two. Going back to an earlier version is safe: its setup installs its own number when the project is idle.
+An update keeps the stored mode and ticket limit. If you already use `auto` with a high limit, more agents can start as soon as the project has more places. Lower `--max-open` before updating if you want fewer. With open tickets the project keeps its old number of agents until the next full start without open tickets. A resume uses the installed number.
 
 ## Let an agent use the factory
 
@@ -345,9 +345,9 @@ While the factory is being started, updated or backed up, `settings add` refuses
 
 If you lose the answer, repeat the same command with `--command-id <id>` to recover the receipt. A saved change needs no new code. If the change never committed, review it again and use a fresh code. Use `settings history` or `settings explain` in place of `settings add` and omit the path to inspect the setting.
 
-## Let agents ask you questions
+## Let agents ask you questions and use new skills
 
-A project that was set up before agents could ask needs this once. Use the owner's terminal login with the database running. Open tickets don't matter: they go on without questions, and new ones may ask.
+A project that was set up before agents could ask, or before the factory brought a skill along, needs this once. Use the owner's terminal login with the database running. The command names what it takes back. For questions open tickets don't matter: they go on without them, and new ones may ask. For a skill no ticket may be open. A skill that the project file denies stays denied.
 
 ```sh
 node deploy/local/factory.ts project settings allow-questions "$projectId" "$revision"

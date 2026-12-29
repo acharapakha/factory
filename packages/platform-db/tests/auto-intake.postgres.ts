@@ -272,9 +272,13 @@ test("a failed ticket starts again by itself, at most twice, and only if nothing
     [projectId, intakeId],
   );
   assert.deepEqual(await auto(), refused("ticket_changed"), "the ticket was read before the factory's own change");
+  const clashed = () => readTogether(context, (read) => read.clashedTickets("tracker"));
+  assert.deepEqual([...(await clashed())], ["one"]);
   const [a, b] = await race(again, again);
   assert.equal(a.variant, "applied");
   assert.equal(a.resultingRef.id, "item-one-2");
+  // Its next try is at work, so nothing waits any more.
+  assert.deepEqual([...(await clashed())], []);
   assert.equal(b.variant === "refused" && b.reason, "earlier_try");
   const before = (itemId: string) => readTogether(context, (read) => read.tryBefore(itemId));
   assert.equal(await before("item-one-1"), null);

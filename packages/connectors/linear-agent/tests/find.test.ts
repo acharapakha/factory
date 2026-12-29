@@ -5,6 +5,11 @@ import { agentOptions, FakeLinear, type Json, ORG, TEAM } from "./fake-agent.ts"
 
 const docs = { key: "DOC", name: "Team Docs" };
 const team = { id: TEAM, ...docs };
+const settings = {
+  connector: "connector-linear",
+  connectorInstanceId: `linear:agent:${ORG.id}:${ORG.slug}`,
+  allowedTeamIds: [TEAM],
+};
 const row = { ...team, url: "https://linear.app/example/team/DOC/overview" };
 const failed = { ok: false, code: "linear_login" };
 // Linear refuses a list call with an unknown argument, so only `skip` can ask for a later page.
@@ -24,7 +29,7 @@ test("a key or full name identifies one team in the signed-in workspace, regardl
   for (const query of ["doc", "TEAM docs"]) {
     const fake = new FakeLinear();
     const options = agentOptions(fake, { organization: { id: "unused", slug: "unused" } });
-    assert.deepEqual(await findLinearTeam(query, options), { ok: true, organization: ORG, team });
+    assert.deepEqual(await findLinearTeam(query, options), { ok: true, organization: ORG, team, settings });
     assert.deepEqual(
       fake.admitted.map(({ tool }) => tool),
       ["GetCurrentUser", "ListTeams"],
@@ -104,7 +109,7 @@ test("team search reads later pages before deciding there is one exact match", a
       },
     };
   };
-  assert.deepEqual(await findLinearTeam("doc", agentOptions(fake)), { ok: true, organization: ORG, team });
+  assert.deepEqual(await findLinearTeam("doc", agentOptions(fake)), { ok: true, organization: ORG, team, settings });
   assert.deepEqual(
     fake.admitted.slice(1).map(({ args }) => offsetOf(args)),
     [undefined, 1],
@@ -158,7 +163,12 @@ test("team lookup compares canonically equivalent names", async () => {
       tool === "ListTeams"
         ? { answer: { page: { offset: 0, count: 1, hasMore: false }, teams: [{ ...row, ...named }] } }
         : {};
-    assert.deepEqual(await findLinearTeam(query, agentOptions(fake)), { ok: true, organization: ORG, team: named });
+    assert.deepEqual(await findLinearTeam(query, agentOptions(fake)), {
+      ok: true,
+      organization: ORG,
+      team: named,
+      settings,
+    });
   }
 });
 

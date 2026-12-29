@@ -123,12 +123,8 @@ async function discoverTeams(query: string | undefined, { agent: settings, run =
   const agent = linearAgent({ ...settings }, 60_000, Date.now, run);
   try {
     const { organization } = decodeUser(await agent.read("GetCurrentUser", { select: USER_FIELDS }));
-    if (
-      !ID.test(organization.id) ||
-      !ID.test(organization.slug) ||
-      !validateId(`linear:agent:${organization.id}:${organization.slug}`)
-    )
-      return;
+    const connectorInstanceId = `linear:agent:${organization.id}:${organization.slug}`;
+    if (!ID.test(organization.id) || !ID.test(organization.slug) || !validateId(connectorInstanceId)) return;
     const candidates = new Map<string, { id: string; key: string; name: string }>();
     const keys = new Set<string>();
     const add = ({ id, key, name, url }: { id: string; key: string; name: string; url: string }) => {
@@ -175,7 +171,7 @@ async function discoverTeams(query: string | undefined, { agent: settings, run =
         return;
       if (!teams.every(add)) return;
     }
-    return { organization, teams: [...candidates.values()], hasMore };
+    return { organization, connectorInstanceId, teams: [...candidates.values()], hasMore };
   } catch {
     return;
   } finally {
@@ -189,7 +185,7 @@ export async function findLinearTeam(query: string, options: DiscoveryOptions) {
   if (!teamName(query)) return DISCOVERY_FAILED;
   const found = await discoverTeams(query, options);
   if (!found) return DISCOVERY_FAILED;
-  const { organization, hasMore } = found;
+  const { organization, connectorInstanceId, hasMore } = found;
   const wanted = query.toLowerCase();
   // Whoever asked learns only of teams that hold their own words.
   const teams = found.teams.filter(({ key, name }) =>
@@ -199,7 +195,10 @@ export async function findLinearTeam(query: string, options: DiscoveryOptions) {
     key.toLowerCase() === wanted || name.normalize("NFC").toLowerCase() === wanted;
   const matches = teams.filter(isMatch);
   const [team] = matches;
-  if (!hasMore && team && matches.length === 1) return { ok: true, organization, team } as const;
+  if (!hasMore && team && matches.length === 1) {
+    const settings = { connector: "connector-linear", connectorInstanceId, allowedTeamIds: [team.id] };
+    return { ok: true, organization, team, settings } as const;
+  }
   // An unfinished search cannot rule out a second match, so it chooses none and offers what it saw.
   const offered = hasMore ? [...matches, ...teams.filter((team) => !isMatch(team))] : team ? matches : teams;
   return {

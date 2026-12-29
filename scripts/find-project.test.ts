@@ -18,8 +18,8 @@ test("the project lookup script emits only yes, no and refusal codes", (t) => {
   const preload = `
     import { registerHooks } from 'node:module';
     const fixtures = new Map([
-      ['github', 'export const findGitHubRepository = (repo) => repo === "example/docs" ? {ok: true, baseBranch: "private-branch"} : {ok: false, code: "repository_not_found"}'],
-      ['linear-agent', 'export const findLinearTeam = () => ({ok: true, organization: {slug: "private-workspace"}, team: {key: "PRIVATE"}})'],
+      ['github', 'export const findGitHubRepository = (repo) => repo === "example/docs" ? {ok: true, baseBranch: "private-branch", settings: {connector: "connector-github", connectorInstanceId: "github:gh:github.com:private-account", externalRepoId: "example:docs", baseRef: "private-branch"}} : {ok: false, code: "repository_not_found"}'],
+      ['linear-agent', 'export const findLinearTeam = () => ({ok: true, organization: {slug: "private-workspace"}, team: {key: "PRIVATE"}, settings: {connector: "connector-linear", connectorInstanceId: "linear:agent:private-org:private-workspace", allowedTeamIds: ["private-team"]}})'],
     ]);
     registerHooks({ resolve(specifier, context, next) {
       for (const [connector, source] of fixtures) {

@@ -565,18 +565,21 @@ export function resolveQuestionChange(
   snapshot: Snapshot,
   { project, user }: { project: LayerInput<"project">; user: LayerInput<"user"> },
   { common, presets }: PackDefaultsInput,
+  removals: readonly string[],
 ): Result<Snapshot, "invalid_input" | "pack_denied" | "user_denied"> {
   const deny = "policy.hard_deny";
-  const tools = "session.tools";
-  const { QUESTION_DENY, QUESTION_TOOL } = C;
   const { values } = snapshot;
+  const names = (kind: "skill" | "tool") =>
+    removals.filter((entry) => entry.startsWith(`${kind}:`)).map((entry) => entry.slice(kind.length + 1));
+  const [skills, tools] = [names("skill"), names("tool")];
   if (
-    !project.values[deny]?.includes(QUESTION_DENY) ||
-    !values[deny].includes(QUESTION_DENY) ||
-    values[tools].includes(QUESTION_TOOL)
+    !removals.every((entry) => project.values[deny]?.includes(entry) && values[deny].includes(entry)) ||
+    skills.some((name) => values["session.skills"].includes(name)) ||
+    tools.some((name) => values["session.tools"].includes(name))
   )
     return err("invalid_input");
-  if (user.values[deny]?.includes(QUESTION_DENY)) return err("user_denied");
+  const denies = (entries: readonly string[] = []) => removals.some((entry) => entries.includes(entry));
+  if (denies(user.values[deny])) return err("user_denied");
 
   // A union records its last contributor, not the source of each entry. Require a direct project
   // contribution and check the installed floor and every applicable preset for a second denial.
@@ -589,7 +592,7 @@ export function resolveQuestionChange(
     MANDATORY_FLOOR_IDS.some((id) => !common.hardDenyFloor.includes(id) || !values[deny].includes(id))
   )
     return err("invalid_input");
-  if (source.layer !== "project" || source.presetOrigin !== undefined || common.hardDenyFloor.includes(QUESTION_DENY))
+  if (source.layer !== "project" || source.presetOrigin !== undefined || denies(common.hardDenyFloor))
     return err("pack_denied");
   const widened = Object.values(values["policy.widen.{ruleId}"]).find((delta) => delta.targetKey === "policy.preset");
   const selected = [
@@ -601,7 +604,7 @@ export function resolveQuestionChange(
     if (!id) continue;
     const preset = installed.get(id);
     if (!preset) return err("invalid_input");
-    if (preset.extraHardDeny.includes(QUESTION_DENY)) return err("pack_denied");
+    if (denies(preset.extraHardDeny)) return err("pack_denied");
   }
 
   // Even unchanged keys and individual map members now come from the next project revision.
@@ -614,12 +617,17 @@ export function resolveQuestionChange(
       entry.revision++;
     }
   }
-  const named = project.values[tools]?.includes(QUESTION_TOOL) || user.values[tools]?.includes(QUESTION_TOOL);
+  const released = (key: "session.skills" | "session.tools", freed: readonly string[]) =>
+    sortSet([
+      ...values[key],
+      ...freed.filter((name) => project.values[key]?.includes(name) || user.values[key]?.includes(name)),
+    ]);
   return ok({
     values: {
       ...values,
-      [deny]: values[deny].filter((entry) => entry !== QUESTION_DENY),
-      [tools]: named ? sortSet([...values[tools], QUESTION_TOOL]) : values[tools],
+      [deny]: values[deny].filter((entry) => !removals.includes(entry)),
+      "session.skills": released("session.skills", skills),
+      "session.tools": released("session.tools", tools),
     },
     provenance,
   });

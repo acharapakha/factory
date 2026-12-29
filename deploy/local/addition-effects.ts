@@ -449,7 +449,7 @@ export function additionEffects({
             // A full start skipped setup while suspended. Refresh the installed release before starting its worker.
             project.checkFile();
             if (added.needsSetup(projectId)) {
-              const places = added.planned(projectId);
+              const places = added.places();
               const setup = jobs.setup(project);
               if ((await step(projectId, places ? withPlaces(setup, places) : setup)) === "stopped") return;
               added.setUp(projectId);

@@ -1,15 +1,7 @@
 // A push can reuse a green gate only for exactly the files it checked.
 import { complete, type Get, github, type Job, jobs, lastFullRun, type Run, runs, workflowRuns } from "./ci-runs.ts";
 
-type Commit = { parents: { sha: string }[]; commit: { tree: { sha: string } } };
-type Pull = {
-  number: number;
-  merge_commit_sha: string;
-  merged_at: string | null;
-  draft: boolean;
-  head: { sha: string; ref: string; repo: { id: number } };
-  base: { ref: string; repo: { id: number } };
-};
+type Commit = { parents: { sha: string }[] };
 
 function green(run: Run, checked: Job[], prepare: string) {
   if (
@@ -22,52 +14,18 @@ function green(run: Run, checked: Job[], prepare: string) {
   return [prepare, "ci-ok"].every((name) => checked.some((job) => job.name === name && job.conclusion === "success"));
 }
 
+/** Only a run of the merge queue. A pull request in front of a queue may have had no long job, whatever its ci-ok says. */
 async function proof(get: Get, sha: string, history: Run[], previous?: string) {
-  const merge = await get<Commit>(`commits/${sha}`);
-  if (merge.parents.length !== 2) return;
-  const [before, head] = merge.parents.map((parent) => parent.sha);
-  if (!before || !head || (previous !== undefined && before !== previous)) return;
+  const { parents } = await get<Commit>(`commits/${sha}`);
+  if (parents.length !== 2 || (previous !== undefined && parents[0]?.sha !== previous)) return;
   const queue = history.filter((run) => run.event === "merge_group");
-  if (queue.length) {
-    for (const run of queue)
-      if (
-        !run.head_branch.startsWith("gh-readonly-queue/main/") ||
-        !green(run, await jobs(get, run.id), "prepare (queue for main)")
-      )
-        return;
-    return queue[0]?.id;
-  }
-  const tree = merge.commit.tree.sha;
-  if (!tree || (await get<Commit>(`commits/${head}`)).commit.tree.sha !== tree) return;
-  if ((await get<{ behind_by: number }>(`compare/${before}...${head}`)).behind_by !== 0) return;
-  const pulls = await get<Pull[]>(`commits/${sha}/pulls`);
-  const [pull] = pulls;
-  if (
-    pulls.length !== 1 ||
-    !pull ||
-    !pull.merged_at ||
-    pull.merge_commit_sha !== sha ||
-    pull.draft !== false ||
-    pull.base.ref !== "main" ||
-    pull.head.sha !== head ||
-    !pull.head.ref ||
-    pull.head.repo.id !== pull.base.repo.id
-  )
-    return;
-  const checks = (await runs(get, head)).filter((run) => run.event === "pull_request");
-  // GitHub can lose the association after merge. The job records the target at test time.
-  let ready: number | undefined;
-  for (const run of checks) {
-    if (run.repository.id !== pull.base.repo.id || run.head_branch !== pull.head.ref) return;
-    const checked = await jobs(get, run.id);
-    if (checked.some((job) => job.name === "ci-ok (draft)")) {
-      if (checked.some((job) => job.name === "ci-ok")) return;
-      continue;
-    }
-    if (!green(run, checked, `prepare (main #${pull.number})`)) return;
-    ready ??= run.id;
-  }
-  return ready;
+  for (const run of queue)
+    if (
+      !run.head_branch.startsWith("gh-readonly-queue/main/") ||
+      !green(run, await jobs(get, run.id), "prepare (queue for main)")
+    )
+      return;
+  return queue[0]?.id;
 }
 
 export async function decision(get: Get, sha: string, previous: string, now: number) {

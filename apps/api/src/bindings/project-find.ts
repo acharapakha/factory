@@ -95,8 +95,8 @@ export async function findProject(
   if (!parsed.ok) return answer(invalid);
   const { project } = parsed.value;
 
-  const github = await (outside.repository ?? findGitHubRepository)(request.repository);
-  if (!github.ok) return answer(github);
+  const repository = await (outside.repository ?? findGitHubRepository)(request.repository);
+  if (!repository.ok) return answer(repository);
   const linear = await (outside.team ?? team)(request.linearTeam, env);
   if (!linear.ok) {
     if (!("matches" in linear)) return answer(linear);
@@ -118,13 +118,12 @@ export async function findProject(
   const stored = await readProjectSetup(scope.value);
   if (!stored?.snapshot) return answer(invalid);
 
-  const { hostname, account, repo, baseBranch } = github;
+  const { account, repo, baseBranch, settings: codeHost } = repository;
+  const { connectorInstanceId: codeHostInstanceId, externalRepoId, baseRef } = codeHost;
   const {
-    organization,
-    team: { id, key, name },
+    team: { key, name },
+    settings: tracker,
   } = linear;
-  const codeHostInstanceId = `github:gh:${hostname}:${account}`;
-  const tracker = `linear:agent:${organization.id}:${organization.slug}`;
   const connector = (connectorInstanceId: string) => ({
     connectorInstanceId,
     slot: "main",
@@ -138,15 +137,13 @@ export async function findProject(
     { digest: stored.digest, values: stored.snapshot.values },
     {
       projectId,
-      allowedTeamIds: [id],
+      allowedTeamIds: tracker.allowedTeamIds,
       configuration: {
         configId: "main",
-        repos: [
-          { repoId: "main", codeHostInstanceId, externalRepoId: `${repo.owner}:${repo.name}`, baseRef: baseBranch },
-        ],
+        repos: [{ repoId: "main", codeHostInstanceId, externalRepoId, baseRef }],
         connectors: [
-          { port: "code-host", connector: "connector-github", ...connector(codeHostInstanceId) },
-          { port: "work-source", connector: "connector-linear", ...connector(tracker) },
+          { port: "code-host", connector: codeHost.connector, ...connector(codeHostInstanceId) },
+          { port: "work-source", connector: tracker.connector, ...connector(tracker.connectorInstanceId) },
         ],
         profileImports: [],
       },
@@ -159,8 +156,8 @@ export async function findProject(
     baseBranch,
     team: { key, name },
     profile: project.profileId,
-    model: project.model.model,
-    effort: project.model.effort,
+    model: project.model?.model ?? "automatic",
+    effort: project.model?.effort ?? "automatic",
     workType: project.workType,
     allowedHosts: [],
     skippedPaths: result.skippedPaths,

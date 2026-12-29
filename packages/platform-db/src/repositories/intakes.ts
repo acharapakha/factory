@@ -528,6 +528,8 @@ export async function intakeOf(tx: Tx, itemId: string) {
 }
 
 /** How the try directly before this item's ended, with its ticket. */
+export const clashedTickets = async (tx: Tx, connectorInstanceId: string): Promise<ReadonlySet<string>> =>
+  new Set(await tx.query(sql.clashedTickets, connectorInstanceId));
 export const tryBefore = async (tx: Tx, itemId: string) => (await tx.query(sql.tryBefore, itemId))[0] ?? null;
 
 export async function readIntake(ctx: ProjectContext, intakeId: string): Promise<sql.Intake | undefined> {

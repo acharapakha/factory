@@ -19,6 +19,10 @@ async function run(t: TestContext, mode: string, projects = [first], data = fals
   mkdirSync(join(folder, ".claude-plugin"));
   writeFileSync(join(folder, ".claude-plugin/plugin.json"), '{"name":"tickets"}');
   writeFileSync(join(folder, ".mcp.json"), '{"mcpServers":{"linear":{"url":"https://mcp.linear.app/mcp"}}}');
+  if (mode === "folder") {
+    mkdirSync(join(folder, "tickets/NOTES"), { recursive: true });
+    writeFileSync(join(folder, "tickets/NOTES/12.md"), "# Sell socks\n");
+  }
   const readiness = join(folder, "readiness.json");
   writeFileSync(readiness, JSON.stringify({ bootId: boot, served: projects, ready: projects }), { mode: 0o600 });
   const child = spawn(
@@ -87,6 +91,16 @@ test("one look starts the most urgent ready ticket that is not at work, and only
   assert.deepEqual(lines, [started("EX-1")]);
 });
 
+// Why: the factory never writes into the folder, so the file of a delivered ticket still says that it is ready.
+test("a ready file of a folder starts by itself, and once it is delivered it doesn't start again", async (t) => {
+  const { events, lines } = await run(t, "folder", [first], true);
+  assert.deepEqual(
+    events.filter((event) => event.startsWith("submit ")),
+    ["submit NOTES-12", "submit NOTES-12"],
+  );
+  assert.deepEqual(lines, [started("NOTES-12"), triedBefore(first, "NOTES-12")]);
+});
+
 // Why: the first ticket would show it too late, and Linear must never be opened for another name.
 test("the start names a project whose tracker is missing before it looks for tickets", async (t) => {
   const { events, lines } = await run(t, "no-tracker");
@@ -138,6 +152,12 @@ test("a ticket that cannot be read is named as a reason and leaves the next one 
   const { events, lines } = await run(t, "unreadable");
   assert.deepEqual(events, ["minute", "queue", "submit EX-2", ...end]);
   assert.deepEqual(lines, [refused(first, "malformed_payload"), started("EX-2")]);
+});
+
+// Why: finished work that waits behind untouched tickets clashes again.
+test("a ticket whose finished change clashed starts before the others of its priority, but after a more urgent one", async (t) => {
+  const { events } = await run(t, "clashed");
+  assert.deepEqual(events, ["minute", "queue", "submit EX-3", "submit EX-1", ...end]);
 });
 
 test("a ticket with an open dependency is not started", async (t) => {

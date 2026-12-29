@@ -4,6 +4,7 @@ import { readProjectSetup } from "@acharapakha/factory-platform-db";
 import type { QueueReader, WorkSource } from "@acharapakha/factory-ports/work-source";
 import type { Repositories } from "./commands.ts";
 import { gateway } from "./database.ts";
+import { folderTracker } from "./folder-tracker.ts";
 import type { IntakeSource } from "./intake.ts";
 import { linearTracker } from "./linear-tracker.ts";
 
@@ -36,7 +37,7 @@ export interface TrackerEntry {
 }
 
 /** A tracker is one more line here. */
-export const trackers = (env: NodeJS.ProcessEnv): readonly TrackerEntry[] => [linearTracker(env)];
+export const trackers = (env: NodeJS.ProcessEnv): readonly TrackerEntry[] => [linearTracker(env), folderTracker(env)];
 
 export const trackerNamed = (list: readonly TrackerEntry[], name: string) => list.find(({ id }) => id === name);
 export const noTracker = (name: string) => `The factory has no ticket tracker with the name ${name}.`;
