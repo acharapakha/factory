@@ -90,6 +90,7 @@ async function session(t: TestContext, history: string[]) {
   const writes: unknown[] = [];
   const locks: string[] = [];
   let turns: unknown[] = [];
+  let research: unknown[] = [];
   const assessment = structuredClone(assessed);
   const item = {
     status: "running",
@@ -117,6 +118,7 @@ async function session(t: TestContext, history: string[]) {
       locks.push("item");
       return [{ ended: false }];
     }
+    if (sql.includes("select t.checkpoint_id")) return research;
     if (sql.includes("from public.items_projection")) return [item];
     if (sql.includes("select r.kind")) {
       assert.match(sql, /'review_return'/);
@@ -180,7 +182,16 @@ async function session(t: TestContext, history: string[]) {
       approvalPolicy,
       ({ area }) => area.reviewReturn(input, "finding", 2, evidence, verify, testRunRules.joinLabels),
     );
-  return { ctx, writes, locks, item, assessment, save, setTurns: (rows: unknown[]) => (turns = rows) };
+  return {
+    ctx,
+    writes,
+    locks,
+    item,
+    assessment,
+    save,
+    setTurns: (rows: unknown[]) => (turns = rows),
+    setResearch: (rows: unknown[]) => (research = rows),
+  };
 }
 
 test("history includes review returns in ordinal order without a program citation", async (t) => {
@@ -265,5 +276,54 @@ test("reviewLabels joins verified turn labels and drops incomplete reviews", asy
     sensitive: true,
     uSources: ["note", "ticket"],
     sSources: ["secret"],
+  });
+});
+
+test("researchReport returns null labels for missing or invalid stored labels without rejecting the read", async (t) => {
+  const { ctx, setResearch } = await session(t, []);
+  const resultDigest = digest("report");
+  const readReport = () => readTogether(ctx, (read) => read.researchReport(itemId));
+  assert.equal(await readReport(), null);
+
+  for (const [badLabels, rejectsBrief] of [
+    [null, true],
+    [{ untrusted: false }, true],
+    [{ ...labels, uSources: [] }, false],
+  ] as const) {
+    setResearch([
+      {
+        checkpoint_id: "checkpoint",
+        run_id: runId,
+        traversal_id: scope.traversalId,
+        digest: resultDigest,
+        labels: badLabels,
+      },
+    ]);
+    if (rejectsBrief) await assert.rejects(readTogether(ctx, (read) => read.researchBrief(itemId)));
+    assert.deepEqual(await readReport(), {
+      artifactId: "checkpoint",
+      runId,
+      traversalId: scope.traversalId,
+      resultDigest,
+      labels: null,
+    });
+  }
+
+  const sensitiveOnly = { untrusted: false, sensitive: true, uSources: [], sSources: ["private"] };
+  setResearch([
+    {
+      checkpoint_id: "checkpoint",
+      run_id: runId,
+      traversal_id: scope.traversalId,
+      digest: resultDigest,
+      labels: sensitiveOnly,
+    },
+  ]);
+  assert.deepEqual(await readReport(), {
+    artifactId: "checkpoint",
+    runId,
+    traversalId: scope.traversalId,
+    resultDigest,
+    labels: sensitiveOnly,
   });
 });

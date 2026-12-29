@@ -15,6 +15,7 @@ import {
   lastReviews,
   type ReviewRow,
   recentRetros,
+  researchReport,
   researchResult,
   runStart,
   type StoredReview,
@@ -209,6 +210,7 @@ export function reads(tx: Tx, projectId: string) {
       }
       return reports;
     },
+    researchReport: async (itemId: string) => (await tx.query(researchReport, known(itemId), null))[0] ?? null,
     direction: async (itemId: string) => (await tx.query(direction, known(itemId)))[0] ?? null,
     chosenBrief: (itemId: string) => chosenBrief(tx, known(itemId)),
     /**
