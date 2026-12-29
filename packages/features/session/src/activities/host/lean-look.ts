@@ -10,6 +10,7 @@ const MAX_LENGTH = 500;
 
 const without = (...paths: string[]) => paths.map((path) => `:(exclude,glob)**/${path}`);
 const GENERATED = without("generated/**", "*.generated.*", "*.lock", "pnpm-lock.yaml", "package-lock.json", "*.snap");
+const TESTS = without("test/**", "tests/**", "*.test.*", "*.spec.*");
 
 const RULES = [
   "You get the figures and the diff of a finished change, and the ticket it was made for. Answer one question: does the change hold something that the ticket doesn't need?",
@@ -70,7 +71,7 @@ export async function leanLook(
   }
   try {
     const range = [baseRevision, revision, "--", "."];
-    const size = sizeOf(await diff("--numstat", "-z", ...range, ...GENERATED));
+    const size = sizeOf(await diff("--numstat", "-z", ...range, ...GENERATED, ...TESTS));
     const change = await diff(...range, ...GENERATED);
     // The texts as they are, since JSON writes a quote or a line end differently.
     if (!(await clean([ticket, ...size.parts, change].join("\n")))) throw new Error("withheld");

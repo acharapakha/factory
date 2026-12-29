@@ -324,7 +324,7 @@ test("in the larger files only the code that decides who approves needs the owne
     ["apps/api/src/bindings/http.ts", 1],
     ["apps/api/src/bindings/items.ts", 9],
     ["apps/api/src/bindings/serve.ts", 6],
-    ["apps/worker/src/bindings/shipping.ts", 16],
+    ["apps/worker/src/bindings/shipping.ts", 17],
     ["apps/worker/src/bindings/activities.ts", 3],
     ["apps/worker/src/bindings/service.ts", 3],
     ["apps/worker/src/bindings/worker.ts", 5],
@@ -495,6 +495,7 @@ test("a decision that is commented out, overruled or answered in advance needs t
     ["packages/features/ship/src/activities/store.ts", "run: await read.review(itemId)", "run: null"],
     ["packages/features/ship/src/activities/bind.ts", "...review,", ""],
     ["apps/worker/src/bindings/shipping.ts", "isBigChange(summary.files) &&", "isBigChange(summary.files) && false &&"],
+    ["apps/worker/src/bindings/shipping.ts", "{ big: true }", "{ big: summary.files.length > 9 }"],
     ["packages/features/session/src/activities/assembly.ts", "change?.big ?", "change?.big && false ?"],
     ["packages/features/ship/src/activities/store.ts", "ownerInput: await read.ownerInput(itemId)", "ownerInput: []"],
     [

@@ -186,6 +186,7 @@ const WATCHED = new Map([
   [
     "apps/worker/src/bindings/shipping.ts",
     [
+      "big",
       "isBigChange",
       "approverEligible",
       "approverStillCounts",
