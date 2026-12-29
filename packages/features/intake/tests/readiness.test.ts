@@ -197,14 +197,14 @@ test("bad queue identities end the choice before a lower ticket can win", async 
   }
 });
 
-test("automatic choice refuses a runnable type outside the supported ticket types", async () => {
+test("automatic choice refuses a kind that can't run", async () => {
   const reader: Reader = {
     instanceId: "tracker",
     listQueue: queue([queued(2)]),
     getIssueFacts: async () => ({ ok: true, value: [second] }),
   };
-  const workType = { ...entry, definition: { ...entry.definition, typeId: "change" } };
-  const choice = await selectReadyTicket({ reader, project: { ...project, workType: "change" }, workType });
+  const workType = { ...entry, stageBindings: entry.stageBindings.map((b) => ({ ...b, gates: [] })) };
+  const choice = await selectReadyTicket({ reader, project, workType });
   assert.deepEqual(choice, { ok: false, error: "unsupported_work_type" });
 });
 
