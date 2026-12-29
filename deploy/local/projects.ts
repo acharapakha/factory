@@ -91,7 +91,9 @@ export type Draft = { readonly file: string } & (
 /** Read the legacy project first, then the named project files in filename order. */
 export function readProjects(
   home: string,
-  defaults: Parameters<typeof parseProjectFileWithLaunch>[1],
+  defaults: Parameters<typeof parseProjectFileWithLaunch>[1] & {
+    readonly refusedWorkTypes?: ReadonlyMap<string, string>;
+  },
   legacyAllowedHosts = "",
   draft?: Draft,
 ) {
@@ -120,13 +122,18 @@ export function readProjects(
 
   const ids = new Map<string, string>();
   const notices: string[] = [];
-  const projects = files.map(({ file, label }) => {
+  const projects = files.flatMap(({ file, label }) => {
     const single = file === legacy && files.length === 1;
     const source = draft && file === destination ? draft.file : file;
     const text = readProjectFile(source, single, notices);
-    const parsed = parseProjectFileWithLaunch(text, defaults);
+    const parsed = parseProjectFileWithLaunch(text, defaults, defaults.refusedWorkTypes);
     if (!parsed.ok) {
       const { error } = parsed;
+      if (error.code === "refused_work_type" && "message" in error && typeof error.message === "string") {
+        if (file === destination) throw new Error(error.message);
+        notices.push(`Project ${JSON.stringify(label)} can't start. ${error.message}`);
+        return [];
+      }
       throw new Error(`${file}, line ${error.line}: ${"message" in error ? error.message : error.code}`);
     }
     const { project, launch } = parsed.value;

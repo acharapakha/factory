@@ -49,12 +49,16 @@ test("own work type files are checked independently against the shipped packs", 
   });
   const reported: string[] = [];
   const { entries, refused } = await loadOwnWorkTypes(root, packs, runtimeCheck, (reason) => reported.push(reason));
-  assert.deepEqual(reported, [...refused.values()]);
+  assert.deepEqual(
+    reported.filter((reason) => !reason.includes("already ships")),
+    [...refused.values()],
+  );
   assert.deepEqual(
     entries.map(({ definition }) => definition.typeId),
     ["docs"],
   );
-  assert.match(refused.get(base.definition.typeId) ?? "", /already ships/);
+  assert.ok(!refused.has(base.definition.typeId));
+  assert.equal(reported.filter((reason) => reason.includes("already ships")).length, 1);
   assert.equal(
     refused.get("no-end"),
     `Own work type "no-end" can't be used because the definition has an invalid stage graph.`,

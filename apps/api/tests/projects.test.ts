@@ -126,6 +126,22 @@ test("setup refuses an effort that Claude doesn't have before it reads or change
   assert.match(command(["setup", file], settings), /Set FACTORY_AGY_PROGRAM for profile second/);
 });
 
+test("project check keeps the shipped work type when an own file takes its name", (t) => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "project-shipped-type-")));
+  t.after(() => rmSync(folder, { recursive: true }));
+  mkdirSync(join(folder, "work-types"));
+  writeFileSync(join(folder, "work-types", "ticket_without_validation.yaml"), "[");
+  const file = join(folder, "project.yaml");
+  writeFileSync(file, example());
+  const { status, stderr } = spawnSync(process.execPath, ["src/main.ts", "project", "check", file], {
+    cwd: new URL("../", import.meta.url),
+    env: { FACTORY_OWN_ROOT: folder },
+    encoding: "utf8",
+    timeout: PROGRAM_LIMIT_MS,
+  });
+  assert.equal(status, 0, stderr);
+});
+
 // Why: a wrong ID was found only at the first ticket, or after minutes of starting, and the file couldn't be repaired.
 test("a project file is checked by itself, before anything starts", (t) => {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), "project-check-")));

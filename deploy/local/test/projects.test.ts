@@ -21,7 +21,7 @@ import { runnerKey } from "../../../apps/api/src/bindings/scan.ts";
 import { readApprovalCode } from "../../../apps/api/src/bindings/step-up.ts";
 import { machineDefaults } from "../../../packages/features/projects/src/api/index.ts";
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
-import { makeSecrets, places, plan, prepare, readProject, writePrivate } from "../factory.ts";
+import { localProjectDefaults, makeSecrets, places, plan, prepare, readProject, writePrivate } from "../factory.ts";
 import { checkConflicts, ProjectConflict, projectFileProblem, readProjects } from "../projects.ts";
 
 const { common, presets } = await loadPacks();
@@ -48,6 +48,24 @@ function installation(t: TestContext) {
   };
   return { home, folder, write };
 }
+
+test("project discovery skips only the project that uses a broken own work type", async (t) => {
+  const { home, folder, write } = installation(t);
+  mkdirSync(folder, { mode: 0o700 });
+  mkdirSync(join(home, "own", "work-types"), { recursive: true, mode: 0o700 });
+  write("own/work-types/broken.yaml", "[");
+  write("projects/broken.yaml", file(1).replace(/^workType: .*/m, "workType: broken"));
+  write("projects/working.yaml", file(2));
+
+  const { projects, notices } = readProjects(home, await localProjectDefaults(places(home)));
+  assert.deepEqual(
+    projects.map(({ label }) => label),
+    ["working"],
+  );
+  assert.deepEqual(notices, [
+    'Project "broken" can\'t start. Own work type "broken" can\'t be used because the file is not valid YAML.',
+  ]);
+});
 
 test("the API gets only its own secrets while project setup keeps the operator login", async (t) => {
   const { home, write } = installation(t);

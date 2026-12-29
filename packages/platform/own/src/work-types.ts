@@ -101,7 +101,7 @@ export async function loadOwnWorkTypes(
       // The same sentence must fit the API problem title.
       const reason = named.length <= 200 ? named : `Own work type "${name}" failed validation.`;
       report(reason);
-      refused.set(name, reason);
+      if (!shipped.has(name)) refused.set(name, reason);
     } else entries.push(result);
   }
   return { entries, refused };

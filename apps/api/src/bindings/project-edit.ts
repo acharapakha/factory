@@ -58,13 +58,8 @@ export async function editProject(
   }
 
   const packs = await loadPacks();
-  const { entries, refused } = await loadOwnWorkTypes(
-    env.FACTORY_OWN_ROOT,
-    packs,
-    whyOwnWorkTypeCannotRun,
-    console.error,
-  );
-  const workTypes = [...packs.workTypes.filter(({ definition }) => !refused.has(definition.typeId)), ...entries];
+  const { entries } = await loadOwnWorkTypes(env.FACTORY_OWN_ROOT, packs, whyOwnWorkTypeCannotRun, console.error);
+  const workTypes = [...packs.workTypes, ...entries];
   const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { ...packs, workTypes });
   const result = changeProjectFile(
     await readFile(earlier),

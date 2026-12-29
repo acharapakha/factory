@@ -41,6 +41,7 @@ One place to read and change what the user of this factory keeps in the own fold
 - `loadOwnWorkTypes(root, packs, checkRunnable, report?)` reads named YAML files in `work-types` and checks each against the shipped roles, tools and work types.
   The app supplies the check of whether the runtime can carry the entry.
   It returns the usable entries and the refusal sentences keyed by name, and reports those sentences at startup.
+  A file using a shipped name is reported without adding a refusal for that name.
 
 ## State
 

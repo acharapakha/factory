@@ -975,8 +975,15 @@ type Found =
 
 export async function localProjectDefaults(at: Places) {
   const packs = await loadPacks();
-  const { entries } = await loadOwnWorkTypes(join(at.home, "own"), packs, whyOwnWorkTypeCannotRun);
-  return machineDefaults({ image: "none", dataRoot: "/" }, { ...packs, workTypes: [...packs.workTypes, ...entries] });
+  const { entries, refused: refusedWorkTypes } = await loadOwnWorkTypes(
+    join(at.home, "own"),
+    packs,
+    whyOwnWorkTypeCannotRun,
+  );
+  return {
+    ...machineDefaults({ image: "none", dataRoot: "/" }, { ...packs, workTypes: [...packs.workTypes, ...entries] }),
+    refusedWorkTypes,
+  };
 }
 
 /** Every project file as the programs need it. A draft counts as if it stood at its place already. */

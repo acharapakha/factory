@@ -147,9 +147,9 @@ export function projectFileReader(env: Env) {
     try {
       const packs = await loadPacks();
       const { entries, refused } = await loadOwnWorkTypes(env.FACTORY_OWN_ROOT, packs, whyOwnWorkTypeCannotRun);
-      const workTypes = [...packs.workTypes.filter(({ definition }) => !refused.has(definition.typeId)), ...entries];
+      const workTypes = [...packs.workTypes, ...entries];
       const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { ...packs, workTypes });
-      const parsed = parseProjectFileWithLaunch(await readProjectFile(file), defaults);
+      const parsed = parseProjectFileWithLaunch(await readProjectFile(file), defaults, refused);
       if (parsed.ok)
         return {
           project: parsed.value.project,

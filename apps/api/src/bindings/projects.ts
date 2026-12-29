@@ -222,22 +222,28 @@ function readProject(
   env?: Env,
   refused?: ReadonlyMap<string, string>,
 ) {
-  const parsed = parseProjectFileWithLaunch(text, {
-    ...defaults,
-    pack: { ...defaults.pack, roles, workTypes },
-  });
+  const parsed = parseProjectFileWithLaunch(
+    text,
+    {
+      ...defaults,
+      pack: { ...defaults.pack, roles, workTypes },
+    },
+    refused,
+  );
   if (!parsed.ok) {
+    if (
+      parsed.error.code === "refused_work_type" &&
+      "message" in parsed.error &&
+      typeof parsed.error.message === "string"
+    )
+      throw new SetupProblem(parsed.error.message);
     if ("workType" in parsed.error && typeof parsed.error.workType === "string") {
-      const reason = refused?.get(parsed.error.workType);
-      if (reason) throw new SetupProblem(reason);
       checkWorkType(parsed.error.workType, workTypes);
     }
     const { code, line } = parsed.error;
     const message = "message" in parsed.error ? parsed.error.message : (fileProblems[code] ?? code);
     throw new SetupProblem(`Project file, line ${line}: ${message}`);
   }
-  const refusal = refused?.get(parsed.value.project.workType);
-  if (refusal) throw new SetupProblem(refusal);
   const { launch } = parsed.value;
   const found = env?.FACTORY_MODELS;
   const models = found === undefined ? undefined : parseWorkerProfiles(found);
@@ -593,12 +599,7 @@ export async function projectCommand(
   if (verb === "check") {
     const shipped = await loadPacks();
     const { common, presets, roles } = shipped;
-    const { entries, refused } = await loadOwnWorkTypes(
-      env.FACTORY_OWN_ROOT,
-      shipped,
-      whyOwnWorkTypeCannotRun,
-      console.error,
-    );
+    const { entries, refused } = await loadOwnWorkTypes(env.FACTORY_OWN_ROOT, shipped, whyOwnWorkTypeCannotRun);
     const workTypes = [...shipped.workTypes, ...entries];
     // The machine's own values don't decide whether the file is well formed.
     const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { common, presets });
