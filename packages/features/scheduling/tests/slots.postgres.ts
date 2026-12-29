@@ -432,7 +432,7 @@ test("a cancelled run keeps its place from other projects until its host is clea
   assert.equal(await admit(lost, "one"), "granted");
   await lost.worked("one");
   await lost.asOwner(
-    `insert into public.stage_turns select project_id,item_id,traversal_id,'review',1,false,true,now(),'claim',now(),null
+    `insert into public.stage_turns select project_id,item_id,traversal_id,'agent',1,false,true,now(),'claim',now(),null
      from public.runs`,
   );
   await lost.cancel("one");
