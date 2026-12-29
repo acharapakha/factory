@@ -218,8 +218,8 @@ export async function findLinearTeam(query: string, options: DiscoveryOptions) {
 export async function listLinearTeams(options: DiscoveryOptions) {
   const found = await discoverTeams(undefined, options);
   if (!found) return DISCOVERY_FAILED;
-  const { organization, teams, hasMore } = found;
-  return { ok: true, organization, teams, complete: !hasMore } as const;
+  const { organization, connectorInstanceId, teams, hasMore } = found;
+  return { ok: true, organization, connectorInstanceId, teams, complete: !hasMore } as const;
 }
 
 /** Creates a work source bound to one workspace and its allowed teams. */

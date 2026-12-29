@@ -2,24 +2,33 @@
 
 `pnpm factory:up` starts everything and keeps it running until you press Ctrl-C: the local stack, the database migration, the project's setup, the API, the proxy, the worker and the runner. If something is missing, it starts nothing, lists everything at once and says how to fix it.
 
-You do two steps. Run every command from the repository's folder.
+Sign in to your programs, then run it. That is all: the first start finds your repository and your tickets and writes the project file for you.
 
-## Before the first step
+## 1. Sign in
 
-You need Node 26, pnpm, Docker with Compose (on a Mac: OrbStack), and two programs that you are logged in with: `claude` and `gh`. Claude Code also needs a plugin that brings Linear's server.
+You need Node 26, pnpm, Docker with Compose (on a Mac: OrbStack), `gh`, and at least one program that does the work: Claude Code, Codex or Antigravity. Tickets come from Linear, if Claude Code has a plugin that brings Linear's server, or from a folder of Markdown files.
 
 ```sh
 pnpm install
 pnpm factory:up
 ```
 
-On the first start it makes the private folders in `~/.factory` and lists what is still missing.
+On the first start it makes the private folders in `~/.factory`, lists what is still missing, and sets up the first project:
+
+- **Code:** the repository of the folder that you start it from, if you can push to it. Otherwise you choose from the repositories that you can push to. The factory's own folder doesn't count.
+- **Tickets:** your Linear team, or the folder `~/.factory/data/tickets/TASK`. Save each ticket there as a Markdown file with a heading, the first as `1.md`.
+- **Questions:** only if there is a choice, by name. Without a terminal nothing is asked: the start ends with one line of JSON that holds `missing` and `choose`.
+- **Starts:** ready tickets start by themselves, one at a time. If your tracker already has tickets marked as to do, it asks first.
+
+It says what it chose. A project file that is there is never changed. To choose again before the first ticket, remove `~/.factory/project.yaml` and start again.
 
 At each start the launcher gives the API a private folder with just the application database password and the runner key. It points the API separately to the current authenticator file, device login records and any known account addresses. Project setup still gets the database password for creating projects. Programs running as the same macOS user can still read each other's files, including that password.
 
 To see what can be connected, whether each is ready and how to sign in, run `node deploy/local/factory.ts connector list`. It works before the first start. With `--json` it gives the same for a program.
 
-## 1. Write the project file
+## The project file
+
+You only need this to change something or to write the file yourself.
 
 ```sh
 cp deploy/local/project.example.yaml ~/.factory/project.yaml
@@ -179,7 +188,7 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 | `Could not build …` or `Could not pull …`                                                 | The lines below it say why. Often it is the network or a full disk.                  |
 | `Docker gives images built here no digest`                                                | Turn on the containerd image store in Docker's settings, then build the image again. |
 | `The Claude program is not installed`                                                     | Install Claude Code, run `claude` and enter `/login`.                                |
-| `Skipped profile …` or `Codex could not confirm its settings`                             | Check the named program, model and effort. For the Codex path see step 1.            |
+| `Skipped profile …` or `Codex could not confirm its settings`                             | Check the named program, model and effort. See "The project file".                   |
 | `Antigravity runs your …`                                                                 | Remove what the line names from `~/.gemini/config`, or remove the `agy` profile.     |
 | `Antigravity before version 1.6.1 …`                                                      | Update Antigravity.                                                                  |
 | `GitHub's program gh is not installed`                                                    | Install it and run `gh auth login`.                                                  |

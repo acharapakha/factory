@@ -1,0 +1,206 @@
+// The first project: finds where the code and the tickets are, asks only where there is a choice, and writes the
+// project file. It names no product: each connector says what it offers and gives its own part of the settings.
+
+import { randomUUID } from "node:crypto";
+import { existsSync, globSync, lstatSync, readFileSync, rmSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { trackerNamed, trackers } from "../../apps/api/src/bindings/trackers.ts";
+import {
+  type CodeHostSettings,
+  machineDefaults,
+  newProjectFile,
+  type TrackerSettings,
+} from "../../packages/features/projects/src/api/index.ts";
+import { loadPacks } from "../../packages/platform/packs/src/index.ts";
+import { ask, PLAIN, pick } from "./command.ts";
+import { type Choice, CONNECTORS, type Connector } from "./connectors.ts";
+import { type Places, writePrivate } from "./factory.ts";
+
+interface Question {
+  readonly question: string;
+  readonly options: readonly string[];
+}
+interface Missing {
+  readonly missing: readonly string[];
+  readonly choose: readonly Question[];
+}
+export interface SetUp {
+  readonly codeHost: CodeHostSettings;
+  readonly tracker: TrackerSettings;
+  /** Its ready tickets start by themselves. */
+  readonly automatic: boolean;
+  readonly lines: readonly string[];
+}
+interface Given {
+  readonly env: NodeJS.ProcessEnv;
+  readonly data: string;
+  readonly origin?: string | undefined;
+  /** Gives the place of the chosen option. Without it nobody can be asked, and the answer holds the questions. */
+  readonly choose?: ((question: Question) => Promise<number>) | undefined;
+  /** The tickets that would start by themselves, or undefined if they can't be read. */
+  readonly toDo: (tracker: TrackerSettings) => Promise<readonly string[] | undefined>;
+}
+
+const instruction = ({ name }: Connector, next = "It is ready, but offers nothing to choose.") => `${name}: ${next}`;
+
+export async function findSetUp(
+  connectors: readonly Connector[],
+  { env, data, origin, choose, toDo }: Given,
+): Promise<SetUp | Missing> {
+  const look = async (connector: Connector) => ({
+    connector,
+    found: await connector.check(env).catch(() => ({ state: "unclear" as const, next: "Its check failed." })),
+  });
+  const advice = async (list: readonly Connector[]) =>
+    (await Promise.all(list.map(look))).map(({ connector, found }) => instruction(connector, found.next));
+  const [workers, repositories, places] = await Promise.all([
+    Promise.all(connectors.filter(({ worker }) => worker).map(look)),
+    Promise.all(connectors.map((connector) => connector.repositories?.(env, origin) ?? [])).then((all) => all.flat()),
+    Promise.all(connectors.map((connector) => connector.tickets?.(env, data) ?? [])).then((all) => all.flat()),
+  ]);
+  const ready = workers.filter(({ found: { state } }) => state === "ready" || state === "used_up");
+  const missing: string[] = [];
+  if (!ready.length) {
+    const each = workers.map(({ connector, found }) => instruction(connector, found.next));
+    missing.push(`One of these must be ready. ${each.join(" ")}`);
+  }
+  if (!repositories.length) missing.push(...(await advice(connectors.filter((connector) => connector.repositories))));
+  if (!places.length) missing.push(...(await advice(connectors.filter((connector) => connector.tickets))));
+
+  const names = (choices: readonly Choice<unknown>[]) => choices.map(({ name }) => name);
+  const where = { question: "Which repository should the factory work on?", options: names(repositories) };
+  const which = { question: "Where do the tickets come from?", options: names(places) };
+  const open = [where, which].filter(({ options }) => options.length > 1);
+  if (missing.length || (open.length && !choose)) return { missing, choose: open };
+
+  const pickOne = async <T>(choices: readonly Choice<T>[], question: Question) => {
+    const choice = choices[choices.length > 1 && choose ? await choose(question) : 0];
+    if (!choice) throw new Error("Nothing was chosen.");
+    return { ...choice, settings: await choice.settings() };
+  };
+  const code = await pickOne(repositories, where);
+  if ("next" in code.settings) return { missing: [code.settings.next], choose: [] };
+  const tickets = await pickOne(places, which);
+  if ("next" in tickets.settings) return { missing: [tickets.settings.next], choose: [] };
+
+  // A tracker can hold tickets that nobody meant for the factory yet.
+  const waiting = tickets.forFactory ? [] : await toDo(tickets.settings);
+  let automatic = waiting !== undefined;
+  if (waiting?.length) {
+    const count = waiting.length === 1 ? "1 ticket is" : `${waiting.length} tickets are`;
+    const start = {
+      question: `${count} marked as to do in ${tickets.name}, first: ${waiting.slice(0, 3).join("; ")}. Start working on them now, one at a time?`,
+      options: ["yes", "no"],
+    };
+    if (!choose) return { missing: [], choose: [start] };
+    automatic = (await choose(start)) === 0;
+  }
+  return {
+    codeHost: code.settings,
+    tracker: tickets.settings,
+    automatic,
+    lines: [
+      `Code: ${code.name}, branch ${code.settings.baseRef}.`,
+      `Tickets: ${tickets.name}.${tickets.note ? ` ${tickets.note}` : ""}`,
+      `Work: ${ready.map(({ connector }) => connector.name).join(", ")}.`,
+      ready.length > 1
+        ? "Merges: a passed review by another provider approves a change. Without one, you approve it."
+        : "Merges: you approve each one.",
+    ],
+  };
+}
+
+const SHOWN = 20;
+/** Asks in the terminal until the answer is one of the options, by its number or its name. */
+async function askTerminal({ question, options }: Question) {
+  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  const ended = new AbortController();
+  terminal.once("close", () => ended.abort());
+  try {
+    console.log(`\n${question}`);
+    for (const [index, name] of options.slice(0, SHOWN).entries()) console.log(`  ${index + 1}. ${name}`);
+    const more = options.length - SHOWN;
+    if (more > 0) console.log(`  ${more} more are not shown. You can type a name.`);
+    for (;;) {
+      const answer = (await terminal.question("Number or name: ", { signal: ended.signal })).trim();
+      const place = options.findIndex((name) => name.toLowerCase() === answer.toLowerCase());
+      const chosen = place < 0 && /^\d+$/.test(answer) ? Number(answer) - 1 : place;
+      if (options[chosen] !== undefined) return chosen;
+    }
+  } catch (error) {
+    throw ended.signal.aborted ? new Error("Nothing was chosen, so no project was set up.") : error;
+  } finally {
+    terminal.close();
+  }
+}
+
+/** Every tracker answers this through its own reader. */
+async function ticketsToDo(tracker: TrackerSettings, env: NodeJS.ProcessEnv) {
+  const needs = trackerNamed(trackers(env), tracker.connector)?.requirements?.(env);
+  const ready = { ...env, ...(needs && "env" in needs && needs.env) };
+  const reader = trackerNamed(trackers(ready), tracker.connector)?.connect()(tracker);
+  try {
+    const queue = await reader?.listQueue();
+    if (!queue?.ok) return;
+    return queue.value.tickets
+      .filter(({ category }) => category === "unstarted")
+      .map(({ key, title }) => `${key} ${title.replace(/\p{C}/gu, " ")}`);
+  } finally {
+    await reader?.dispose?.();
+  }
+}
+
+/** Holds the new project's ID until its automatic starts are on: the first start can fail after the file was written. */
+const startsLater = ({ home }: Places) => join(home, ".starts-tickets");
+const automaticStarts = (projectId: string) => ["--project", projectId, "admission", "auto", "--max-open", "1"];
+
+export const hasProject = ({ home }: Places) =>
+  ["project.yaml", "installation.json"].some((name) => lstatSync(join(home, name), { throwIfNoEntry: false })) ||
+  globSync("projects/*.yaml", { cwd: home }).length > 0;
+
+/** Sets up the first project, or says what is missing for it. `checkout` is the factory's own code. */
+export async function firstProject(
+  at: Places,
+  env: NodeJS.ProcessEnv,
+  checkout: string,
+  connectors = CONNECTORS,
+): Promise<string | undefined> {
+  console.log("There is no project yet. Looking at what this machine has. That can take a minute.");
+  const own = relative(checkout, process.cwd());
+  const inFactory = own !== ".." && !own.startsWith(`..${sep}`);
+  const remote = ["-C", process.cwd(), "remote", "get-url", "origin"];
+  const origin = inFactory ? undefined : await ask("git", remote, pick(env, PLAIN));
+  const terminal = process.stdin.isTTY && process.stdout.isTTY;
+  const found = await findSetUp(connectors, {
+    env,
+    data: at.data,
+    origin,
+    choose: terminal ? askTerminal : undefined,
+    toDo: (tracker) => ticketsToDo(tracker, env),
+  });
+  const file = join(at.home, "project.yaml");
+  if ("missing" in found) {
+    if (!terminal) console.log(JSON.stringify(found));
+    const questions = found.choose.map(({ question }) => `${question} Run this in a terminal to choose.`);
+    return [`There is no project file ${file} yet.`, ...found.missing, ...questions].join("\n    ");
+  }
+  const projectId = randomUUID();
+  const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+  const text = newProjectFile({ projectId, ...found }, defaults);
+  if (found.automatic) writePrivate(startsLater(at), projectId);
+  writePrivate(file, text);
+  const starts = found.automatic
+    ? "Starts: ready tickets start by themselves, one at a time."
+    : `Starts: no ticket starts by itself. To change that, run: factory ${automaticStarts(projectId).join(" ")}`;
+  console.log([...found.lines, starts, `These settings are in ${file}.`, ""].join("\n"));
+}
+
+/** Once the factory runs. Only a project that the first setup made has the note, so every other one keeps its mode. */
+export async function startTickets(at: Places, env: NodeJS.ProcessEnv, checkout: string) {
+  if (!existsSync(startsLater(at))) return;
+  const command = automaticStarts(readFileSync(startsLater(at), "utf8"));
+  const done = await ask(process.execPath, [join(checkout, "apps/cli/src/main.ts"), ...command], pick(env, PLAIN));
+  if (done === undefined) return `Ready tickets don't start by themselves yet. Run: factory ${command.join(" ")}`;
+  rmSync(startsLater(at), { force: true });
+}

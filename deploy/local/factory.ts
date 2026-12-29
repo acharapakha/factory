@@ -74,6 +74,7 @@ import { refreshModels, withMachineModels } from "./models.ts";
 import { ownCommand } from "./own.ts";
 import { checkConflicts, type Draft, ProjectConflict, readProjects } from "./projects.ts";
 import { installation, lastProjects, localReport, verifiedStorage } from "./recovery.ts";
+import { firstProject, hasProject, startTickets } from "./setup.ts";
 import { type Program, type Projects, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
@@ -594,9 +595,10 @@ export function fileProblem(path: string, info = lstatSync(path)): string | unde
   return (info.mode & 0o7777) === 0o600 ? undefined : `Only you may read ${path}. Run: chmod 600 '${path}'`;
 }
 
-/** What nobody but the owner can do. It is asked for as long as there is no project. */
+/** Said as long as there is no project. */
 const projectStep = (at: Places) =>
-  `Write the project file ${projectFile(at)}. deploy/local/project.example.yaml shows what goes into it.`;
+  `There is no project file ${projectFile(at)} yet. pnpm factory:up finds what goes into it and writes it. ` +
+  "deploy/local/project.example.yaml shows how to write one yourself.";
 
 /** Asked for as long as the project file wants a code and there is none. */
 const approvalCodeFile = ({ secrets }: Places) => join(secrets, "stepup/owner");
@@ -1051,13 +1053,18 @@ function projectProblems(at: Places, projects: readonly LocalProject[]) {
 }
 
 /** What this machine has for the projects, and in words that say what to do, everything that is missing. */
-async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Promise<Found> {
+async function lookAtMachine(
+  at: Places,
+  env: NodeJS.ProcessEnv,
+  docker: boolean,
+  noProject = projectStep(at),
+): Promise<Found> {
   const checkout = await readBuild(env);
   const missing: string[] = [];
   const diagnostics: string[] = [];
   const { projects, notices } = await configured(at, env, diagnostics);
   const needsFile = !projects.length && !diagnostics.length && !existsSync(join(at.home, "installation.json"));
-  if (needsFile && !existsSync(projectFile(at))) missing.push(projectStep(at));
+  if (needsFile && !existsSync(projectFile(at))) missing.push(noProject);
   if (existsSync(accountFile(at))) missing.push(...listed(fileProblem(accountFile(at))));
   if (projects.length === 1 && projects[0]?.file === projectFile(at)) {
     const original = readProject(at);
@@ -1239,12 +1246,13 @@ async function checkPrerequisites(
   mode: StartMode,
   homeProblem: string | undefined,
   imageMode: "look" | "get",
+  noProject?: string,
 ) {
   const info = await ask("docker", ["info", "--format", "{{.ServerVersion}} {{.MemTotal}} {{.NCPU}}"], forDocker(env));
   const docker = info !== undefined;
   const [, memory = 0, processors = 0] = (info ?? "").split(/\s+/).map(Number);
   const room = [memory, processors].every((n) => Number.isSafeInteger(n) && n > 0) ? { memory, processors } : undefined;
-  const found = await lookAtMachine(at, env, docker);
+  const found = await lookAtMachine(at, env, docker, noProject);
   const looked = docker && imageMode === "look" ? await imageFor(env, "look") : undefined;
   const whole = !docker || mode === "update";
   let unsuitable = setProblems(at, found.projects, whole);
@@ -1337,12 +1345,17 @@ export async function up(
   const resume = kind === "resume" || temporary;
   const afterUpdate = kind === "after-update";
   const mode = resume ? "resume" : "start";
+  // A folder that is gone from a used home is said first: setup must not make a new one in its place.
+  const whole = homeProblem === undefined && !privateFolders(at).some(folderProblem);
+  const first = kind === "start" && whole && !hasProject(at);
+  const noProject = first ? await firstProject(at, env, REPOSITORY) : undefined;
   const { stack, state, machine, projects, commit, config, settings, room } = await checkPrerequisites(
     at,
     env,
     mode,
     homeProblem,
     resume ? "look" : "get",
+    noProject,
   );
   if (choice.config && config !== choice.config) throw new Refused("The selected stack changed.");
   const unchanged = async () => {
@@ -1534,6 +1547,7 @@ export async function up(
             closed +
             `${boardStatus(logins.board, own.board, off)}\n`,
         );
+        if (kind === "start") void startTickets(at, env, REPOSITORY).then((problem) => problem && say(problem));
       },
     });
     if (afterUpdate && !ready) throw new Error("Startup after the update was interrupted.");
