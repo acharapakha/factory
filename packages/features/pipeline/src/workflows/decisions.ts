@@ -69,7 +69,7 @@ export function planProblem(def: ValidWorkType, plans: Readonly<Record<string, S
   } else if (research) {
     if (
       def.definition.permittedEffectClasses.length ||
-      stages.length !== 2 ||
+      stages.some(({ stageId }) => !["brief", "investigate", "plan_review"].includes(stageId)) ||
       !["brief", "investigate"].every((id) => stages.some(({ stageId }) => stageId === id)) ||
       requiredOutputs.length !== 2 ||
       !requiredOutputs.some((o) => o.stageId === "brief" && o.outputId === "brief") ||
@@ -86,10 +86,16 @@ export function planProblem(def: ValidWorkType, plans: Readonly<Record<string, S
     const plan = Object.hasOwn(plans, stageId) ? plans[stageId] : undefined;
     if (plan === undefined) return `stage ${stageId} has no plan`;
     if (
-      (research || (bug && stageId !== "implement")) &&
+      ((research && stageId !== "plan_review") || (bug && stageId !== "implement")) &&
       (plan.gates.length || plan.tasks.length !== 1 || plan.tasks[0]?.roleMode !== "code")
     )
       return "research requires a single read-only code researcher";
+    if (
+      research &&
+      stageId === "plan_review" &&
+      (plan.gates.length || plan.tasks.length !== 1 || plan.tasks[0]?.role !== "validator")
+    )
+      return "a plan review requires a single validator selected by role";
     if (bug && (plan.gates.length || plan.tasks.length !== 1)) return "bug stages require one task and no gates";
     const unsupported = plan.gates.filter((gate) => gate !== "ship_gate");
     if (unsupported.length > 0)
@@ -626,7 +632,8 @@ export function nextStage(
       const successful = def.definition.terminationOutcomes.some((o) => o.outcomeId === outcomeId && o.successful);
       if (!successful) return { to: "stopped", reason, counters: counted };
       // Only a stage that passed its assessment delivers, and a ship stage passes only as `shipped`.
-      return outcome === "passed" && "evidence" in exit && exit.evidence !== undefined
+      const assessedPlanReview = def.definition.typeId === "research" && exited.traversal.stageId === "plan_review";
+      return (outcome === "passed" || assessedPlanReview) && "evidence" in exit && exit.evidence !== undefined
         ? { to: "delivered", evidence: exit.evidence, note: "note" in exit ? exit.note : undefined, counters: counted }
         : stop("successful_end_without_a_pass");
     }

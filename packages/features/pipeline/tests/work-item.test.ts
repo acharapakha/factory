@@ -102,7 +102,7 @@ describe("WorkItemWorkflow", () => {
   });
 
   // A signal only prompts a read. The stored choice must still reach the next stage if its signal is lost.
-  it("research checks on signal and recovers a lost direction signal without shipping", async () => {
+  it("research recovers a lost direction signal and delivers the plan when its reviewer is unavailable", async () => {
     const { entry } = shippedType("research");
     const plan = (id: string) =>
       stage({ taskId: id as AssignmentId, provider: "codex", profileId: "default", roleMode: "code" });
@@ -111,7 +111,11 @@ describe("WorkItemWorkflow", () => {
     await lab.item(
       {
         workDefinition: entry.definition,
-        stagePlans: { brief: plan("one"), investigate: plan("two") },
+        stagePlans: {
+          brief: plan("one"),
+          investigate: plan("two"),
+          plan_review: stage({ taskId: "plan-review" as AssignmentId, role: "validator", roleMode: "default" }),
+        },
         historySoftLimit: 1,
       },
       {
@@ -123,7 +127,8 @@ describe("WorkItemWorkflow", () => {
             evidence: {
               ...scope,
               assessmentRef: requestId,
-              outputs: [{ outputId: brief ? "brief" : "report", outputRef: requestId }],
+              outputs:
+                scope.stageId === "plan_review" ? [] : [{ outputId: brief ? "brief" : "report", outputRef: requestId }],
               checkpoints: brief ? [{ checkpointId: "direction", evidenceRef: "decision" }] : [],
             },
           };
@@ -143,10 +148,10 @@ describe("WorkItemWorkflow", () => {
         if (item.inputs("pipeline.assessStage.v1").length !== 2) expect.unreachable();
         chosen = true;
         await item.sleep("1 minute");
-        await item.called("pipeline.assessStage.v1", 3);
+        await item.called("pipeline.assessStage.v1", 5);
         const result = await item.result();
         if (result.item.tag !== "closed") expect.unreachable();
-        if (result.continuedRuns !== 1) expect.unreachable();
+        if (result.continuedRuns !== 2) expect.unreachable();
         expect(records(item).flatMap((r) => r.stageEvidence?.outputs.map((o) => o.outputId) ?? [])).toStrictEqual([
           "brief",
           "report",

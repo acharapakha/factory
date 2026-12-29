@@ -536,6 +536,8 @@ export interface UpdateIssueInput {
 export interface UpdateIssueStatusInput {
   readonly issueId: string;
   readonly stateId: string;
+  /** If supplied, refuse a write when the last read observes a different revision. */
+  readonly expectedRevision?: string;
 }
 
 export interface CreateCommentInput {

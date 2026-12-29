@@ -383,7 +383,8 @@ export function linearAgentWorkSource(
     createIssue: ({ rendered, clientIssueId }) =>
       attempt(async () => writer.createIssue(approved(rendered, "create_issue"), clientIssueId)),
     updateIssue: ({ rendered }) => attempt(async () => writer.updateIssue(approved(rendered, "update_issue"))),
-    updateIssueStatus: ({ issueId, stateId }) => attempt(() => writer.updateIssueStatus(issueId, stateId)),
+    updateIssueStatus: ({ issueId, stateId, expectedRevision }) =>
+      attempt(() => writer.updateIssueStatus(issueId, stateId, expectedRevision)),
     syncIssueStatus: (...args) => attempt(() => writer.syncIssueStatus(...args)),
     createComment: ({ rendered }) => attempt(async () => writer.createComment(approved(rendered, "comment"))),
     createBlockingRelation: ({ issueId, relatedIssueId, clientRelationId }) =>

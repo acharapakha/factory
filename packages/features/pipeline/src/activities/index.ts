@@ -323,6 +323,8 @@ export function pipelineActivities({
       };
     }
     if (work.item?.workType === "research") {
+      // The completed investigation already committed the report. An unanswered review still delivers it.
+      if (stageId === "plan_review" && acceptedRevisionRef === undefined) return { variant: "passed", evidence };
       const first = stageId === "brief";
       const { stored, direction, chosen } = await readTogether(context, async (read) => ({
         stored: await read.researchBrief(itemId),

@@ -96,7 +96,14 @@ async function readSelection(host: SchedulingHost, request: ProfileChoiceRequest
   const role = packs.roles.find((r) => r.roleId === binding?.primaryRole);
   if (!role || (request.role !== undefined && role.roleId !== request.role)) refuse("Wrong role for this stage");
 
-  return { values: snapshot.values, manifest, role };
+  return {
+    values: snapshot.values,
+    manifest,
+    role:
+      stage.stageId === "plan_review"
+        ? { ...role, distinctProviderFrom: ["lead" as const, ...(role.distinctProviderFrom ?? [])] }
+        : role,
+  };
 }
 
 function checked(status: WorkerStatus, pin: RuntimeProfile, account: string) {

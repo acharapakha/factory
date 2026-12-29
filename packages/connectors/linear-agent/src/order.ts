@@ -123,7 +123,11 @@ export async function orderTickets(input: OrderTicketsInput): Promise<OrderTicke
         changed.push({ key, differs });
         continue;
       }
-      const result = await source.updateIssueStatus({ issueId, stateId: todoStateId });
+      const result = await source.updateIssueStatus({
+        issueId,
+        stateId: todoStateId,
+        ...(texts?.keepUnknown && { expectedRevision: issue.value.sourceRevision }),
+      });
       if (!result.ok) {
         const advice = `look at the state of the ticket of ${key} in Linear, then run again`;
         return stop(`${advice} (${because(result.error)})`, key);

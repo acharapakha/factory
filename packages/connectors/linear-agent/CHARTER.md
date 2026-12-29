@@ -59,7 +59,11 @@ Implements the `work-source` port without a Linear app or key. Each call starts 
 
 `syncIssueStatus(issueId, claim, writeFailed?)` holds the ticket's turn while it reads the current state and asks the caller for a committed claim. Only a returned state ID permits a write. It sends just the issue and state IDs, then reads the state again even if the answer was lost. It passes the write error to `writeFailed` and returns the read-back for reconciliation, without fetching ticket text or comments. During service shutdown, `stopReads()` cancels ordinary calls and leaves claimed status writes and their read-backs running. Wait for those before calling `dispose()`. Linear offers no conditional write. A person can still change the state between the read and the write.
 
-Look, write once, look again in a separate process. If the wanted state is already there, nothing is sent. Anything unclear after the write is `ambiguous_uncertain`, and the write is not repeated. `probe` finds out what happened.
+Look, write once, look again in a separate process.
+If the wanted state is already there, nothing is sent.
+When the caller supplies an expected revision for a status update, a different revision in the last read refuses the write.
+Anything unclear after the write is `ambiguous_uncertain`, and the write is not repeated.
+`probe` finds out what happened.
 
 - Writes to the same ticket, or with the same target and marker, wait for each other inside one connector. Two processes do not see each other: there the factory's own effect record prevents a second dispatch. Equal requests that are under way at the same time share one run and its outcome, also an unclear one.
 - A new ticket or comment needs a marker, or a lost one could not be found again.

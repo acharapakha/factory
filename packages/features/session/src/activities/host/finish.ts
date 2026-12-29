@@ -167,7 +167,7 @@ async function keepAnswer(host: SessionHostOptions, { content, output }: Prepare
     host.report("review_unanswered");
     return undefined;
   }
-  await scanned(output, answer, "answer_withheld");
+  await scanned(output, answer, "answer_withheld", content.review?.plan === true);
   const text = canonicalJson(JSON.parse(JSON.stringify(answer)));
   await host.keepArtifact(Buffer.from(text));
   return hash(text);

@@ -5,6 +5,7 @@ purpose: Start control workers for project workflows and control activities.
 imports:
   - connector-artifacts-fs
   - connector-github
+  - connector-linear-agent
   - connector-providers
   - connector-secrets-file
   - contracts
@@ -60,6 +61,8 @@ The answer always covers the current head.
 The worker supplies the previous base for the head being compared and stores the Git host's proof when a clean join preserves the base-relative change.
 It uses that proof to describe the original review on the pull request.
 Sandbox results identify the writer's commit, and the repository checks run on the joined commit.
+For plan review the worker uses the same validator and identifies the provider that committed the investigation.
+It uses the ticket list parser to bind the answer to the digest that the tracker publisher reads.
 
 `pnpm start` serves the one project in `FACTORY_PROJECTS` until `SIGINT` or `SIGTERM`. It prints `Worker ready for <project ID>` when it takes work, and ends with exit code 1 and the reason when it can't go on. It refuses to start while `FACTORY_FAULTS`, the switch of the crash tests, is set.
 

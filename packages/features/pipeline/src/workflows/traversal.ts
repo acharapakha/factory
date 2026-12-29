@@ -180,7 +180,9 @@ async function routeStage(run: ItemRun, def: ValidWorkType, traversalId: Id, exi
   if (next.to === "stage" && "evidence" in exit && exit.evidence?.outputs.length) {
     await run.running();
     await run.recordOutputs(exit.evidence);
-    state.committedOutputs = exit.evidence.outputs.map((o) => o.outputId);
+    state.committedOutputs = [
+      ...new Set([...(state.committedOutputs ?? []), ...exit.evidence.outputs.map((o) => o.outputId)]),
+    ];
   }
   return next;
 }
@@ -224,7 +226,11 @@ async function passThrough(
   limit: Limit,
   place: DeliveryPlace,
 ): Promise<GateExit> {
-  if (!(await runTasksInTime(run, plan, runtime, limit))) return { result: "clean" };
+  if (
+    !(await runTasksInTime(run, plan, runtime, limit)) &&
+    !(def.definition.typeId === "research" && run.state.nextStageId === "plan_review")
+  )
+    return { result: "clean" };
   const exit: GateExit = ships(plan) ? await ship(run, def, scope, place) : { result: "clean" };
   return exit.result === "clean" || exit.result === "shipped" ? assess(run, scope, exit) : exit;
 }

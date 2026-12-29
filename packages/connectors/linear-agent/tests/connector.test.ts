@@ -418,6 +418,17 @@ describe("connector", () => {
       }
     });
 
+    it("refuses a status write after the ticket revision changes", async () => {
+      const { fake, source, issue } = open();
+      const result = await source.updateIssueStatus({
+        issueId: issue.id,
+        stateId: STARTED,
+        expectedRevision: "earlier",
+      });
+      expect(errorKind(result)).toBe("conflict");
+      expect(fake.mutations).toBe(0);
+    });
+
     // Why: after a lost answer the caller asks again, and a second copy of the write is the damage to prevent.
     it("a write that already took effect is recognised and not sent again", async () => {
       const { fake, source, issue } = open();

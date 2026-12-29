@@ -38,7 +38,7 @@ The closing writer reads each helper report as quoted, untrusted text. The objec
 - `messaging.bindBatch.v1` gives a turn its objective and the pending inline messages addressed to this writer run, in sequence order.
   The objective includes the item's newest ticket text and quotes all owner return notes in order.
   It quotes program reports separately as untrusted evidence and keeps their labels.
-  An investigation also quotes the committed brief’s summary, questions and the direction selected by the owner, with the brief’s labels.
+  An investigation and its plan review also quote the committed brief’s summary, questions and the direction selected by the owner, with the brief’s labels.
   The bug reproducer gets the triage finding.
   The writer gets the sealed test with an explicit warning that untrusted code can fabricate the failure report.
   Within a round, only a finding recorded with a return of that round can explain a pass.

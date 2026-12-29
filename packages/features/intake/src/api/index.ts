@@ -227,7 +227,12 @@ function checkRunnableWorkType(workType: WorkTypePackEntry) {
     const binding = stageBindings.find((b) => b.stageId === stageId);
     if (!binding) return err("invalid_bindings");
     const { gates, parallelism } = binding;
-    if (research && (binding.primaryRole !== "researcher" || gates.length || binding.permittedEffectClasses.length))
+    if (
+      research &&
+      (binding.primaryRole !== (stageId === "plan_review" ? "validator" : "researcher") ||
+        gates.length ||
+        binding.permittedEffectClasses.length)
+    )
       return cannotRun("research must be read only");
     if (parallelism !== "single") return cannotRun(`stage ${stageId} runs more than one agent`);
     bindings.push(binding);
@@ -258,7 +263,7 @@ export function chooseWorkType(projectWorkType: string, workTypes: readonly Work
 export function buildWorkItemStart(
   project: Project,
   workType: WorkTypePackEntry,
-  ticket: Pick<Ticket, "projectId" | "connectorInstanceId" | "teamId" | "id">,
+  ticket: Pick<Ticket, "projectId" | "connectorInstanceId" | "teamId" | "id" | "title">,
   tryNumber = 1,
 ) {
   const {
@@ -303,8 +308,13 @@ export function buildWorkItemStart(
     .digest("hex");
   const itemId = `item-${digest}`;
   if (!validateItemId(itemId)) return err("invalid_item_id");
+  const skipPlanReview =
+    definition.typeId === "research" &&
+    definition.stages.some(({ stageId }) => stageId === "plan_review") &&
+    (!isPlanTitle(ticket.title) || !project.choices?.bindings.validator?.chain.length);
   const plans = [];
   for (const { stageId, gates, primaryRole } of runnable.value) {
+    if (stageId === "plan_review" && skipPlanReview) continue;
     const taskId: string = `task-${digest}-${plans.length}`;
     if (!validateAssignmentId(taskId)) return err("invalid_assignment");
     const tasks = [];
@@ -324,7 +334,9 @@ export function buildWorkItemStart(
         }
       }
       const choice =
-        chain && chain.length > 1 ? { role: primaryRole } : { provider: selected, profileId: chain?.[0] ?? profileId };
+        stageId === "plan_review" || (chain && chain.length > 1)
+          ? { role: primaryRole }
+          : { provider: selected, profileId: chain?.[0] ?? profileId };
       tasks.push({ taskId, ...choice, roleMode: researching ? ("code" as const) : ("default" as const) });
     }
     const limit = primaryRole === "validator" ? { timeLimitMs: REVIEW_LIMIT_MS } : {};
@@ -335,7 +347,20 @@ export function buildWorkItemStart(
     projectId,
     itemId,
     correlationId: `corr-${digest}`,
-    workDefinition: definition,
+    workDefinition: skipPlanReview
+      ? {
+          ...definition,
+          stages: definition.stages.filter(({ stageId }) => stageId !== "plan_review"),
+          edges: definition.edges
+            .filter(({ from }) => from !== "plan_review")
+            .map((edge) =>
+              edge.to.variant === "stage" && edge.to.stageId === "plan_review"
+                ? { ...edge, to: { variant: "terminate" as const, outcomeId: "delivered" } }
+                : edge,
+            ),
+          limits: { ...definition.limits, maxTransitions: 1 },
+        }
+      : definition,
     stagePlans: Object.fromEntries(plans),
     intake: { projectId, sourceConnectorId: connectorInstanceId, sourceObjectId: ticket.id },
     lineageDepth: 0,

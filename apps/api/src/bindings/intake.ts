@@ -98,6 +98,8 @@ function checkStart(
   }
   const roles = [];
   for (const { stageId, primaryRole } of workType.stageBindings) {
+    // A reviewer that is unavailable at the end must not block admission of the plan.
+    if (stageId === "plan_review") continue;
     const tasks = start.value.stagePlans[stageId]?.tasks ?? [];
     if (choices && (primaryRole !== "researcher" || choices.bindings.researcher?.chain.length)) {
       if (tasks.length) roles.push(primaryRole);

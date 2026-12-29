@@ -29,7 +29,10 @@ Defines read-only research, a read-only retro and two ticket work types: one tha
   Before approval the gate can send a correctable objection to the writer.
   A returned change goes through review again, and so does one joined with its target branch after the review, up to three times.
   Once per item, an objection that cannot go back to the writer can go through review again before merge approval.
-- `work-types/research.yaml` requires a brief, an owner direction and a report. Neither stage permits effects.
+- `work-types/research.yaml` requires a brief, an owner direction and a report.
+  A plan can then run the validator on the committed report before delivery.
+  The plan delivers even when its reviewer cannot answer.
+  These stages permit no effects.
 - `work-types/retro.yaml` requires no output or checkpoint. Its one stage, `investigate`, runs the researcher and permits no effects, and a completed run delivers the item. The report's findings hold at most three suggestions.
 
 In both types, the owner and eligible failed checks share two returns to `implement` on `ship_sent_back`. With a review, the gate shares that same allowance for review findings. The writer receives the owner's notes, the scanned check output or the review finding. A failed check that cannot send the change back, including when both returns are spent, ends the item on `ship_ci_failed`.

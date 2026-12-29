@@ -303,6 +303,12 @@ A delivered ticket doesn't start again by itself, but a ticket that waits for it
 
 Linear status changes are off by default. After checking the team's automations, the owner can add its ID to `trackerStatusTeamIds` in the project file and restart. This permits To Do, In Progress and Done for that team, including outstanding work. The launcher passes only those permissions as `FACTORY_TRACKER_STATUS`, a JSON array of objects with `projectId`, `connectorInstanceId` and `teamIds`. An empty array switches off updates for every configured project. A recovery-only start omits the setting and leaves outstanding updates alone.
 
+Finished plans use the same team permission to publish tickets in Backlog.
+After an independent validator approves the exact list, the publisher confirms its links and moves eligible tickets to Todo.
+The plan status at `plans/<project>/<item>.json` under `FACTORY_DATA_ROOT` records the review outcome and any releasable reasons.
+Tickets whose text changed stay in Backlog.
+A report with both labels set or with unreadable labels produces no tracker writes.
+
 The API checks each configured project at startup and retries until the project is active and served. With no permission it stops checking that project once settlement succeeds. Otherwise it checks again one minute after a successful pass. Only pending sends and unsettled writes need Linear. They share the project's tracker queue and quota. Background reads give the owner up to six turns to queue more calls. A claimed write and its read-back each join the queue immediately. A pass looks up each team's workflow at most once.
 
 A connection failure, timeout, lost login or quota limit ends the pass and doubles the project delay up to 30 minutes. A failure confined to one ticket or team is logged and the pass continues. The API remembers failures in memory and doubles the delay for each affected ticket or team up to 30 minutes. Fresh work goes first, then retries in order of oldest failure. This lets other tickets through even when a refusal looks like a connection failure.

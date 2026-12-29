@@ -50,6 +50,10 @@ export interface LaunchContent {
    * The finished change that this run reviews. journalId identifies the writer's sealed copy. When present, joinedMirror names the checked copy to clone instead. diffDigest is the one of the change's stored summary.
    */
   review?: {
+    /**
+     * The digest names a plan's exact ticket list.
+     */
+    plan?: true;
     baseRevision: string;
     /**
      * Sealed journal or checked join holding the last reviewed commit for the comparison only.
@@ -57,7 +61,7 @@ export interface LaunchContent {
     previousMirror?: string;
     joinedMirror?: Id;
     diffDigest: Digest;
-    journalId: string;
+    journalId?: string;
     /**
      * What this one of the two reviewers of a big change judges. Absent means a single reviewer.
      */

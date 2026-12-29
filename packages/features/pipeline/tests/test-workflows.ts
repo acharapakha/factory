@@ -33,6 +33,8 @@ async function run(start: RunStart): Promise<RunOutcome> {
       return { variant: "superseded", runId: "other" as typeof runId, cause: "failover_decided" };
     if (start.role === "claimed")
       return { variant: "superseded", runId, cause: "successor_started", successorRunId: "other" as typeof runId };
+    if (start.role === "validator" && start.assignmentId === "plan-review")
+      return ends(start, "stays_down", { safe: true });
     if (start.role === "lead" || start.role === "validator") await ends(start, "held", {});
     return { variant: "superseded", runId, cause: "failover_decided" };
   }

@@ -1,13 +1,16 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { readTicketList } from "@acharapakha/factory-connectors/linear-agent";
 import { PROVIDERS } from "@acharapakha/factory-connectors/providers";
 import {
   ActivityContractError,
   type ActivityHandler,
   type ImplementedActivity,
   implementActivity,
+  validateDigest,
 } from "@acharapakha/factory-contracts";
+import { readResearchResult } from "@acharapakha/factory-contracts/digest";
 import type { Clock, Instant } from "@acharapakha/factory-contracts/kernel";
 import { type ActivityName, activityNames } from "@acharapakha/factory-contracts/temporal";
 import { createQuotaStateActivity, quotaWrites } from "@acharapakha/factory-features/accounting/activities";
@@ -182,6 +185,44 @@ export function controlActivities(options: ControlOptions): readonly Implemented
     digests: Object.fromEntries(shippedPacks.map((p) => [p.packId, p.digest])),
   };
   const resolver = shipping({ ...options, workTypes, writes });
+  const reviewed: AssemblyHost["reviewed"] = async (itemId, traversalId) => {
+    const plan = await readTogether(context, async (read) => {
+      const item = await read.item(itemId);
+      const stage = item?.route.at(-1);
+      if (item?.workType !== "research" || stage?.stageId !== "plan_review" || stage.traversalId !== traversalId)
+        return { change: await resolver.reviewed(itemId, traversalId, read) };
+      const report = await read.researchReport(itemId);
+      if (!report?.labels || !report.resultDigest || (report.labels.untrusted && report.labels.sensitive)) return {};
+      const intake = await read.intake(itemId);
+      const writer = (await read.traversalRuns(itemId, report.traversalId)).find((run) => run.runId === report.runId);
+      return { report, intake, writer };
+    });
+    if ("change" in plan) return plan.change;
+    const { report, intake, writer } = plan;
+    if (!report?.resultDigest || !intake?.repository || !writer) return undefined;
+    const file = await files.get(context.projectId, report.resultDigest);
+    if (!file.ok) {
+      if (file.error.kind === "io") throw new Error("The plan report could not be read");
+      return undefined;
+    }
+    const result = readResearchResult(file.value, report.resultDigest);
+    if (
+      result?.kind !== "report" ||
+      result.projectId !== context.projectId ||
+      result.itemId !== itemId ||
+      result.runId !== report.runId ||
+      result.traversalId !== report.traversalId ||
+      result.sourceRevision !== intake.baseRevision
+    )
+      return undefined;
+    const list = readTicketList(result.body.findings);
+    if (!list.ok || !validateDigest(list.digest)) return undefined;
+    return {
+      writers: { providers: [writer.provider], delegated: false },
+      workspace: { repository: intake.repository, baseRevision: result.sourceRevision },
+      review: { plan: true, baseRevision: result.sourceRevision, diffDigest: list.digest },
+    };
+  };
   const broker = {
     store: brokerStore(brokerContext, resolver),
     host,
@@ -218,8 +259,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         context,
         hostId: machineId,
         packs: loaded,
-        writers: (itemId, traversalId) =>
-          readTogether(context, async (read) => (await resolver.reviewed(itemId, traversalId, read))?.writers),
+        writers: async (itemId, traversalId) => (await reviewed(itemId, traversalId))?.writers,
       }),
     ),
     recordAssembly({
@@ -236,7 +276,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
             : "writer",
       snapshot,
       workspace: (scope) => readTogether(context, (read) => resolver.workspace(scope, read)),
-      reviewed: (itemId, traversalId) => readTogether(context, (read) => resolver.reviewed(itemId, traversalId, read)),
+      reviewed,
       ...(ownRoot && {
         ownText: async (scope) => {
           try {

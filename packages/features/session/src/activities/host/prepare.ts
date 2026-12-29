@@ -186,8 +186,9 @@ export async function prepare(
         ...box,
         token,
         hosts: source.hosts,
-        ...(research && { research: true }),
+        ...((research || review?.plan) && { research: true }),
         ...(review &&
+          !review.plan &&
           workspace && { review: { baseRevision: review.baseRevision, headRevision: workspace.baseRevision } }),
         scan: async (bytes) => {
           const reason = await scan(output, bytes);

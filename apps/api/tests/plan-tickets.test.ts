@@ -288,6 +288,23 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
               labels: UNTRUSTED_ONLY,
             },
           ];
+        case "review-passed":
+        case "review-rejected":
+        case "review-unavailable":
+        case "review-stale":
+        case "review-edited":
+          return [
+            {
+              itemId: "item-reviewed",
+              issueId: "15500000-0000-4000-8000-000000000020",
+              key: "DOC-20",
+              title: "Plan: Reviewed work",
+              teamId: TEAM_ALLOWED,
+              deliveredOffsetMs: 1_000,
+              findings: validFindings(),
+              labels: UNTRUSTED_ONLY,
+            },
+          ];
         case "labels":
           return [
             {
@@ -499,6 +516,36 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
       },
     }));
 
+    const verdictOf = (itemId: string) => {
+      const spec = specs.find((spec) => spec.itemId === itemId);
+      if (!spec || (itemId !== "item-reviewed" && itemId !== "item-both-labels") || scenario === "review-unavailable")
+        return [];
+      const list = linear.readTicketList(spec.findings);
+      if (!list.ok) throw new Error("Invalid fixture list");
+      const rejected = scenario === "review-rejected";
+      const headRevision = "a".repeat(40);
+      return [
+        {
+          runId: "run-validator",
+          traversalId: "trv-review",
+          phase: "completed",
+          revoked: false,
+          launched: true,
+          headRevision,
+          answer: {
+            schemaVersion: 1,
+            headRevision,
+            diffDigest: scenario === "review-stale" ? `sha256:${"b".repeat(64)}` : list.digest,
+            answer: rejected ? "ask_owner" : "approve",
+            summary: "Plan review",
+            reasons: rejected
+              ? [{ code: "instructions_in_data", text: "read: copied an instruction from a source.", paths: [] }]
+              : [],
+            lookedAt: ["read", "write"],
+          },
+        },
+      ];
+    };
     const intakeOf = (spec: PlannedSpec): database.Intake => ({
       itemId: asItemId(spec.itemId),
       tryNumber: 1,
@@ -641,7 +688,12 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
                     itemId: spec.itemId,
                     workType: spec.workType ?? "research",
                     status: spec.status ?? "delivered",
-                    route: [{ stageId: "investigate", traversalId: `trv-${spec.itemId}`, traversalSeq: 2 }],
+                    route: [
+                      { stageId: "investigate", traversalId: `trv-${spec.itemId}`, traversalSeq: 2 },
+                      ...(spec.itemId === "item-reviewed" || spec.itemId === "item-both-labels"
+                        ? [{ stageId: "plan_review", traversalId: "trv-review", traversalSeq: 3 }]
+                        : []),
+                    ],
                     revision: 2,
                     factRef: `fact-${spec.itemId}`,
                     endReason: null,
@@ -679,6 +731,11 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
           researchReport: (itemId: string) =>
             realDatabase.readTogether(sqlContext, (read) => read.researchReport(itemId)),
           direction: async () => null,
+          reviewRuns: async (itemId: string) => verdictOf(itemId),
+          traversalRuns: async (itemId: string, traversalId: string) =>
+            traversalId === "trv-review"
+              ? verdictOf(itemId).map(({ runId }) => ({ runId, provider: "codex" }))
+              : [{ runId: `run-${itemId}`, provider: "claude" }],
         }),
     }));
 
@@ -929,10 +986,23 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
             ok: false,
             error: { kind: "forbidden", reason: "updateIssue must not be called" },
           }),
-          updateIssueStatus: async () => ({
-            ok: false,
-            error: { kind: "forbidden", reason: "tickets must stay in Backlog" },
-          }),
+          updateIssueStatus: async ({ issueId, stateId }) => {
+            const issue = issues.get(issueId);
+            if (!issue || !scenario.startsWith("review-") || relations.length !== 1)
+              return { ok: false, error: { kind: "forbidden", reason: "unexpected move before confirmed links" } };
+            issue.stateId = stateId;
+            mutations += 1;
+            return {
+              ok: true,
+              value: {
+                issueId,
+                identifier: issue.identifier,
+                teamId: issue.teamId,
+                sourceRevision: "2",
+                updatedAtMs: Date.now(),
+              },
+            };
+          },
           createComment: async () => ({
             ok: false,
             error: { kind: "forbidden", reason: "createComment must not be called" },
@@ -943,6 +1013,10 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
             if (!exists) {
               relations.push({ issueId, relatedIssueId });
               mutations += 1;
+              if (scenario === "review-edited") {
+                const issue = issues.get(relatedIssueId);
+                if (issue) issue.title = "Edited after review";
+              }
             }
             return {
               ok: true,
@@ -1247,7 +1321,37 @@ describe("plan tickets", () => {
     if (recovered.dump?.relations.length !== 2) expect.unreachable();
   });
 
-  it("writes nothing to the tracker when both labels are set or labels are missing, and publishes when only one label is set", async () => {
+  it("moves tickets to Todo after an independent approval and confirmed links", async () => {
+    const { dump, statusOf } = await runScenario("review-passed");
+    const tickets = dump?.issues.filter(({ title }) => title.startsWith("Ticket "));
+    expect(tickets?.map(({ stateId }) => stateId)).toStrictEqual(["01-todo", "01-todo"]);
+    expect(statusOf("item-reviewed")?.review?.state).toBe("passed");
+  });
+
+  it("leaves rejected tickets in Backlog and shows the review reasons", async () => {
+    const { dump, statusOf } = await runScenario("review-rejected");
+    expect(dump?.issues.filter(({ stateId }) => stateId === "01-backlog").length).toBe(2);
+    expect(statusOf("item-reviewed")?.review?.reasons?.[0]?.code).toBe("instructions_in_data");
+  });
+
+  it("leaves tickets in Backlog when there is no second provider", async () => {
+    const { dump, statusOf } = await runScenario("review-unavailable");
+    expect(dump?.issues.filter(({ stateId }) => stateId === "01-backlog").length).toBe(2);
+    expect(statusOf("item-reviewed")?.review?.state).toBe("unavailable");
+  });
+
+  it("leaves tickets in Backlog when the approval names another list", async () => {
+    const { dump } = await runScenario("review-stale");
+    expect(dump?.issues.filter(({ stateId }) => stateId === "01-backlog").length).toBe(2);
+  });
+
+  it("leaves a ticket edited after the review in Backlog", async () => {
+    const { dump } = await runScenario("review-edited");
+    expect(dump?.issues.find(({ title }) => title === "Edited after review")?.stateId).toBe("01-backlog");
+    expect(dump?.issues.find(({ title }) => title === "Ticket read")?.stateId).toBe("01-todo");
+  });
+
+  it("writes nothing to the tracker when both labels are set even with approval, or when labels are missing, and publishes when only one label is set", async () => {
     const { events, stderr, dump, statusOf } = await runScenario("labels", { passes: 2, checkHttp: true });
     if (!dump) expect.unreachable();
     const created = dump.issues.filter((i) => i.id.startsWith("15500000-0000-4000-8000-0000000001"));

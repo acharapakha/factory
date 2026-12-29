@@ -10,7 +10,14 @@ import { type OpenTracker, type TicketReader, type TrackerEntry, trackerNamed } 
 type PlanCapable = TicketReader &
   Pick<
     WorkSource,
-    "render" | "liveFacts" | "getIssue" | "listIssues" | "listWorkflowStates" | "createIssue" | "createBlockingRelation"
+    | "render"
+    | "liveFacts"
+    | "getIssue"
+    | "listIssues"
+    | "listWorkflowStates"
+    | "createIssue"
+    | "createBlockingRelation"
+    | "updateIssueStatus"
   >;
 
 function isPlanCapable(reader: TicketReader): reader is PlanCapable {
@@ -22,7 +29,8 @@ function isPlanCapable(reader: TicketReader): reader is PlanCapable {
     typeof candidate.listIssues === "function" &&
     typeof candidate.listWorkflowStates === "function" &&
     typeof candidate.createIssue === "function" &&
-    typeof candidate.createBlockingRelation === "function"
+    typeof candidate.createBlockingRelation === "function" &&
+    typeof candidate.updateIssueStatus === "function"
   );
 }
 
@@ -99,7 +107,7 @@ export function teamPublisher(raw: PlanCapable, teamId: string): WorkSource {
       return raw.createIssue(input);
     },
     updateIssue: async () => teamDenied(),
-    updateIssueStatus: async () => teamDenied(),
+    updateIssueStatus: (input) => raw.updateIssueStatus(input),
     createComment: async () => teamDenied(),
     async createBlockingRelation({ issueId, relatedIssueId, clientRelationId }) {
       if (issueId === relatedIssueId) {

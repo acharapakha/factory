@@ -8,6 +8,7 @@ definition:
   stages:
     - stageId: brief
     - stageId: investigate
+    - stageId: plan_review
   edges:
     - edgeId: chosen
       from: brief
@@ -16,6 +17,18 @@ definition:
     - edgeId: reported
       from: investigate
       onOutcome: passed
+      to: { variant: stage, stageId: plan_review }
+    - edgeId: reviewed
+      from: plan_review
+      onOutcome: passed
+      to: { variant: terminate, outcomeId: delivered }
+    - edgeId: review_unfinished
+      from: plan_review
+      onOutcome: local_fix
+      to: { variant: terminate, outcomeId: delivered }
+    - edgeId: review_failed
+      from: plan_review
+      onOutcome: escalated
       to: { variant: terminate, outcomeId: delivered }
   requiredOutputs:
     - { outputId: brief, stageId: brief }
@@ -31,7 +44,7 @@ definition:
     - { outcomeId: delivered, successful: true }
   linkedAdmissionRules: []
   lineageRules: { maximumDepth: 0 }
-  limits: { maxTransitions: 1 }
+  limits: { maxTransitions: 2 }
 verificationLevel: minimal
 humanInteraction: gated
 mergePolicy: forbidden
@@ -53,6 +66,15 @@ stageBindings:
     permittedEffectClasses: []
   - stageId: investigate
     primaryRole: researcher
+    allowedDetourRoles: []
+    parallelism: single
+    gates: []
+    hostedCiPolicy: none
+    skills: []
+    tools: []
+    permittedEffectClasses: []
+  - stageId: plan_review
+    primaryRole: validator
     allowedDetourRoles: []
     parallelism: single
     gates: []

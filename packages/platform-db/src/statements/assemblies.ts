@@ -137,7 +137,9 @@ const researchResultSql = `select t.checkpoint_id, r.run_id, r.traversal_id, t.c
    from (
      select r.project_id, r.run_id, r.traversal_id
      from public.items_projection i join public.runs r using(project_id,item_id)
-     where i.item_id=$1 and r.traversal_id=coalesce($2,i.route->-1->>'traversalId')
+     where i.item_id=$1 and r.traversal_id=coalesce($2,case
+       when i.route->-1->>'stageId'='plan_review' then i.route->-2->>'traversalId'
+       else i.route->-1->>'traversalId' end)
      order by public.run_began_at(r.run_id) desc, r.run_id desc limit 1
    ) r join public.run_fences f using(project_id,run_id)
    join public.turns t using(project_id,run_id)

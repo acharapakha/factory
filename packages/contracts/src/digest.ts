@@ -94,6 +94,13 @@ function contentSnapshot(content: unknown): JsonValue | undefined {
 export function verifyLaunchContent(receipt: AssemblyReceipt, content: unknown): LaunchContent | undefined {
   const snapshot = contentSnapshot(content);
   return validateLaunchContent(snapshot) &&
+    (!snapshot.review ||
+      (snapshot.review.plan
+        ? !snapshot.review.journalId &&
+          !snapshot.review.previousMirror &&
+          !snapshot.review.joinedMirror &&
+          !snapshot.review.focus
+        : !!snapshot.review.journalId)) &&
     checkRules(snapshot, { schemaId: "urn:factory:session:LaunchContent:1" }).length === 0 &&
     digest(snapshot) === receipt.launchContentDigest
     ? snapshot

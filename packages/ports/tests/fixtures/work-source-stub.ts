@@ -1568,6 +1568,8 @@ export async function openInMemoryWorkSource(
       if (existing === undefined || !allowedTeams.has(existing.teamId)) {
         return err({ kind: "not_found", resource: "issue", id: input.issueId });
       }
+      if (input.expectedRevision !== undefined && existing.sourceRevision !== input.expectedRevision)
+        return err({ kind: "conflict", resource: "issue", message: "the ticket changed before the status write" });
       const stateCheck = resolveStateInfo(existing.teamId, input.stateId);
       if (!stateCheck.ok) return stateCheck;
       const activeFault = checkFault();

@@ -567,12 +567,14 @@ export function connect(
         );
       }, "updateIssue"),
 
-    updateIssueStatus: ({ issueId, stateId }) =>
+    updateIssueStatus: ({ issueId, stateId, expectedRevision }) =>
       attempt(async () => {
         const ticket = await find(issueId);
         if (!ticket) return missing("issue", issueId);
         if (!(await api.states(ticket.teamId)).some((state) => state.id === stateId))
           return invalid("stateId", "not a state of the issue's team");
+        if (expectedRevision !== undefined && ticket.revision !== expectedRevision)
+          return fail({ kind: "conflict", resource: "issue", message: "the ticket changed before the status write" });
         return receipt(await api.update(issueId, { stateId }));
       }, "updateIssueStatus"),
 

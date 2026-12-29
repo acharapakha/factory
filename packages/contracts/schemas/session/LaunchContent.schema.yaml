@@ -65,8 +65,9 @@ properties:
       joinedMirror names the checked copy to clone instead. diffDigest is the one of the change's stored summary.
     type: object
     additionalProperties: false
-    required: [baseRevision, diffDigest, journalId]
+    required: [baseRevision, diffDigest]
     properties:
+      plan: { const: true, description: The digest names a plan's exact ticket list. }
       baseRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
       previousMirror:
         description: Sealed journal or checked join holding the last reviewed commit for the comparison only.

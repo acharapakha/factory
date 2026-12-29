@@ -12,7 +12,8 @@ import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
 export async function localSource(host: SessionHostOptions, { workspace, review, research }: LaunchContent) {
   if (!workspace) return { hosts: [] };
   // A review reads the host's sealed copy of the finished change, or the checked copy of its join. It needs no network, so it gets none.
-  if (review) {
+  if (review && !review.plan) {
+    requireHost(review.journalId, "launch_content_mismatch");
     const path = review.joinedMirror
       ? join(dirname(host.root), "joined", review.joinedMirror)
       : mirrorPath(host.root, review.journalId);
@@ -26,7 +27,7 @@ export async function localSource(host: SessionHostOptions, { workspace, review,
   const repository = start
     ? { path: mirrorPath(host.root, start.journalId), baseRevision: start.headRevision }
     : { path, baseRevision };
-  return { repository, hosts: research ? [] : hosts };
+  return { repository, hosts: research || review ? [] : hosts };
 }
 
 export async function stageSkills(host: SessionHostOptions, root: string, skills: LaunchContent["skills"]) {

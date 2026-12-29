@@ -264,7 +264,22 @@ export const itemArea = (tx: Tx, project: string) => ({
       } else if (stageEvidence.stageId !== "triage" || output.outputId !== "triage") invalid("Unknown bug output");
       outputLabels = current.labels;
     }
-    if (prior?.workType === "research" && (stageEvidence || toState === "delivered")) {
+    if (prior?.workType === "research" && active?.stageId === "plan_review" && toState === "delivered") {
+      const visit = route.at(-2);
+      const [report] = await tx.query(researchResult, itemId, visit?.traversalId ?? null);
+      if (
+        visit?.stageId !== "investigate" ||
+        fromState !== "running" ||
+        stageEvidence?.stageId !== "plan_review" ||
+        stageEvidence.outputs.length !== 0 ||
+        stageEvidence.acceptedRevisionRef ||
+        !report ||
+        !(await tx.query(sql.matchingOutput, itemId, visit.traversalId, "report", report.artifactId, null))[0] ||
+        !(await chosenBrief(tx, itemId))
+      )
+        invalid("Plan review delivery requires a committed report");
+      outputLabels = report.labels;
+    } else if (prior?.workType === "research" && (stageEvidence || toState === "delivered")) {
       const [decision] = await tx.query(direction, itemId);
       const [current] = await tx.query(researchResult, itemId, null);
       const output = stageEvidence?.outputs[0];
@@ -278,10 +293,15 @@ export const itemArea = (tx: Tx, project: string) => ({
       )
         invalid("Missing research evidence");
       outputLabels = current.labels;
-      if (toState === "delivered") {
-        if (stageEvidence.stageId !== "investigate" || output.outputId !== "report" || !(await chosenBrief(tx, itemId)))
+      if (stageEvidence.stageId === "investigate") {
+        if (
+          (toState !== "running" && toState !== "delivered") ||
+          output.outputId !== "report" ||
+          !(await chosenBrief(tx, itemId))
+        )
           invalid("Research delivery requires the chosen brief and report");
       } else if (
+        toState === "delivered" ||
         stageEvidence.stageId !== "brief" ||
         output.outputId !== "brief" ||
         current.traversalId !== decision.traversalId ||
