@@ -92,8 +92,9 @@ and app. If it is gone or skipped, the merge waits with `ci_check_missing`, howe
 from the checks when a new run began, so one that is first seen after the wait still counts, unless the failure
 was read again before. Once the time is over, the broker reads the checks of the target commit under the change. If every failed check
 failed there as well, the merge waits on with `ci_base_failed`: a target that moves ends that wait as `BASE_MOVED`, and otherwise the
-workflow's own limit does. While the target's checks still run, it waits for them. A change that repairs the target (`repairsTarget`)
-waits for neither: its failure counts as its own. A rerun that turns the same target commit green doesn't
+workflow's own limit does. While the target's checks still run, it waits for them. With a merge queue a target that moved
+changes nothing else here: a check that was green on the old target goes back to the writer all the same. A change that repairs the target (`repairsTarget`)
+waits for neither: its failure counts as its own, unless the queue's target has moved on. A rerun that turns the same target commit green doesn't
 help the change, so its failure then counts as its own. Otherwise the denial names the failed checks in `recoveryRef`. Only what is fully green is merged, and whatever voids the approval still does so at once.
 Once the time stored with the item, `ciWaitUntil`, is over, nothing is sent. That is checked after the reservation, right before the call. The
 use is released and the step is `proposed`. The connector's own last look comes after that and may take two minutes. A merge that is seen to be done is
@@ -115,6 +116,9 @@ The broker still checks the jobs and all other facts. Publication proof keeps th
 with `base_moved` lets `closeForJoin` record the base the live pull request shows.
 When the branch requires a merge queue, its rules require checks on the group, so the broker waits for GitHub
 to confirm that the pull request merged exactly the approved head into the approved branch, even if its tip moved.
+If the queue itself takes the change out for `failed_checks`, the checks of the commit that it tested (`groupHeadSha`) are read and
+stored with the attempt. The merge is denied at once with those checks, and `readFailedMerge` gives them, so the change goes back to
+its writer. Without a tested commit or a failed check on it the merge is refused. `merge_conflict` leads to a join.
 The broker removes a waiting entry when it denies or holds the merge. The sweep of ended items removes it when the item
 ended first, for example after a cancel or the end of the wait. After a withdrawal the ship stage asks once more, so that
 the broker denies it.

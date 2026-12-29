@@ -302,13 +302,15 @@ export async function readEvidence(
   if (!first)
     return { kind: "unavailable", reason: preferNewFailure && candidates.length ? "base_unknown" : "no_failed_step" };
   type Candidate = (typeof usable)[number];
-  async function attemptsFor({ entry, failed, run }: Candidate, passed: CheckExecution) {
+  async function attemptsFor({ entry, failed, run }: Candidate, passed?: CheckExecution) {
     const observations: Observation[] = [{ ...failed, name: entry.name, conclusion: "failure" }];
     if (!includeAttempts && !preferNewFailure) return observations;
     const jobIds = new Set(verified.map(({ failed }) => failed.jobId));
     const seenChecks = new Set(checkIds);
-    jobIds.add(passed.jobId);
-    seenChecks.add(passed.checkRunId);
+    if (passed) {
+      jobIds.add(passed.jobId);
+      seenChecks.add(passed.checkRunId);
+    }
     let before = failed.attempt;
     while (before > 1) {
       const earlier = await execution(session, cache, run, entry, headSha, before);
@@ -325,13 +327,22 @@ export async function readEvidence(
 
   const base = await runs(session, baseSha);
   let failedBefore = 0;
-  let selected: (Candidate & { passed: CheckExecution; observations: Observation[] | undefined }) | undefined;
+  let selected: (Candidate & { passed?: CheckExecution; observations: Observation[] | undefined }) | undefined;
   for (const candidate of preferNewFailure ? usable : [first]) {
     const { entry, failed } = candidate;
     if (selected && failed.attempt === 1) continue;
-    const run = unique(base?.filter((r) => r.workflow_id === failed.workflowId && !superseded(r, base)));
+    const ran = base?.filter((r) => r.workflow_id === failed.workflowId && !superseded(r, base));
+    // The merge queue tests a commit before the push to the branch starts its own run, which may skip jobs.
+    // A failure on the branch itself has to look at both, so it stays unknown.
+    const queued = preferNewFailure ? [] : ran?.filter((r) => r.event === "merge_group");
+    const run = unique(queued?.length ? queued : ran);
     if (!run || head.some((r) => r.id === run.id)) continue;
     const previous = await execution(session, cache, run, entry, baseSha);
+    // The base was judged without this job, so it wasn't red there. Only the change's writer can look.
+    if (!preferNewFailure && (previous === null || previous?.conclusion === "skipped")) {
+      selected = { ...candidate, observations: await attemptsFor(candidate) };
+      break;
+    }
     if (
       !previous ||
       previous.identity.jobId === failed.jobId ||
@@ -396,9 +407,9 @@ export async function readEvidence(
   return {
     kind: "available",
     failed,
-    passed,
+    ...(passed && { passed }),
     stepNumber: step.number,
     extract,
-    attempts: [observations, [{ ...passed, name: entry.name, conclusion: "success" }]],
+    attempts: [observations, passed ? [{ ...passed, name: entry.name, conclusion: "success" }] : []],
   };
 }

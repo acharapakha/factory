@@ -4,6 +4,7 @@ import { approvalScopeDigest, digest, type JsonValue, stepScopeDigest } from "@a
 import {
   type ChecksSummary,
   type CodeHostLiveFacts,
+  type CodeHostResult,
   host_unreadable,
   type QueueStatus,
 } from "@acharapakha/factory-ports/code-host";
@@ -504,6 +505,10 @@ const mergeAsker = (f: Awaited<ReturnType<typeof atMerge>>) => {
 const red = ["proposed", "ci_failed:test"];
 // The denial says why, because a moment later the check may run again.
 const redForGood = ["denied", "ci_failed:test"];
+const redTarget = {
+  ok: true,
+  value: { headSha: base, overall: "failed", entries: [{ ...passedCheck("test"), conclusion: "failure" }] },
+} as const;
 
 // A later failure can change how long a rerun is useful, but cannot restart the wait.
 test("the latest failures set the deadline for both status and dispatch, counted from the first red", async () => {
@@ -1610,8 +1615,8 @@ async function mergeAlone() {
   return f;
 }
 
-async function atQueue(alone = false) {
-  const f = await (alone ? mergeAlone() : atMerge());
+async function atQueue(alone = false, repairsTarget?: true) {
+  const f = await (alone ? mergeAlone() : atMerge(undefined, repairsTarget));
   const calls: string[] = [];
   const enqueuedAt = new Date(f.time.value).toISOString();
   const entry = {
@@ -1624,12 +1629,12 @@ async function atQueue(alone = false) {
     groupHeadSha: null,
   } as const;
   const facts = { headSha: head, baseRef: "main", observedAtMs: f.time.value };
-  const removed = (reason: string): QueueStatus => ({
+  const removed = (reason: string, groupHeadSha: string | null = null): QueueStatus => ({
     ...facts,
     status: "removed",
     reason,
     removedAt: enqueuedAt,
-    groupHeadSha: null,
+    groupHeadSha,
   });
   // A removal left by an earlier operation must not rule this one out.
   let current = removed("manual");
@@ -1653,8 +1658,8 @@ async function atQueue(alone = false) {
     ...f,
     ask,
     calls,
-    remove(reason: string) {
-      current = removed(reason);
+    remove(reason: string, tested?: string) {
+      current = removed(reason, tested);
     },
   };
 }
@@ -1727,7 +1732,8 @@ test("a merge stays the factory's own when the worker dies before it stores that
   assert.equal(readShipment(f.store.op).mergeTried, true);
 });
 
-// Why: only a failure of the group calls for a join. An owner removing the change must be obeyed.
+// Why: only a conflict calls for a join. An owner removing the change must be obeyed, and a failure that names no tested
+// commit has nothing to show the writer.
 for (const reason of ["failed_checks", "merge_conflict", "manual"]) {
   test(`a queued merge removed for ${reason} stops`, async () => {
     const f = await atQueue();
@@ -1735,12 +1741,12 @@ for (const reason of ["failed_checks", "merge_conflict", "manual"]) {
     f.remove(reason);
     const answer = await f.ask();
     assert.equal(answer.receiptState, "denied");
-    assert.equal(answer.recoveryRef, reason === "manual" ? undefined : "base_moved");
-    assert.equal(f.store.grant?.state.tag, reason === "manual" ? "approved" : "voided");
+    assert.equal(answer.recoveryRef, reason === "merge_conflict" ? "base_moved" : undefined);
+    assert.equal(f.store.grant?.state.tag, reason === "merge_conflict" ? "voided" : "approved");
     assert.deepEqual(f.calls, ["main", head]);
     const { projectId, itemId, traversalId } = f.proposal.scope;
     assert.ok(itemId && traversalId);
-    if (reason !== "manual")
+    if (reason === "merge_conflict")
       assert.ok(
         await closeForJoin(f.deps, {
           projectId,
@@ -1754,6 +1760,72 @@ for (const reason of ["failed_checks", "merge_conflict", "manual"]) {
       );
   });
 }
+
+// Why: only the queue tested the change on the newest target. Its writer has to hear what failed there, or the change is
+// joined and queued again and again.
+for (const alone of [true, false]) {
+  test(`a check that failed in the queue goes back to the writer${alone ? " of a merge alone" : ""}`, async () => {
+    const f = await atQueue(alone);
+    await f.ask();
+    f.remove("failed_checks", merged);
+    const group = (overall: ChecksSummary["overall"]): ChecksSummary => ({
+      ...redTarget.value,
+      headSha: merged,
+      overall,
+    });
+    let read: CodeHostResult<ChecksSummary> = {
+      ok: false,
+      error: { kind: "ambiguous", operation: "read", reason: "down" },
+    };
+    f.host.getChecks = async (_, sha) => {
+      assert.equal(sha, merged);
+      return read;
+    };
+    assert.partialDeepStrictEqual(await f.ask(), { receiptState: "proposed", recoveryRef: "host_unreadable" });
+    read = { ok: true, value: group("pending") };
+    const running = await f.ask();
+    assert.deepEqual([running.receiptState, running.recoveryRef], ["proposed", undefined]);
+    const checks = { ...group("failed"), awaited: "ci_failed:test" };
+    read = { ok: true, value: checks };
+    const request = f.request("merge");
+    // The queue's result is final. Nobody runs it again, so there is no wait.
+    assert.partialDeepStrictEqual(await f.dispatch(request), { receiptState: "denied", recoveryRef: "ci_failed:test" });
+    const key = proofRequest(request.operationId, request.dispatchAttemptId);
+    const { op } = f.store;
+    assert.partialDeepStrictEqual(readFailedMerge(op, key), { headRevision: head, baseRevision: base, checks });
+    assert.equal(readFailedMerge({ ...op, queued: undefined }, key), null);
+    assert.deepEqual(f.calls, ["main", head]);
+  });
+}
+
+// Why: a corrected change must not be sent back for the failure that it corrected.
+test("an earlier failure in the queue isn't the next change's when its place there is unclear", async () => {
+  for (const added of [false, true]) {
+    const f = await atQueue();
+    f.remove("failed_checks", merged);
+    const { enqueuePr } = f.host;
+    f.host.enqueuePr = async (input) => {
+      f.host.enqueuePr = enqueuePr;
+      if (added) await enqueuePr(input);
+      throw new Error("lost");
+    };
+    assert.equal((await f.ask()).recoveryRef, "host_unreadable");
+    assert.equal((await f.ask()).recoveryRef, "in_merge_queue");
+    // It is added once either way.
+    assert.deepEqual(f.calls, ["main", head]);
+    f.remove("merge_conflict");
+    assert.equal((await f.ask()).recoveryRef, "base_moved");
+  }
+});
+
+test("a change that the queue removed for a failure that nobody finds is refused", async () => {
+  const f = await atQueue();
+  await f.ask();
+  f.remove("failed_checks", merged);
+  f.host.getChecks = async () => ({ ok: true, value: { headSha: merged, overall: "green", entries: [] } });
+  const { receiptState, recoveryRef } = await f.ask();
+  assert.deepEqual([receiptState, recoveryRef], ["denied", undefined]);
+});
 
 // Why: the host can merge on its own until it confirms removal. A failed cleanup must retry.
 test("a queued merge leaves the queue when its approval is gone", async () => {
@@ -1775,14 +1847,16 @@ test("a queued merge leaves the queue when its approval is gone", async () => {
 
 // Why: an open operation keeps every other ticket of the project from its delivery. The stage joins without closing it.
 for (const removed of [true, false]) {
-  test(`a merge alone that ${removed ? "failed" : "turned red"} in the queue closes its operation for the join`, async () => {
+  test(`a merge alone that ${removed ? "clashed" : "turned red"} in the queue closes its operation for the join`, async () => {
     const f = await atQueue(true);
     await f.ask();
     assert.equal(f.store.op.plan.tag, "in_progress");
-    if (removed) f.remove("failed_checks");
+    if (removed) f.remove("merge_conflict");
     else {
       f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
-      f.remote.ci = "failed";
+      f.remote.baseChecks = redTarget;
+      await mergeAsker(f)(0, "failed");
+      f.time.value += minutes(5);
     }
     assert.partialDeepStrictEqual(await f.ask(), { receiptState: "denied", recoveryRef: "base_moved" });
     assert.equal(f.store.op.plan.tag, "refused");
@@ -1842,11 +1916,39 @@ test("the sweep removes a queued merge also after an unclear dispatch was probed
 
 // Why: a broken target makes every change on it red. Once it is repaired, only a join shows whether the change is good.
 test("a red change is joined with a moved target before it goes into a queue", async () => {
+  for (const repairsTarget of [undefined, true] as const) {
+    const f = await atQueue(false, repairsTarget);
+    const ask = mergeAsker(f);
+    f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
+    f.remote.baseChecks = redTarget;
+    assert.deepEqual(await ask(0, "failed"), red);
+    assert.deepEqual(await ask(5, "failed"), ["denied", "base_moved"]);
+    assert.deepEqual(f.calls, ["main"]);
+  }
+});
+
+// Why: on a busy target the change would be joined again and again, and its writer would never hear of the failure.
+test("a check that only the change broke goes back to its writer, although the queue's target has moved", async () => {
   const f = await atQueue();
+  const ask = mergeAsker(f);
+  f.remote.prBase = old;
   f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
-  f.remote.ci = "failed";
-  assert.partialDeepStrictEqual(await f.ask(), { receiptState: "denied", recoveryRef: "base_moved" });
-  assert.deepEqual(f.calls, ["main"]);
+  f.remote.facts.headIncludesBase = { status: "unknown", reason: "ancestry_unverified" };
+  assert.deepEqual(await ask(0, "failed"), red);
+  // A person can still run the check again, whatever happens on the target.
+  assert.deepEqual(await ask(4, "failed"), red);
+  // The old target's own run decides whose fault it is, so it is waited for.
+  const { baseChecks } = f.remote;
+  f.remote.baseChecks = { ok: true, value: { headSha: base, overall: "pending", entries: [] } };
+  assert.deepEqual(await ask(5, "failed"), ["proposed", undefined]);
+  f.remote.baseChecks = baseChecks;
+  assert.deepEqual(await ask(6, "failed"), redForGood);
+  const { op } = f.store;
+  const last = op.attempts.at(-1)?.request;
+  assert.ok(last);
+  const key = proofRequest(op.operationId, last.dispatchAttemptId);
+  assert.partialDeepStrictEqual(readFailedMerge(op, key), { baseRevision: base, checks: { overall: "failed" } });
+  assert.equal(readFailedMerge({ ...op, viaQueue: false }, key), null, "a direct merge needs the approved target");
 });
 
 // Why: a rule that can't be read just now must not send a direct merge that a queue refuses for good.

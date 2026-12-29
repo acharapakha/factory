@@ -17,7 +17,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
-import { shipments } from "./work.ts";
+import { queuedMerges, shipments } from "./work.ts";
 
 export interface Traversal {
   stageId: string;
@@ -318,10 +318,13 @@ export const clearLapsedDelivery = declare<[], void>(
 );
 export const blockedTurn = declare<[TurnKind], boolean>(
   "callback",
-  `select from public.stage_turns t join public.items_projection using(project_id,item_id)
+  `with queued as (${queuedMerges})
+   select from public.stage_turns t join public.items_projection using(project_id,item_id)
    where active and not ${waiting} and kind=$1 and claim_id is not null
-     and (kind='delivery' or status in ('failed','cancelled','closed','delivered'))
-   union all select from (${shipments}) s where $1='delivery' limit 1`,
+     and (kind='delivery' and not exists(select from queued q where q.item_id=t.item_id)
+       or kind='agent' and status in ('failed','cancelled','closed','delivered'))
+   union all select from (${shipments}) s where $1='delivery'
+     and not exists(select from queued q where q.operation_id=s.operation_id) limit 1`,
   () => true,
 );
 

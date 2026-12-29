@@ -43,7 +43,9 @@ RUN case "$TARGETARCH" in \
  && rm /tmp/pnpm.tgz \
  && pnpm --version
 
-ENV HOME=/home/sandbox LANG=C.UTF-8
+# Tests start the same Node programs again and again. Node then compiles each only once. /tmp is a tmpfs of each
+# container, so no sandbox gets compiled code from another.
+ENV HOME=/home/sandbox LANG=C.UTF-8 NODE_COMPILE_CACHE=/tmp/node-compile-cache
 USER 10001:10001
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/sandbox-entry"]

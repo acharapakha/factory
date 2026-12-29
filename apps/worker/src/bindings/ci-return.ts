@@ -60,15 +60,13 @@ export function ciReturns(
       const provenanceId = digest(["check", request.operationId, request.dispatchAttemptId]);
       return {
         checks,
-        readLog: () =>
-          readCheckLog(host, {
-            repo,
-            checks,
-            baseSha: baseRevision,
-            headSha: headRevision,
-            publicVisibility,
-            provenanceId,
-          }),
+        async readLog() {
+          const { headSha } = checks;
+          // A merge queue tested its own commit, on top of whatever was before it in the queue.
+          const baseSha = headSha === headRevision ? baseRevision : await host.firstParent?.(repo, headSha);
+          if (!baseSha) throw new Error("The commit before the tested one can't be read now");
+          return readCheckLog(host, { repo, checks, baseSha, headSha, publicVisibility, provenanceId });
+        },
         async record({ extract, failed, passed, stepNumber, labels }, classification) {
           const bytes = Buffer.from(extract);
           const hash = digestBytes(bytes);
@@ -78,7 +76,7 @@ export function ciReturns(
             assignmentId,
             classification,
             failed,
-            passed,
+            ...(passed && { passed }),
             stepNumber,
             digest: hash,
             size: bytes.length,

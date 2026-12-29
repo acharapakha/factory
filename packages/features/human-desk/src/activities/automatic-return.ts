@@ -35,7 +35,8 @@ export interface AutomaticFinding {
   provenance: Provenance;
   classification: "single_failure" | "repeated_failure";
   failed: Execution;
-  passed: Execution;
+  /** Absent if the job never ran on the base commit. */
+  passed?: Execution;
   stepNumber: number;
 }
 
@@ -160,7 +161,7 @@ export async function recordAutomaticReturn(
         classification,
         stepNumber,
         failed: execution(saved.failed),
-        passed: execution(saved.passed),
+        ...(saved.passed && { passed: execution(saved.passed) }),
       };
     });
   });
