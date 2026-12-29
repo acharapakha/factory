@@ -337,6 +337,8 @@ export interface ReadyTicketQuery {
   readonly project: Project;
   readonly workType: WorkTypePackEntry;
   readonly local?: ReadonlyMap<string, LocalCandidateState>;
+  /** The source IDs of tickets that start before the others of their priority. */
+  readonly first?: ReadonlySet<string>;
 }
 
 /** Require the same incoming dependency IDs in the final answer as in the queue. */
@@ -352,12 +354,12 @@ function sameBlockers(issue: Pick<IssueFacts, "id" | "relations">, expected: Rea
 }
 
 /** Read anew and verify each eligible candidate and its blockers together before planning try one. */
-export async function selectReadyTicket({ reader, project, workType, local }: ReadyTicketQuery) {
+export async function selectReadyTicket({ reader, project, workType, local, first }: ReadyTicketQuery) {
   const { projectId, connectorInstanceId, allowedTeamIds } = project;
   if (!validateId(connectorInstanceId) || reader.instanceId !== connectorInstanceId) return err("invalid_source");
   if (!allowedTeamIds.length || !allowedTeamIds.every(validateId)) return err("outside_project");
   if (!kindOfWork(workType).ok) return err("unsupported_work_type");
-  const read = await readCandidates(reader, true);
+  const read = await readCandidates(reader, true, first);
   if (!read.ok) return read;
   const { ordered, complete } = read.value;
   if (!complete) return ok({ variant: "none", reason: "incomplete_queue" } as const);

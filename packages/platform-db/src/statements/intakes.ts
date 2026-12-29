@@ -309,6 +309,20 @@ export const tryBefore = declare<[string], LatestTry>(
   decodeTry,
 );
 
+/** The tickets whose last try ended because its finished change clashed with the target branch. */
+export const clashedTickets = declare<[string], string>(
+  "callback",
+  `select source_object_id from (
+    select distinct on (i.source_object_id) i.source_object_id,p.status,p.end_reason
+    from public.intakes i left join public.items_projection p on (p.project_id,p.item_id)=(i.project_id,i.item_id)
+    where i.try_number is not null and i.connector_id=$1 order by i.source_object_id,i.try_number desc) last
+   where status='failed' and split_part(end_reason,':',1)='base_clash'`,
+  ({ source_object_id: id }) => {
+    if (!validateId(id)) throw new Error("Invalid stored intake");
+    return id;
+  },
+);
+
 /** The items that were started after the named one in the list, the newest start first. No row's place ever changes. */
 export const startedItems = declare<[string | null, number], { itemId: ItemId; intake: LatestTry; startedAt: Date }>(
   "callback",
