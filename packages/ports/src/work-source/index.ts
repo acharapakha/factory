@@ -398,6 +398,8 @@ export interface QueueTicket {
   /** 1 is urgent, 2 high, 3 medium and 4 low. 0 means that the ticket has none. */
   readonly priority: number;
   readonly createdAtMs: number;
+  /** The names of all its labels, as untrusted text. Absent if the tracker doesn't give them or cut the list. */
+  readonly labels?: readonly string[];
   readonly dependsOn: readonly QueueDependency[];
 }
 

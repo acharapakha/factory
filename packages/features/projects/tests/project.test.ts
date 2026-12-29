@@ -99,6 +99,33 @@ test("only a file that names the question deny passes it to a draft", () => {
   }
 });
 
+test("drafts inherit skill and tool denials named in the source file", () => {
+  const denials = ["skill:owner-skill", "tool:owner-tool"];
+  const parsed = parseProjectFileWithLaunch(`${file}\n  policy.hard_deny: [${denials.join(", ")}]`, defaults);
+  assert.ok(parsed.ok);
+  const { project } = parsed.value;
+  const { provider, profileId, workType, allowedTeamIds, configuration, settings } = project;
+  const source = digest(
+    JSON.parse(JSON.stringify({ setup: { provider, profileId, workType, allowedTeamIds, configuration }, settings })),
+  );
+  const values = {
+    ...project.values,
+    "policy.hard_deny": [...denials, "skill:missing-skill", "tool:missing-tool", "effect:git_push"],
+    "policy.protected_paths": ["skill:kept"],
+  };
+  const draft = draftProjectFile(
+    parsed.value,
+    defaults,
+    { digest: source, values },
+    { projectId: project.projectId, allowedTeamIds, configuration },
+  );
+  assert.ok(draft);
+  const next = parseProjectFile(draft.text, defaults);
+  assert.ok(next.ok);
+  assert.deepEqual(next.value.settings["policy.hard_deny"], [...denials, "effect:git_push"]);
+  assert.deepEqual(next.value.settings["policy.protected_paths"], ["skill:kept"]);
+});
+
 test("projects pin checkpoint alongside the served tools", () => {
   assert.equal(
     digest([...SERVED_TOOLS]),

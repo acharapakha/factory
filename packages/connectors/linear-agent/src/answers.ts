@@ -81,12 +81,19 @@ const window =
     checkPage(decoded.page, decoded.items, at);
     return decoded;
   };
-/** A list that must fit in one page: a cut list is a failure, never a shorter list. */
+/** A list that the ticket can do without: a cut list is undefined, never a shorter list. */
+const wholeOrNone =
+  <T>(item: Decode<T>): Decode<readonly T[] | undefined> =>
+  (value, at) => {
+    const { page, items } = window(item)(value, at);
+    return page.hasMore || page.offset !== 0 ? undefined : items;
+  };
+/** A list that must fit in one page: a cut list is a failure. */
 const whole =
   <T>(item: Decode<T>): Decode<readonly T[]> =>
   (value, at) => {
-    const { page, items } = window(item)(value, at);
-    if (page.hasMore || page.offset !== 0) throw malformed(`cut list at ${at}`);
+    const items = wholeOrNone(item)(value, at);
+    if (items === undefined) throw malformed(`cut list at ${at}`);
     return items;
   };
 
@@ -193,6 +200,7 @@ export const QUEUE_FIELDS = {
   title: true,
   statusType: true,
   priority: true,
+  labels: { limit: LIMIT, select: { name: true } },
   createdAt: true,
   updatedAt: true,
   relations: {
@@ -207,6 +215,7 @@ const QUEUE_TICKET = {
   title: text,
   statusType: text,
   priority: PRIORITY,
+  labels: wholeOrNone(object({ id: text, name: text })),
   createdAt: time,
   updatedAt: time,
   relations: whole(

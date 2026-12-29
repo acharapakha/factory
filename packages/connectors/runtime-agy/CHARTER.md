@@ -97,8 +97,19 @@ The program never puts a file into the prompt only because the prompt names it, 
 - A call of a name that the program doesn't have is recorded as denied. Any other line about a tool of the host ends the turn with `host_tool_answered`. The lines are read to the end for this, also after another problem or a stop.
 - The program doesn't name a call of its two resource readers: the line is of the type `unknown`. It is passed over, so a host tool with such a line would not be seen here. Only the check by hand can find one.
 - After a failure the program also writes a structured line, `AGY_ERROR`, to standard error. It decides when the result doesn't name a used-up plan itself. What the model says is never searched for a cause. Known are a used-up plan with the time until its reset, too many requests, a refused or missing login, an unavailable provider and a refused model. Others are `turn_failed`.
-- A line of an unknown type ends the turn with `unknown_frame`. Only names that are known here can follow, because the reason is stored. Run `pnpm run live-agy` for every new version of the program.
-- Cached input is part of the input, and thinking is part of the output. A turn reports its tokens once, at its end. They are the program's sum, or the tokens of the finished answers if those are higher. After a failure a sum of zero is told only if the provider refused (a limit or a login) at the first try, before any line that can stand for work. The program tries again by itself after too many requests, so such a turn reports no tokens. Nothing is told before the session has started. If the program ends without its sum, the turn reports no tokens, so a spending limit sees a gap and not a part as the whole.
+- An answer step outside `ACTIVE` and `DONE` counts as broken off.
+  Its token counts are kept, its unsent words are dropped with the other words held back, and the turn continues to the program's result.
+  A broken answer counts as work begun.
+- A line of an unknown type or an answer with a non-string text fragment ends the turn with `unknown_frame`.
+  The stored reason uses only fixed names for the line type, step type and state, with `other` for unrecognized step types and states.
+  Run `pnpm run live-agy` for every new version of the program.
+- Cached input is part of the input, and thinking is part of the output.
+  A turn reports its tokens once, at its end.
+  They are the program's sum, or the tokens reported by the answer steps if those are higher.
+  After a failure a sum of zero is told only if the provider refused (a limit or a login) at the first try, before any line that can stand for work.
+  The program tries again by itself after too many requests, so such a turn reports no tokens.
+  Nothing is told before the session has started.
+  If the program ends without its sum, the turn reports no tokens, so a spending limit sees a gap and not a part as the whole.
 
 ## State
 

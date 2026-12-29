@@ -95,6 +95,8 @@ export interface StubOptions {
   readonly faults?: readonly StubFault[];
 }
 
+const labelName = (labelId: string) => `Name of ${labelId}`;
+
 function ok<T>(value: T): WorkSourceResult<T> {
   return { ok: true, value };
 }
@@ -949,6 +951,7 @@ export async function openInMemoryWorkSource(
           category,
           priority,
           createdAtMs,
+          labels: issue.labelIds.map(labelName),
           dependsOn,
         });
       }
@@ -1998,6 +2001,7 @@ export async function openInMemoryWorkSource(
     secondInScopeTeamId,
     outOfScopeTeamId,
     workflowStateIdsByCategory,
+    labelName,
     ...(webhookFixtures !== undefined ? { webhooks: webhookFixtures } : {}),
     mutationDispatchCount: () => dispatchCount,
     seedIssue: async (input: ConformanceSeedIssueInput) => {

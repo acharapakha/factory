@@ -84,7 +84,7 @@ function dependencies(tickets: readonly RawQueueTicket[]): ReadonlyMap<string, r
 }
 
 function toTicket(raw: RawQueueTicket, dependsOn: readonly QueueDependency[]): QueueTicket {
-  const { identifier, title, url, statusType: category, priority, createdAt } = raw;
+  const { identifier, title, url, statusType: category, priority, labels, createdAt } = raw;
   if (category !== "unstarted" && category !== "started") throw malformed("a ticket in another state than asked for");
   return {
     key: keyOf(identifier),
@@ -95,6 +95,7 @@ function toTicket(raw: RawQueueTicket, dependsOn: readonly QueueDependency[]): Q
     category,
     priority: priorityNumber(priority),
     createdAtMs: createdAt,
+    ...(labels === undefined ? {} : { labels: labels.map(({ name }) => name) }),
     dependsOn,
   };
 }

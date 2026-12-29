@@ -40,6 +40,21 @@ test("501 open tickets stop at 500 and both cut lists say so", async () => {
   assert.equal(fake.commands.length, 26);
 });
 
+// Why: a shortened list could hide the label that says which kind of work a ticket is.
+test("a ticket whose list of labels was cut has none, and the others keep theirs", async () => {
+  const { fake, source, issues } = open(3);
+  const [two, , cut] = issues;
+  assert(two && cut);
+  two.labelIds = ["lbl-a", "lbl-b"];
+  cut.labelIds = Array.from({ length: 51 }, (_, index) => `lbl-${index}`);
+  const { tickets } = await read(source);
+  assert.deepEqual(
+    tickets.map((ticket) => ("labels" in ticket ? ticket.labels : "absent")),
+    [["Name of lbl-a", "Name of lbl-b"], [], "absent"],
+  );
+  assert.equal(fake.commands.length, 2);
+});
+
 // Why: a state that Linear leaves out or adds later must not make a ticket look ready.
 test("a dependency whose state is missing or new, or that is a duplicate, is unknown", async () => {
   for (const given of ["null", '"paused"', '"duplicate"']) {

@@ -394,12 +394,14 @@ export function draftProjectFile(
   const { "project.configuration": _configuration, ...settings } = project.settings;
   // Terminal additions accept literal paths and subtrees only. Keep all snapshot-only protections.
   const declared = new Set(settings["policy.protected_paths"]);
-  const named = settings["policy.hard_deny"]?.includes(QUESTION_DENY);
-  const omit = !named && stored.values["policy.hard_deny"].includes(QUESTION_DENY);
+  const named = new Set(settings["policy.hard_deny"]);
+  const omit = !named.has(QUESTION_DENY) && stored.values["policy.hard_deny"].includes(QUESTION_DENY);
   for (const key of ["policy.hard_deny", "policy.protected_paths"] as const) {
     const shipped = new Set(base.value.values[key]);
     const extra = stored.values[key].filter((entry) =>
-      key === "policy.hard_deny" && entry === QUESTION_DENY ? named : !shipped.has(entry),
+      key === "policy.hard_deny" && (entry.startsWith("skill:") || entry.startsWith("tool:"))
+        ? named.has(entry)
+        : !shipped.has(entry),
     );
     const entries =
       key === "policy.protected_paths" ? extra.filter((path) => !declared.has(path) || general(path)) : extra;
