@@ -1640,7 +1640,8 @@ async function atQueue(alone = false, repairsTarget?: true) {
   let current = removed("manual");
   f.host.mergeRule = async (_, branch) => {
     calls.push(branch);
-    return { ok: true, value: { requiresMergeQueue: true } };
+    const strictQueue = { requiresMergeQueue: true, requiresUpToDate: true };
+    return { ok: true, value: strictQueue };
   };
   f.host.readQueue = async () => ({ ok: true, value: current });
   f.host.enqueuePr = async ({ expectedHeadSha }) => {
@@ -1663,6 +1664,15 @@ async function atQueue(alone = false, repairsTarget?: true) {
     },
   };
 }
+
+test("a clash on the advanced target goes to the join before the approved head is queued", async () => {
+  const f = await atQueue(true);
+  f.remote.prBase = old;
+  f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
+  f.host.prStatus = async () => ({ ok: true, value: { state: "open", headSha: head, mergeability: "conflict" } });
+  assert.partialDeepStrictEqual(await f.ask(), { receiptState: "denied", recoveryRef: "base_moved" });
+  assert.deepEqual(f.calls, ["main"]);
+});
 
 // Why: the group can include a change that landed after approval. Its real parent must reach the gate.
 test("a queued merge waits behind another change and proves its real first parent", async () => {

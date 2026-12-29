@@ -31,7 +31,15 @@ import {
 import { redUntil } from "../stored-operation.ts";
 import { laggingBase, laggingHead, mergeDigest, unread } from "./facts.ts";
 import { move, Refusal, receipt, required, step } from "./records.ts";
-import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, BrokerTransaction, Snapshot } from "./types.ts";
+import type {
+  Attempt,
+  BrokerAccess,
+  BrokerApproval,
+  BrokerOperation,
+  BrokerTransaction,
+  DispatchSnapshot,
+  Snapshot,
+} from "./types.ts";
 
 /** A check still runs. */
 export const CI_PENDING = "ci_pending";
@@ -153,14 +161,15 @@ function movedPullRequestBase(op: BrokerOperation, { action, live }: Snapshot) {
 function targetFacts(
   op: BrokerOperation,
   planned: Snapshot,
-  current: Snapshot,
+  current: DispatchSnapshot,
   target: string | null = null,
 ): readonly (boolean | null)[] {
   const { source } = op;
   const { live, action, facts } = current;
   if (!live) return [null];
   // The queue tests the change on the newest target. Only a red one whose old target is the reason is joined with it first.
-  const anyBase = op.viaQueue && !(target === CI_BASE_FAILED && baseMoved(live, source.baseRevision));
+  const anyBase =
+    action === "merge" && op.viaQueue && !(target === CI_BASE_FAILED && baseMoved(live, source.baseRevision));
   const { repo_visibility, ref_state, headIncludesBase, pr_state } = live;
   // An earlier push can land after its absence was proved. The host then refuses this one, and a probe adopts that one.
   const landed = receipt(op, planned.facts.stepId).attempts > 0 && facts.branchHead === source.headRevision;
@@ -168,7 +177,8 @@ function targetFacts(
   // The merge moves the target branch and closes the pull request itself. The connector then sends nothing.
   const own = mergedBefore(op, planned, live);
   if (own !== false) return [own];
-  const movedBase = movedPullRequestBase(op, current);
+  const movedPrBase = movedPullRequestBase(op, current);
+  const movedBase = current.queuePushBase ?? movedPrBase;
   const pull = (): boolean | null => {
     if (action === "git_push" && source.openPr === null) return true;
     if (pr_state.status === "unknown") return null;
@@ -202,10 +212,11 @@ function targetFacts(
     anyBase ||
       (live.base_ref.status === "known" ? movedBase !== undefined || !baseMoved(live, source.baseRevision) : null),
     anyBase ||
+      current.queuePushBase !== undefined ||
       (headIncludesBase.status === "known"
         ? facts.headIncludesBase === true ||
-          (movedBase !== undefined &&
-            headIncludesBase.baseSha === movedBase &&
+          (movedPrBase !== undefined &&
+            headIncludesBase.baseSha === movedPrBase &&
             headIncludesBase.baseBranch === source.baseBranch &&
             headIncludesBase.headSha === head)
         : null),
@@ -215,7 +226,7 @@ function targetFacts(
 }
 
 /** Whether a fact that was read shows another target than the approved one. No other fact has to be known for that. */
-export function targetChanged(op: BrokerOperation, planned: Snapshot, current: Snapshot) {
+export function targetChanged(op: BrokerOperation, planned: Snapshot, current: DispatchSnapshot) {
   return targetFacts(op, planned, current).includes(false);
 }
 
@@ -297,7 +308,7 @@ export function awaitedTarget({ live }: Snapshot, target: CodeHostResult<ChecksS
 }
 
 /** Whether what the owner approved is no longer what the step would do. */
-function changes(op: BrokerOperation, planned: Snapshot, current: Snapshot, target: string | null = null) {
+function changes(op: BrokerOperation, planned: Snapshot, current: DispatchSnapshot, target: string | null = null) {
   const { reach } = planned.destination;
   return {
     targetPreconditionsMatch: targetFacts(op, planned, current, target).every((fact) => fact === true),
@@ -310,7 +321,7 @@ function changes(op: BrokerOperation, planned: Snapshot, current: Snapshot, targ
 }
 
 /** Whether the change can't be merged as approved, whoever approved it: it or its target changed, or its checks failed for good. */
-export function ruledOut(op: BrokerOperation, current: Snapshot) {
+export function ruledOut(op: BrokerOperation, current: DispatchSnapshot) {
   const same = changes(op, step(op, current.facts.stepId), current);
   return Object.values(same).includes(false) || (!awaitedChecks(op, current) && failedChecks(current) !== undefined);
 }
@@ -319,9 +330,14 @@ export function ruledOut(op: BrokerOperation, current: Snapshot) {
  * What the fresh read explains about a refusal. A final failure needs the same unchanged target, representation
  * and audience as a wait. The host's refusal by itself says nothing about the checks.
  */
-export function afterRefusal(op: BrokerOperation, planned: Snapshot, current: Snapshot, reason: string) {
+export function afterRefusal(op: BrokerOperation, planned: Snapshot, current: DispatchSnapshot, reason: string) {
   const refusal =
-    !op.viaQueue && current.live && baseMoved(current.live, op.source.baseRevision) ? { moved: true } : {};
+    !op.viaQueue &&
+    current.queuePushBase === undefined &&
+    current.live &&
+    baseMoved(current.live, op.source.baseRevision)
+      ? { moved: true }
+      : {};
   if (refusal.moved && movedPullRequestBase(op, current) === undefined) return refusal;
   if (targetChanged(op, planned, current)) return refusal;
   if (unread(current, planned, op)) return { awaited: HOST_UNREADABLE };
@@ -340,7 +356,7 @@ export function check(
   attempt: Attempt,
   grant: BrokerApproval,
   access: BrokerAccess,
-  current: Snapshot,
+  current: DispatchSnapshot,
   target: string | null = null,
   failedInQueue = false,
 ) {

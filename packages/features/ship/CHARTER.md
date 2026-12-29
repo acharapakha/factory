@@ -47,9 +47,9 @@ the broker's `readShipment` as `shipment`. The gate reads all of them on one sna
 `acceptedLookup(context)` returns a function that tells whether a revision reference was accepted for
 a given item and traversal. It answers false on a miss and throws when storage fails.
 
-When the branch requires a merge queue, its rules require checks on the group. The gate accepts
-GitHub's proof that the pull request merged exactly the approved head into the approved branch
-and uses the actual first parent, which can differ from the approved base.
+When the branch requires a merge queue, its rules require checks on the group, including when the branch requires an up-to-date change.
+Before publication and merge, the gate can assess the original head when the live target contains the pinned base and the pull request for that head, if published, is free of conflicts.
+The gate accepts GitHub's proof that the pull request merged exactly the approved head into the approved branch and uses the actual first parent, which can differ from the approved base.
 
 - `gate.planPublication.v1` pins a separate answer per request. It checks the gate inputs,
   including the worker's search for private paths and the ticket in the proposed public text, before planning

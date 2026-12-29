@@ -101,7 +101,12 @@ function readBranch(raw: unknown): BoundGateFacts["branch"] | undefined {
       const oldRev = readRevOrNull(exp.expectedOldRevision);
       if (oldRev !== undefined) expectation = freeze({ kind: "before_push", expectedOldRevision: oldRev });
     }
-    if (!expectation || (rec.headIncludesBase !== undefined && typeof rec.headIncludesBase !== "boolean")) {
+    if (
+      !expectation ||
+      (rec.headIncludesBase !== undefined && typeof rec.headIncludesBase !== "boolean") ||
+      (rec.queueTestsAdvancedBase !== undefined &&
+        (rec.queueTestsAdvancedBase !== true || rec.headIncludesBase !== false || expectation.kind === "at_head"))
+    ) {
       return undefined;
     }
     return freeze({
@@ -109,6 +114,7 @@ function readBranch(raw: unknown): BoundGateFacts["branch"] | undefined {
       branchHead,
       expectation,
       headIncludesBase: rec.headIncludesBase,
+      ...(rec.queueTestsAdvancedBase === true && { queueTestsAdvancedBase: true as const }),
       evidenceRefs,
     });
   });
