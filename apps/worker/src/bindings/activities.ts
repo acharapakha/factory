@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { PROVIDERS } from "@acharapakha/factory-connectors/providers";
 import {
   ActivityContractError,
   type ActivityHandler,
@@ -60,6 +61,8 @@ import { type ShippingOptions, shipping, writesIn } from "./shipping.ts";
 
 type Handlers = { readonly [N in ActivityName]?: ActivityHandler<N> };
 type Packs = Awaited<ReturnType<typeof loadPacks>>;
+
+const modelPrices = PROVIDERS.flatMap(({ prices }) => prices?.models ?? []);
 
 /** A run's token must outlast its longest attempt. */
 const TOKEN_LIFETIME_MS = 24 * 60 * 60_000;
@@ -257,6 +260,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
     ...listed(
       sessionActivities({
         context,
+        modelPrices,
         files: journalFiles(options),
         tokenLifetimeMs: TOKEN_LIFETIME_MS,
         service: { instanceId: service.instanceId, actorId: service.actorId, build },

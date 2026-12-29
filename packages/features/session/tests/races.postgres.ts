@@ -772,6 +772,7 @@ async function openVictim(t: TestContext, { p }: Lane) {
   assert.ok(scope.ok);
   const context = scope.value;
   const control = sessionActivities({
+    modelPrices: [],
     context,
     files: p.host.files,
     tokenLifetimeMs: 60 * 60 * 1000,

@@ -1,8 +1,8 @@
 import type { ProjectSpend, SpendStart, SpendSubtotal } from "@acharapakha/factory-contracts";
 import {
-  claudePriceList,
   formatUsd,
   type LimitSettings,
+  type ModelPrice,
   rollupSpend,
   type SpendTotal,
 } from "@acharapakha/factory-domain/usage";
@@ -65,15 +65,18 @@ function start(item: Rollup["unlinked"][number]): SpendStart {
 }
 
 /** The owner's estimate from one snapshot. Round each subtotal only after grouping. */
-export async function projectSpend(context: ProjectContext): Promise<ProjectSpend | undefined> {
+export async function projectSpend(
+  context: ProjectContext,
+  { models, checkedOn }: { readonly models: readonly ModelPrice[]; readonly checkedOn: string },
+): Promise<ProjectSpend | undefined> {
   if (!readsAsOwner(context)) return undefined;
-  const report = rollupSpend(await readTogether(context, (read) => read.projectSpendRows()));
+  const report = rollupSpend(await readTogether(context, (read) => read.projectSpendRows()), models);
   const tickets = report.tickets.slice(0, LIST_LIMIT);
   const unlinked = report.unlinked.slice(0, LIST_LIMIT);
   const omitted = report.tickets.length - tickets.length + (report.unlinked.length - unlinked.length);
   return {
     projectId: context.projectId,
-    priceListDate: claudePriceList.checkedOn,
+    priceListDate: checkedOn,
     ...totals(report),
     ...(omitted ? { omitted } : {}),
     tickets: tickets.map((ticket) => ({

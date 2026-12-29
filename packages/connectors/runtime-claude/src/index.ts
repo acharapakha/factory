@@ -35,6 +35,7 @@ import {
   type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { readModels } from "./models.ts";
+import { claudePriceList } from "./prices.ts";
 import { type Program, programReader } from "./program.ts";
 import { askClaude } from "./question.ts";
 import { readQuota } from "./quota.ts";
@@ -217,9 +218,10 @@ export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
   };
 }
 
-export const claudeProvider: ProviderConnector<typeof claudeRuntime> = {
+export const claudeProvider: ProviderConnector<typeof claudeRuntime> & { readonly prices: typeof claudePriceList } = {
   id: "claude",
   title: "Claude",
+  prices: claudePriceList,
   trace: {
     providerName: "anthropic",
     models: ["haiku", "sonnet", "opus", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"],

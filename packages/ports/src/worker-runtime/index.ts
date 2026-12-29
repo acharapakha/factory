@@ -233,6 +233,15 @@ export type PlanReading =
   | { readonly variant: "unavailable" }
   | { readonly variant: "observed"; readonly windows: readonly { readonly limitReached: boolean }[] };
 
+/** USD per million tokens. */
+type TokenRates = readonly [
+  freshInput: string,
+  cacheWrite5m: string,
+  cacheWrite1h: string,
+  cacheRead: string,
+  output: string,
+];
+
 /**
  * What a provider's package gives the factory. The `id` is plain data: no list of names has to know it. `Open` makes the
  * provider's {@link WorkerRuntime}.
@@ -241,6 +250,17 @@ export interface ProviderConnector<Open = unknown> {
   readonly id: string;
   /** The name its user knows. */
   readonly title: string;
+  /** Published USD rates, with the source and the date they were checked. */
+  readonly prices?: {
+    readonly source: string;
+    readonly checkedOn: string;
+    readonly models: readonly {
+      readonly provider: string;
+      readonly model: string;
+      readonly rates: TokenRates;
+      readonly longPrompt?: { readonly aboveInputTokens: bigint; readonly rates: TokenRates };
+    }[];
+  };
   /** Public names permitted in traces. Declare only names that are safe to export. */
   readonly trace?: { readonly providerName: string; readonly models: readonly string[] };
   /** Assistant text arrives in pieces to join until the next non-text event. Defaults to whole messages. */

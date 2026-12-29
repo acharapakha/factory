@@ -145,6 +145,7 @@ export async function project({ owner, store }: Database, options: Partial<Contr
   );
   const host = hostFiles();
   const control = sessionActivities({
+    modelPrices: [],
     context,
     files: host.files,
     tokenLifetimeMs: 60 * 60 * 1000,

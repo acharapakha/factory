@@ -23,7 +23,7 @@ const objective = digestBytes(Buffer.from("objective"));
 
 test("a project member cannot read spend directly through the session API", async (t) => {
   const { context } = await openProject(t);
-  assert.equal(await projectSpend(context), undefined);
+  assert.equal(await projectSpend(context, { models: [], checkedOn: "2026-12-27" }), undefined);
 });
 
 // Why: these answers decide whether a turn starts, whether a lost turn counts as done and what a push may touch.

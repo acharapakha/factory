@@ -18,6 +18,9 @@ type Cap = SettingsValues["spend.hard_cap"];
 const tokens = (limit: number): Cap => ({ variant: "tokens", limit });
 const money = (amount: string, currency = "USD"): Cap => ({ variant: "money", limit: { amount, currency } });
 const model = "claude-sonnet-5-6";
+const modelPrices = [{ provider: "claude", model, rates: ["2", "2.50", "4", "0.10", "10"] }] as const;
+const decide: Parameters<typeof recordTurnAdmission>[2] = (proposal, earlier) =>
+  decideTurnSpend(proposal, earlier, modelPrices);
 
 async function turn(
   project: LiveProject,
@@ -56,7 +59,7 @@ async function turn(
     request,
     replace,
     snapshot,
-    admit: () => recordTurnAdmission(context, request, decideTurnSpend),
+    admit: () => recordTurnAdmission(context, request, decide),
     report: (newInputTokens: number, cacheWriteTokens?: number) =>
       recordTurnUsage(context, {
         runId: fence.runId,
@@ -169,12 +172,12 @@ test("only the live reservation and the original settings snapshot can repeat an
     recordTurnAdmission(
       project.context,
       { ...a.request, snapshotRef: { ...snapshotRef, digest: changed.digest } },
-      decideTurnSpend,
+      decide,
     ),
     { code: "invalid_request" },
   );
   assert.deepEqual(await a.admit(), { logicalTurn, fence, decision: "allow" });
-  await assert.rejects(recordTurnAdmission(project.context, { ...a.request, snapshotRef: changed }, decideTurnSpend), {
+  await assert.rejects(recordTurnAdmission(project.context, { ...a.request, snapshotRef: changed }, decide), {
     code: "IDEMPOTENCY_CONFLICT",
   });
   await a.replace();

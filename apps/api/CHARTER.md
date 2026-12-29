@@ -7,6 +7,7 @@ imports:
   - connector-client-auth-file
   - connector-github
   - connector-linear-agent
+  - connector-providers
   - connector-runtime-agy
   - connector-runtime-claude
   - connector-runtime-codex

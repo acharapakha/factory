@@ -34,7 +34,7 @@ const emptyUsage = (): UsageTotal => ({
 
 const validCount = (n: number) => Number.isSafeInteger(n) && n >= 0;
 
-export function priceAttempt(attempt: AttemptUsage, models?: readonly ModelPrice[]): UsageTotal {
+export function priceAttempt(attempt: AttemptUsage, models: readonly ModelPrice[]): UsageTotal {
   const { counts } = attempt;
   if (counts === null) return { ...emptyUsage(), missingCounts: 1, unpricedAttempts: 1 };
   const { newInputTokens, cachedInputTokens, outputTokens, cacheWriteTokens } = counts;
@@ -135,13 +135,14 @@ export function assessLimit(
 export function decideTurnSpend(
   proposal: Pick<AttemptUsage, "provider" | "model"> & { cap: LimitSettings["cap"] | null },
   earlier: readonly AttemptUsage[],
+  models: readonly ModelPrice[],
 ): "allow" | "spend_limit" | "spend_unknown" {
   const { cap } = proposal;
   if (!cap) return "spend_unknown";
   if (cap.variant === "off") return "allow";
-  const usage = sumUsage(earlier.map((attempt) => priceAttempt(attempt)));
+  const usage = sumUsage(earlier.map((attempt) => priceAttempt(attempt, models)));
   const { state } = assessLimit(usage, { cap, warnThresholds: [] });
   if (state === "reached") return "spend_limit";
-  if (state === "unknown" || (cap.variant === "money" && !findModelPrice(proposal))) return "spend_unknown";
+  if (state === "unknown" || (cap.variant === "money" && !findModelPrice(proposal, models))) return "spend_unknown";
   return "allow";
 }

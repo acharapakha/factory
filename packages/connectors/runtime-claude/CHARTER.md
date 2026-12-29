@@ -27,10 +27,26 @@ Runs the Claude program that is installed and logged in on this machine, one pro
 - The tool servers are `factory` (`spec.gatewayUrl`) and `sandbox` (`spec.workspaceToolsUrl`). Both addresses must be `127.0.0.1` or `[::1]`, because they get the run token. The program skips a server named `workspace` without an error, as it keeps that name for itself.
 - `readClaudeAccount(path)` asks the program at `path` once whether it is signed in: `signed_in` with the kinds of login and subscription if the program names them, `signed_out`, or `unreadable` with a fixed code. The address of the account is in no answer and no error. It throws only when a process of the program stays behind.
 - `pollQuota(account)` asks the installed program with `/usage` what is left of the plan. That takes no model turn. An answer that can't be read, a missing login or a timeout gives `unavailable`.
+- `claudeProvider.prices` supplies the published prices for its models.
 - `claudeProvider.ask` uses `askClaude(path, { rules, text }, timeoutMs, signal)` for one short turn on Haiku, with tools, settings, servers and session persistence off.
   The text goes on standard input.
   A failure or a timeout gives nothing.
 - One tool call may take two hours, also without a sign of life. The program waits for its answer: moving a long call to the background is switched off.
+
+## Prices
+
+Rates are USD per million tokens at standard speed and global routing.
+The list was checked 2026-12-27. [Claude Platform pricing](https://platform.claude.com/docs/en/about-claude/pricing)
+
+| Model                                          | Fresh input | 5-minute writes | 1-hour writes | Cache reads | Output |
+| ---------------------------------------------- | ----------: | --------------: | ------------: | ----------: | -----: |
+| `claude-fable-5-2`                             |           8 |              10 |            16 |        0.20 |     40 |
+| `claude-opus-5-6`                              |           4 |               5 |             8 |        0.20 |     20 |
+| `claude-sonnet-5-6`                            |           2 |            2.50 |             4 |        0.10 |     10 |
+| `claude-haiku-5-5` up to 100,000 prompt tokens |        0.10 |           0.125 |          0.20 |        0.01 |   0.50 |
+| `claude-haiku-5-5` above 100,000 prompt tokens |        0.50 |           0.625 |             1 |        0.05 |   2.50 |
+
+Haiku 5.5 charges by total prompt input per request, including cache writes and reads.
 
 ## The run token
 
