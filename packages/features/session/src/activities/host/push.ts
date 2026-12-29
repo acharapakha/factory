@@ -1,4 +1,5 @@
 import { isUtf8 } from "node:buffer";
+import { createHash } from "node:crypto";
 import fs, { mkdir } from "node:fs/promises";
 import { isAbsolute, posix, win32 } from "node:path";
 import {
@@ -361,6 +362,8 @@ interface Inspector extends Pick<PushHost, "scanner" | "stage"> {
   left?(path: string): void;
 }
 
+const MAX_SCAN_BYTES = 64 * 1024 * 1024;
+
 const TOO_LARGE = new Set<ScanError["kind"]>([
   "input-too-large",
   "report-too-large",
@@ -541,29 +544,31 @@ async function inspect(host: Inspector, input: PushInput): Promise<CheckResult> 
   const { baseRevision, headRevision, repository, branch, sourceBranch, labels, diffRef } = input;
   if (input.scope && headRevision === baseRevision && input.scope.startHead !== baseRevision)
     return err({ kind: "out_of_scope" });
-  const parts: Part[] = [];
-  let size = 0;
-  let collected: Collected | undefined;
+  const limit = EXACT_LIMITS.maxInputBytes;
+  const newline = Buffer.of(10);
+  const hash = createHash("sha256");
+  let portion = { parts: [] as Part[], size: 0 };
+  const portions = [portion];
+  let total = 0;
+  let collected: Collected;
   try {
     collected = await collect(input, host.joined === true, (part) => {
-      if (!part.bytes.length) return;
-      size += part.bytes.length + 1;
-      if (size > EXACT_LIMITS.maxInputBytes) throw new ScanOverflow(part.bytes);
-      parts.push(part);
+      const length = part.bytes.length;
+      if (!length) return;
+      total += length;
+      if (length > limit || total > MAX_SCAN_BYTES) throw new ScanOverflow(part.bytes);
+      if (portion.size + length > limit) {
+        portion = { parts: [], size: 0 };
+        portions.push(portion);
+      }
+      portion.parts.push(part);
+      portion.size += length + 1;
+      hash.update(part.bytes).update(newline);
     });
   } catch (error) {
     if (!(error instanceof ScanOverflow)) throw error;
-    parts.push({ bytes: error.prefix });
-    size = EXACT_LIMITS.maxInputBytes;
-  }
-  const newline = Buffer.of(10);
-  const bytes = Buffer.concat(
-    parts.flatMap((part) => [part.bytes, newline]),
-    size,
-  );
-  if (!collected) {
     host.failed?.("input-too-large");
-    return host.refuse(bytes, "too_large");
+    return host.refuse(error.prefix.subarray(0, limit), "too_large");
   }
   const { combined, commits } = collected;
   const diffDigest = digestBytes(combined.patch);
@@ -580,9 +585,16 @@ async function inspect(host: Inspector, input: PushInput): Promise<CheckResult> 
   };
   if (!validateContract("urn:factory:ship:ChangeSummary:1", summary).ok) return err({ step: "summary" });
 
-  const failure = await scanPush(host, collected, parts, bytes);
-  host.scanning?.(undefined);
-  if (failure) return host.refuse(bytes, failure);
+  for (const { parts, size } of portions) {
+    // When the last part fills the portion, only its trailing separator is omitted.
+    const bytes = Buffer.concat(
+      parts.flatMap((part) => [part.bytes, newline]),
+      Math.min(size, limit),
+    );
+    const failure = await scanPush(host, collected, parts, bytes);
+    host.scanning?.(undefined);
+    if (failure) return host.refuse(bytes, failure);
+  }
   if (input.scope) {
     const scoped = checkScope(input.scope, collected);
     if (!scoped.ok) return scoped;
@@ -599,7 +611,7 @@ async function inspect(host: Inspector, input: PushInput): Promise<CheckResult> 
   });
   const verdicts = {
     fetch: verdict("fetch", digest(record.commits)),
-    scan: verdict("scan", digestBytes(bytes)),
+    scan: verdict("scan", `sha256:${hash.digest("hex")}`),
     paths: verdict("paths", paths.value),
     poc: verdict("poc", digest({ record: { ...record }, previous: input.poc.map((p) => ({ ...p })) })),
   };

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import * as session from "../src/activities/host/index.ts";
@@ -265,19 +266,105 @@ test("deleted names share one scanner call", async (t) => {
   assert.ok(scan.mock.calls.some(({ arguments: [part] }) => Buffer.from(part).toString() === "a\nb\nc"));
 });
 
+// Why: several whole blobs can exceed the budget for one scan even when the patch is small.
+for (const [description, outcome] of [
+  ["passes when every portion is clean", "clean"],
+  ["withholds a contained value in the last portion", "exact_match"],
+  ["refuses when the last comparison fails", "values_unavailable"],
+  ["withholds the last portion when its scan keeps timing out", "scan_failed"],
+] as const) {
+  test(`a multi-portion push ${description}`, async (t) => {
+    const { host, commit, input, denied, staged, quarantined, incidents } = fixture(t);
+    const padding = " ".repeat((EXACT_LIMITS.maxInputBytes * 5) / 8);
+    const first = "first-portion-marker";
+    const last = "last-portion-marker";
+    const fullPart = `\0${last}`.padEnd(EXACT_LIMITS.maxInputBytes, " ");
+    const request = input(commit({ a: `\0${first}${padding}`, b: fullPart }));
+    const scan = t.mock.fn<session.PushHost["scanner"]["scan"]>(async (bytes) =>
+      outcome === "scan_failed" && Buffer.from(bytes).includes(last) ? err({ kind: "timeout", limitMs: 1 }) : ok([]),
+    );
+    const scanner = { scan };
+    const store = {
+      ...host.store,
+      list: t.mock.fn(async () => ok(outcome === "exact_match" ? ["contained/example/key"] : [])),
+      get: async () =>
+        ok({
+          reveal: () => Buffer.from(last),
+          revealText: () => last,
+          toJSON: () => "[secret]",
+          toString: () => "[secret]",
+        }),
+    };
+    if (outcome === "values_unavailable") {
+      store.list.mock.mockImplementationOnce(async () => {
+        throw new Error("private store failure");
+      }, 1);
+    }
+    if (outcome === "clean") {
+      const result = await session.checkPush({ ...host, store, scanner }, request);
+      assert.ok(result.ok);
+      const hash = createHash("sha256");
+      for (const {
+        arguments: [part],
+      } of scan.mock.calls)
+        hash.update(part).update("\n");
+      const { repository, baseRevision, headRevision, branch, sourceBranch } = request;
+      assert.equal(
+        result.value.verdicts.scan.digest,
+        digest({
+          repository,
+          baseRevision,
+          headRevision,
+          branch,
+          sourceBranch,
+          diffDigest: result.value.diffDigest,
+          step: "scan",
+          evidence: `sha256:${hash.digest("hex")}`,
+        }),
+      );
+      assert.equal(staged.length, 1);
+      assert.deepEqual([quarantined, incidents], [[], []]);
+    } else {
+      await denied(request, outcome, { store, scanner });
+      assert.deepEqual(incidents, [outcome]);
+      assert.equal(quarantined.length, 1);
+      const bytes = Buffer.concat(quarantined);
+      assert.ok(bytes.includes(last));
+      assert.ok(!bytes.includes(first));
+      assert.ok(bytes.length <= EXACT_LIMITS.maxInputBytes);
+    }
+    assert.equal(store.list.mock.callCount(), outcome === "scan_failed" ? 3 : 2);
+  });
+}
+
 // Why: both a collection of small parts and a single Git read can exceed the scan budget.
-for (const [source, size] of [
-  ["aggregate", EXACT_LIMITS.maxInputBytes / 2],
-  ["Git output", EXACT_LIMITS.maxInputBytes + 1],
+for (const [source, files] of [
+  [
+    "aggregate",
+    () =>
+      Object.fromEntries(
+        Array.from({ length: 9 }, (_, i) => [`data-${i}`, `\0marker${i}${"x".repeat(7.5 * 1024 * 1024)}`]),
+      ),
+  ],
+  ["Git output", () => ({ data: `marker${"x".repeat(EXACT_LIMITS.maxInputBytes + 1)}` })],
 ] as const) {
   test(`oversized ${source} is contained with bounded evidence`, async (t) => {
-    const { commit, input, denied, quarantined, incidents } = fixture(t);
-    await denied(input(commit({ data: `marker${"x".repeat(size)}` })), "scan_failed");
+    const { host, commit, input, staged, quarantined, incidents } = fixture(t);
+    const request = input(commit(files()));
+    const reports: string[] = [];
+    assert.deepEqual(
+      await session.checkPush(host, request, (code) => reports.push(code)),
+      err({ kind: "scan_failed" }),
+    );
+    assert.deepEqual(reports, ["scan_failed:input-too-large"]);
+    assert.equal(staged.length, 0);
+    assert.equal(existsSync(request.mirrorPath), false);
     assert.deepEqual(incidents, ["scan_failed"]);
     assert.equal(quarantined.length, 1);
     const bytes = Buffer.concat(quarantined);
     assert.ok(bytes.includes("marker"));
-    assert.equal(bytes.length, EXACT_LIMITS.maxInputBytes);
+    assert.ok(bytes.length <= EXACT_LIMITS.maxInputBytes);
+    if (source === "Git output") assert.equal(bytes.length, EXACT_LIMITS.maxInputBytes);
   });
 }
 
