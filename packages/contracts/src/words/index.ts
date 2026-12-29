@@ -1,4 +1,5 @@
 // After changing shared words, run node scripts/apple-generate.ts <folder of the apps' checkout>.
+export { AGENT_REPORTS_HEADER, type AgentReport, progressLine } from "./agent-report.ts";
 export { FAILURES, failureText, looks, type State } from "./board.ts";
 export { CRITICAL, FILES, fileCountPoint, filesNamed, HARMLESS, warningsIn } from "./card-lines.ts";
 export { type ChangeText, changeText, quoted } from "./change-text.ts";

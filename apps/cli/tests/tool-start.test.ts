@@ -54,7 +54,7 @@ const WORK = workPage([
 /** The tools of a chat against a service whose list of work answers or fails. */
 async function chat(
   t: TestContext,
-  { work = "answers", padding = "" }: { work?: "answers" | "fails"; padding?: string } = {},
+  { work = "answers", padding = "" }: { work?: "answers" | "fails" | "reviewing"; padding?: string } = {},
 ) {
   const server = createServer((request, response) => {
     const { pathname } = new URL(request.url ?? "", "http://localhost");
@@ -82,6 +82,26 @@ async function chat(
         revision: REVISION,
       };
       return send({ projectId: "proj-1", key: "EX-1", answer });
+    }
+    if (pathname.startsWith(`${PROJECT}/work`) && work === "reviewing") {
+      const page = workPage([["EX-1", "item-1", "running"]]);
+      const row = page.items[0] ?? assert.fail();
+      const items = ["first", "second"].map((runId) => ({
+        assignmentId: runId,
+        state: "running",
+        run: { runId, phase: "in_turn" },
+      }));
+      row.status.stage = { stageId: "review", traversalSeq: 1, state: "running" };
+      row.status.tasks = { variant: "known", items, omitted: 0 };
+      const at = new Date(Date.now() - 125_000).toISOString();
+      response.setHeader(
+        "Factory-Agent-Reports",
+        JSON.stringify([
+          { runId: "first", at, line: "Progress: checking tests | 60% | 15 min" },
+          { runId: "second", at, line: "Progress: reading code | 30% | 8 min" },
+        ]),
+      );
+      return send(pathname === `${PROJECT}/work` ? page : row.status);
     }
     if (pathname === `${PROJECT}/work`) return work === "answers" ? send(WORK) : send({}, 500);
     const itemId = /^\/v1\/projects\/proj-1\/work\/([^/]+)$/.exec(pathname)?.[1];
@@ -151,4 +171,14 @@ test("status takes a ticket's key and gives the state of its newest item", async
   const { isError, json } = await call("status", { item: "EX-1" });
   assert.equal(isError, false, JSON.stringify(json));
   assert.deepEqual([json.itemId, json.status], ["item-3", "failed"]);
+});
+
+test("the list and a single status show both reviewers in now", async (t) => {
+  const { call } = await chat(t, { work: "reviewing" });
+  const list = await call("status");
+  const one = await call("status", { item: "item-1" });
+  assert.equal(list.isError, false, JSON.stringify(list));
+  assert.equal(one.isError, false, JSON.stringify(one));
+  assert.equal(list.json.items[0].now, one.json.now);
+  assert.match(one.json.now, /checking tests, 60 % done.*said 2 min ago.*reading code, 30 % done.*said 2 min ago/);
 });

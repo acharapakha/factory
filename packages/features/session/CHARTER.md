@@ -326,6 +326,13 @@ The read-only researcher can also return a triage finding or a single test for t
 
 ### Live text
 
+Every session prompt asks for a progress line about every three minutes and at the start of each part.
+The live output window keeps the latest valid line of scanned text for each execution, even when the message leaves the window.
+A cut last line, a replay or a malformed line cannot replace it.
+Withholding or losing the scan clears it.
+For a visible working run, `readAgentReport` checks the current reservation and gives only the line and its time, or the start of a turn silent for at least ten minutes.
+The report has no effect on the run or its result.
+
 Only complete `assistant.text` messages enter the live view.
 The host groups consecutive pieces for providers that declare fragmented text.
 Before cutting a message or giving it to the observer worker, the host checks all text of the turn so far, both joined directly and with a line break between the pieces that the program gave.

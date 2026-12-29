@@ -484,6 +484,7 @@ function readStatus(
       approved: given,
     };
     const told = workText({
+      reports: scope.reports,
       work,
       openQuestion,
       step,

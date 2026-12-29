@@ -170,6 +170,21 @@ test("invalid observations never reach the network", async (t) => {
   assert.equal(calls.mock.callCount(), 1);
 });
 
+test("a report survives a cut line and a replay, but never a failed scan or a new turn", () => {
+  const buffer = outputBuffer();
+  const at = new Date().toISOString();
+  const line = "Progress: coding | 0% | 1440 min";
+  const send = (sequence: number, text: string, cut = false) =>
+    buffer.publish({ logicalTurn, fence, state: "text", message: { sequence, text, cut, at } });
+  send(1, line);
+  send(2, "Progress: finished | 100% | 0 min", true);
+  send(1, "Progress: replay | 1% | 9 min");
+  assert.deepEqual(buffer.report(target), { runId: fence.runId, at, line });
+  assert.equal(buffer.report({ logicalTurn: turn(logicalTurn.logicalTurnSeq + 1), fence }), undefined);
+  buffer.publish({ logicalTurn, fence, state: "withheld" });
+  assert.equal(buffer.report(target), undefined);
+});
+
 test("live text survives silence, respects both window limits and leaves with the execution", (t) => {
   const buffer = outputBuffer();
   const read = () => buffer.read(logicalTurn.projectId, fence.runId, target);

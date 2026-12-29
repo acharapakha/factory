@@ -69,6 +69,7 @@ test("a review reads the sealed copy, without a network, a tool of the factory o
   assert.ok(spec?.tools?.length);
   assert.deepEqual(spec.tools, ["mcp__sandbox__read_file", "mcp__sandbox__search", "mcp__sandbox__run"]);
   assert.ok(spec.tools.every((tool) => f.pins.expectedTools.includes(tool)));
+  assert.match(spec.prompt, /every 3 minutes.*another part.*Progress: writing tests \| 60% \| 15 min.*up or down/);
   assert.doesNotMatch(spec.prompt, /[Cc]ommit your work|commit message/);
   assert.deepEqual(
     f.kept.map((kept) => JSON.parse(kept)),

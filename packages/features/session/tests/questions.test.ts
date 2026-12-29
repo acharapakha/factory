@@ -4,7 +4,8 @@ import { once } from "node:events";
 import { createServer, request } from "node:http";
 import { connect } from "node:net";
 import { type TestContext, test } from "node:test";
-import { validateLogicalTurn, validateProjectId } from "@acharapakha/factory-contracts";
+import { validateLogicalTurn, validateProjectId, validateWorkStatus } from "@acharapakha/factory-contracts";
+import { statusSentence } from "@acharapakha/factory-contracts/words";
 import { StorageRefusal } from "@acharapakha/factory-platform-db";
 import { aFence } from "@acharapakha/factory-testkit";
 import { liveAnswers, Refusal } from "../src/activities/host/index.ts";
@@ -604,7 +605,7 @@ async function observeText(t: TestContext, messages: string[][], waitFor: number
     provider,
   );
   const snapshot = () => buffer.read(scope.projectId, fence.runId, execution);
-  return { ...f, snapshot, questions, ready: ready.promise };
+  return { ...f, snapshot, questions, ready: ready.promise, buffer };
 }
 
 const timeout = 15_000;
@@ -739,4 +740,73 @@ test("a burst drops the newest messages and marks the gap without waiting", { ti
     messages.map((m) => m.text),
     ["0", "1", "2", "3", "4", "5", "6", "7"],
   );
+});
+
+test("only the newest valid progress line of a live message changes now, even when estimates fall", {
+  timeout,
+}, async (t) => {
+  const f = await observeText(
+    t,
+    [
+      ["Progress: coding | 80% | 5 min"],
+      ["Checking again.\nProgress: reading | 70% | 10 min\nProgress: writing tests | 60% | 15 min\nMore text."],
+      [
+        [
+          "Progress: broken | 101% | 1 min",
+          "Progress: broken | 1% | 1441 min",
+          "Progress: broken | 1% | 3 min extra",
+          "Progress: a\u001bb | 1% | 3 min",
+          `Progress: ${"a".repeat(61)} | 1% | 2 min`,
+        ].join("\n"),
+      ],
+    ],
+    3,
+  );
+  const running = f.run();
+  await f.ready;
+  f.finish();
+  assert.equal((await running).variant, "completed");
+  const report = f.buffer.report(execution);
+  assert.ok(report);
+  const work = {
+    projectId: scope.projectId,
+    itemId: "item",
+    status: "running",
+    stage: { stageId: "implement", traversalSeq: 1, state: "running" },
+    tasks: {
+      variant: "known",
+      omitted: 0,
+      items: [
+        {
+          assignmentId: execution.logicalTurn.assignmentId,
+          state: "running",
+          run: { runId: fence.runId, phase: "in_turn" },
+        },
+      ],
+    },
+    openSteers: { variant: "unknown" },
+    spend: { variant: "unknown" },
+  };
+  assert.ok(validateWorkStatus(work));
+  const facts = { work, progress: {}, reason: {}, openApprovals: 0, reports: [report] };
+  const at = Date.parse(report.at);
+  const fresh = statusSentence(facts, at + 120_000);
+  assert.equal(
+    fresh.now,
+    "An agent is working on the change: writing tests, 60 % done, about 15 more minutes (said 2 min ago).",
+  );
+  assert.equal(fresh.next, statusSentence({ ...facts, reports: [] }, at).next);
+  assert.equal(statusSentence(facts, at + 720_000).now, "An agent is working on the change: no report for 12 min.");
+  f.buffer.end(execution);
+  assert.equal(f.buffer.report(execution), undefined);
+});
+
+test("a progress line containing a protected value never reaches the live report", { timeout }, async (t) => {
+  const f = await observeText(t, [["Progress: previous-bearer | 20% | 10 min"]], 1);
+  const running = f.run();
+  await f.ready;
+  f.finish();
+  await assert.rejects(running, { type: "turn_lost" });
+  assert.equal(f.snapshot().state, "withheld");
+  assert.equal(f.buffer.report(execution), undefined);
 });

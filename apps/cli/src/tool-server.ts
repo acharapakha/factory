@@ -1,7 +1,7 @@
 // The same commands as tools for an agent without a shell. Each tool runs a verb and shortens its answer.
 import { PassThrough, Readable } from "node:stream";
 import { text } from "node:stream/consumers";
-import { changeText } from "@acharapakha/factory-contracts/words";
+import { type AgentReport, changeText } from "@acharapakha/factory-contracts/words";
 import { type CallToolResult, fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
 import { agentBinding, chatLoginCheck } from "./commands.ts";
 import { INTRO, LOGIN, RULES } from "./guide.ts";
@@ -71,11 +71,14 @@ const items = ({ items, next }: Json): Json => ({
   after: next,
 });
 
-function item(data: Json): Json {
+function item(data: Json, reports: readonly AgentReport[]): Json {
   const work = data as Json & Work & Partial<Reason & Progress>;
   const openApprovals = Array.isArray(data.waitingApprovals) ? data.waitingApprovals.length : null;
   const { openQuestion } = data as { openQuestion?: boolean | null };
-  const { now, next } = summary({ work, reason: work, progress: work, openApprovals, openQuestion }, Date.now());
+  const { now, next } = summary(
+    { work, reports, reason: work, progress: work, openApprovals, openQuestion },
+    Date.now(),
+  );
   return {
     ...pick(
       data,
@@ -103,7 +106,7 @@ const visible = (json: string) =>
 interface Command {
   readonly words: readonly string[];
   readonly options?: readonly string[];
-  readonly shape?: (data: Json) => Json;
+  readonly shape?: (data: Json, reports: readonly AgentReport[]) => Json;
 }
 
 const answer = (said: string, isError = false): CallToolResult => ({
@@ -152,7 +155,7 @@ const reportPage = (input: Input, { body, refusal }: { readonly body: string; re
 async function run(
   input: Input,
   { words, options = [], shape }: Command,
-  registry: ReturnType<typeof factoryRegistry>,
+  settings: NonNullable<Parameters<typeof factoryRegistry>[1]>,
   reports: Reports,
 ) {
   const [out, err] = [new PassThrough(), new PassThrough()];
@@ -166,6 +169,13 @@ async function run(
   }
   if (checked !== undefined) reports.delete(checked);
   const argv = [...(input.project ? [`--project=${input.project}`] : []), verb, "--json", ...options, "--", ...given];
+  let estimates: readonly AgentReport[] = [];
+  const registry = factoryRegistry(agentBinding, {
+    ...settings,
+    onAgentReports: (rows) => {
+      estimates = rows;
+    },
+  });
   const code = await registry.run(argv, { input: Readable.from([]), out, err });
   out.end();
   err.end();
@@ -194,7 +204,7 @@ async function run(
     typeof value === "string" && value.length > STRING
       ? `${value.slice(0, STRING)} [cut: ${STRING} of ${value.length} characters]`
       : value;
-  return answer(JSON.stringify(shape ? shape(data) : data, short));
+  return answer(JSON.stringify(shape ? shape(data, estimates) : data, short));
 }
 
 export function toolServer(): McpServer {
@@ -227,8 +237,7 @@ export function toolServer(): McpServer {
       },
       (input, ctx) => {
         const signal = AbortSignal.any([ctx.mcpReq.signal, AbortSignal.timeout(30_000)]);
-        const registry = factoryRegistry(agentBinding, { signal, ...(!ownersLogin && { checkLogin }) });
-        return run(input, command(input), registry, reports);
+        return run(input, command(input), { signal, ...(!ownersLogin && { checkLogin }) }, reports);
       },
     );
   }

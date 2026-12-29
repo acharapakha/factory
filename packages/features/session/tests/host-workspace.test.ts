@@ -52,6 +52,10 @@ test("freezes the sandbox, checks the commit, and keeps only the mirror after te
   const a = await f.open();
   await a.ready();
   const result = await a.run(execution);
+  assert.match(
+    f.specs[0]?.prompt ?? "",
+    /every 3 minutes.*another part.*Progress: writing tests \| 60% \| 15 min.*up or down/,
+  );
   assert.match(f.specs[0]?.prompt ?? "", /Commit your work/);
   assert.match(f.specs[0]?.prompt ?? "", /subject.*two to six short sentences.*whole change/);
   assert.match(f.specs[0]?.prompt ?? "", /ticket's code, a link to it or any of its text/);

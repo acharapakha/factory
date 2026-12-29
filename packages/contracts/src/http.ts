@@ -3,10 +3,10 @@ import type { BootstrapProblem } from "../generated/types/bootstrap/BootstrapPro
 import type { VersionsResponse } from "../generated/types/bootstrap/VersionsResponse.ts";
 import { validateVersionsResponse } from "../generated/validators/bootstrap.js";
 import { validateCommandReceipt } from "../generated/validators/commands.js";
-import { validateCommandId, validateId } from "../generated/validators/common.js";
+import { validateCommandId, validateId, validateInstant, validateRunId } from "../generated/validators/common.js";
 import { decodeProblemCore } from "./problems.ts";
 import { checkRules } from "./rules.ts";
-import { TICKET_LABEL_REFUSALS_HEADER } from "./words/index.ts";
+import { AGENT_REPORTS_HEADER, type AgentReport, progressLine, TICKET_LABEL_REFUSALS_HEADER } from "./words/index.ts";
 
 export interface ClientOptions {
   readonly baseUrl: string;
@@ -19,7 +19,26 @@ export interface ClientOptions {
   readonly beforeSend?: () => Promise<void>;
 }
 
+function readReports(header: string | null): AgentReport[] {
+  if (!header || header.length > 4096) return [];
+  try {
+    const rows: unknown = JSON.parse(header);
+    if (!Array.isArray(rows)) return [];
+    return rows.filter(
+      (row): row is AgentReport =>
+        row &&
+        validateRunId(row.runId) &&
+        validateInstant(row.at) &&
+        (row.line === undefined || (typeof row.line === "string" && progressLine(row.line))),
+    );
+  } catch {
+    return [];
+  }
+}
+
 export interface CallOptions {
+  /** Live estimates for this list or status only. Empty also on an older server. */
+  readonly onAgentReports?: (reports: readonly AgentReport[]) => void;
   readonly signal?: AbortSignal;
   /** For getTicketQueue, receives the label refusal codes in ticket order when the server gives them. */
   readonly onTicketLabelRefusals?: (codes: string) => void;
@@ -221,6 +240,8 @@ export function transport({
     };
     if (!validate(value) || checkRules(value, context).length) throw new Error(invalid);
     if (matches && !matches(value)) throw new Error("Invalid response target");
+    if (schemaId === "urn:factory:work:WorkList:1" || schemaId === "urn:factory:work:WorkStatus:1")
+      call.onAgentReports?.(readReports(response.headers.get(AGENT_REPORTS_HEADER)));
     if (schemaId === "urn:factory:intake:TicketQueue:1" && call.onTicketLabelRefusals) {
       const codes = response.headers.get(TICKET_LABEL_REFUSALS_HEADER);
       if (codes && /^[-cd]{1,500}$/.test(codes)) call.onTicketLabelRefusals(codes);

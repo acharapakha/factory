@@ -344,6 +344,8 @@ export async function startHttp(
     const researchRead = route.operationId === "GetResult" || route.operationId === "GetResearchResult";
     const scansResult =
       researchRead ||
+      route.operationId === "GetWorkStatus" ||
+      route.operationId === "ListWork" ||
       route.operationId === "SubmitDirection" ||
       route.operationId === "ListSuggestions" ||
       route.operationId === "AnswerSuggestion";

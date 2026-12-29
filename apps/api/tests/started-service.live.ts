@@ -24,7 +24,7 @@ import "@acharapakha/factory-testkit/leftovers";
 
 const file = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const run = promisify(execFile);
-const runnerKey = "synthetic-runner-key".padEnd(43, "-");
+const runnerKey = "synthetic-runner-key".padEnd(43, "x");
 
 async function freePort(): Promise<string> {
   const listener = createServer().listen(0, "127.0.0.1");
@@ -757,6 +757,28 @@ test("two served projects with the same run ID never share live activity", async
     [other.projectId, twin.logicalTurn.logicalTurnSeq, "absent", []],
   );
   assert.deepEqual((await owner.getRunActivity(runId)).rows, rows);
+  assert.deepEqual(await stop(), [0, null]);
+});
+
+test("only scanned progress reaches list and status for the owner and chat", async (t) => {
+  const { phase, grant, say, factory, openAsClient, asOwner, ownerLogin, terminalOf, stop } = await watchService(t);
+  await grant(1);
+  await phase("in_turn");
+  await seedItem(await openAsClient(), "item-watch");
+  await asOwner(
+    `update public.items_projection set route=jsonb_set(route,'{0,traversalSeq}','1') where item_id='item-watch'`,
+  );
+  await say("Private details.\nProgress: checking tests | 60% | 15 min");
+  const chat = await ownerLogin("create", "chats", "--chats");
+  for (const result of [await factory("status", "item-watch"), await terminalOf(chat, "list", "--json")]) {
+    assert.equal(result.code, 0, result.output);
+    assert.match(result.output, /checking tests, 60 % done, about 15 more minutes/);
+    assert.doesNotMatch(result.output, /Private details/);
+  }
+  await say(`Progress: ${runnerKey} | 30% | 7 min`, 2);
+  const status = await factory("status", "item-watch");
+  assert.equal(status.code, 0, status.output);
+  assert.doesNotMatch(status.output, /synthetic-runner-key|30 % done/);
   assert.deepEqual(await stop(), [0, null]);
 });
 
