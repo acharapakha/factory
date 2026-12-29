@@ -109,9 +109,10 @@ test("a linked or aged 304 gets one unconditional retry", async (t) => {
 
 test("a 304 can update the scopes used for push access or leave them as they were", async (t) => {
   const limited = Response.json(repository, { headers: { etag: '"repo"', "x-oauth-scopes": "read:org" } });
-  const { host, marks } = replies(t, root, limited, unchanged(), unchanged({ "x-oauth-scopes": "repo" }));
+  const { host, marks } = replies(t, root, limited, unchanged(), unchanged({ "x-oauth-scopes": "repo" }), unchanged());
   assert.ok((await host.checkAccess(repo, "read")).ok);
   assert.equal((await host.checkAccess(repo, "push")).ok, false);
   assert.ok((await host.checkAccess(repo, "push")).ok);
-  assert.deepEqual(marks(), [null, '"repo"', '"repo"']);
+  assert.ok((await host.checkAccess(repo, "push")).ok);
+  assert.deepEqual(marks(), [null, '"repo"', '"repo"', '"repo"']);
 });

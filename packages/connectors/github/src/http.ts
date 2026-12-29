@@ -223,7 +223,7 @@ export function client(transport: HttpTransport, timeoutMs: number, now: () => n
         const { headers } = response;
         if (!headers.has("link") && (headers.get("age") ?? "0") === "0") {
           const oauthScopes = headers.get("x-oauth-scopes") ?? kept.oauthScopes;
-          next = kept;
+          next = { ...kept, oauthScopes };
           return ok({ status: 200, body: JSON.parse(kept.text), link: null, oauthScopes });
         }
         if (answers.get(key) === kept) forget(key);
