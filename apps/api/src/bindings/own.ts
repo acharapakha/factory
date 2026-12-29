@@ -15,8 +15,8 @@ async function entriesWithState(root: string) {
   const accepted = new Set<string>();
   if (entries.some(({ kind }) => kind === "connector" || kind === "tool"))
     for (const group of ["work-source", "worker-runtime", "tool"] as const)
-      for (const { kind, name, digest } of (await acceptedOwn(root, group)).accepted)
-        accepted.add(`${kind} ${name} ${digest}`);
+      for (const { name, digest } of (await acceptedOwn(root, group)).accepted)
+        accepted.add(`${group === "tool" ? "tool" : "connector"} ${name} ${digest}`);
   return entries.map(({ kind, name, digest, commit, time, why }) => {
     const waits = (kind === "connector" || kind === "tool") && !accepted.has(`${kind} ${name} ${digest}`);
     return { kind, name, state: waits ? ("waiting" as const) : ("on" as const), commit, time, why };

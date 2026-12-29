@@ -279,6 +279,13 @@ The `connector` of a project's `work-source` picks one by its name.
 Setup refuses each name that isn't in the list, also one that nothing uses yet.
 At its start the API looks at the first tracker of each project that it serves and can read, and names one that isn't in the list.
 Neither opens another tracker instead.
+The API, `project setup` and `project check` share a loader that appends the accepted `work-source` connectors in `FACTORY_OWN_ROOT` to the built-in entries.
+The folder name, the exported ID and the project's `connector` are identical.
+The API reports a waiting or refused connector at startup, and a project that needs it gets the same reason.
+An own connector opens with the project's `connectorInstanceId`, `allowedTeamIds` and a `secret(name)` callback that reads only from the connector's folder under `FACTORY_OWN_SECRETS_ROOT`.
+The launcher sets that root to `secrets/own`, and the callback reads the current value on each call.
+A failed read names the command to supply the login.
+Ticket text goes through the existing intake checks.
 
 The first entry is Linear (`src/bindings/linear-tracker.ts`). Its `connectorInstanceId` is `linear:agent:<organization ID>:<organization name>`. Before a project opens, its login is asked for the organization and every team. Ordinary setup skips that call for an unchanged active project.
 

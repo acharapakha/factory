@@ -101,7 +101,7 @@ A unit is a folder with a charter. It is a folder of the package that holds its 
       - a cross-unit import that does not use the target's package name and an exported subpath, or that lands on another file than that subpath names (a link under the same name to another folder, say);
       - an import of anything outside every unit and the root `node_modules`, of a package folder inside a unit, or of a fixture tree;
       - a loader the import graph cannot trace, in one of these forms:
-        - a computed `import()`;
+        - a computed `import()` except for one `import(pathToFileURL(join(copy, "index.ts")).href)` in `packages/platform/own/src/connectors.ts`, which loads the entry from a verified copy;
         - `import.meta.resolve`;
         - `require`, `createRequire` or `getBuiltinModule`, named, by dot or by literal key. In a unit's `generated/` files only, a property named `require` (a schema field) is data; `module.require` never is;
         - any reference to a CommonJS global (`module`, `require`, `exports`, `__filename`, `__dirname`), since units are ES modules;

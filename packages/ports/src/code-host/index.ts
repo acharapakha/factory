@@ -307,6 +307,8 @@ export type ChecksOnHeadFact =
   | CodeHostUnknownFact;
 
 export interface LivePrState {
+  /** A confirmed merge conflict on this open pull request. */
+  readonly conflict?: true;
   readonly prNumber: number;
   readonly state: "open" | "closed";
   readonly merged: boolean;

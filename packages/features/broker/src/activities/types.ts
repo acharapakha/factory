@@ -155,7 +155,7 @@ export type WriteReceipt = PushReceipt | PrReceipt | MergeReceipt;
 
 export interface Attempt {
   request: StepDispatchRequest;
-  /** A poll that ended before the target was read. */
+  /** Checks that still require a wait. */
   waiting?: Pick<CodeHostLiveFacts, "checkedAtMs" | "checks_on_head">;
   authorization?: AuthorizationState;
   check?: FinalCheck;
