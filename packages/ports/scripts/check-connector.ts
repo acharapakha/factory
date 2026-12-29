@@ -4,7 +4,7 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { type OpenWorkSource, workSourceConformance } from "../src/work-source/conformance.ts";
 import { type OpenRuntime, workerRuntimeConformance } from "../src/worker-runtime/conformance.ts";
@@ -62,10 +62,28 @@ if (locked !== "--locked") {
   process.exit(locked.status === 0 ? 0 : 1);
 }
 
+async function load(file: string): Promise<{ connector?: unknown; open?: unknown }> {
+  return import(pathToFileURL(file).href).catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
+    refuse(`Could not load ${file}: ${message.replace(/\s*[\r\n]\s*/g, " ")}`);
+  });
+}
+
+if (kind === "work-source") {
+  const entry = join(folder, "index.ts");
+  const { connector } = await load(entry);
+  const fields =
+    typeof connector === "object" && connector !== null && Object.getPrototypeOf(connector) === Object.prototype
+      ? Object.getOwnPropertyDescriptors(connector)
+      : undefined;
+  const id: unknown = fields?.id?.value;
+  if (typeof id !== "string" || typeof fields?.title?.value !== "string" || typeof fields?.open?.value !== "function") {
+    refuse(`${entry} must export a plain object \`connector\` with id, title and open.`);
+  }
+  if (id !== basename(folder)) refuse(`${entry} must use the folder name as its connector id.`);
+}
+
 const file = join(folder, "conformance.ts");
-const connector: { open?: unknown } = await import(pathToFileURL(file).href).catch((error: unknown) => {
-  const message = error instanceof Error ? error.message : String(error);
-  refuse(`Could not load ${file}: ${message.replace(/\s*[\r\n]\s*/g, " ")}`);
-});
-if (typeof connector.open !== "function") refuse(`${file} exports no function \`open\`.`);
-suite(kind, connector.open);
+const { open } = await load(file);
+if (typeof open !== "function") refuse(`${file} exports no function \`open\`.`);
+suite(kind, open);

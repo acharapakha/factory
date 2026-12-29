@@ -41,6 +41,19 @@ export const WORK_SOURCE_EFFECT_CLASSES = [
 /** Effect class identifier for a work-source mutation. */
 export type WorkSourceEffectClass = (typeof WORK_SOURCE_EFFECT_CLASSES)[number];
 
+/** The plain `connector` object exported by an own tracker's index.ts. */
+export interface WorkSourceConnector {
+  /** The folder name and the connector name in the project's configuration. */
+  readonly id: string;
+  readonly title: string;
+  open(input: {
+    readonly connectorInstanceId: string;
+    readonly allowedTeamIds: readonly string[];
+    /** Read a login stored by the user for this connector. */
+    readonly secret: (name: string) => Promise<string>;
+  }): WorkSource;
+}
+
 /** What a work-source connector declares about its supported features. */
 export interface WorkSourceCapabilities {
   readonly port: "work-source";
