@@ -1478,6 +1478,46 @@ test("a service cannot drop either protection or omit a nonempty list", async (t
   }
 });
 
+// Why: setup is the one writer that may drop a denial without the owner's proof, so it can drop only what a setup added.
+test("a setup takes back only a named skill denial that a setup added and no file names", async (t) => {
+  const prior = {
+    "policy.hard_deny": ["skill:other", "skill:shipped", "tool:other"],
+    "policy.protected_paths": ["skill:shipped"],
+  };
+  const ctx = await session(t, (sql) =>
+    sql.includes("jsonb_array_elements_text")
+      ? [{ entry: "skill:other" }, { entry: "skill:shipped" }]
+      : sql.includes("from public.settings_layers")
+        ? [{ revision: "1", layer_values: prior, hash: digest(prior).slice(7) }]
+        : sql.startsWith("select")
+          ? []
+          : [{}],
+  );
+  const left = { ...prior, "policy.hard_deny": ["skill:other", "tool:other"] };
+  const write = (values: object, takenBack: string[], file: string[] = []) =>
+    recordSettingsLayer(
+      ctx,
+      placement,
+      {
+        layer: "project",
+        subjectId: ctx.projectId,
+        values,
+        expectedRevision: 1,
+        effectiveFrom: placement.resolvedAt,
+      },
+      { file, added: [], takenBack },
+    );
+  for (const refused of [
+    write(left, []),
+    write(left, ["skill:shipped"], ["skill:shipped"]),
+    write({ ...left, "policy.hard_deny": ["tool:other"] }, ["skill:shipped"]),
+    write({ ...prior, "policy.hard_deny": ["skill:other", "skill:shipped"] }, ["tool:other"]),
+    write({ ...left, "policy.protected_paths": [] }, ["skill:shipped"]),
+  ])
+    await assert.rejects(refused, /deny_entry_dropped/);
+  assert.equal(await write(left, ["skill:shipped"]), 2);
+});
+
 async function delegationRows(t: TestContext) {
   const identity = { logicalTurn: aLogicalTurn({ projectId }), publicationSlot: 1 };
   const writer = aFence();

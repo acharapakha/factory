@@ -12,13 +12,37 @@ import {
 } from "@acharapakha/factory-contracts";
 import type { GateFacts } from "@acharapakha/factory-domain/decisions";
 import { joinLabels, matchProtected, outsideScope, STORED_DATA } from "@acharapakha/factory-domain/policy";
-import { baseMoved, type CodeHost, host_unreadable, unreadForNow } from "@acharapakha/factory-ports/code-host";
+import {
+  baseMoved,
+  type CodeHost,
+  type CodeHostRepo,
+  type CodeHostResult,
+  host_unreadable,
+  unreadForNow,
+} from "@acharapakha/factory-ports/code-host";
 import { fingerprint, isJson } from "./identity.ts";
 import { type MarkInputs, markInputs, ownerFacts } from "./mark.ts";
 import { matchMerge, matchPlan, stepProblem } from "./plan.ts";
 import type { AssessmentFacts, GateInputs, ShipSnapshot } from "./types.ts";
 
-export type GateHost = Pick<CodeHost, "liveFacts">;
+export type GateHost = Pick<CodeHost, "liveFacts"> & {
+  /** Both are read only for a merge that the factory has no proof of. */
+  prStatus?(
+    repo: CodeHostRepo,
+    number: number,
+  ): Promise<
+    CodeHostResult<
+      | { readonly state: "open" | "closed" }
+      | {
+          readonly state: "merged";
+          readonly headSha: string;
+          readonly baseRef: string;
+          readonly mergeCommitSha: string;
+        }
+    >
+  >;
+  firstParent?(repo: CodeHostRepo, revision: string): Promise<string | null>;
+};
 
 export interface Bound {
   facts: AssessmentFacts;

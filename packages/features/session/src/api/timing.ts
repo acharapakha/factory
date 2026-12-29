@@ -21,7 +21,7 @@ const INTERVALS = new Map<string, Kind>([
   ["ci_pending", "ci"],
 ]);
 /** The states of an item in which it is over. */
-const OVER: readonly string[] = ["delivered", "failed", "closed", "cancelled"];
+export const OVER: readonly string[] = ["delivered", "failed", "closed", "cancelled"];
 
 /** What the item's own record says about it, apart from its times. */
 export interface TimedItem {

@@ -1,14 +1,14 @@
-// The runtime as a worker gets it: what a pass is bound to, and the port's own rules.
+// The runtime as a worker gets it: what it starts, and the port's own rules.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { after, before, describe, test } from "node:test";
+import { after, before, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import type { AgyRuntime, AgyRuntimeOptions, AgyValues } from "@acharapakha/factory-connectors/runtime-agy";
-import type { AssignmentId, AttemptId, ProjectId, RunId, SessionProbeRequest } from "@acharapakha/factory-contracts";
+import type { AgyRuntime, AgyValues } from "@acharapakha/factory-connectors/runtime-agy";
+import type { AssignmentId, AttemptId, ProjectId, RunId } from "@acharapakha/factory-contracts";
 import {
   type RuntimeEvent,
   RuntimeFault,
@@ -75,77 +75,19 @@ const SCENARIOS: Readonly<Record<Exclude<RuntimeScenario, "wrong_session">, Part
   failed_exit: { lines: complete, exit: 1 },
 };
 
-/** Runs before a tool server answers. */
-let asked = async () => {};
-const servers = createServer(async (_, response) => {
-  await asked();
+const servers = createServer((_, response) => {
   response.writeHead(200, { "content-type": "application/json" });
   response.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { capabilities: { tools: {} } } }));
 });
 let fake: Installed;
 let shared: AgyRuntime;
 let spec: SessionSpec<AgyValues>;
-let withdrawals = 0;
 
-const requestFor = async (runtime: AgyRuntime, change: Partial<SessionProbeRequest> = {}) => ({
-  requestId: "request-1",
-  projectId: "project-1" as ProjectId,
-  profileId: "profile-1",
-  probeGeneration: 1,
-  trigger: "probe_started" as const,
-  ...(await runtime.pins()),
-  ...change,
-});
-async function checked(options: Partial<AgyRuntimeOptions> = {}): Promise<AgyRuntime> {
-  fake.set(clear);
-  const runtime = fake.runtime(options);
-  assert.equal((await runtime.probe(await requestFor(runtime))).outcome, "isolated");
-  return runtime;
-}
-async function run(runtime: AgyRuntime, lines: readonly string[] = complete) {
-  fake.set({ ...clear, lines });
-  return read((await runtime.start(spec)).turn(input));
-}
 async function read(turn: AsyncIterable<RuntimeEvent<AgyValues>>) {
   const events: RuntimeEvent<AgyValues>[] = [];
   for await (const event of turn) events.push(event);
   return events;
 }
-
-// Why: a check that wasn't finished proves nothing, even if all that it saw until then was good.
-test("a check that reaches its time limit is never a pass", async (t) => {
-  const own = install();
-  t.after(() => own.dispose());
-  const deadline = new AbortController();
-  const timeout = AbortSignal.timeout.bind(AbortSignal);
-  t.mock.method(AbortSignal, "timeout", (ms: number) => (ms === 123_456 ? deadline.signal : timeout(ms)));
-  own.set({ leaks: ["stalls"] });
-  const runtime = own.runtime({ checkTimeoutMs: 123_456 });
-  const result = runtime.probe(await requestFor(runtime));
-  await until(() => existsSync(join(own.root, "control.json.stalls")) || undefined);
-  deadline.abort(new DOMException("late", "TimeoutError"));
-  assert.equal((await result).outcome, "timeout");
-  assert.equal((await runtime.health()).status, "unavailable");
-
-  // Also in the last look at the program's files, which no signal stops.
-  own.set({ leaks: [] });
-  const last = new AbortController();
-  t.mock.method(AbortSignal, "timeout", (ms: number) => (ms === 123_456 ? last.signal : timeout(ms)));
-  const asked = () => own.launches().filter(({ args }) => args[0] === "--version");
-  const again = await requestFor(runtime);
-  // The check asks for the version at its start and at its end. The folder of a question goes once it is answered.
-  const all = asked().length + 2;
-  const watch = () => {
-    const question = asked()[all - 1];
-    if (question && !existsSync(question.cwd)) last.abort(new DOMException("late", "TimeoutError"));
-    else watching = setImmediate(watch);
-  };
-  let watching = setImmediate(watch);
-  t.after(() => clearImmediate(watching));
-  assert.equal((await runtime.probe(again)).outcome, "timeout");
-  assert.ok(last.signal.aborted);
-  assert.equal((await runtime.health()).status, "unavailable");
-});
 
 before(async () => {
   fake = install();
@@ -164,8 +106,7 @@ before(async () => {
     profile: PROFILE,
     ceiling: "ceiling-1",
   };
-  // One check for every case that doesn't change the pass: each takes seconds.
-  shared = await checked();
+  shared = fake.runtime();
 });
 after(() => {
   servers.close();
@@ -198,138 +139,66 @@ workerRuntimeConformance("agy", async () => {
   };
 });
 
-describe("nothing starts without a pass for exactly this", () => {
-  test("a program that was never checked or doesn't pass", async () => {
-    const runtime = fake.runtime();
-    assert.deepEqual(await runtime.health(), { status: "unavailable", checkId: "agy.check_missing" });
-    await assert.rejects(runtime.start(spec), refusal("check_missing"));
-    fake.set({ ...clear, leaks: ["shell"] });
-    const result = await runtime.probe(await requestFor(runtime));
-    fake.set({ leaks: [] });
-    assert.equal(result.outcome, "failed");
-    await assert.rejects(runtime.start(spec), refusal("check_missing"));
-    // Its question for the plan starts the program with the login, too.
-    await assert.rejects(runtime.pollQuota("account-1"), refusal("check_missing"));
-  });
-
-  test("another profile, other tools or no rules", async () => {
-    for (const [change, reason] of [
-      [{ profile: { ...PROFILE, effort: "high" } }, "profile_not_checked"],
-      [{ tools: [...TOOLS, "mcp__sandbox__write_file"] }, "tools_not_checked"],
-      [{ tools: [] }, "tools_not_checked"],
-      [{ prompt: " " }, "prompt_missing"],
-    ] as const)
-      await assert.rejects(shared.start({ ...spec, ...change }), refusal(reason));
-  });
-
-  // Why: the installation names what is pinned. A request for something else must not pass in its place.
-  test("a request that names another program", async () => {
-    const runtime = fake.runtime();
-    for (const change of [{ cliVersion: "1.6.0" }, { expectedTools: TOOLS.slice(1) }, { provider: "codex" }])
-      await assert.rejects(runtime.probe(await requestFor(runtime, change)), refusal("check_request_mismatch"));
-  });
-
-  // Why: the owner can remove it at once, and hears of it before the long part of the check.
-  test("a user with a hook", async () => {
-    const config = join(fake.home, ".gemini", "config");
-    mkdirSync(config, { recursive: true });
-    writeFileSync(join(config, "hooks.json"), "{}");
-    const starts = () => fake.launches().filter(({ args }) => args.includes("--settings")).length;
-    const before = starts();
-    const runtime = fake.runtime();
-    try {
-      await assert.rejects(runtime.probe(await requestFor(runtime)), refusal("user_hooks_present"));
-    } finally {
-      rmSync(config, { recursive: true });
-    }
-    assert.equal(starts(), before);
-  });
+test("another profile, other tools or no rules start nothing", async () => {
+  for (const [change, reason] of [
+    [{ profile: { ...PROFILE, effort: "high" } }, "profile_mismatch"],
+    [{ tools: [...TOOLS, "mcp__sandbox__write_file"] }, "tools_mismatch"],
+    [{ tools: [] }, "tools_mismatch"],
+    [{ prompt: " " }, "prompt_missing"],
+  ] as const)
+    await assert.rejects(shared.start({ ...spec, ...change }), refusal(reason));
 });
 
-describe("a pass is taken back", () => {
-  test("by a tool of the host that answered in a turn", async () => {
-    const runtime = await checked({ onHostTool: () => (withdrawals += 1) });
-    const events = await run(runtime, [init, tool(2, "ACTIVE", "run_command"), tool(2, "DONE", "run_command")]);
-    assert.partialDeepStrictEqual(events.at(-1), { type: "error", detail: "host_tool_answered" });
-    assert.equal(withdrawals, 1);
-    await assert.rejects(runtime.start(spec), refusal("check_missing"));
-  });
-
-  // Why: both take a while. The newer check may find what the older one didn't.
-  for (const wait of ["the token", "the tool servers"])
-    test(`by a newer check during the wait for ${wait}`, async () => {
-      let newer: Promise<unknown> | undefined;
-      const ask = async () => {
-        newer ??= runtime.probe(await requestFor(runtime, { cliVersion: "0.0.0" })).catch(() => {});
-      };
-      const runtime: AgyRuntime = await checked({
-        runToken: async () => {
-          if (wait === "the token") await ask();
-          return TOKEN;
-        },
-      });
-      if (wait === "the tool servers") asked = ask;
-      const turns = fake.turns().length;
-      const events = await run(runtime);
-      asked = async () => {};
-      assert.partialDeepStrictEqual(events.at(-1), { type: "error", detail: "check_missing" });
-      await newer;
-      assert.equal(fake.turns().length, turns);
-    });
-
-  // Why: a token that is handed out for nothing is still a live token.
-  test("before the turn begins, so that no token is asked for", async () => {
-    let tokens = 0;
-    const runtime = await checked({
-      runToken: async () => {
-        tokens += 1;
-        return TOKEN;
-      },
-    });
-    const turn = (await runtime.start(spec)).turn(input);
-    await runtime.probe(await requestFor(runtime, { cliVersion: "0.0.0" })).catch(() => {});
-    const events = await read(turn);
-    assert.partialDeepStrictEqual(events, [{ type: "error", detail: "check_missing" }]);
-    assert.equal(tokens, 0);
-  });
-
-  // Why: this check of the host starts the program. The turn would else end while that one still runs.
-  test("a stop waits for the host's own check before it releases the token", async () => {
-    const begun = Promise.withResolvers<void>();
-    let checks = 0;
-    const runtime = await checked({
-      runToken: async () => async () => {
-        begun.resolve();
-        await delay(700);
-        checks += 1;
-        return TOKEN;
-      },
-    });
-    const handle = await runtime.start(spec);
-    const events = read(handle.turn(input));
-    await begun.promise;
-    await handle.interrupt("stop");
-    await events;
-    assert.equal(checks, 1);
-  });
-
-  test("by another program, also when it comes during the check", async () => {
-    const runtime = await checked();
-    fake.update("second");
-    await assert.rejects(runtime.start(spec), refusal("check_missing"));
-    const starts = () => fake.launches().filter(({ args }) => args.includes("--agent")).length;
-    const before = starts();
-    const check = runtime.probe(await requestFor(runtime));
-    const refused = assert.rejects(check, refusal("program_changed"));
-    await until(() => (starts() > before ? true : undefined));
-    fake.update("third");
-    await refused;
-    await assert.rejects(runtime.start(spec), refusal("check_missing"));
-    fake.update("first");
-  });
+// Why: the program runs the hook in every session. A profile that is offered all the same would fail each ticket.
+test("a user with a hook isn't offered the profile", async () => {
+  const config = join(fake.home, ".gemini", "config");
+  mkdirSync(config, { recursive: true });
+  writeFileSync(join(config, "hooks.json"), "{}");
+  try {
+    await assert.rejects(shared.pins(), refusal("user_hooks_present"));
+  } finally {
+    rmSync(config, { recursive: true });
+  }
+  assert.equal((await shared.pins()).provider, "agy");
 });
 
-test("the checked program tells what is left of the plan", async () => {
+test("a program that changes during the wait for the token isn't started", async () => {
+  const turns = fake.turns().length;
+  const runtime = fake.runtime({
+    runToken: async () => {
+      fake.update("second");
+      return TOKEN;
+    },
+  });
+  fake.set({ ...clear, lines: complete });
+  const events = await read((await runtime.start(spec)).turn(input));
+  fake.update("first");
+  assert.partialDeepStrictEqual(events, [{ type: "error", detail: "program_changed" }]);
+  assert.equal(fake.turns().length, turns);
+});
+
+// Why: this check of the host starts the program. The turn would else end while that one still runs.
+test("a stop waits for the host's own check before it releases the token", async () => {
+  const begun = Promise.withResolvers<void>();
+  let checks = 0;
+  const runtime = fake.runtime({
+    runToken: async () => async () => {
+      begun.resolve();
+      await delay(700);
+      checks += 1;
+      return TOKEN;
+    },
+  });
+  fake.set({ ...clear, lines: complete });
+  const handle = await runtime.start(spec);
+  const events = read(handle.turn(input));
+  await begun.promise;
+  await handle.interrupt("stop");
+  await events;
+  assert.equal(checks, 1);
+});
+
+test("the installed program tells what is left of the plan", async () => {
   const bucket = { remaining_fraction: 0.5 };
   const buckets = [
     { ...bucket, window: "5h" },

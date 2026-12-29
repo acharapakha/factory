@@ -79,7 +79,7 @@ export function shipActivities(
     }),
     implementActivity("gate.joinBase.v1", async (input) => alive(() => store.join(input))),
     implementActivity("gate.assess.v1", (input) => assess(store, host, input)),
-    implementActivity("gate.recordAccepted.v1", (input) => accept(store, input)),
+    implementActivity("gate.recordAccepted.v1", (input) => accept(store, host, input)),
     implementActivity("gate.verifyRepair.v1", (input) => verifyRepair(store, main, input)),
     implementActivity("gate.verifyMain.v1", (input) => verifyMain(store, main, input)),
     implementActivity("gate.returnCi.v1", async (input) =>

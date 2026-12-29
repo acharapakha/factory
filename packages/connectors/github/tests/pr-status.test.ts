@@ -131,6 +131,7 @@ test("tells closed from merged and names the merge commit", async () => {
   assert.ok(!("mergeability" in closed));
   const result = await value({ ...done, merged: true, merged_at: "2026-01-01T00:00:00Z", merge_commit_sha: merged });
   assert.equal(result.state === "merged" && result.mergeCommitSha, merged);
+  assert.equal(result.state === "merged" && result.baseRef, "main");
 });
 
 test("names the people and teams whose review is missing", async () => {

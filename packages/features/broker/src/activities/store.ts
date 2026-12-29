@@ -80,7 +80,7 @@ function store(context: ProjectContext, resolver: BrokerResolver | "recovery"): 
 
 /** What the ship gate needs from a stored operation, read from the broker's private body. */
 export function readShipment(body: unknown) {
-  const { attempts, observations, plan, source, proposal, approvalId, viaQueue } = decode(body);
+  const { attempts, observations, plan, source, proposal, approvalId, viaQueue, verifiedPrNumber } = decode(body);
   const mergeStep = proposal.steps.find((s) => s.actionContract === "merge");
   const proved = (stepId: string) => plan.steps.find((s) => s.stepKey === stepId)?.receipt.tag === "verified";
   const last = attempts.findLast((a) => a.request.stepId === mergeStep?.stepId);
@@ -91,6 +91,12 @@ export function readShipment(body: unknown) {
     seen?.variant === "present_matching" && seen.evidence.probe === "pr_merged_at_sha" ? seen.evidence : null;
   return {
     ...publicationFindings(source),
+    prNumber: verifiedPrNumber,
+    /**
+     * A merge call of the factory's own may have left at some time. It stays so, because a call whose absence was proved
+     * can still land.
+     */
+    mergeTried: attempts.some((a) => a.request.stepId === mergeStep?.stepId && a.check?.result === "allowed"),
     /** The merge was refused after everything before it had been proved. */
     mergeDenied: last?.answer?.receiptState === "denied" && before.every((s) => proved(s.stepId)),
     completion:

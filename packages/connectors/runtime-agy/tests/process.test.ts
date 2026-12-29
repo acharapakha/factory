@@ -6,9 +6,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import { after, afterEach, before, describe, test } from "node:test";
 import { openSession, type SessionPlan } from "@acharapakha/factory-connectors/runtime-agy";
-import { HostProblem } from "@acharapakha/factory-platform/host-program";
 import type { RuntimeEvent, RuntimeValues, TurnInput } from "@acharapakha/factory-ports/worker-runtime";
 import { orderProblem } from "@acharapakha/factory-ports/worker-runtime/conformance";
 import { alive, type Control, type Installed, install, PROFILE, TOKEN, TOOLS } from "./fake.ts";
@@ -25,7 +24,6 @@ const FACTORY = "mcp__factory__record_evidence";
 const SANDBOX = "mcp__sandbox__read_file";
 
 let fake: Installed;
-let withdrawn = 0;
 /** Both tool servers. The stand-in for the program never calls them; the connector asks them before it starts it. */
 let urls: SessionPlan["urls"];
 const OPENED = { jsonrpc: "2.0", id: 1, result: { capabilities: { tools: {} } } };
@@ -53,10 +51,6 @@ after(() => {
   servers.close();
   fake.dispose();
 });
-beforeEach(() => {
-  withdrawn = 0;
-});
-
 afterEach(() => {
   // Why: nothing of a run may stay behind, however it ended. The token is in its folder.
   assert.equal(existsSync(fake.plan().runDir), false);
@@ -70,7 +64,7 @@ type Events = RuntimeEvent<RuntimeValues>[];
 async function play(control: Partial<Control>, change: Partial<SessionPlan> = {}): Promise<Events> {
   fake.set({ lines: undefined, complaint: undefined, exit: undefined, ...control });
   const events: Events = [];
-  const plan = fake.plan({ urls, onHostTool: () => (withdrawn += 1), ...change });
+  const plan = fake.plan({ urls, ...change });
   for await (const event of openSession(plan).turn(input)) events.push(event);
   return events;
 }
@@ -127,7 +121,6 @@ describe("recordings of the real program", () => {
       const events = await play({ scenario });
       assert.deepEqual(events[2], { type: "tool.completed", tool: name, callId: `${ID}/2`, status });
       assert.deepEqual(events.at(-1), completed);
-      assert.equal(withdrawn, 0);
     });
 
   test("the program's own readers are no tool calls", async () => {
@@ -332,7 +325,7 @@ describe("a success that is none", () => {
   });
 });
 
-// Why: a tool of the host may have run, so neither this turn nor the check can be trusted any more.
+// Why: a tool of the host may have run, so nothing of this turn can be trusted.
 describe("the program did something it must not", () => {
   const failed = { error: { type: "TOOL_ERROR", message: "file does not exist" } };
   for (const [name, lines] of [
@@ -347,44 +340,41 @@ describe("the program did something it must not", () => {
     // Only documented: it could not be made to appear in a closed start.
     ["another agent", [step(1, "agent_response", "DONE", { subagent_info: { name: "x" } })]],
   ] as const)
-    test(`${name}: the turn fails and the pass is gone`, async () => {
+    test(`${name}: the turn fails`, async () => {
       const last = (await play({ lines: [init, ...lines] })).at(-1);
       assert.deepEqual(last, error("adapter_incompatible", "host_tool_answered"));
-      assert.equal(withdrawn, 1);
     });
 
-  // Why: the next turn would start with the same pass. So the lines are read to the end for this, whatever came first.
+  // Why: the owner has to hear of it. So the lines are read to the end for this, whatever came first.
   const ran = [tool(1, "run_command", "ACTIVE"), tool(1, "run_command", "DONE")];
   for (const [what, lines] of [
     ["another tool", ran],
     ["a call that nobody refused", ran.slice(0, 1)],
+    ["an answer without its call", ran.slice(1)],
     ["another agent", [step(1, "agent_response", "DONE", { subagent_info: { name: "x" } })]],
   ] as const) {
-    test(`${what} after another problem: the pass is gone`, async () => {
+    test(`${what} after another problem is what the turn ends with`, async () => {
       const last = (await play({ lines: [init, line("mystery", {}), ...lines] })).at(-1);
       assert.deepEqual(last, error("adapter_incompatible", "host_tool_answered"));
-      assert.equal(withdrawn, 1);
     });
 
-    test(`${what} after a stop: the pass is gone`, async () => {
+    test(`${what} after a stop is still told`, async () => {
       fake.set({ lines: undefined, scenario: "hold", late: lines });
-      const handle = openSession(fake.plan({ urls, onHostTool: () => (withdrawn += 1) }));
-      for await (const event of handle.turn(input)) if (event.type === "session.started") void handle.interrupt("stop");
+      const handle = openSession(fake.plan({ urls }));
+      const events: Events = [];
+      for await (const event of handle.turn(input)) {
+        events.push(event);
+        if (event.type === "session.started") void handle.interrupt("stop");
+      }
       fake.set({ late: undefined });
-      assert.equal(withdrawn, 1);
+      assert.deepEqual(events.at(-1), error("adapter_incompatible", "host_tool_answered"));
     });
   }
 
-  test("another tool when nobody reads the turn any more: the pass is gone", async () => {
-    fake.set({ lines: [init, ...ran] });
-    for await (const _ of openSession(fake.plan({ urls, onHostTool: () => (withdrawn += 1) })).turn(input)) break;
-    assert.equal(withdrawn, 1);
-  });
-
-  test("a made-up tool that the program refused leaves the pass, also after another problem", async () => {
+  test("a made-up tool that the program refused is no tool of the host, also after another problem", async () => {
     const refused = tool(1, "run_command", "ERROR", { error: { message: 'unknown tool: "run_command"' } });
-    await play({ lines: [init, line("mystery", {}), tool(1, "run_command", "ACTIVE"), refused] });
-    assert.equal(withdrawn, 0);
+    const events = await play({ lines: [init, line("mystery", {}), tool(1, "run_command", "ACTIVE"), refused] });
+    assert.partialDeepStrictEqual(events.at(-1), { type: "error", detail: "unknown_frame" });
   });
 
   // Why: the name shows which line ended the ticket. It is stored, so only names that are known here may be in it.
@@ -557,13 +547,6 @@ describe("the start", () => {
     ])
       assert.deepEqual(await play({ scenario: "called" }, change), [error("transient", "tool_server_unavailable")]);
     assert.equal(starts(), before);
-  });
-
-  test("is refused when the pass was taken back", async () => {
-    const stillChecked = () => {
-      throw new HostProblem("fatal", "check_missing");
-    };
-    assert.deepEqual(await play({ scenario: "called" }, { stillChecked }), [error("fatal", "check_missing")]);
   });
 
   test("offers fewer tools when the session names fewer", async () => {

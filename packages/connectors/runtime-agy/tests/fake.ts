@@ -115,7 +115,6 @@ export function install() {
         program: launcher,
         profile: PROFILE,
         tools: TOOLS,
-        checkFolder: join(root, "checks"),
         runToken: async () => TOKEN,
         ...options,
       }),
