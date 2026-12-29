@@ -28,13 +28,13 @@ export function parseBranchTarget(object: string) {
   return { repo: { owner, name }, branch };
 }
 
-const UNSETTLED = "own merge is unsettled";
+const OWN = "the factory tried to merge it itself";
 
 /** A merge without the broker's proof. Only the code host's statement shows it. */
 async function mergedOutside(store: ShipStore, host: GateHost, input: RecordAcceptedInput, found: MergeSnapshot) {
   const { source, prNumber } = found;
   if (prNumber === undefined || !host.prStatus || !host.firstParent) invalid("operation");
-  if (found.mergeUnsettled) invalid(UNSETTLED);
+  if (found.mergeTried) invalid(OWN);
   const read = await host.prStatus(source.repo, prNumber);
   if (!read.ok) throw new host_unreadable("The pull request can't be read now");
   const pr = read.value;
@@ -150,10 +150,11 @@ export async function accept(store: ShipStore, host: GateHost, input: RecordAcce
     ),
   };
   if (!validateContract("urn:factory:security:AcceptedRevision:1", revision).ok) invalid("accepted revision");
-  // An outside merge has no proof that would hold against what happened while the pull request was read.
+  // What happened while the pull request was read counts. The host had already stated the merge before this snapshot, so
+  // a merge that the factory reserves after it isn't this one, and a later withdrawal comes after the acceptance.
   const stillHolds = (now: MergeSnapshot | null) => {
     if (now?.approval.tag !== "approved" && now?.approval.tag !== "consumed") invalid("approval");
-    if (now.mergeUnsettled) invalid(UNSETTLED);
+    if (now.mergeTried) invalid(OWN);
   };
   const stored = await store.recordAccepted(input, revision, outside && stillHolds);
   if (fingerprint(stored) !== fingerprint(revision))

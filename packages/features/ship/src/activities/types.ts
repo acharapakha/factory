@@ -128,8 +128,8 @@ export interface MergeSnapshot {
   bundle: ApprovalEvidenceBundle;
   /** The pull request that the operation verified. */
   prNumber?: number | undefined;
-  /** The factory may have sent the merge itself. */
-  mergeUnsettled: boolean;
+  /** The factory began at some time to send the merge itself. */
+  mergeTried: boolean;
   /** Null until the broker has proved a merge of the factory's own. */
   completion: {
     evidenceRef: string;

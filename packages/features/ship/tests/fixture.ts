@@ -261,7 +261,7 @@ export async function completed(overrides: Partial<ShipSource> = {}) {
     bundle: record.bundle,
     approver: { actorId: "owner", kind: "human", instanceId: "instance" },
     prNumber: 7,
-    mergeUnsettled: true,
+    mergeTried: true,
     completion: {
       stepId: mergeStepId,
       approvalId,

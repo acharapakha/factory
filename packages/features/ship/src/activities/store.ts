@@ -69,7 +69,7 @@ export interface ShipResolver {
   /** The broker's reader of its own operation record. */
   shipment(body: unknown): PublicationFindings & {
     prNumber?: number | undefined;
-    mergeUnsettled: boolean;
+    mergeTried: boolean;
     mergeDenied: boolean;
     completion: MergeSnapshot["completion"] | null;
   };
@@ -240,7 +240,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
     const [assessed] = await read.shipRecords("assessment", input.approvalId);
     if (!found || !approval?.approver || !approval.bundle || !record(assessed)) return null;
     const { effect, source } = found;
-    const { completion, prNumber, mergeUnsettled } = shipment("gate.recordAccepted.v1", effect.body);
+    const { completion, prNumber, mergeTried } = shipment("gate.recordAccepted.v1", effect.body);
     const { assessment } = assessed;
     if (!validateGateAssessment(assessment)) return null;
     const onto = completion?.firstParent ?? firstParent;
@@ -256,7 +256,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       assessment,
       bundle: approval.bundle,
       prNumber,
-      mergeUnsettled,
+      mergeTried,
       completion,
       ...(parent ? { parent } : {}),
     };

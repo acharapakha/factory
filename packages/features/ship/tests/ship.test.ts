@@ -1268,7 +1268,7 @@ async function outside() {
   const { merge, store } = done;
   assert.ok(merge.approval.tag === "consumed");
   merge.approval = { ...merge.approval, tag: "approved" };
-  Object.assign(merge, { state: "in_progress", completion: null, mergeUnsettled: false });
+  Object.assign(merge, { state: "in_progress", completion: null, mergeTried: false });
   const value = { state: "merged" as const, headSha: head, baseRef: "main", mergeCommitSha: merged };
   store.pr = { ok: true, value };
   return { ...done, value };
@@ -1302,23 +1302,23 @@ test("refuses an outside merge of another commit or branch, and a pull request t
   assert.equal(store.saved, null);
 });
 
-test("a merge that the factory sent and hasn't proved is not an outside merge", async () => {
+test("once the factory tried to merge, no merge counts as an outside one", async () => {
   const { merge, store, accept } = await outside();
-  merge.mergeUnsettled = true;
-  await assert.rejects(accept(), { code: "invalid_request", details: ["own merge is unsettled"] });
+  merge.mergeTried = true;
+  await assert.rejects(accept(), { code: "invalid_request", details: ["the factory tried to merge it itself"] });
   assert.equal(store.saved, null);
 });
 
 for (const [change, reason] of [
   ["withdrawn", "approval"],
-  ["sent", "own merge is unsettled"],
+  ["sent", "the factory tried to merge it itself"],
 ] as const)
   test(`an outside merge is checked again when it is stored: ${change}`, async () => {
     const { merge, store, accept } = await outside();
     store.duringRead = () => {
       // Only the storing transaction sees it.
       const stored = structuredClone(merge);
-      if (change === "sent") stored.mergeUnsettled = true;
+      if (change === "sent") stored.mergeTried = true;
       else {
         assert.ok(stored.approval.tag === "approved");
         stored.approval = { ...stored.approval, tag: "voided", cause: "revoked" };

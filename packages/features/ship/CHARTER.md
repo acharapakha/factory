@@ -92,8 +92,9 @@ and uses the actual first parent, which can differ from the approved base.
   the cancel. Any other voided approval is refused.
   A merge without the broker's proof counts when the code host says that the verified pull request merged exactly
   the approved head into the approved branch. Its first parent can be newer than the approved base.
-  The record has no field for that: its evidence names no proof of the broker's. It is refused while the factory's own
-  merge may be open. That and the approval are checked again in the transaction that stores it.
+  The record has no field for that: its evidence names no proof of the broker's. It is refused once the factory
+  has begun to send a merge of its own, because that one can still land. That and the approval are checked again on the
+  snapshot of the transaction that stores it.
 - `gate.verifyMain.v1` checks the accepted merge on the target branch through the same connector.
   The gate and the worker use `selectedFailure` to match the job to a failed check and classify its attempts.
   The worker's optional evidence reader helps determine the failure's `cause`, which stays `unknown` if evidence is missing or late.

@@ -1668,13 +1668,14 @@ test("a queued merge waits behind another change and proves its real first paren
   f.remote.ci = "pending";
   assert.equal((await f.ask()).receiptState, "proposed");
   assert.deepEqual(f.calls, ["main"]);
+  assert.equal(readShipment(f.store.op).mergeTried, false, "it only waited for the checks");
   f.remote.ci = "green";
   for (let i = 0; i < 4; i++)
     assert.partialDeepStrictEqual(await f.ask(), { receiptState: "proposed", recoveryRef: "in_merge_queue" });
   assert.deepEqual(f.calls, ["main", head]);
   assert.equal(f.sends.length, 2);
   // The queue can merge at any time now, and no proof says so yet.
-  assert.partialDeepStrictEqual(readShipment(f.store.op), { mergeUnsettled: true, completion: null });
+  assert.partialDeepStrictEqual(readShipment(f.store.op), { mergeTried: true, completion: null });
   const { liveFacts, probeMerge } = f.host;
   f.host.liveFacts = async (target) => {
     const read = await liveFacts(target);
@@ -1708,6 +1709,21 @@ test("a queued merge waits behind another change and proves its real first paren
   });
 });
 
+// Why: the queue still holds the change then, so a merge that comes later is the factory's own.
+test("a merge stays the factory's own when the worker dies before it stores that the queue took it", async () => {
+  const f = await atQueue();
+  const { enqueuePr } = f.host;
+  f.host.enqueuePr = async (input) => {
+    f.store.failCommit = true;
+    return enqueuePr(input);
+  };
+  await assert.rejects(f.ask(), /commit_failed/);
+  f.time.value += 5 * 60_000;
+  await f.probe("merge", "reconciling");
+  assert.equal(f.store.op.queued, undefined);
+  assert.equal(readShipment(f.store.op).mergeTried, true);
+});
+
 // Why: only a failure of the group calls for a join. An owner removing the change must be obeyed.
 for (const reason of ["failed_checks", "merge_conflict", "manual"]) {
   test(`a queued merge removed for ${reason} stops`, async () => {
@@ -1718,8 +1734,6 @@ for (const reason of ["failed_checks", "merge_conflict", "manual"]) {
     assert.equal(answer.receiptState, "denied");
     assert.equal(answer.recoveryRef, reason === "manual" ? undefined : "base_moved");
     assert.equal(f.store.grant?.state.tag, reason === "manual" ? "approved" : "voided");
-    // Out of the queue and denied: a later merge is somebody else's.
-    assert.equal(readShipment(f.store.op).mergeUnsettled, false);
     assert.deepEqual(f.calls, ["main", head]);
     const { projectId, itemId, traversalId } = f.proposal.scope;
     assert.ok(itemId && traversalId);
