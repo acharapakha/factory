@@ -6,12 +6,13 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PassThrough } from "node:stream";
 import type { standInFor as registerPrograms, Program as StandIn } from "@acharapakha/factory-testkit-processes";
+import type { ProjectAdditions } from "../../../apps/api/src/bindings/project-requests.ts";
 import { migrate } from "../../../apps/migrate/src/bindings/migration.ts";
 import { verifyRoute, WORKFLOW_TYPE } from "../../../packages/platform/temporal/src/routes.ts";
 import { readBuild } from "../build.ts";
 import { checkCommand } from "../check.ts";
 import type { RenderedCompose } from "../check-compose.ts";
-import { factoryCommand, makeSecrets, places, previousStart, type StartSystem } from "../factory.ts";
+import { factoryCommand, makeSecrets, places, previousStart, type StartSystem, writeReadiness } from "../factory.ts";
 import { incidentCommand } from "../incident.ts";
 import { checkReport } from "../launch.ts";
 import { checkLauncher, type MaintenanceSystem, maintenanceCommand } from "../maintenance.ts";
@@ -26,6 +27,10 @@ export const PROJECT = "11111111-aaaa-4111-8111-111111111111";
 export const id = (n: number) => PROJECT.slice(0, -1) + n;
 export const IMAGE = `sandbox-base@sha256:${"a".repeat(64)}`;
 export const PORT = 41700;
+
+export function additionsStarting(queue?: ProjectAdditions) {
+  return queue?.open === false && queue.because === "maintenance" && !queue.holdSince;
+}
 
 export function home() {
   const path = realpathSync(mkdtempSync(join(tmpdir(), "factory-home-")));
@@ -406,6 +411,7 @@ export function recoveryHome(config = stackConfig(), standInFor?: typeof registe
     for (const check of [...watchers]) check();
   };
   let active: AbortController | undefined;
+  let openingAdditions: Promise<void> | undefined;
   const stop = () => active?.abort();
   const runCommand = async (args: string[], onReady?: () => Ready | Promise<Ready>, settings = env) => {
     const signal = new AbortController();
@@ -414,6 +420,8 @@ export function recoveryHome(config = stackConfig(), standInFor?: typeof registe
     let stdout = "";
     let stderr = "";
     let readyWork: Promise<void> | undefined;
+    const additionsReady = Promise.withResolvers<void>();
+    let announced = false;
     let outcome: "incident" | "crash" | "wait" | null = null;
     const output = {
       log: (...lines: unknown[]) => {
@@ -421,7 +429,11 @@ export function recoveryHome(config = stackConfig(), standInFor?: typeof registe
         stdout += `${line}\n`;
         if (!isStart) return;
         if (line.includes("The factory runs")) {
-          put("admission", readFileSync(join(at.home, "readiness.json"), "utf8"));
+          const admission = readFileSync(join(at.home, "readiness.json"), "utf8");
+          put("admission", admission);
+          const { additions }: { additions?: ProjectAdditions } = JSON.parse(admission);
+          announced = true;
+          if (active === signal && additionsStarting(additions)) openingAdditions = additionsReady.promise;
           readyWork = Promise.resolve(onReady?.()).then(
             (next) => {
               outcome = next || null;
@@ -604,6 +616,11 @@ export function recoveryHome(config = stackConfig(), standInFor?: typeof registe
       boardContractFile,
       watch: (_path, check) => poll(check),
       poll,
+      writeReadiness(file, contents) {
+        writeReadiness(file, contents);
+        const { additions }: { additions?: ProjectAdditions } = JSON.parse(contents);
+        if (announced && !additionsStarting(additions)) additionsReady.resolve();
+      },
       checkProject: async () => [],
       supervisor,
       signal: signal.signal,
@@ -631,9 +648,14 @@ export function recoveryHome(config = stackConfig(), standInFor?: typeof registe
       refreshModels: async () => ({ kept: {} }),
       tickets: async () => undefined,
     };
-    const status = await factoryCommand(args, settings, system);
+    const status = await factoryCommand(args, settings, system).finally(() => {
+      additionsReady.resolve();
+      if (active === signal) {
+        active = undefined;
+        openingAdditions = undefined;
+      }
+    });
     await readyWork;
-    if (active === signal) active = undefined;
     return { status, stdout, stderr, outcome };
   };
   const run = (verb: string, ...args: string[]) => runCommand([verb, ...args]);
@@ -777,6 +799,8 @@ export function recoveryHome(config = stackConfig(), standInFor?: typeof registe
     };
     let status: number;
     try {
+      // The launcher announces itself before its asynchronous additions setup publishes readiness.
+      if ((program === "maintenance" && args[0] === "backup") || program === "update") await openingAdditions;
       if (program === "check") {
         status = await checkCommand(
           args,

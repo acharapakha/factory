@@ -32,7 +32,7 @@ import { type StartSystem, up, writePrivate, writeReadiness } from "../factory.t
 import { storageChecks } from "../recovery.ts";
 import type { Program, SupervisorSystem } from "../supervisor.ts";
 
-import { IMAGE, id, PROJECT, recoveryHome, repository } from "./home.ts";
+import { additionsStarting, IMAGE, id, PROJECT, recoveryHome, repository } from "./home.ts";
 
 export interface Readiness {
   readonly served: string[];
@@ -582,10 +582,8 @@ export async function factory() {
       () => finished || text.includes("The factory runs"),
       () => text,
     );
-    const starting = ({ additions: queue }: Readiness) =>
-      queue?.open === false && queue.because === "maintenance" && !queue.holdSince;
     await until(
-      () => finished || !starting(readiness()),
+      () => finished || !additionsStarting(readiness().additions),
       () => text,
     );
     return {
