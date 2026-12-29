@@ -109,7 +109,8 @@ export function changeFile(
   const working = generated && lead ? project.profiles[lead] : workingProfile(before.value);
   const wanted = { model: model ?? working?.model, effort: effort ?? working?.effort };
   const other = wanted.model !== working?.model || wanted.effort !== working?.effort;
-  if (other || type !== project.workType) {
+  if (!project.model && !other) doc.set("workType", type);
+  else if (other || type !== project.workType) {
     if (!working) return err({ code: "custom_profiles" });
     doc.set("workType", type);
     const separate = generated

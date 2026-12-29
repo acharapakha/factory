@@ -29,6 +29,7 @@ const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { common, pre
 const example = readFileSync(new URL("../project.example.yaml", import.meta.url), "utf8");
 const file = (n: number) =>
   example
+    .replace(/^# (provider|profileId|model|effort): /gm, "$1: ")
     .replace("<uuid>", `11111111-aaaa-4111-8111-11111111111${n}`)
     .replace(/<a model[^>]*>/, "claude-test")
     .replaceAll(/<account[^>]*>/g, "octo")
