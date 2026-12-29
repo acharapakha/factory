@@ -112,6 +112,31 @@ function rejectClose(driver: "Client" | "Pool") {
   `;
 }
 
+const repositoryFound = {
+  ok: true,
+  hostname: "github.com",
+  account: "author",
+  repo: { owner: "octo", name: "docs" },
+  baseBranch: "trunk",
+  settings: {
+    connector: "connector-github",
+    connectorInstanceId: "github:gh:github.com:author",
+    externalRepoId: "octo:docs",
+    baseRef: "trunk",
+  },
+};
+
+const teamFound = {
+  ok: true,
+  organization: { id: "org", slug: "example" },
+  team: { id: "new-team", key: "DOC", name: "Docs" },
+  settings: {
+    connector: "connector-linear",
+    connectorInstanceId: "linear:agent:org:example",
+    allowedTeamIds: ["new-team"],
+  },
+};
+
 /** The real command with a stand-in for GitHub, and for Temporal unless it runs. One of them can fail or wait. */
 const command = `
   import { execFileSync } from "node:child_process";
@@ -139,7 +164,7 @@ const command = `
   const outside = {
     async repository(repository) {
       if (repository !== "octo/docs") return broken();
-      return {ok:true, hostname:"github.com", account:"author", repo:{owner:"octo", name:"docs"}, baseBranch:"trunk"};
+      return ${JSON.stringify(repositoryFound)};
     },
     async team(query) {
       if (query === "Other") return {ok:false, code:"team_not_found", matches:[{key:"DOC", name:"Docs"}]};
@@ -151,7 +176,7 @@ const command = `
         return {ok:false, code:"team_ambiguous", matches:[{key:"DOC", name:"Docs"}, {key:"DOC", name:"Other"}]};
       }
       if (query !== "Docs") return broken();
-      return {ok:true, organization:{id:"org", slug:"example"}, team:{id:"new-team", key:"DOC", name:"Docs"}};
+      return ${JSON.stringify(teamFound)};
     },
     async copy({ repo }, branch, path) {
       if (fail === "copy") return broken();
