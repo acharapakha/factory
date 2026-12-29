@@ -151,12 +151,14 @@ export function changeFile(
   if (!isDeepStrictEqual(untouched(after.value), untouched(before.value)))
     return err({ code: "changed_other_settings" });
   const isNew = Object.hasOwn(after.value.project.profiles, own) && !Object.hasOwn(project.profiles, own);
+  const tracker = project.configuration.connectors.find(({ port }) => port === "work-source");
   return ok({
     /** Printing can move spaces. If no value is new, the owner's own text stays. */
     text: isDeepStrictEqual(chosen(after.value), chosen(before.value)) ? text : next,
     /** The new name in the file, if this change brought it. */
     ...(isNew && { ownProfile: own }),
-    tracker: project.configuration.connectors.find(({ port }) => port === "work-source")?.connectorInstanceId,
+    tracker: tracker?.connectorInstanceId,
+    trackerConnector: tracker?.connector,
   });
 }
 

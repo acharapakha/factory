@@ -38,6 +38,11 @@ function problemText(
     case "team_not_found":
       return `No Linear team has the key or the full name ${team}.${teams.length ? ` Similar teams: ${teams.join(", ")}.` : ""}`;
     case "team_ambiguous":
+      if (matches.some(({ name }) => name.includes(": "))) {
+        const qualified = matches.slice(0, TEAMS).map(({ name }) => JSON.stringify(name));
+        if (matches.length > TEAMS) qualified.push(`and ${matches.length - TEAMS} more`);
+        return `${linearTeam === undefined ? "One of the names" : team} does not name exactly one team. Ask again with a tracker title and a team key or full name: ${qualified.join(", ")}.`;
+      }
       return `${linearTeam === undefined ? "One of the names" : team} does not name exactly one Linear team. Ask again with the key of the right one: ${teams.join(", ")}.`;
     case "team_in_use":
       return `The Linear team ${team} already belongs to ${other}. A team can have one project only.`;

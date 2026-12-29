@@ -107,7 +107,11 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - Engine-specific name truncation or case-folding collisions outside the checked joined-name scope collisions.
   - Cross-instance or multi-host isolation (every case runs against a single connector instance).
 - `./work-source`: the `WorkSource` effect port for issue trackers.
-  - `WorkSourceConnector` describes the plain `connector` export from an own tracker's `index.ts`. Its `id` matches the folder name and the project's `connector` setting. Its `title` names the tracker and `open({ connectorInstanceId, allowedTeamIds, secret })` returns the work source. The async `secret(name)` reads a login stored for that connector.
+  - `WorkSourceConnector` describes the plain `connector` export from an own tracker's `index.ts`.
+    Its `id` matches the folder name and the project's `connector` setting.
+    Its `title` names the tracker and `open({ connectorInstanceId, allowedTeamIds, secret })` returns the work source.
+    The optional `find(query, { secret })` returns the team and its settings, suggested matches or a lookup refusal before a project has an allowlist.
+    The async `secret(name)` reads a login stored for that connector.
   - `capabilities()` declares webhook, polling, client-supplied ID, per-revision authorship, blocking-relation and milestone support; `effectDeclarations()` declares the five write effect classes (`work_source_create_issue`, `work_source_update_issue`, `work_source_update_status`, `work_source_comment`, `work_source_create_relation`); `health()` reports workspace readiness without secret values.
   - `render(destination, payload, labels)` deterministically renders and canonicalizes the complete dispatched fields (including `title`) under monotonic provenance labels, sanitizes or rejects unsafe constructs for untrusted-and-sensitive content, and embeds canonical markers; `liveFacts(target)` reads uncached `teamVisibility`, `audience` and `integrations`, failing closed to `"unknown"`.
   - Reads (`getIssue`, `listIssues`, `listWorkflowStates`) enforce allowed-team scope (`not_found` across teams), map the seven `WorkflowStateCategory` values (failing closed on unknown categories), and emit per-revision `ObjectAuthorshipEvidence`.

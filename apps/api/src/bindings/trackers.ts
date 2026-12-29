@@ -4,7 +4,12 @@ import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import type { ProjectId } from "@acharapakha/factory-contracts/kernel";
 import { loadOwnConnectors } from "@acharapakha/factory-platform/own";
 import { readProjectSetup } from "@acharapakha/factory-platform-db";
-import type { QueueReader, WorkSource, WorkSourceConnector } from "@acharapakha/factory-ports/work-source";
+import type {
+  QueueReader,
+  TrackerFindResult,
+  WorkSource,
+  WorkSourceConnector,
+} from "@acharapakha/factory-ports/work-source";
 import type { Repositories } from "./commands.ts";
 import { gateway, StartError } from "./database.ts";
 import { folderTracker } from "./folder-tracker.ts";
@@ -31,6 +36,7 @@ export interface TrackerEntry {
   readonly id: string;
   /** How its owner knows it. */
   readonly title: string;
+  find?(query: string): Promise<TrackerFindResult | undefined>;
   /** Prepares the readers of one project. What they share, such as a queue of calls, belongs in here. */
   connect(quota?: AgentQuota): OpenTracker;
   /** Checks local prerequisites and supplies settings for setup and the API. */
@@ -55,16 +61,17 @@ function readConnector(value: unknown): WorkSourceConnector | undefined {
   const id: unknown = fields.id?.value;
   const title: unknown = fields.title?.value;
   const open: unknown = fields.open?.value;
+  const find: unknown = fields.find?.value;
   if (typeof id === "string" && typeof title === "string" && typeof open === "function")
-    return { id, title, open: open.bind(value) };
+    return { id, title, open: open.bind(value), ...(typeof find === "function" && { find: find.bind(value) }) };
 }
 
 const SECRET_NAME = /^[a-z0-9][a-z0-9-]{0,127}$/;
 
-export async function loadTrackers(env: NodeJS.ProcessEnv): Promise<TrackerList> {
+export async function loadTrackers(env: NodeJS.ProcessEnv, previous?: readonly TrackerEntry[]): Promise<TrackerList> {
   const builtIn = trackers(env);
   const root = env.FACTORY_OWN_ROOT;
-  if (root === undefined) return builtIn;
+  if (root === undefined) return previous ?? builtIn;
   if (!isAbsolute(root)) throw new StartError("FACTORY_OWN_ROOT must be an absolute folder.");
   const secretRoot = env.FACTORY_OWN_SECRETS_ROOT;
   if (secretRoot !== undefined && !isAbsolute(secretRoot))
@@ -75,29 +82,28 @@ export async function loadTrackers(env: NodeJS.ProcessEnv): Promise<TrackerList>
     "work-source",
     new Set(builtIn.map(({ id }) => id)),
     readConnector,
+    previous && new Set(previous.map(({ id }) => id)),
   );
-  const own = entries.map(
-    ({ id, title, open }): TrackerEntry => ({
+  const own = entries.map(({ id, title, open, find }): TrackerEntry => {
+    const secret = async (name: string) => {
+      if (typeof name !== "string" || !SECRET_NAME.test(name))
+        throw new Error(`Own connector ${id} asked for an invalid secret name.`);
+      const result = await store?.get(`${id}/${name}`);
+      if (result?.ok) return result.value.revealText();
+      throw new Error(`To supply the unreadable login, run factory.ts own secret ${id} ${name}.`);
+    };
+    return {
       id,
       title,
+      ...(find && { find: (query: string) => find(query, { secret }) }),
       advice: () => `Own connector ${id} gave no usable answer.`,
       connect:
         () =>
         ({ connectorInstanceId, allowedTeamIds }) =>
-          open({
-            connectorInstanceId,
-            allowedTeamIds,
-            async secret(name) {
-              if (typeof name !== "string" || !SECRET_NAME.test(name))
-                throw new Error(`Own connector ${id} asked for an invalid secret name.`);
-              const result = await store?.get(`${id}/${name}`);
-              if (result?.ok) return result.value.revealText();
-              throw new Error(`To supply the unreadable login, run factory.ts own secret ${id} ${name}.`);
-            },
-          }),
-    }),
-  );
-  return Object.assign([...builtIn, ...own], { problems, scanProblem });
+          open({ connectorInstanceId, allowedTeamIds, secret }),
+    };
+  });
+  return Object.assign([...(previous ?? builtIn), ...own], { problems, scanProblem });
 }
 
 export const trackerNamed = (list: readonly TrackerEntry[], name: string) => list.find(({ id }) => id === name);

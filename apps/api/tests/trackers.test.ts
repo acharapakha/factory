@@ -114,6 +114,71 @@ describe("trackers", () => {
     });
   });
 
+  // Why: Acceptance after API startup must serve tickets, with one load shared by concurrent reads.
+  it("opens a newly accepted tracker without restarting", async () => {
+    const { list } = trackerList();
+    const context = { projectId: projectId("one") };
+    connector = "connector-own";
+    const title = "A ticket from the accepted tracker";
+    const own: TrackerEntry = {
+      id: connector,
+      title: "Own tracker",
+      connect: () => () => ({
+        async getIssue() {
+          return {
+            ok: true,
+            value: {
+              id: "issue",
+              identifier: "T-1",
+              teamId: "team",
+              title,
+              description: "",
+              state: { id: "todo", teamId: "team", name: "To do", category: "unstarted" },
+              labelIds: [],
+              archived: false,
+              priority: 0,
+              createdAtMs: 1,
+              updatedAtMs: 1,
+              sourceRevision: "one",
+              authorship: {
+                verdict: "unattributed",
+                connectorInstanceId: "linear:agent:org:address",
+                sourceObjectId: "issue",
+                objectKind: "issue",
+                sourceRevision: "one",
+              },
+              comments: [],
+              relations: [],
+            },
+          };
+        },
+        health: async () => ({ status: "ok", workspaceId: "test", actorId: "test", actorKind: "service" }),
+        listQueue: async () => ({
+          ok: true,
+          value: { tickets: [], complete: true, backlog: { count: 0, complete: true } },
+        }),
+      }),
+    };
+    let accepted = false;
+    const reload = mock(async (_env, previous: readonly TrackerEntry[] = []) =>
+      accepted ? [...previous, own] : previous,
+    );
+    const source = await projectSource(
+      list,
+      { resolveScope: async () => ({ ok: true, value: context }) },
+      { FACTORY_INSTANCE_ID: "local", FACTORY_OWN_ROOT: "stand-in" },
+      reload,
+    );
+    const ticket = async () => (await source(context))?.reader.getIssue({ kind: "identifier", identifier: "T-1" });
+    expect(await ticket()).toBeUndefined();
+    expect(reload).toHaveBeenCalledTimes(1);
+    accepted = true;
+    for (const result of [...(await Promise.all([ticket(), ticket()])), await ticket()]) {
+      expect(result?.ok && result.value.title).toBe(title);
+    }
+    expect(reload).toHaveBeenCalledTimes(2);
+  });
+
   // Why: the API waits for its database. A check at the start must not end it before that.
   it("a project that can't be read at the start doesn't stop the start, and a missing tracker is named", async () => {
     const { list } = trackerList();

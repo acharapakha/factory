@@ -8,13 +8,13 @@ const isId = (given: unknown): given is string | undefined =>
   given === undefined || (typeof given === "string" && REQUEST_ID.test(given));
 const text = (given: unknown) => (typeof given === "string" ? given : undefined);
 const string = { type: "string" } as const;
-const CHANGE = "[--team <Linear team>]... [--model <model>] [--effort <effort>] [--work-type <type>]";
+const CHANGE = "[--team <team>]... [--model <model>] [--effort <effort>] [--work-type <type>]";
 
 /** What is done with whole projects. Each further action is a case here, once the server offers it. */
 export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
   return {
     name: "project",
-    summary: `List or control projects with project list, project stop <name>, project start <name>, project change <name> ${CHANGE} or project add <owner>/<repository> --team <Linear team> [--name <name>]. Add --request-id <id> only to repeat a request to add a project whose outcome was pending or unknown.`,
+    summary: `List or control projects with project list, project stop <name>, project start <name>, project change <name> ${CHANGE} or project add <owner>/<repository> --team <team> [--name <name>]. Use "Tracker: Team" to search one tracker. Add --request-id <id> only to repeat a request to add a project whose outcome was pending or unknown.`,
     options: {
       team: { type: "string", multiple: true },
       name: string,
@@ -65,7 +65,7 @@ export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
       }
       return {
         status: "usage",
-        message: `use ${PROGRAM} project list, project stop|start <name>, project change <name> ${CHANGE}, or project add <owner>/<repository> --team <Linear team> [--name <name>] [--request-id <id>]`,
+        message: `use ${PROGRAM} project list, project stop|start <name>, project change <name> ${CHANGE}, or project add <owner>/<repository> --team <team> [--name <name>] [--request-id <id>]`,
       };
     },
   };

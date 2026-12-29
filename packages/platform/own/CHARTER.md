@@ -57,7 +57,8 @@ One place to read and change what the user of this factory keeps in the own fold
   It returns the usable entries and the refusal sentences keyed by name, and reports those sentences at startup.
   A file using a shipped name is reported without adding a refusal for that name.
 
-- `loadOwnConnectors(root, kind, builtInIds, parse)` imports the named `connector` export from `index.ts` of each accepted connector of the requested kind from a private copy of the exact bytes that matched its approved digest.
+- `loadOwnConnectors(root, kind, builtInIds, parse, loadedIds?)` imports the named `connector` export from `index.ts` of each accepted connector of the requested kind from a private copy of the exact bytes that matched its approved digest.
+  The caller may supply IDs it already loaded to skip importing those connectors again.
   It keeps the copy available for relative imports until process exit.
   The caller checks the export's shape with `parse` and supplies the reserved built-in IDs.
   The loader returns usable entries and one sentence per waiting or refused connector, without repeating errors from imported code.

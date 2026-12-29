@@ -4,16 +4,10 @@ import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/ap
 import { changeProjectFile, machineDefaults } from "@acharapakha/factory-features/projects/api";
 import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
-import { type Discovery, replace, team } from "./project-find.ts";
+import { type Discovery, findTrackerTeam, replace, teamProblem } from "./project-find.ts";
 import { type Env, ownerLogin, SetupProblem } from "./project-operator.ts";
-import {
-  isChange,
-  isProjectRequestProblem,
-  type ProjectRequestProblem,
-  readRequest,
-  requestKey,
-  requestPaths,
-} from "./project-requests.ts";
+import { isChange, type ProjectRequestProblem, readRequest, requestKey, requestPaths } from "./project-requests.ts";
+import { loadTrackers } from "./trackers.ts";
 
 /** What the edit wrote, for the launcher. A refusal leaves no next version behind. */
 export type Edited =
@@ -41,20 +35,14 @@ export async function editProject(
   };
 
   const { linearTeams, projectId: _, expectedRevision: _seen, ...change } = request.change;
-  const trackerIds = new Set<string>();
+  const list = linearTeams && !outside.team ? (outside.trackers ?? (await loadTrackers(env))) : [];
+  const trackers = [];
   const teamIds: string[] = [];
   for (const name of linearTeams ?? []) {
-    const linear = await (outside.team ?? team)(name, env);
-    if (!linear.ok) {
-      const matches = "matches" in linear ? { matches: [...linear.matches] } : {};
-      const problem = { code: linear.code, ...matches };
-      return answer({
-        ok: false,
-        ...(isProjectRequestProblem({ step: "checking", ...problem }) ? problem : { code: linear.code }),
-      });
-    }
-    trackerIds.add(linear.settings.connectorInstanceId);
-    teamIds.push(...linear.settings.allowedTeamIds);
+    const team = await (outside.team ? outside.team(name) : findTrackerTeam(name, list));
+    if (!team.ok) return answer(teamProblem(team));
+    trackers.push(team.settings);
+    teamIds.push(...team.settings.allowedTeamIds);
   }
 
   const packs = await loadPacks();
@@ -73,8 +61,13 @@ export async function editProject(
     console.error(`The project file can't take this change: ${code}`);
     return answer({ ok: false, code: "setup_failed" });
   }
-  // The login of the plugin can belong to another organization than the project.
-  if ([...trackerIds].some((id) => id !== result.value.tracker)) return answer({ ok: false, code: "team_not_found" });
+  if (
+    trackers.some(
+      ({ connector, connectorInstanceId }) =>
+        connector !== result.value.trackerConnector || connectorInstanceId !== result.value.tracker,
+    )
+  )
+    return answer({ ok: false, code: "team_not_found" });
   await replace(draft, result.value.text);
   const { ownProfile } = result.value;
   return answer({ ok: true, ...(ownProfile && { ownProfile }) });
