@@ -7,7 +7,7 @@ import { agyRuntime } from "@acharapakha/factory-connectors/runtime-agy";
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
 import { showsText } from "@acharapakha/factory-connectors/workspace-clone";
-import { type Digest, validateDigest, validateId } from "@acharapakha/factory-contracts";
+import { type Digest, type ProjectConfiguration, validateDigest, validateId } from "@acharapakha/factory-contracts";
 import {
   checkWorkType,
   choosesModels,
@@ -51,8 +51,9 @@ import {
   setting,
   settingsUsage,
 } from "./project-operator.ts";
-import { linearTracker, namesLinear, type OpenTracker } from "./project-source.ts";
+
 import { accountEmails } from "./scan.ts";
+import { noTracker, type Tracker, type TrackerEntry, trackerNamed, trackers } from "./trackers.ts";
 
 export { WorkOpen } from "./project-operator.ts";
 
@@ -190,29 +191,35 @@ async function ensureNamespace(address: string, projectId: string) {
   }
 }
 
-const trackerReasons: Record<string, string> = {
-  scope_violation: "The login of the Linear plugin and connectorInstanceId don't name the same organization.",
-  forbidden: "The login of the Linear plugin can't read every team in allowedTeamIds. Teams are named by their IDs.",
-  not_found: "Linear doesn't know every team in allowedTeamIds. Teams are named by their IDs.",
-};
-/** Only the kind of a refusal is known here. No text of Linear or Claude is ever shown. */
-async function askTracker(tracker: OpenTracker, connectorInstanceId: string, allowedTeamIds: readonly string[]) {
-  const reader = tracker({ connectorInstanceId, allowedTeamIds });
-  if (!reader) throw new SetupProblem("Set FACTORY_LINEAR_PLUGIN to the folder of the Claude plugin with Linear.");
+/** Only the kind of a refusal is known here. No text of a tracker or its program is ever shown. */
+async function askTracker(entry: TrackerEntry, tracker: Tracker) {
+  const reader = entry.connect()(tracker);
+  if (!reader) throw new SetupProblem(entry.advice?.() ?? `Nothing on this machine can read ${entry.title}.`);
   const health = await reader.health();
-  if (health.status === "ok") return;
-  // The connector lets only letters, digits, dashes and underscores through.
-  const [, found] = /^other_organization:([\w-]+:[\w-]+)$/.exec(health.reason) ?? [];
-  if (found)
-    throw new SetupProblem(
-      `The login of the Linear plugin belongs to another organization. If that is the right one, set connectorInstanceId to linear:agent:${found}.`,
-    );
-  throw new SetupProblem(trackerReasons[health.reason] ?? `Linear gave no usable answer (${health.reason}).`);
+  if (health.status !== "ok")
+    throw new SetupProblem(entry.advice?.(health.reason) ?? `${entry.title} gave no usable answer (${health.reason}).`);
+}
+
+/** The tracker that the project names. Another one is never opened instead. */
+function trackerOf(connectors: ProjectConfiguration["connectors"], trackers: readonly TrackerEntry[]) {
+  const named = connectors.find(({ port }) => port === "work-source");
+  if (!named) return undefined;
+  const entry = trackerNamed(trackers, named.connector);
+  if (!entry) throw new SetupProblem(noTracker(named.connector));
+  const problem = entry.refuseId?.(named.connectorInstanceId);
+  if (problem) throw new SetupProblem(problem);
+  return { entry, connectorInstanceId: named.connectorInstanceId };
 }
 
 type Defaults = ReturnType<typeof machineDefaults>;
 /** Everything that the file alone can show to be wrong. */
-function readProject(text: string, defaults: Defaults, { roles, workTypes }: Packs, env?: Env) {
+function readProject(
+  text: string,
+  defaults: Defaults,
+  { roles, workTypes }: Packs,
+  trackers: readonly TrackerEntry[],
+  env?: Env,
+) {
   const parsed = parseProjectFileWithLaunch(text, {
     ...defaults,
     pack: { ...defaults.pack, roles, workTypes },
@@ -232,13 +239,14 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
     models && !choosesModels(parsed.value.project) ? withModels(parsed.value.project, models) : parsed.value.project;
   const { helpers } = launch;
   const { repos, connectors } = project.configuration;
-  for (const repo of repos) github(repo);
-  const tracker = connectors.find(({ port }) => port === "work-source");
-  if (tracker && !namesLinear(tracker.connectorInstanceId))
-    throw new SetupProblem(
-      "The work-source connector needs connectorInstanceId linear:agent:<organization ID>:<organization name>, " +
-        "with the name as it stands in Linear's addresses.",
-    );
+  for (const repo of repos) {
+    const host = connectors.find(
+      ({ port, connectorInstanceId }) => port === "code-host" && connectorInstanceId === repo.codeHostInstanceId,
+    )?.connector;
+    if (host !== "connector-github") throw new SetupProblem(`The factory has no code host with the name ${host}.`);
+    github(repo);
+  }
+  const tracker = trackerOf(connectors, trackers);
   const readers = Object.entries(project.storedProfiles).map(([id, profile]) => {
     const { variable: name } = programOf(profile.provider);
     const program = env ? env[name]?.trim() : "/nonexistent";
@@ -253,7 +261,7 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
     for (const { id, read } of readers) entries.push([id, await read()] as const);
     return Object.fromEntries(entries);
   };
-  return { project, helpers, tracker: tracker?.connectorInstanceId, pins };
+  return { project, helpers, tracker, pins };
 }
 
 /** The outside world of the command. A test replaces the parts it can't reach. */
@@ -261,10 +269,10 @@ export interface Outside {
   namespace: typeof ensureNamespace;
   copy: typeof copyFromGitHub;
   mergeRule: typeof mergeRuleOnGitHub;
-  tracker: OpenTracker;
+  trackers: readonly TrackerEntry[];
 }
 
-async function setUp(file: string, attempt: boolean, env: Env, { namespace, copy, mergeRule, tracker }: Outside) {
+async function setUp(file: string, attempt: boolean, env: Env, { namespace, copy, mergeRule, trackers }: Outside) {
   const places = env.FACTORY_AGENT_PLACES;
   if (places !== undefined && (!/^[1-9]\d*$/.test(places) || Number(places) > 2_147_483_647))
     throw new SetupProblem("FACTORY_AGENT_PLACES must be a whole number from 1 to 2147483647.");
@@ -284,7 +292,7 @@ async function setUp(file: string, attempt: boolean, env: Env, { namespace, copy
   const { catalogue, presets, shippedPacks, ...packs } = await loadPacks();
   const machine = { image, dataRoot: folder };
   const pack = { common: packs.common, presets };
-  const { project, helpers, tracker: linear, pins } = readProject(text, machineDefaults(machine, pack), packs, env);
+  const { project, helpers, tracker, pins } = readProject(text, machineDefaults(machine, pack), packs, trackers, env);
   // Only projects choosing another program need different defaults. These values identify stored snapshots.
   const used = usedProviders({ ...project.bindings, main: { chain: [project.profileId] } }, project.profiles);
   const defaults = machineDefaults({ ...machine, used }, pack);
@@ -324,7 +332,9 @@ async function setUp(file: string, attempt: boolean, env: Env, { namespace, copy
           );
       },
       async checkTracker() {
-        if (linear) await askTracker(tracker, linear, project.allowedTeamIds);
+        if (!tracker) return;
+        const { entry, connectorInstanceId } = tracker;
+        await askTracker(entry, { connectorInstanceId, allowedTeamIds: project.allowedTeamIds });
       },
       runtimeFacts: async () => ({
         pins: await pins(),
@@ -434,7 +444,7 @@ const steps: Partial<Record<SetupStepFailed["step"], string>> = {
   temporal_route: "Check TEMPORAL_ADDRESS and that Temporal runs.",
   storage_root: "Check FACTORY_DATA_ROOT.",
   repository_copy: "Check the repository, its branch and the login of gh.",
-  ticket_tracker: "Check the login of the Linear plugin, connectorInstanceId and allowedTeamIds.",
+  ticket_tracker: "Check the login of the ticket tracker, connectorInstanceId and allowedTeamIds.",
   settings: "The settings couldn't be resolved or stored.",
   runtime_release: "Check the installed programs, models and efforts. A revoked release is never used again.",
   capacity:
@@ -550,7 +560,12 @@ export async function projectCommand(
     const { common, presets, roles, workTypes } = await loadPacks();
     // The machine's own values don't decide whether the file is well formed.
     const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { common, presets });
-    const { project } = readProject(await readProjectFile(file), defaults, { common, roles, workTypes });
+    const { project } = readProject(
+      await readProjectFile(file),
+      defaults,
+      { common, roles, workTypes },
+      outside?.trackers ?? trackers(env),
+    );
     checkWorkType(project.workType, workTypes);
     return "The project file is well formed.";
   }
@@ -558,8 +573,7 @@ export async function projectCommand(
     namespace: ensureNamespace,
     copy: copyFromGitHub,
     mergeRule: mergeRuleOnGitHub,
-    // Built only when it is asked: a plugin without Linear is a reason of that step.
-    tracker: (named) => linearTracker(env)(named),
+    trackers: trackers(env),
     ...outside,
   });
   const state = kept

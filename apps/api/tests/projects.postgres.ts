@@ -116,7 +116,9 @@ const command = `
   import { execFileSync } from "node:child_process";
   import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
   import { once } from "node:events";
+  import { linearTracker } from "./src/bindings/linear-tracker.ts";
   import { projectCommand, setupMessage } from "./src/bindings/projects.ts";
+  import { askedTrackers } from "./tests/fixtures/trackers.ts";
   const { args, fail, wait, live, tracker, holds, rule, terminal, olderRelease } = JSON.parse(process.argv[1]);
   if (olderRelease) {
     // Only this setup process has the earlier list of served tools.
@@ -169,12 +171,7 @@ const command = `
       }
     },
     mergeRule: async () => rule === "broken" ? broken() : rule,
-    tracker: () => ({
-      health: async () => {
-        console.log("Linear was asked");
-        return tracker ? { status: "unavailable", reason: tracker } : { status: "ok" };
-      },
-    }),
+    trackers: askedTrackers(linearTracker(process.env), tracker),
     ...(fail === "namespace"
       ? { namespace: broken }
       : wait === "namespace"
@@ -306,12 +303,12 @@ settings:
 }
 
 /** Adds a ticket tracker to a project file. */
-const withTracker = (file: string, reference: string) =>
+const withTracker = (file: string, reference: string, connector = "connector-linear") =>
   writeFileSync(
     file,
     readFileSync(file, "utf8").replace(
       "connectors: [",
-      `connectors: [{port: work-source, connector: connector-linear, slot: main, requiredCapabilities: [], connectorInstanceId: "${reference}", enrollmentGeneration: 1, configDigest: "sha256:${"a".repeat(64)}"}, `,
+      `connectors: [{port: work-source, connector: ${connector}, slot: main, requiredCapabilities: [], connectorInstanceId: "${reference}", enrollmentGeneration: 1, configDigest: "sha256:${"a".repeat(64)}"}, `,
     ),
   );
 
@@ -912,7 +909,8 @@ exit 1
     import assert from "node:assert/strict";
     import { serviceIdentities } from "@acharapakha/factory-features/projects/api";
     import { openRepositories, readQuotaAccount, recordQuotaActivity } from "@acharapakha/factory-platform-db";
-    import { linearTracker, projectSource } from "./src/bindings/project-source.ts";
+    import { projectSource } from "./src/bindings/project-source.ts";
+    import { trackers } from "./src/bindings/trackers.ts";
     import { ticketBindings } from "./src/bindings/tickets.ts";
     import { trackerQuota } from "./src/bindings/tracker-quota.ts";
     const projectId = process.argv[1];
@@ -928,7 +926,7 @@ exit 1
     const quota = trackerQuota(async () => scope.value);
     const stored = () => readQuotaAccount(scope.value, account);
     async function ask(reason = "rate_limited") {
-      const source = await projectSource(linearTracker(process.env), db, process.env);
+      const source = await projectSource(trackers(process.env), db, process.env);
       const queue = new Map(ticketBindings(db, source)).get("GetTicketQueue");
       const result = await queue(worker, { refresh: "now" }, { projectId });
       assert.equal(result.failure?.reason, reason);
@@ -995,10 +993,24 @@ test("a refused attempt leaves the active setup and a successful one asks the tr
   assert.equal(accepted.output.match(/Linear was asked/g)?.length, 1);
 });
 
+test("a second tracker of the list is asked instead of Linear", async () => {
+  const { file, run } = project("second-tracker");
+  withTracker(file, "folder:docs", "connector-second");
+  const output = await run();
+  assert.match(output, /Second was asked/);
+  assert.doesNotMatch(output, /Linear was asked/);
+});
+
 // A wrong organization or team would show only when the first ticket is started, and then the file was fixed for ever.
 test("the tracker is asked before the project opens, and a typo can be repaired until a ticket was started", async () => {
   const { projectId, file, write, run, refused } = project("tracked");
   const linear = (reference: string) => withTracker(file, reference);
+  withTracker(file, "linear:agent:0b1c:example", "connector-other");
+  const missing = await refused();
+  assert.match(missing, /no ticket tracker with the name connector-other/);
+  assert.doesNotMatch(missing, /was asked/);
+  assert.equal(await lifecycle(projectId), undefined);
+  write();
   linear("linear:example");
   assert.match(await refused(), /linear:agent:<organization ID>:<organization name>/);
   assert.equal(await lifecycle(projectId), undefined);
@@ -1160,6 +1172,7 @@ async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: Pr
     import { openRepositories } from "@acharapakha/factory-platform-db";
     import { intakeBindings } from "./src/bindings/intake.ts";
     import { projectSource } from "./src/bindings/project-source.ts";
+    import { oneTracker } from "./tests/fixtures/trackers.ts";
     import { itemSource } from "./tests/fixtures/items-service.ts";
     const { caller, projectId } = JSON.parse(process.argv[1]);
     const { FACTORY_APP_PASSWORD, POSTGRES_PORT, PGDATABASE } = process.env;
@@ -1170,7 +1183,7 @@ async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: Pr
     const { reader } = await itemSource(projectId);
     let reads = 0;
     let closed = 0;
-    const source = await projectSource(({ connectorInstanceId, allowedTeamIds: [teamId] }) => ({
+    const source = await projectSource(oneTracker(({ connectorInstanceId, allowedTeamIds: [teamId] }) => ({
       async dispose() { closed++; },
       async getIssue(ref) {
         if (reads++ === 0) {
@@ -1183,7 +1196,7 @@ async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: Pr
         const own = { teamId, state: { ...state, teamId }, authorship: { ...authorship, connectorInstanceId } };
         return { ok: true, value: { ...value, ...own } };
       },
-    }), db, { FACTORY_INSTANCE_ID: "local" });
+    })), db, { FACTORY_INSTANCE_ID: "local" });
     const submit = new Map(intakeBindings({ db, servingBuild: "test", source, ready: () => true })).get("SubmitIntake");
     const start = (commandId) =>
       submit(
@@ -1250,6 +1263,7 @@ test("a stop overtakes a tracker read, refuses a ticket that started first, and 
       import { existsSync, rmSync } from "node:fs";
       import { setTimeout as pause } from "node:timers/promises";
       import { openItems } from "./src/bindings/items.ts";
+      import { unusedTracker } from "./tests/fixtures/trackers.ts";
       import { ownerLogin } from "./src/bindings/project-operator.ts";
       import { projectReadiness } from "./src/bindings/readiness.ts";
       import { projectCommand } from "./src/bindings/projects.ts";
@@ -1257,7 +1271,7 @@ test("a stop overtakes a tracker read, refuses a ticket that started first, and 
       const [variant, commandId, cancel] = process.argv.slice(1);
       const projectId = env.FACTORY_PROJECTS;
       const owner = await ownerLogin(env);
-      const items = await openItems(env, () => { throw new Error("no tracker"); }, { approvalCode: true }, projectReadiness(env));
+      const items = await openItems(env, unusedTracker, { approvalCode: true }, projectReadiness(env));
       const call = (name, body) => new Map(items.bindings).get(name)(owner, body, { projectId });
       const row = async () => (await call("ListInstanceProjects")).projects[0];
       try {
@@ -1347,12 +1361,13 @@ test("a change is taken in once, whatever was stored before the answer was lost"
   const sendAll = async (together: boolean, commands: Command[]) => {
     const code = `
       import { openItems } from "./src/bindings/items.ts";
+      import { unusedTracker } from "./tests/fixtures/trackers.ts";
       import { ownerLogin } from "./src/bindings/project-operator.ts";
       import { projectReadiness } from "./src/bindings/readiness.ts";
       const env = process.env;
       const projectId = env.FACTORY_PROJECTS;
       const owner = await ownerLogin(env);
-      const items = await openItems(env, () => { throw new Error("no tracker"); }, { approvalCode: true }, projectReadiness(env));
+      const items = await openItems(env, unusedTracker, { approvalCode: true }, projectReadiness(env));
       const call = (name, body, id = projectId) => new Map(items.bindings).get(name)(owner, body, { projectId: id });
       try {
         const { together, commands } = JSON.parse(process.argv[1]);
@@ -2010,6 +2025,7 @@ for (const [writer, reviewer, type, second] of [
       import assert from "node:assert/strict";
       import { liveAnswers } from "@acharapakha/factory-features/session/activities/host";
       import { openItems } from "./src/bindings/items.ts";
+      import { oneTracker } from "./tests/fixtures/trackers.ts";
       import { projectReadiness } from "./src/bindings/readiness.ts";
       import { startRunnerAnswers } from "./src/bindings/runner.ts";
       import { itemSource } from "./tests/fixtures/items-service.ts";
@@ -2017,13 +2033,13 @@ for (const [writer, reviewer, type, second] of [
       const { reader } = await itemSource(projectId);
       let now = 0;
       const readiness = projectReadiness(process.env);
-      const items = await openItems(process.env, ({ connectorInstanceId, allowedTeamIds: [teamId] }) => ({
+      const items = await openItems(process.env, oneTracker(({ connectorInstanceId, allowedTeamIds: [teamId] }) => ({
         async getIssue(ref) {
           const { value } = await reader.getIssue(ref);
           const { state, authorship } = value;
           return { ok: true, value: { ...value, teamId, state: { ...state, teamId }, authorship: { ...authorship, connectorInstanceId } } };
         }
-      }), { approvalCode: true }, readiness, () => now);
+      })), { approvalCode: true }, readiness, () => now);
       const server = await startRunnerAnswers(process.env, readiness, items.checked);
       const live = liveAnswers({ projectId, key: "k".repeat(43), url: server.url });
       const [, submit] = items.bindings.find(([name]) => name === "SubmitIntake");
@@ -2110,10 +2126,11 @@ test("a chat reads with a login that was made after the service started", async 
     import assert from "node:assert/strict";
     import { copyFileSync } from "node:fs";
     import { openItems } from "./src/bindings/items.ts";
+    import { unusedTracker } from "./tests/fixtures/trackers.ts";
     import { logins } from "./src/bindings/logins.ts";
     import { projectReadiness } from "./src/bindings/readiness.ts";
     const [projectId, store] = process.argv.slice(1);
-    const items = await openItems(process.env, () => { throw new Error("no tracker"); }, { approvalCode: true }, projectReadiness(process.env));
+    const items = await openItems(process.env, unusedTracker, { approvalCode: true }, projectReadiness(process.env));
     try {
       copyFileSync(store, process.env.FACTORY_LOGIN_ROOT + "/logins");
       const token = (await logins.create("chats", undefined, undefined, true))();
