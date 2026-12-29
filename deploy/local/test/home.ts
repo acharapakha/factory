@@ -81,6 +81,7 @@ export function recoveryHome(t: TestContext, config = stackConfig()) {
   ])
     copyFileSync(join(import.meta.dirname, "..", name), file(`deploy/local/${name}`));
   for (const path of [
+    "apps/api/src/bindings/code-hosts.ts",
     "apps/api/src/bindings/incident-case.ts",
     "apps/api/src/bindings/project-requests.ts",
     "packages/connectors",

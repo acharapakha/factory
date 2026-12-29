@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { LoginError } from "@acharapakha/factory-connectors/client-auth-file";
-import { githubCodeHost, type MergeRule } from "@acharapakha/factory-connectors/github";
+import type { MergeRule } from "@acharapakha/factory-connectors/github";
 import { agyRuntime } from "@acharapakha/factory-connectors/runtime-agy";
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
@@ -11,7 +11,6 @@ import { type Digest, type ProjectConfiguration, validateDigest, validateId } fr
 import {
   checkWorkType,
   choosesModels,
-  githubRepository,
   machineDefaults,
   type Packs,
   ProgramFailure,
@@ -34,6 +33,14 @@ import { ensureProjectNamespace } from "@acharapakha/factory-platform/temporal";
 import { ProvisionError } from "@acharapakha/factory-platform-db";
 import { openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import { Connection } from "@temporalio/client";
+import {
+  type CodeHostEntry,
+  CodeHostProblem,
+  chooseCodeHost,
+  codeHostNamed,
+  codeHosts,
+  noCodeHost,
+} from "./code-hosts.ts";
 import { StartError } from "./database.ts";
 import { operatorError } from "./logins.ts";
 import { changeSetting } from "./project-add.ts";
@@ -72,23 +79,15 @@ async function dataRoot(env: Env): Promise<string> {
   return path;
 }
 
-type Repository = NonNullable<ReturnType<typeof githubRepository>>;
-function github(stored: Parameters<typeof githubRepository>[0]): Repository {
-  const found = githubRepository(stored);
-  if (!found)
-    throw new SetupProblem(
-      "A repository needs codeHostInstanceId github:gh:<hostname>:<account> and externalRepoId <owner>:<name>.",
-    );
-  return found;
-}
+type ChosenCodeHost = ReturnType<typeof chooseCodeHost>;
 
-async function copyFromGitHub({ hostname, account, repo }: Repository, branch: string, path: string) {
-  const host = githubCodeHost({ gh: { hostname, account, allowedRepos: [repo] } });
+async function copyFromCodeHost({ repo, open }: ChosenCodeHost, branch: string, path: string) {
+  const host = open();
   try {
     const copied = await host.mirrorRepository({ repo, branch, path });
     if (!copied.ok) throw new Error(copied.error.kind);
   } finally {
-    await host.dispose();
+    await host.dispose?.();
   }
 }
 
@@ -96,8 +95,8 @@ async function copyFromGitHub({ hostname, account, repo }: Repository, branch: s
  * Says how a change gets merged and what the target branch lacks. It only informs. GitHub alone can still refuse a
  * merge after the factory's last look at the checks.
  */
-async function mergeRuleOnGitHub({ hostname, account, repo }: Repository, branch: string): Promise<string | undefined> {
-  const host = githubCodeHost({ gh: { hostname, account, allowedRepos: [repo] } });
+async function mergeRuleOnCodeHost({ repo, open }: ChosenCodeHost, branch: string): Promise<string | undefined> {
+  const host = open();
   try {
     const read = await host.mergeRule(repo, branch);
     if (!read.ok) return mergeRules.unreadable;
@@ -110,7 +109,7 @@ async function mergeRuleOnGitHub({ hostname, account, repo }: Repository, branch
     if (!rule.requiresChecks) return `${merged} ${mergeRules.noChecks}`;
     return rule.requiresUpToDate ? merged : `${merged} ${mergeRules.notUpToDate}`;
   } finally {
-    await host.dispose();
+    await host.dispose?.();
   }
 }
 
@@ -218,6 +217,7 @@ function readProject(
   text: string,
   defaults: Defaults,
   { roles, workTypes }: Packs,
+  hosts: readonly CodeHostEntry[],
   trackers: readonly TrackerEntry[],
   env?: Env,
 ) {
@@ -244,11 +244,10 @@ function readProject(
   const { repos, connectors } = project.configuration;
   // All of them, also one that nothing uses yet: after the first ticket the setup can't be changed any more.
   for (const { port, connector } of connectors) {
-    if (port === "code-host" && connector !== "connector-github")
-      throw new SetupProblem(`The factory has no code host with the name ${connector}.`);
+    if (port === "code-host" && !codeHostNamed(hosts, connector)) throw new SetupProblem(noCodeHost(connector));
     if (port === "work-source" && !trackerNamed(trackers, connector)) throw new SetupProblem(noTracker(connector));
   }
-  for (const repo of repos) github(repo);
+  for (const repo of repos) chooseCodeHost(project.configuration, repo, hosts);
   const tracker = trackerOf(connectors, trackers);
   const readers = Object.entries(project.storedProfiles).map(([id, profile]) => {
     const known = programOf(profile.provider);
@@ -277,13 +276,18 @@ function readProject(
 /** The outside world of the command. A test replaces the parts it can't reach. */
 export interface Outside {
   namespace: typeof ensureNamespace;
-  copy: typeof copyFromGitHub;
-  mergeRule: typeof mergeRuleOnGitHub;
+  copy: typeof copyFromCodeHost;
+  mergeRule: typeof mergeRuleOnCodeHost;
+  codeHosts: readonly CodeHostEntry[];
   trackers: readonly TrackerEntry[];
   skills: typeof listSkills;
 }
 
-async function setUp(file: string, env: Env, { namespace, copy, mergeRule, trackers, skills }: Outside) {
+async function setUp(
+  file: string,
+  env: Env,
+  { namespace, copy, mergeRule, codeHosts: hosts, trackers, skills }: Outside,
+) {
   const places = env.FACTORY_AGENT_PLACES;
   if (places !== undefined && (!/^[1-9]\d*$/.test(places) || Number(places) > 2_147_483_647))
     throw new SetupProblem("FACTORY_AGENT_PLACES must be a whole number from 1 to 2147483647.");
@@ -303,7 +307,14 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
   const { catalogue, presets, shippedPacks, ...packs } = await loadPacks();
   const machine = { image, dataRoot: folder };
   const pack = { common: packs.common, presets };
-  const { project, helpers, tracker, pins } = readProject(text, machineDefaults(machine, pack), packs, trackers, env);
+  const { project, helpers, tracker, pins } = readProject(
+    text,
+    machineDefaults(machine, pack),
+    packs,
+    hosts,
+    trackers,
+    env,
+  );
   // Only projects choosing another program need different defaults. These values identify stored snapshots.
   const used = usedProviders({ ...project.bindings, main: { chain: [project.profileId] } }, project.profiles);
   const defaults = machineDefaults({ ...machine, used }, pack);
@@ -329,7 +340,7 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
       },
       async copyRepository(projectId, repo, opened) {
         const path = repositoryPath(folder, projectId, repo.repoId);
-        const get = () => copy(github(repo), repo.baseRef, path);
+        const get = () => copy(chooseCodeHost(project.configuration, repo, hosts), repo.baseRef, path);
         await get().catch(async (cause) => {
           if (opened || !existsSync(path)) throw cause;
           // The file can name another repository now than the one that was copied, as long as no ticket has used the copy.
@@ -370,7 +381,7 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
     const kept = await setUpProject(input, host);
     const lacking = await Promise.all(
       project.configuration.repos.map((repo) =>
-        mergeRule(github(repo), repo.baseRef).catch(() => mergeRules.unreadable),
+        mergeRule(chooseCodeHost(project.configuration, repo, hosts), repo.baseRef).catch(() => mergeRules.unreadable),
       ),
     );
     notes.push(...[...new Set(lacking)].flatMap(listed));
@@ -505,7 +516,7 @@ function keptMessage(kept: readonly ReleaseChange[], image: string): string {
 }
 
 function stepAdvice({ step, cause }: SetupStepFailed) {
-  if (cause instanceof SetupProblem) return [cause.message];
+  if (cause instanceof SetupProblem || cause instanceof CodeHostProblem) return [cause.message];
   if (cause instanceof ProgramFailure) {
     const { provider, profileId } = cause;
     const program = titleOf(provider);
@@ -518,7 +529,12 @@ function stepAdvice({ step, cause }: SetupStepFailed) {
 }
 
 export function setupMessage(error: unknown): string {
-  if (error instanceof SetupProblem || error instanceof StartError || error instanceof DamagedPacks)
+  if (
+    error instanceof SetupProblem ||
+    error instanceof CodeHostProblem ||
+    error instanceof StartError ||
+    error instanceof DamagedPacks
+  )
     return error.message;
   if (error instanceof LoginError) return operatorError(error);
   if (error instanceof SetupRefused) {
@@ -566,6 +582,7 @@ export async function projectCommand(
       await readProjectFile(file),
       defaults,
       { common, roles, workTypes },
+      outside?.codeHosts ?? codeHosts,
       outside?.trackers ?? trackers(env),
     );
     checkWorkType(project.workType, workTypes);
@@ -573,8 +590,9 @@ export async function projectCommand(
   }
   const { projectId, kept, image, notes } = await setUp(file, env, {
     namespace: ensureNamespace,
-    copy: copyFromGitHub,
-    mergeRule: mergeRuleOnGitHub,
+    copy: copyFromCodeHost,
+    mergeRule: mergeRuleOnCodeHost,
+    codeHosts,
     trackers: trackers(env),
     skills: listSkills,
     ...outside,
