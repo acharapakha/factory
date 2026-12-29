@@ -650,6 +650,7 @@ export function affected(files: string[]) {
       );
     const match = /^package \(([^)]+)\) \/ /.exec(name);
     if (match) return full.some((dir) => dir.endsWith(`/${match[1]}`));
+    if (name === "typecheck") return full.length > 0;
     if (name.startsWith("launcher-tests (")) return names.has("launcher-tests");
     return long.includes(name.split(" ")[0] ?? "") ? names.has(name) : true;
   };

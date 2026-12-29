@@ -464,6 +464,12 @@ test("a proven push still needs every release package", (t) => {
   assert.equal(check("[]", "skipped").status, 1);
 });
 
+// Why: a failed type check in the full run would name every merge since the last one.
+test("only a change of a package can break the types", () => {
+  assert.equal(affected(["README.md"])("typecheck"), false);
+  for (const file of ["packages/ports/src/index.ts", "pnpm-lock.yaml"]) assert.ok(affected([file])("typecheck"), file);
+});
+
 // Why: an advisory can appear even when only documentation changed.
 test("audit follows the lockfile and its setup", () => {
   assert.equal(affected(["README.md"])("audit"), false);
