@@ -284,9 +284,14 @@ export async function probe(deps: BrokerDependencies, input: StepProbeRequest): 
   });
 }
 
-async function observeStep(deps: Probes, op: BrokerOperation, stepId: string, current: StepState) {
+async function observeStep(
+  deps: Probes,
+  op: BrokerOperation,
+  stepId: string,
+  current: StepState,
+  at = deps.clock.now(),
+) {
   // The whole read has to come after the settle time. What appears while it runs may be missing from it.
-  const at = deps.clock.now();
   const lastDispatchAt = required(current.lastDispatchAt, "missing_dispatch_time");
   const declaration = settleTime(deps, op, stepId, current);
   const settlesAt = absenceSettlesAt(declaration, lastDispatchAt);
@@ -351,6 +356,7 @@ async function checkRound(
 ): ReturnType<typeof checkStep> {
   const saved = receipt(op, stepId);
   if (saved.tag === "verified" || saved.tag === "abandoned") return { result: required(previous, "no_probe").result };
+  const startedAt = deps.clock.now();
   let queuedMerge: string | undefined;
   if (op.viaQueue && step(op, stepId).action === "merge") {
     const prNumber = required(op.verifiedPrNumber, "missing_pr_proof");
@@ -359,8 +365,6 @@ async function checkRound(
       return { result: { code: saved.tag === "proposed" ? "pending" : "queue_unsettled", retryable: true } };
     const { current } = queue.value;
     if (current.status === "merged") queuedMerge = current.mergeCommitSha;
-    if (op.queued && saved.tag === "proposed" && current.status === "not_queued")
-      return { result: { code: "queue_unsettled", retryable: true } };
   }
 
   const attempts = op.attempts.filter(({ request }) => request.stepId === stepId);
@@ -387,13 +391,16 @@ async function checkRound(
     (saved.tag === "denied" || (saved.tag === "needs_owner" && saved.invocation === "released")) &&
     saved.applied === "not_applied";
   const savedAbsence =
-    !queuedMerge && previousType === "probe_absent_authoritative" && (saved.tag === "proposed" || released);
+    !queuedMerge &&
+    !op.queued &&
+    previousType === "probe_absent_authoritative" &&
+    (saved.tag === "proposed" || released);
   if (!savedAbsence && saved.lastDispatchAt === undefined)
     return { result: { code: "step_not_dispatched", retryable: true } };
   const { observation, type } =
     previous && (previousType === "probe_present_matching" || savedAbsence)
       ? { observation: previous, type: previousType }
-      : await observeStep(deps, op, stepId, saved);
+      : await observeStep(deps, op, stepId, saved, startedAt);
 
   const needsQueueProof = saved.tag === "proposed" || released;
   if (queuedMerge || (needsQueueProof && type === "probe_present_matching")) {
