@@ -182,6 +182,7 @@ test("up refuses a changed release by name", (t) => {
     "packages/domain",
     "packages/features",
     "packages/ports",
+    "packages/platform/host-program",
     "packages/platform/temporal",
     "packages/platform/packs",
     "packages/platform/scan/src",

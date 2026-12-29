@@ -1,6 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { linearAgentCalls, linearAgentWorkSource } from "@acharapakha/factory-connectors/linear-agent";
+import {
+  linearAgentCalls,
+  linearAgentRequirements,
+  linearAgentWorkSource,
+} from "@acharapakha/factory-connectors/linear-agent";
 import { StartError } from "./database.ts";
 import type { TrackerEntry } from "./trackers.ts";
 
@@ -35,6 +39,7 @@ const reasons: Record<string, string> = {
 export const linearTracker = (env: NodeJS.ProcessEnv): TrackerEntry => ({
   id: "connector-linear",
   title: "Linear",
+  requirements: linearAgentRequirements,
   connect(quota) {
     const agent = linearAgentSettings(env);
     if (!agent) return () => undefined;

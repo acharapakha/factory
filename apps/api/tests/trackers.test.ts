@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -17,6 +17,38 @@ function answers(code: string, ...args: string[]) {
   });
   return JSON.parse(printed);
 }
+
+test("Linear discovers the installed plugin and honors its explicit setting", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "tracker-settings-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const bin = join(home, "bin");
+  mkdirSync(bin);
+  const claude = join(bin, "claude");
+  writeFileSync(claude, "", { mode: 0o700 });
+  const plugin = join(home, ".claude/plugins/synced/marketplace/plugin");
+  mkdirSync(join(plugin, ".claude-plugin"), { recursive: true });
+  writeFileSync(join(plugin, ".mcp.json"), '{"mcpServers":{"linear":{"url":"https://mcp.linear.app/mcp"}}}');
+  writeFileSync(join(plugin, ".claude-plugin/plugin.json"), '{"name":"plugin"}');
+
+  const found = answers(
+    `
+    import { trackers, trackerNamed } from "./src/bindings/trackers.ts";
+    const [, home, bin] = process.argv;
+    const env = { HOME: home, PATH: bin };
+    const entry = trackerNamed(trackers(env), "connector-linear");
+    console.log(JSON.stringify([
+      entry.requirements(env),
+      entry.requirements({ ...env, FACTORY_LINEAR_PLUGIN: "/chosen" }),
+    ]));
+  `,
+    home,
+    bin,
+  );
+  assert.deepEqual(found, [
+    { env: { FACTORY_CLAUDE_PROGRAM: claude, FACTORY_LINEAR_PLUGIN: plugin } },
+    { env: { FACTORY_CLAUDE_PROGRAM: claude, FACTORY_LINEAR_PLUGIN: "/chosen" } },
+  ]);
+});
 
 // Linear stands first and would open for any name, so a wrong choice shows.
 const list = `
