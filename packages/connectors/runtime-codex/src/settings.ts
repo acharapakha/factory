@@ -19,7 +19,7 @@ import {
 } from "@acharapakha/factory-platform/host-program";
 
 /** Changes when this connector starts or reads the program differently. */
-export const ADAPTER_VERSION = "codex-host-5";
+export const ADAPTER_VERSION = "codex-host-6";
 
 /** The program has two more. One hands work to other agents, the other goes on for a day: neither is supported. */
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
@@ -30,7 +30,10 @@ const SERVER_START_SECONDS = 30;
 /** The only way the program takes a token for a tool server without having it in its arguments. */
 const TOKEN_VARIABLE = "FACTORY_RUN_TOKEN";
 
-/** What the program does beside a turn: a server that stays, updates of itself, reports and a record. No start has it. */
+/**
+ * What the program does beside a turn: a server that stays, updates of itself, reports and a list of prompts.
+ * No start has it.
+ */
 const BACKGROUND_FEATURES = ["daemon_auto_start", "daemon_updates"] as const;
 const BACKGROUND_SETTINGS = [
   "analytics.enabled=false",
@@ -136,11 +139,10 @@ interface Files {
   readonly instructions: string;
 }
 
-function closedTurnArguments(profile: Profile, files: Files): readonly string[] {
+function closedTurnArguments(profile: Profile, files: Files, kind: readonly string[]): readonly string[] {
   return [
     ...["exec", "--json", "--strict-config", "--ignore-user-config", "--ignore-rules"],
-    // Nothing continues a session, so the program keeps no record of it.
-    ...["--skip-git-repo-check", "--no-subagents", "--ephemeral"],
+    ...["--skip-git-repo-check", ...kind],
     ...["--model", profile.model],
     ...setting("model_reasoning_effort", JSON.stringify(profile.effort)),
     ...CLOSED_ARGUMENTS,
@@ -149,22 +151,28 @@ function closedTurnArguments(profile: Profile, files: Files): readonly string[] 
   ];
 }
 
-/** The last argument says that the task comes on standard input. */
+/**
+ * The last argument says that the task comes on standard input. The program keeps a record of the thread, so that a
+ * later turn can continue it. A resumed thread refuses `--no-subagents` and keeps that choice from its first turn.
+ */
 export function programArguments(
   profile: Profile,
   files: Files,
   urls: ServerUrls,
   tools: readonly string[],
+  resumed?: string,
 ): readonly string[] {
   return [
-    ...closedTurnArguments(profile, files),
+    ...closedTurnArguments(profile, files, resumed === undefined ? ["--no-subagents"] : []),
     ...SERVERS.flatMap((name) => serverSetting(name, urls[name], tools)),
+    ...(resumed === undefined ? [] : ["resume", resumed]),
     "-",
   ];
 }
 
 export const questionArguments = (profile: Profile, files: Files): readonly string[] => [
-  ...closedTurnArguments(profile, files),
+  // Nothing continues a question, so the program keeps no record of it.
+  ...closedTurnArguments(profile, files, ["--no-subagents", "--ephemeral"]),
   "--disable",
   "code_mode_host",
   "-",
@@ -174,10 +182,12 @@ export const questionArguments = (profile: Profile, files: Files): readonly stri
 export function settingsDigest({ profile, tools }: Settings, catalogue: Digest): Digest {
   const sorted = [...tools].sort();
   const files = { catalogue: "<catalogue>", instructions: "<instructions>" };
+  const urls = { factory: "<factory>", sandbox: "<sandbox>" };
   return digest({
     adapter: ADAPTER_VERSION,
     quota: [...quotaArguments("<poll>")],
-    arguments: [...programArguments(profile, files, { factory: "<factory>", sandbox: "<sandbox>" }, sorted)],
+    arguments: [...programArguments(profile, files, urls, sorted)],
+    resume: [...programArguments(profile, files, urls, sorted, "<thread>")],
     environment: { ...FIXED, TMPDIR: "<run>", [TOKEN_VARIABLE]: "<token>" },
     inherited: [...INHERITED],
     catalogue,

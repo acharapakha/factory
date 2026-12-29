@@ -1,8 +1,10 @@
 // Codex on the host: the program that is installed and logged in on this machine, started with its own tools off
 // so that it acts only through the factory's tool servers.
 
+import { isDeepStrictEqual } from "node:util";
 import type {
   AssignmentId,
+  Digest,
   Fence,
   Id,
   Labels,
@@ -12,6 +14,7 @@ import type {
   SessionProbeRequest,
   SessionProbeResult,
 } from "@acharapakha/factory-contracts";
+import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import {
   checkUrls,
   faultsOf,
@@ -25,14 +28,16 @@ import {
   type ProviderConnector,
   RuntimeFault,
   type RuntimeValues,
+  type SessionHandle,
   type SessionProfile,
+  type SessionSpec,
   type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { readModels } from "./models.ts";
 import { confirmProgram, type Program, programReader, quotaHome, reviewerProgram } from "./program.ts";
 import { askCodex } from "./question.ts";
 import { readQuota } from "./quota.ts";
-import { openSession } from "./session.ts";
+import { openSession, type Thread } from "./session.ts";
 import { ADAPTER_VERSION, EFFORTS } from "./settings.ts";
 
 const faults = faultsOf(RuntimeFault);
@@ -47,6 +52,18 @@ const QUOTA_TIMEOUT_MS = 60_000;
  */
 const QUIET_MS = 30 * 60_000;
 
+/** Everything a resume must share with the turn that opened the thread. */
+export interface CodexSessionRef {
+  readonly nativeSessionId: string;
+  readonly project: ProjectId;
+  readonly assignment: AssignmentId;
+  /** A thread keeps the rules it began with. Other rules need a new one. */
+  readonly promptDigest: Digest;
+  readonly cliVersion: string;
+  readonly cliDigest: Digest;
+  readonly configDigest: Digest;
+}
+
 export interface CodexValues extends RuntimeValues {
   readonly project: ProjectId;
   readonly assignment: AssignmentId;
@@ -56,9 +73,10 @@ export interface CodexValues extends RuntimeValues {
   readonly requestIdentity: RequestIdentity;
   readonly account: Id;
   readonly quota: QuotaObservation;
-  readonly capabilities: { readonly runsOn: "host"; readonly resume: false };
+  readonly capabilities: { readonly runsOn: "host"; readonly resume: true };
   readonly probeInput: SessionProbeRequest;
   readonly probeResult: SessionProbeResult;
+  readonly sessionRef: CodexSessionRef;
 }
 
 export interface CodexRuntimeOptions {
@@ -89,6 +107,8 @@ export interface CodexRuntime extends WorkerRuntime<CodexValues> {
   pins(signal?: AbortSignal): Promise<CodexPins>;
   /** Reads the installed program's plan. The host supplies the opaque reference for its login. */
   pollQuota(account: Id): Promise<QuotaObservation>;
+  /** The reference that continues a thread this runtime saw start. It refuses any other ID. */
+  sessionRef(nativeSessionId: string): CodexSessionRef;
 }
 
 export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
@@ -104,12 +124,65 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
     configDigest,
     expectedTools: [...tools],
   });
+  const started = new Map<string, { readonly ref: CodexSessionRef; readonly thread: Thread }>();
+
+  const refOf = (nativeSessionId: string, spec: SessionSpec<CodexValues>, program: Program): CodexSessionRef => ({
+    nativeSessionId,
+    project: spec.project,
+    assignment: spec.assignment,
+    promptDigest: digestBytes(Buffer.from(spec.prompt)),
+    cliVersion: program.version,
+    cliDigest: program.digest,
+    configDigest: program.configDigest,
+  });
+
+  const knownThread = (nativeSessionId: string) => {
+    const known = started.get(nativeSessionId);
+    if (known === undefined) throw new HostProblem("fatal", "session_unknown");
+    return known;
+  };
+
+  const prepare = async (
+    thread: Thread,
+    given: SessionSpec<CodexValues>,
+    expected?: Program,
+  ): Promise<SessionHandle<CodexValues>> => {
+    // The caller keeps its object, so the turn works on a copy.
+    const spec = structuredClone(given);
+    if (spec.profile.model !== profile.model || spec.profile.effort !== profile.effort)
+      throw new HostProblem("fatal", "profile_mismatch");
+    if (spec.prompt.trim() === "") throw new HostProblem("fatal", "prompt_missing");
+    const own = spec.tools ?? tools;
+    if (own.length === 0 || !own.every((tool) => tools.includes(tool)))
+      throw new HostProblem("fatal", "tools_mismatch");
+    const urls: ServerUrls = { factory: spec.gatewayUrl, sandbox: spec.workspaceToolsUrl };
+    checkUrls(urls);
+    const program = expected ?? (await readProgram());
+    return faults.handle(
+      openSession<CodexValues>({
+        thread,
+        profile,
+        tools: own,
+        program,
+        readProgram,
+        runDir: spec.runDir,
+        rules: spec.prompt,
+        urls,
+        token: (signal) => faults.inward(() => receiveToken(runToken(spec.fence, signal), signal)),
+        onStarted: (id) => started.set(id, { ref: refOf(id, spec, program), thread }),
+        forget: () => {
+          if (thread.id !== undefined) started.delete(thread.id);
+        },
+      }),
+    );
+  };
 
   return {
     provider: "codex",
     quietMs: QUIET_MS,
-    capabilities: () => ({ runsOn: "host", resume: false }),
+    capabilities: () => ({ runsOn: "host", resume: true }),
     pins: (signal) => faults.outward(async () => pinsOf(await readProgram(signal))),
+    sessionRef: (id) => faults.outward(() => ({ ...knownThread(id).ref })),
     health: async () => {
       try {
         await readProgram();
@@ -118,35 +191,15 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
         return { status: "unavailable", checkId: "codex.program_missing" };
       }
     },
-    start: (given) =>
+    start: (spec) => faults.outward(() => prepare({ used: {} }, spec)),
+    resume: (ref, spec) =>
       faults.outward(async () => {
-        // The caller keeps its object, so the turn works on a copy.
-        const spec = structuredClone(given);
-        if (spec.profile.model !== profile.model || spec.profile.effort !== profile.effort)
-          throw new HostProblem("fatal", "profile_mismatch");
-        if (spec.prompt.trim() === "") throw new HostProblem("fatal", "prompt_missing");
-        const own = spec.tools ?? tools;
-        if (own.length === 0 || !own.every((tool) => tools.includes(tool)))
-          throw new HostProblem("fatal", "tools_mismatch");
-        const urls: ServerUrls = { factory: spec.gatewayUrl, sandbox: spec.workspaceToolsUrl };
-        checkUrls(urls);
+        const { ref: known, thread } = knownThread(ref.nativeSessionId);
         const program = await readProgram();
-        return faults.handle(
-          openSession<CodexValues>({
-            profile,
-            tools: own,
-            program,
-            readProgram,
-            runDir: spec.runDir,
-            rules: spec.prompt,
-            urls,
-            token: (signal) => faults.inward(() => receiveToken(runToken(spec.fence, signal), signal)),
-          }),
-        );
+        if (!isDeepStrictEqual(ref, known) || !isDeepStrictEqual(refOf(known.nativeSessionId, spec, program), known))
+          throw new HostProblem("fatal", "session_changed");
+        return prepare(thread, spec, program);
       }),
-    resume: async () => {
-      throw new RuntimeFault("fatal", "resume_unsupported");
-    },
     pollQuota: (account) =>
       faults.outward(() =>
         readQuota(account, askTimeoutMs, async (signal) => {

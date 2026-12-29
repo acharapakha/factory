@@ -14,8 +14,12 @@ const leaks = (name: string): boolean => control.leaks.includes(name);
 const env = process.env;
 
 const write = (text: string | Uint8Array) => new Promise<void>((done) => process.stdout.write(text, () => done()));
-const line = (value: object) =>
-  write(`${JSON.stringify(value).replaceAll("{{session}}", "01a2b44f-0000-7000-8000-00000000000a")}\n`);
+const resumed = args.includes("resume") ? args[args.indexOf("resume") + 1] : undefined;
+const session =
+  control.scenario === "wrong_session"
+    ? "01a2b44f-0000-7000-8000-00000000000b"
+    : (resumed ?? "01a2b44f-0000-7000-8000-00000000000a");
+const line = (value: object) => write(`${JSON.stringify(value).replaceAll("{{session}}", session)}\n`);
 const read = (path: string): string => (existsSync(path) ? readFileSync(path, "utf8") : "");
 const hold = async () => {
   await delay(60_000);
@@ -46,7 +50,7 @@ async function play(): Promise<number> {
     await frames(list);
     return list.at(-1)?.type === "turn.completed" ? 0 : 1;
   }
-  const start = [{ type: "thread.started", thread_id: "{{session}}" }, { type: "turn.started" }];
+  const start = [{ type: "thread.started", thread_id: session }, { type: "turn.started" }];
   const said = (words: string) => ({
     type: "item.completed",
     item: { id: "item_9", type: "agent_message", text: words },
@@ -54,7 +58,10 @@ async function play(): Promise<number> {
   const item = { id: "item_1", type: "mcp_tool_call", server: "sandbox", tool: "read_file" };
   const call = { type: "item.started", item: { ...item, status: "in_progress" } };
   const answer = { type: "item.completed", item: { ...item, status: "completed" } };
-  const result = { type: "turn.completed", usage: { input_tokens: 5, cached_input_tokens: 2, output_tokens: 3 } };
+  // The real program counts the tokens of the whole thread. A resumed one had one such turn before.
+  const turns = resumed === undefined ? 1 : 2;
+  const usage = { input_tokens: 5 * turns, cached_input_tokens: 2 * turns, output_tokens: 3 * turns };
+  const result = { type: "turn.completed", usage };
   const complete = [...start, said("h\u00e9llo \u{1f642}"), call, answer, result];
   switch (scenario) {
     case "reasoning": {
@@ -64,7 +71,11 @@ async function play(): Promise<number> {
       return 0;
     }
     case "completed":
+    case "wrong_session":
       await frames(complete);
+      return 0;
+    case "invalid_session":
+      await line({ type: "thread.started", thread_id: "--last" });
       return 0;
     case "completed_split":
       for (const frame of complete)
