@@ -147,7 +147,10 @@ export function freshStarts(host: SessionHostOptions) {
         )
         .catch(() => undefined);
     const result = await run(argv, patch);
-    if (result?.kind === "exited" && !result.outOfMemory && result.exitCode === 0) return true;
+    if (result?.kind === "exited" && !result.outOfMemory && result.exitCode === 0) {
+      report("The earlier change was applied");
+      return true;
+    }
     report("progress_apply_failed");
     report(`The earlier change was not applied: ${reasonOf(result)}`);
     // Git can fail while it writes. A refused provision exhausts recovery, so prove a clean start first.
@@ -169,7 +172,6 @@ export function freshStarts(host: SessionHostOptions) {
   async function goOn(writer: Sandbox, revision: string, diffDigest: Digest) {
     const patch = await host.reproduction?.read(diffDigest);
     if (!patch || !(await apply(writer, revision, patch, ["sh", "-c", merge]))) return;
-    report("The earlier change was applied");
     return "This ticket was tried before. The change was finished, but it clashed with the target branch, which had moved. It is in /workspace as uncommitted changes. Files that `git status` shows as unmerged hold conflict markers: keep what both sides meant. Check the change against the ticket and commit what is good.";
   }
 
