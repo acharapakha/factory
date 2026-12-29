@@ -38,27 +38,30 @@ export interface SettingsHost {
   /** The reserved project, which holds the machine layers. Without it, a stored machine layer is refused. */
   readonly instance?: ProjectContext;
   readonly machineId: string;
-  /** The loaded work types. They say which role works in a stage. */
+  /** The loaded work types. They say which role works in a stage and when its agent checks in. */
   readonly workTypes: readonly WorkTypePackEntry[];
   readonly defaults: Defaults;
 }
 type Identity = Pick<SnapshotPlacement, "workflowId" | "effectSeq">;
 
-/** Every layer below the project that can hold a setting for this request. Leaving one out would ignore its denies. */
-async function subjectsOf({ context, workTypes }: SettingsHost, { scope, applyPoint }: SettingsSnapshotRequest) {
+/**
+ * Every layer below the project that can hold a setting for this request, and the binding of its stage. Leaving a layer
+ * out would ignore its denies.
+ */
+async function placeOf({ context, workTypes }: SettingsHost, { scope, applyPoint }: SettingsSnapshotRequest) {
   const { itemId, traversalId, sessionId: session } = scope;
-  if (!itemId) return { session };
+  if (!itemId) return { subjects: { session } };
   const item = await readItem(context, itemId);
   const stage = traversalId === undefined ? item?.route.at(-1) : item?.route.find((r) => r.traversalId === traversalId);
   // A stage is prepared before the item enters it. Nothing else may run without the settings of its stage.
   if (!stage && applyPoint !== "next_stage") refuse("The item isn't in this stage, so its settings are unknown");
   const work_type = item?.workType ?? undefined;
-  if (!stage) return { work_type, session };
+  if (!stage) return { subjects: { work_type, session } };
   const binding = workTypes
     .find(({ definition }) => definition.typeId === work_type)
     ?.stageBindings.find(({ stageId }) => stageId === stage.stageId);
   if (!binding) refuse(`The loaded packs name no role for stage ${stage.stageId}`);
-  return { work_type, role: binding.primaryRole, stage: stage.stageId, session };
+  return { subjects: { work_type, role: binding.primaryRole, stage: stage.stageId, session }, binding };
 }
 
 /** Resolve and store the settings in force. The same identity and request give the stored snapshot again. */
@@ -72,6 +75,9 @@ export async function takeSnapshot(host: SettingsHost, identity: Identity, reque
     const machine = instance ? await readSettingsLayer(instance, { layer: "machine", subjectId: machineId }) : null;
     // A service can't open the reserved project. Setup left a copy of the owner's layer in this one.
     const user = (await readProjectSetup(context))?.ownerLayer;
+    const { subjects, binding } = await placeOf(host, input);
+    // The assembly of a session adds the skills and tools of its stage itself, so the settings leave them out.
+    const activeStage = binding && { ...binding, skills: [], tools: [] };
     return await settingsSnapshot(context, {
       ...identity,
       machineId,
@@ -79,9 +85,9 @@ export async function takeSnapshot(host: SettingsHost, identity: Identity, reque
       provenanceRef: "settings",
       labels: { sensitive: false, untrusted: false, sSources: [], uSources: [] },
       ...(machine !== undefined && { machine }),
-      subjects: await subjectsOf(host, input),
+      subjects,
       ...(user && { user }),
-      defaults,
+      defaults: activeStage ? { ...defaults, pack: { ...defaults.pack, activeStage } } : defaults,
     }).run(input);
   } catch (error) {
     if (error instanceof StorageError && error.final) refuse(error.message, error.code);

@@ -111,6 +111,7 @@ test("the API gets only its own secrets while project setup keeps the operator l
     FACTORY_API_HOST: "127.0.0.1",
     FACTORY_API_PORT: "8090",
     FACTORY_MCP_PORT: "8091",
+    FACTORY_OWN_ROOT: join(home, "own"),
     FACTORY_RUNNER_PORT: "8092",
     FACTORY_TRACKER_STATUS: "[]",
     FACTORY_APPROVAL_CODE: "false",

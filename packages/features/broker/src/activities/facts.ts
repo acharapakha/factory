@@ -25,7 +25,7 @@ import {
 } from "@acharapakha/factory-ports/code-host";
 import { isOperation, matchesPlan } from "../stored-operation.ts";
 import { Refusal, required } from "./records.ts";
-import type { BrokerDependencies, BrokerOperation, ShipSource, Snapshot } from "./types.ts";
+import type { BrokerDependencies, BrokerOperation, DispatchSnapshot, ShipSource, Snapshot } from "./types.ts";
 
 function json(value: unknown): value is JsonValue {
   return (
@@ -167,14 +167,14 @@ export function laggingBase({ action, live }: Snapshot, { previousBaseSha, baseR
  * reason to refuse. Who sees the repository may stay unknown as it was when the owner approved. The jobs may be
  * unknown for a lasting reason. Whether that is still what the owner approved is decided with the other changes.
  */
-export function unread(current: Snapshot, planned: Snapshot, { source, viaQueue }: BrokerOperation) {
+export function unread(current: DispatchSnapshot, planned: Snapshot, { source, viaQueue }: BrokerOperation) {
   const { live, action } = current;
   if (!live || laggingHead(current) || (!viaQueue && laggingBase(current, source))) return true;
   const { repo_visibility, ref_state, headIncludesBase, pr_state, checks_on_head } = live;
   const needed = [
     repo_visibility,
     ref_state,
-    ...(viaQueue ? [] : [headIncludesBase]),
+    ...(viaQueue || current.queuePushBase !== undefined ? [] : [headIncludesBase]),
     pr_state,
     ...(action === "merge" ? [checks_on_head] : []),
   ];

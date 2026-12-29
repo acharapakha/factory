@@ -49,9 +49,10 @@ export function selectLabeledWorkType(
     return err("conflicting_work_types" as const);
   if (matches.length === 1) {
     if (isReadOnlyWorkType(chosen)) return ok(chosen);
+    const kind = kindOfWork(chosen);
+    if (kind.ok && kind.value.variant === "report") return ok(chosen);
     const stages = new Set(chosen.definition.stages.map(({ stageId }) => stageId));
-    if (kindOfWork(chosen).ok && project.definition.stages.every(({ stageId }) => stages.has(stageId)))
-      return ok(chosen);
+    if (kind.ok && project.definition.stages.every(({ stageId }) => stages.has(stageId))) return ok(chosen);
   }
   return err("work_type_not_allowed" as const);
 }

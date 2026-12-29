@@ -15,10 +15,12 @@ import { joinLabels, matchProtected, outsideScope, STORED_DATA } from "@acharapa
 import {
   baseMoved,
   type CodeHost,
+  type CodeHostLiveFacts,
   type CodeHostRepo,
   type CodeHostResult,
   type CodeHostUnknownFact,
   host_unreadable,
+  unknownForNow,
   unreadForNow,
 } from "@acharapakha/factory-ports/code-host";
 import { fingerprint, isJson } from "./identity.ts";
@@ -27,6 +29,7 @@ import { matchMerge, matchPlan, stepProblem } from "./plan.ts";
 import type { AssessmentFacts, GateInputs, ShipSnapshot } from "./types.ts";
 
 export type GateHost = Pick<CodeHost, "liveFacts"> & {
+  includesCommit?(repo: CodeHostRepo, branch: string, base: string, head: string): Promise<boolean | null>;
   prStatus?(
     repo: CodeHostRepo,
     number: number,
@@ -47,6 +50,7 @@ export type GateHost = Pick<CodeHost, "liveFacts"> & {
   ): Promise<
     CodeHostResult<{
       readonly requiresMergeQueue: boolean | CodeHostUnknownFact;
+      readonly requiresUpToDate?: boolean | null;
       readonly requiredApprovals?: number | CodeHostUnknownFact;
       readonly requiresCodeOwnerReview?: boolean | CodeHostUnknownFact;
       readonly requiresConversationResolution?: boolean | CodeHostUnknownFact;
@@ -73,6 +77,39 @@ export function unknownLabels(source: string): Labels {
 }
 
 type Observation = "before_push" | "before_merge" | "diagnosis";
+
+async function queueTestsAdvancedBase(
+  host: GateHost,
+  source: NonNullable<GateInputs["source"]>,
+  live: CodeHostLiveFacts,
+) {
+  const { base_ref: base } = live;
+  const { repo, baseBranch, baseRevision, openPr, headRevision, expectedOldRevision } = source;
+  if (base.status !== "known" || base.state !== "present" || !host.mergeRule || !host.includesCommit) return false;
+  const rule = await host.mergeRule(repo, baseBranch);
+  const queue = rule.ok && rule.value.requiresMergeQueue;
+  if ((!rule.ok && unreadForNow(rule, [])) || (typeof queue === "object" && unknownForNow(queue)))
+    throw new host_unreadable("The target branch rules can't be read now");
+  if (queue !== true) return false;
+  const includesBase = await host.includesCommit(repo, baseBranch, baseRevision, base.sha);
+  if (includesBase === null) throw new host_unreadable("The target branch ancestry can't be read now");
+  if (!includesBase) return false;
+  // Only an already published pull request can report whether this exact head clashes.
+  if (openPr === null || expectedOldRevision !== headRevision) return true;
+  if (!host.prStatus) return false;
+  const pr = await host.prStatus(repo, openPr);
+  if (
+    (!pr.ok && unreadForNow(pr, [])) ||
+    (pr.ok && pr.value.state === "open" && pr.value.mergeability === "calculating")
+  )
+    throw new host_unreadable("The pull request mergeability can't be read now");
+  return (
+    pr.ok &&
+    pr.value.state === "open" &&
+    pr.value.headSha === headRevision &&
+    (pr.value.mergeability === "behind" || pr.value.mergeability === "mergeable" || pr.value.mergeability === "blocked")
+  );
+}
 
 async function observe(
   host: GateHost,
@@ -108,6 +145,7 @@ async function observe(
     unreadForNow(live, [
       ...(moved ? [] : (["headIncludesBase"] as const)),
       "ref_state",
+      "base_ref",
       ...(diagnosis && !moved ? (["checks_on_head"] as const) : []),
     ])
   )
@@ -135,15 +173,20 @@ async function observe(
     canDefer &&
     (mode === "before_merge" ? overall !== "green" : overall === "none" && expectedOldRevision !== headRevision);
   const status = deferred ? "deferred" : overall === "none" ? "missing" : states[overall];
+  const branchHead = ref.state === "present" ? ref.sha : null;
+  const expectedHead = atHead ? headRevision : expectedOldRevision;
+  const queueTestsHead =
+    !diagnosis && moved && branchHead === expectedHead && (await queueTestsAdvancedBase(host, source, live.value));
   return {
     branch: {
       status: "observed",
-      branchHead: ref.state === "present" ? ref.sha : null,
+      branchHead,
       expectation:
         mode === "before_push"
           ? { kind: "before_push", expectedOldRevision }
           : { kind: diagnosis ? "at_head" : "before_merge" },
       headIncludesBase: !moved && ancestry.status === "known" && ancestry.includesBase,
+      ...(queueTestsHead && { queueTestsAdvancedBase: true as const }),
     },
     ci: { status },
   };

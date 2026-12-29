@@ -446,6 +446,7 @@ const changeKind = (typeId: string, gates: readonly string[] = []) => ({
     edges: [],
     requiredOutputs: [],
     humanCheckpoints: [],
+    permittedEffectClasses: [],
     completionPredicates: [],
     terminationOutcomes: [],
   },
@@ -457,7 +458,19 @@ const changeKind = (typeId: string, gates: readonly string[] = []) => ({
 
 // Why: a new file is enough for a new kind, and a kind that can't run has to say why.
 test("accept a project kind by its stages, not by its name", () => {
-  const kinds = [changeKind("documentation"), changeKind("research"), changeKind("broken", ["validator"])];
+  const report = {
+    definition: { ...changeKind("overview").definition, initialStage: "investigate" },
+    stageBindings: [
+      {
+        stageId: "investigate",
+        primaryRole: "researcher",
+        parallelism: "single",
+        gates: [],
+        permittedEffectClasses: [],
+      },
+    ],
+  };
+  const kinds = [changeKind("documentation"), changeKind("research"), report, changeKind("broken", ["validator"])];
   const workTypes = kinds as unknown as Parameters<typeof checkWorkType>[1];
   checkWorkType("documentation", workTypes);
   assert.throws(() => checkWorkType("broken", workTypes), {
@@ -465,7 +478,8 @@ test("accept a project kind by its stages, not by its name", () => {
     why: "stage implement needs gates that are not carried yet: validator",
     workTypes: ["documentation"],
   });
-  assert.throws(() => checkWorkType("research", workTypes), { code: "ticket_only", workTypes: ["documentation"] });
+  for (const name of ["research", "overview"])
+    assert.throws(() => checkWorkType(name, workTypes), { code: "ticket_only", workTypes: ["documentation"] });
 });
 
 // Why: a skill that is named but doesn't ship would fail every start, so the two lists have to fit together.

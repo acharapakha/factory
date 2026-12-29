@@ -302,6 +302,16 @@ test("B7 checks at_head, before_push expectations, and base-branch inclusion", (
       branch: { status: "observed", branchHead: HEAD_REV, expectation: { kind: "at_head" }, headIncludesBase: false },
       verdict: "failed",
     },
+    ...[HEAD_REV, OTHER_REV].map((branchHead) => ({
+      branch: {
+        status: "observed" as const,
+        branchHead,
+        expectation: { kind: "before_merge" as const },
+        headIncludesBase: false,
+        queueTestsAdvancedBase: true as const,
+      },
+      verdict: branchHead === HEAD_REV ? ("owner_required" as const) : ("failed" as const),
+    })),
   ];
   for (const c of cases) {
     const result = decisions.assessGate(cleanFacts({ branch: c.branch, ...(c.ci ? { ci: c.ci } : {}) }));

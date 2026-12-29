@@ -17,6 +17,28 @@ test("a kind with a new name is a change", () => {
   assert.deepEqual(kindOfWork(documentation), { ok: true, value: { variant: "change", reviewed: false } });
 });
 
+const report = readPack("pack-ticket/work-types/retro.yaml");
+
+test("one read-only investigation is a report", () => {
+  assert.deepEqual(kindOfWork(report), { ok: true, value: { variant: "report" } });
+});
+
+test("a report stage cannot write, need a gate, or permit effects", () => {
+  const [investigate] = report.stageBindings;
+  assert.ok(investigate);
+  const patches: Partial<Binding>[] = [
+    { primaryRole: "lead" },
+    { gates: ["validator"] },
+    { permittedEffectClasses: ["merge"] },
+  ];
+  for (const patch of patches)
+    assert.equal(kindOfWork({ ...report, stageBindings: [{ ...investigate, ...patch }] }).ok, false);
+  assert.equal(
+    kindOfWork({ ...report, definition: { ...report.definition, permittedEffectClasses: ["merge"] } }).ok,
+    false,
+  );
+});
+
 type Binding = WorkTypePackEntry["stageBindings"][number];
 type Definition = WorkTypePackEntry["definition"];
 
