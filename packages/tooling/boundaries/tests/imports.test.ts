@@ -31,6 +31,37 @@ function withTree(overlay: string | undefined, body: (dir: string) => void): voi
   }
 }
 
+test("the own connector loader may import only the approved entry by a computed path", () => {
+  withTree(undefined, (dir) => {
+    const own = join(dir, "packages/platform/own");
+    mkdirSync(join(own, "src"), { recursive: true });
+    writeFileSync(
+      join(own, "CHARTER.md"),
+      "---\nkind: platform\nname: own\npurpose: Load own connectors.\nimports: []\n---\n\n# Own connectors\n",
+    );
+    const file = join(own, "src/connectors.ts");
+    const entry = '(copy: string) => import(pathToFileURL(join(copy, "index.ts")).href)';
+    const loader = [
+      'import { join } from "node:path";',
+      'import { pathToFileURL } from "node:url";',
+      `export const load = ${entry};`,
+    ].join("\n");
+    writeFileSync(file, loader);
+    const check = () => boundaries("check", "--only", "C3", "--root", dir);
+    const allowed = check();
+    assert.equal(allowed.status, 0, allowed.stdout);
+    for (const extra of ["export const other = (path: string) => import(path);", `export const other = ${entry};`]) {
+      writeFileSync(file, `${loader}\n${extra}\n`);
+      const refused = check();
+      assert.equal(refused.status, 1, refused.stdout);
+      assert.match(
+        refused.stdout,
+        /C3 entry-points-only packages\/platform\/own\/src\/connectors\.ts: imports a computed specifier/,
+      );
+    }
+  });
+});
+
 // Why: the finding line is what a developer reads in CI: the importing file, what it
 // imports, and how to fix it, one line per import.
 test("a C3 finding names the importing file, the imported module and the fix", () => {

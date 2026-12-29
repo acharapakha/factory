@@ -61,7 +61,7 @@ import {
 } from "./project-operator.ts";
 
 import { accountEmails } from "./scan.ts";
-import { noTracker, type Tracker, type TrackerEntry, trackerNamed, trackers } from "./trackers.ts";
+import { loadTrackers, noTracker, type Tracker, type TrackerEntry, trackerNamed } from "./trackers.ts";
 
 export { WorkOpen } from "./project-operator.ts";
 
@@ -203,7 +203,7 @@ function trackerOf(connectors: ProjectConfiguration["connectors"], trackers: rea
   const named = connectors.find(({ port }) => port === "work-source");
   if (!named) return undefined;
   const entry = trackerNamed(trackers, named.connector);
-  if (!entry) throw new SetupProblem(noTracker(named.connector));
+  if (!entry) throw new SetupProblem(noTracker(named.connector, trackers));
   const problem = entry.refuseId?.(named.connectorInstanceId);
   if (problem) throw new SetupProblem(problem);
   return { entry, connectorInstanceId: named.connectorInstanceId };
@@ -244,7 +244,8 @@ function readProject(
   // All of them, also one that nothing uses yet: after the first ticket the setup can't be changed any more.
   for (const { port, connector } of connectors) {
     if (port === "code-host" && !codeHostNamed(hosts, connector)) throw new SetupProblem(noCodeHost(connector));
-    if (port === "work-source" && !trackerNamed(trackers, connector)) throw new SetupProblem(noTracker(connector));
+    if (port === "work-source" && !trackerNamed(trackers, connector))
+      throw new SetupProblem(noTracker(connector, trackers));
   }
   for (const repo of repos) chooseCodeHost(project.configuration, repo, hosts);
   const tracker = trackerOf(connectors, trackers);
@@ -573,6 +574,7 @@ export async function projectCommand(
     throw new SetupProblem(
       `Use: project setup <file>, project check <file>, ${findUsage}, ${editUsage}, project inventory [project ID], project idle or ${settingsUsage}`,
     );
+  const list = outside.trackers ?? (await loadTrackers(env));
   if (verb === "check") {
     const { common, presets, roles, workTypes } = await loadPacks();
     // The machine's own values don't decide whether the file is well formed.
@@ -582,7 +584,7 @@ export async function projectCommand(
       defaults,
       { common, roles, workTypes },
       outside?.codeHosts ?? codeHosts,
-      outside?.trackers ?? trackers(env),
+      list,
     );
     checkWorkType(project.workType, workTypes);
     return "The project file is well formed.";
@@ -592,7 +594,7 @@ export async function projectCommand(
     copy: copyFromCodeHost,
     mergeRule: mergeRuleOnCodeHost,
     codeHosts,
-    trackers: trackers(env),
+    trackers: list,
     skills: listSkills,
     ...outside,
   });
