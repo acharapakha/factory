@@ -92,8 +92,9 @@ and app. If it is gone or skipped, the merge waits with `ci_check_missing`, howe
 from the checks when a new run began, so one that is first seen after the wait still counts, unless the failure
 was read again before. Once the time is over, the broker reads the checks of the target commit under the change. If every failed check
 failed there as well, the merge waits on with `ci_base_failed`: a target that moves ends that wait as `BASE_MOVED`, and otherwise the
-workflow's own limit does. While the target's checks still run, it waits for them. A change that repairs the target (`repairsTarget`)
-waits for neither: its failure counts as its own. A rerun that turns the same target commit green doesn't
+workflow's own limit does. While the target's checks still run, it waits for them. With a merge queue a target that moved
+changes nothing else here: a check that was green on the old target goes back to the writer all the same. A change that repairs the target (`repairsTarget`)
+waits for neither: its failure counts as its own, unless the queue's target has moved on. A rerun that turns the same target commit green doesn't
 help the change, so its failure then counts as its own. Otherwise the denial names the failed checks in `recoveryRef`. Only what is fully green is merged, and whatever voids the approval still does so at once.
 Once the time stored with the item, `ciWaitUntil`, is over, nothing is sent. That is checked after the reservation, right before the call. The
 use is released and the step is `proposed`. The connector's own last look comes after that and may take two minutes. A merge that is seen to be done is

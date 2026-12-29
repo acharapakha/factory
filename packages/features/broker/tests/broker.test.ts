@@ -504,6 +504,10 @@ const mergeAsker = (f: Awaited<ReturnType<typeof atMerge>>) => {
 const red = ["proposed", "ci_failed:test"];
 // The denial says why, because a moment later the check may run again.
 const redForGood = ["denied", "ci_failed:test"];
+const redTarget = {
+  ok: true,
+  value: { headSha: base, overall: "failed", entries: [{ ...passedCheck("test"), conclusion: "failure" }] },
+} as const;
 
 // A later failure can change how long a rerun is useful, but cannot restart the wait.
 test("the latest failures set the deadline for both status and dispatch, counted from the first red", async () => {
@@ -1610,8 +1614,8 @@ async function mergeAlone() {
   return f;
 }
 
-async function atQueue(alone = false) {
-  const f = await (alone ? mergeAlone() : atMerge());
+async function atQueue(alone = false, repairsTarget?: true) {
+  const f = await (alone ? mergeAlone() : atMerge(undefined, repairsTarget));
   const calls: string[] = [];
   const enqueuedAt = new Date(f.time.value).toISOString();
   const entry = {
@@ -1782,7 +1786,9 @@ for (const removed of [true, false]) {
     if (removed) f.remove("failed_checks");
     else {
       f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
-      f.remote.ci = "failed";
+      f.remote.baseChecks = redTarget;
+      await mergeAsker(f)(0, "failed");
+      f.time.value += minutes(5);
     }
     assert.partialDeepStrictEqual(await f.ask(), { receiptState: "denied", recoveryRef: "base_moved" });
     assert.equal(f.store.op.plan.tag, "refused");
@@ -1842,11 +1848,39 @@ test("the sweep removes a queued merge also after an unclear dispatch was probed
 
 // Why: a broken target makes every change on it red. Once it is repaired, only a join shows whether the change is good.
 test("a red change is joined with a moved target before it goes into a queue", async () => {
+  for (const repairsTarget of [undefined, true] as const) {
+    const f = await atQueue(false, repairsTarget);
+    const ask = mergeAsker(f);
+    f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
+    f.remote.baseChecks = redTarget;
+    assert.deepEqual(await ask(0, "failed"), red);
+    assert.deepEqual(await ask(5, "failed"), ["denied", "base_moved"]);
+    assert.deepEqual(f.calls, ["main"]);
+  }
+});
+
+// Why: on a busy target the change would be joined again and again, and its writer would never hear of the failure.
+test("a check that only the change broke goes back to its writer, although the queue's target has moved", async () => {
   const f = await atQueue();
+  const ask = mergeAsker(f);
+  f.remote.prBase = old;
   f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
-  f.remote.ci = "failed";
-  assert.partialDeepStrictEqual(await f.ask(), { receiptState: "denied", recoveryRef: "base_moved" });
-  assert.deepEqual(f.calls, ["main"]);
+  f.remote.facts.headIncludesBase = { status: "unknown", reason: "ancestry_unverified" };
+  assert.deepEqual(await ask(0, "failed"), red);
+  // A person can still run the check again, whatever happens on the target.
+  assert.deepEqual(await ask(4, "failed"), red);
+  // The old target's own run decides whose fault it is, so it is waited for.
+  const { baseChecks } = f.remote;
+  f.remote.baseChecks = { ok: true, value: { headSha: base, overall: "pending", entries: [] } };
+  assert.deepEqual(await ask(5, "failed"), ["proposed", undefined]);
+  f.remote.baseChecks = baseChecks;
+  assert.deepEqual(await ask(6, "failed"), redForGood);
+  const { op } = f.store;
+  const last = op.attempts.at(-1)?.request;
+  assert.ok(last);
+  const key = proofRequest(op.operationId, last.dispatchAttemptId);
+  assert.partialDeepStrictEqual(readFailedMerge(op, key), { baseRevision: base, checks: { overall: "failed" } });
+  assert.equal(readFailedMerge({ ...op, viaQueue: false }, key), null, "a direct merge needs the approved target");
 });
 
 // Why: a rule that can't be read just now must not send a direct merge that a queue refuses for good.

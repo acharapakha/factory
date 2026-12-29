@@ -204,7 +204,7 @@ export function readFailedMerge(body: unknown, request: FailedMergeRequest) {
     pull.pr.headRef !== branch ||
     pull.pr.headSha !== headRevision ||
     pull.pr.baseRef !== baseBranch ||
-    pull.pr.baseSha !== baseRevision ||
+    (!body.viaQueue && pull.pr.baseSha !== baseRevision) ||
     !validateDigest(representationDigest) ||
     pull.pr.representationDigest !== representationDigest
   )

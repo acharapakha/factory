@@ -27,6 +27,7 @@ import {
   afterRefusal,
   awaitedChecks,
   awaitedTarget,
+  CI_BASE_FAILED,
   CI_PENDING,
   check,
   covers,
@@ -308,8 +309,11 @@ async function reserve(
   // What rules the change out counts also while its approver is missing. Otherwise it could be undone unseen.
   const redForGood = current && !awaitedChecks(op, current) && failedChecks(current);
   const { repo, baseRevision, repairsTarget } = op.source;
+  const overtaken = op.viaQueue && current?.live && baseMoved(current.live, baseRevision);
   const target =
-    redForGood && !repairsTarget ? awaitedTarget(current, await deps.host.getChecks(repo, baseRevision)) : null;
+    redForGood && (!repairsTarget || overtaken)
+      ? awaitedTarget(current, await deps.host.getChecks(repo, baseRevision))
+      : null;
   const reason = check(
     op,
     attempt,
@@ -324,7 +328,7 @@ async function reserve(
     const moved =
       reason === "final_check_reassessment_required" &&
       live &&
-      (!op.viaQueue || current.facts.checks?.status === "red") &&
+      (!op.viaQueue || target === CI_BASE_FAILED) &&
       baseMoved(live, op.source.baseRevision);
     const failed = reason === "final_check_condition_unmet" && current ? failedChecks(current) : undefined;
     // A red check can end a merge before its first reservation.
