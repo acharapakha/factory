@@ -18,6 +18,7 @@ function install(t: TestContext) {
       JSON.stringify({ is_error: false, result: `Set model to \`${name}\` for this session only${more}` }),
     );
   says("login", '{"loggedIn":true,"email":"someone@example.com","subscriptionType":"max"}');
+  says("usage", JSON.stringify({ is_error: false, result: "Current session: 3% used" }));
   model("fable", "Fable 5.2", " · Draws from usage credits");
   model("opus", "Opus 5.6");
   model("haiku", "Haiku 5.5");
@@ -28,7 +29,10 @@ function install(t: TestContext) {
     env: { PATH: root },
     model,
     says,
-    signOut: () => says("login", '{"loggedIn":false}'),
+    signOut: () => {
+      says("login", '{"loggedIn":false}');
+      says("usage", "");
+    },
   };
 }
 

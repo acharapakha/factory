@@ -184,7 +184,7 @@ switch (args[0]) {
         await line({ id: 1, result });
       } else if (step === 2) {
         assert.deepEqual(message, { method: "initialized" });
-      } else if (step === 3 && control.account !== undefined) {
+      } else if (message.method === "account/read") {
         assert.deepEqual(message, { id: 2, method: "account/read", params: { refreshToken: false } });
         await line({ id: 2, result: { account: control.account } });
       } else {
@@ -198,10 +198,10 @@ switch (args[0]) {
           process.on("SIGINT", () => {});
           await hold();
         }
-        await line(control.frame ?? { id, error: { code: -32600, message: "private" } });
+        await line(control.frame ? { id, ...control.frame } : { id, error: { code: -32600, message: "private" } });
       }
     }
-    assert.equal(step, control.account === undefined ? 3 : 4);
+    assert.ok(step === 3 || step === 4);
     process.exit(control.scenario === "failed_exit" ? 1 : 0);
     break;
   }

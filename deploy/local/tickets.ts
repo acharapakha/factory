@@ -16,7 +16,8 @@ import {
 import { fileSecretStore } from "../../packages/connectors/secrets-file/src/index.ts";
 import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
-import { addresses, folderProblem, installed, linearPlugin, type Places, places, writePrivate } from "./factory.ts";
+import { installed, linearPlugin } from "./connectors.ts";
+import { addresses, folderProblem, type Places, places, writePrivate } from "./factory.ts";
 import { readProjects } from "./projects.ts";
 
 const USAGE = "Use: pnpm factory:tickets <item> [--team <team ID>] [--todo] [--retry <key>]... [--seen <digest>]";

@@ -8,7 +8,6 @@ import {
   closeSync,
   constants,
   existsSync,
-  globSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -23,7 +22,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { deviceLogins } from "../../packages/connectors/client-auth-file/src/index.ts";
@@ -56,6 +55,7 @@ import {
 import { readBuild, sameBuild } from "./build.ts";
 import { writeClientFile } from "./client.ts";
 import { ask, type Env, PLAIN, pick } from "./command.ts";
+import { connectorCommand, installed, linearPlugin } from "./connectors.ts";
 import { imageProgram, sandboxImage } from "./images.ts";
 import { compatible, directory, launch } from "./launch.ts";
 import {
@@ -938,17 +938,6 @@ async function leftOver({ running }: Places, problems?: string[]): Promise<Start
   });
 }
 
-/** Claude keeps plugins in these folders. One of them brings the owner's Linear integration. */
-export function linearPlugin(home: string): string | undefined {
-  const plugins = join(home, ".claude/plugins");
-  const found = ["synced/*/*/.mcp.json", "cache/*/*/*/.mcp.json"].flatMap((glob) => globSync(glob, { cwd: plugins }));
-  return found
-    .map((file) => join(plugins, file))
-    .filter((file) => readFileSync(file, "utf8").includes('"https://mcp.linear.app/mcp"'))
-    .map((file) => dirname(file))
-    .find((folder) => existsSync(join(folder, ".claude-plugin/plugin.json")));
-}
-
 /** Asks the setup command whether the file is well formed, so its rules are written once. */
 function checkProject({ file }: Project, env: NodeJS.ProcessEnv): Promise<string[]> {
   const args = [join(REPOSITORY, "apps/api/src/main.ts"), "project", "check", file];
@@ -958,12 +947,6 @@ function checkProject({ file }: Project, env: NodeJS.ProcessEnv): Promise<string
     );
   });
 }
-
-export const installed = (env: NodeJS.ProcessEnv, name: string) =>
-  (env.PATH ?? "")
-    .split(":")
-    .map((folder) => join(folder, name))
-    .find((path) => isAbsolute(path) && existsSync(path));
 
 /** What no other project may work on too. */
 export type Claims = { readonly repositories: readonly string[]; readonly teams: readonly string[] };
@@ -1112,12 +1095,14 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
 
 type StartMode = "start" | "resume" | "update";
 
+const testVariables = (env: NodeJS.ProcessEnv) =>
+  ["FACTORY_CLAUDE_PROGRAM", "FACTORY_TEST_STAND_INS"]
+    .filter((name) => env[name] !== undefined)
+    .map((name) => `Unset ${name}. It is only for tests: the factory uses the installed program.`);
+
 /** Everything that stands in the way of a start, whatever the project. */
 async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean, mode: StartMode): Promise<string[]> {
-  const found: string[] = [];
-  for (const name of ["FACTORY_CLAUDE_PROGRAM", "FACTORY_TEST_STAND_INS"])
-    if (env[name] !== undefined)
-      found.push(`Unset ${name}. It is only for tests: the factory uses the installed program.`);
+  const found = testVariables(env);
   if (Number(process.versions.node.split(".")[0]) < 26) found.push(`Node ${process.version} is too old. Use Node 26.`);
   if (!docker) found.push("Docker does not answer. Start it (on a Mac: OrbStack) and try again.");
   else if ((await compose(env, "version")) === undefined) found.push("Docker has no Compose plugin. Install it.");
@@ -1740,12 +1725,16 @@ if (import.meta.main) {
   try {
     if (command === "project") process.exitCode = await runProject(rest, places(), process.env);
     else if (command === "board") console.log(await boardCommand(places(), process.env, rest));
-    else if (
+    else if (command === "connector") {
+      const refused = testVariables(process.env);
+      if (refused.length > 0) throw new Error(refused.join("\n"));
+      console.log(await connectorCommand(rest, process.env));
+    } else if (
       (!options && !temporary && rest.length > 0) ||
       !["up", "resume", "recovery", "secrets"].includes(command ?? "")
     )
       throw new Error(
-        "Usage: factory.ts up [--after-update] [--newest-board]|resume|recovery|secrets|board [install [version]]|project",
+        "Usage: factory.ts up [--after-update] [--newest-board]|resume|recovery|secrets|board [install [version]]|connector list [--json]|project",
       );
     else if (command === "secrets") console.log(makeSecrets(places()));
     else if (command === "recovery") {

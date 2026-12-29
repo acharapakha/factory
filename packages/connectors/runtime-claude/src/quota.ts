@@ -31,7 +31,12 @@ function windowsOf(said: string | undefined): QuotaWindow[] {
   });
 }
 
-export async function readQuota(path: string, account: Id, timeoutMs: number): Promise<QuotaObservation> {
+export async function readQuota(
+  path: string,
+  account: Id,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<QuotaObservation> {
   const command = {
     path,
     args: commandArguments("/usage"),
@@ -39,7 +44,7 @@ export async function readQuota(path: string, account: Id, timeoutMs: number): P
     cwd: "/",
     input: "",
   };
-  const windows = windowsOf(await runBriefly(command, timeoutMs));
+  const windows = windowsOf(await runBriefly(command, timeoutMs, signal));
   const about = { provider: "claude", providerAccountRef: account, observedAt: new Date().toISOString() };
   if (windows.length === 0) return { ...about, variant: "unavailable" };
   return {

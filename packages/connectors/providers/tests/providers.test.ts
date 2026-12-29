@@ -14,8 +14,11 @@ const model: PoolModel = {
 const provider = (id: string, models: ProviderConnector["models"]) => ({
   id,
   title: id,
+  install: "",
+  signIn: "",
   find: () => `/bin/${id}`,
   models,
+  quota: async () => ({ variant: "unavailable" }) as const,
   open: undefined,
 });
 

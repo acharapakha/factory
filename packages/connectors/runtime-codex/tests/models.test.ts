@@ -26,12 +26,14 @@ function installed(t: TestContext) {
     entry("gpt-6-luna", 4),
     entry("gpt-6-other", 0),
   ];
-  fake.set({ account: { type: "chatgpt" }, models: { models } });
+  const primary = { usedPercent: 50, windowDurationMins: 300 };
+  const frame = { result: { ordinaryUsageAllowed: true, rateLimits: { primary } } };
+  fake.set({ account: { type: "chatgpt" }, models: { models }, frame });
   return {
     connector: codexProvider,
     env: { PATH: join(fake.root, "bin") },
     fake,
-    signOut: () => fake.set({ account: null }),
+    signOut: () => fake.set({ account: null, frame: undefined }),
   };
 }
 
