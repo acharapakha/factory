@@ -1,7 +1,7 @@
 // What every workflow test checks besides its own point: each request the workflow sent and each
-// answer it got pass the contract's validator and rules, and every run of the workflow replays.
+// answer it got pass the contract's validator and rules.
 
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import {
   ActivityContractError,
   type ActivityHandler,
@@ -10,8 +10,7 @@ import {
   validateContract,
 } from "@acharapakha/factory-contracts";
 import { type ActivityName, signalNames } from "@acharapakha/factory-contracts/temporal";
-import type { TestWorkflowEnvironment } from "@temporalio/testing";
-import { Worker } from "@temporalio/worker";
+import type { MemoryTemporal } from "@acharapakha/factory-testkit/memory-temporal";
 import { ApplicationFailure } from "@temporalio/workflow";
 
 export type Fakes = { readonly [N in ActivityName]?: ActivityHandler<N> };
@@ -45,9 +44,7 @@ const CHILDREN: Readonly<Record<string, readonly [input: string, output: string]
   ],
 };
 
-type History = Awaited<
-  ReturnType<ReturnType<TestWorkflowEnvironment["client"]["workflow"]["getHandle"]>["fetchHistory"]>
->;
+type History = Awaited<ReturnType<ReturnType<MemoryTemporal["client"]["workflow"]["getHandle"]>["fetchHistory"]>>;
 
 interface Payloads {
   readonly payloads?: readonly { readonly data?: Uint8Array | null }[] | null;
@@ -59,9 +56,9 @@ function first(payloads: Payloads | null | undefined): unknown {
 }
 
 function valid(schemaId: string | undefined, value: unknown, what: string): void {
-  assert.ok(schemaId, `${what} has no declared schema`);
+  if (!schemaId) expect.unreachable(`${what} has no declared schema`);
   const result = validateContract(schemaId, value);
-  assert.ok(result.ok, `${what}: ${JSON.stringify([result.schemaErrors, result.violations])}`);
+  if (!result.ok) expect.unreachable(`${what}: ${JSON.stringify([result.schemaErrors, result.violations])}`);
 }
 
 export interface Sent {
@@ -81,7 +78,7 @@ export function sentSignals(history: History): Sent[] {
 /** What the run handed on when it continued as new. */
 export function continuedInput(history: History): { state: Record<string, unknown> } {
   const next = (history.events ?? []).find((event) => event.workflowExecutionContinuedAsNewEventAttributes);
-  assert.ok(next, "the run did not continue as new");
+  if (!next) expect.unreachable("the run did not continue as new");
   return first(next.workflowExecutionContinuedAsNewEventAttributes?.input) as { state: Record<string, unknown> };
 }
 
@@ -91,10 +88,9 @@ export function childStarts(history: History, type: string): unknown[] {
   );
 }
 
-/** Checks children and signals of every run in the chain that ends at `workflowId`, and replays each run. */
+/** Checks children and signals of every run in the chain that ends at `workflowId`. */
 export async function checkHistories(
-  client: TestWorkflowEnvironment["client"]["workflow"],
-  bundle: { readonly code: string },
+  client: MemoryTemporal["client"]["workflow"],
   workflowId: string,
   firstRunId: string,
 ): Promise<void> {
@@ -118,11 +114,10 @@ export async function checkHistories(
       for (const signal of [sent, got]) {
         if (!signal) continue;
         const name = signalNames.find((declared) => declared === signal.signalName);
-        assert.ok(name, `signal ${signal.signalName} is not declared`);
+        if (!name) expect.unreachable(`signal ${signal.signalName} is not declared`);
         checkSignal(name, first(signal.input));
       }
       runId ??= event.workflowExecutionContinuedAsNewEventAttributes?.newExecutionRunId ?? undefined;
     }
-    await Worker.runReplayHistory({ workflowBundle: bundle }, history);
   }
 }

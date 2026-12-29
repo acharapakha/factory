@@ -1,53 +1,81 @@
-// The scan needs no network: the same scan, run in an OS sandbox that denies every network
-// operation (sandbox-exec on macOS, a new network namespace on Linux), gives the same result.
-
-import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { describe, expect, it } from "bun:test";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
+import { ok } from "@acharapakha/factory-contracts/kernel";
+import { openScanner } from "@acharapakha/factory-platform/scan";
+import { runEngine } from "@acharapakha/factory-platform/scan/engine";
+import { type Call, standInFor } from "@acharapakha/factory-testkit-processes";
 import { PROVIDER_TOKENS } from "./support/fixtures.ts";
 
-const script = join(import.meta.dirname, "support", "scan-once.ts");
-const input = Object.values(PROVIDER_TOKENS).join("\n");
+const binaryPath = join(import.meta.dirname, "gitleaks");
+const tokens = new Map(Object.entries(PROVIDER_TOKENS).map(([rule, token]) => [String(token), rule]));
+const input = [...tokens.keys()].join("\n");
 
-/** A new, empty network namespace. */
-function linuxPrefix(): string[] {
-  const unprivileged = ["unshare", "--user", "--map-root-user", "--net"];
-  if (spawnSync(unprivileged[0] as string, [...unprivileged.slice(1), "true"]).status === 0) return unprivileged;
-  // Ubuntu 24.04 (the CI runners) forbids unprivileged user namespaces: create the network
-  // namespace with sudo, then drop back to this user before running anything.
-  const uid = process.getuid?.();
-  const gid = process.getgid?.();
-  if (uid === undefined || gid === undefined) throw new Error("no uid on this platform");
-  return ["sudo", "-n", "unshare", "--net", "setpriv", `--reuid=${uid}`, `--regid=${gid}`, "--clear-groups"];
+function report(stdin: string) {
+  return {
+    stdout: JSON.stringify(
+      stdin.split("\n").flatMap((token, index) => {
+        const rule = tokens.get(token);
+        return rule
+          ? [{ RuleID: rule, StartLine: index + 1, EndLine: index + 1, StartColumn: 1, EndColumn: token.length }]
+          : [];
+      }),
+    ),
+  };
 }
 
-function sandboxed(): string[] {
-  if (process.platform === "darwin") {
-    return ["sandbox-exec", "-p", "(version 1)(allow default)(deny network*)", process.execPath, script];
-  }
-  if (process.platform === "linux") return [...linuxPrefix(), process.execPath, script];
-  throw new Error(`no network sandbox for ${process.platform}`);
+const sandbox = process.platform === "darwin" ? "sandbox-exec" : "unshare";
+const policy =
+  sandbox === "sandbox-exec"
+    ? ["-p", "(version 1)(allow default)(deny network*)"]
+    : ["--user", "--map-root-user", "--net"];
+
+async function scan(sandboxed: boolean, inspect: (call: Call) => void = () => {}) {
+  const wrapper = (call: Call) => {
+    inspect(call);
+    expect(call.args.slice(policy.length, policy.length + 2)).toEqual([binaryPath, "stdin"]);
+    return report(call.input);
+  };
+  standInFor({ gitleaks: (call) => report(call.input), [sandbox]: wrapper });
+  const opened = await openScanner(
+    { binaryPath },
+    {
+      executable: async () => ok(binaryPath),
+      run: (call) =>
+        runEngine(
+          sandboxed ? { ...call, executable: sandbox, args: [...policy, call.executable, ...call.args] } : call,
+        ),
+    },
+  );
+  if (!opened.ok) throw new Error(JSON.stringify(opened.error));
+  return opened.value.scan(Buffer.from(input));
 }
 
-const run = (command: readonly string[]): unknown =>
-  JSON.parse(execFileSync(command[0] as string, command.slice(1), { input, encoding: "utf8", timeout: 60_000 }));
+describe("no network", () => {
+  it("a scan in a sandbox without network gives the same findings", async () => {
+    const open = await scan(false);
+    expect(await scan(true)).toStrictEqual(open);
+    if (!open.ok) throw new Error(JSON.stringify(open.error));
+    expect(open.value.map((finding) => finding.rule)).toEqual([...tokens.values()]);
+  });
 
-test("a scan in a sandbox without network gives the same findings", () => {
-  const open = run([process.execPath, script]);
-  assert.deepEqual(run(sandboxed()), open);
-  assert.equal((open as { ok: boolean }).ok, true);
-});
-
-test("the sandbox does deny network", () => {
-  const probe =
-    "require('node:net').connect(9, '127.0.0.1').on('error', (e) => { console.log(e.code); process.exit(0); }).on('connect', () => { console.log('connected'); process.exit(0); })";
-  const command = sandboxed().slice(0, -2);
-  const output = execFileSync(command[0] as string, [...command.slice(1), process.execPath, "-e", probe], {
-    encoding: "utf8",
-    timeout: 30_000,
-  }).trim();
-  // Unsandboxed, a closed local port is ECONNREFUSED; denied, the connect fails before that.
-  assert.match(output, /^E[A-Z]+$/);
-  assert.notEqual(output, "ECONNREFUSED");
+  it("the sandbox does deny network", async () => {
+    let checked = false;
+    const result = await scan(true, (call) => {
+      if (call.program === "sandbox-exec") {
+        expect(call.args.slice(0, 2)).toEqual(["-p", "(version 1)(allow default)(deny network*)"]);
+      } else {
+        expect(call.program).toBe("unshare");
+        expect(call.args.slice(0, 3)).toEqual(["--user", "--map-root-user", "--net"]);
+      }
+      expect(Object.keys(call.env)).toEqual(["GITLEAKS_CONFIG_TOML"]);
+      expect(call.args).toContain("--report-path=-");
+      expect(call.input).toBe(input);
+      if (!call.cwd) throw new Error("Scanner did not set a working directory");
+      expect(readdirSync(call.cwd)).toEqual([]);
+      checked = true;
+    });
+    expect(result.ok).toBe(true);
+    expect(checked).toBe(true);
+  });
 });

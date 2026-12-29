@@ -28,6 +28,7 @@ Runs the Antigravity program (`agy`) that is installed and logged in on this mac
 - `resume` continues a conversation opened by the same runtime for the same project, assignment, rules and installed program.
   It starts in the new turn's private folder with that turn's tools and token.
   A different conversation reported by the program fails the turn with `session_changed`.
+- `agyProvider.prices` supplies the published prices for its models.
 - `agyProvider.ask` checks the user's hooks, plugins and servers before selecting the fast model from the program's list.
   The model turn uses a closed agent with private rules, no servers or run token, and the question on standard input.
   It uses the user's home to find the installed Keychain login and passes a private Gemini directory for conversation files.
@@ -39,9 +40,16 @@ It is made of these parts, which the entry point also gives to the tests:
 - `fixSettings(profile, tools)` fixes one model, one effort and one list of tools, and gives their digest. Only models whose names begin with `gemini-` are taken: the others draw on another allowance.
 - `programReader(launcher, settings, timeoutMs)` gives the installed program: its version and its digest. The package manager puts a small script before the program, so the digest covers both files. A script in an unknown form is refused, and so is a version before 1.6.1 (`program_too_old`).
 - `checkUserPrograms` and `checkAbove` refuse a start, see below.
+  The last argument of `checkUserPrograms` can supply the command runner for the two list requests.
 - `runCheck(input)` gives the evidence, and `outcomeOf` the verdict. On a machine without `/usr/bin/curl` it ends with `curl_missing`, because it then could not see an open network. A cause such as `login_refused` or `provider_limit` is thrown.
 - `openSession(plan)` gives a handle for one turn. The caller supplies the program.
 - `readQuota(account, program, home, timeoutMs)` asks the program once for what is left of the plan. It gives the weekly and the five-hour window of the Gemini models. A window that is missing, and not switched off, or an answer in another form gives `unavailable`.
+
+## Prices
+
+The list uses standard rates in USD per million tokens from [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing).
+Both cache-write fields use the fresh-input rate because Gemini lists no separate write rate.
+Prices are listed by exact model name with the `-low`, `-medium`, `-high` and `-xhigh` effort suffixes.
 
 ## How the program works closed
 
@@ -74,7 +82,9 @@ All of the user's `agy` programs and the Antigravity app share one login in the 
 
 ## The check
 
-The check runs by hand and not at a start: `pnpm run live-agy`, once for each new version of the program, before a release. It shows that the start settings close the program's own tools.
+Call the connector’s `runCheck` by hand once for each new version of the program, before a release.
+It shows that the start settings close the program's own tools.
+`tests/agy.test.ts` exercises the check with stand-ins.
 
 The first starts of the check have a home made for them and a stand-in for the model on this machine, so no login is found or sent. A request with any other key than the check's makes the result worthless.
 
@@ -104,7 +114,7 @@ The program never puts a file into the prompt only because the prompt names it, 
   A broken answer counts as work begun.
 - A line of an unknown type or an answer with a non-string text fragment ends the turn with `unknown_frame`.
   The stored reason uses only fixed names for the line type, step type and state, with `other` for unrecognized step types and states.
-  Run `pnpm run live-agy` for every new version of the program.
+  Call `runCheck` for every new version of the program.
 - Cached input is part of the input, and thinking is part of the output.
   A turn reports its tokens once, at its end.
   They are the program's sum, or the tokens reported by the answer steps if those are higher.

@@ -1,8 +1,7 @@
 // Routing after a traversal exits, through the package entry: candidate edges, the chooser, per-edge
 // counters with caps and on-cap edges, owner extensions, the transition limit, and spawns on an ask.
 
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, expect, it } from "bun:test";
 import type { RequestIdentity, WorkDefinition } from "@acharapakha/factory-contracts";
 import * as work from "../src/index.ts";
 import {
@@ -61,7 +60,7 @@ const edges: readonly Edge[] = [
 /** Routing reads only definitions validateWorkType accepted. */
 function valid(definition: WorkDefinition): ValidWorkType {
   const result = validateWorkType(definition);
-  assert.ok(result.ok, `test definition is invalid: ${JSON.stringify(result)}`);
+  if (!result.ok) expect.unreachable(`test definition is invalid: ${JSON.stringify(result)}`);
   return result.value;
 }
 
@@ -98,143 +97,9 @@ function at(stageId: string, outcome: string, counters: EdgeCounters = {}): Rout
 
 function decided(input: RouteInput) {
   const result = route(input);
-  assert.ok(result.ok, `route refused ${input.stageId}/${input.outcome}`);
+  if (!result.ok) expect.unreachable(`route refused ${input.stageId}/${input.outcome}`);
   return result.value;
 }
-
-// Why: routing trusts the stage graph, so it takes only a definition validateWorkType accepted; a raw
-// one is a compile error (checked by typecheck).
-test("routing takes only a validated definition", () => {
-  // @ts-expect-error: a raw WorkDefinition is not a ValidWorkType.
-  const unchecked: RouteInput = { ...at("design", "passed"), def: raw };
-  assert.equal(unchecked.def, raw);
-});
-
-// Why: step 1; only the edges leaving this stage on this outcome are candidates, whatever they lead to.
-test("candidate edges are those leaving the stage on the outcome", () => {
-  assert.deepEqual(candidateEdges(def, "review", "failed"), [edge("fix"), edge("redesign")]);
-  assert.deepEqual(candidateEdges(def, "build", "bug_found"), [edge("spawn-bug")]);
-});
-
-// Why: step 2; an outcome the pack does not route escalates instead of stalling the item.
-test("no candidate edge escalates with no_route", () => {
-  assert.deepEqual(decided(at("build", "on_fire")), { decision: "escalate", reason: "no_route" });
-});
-
-// Why: steps 2, 3 and 5; a single edge is taken without asking, its counter rises by one, and the
-// decision carries everything the transition record needs.
-test("a single candidate is taken and counted", () => {
-  assert.deepEqual(decided(at("design", "passed", { "build-done": 1 })), {
-    decision: "take",
-    from: "design",
-    edge: edge("design-done"),
-    chosenBy: "only_edge",
-    capped: [],
-    counters: { "build-done": 1, "design-done": 1 },
-  });
-});
-
-// Why: step 2; with several candidates the chooser decides, and route takes only what it was offered.
-test("several candidates go to the chooser, whose answer must be one of them", () => {
-  assert.deepEqual(decided(at("review", "failed")), {
-    decision: "choose",
-    candidates: [edge("fix"), edge("redesign")],
-  });
-  const chosen = decided({ ...at("review", "failed"), chosenEdgeId: "redesign" });
-  assert.ok(chosen.decision === "take");
-  assert.equal(chosen.chosenBy, "chooser");
-  assert.deepEqual(route({ ...at("review", "failed"), chosenEdgeId: "ship" }), {
-    ok: false,
-    error: { rejected: "not_a_candidate", edgeId: "ship" },
-  });
-});
-
-// Why: step 3; above its cap an edge is never skipped silently: its on-cap edge is taken and counted,
-// and the capped edge keeps its count.
-test("an edge at its cap takes its on-cap edge instead", () => {
-  const next = decided({ ...at("review", "failed", { fix: 3 }), chosenEdgeId: "fix" });
-  assert.deepEqual(next, {
-    decision: "take",
-    from: "review",
-    edge: edge("review-escalate"),
-    chosenBy: "on_cap",
-    capped: ["fix"],
-    counters: { fix: 3, "review-escalate": 1 },
-  });
-});
-
-// Why: step 3; an on-cap edge can itself be at its cap; the chain is followed to the first edge below
-// its cap, and every capped edge on the way is recorded.
-test("an on-cap chain is followed past each capped edge", () => {
-  const chained = valid({
-    ...raw,
-    edges: raw.edges.map((e) => (e.edgeId === "review-escalate" ? { ...e, cap: 1, onCap: "redesign" } : e)),
-  });
-  const next = decided({
-    ...at("review", "failed", { fix: 3, "review-escalate": 1 }),
-    def: chained,
-    chosenEdgeId: "fix",
-  });
-  assert.ok(next.decision === "take");
-  assert.equal(next.edge.edgeId, "redesign");
-  assert.deepEqual(next.capped, ["fix", "review-escalate"]);
-  assert.deepEqual(next.counters, { fix: 3, "review-escalate": 1, redesign: 1 });
-});
-
-// Why: step 4; a cap hit leaves the capped edge's count as it was, so an owner extension granted after
-// it buys exactly its extra traversals, and they run out too.
-test("an extension after a cap hit raises the cap and keeps the count", () => {
-  const capped = decided({ ...at("review", "failed", { fix: 3 }), chosenEdgeId: "fix" });
-  assert.ok(capped.decision === "take");
-  assert.deepEqual(capped.counters, { fix: 3, "review-escalate": 1 });
-  const extensions = [{ edgeId: "fix", extraTraversals: 1, citationRef: "decision-7" }];
-  const extended = decided({ ...at("review", "failed", capped.counters), chosenEdgeId: "fix", extensions });
-  assert.ok(extended.decision === "take");
-  assert.equal(extended.edge.edgeId, "fix");
-  assert.deepEqual(extended.counters, { fix: 4, "review-escalate": 1 });
-  const spent = decided({ ...at("review", "failed", extended.counters), chosenEdgeId: "fix", extensions });
-  assert.ok(spent.decision === "take");
-  assert.equal(spent.edge.edgeId, "review-escalate");
-});
-
-// Why: step 4; an extension only ever raises a cap. NaN or Infinity would remove it and let the item loop
-// on the edge, and a negative number would lower it.
-test("an extension that is not a positive safe integer is refused, naming the edge", () => {
-  for (const extraTraversals of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
-    const extension = { extraTraversals, citationRef: "decision-7" };
-    assert.throws(
-      () =>
-        route({
-          ...at("review", "failed", { fix: 3 }),
-          chosenEdgeId: "fix",
-          extensions: [{ ...extension, edgeId: "fix" }],
-        }),
-      { name: "Error", message: /edge fix .*positive safe integer/ },
-      `route with ${extraTraversals}`,
-    );
-    assert.throws(
-      () => spawnOnAsk({ ...spawnAt(1), extensions: [{ ...extension, edgeId: "spawn-bug" }] }),
-      { name: "Error", message: /edge spawn-bug .*positive safe integer/ },
-      `spawnOnAsk with ${extraTraversals}`,
-    );
-  }
-});
-
-// Why: only the checked edge's extensions count, so another edge's invalid one does not stop this route.
-test("an invalid extension of another edge does not affect the checked edge", () => {
-  const extensions = [{ edgeId: "redesign", extraTraversals: Number.NaN, citationRef: "decision-7" }];
-  const next = decided({ ...at("review", "failed", { fix: 3 }), chosenEdgeId: "fix", extensions });
-  assert.ok(next.decision === "take");
-  assert.equal(next.edge.edgeId, "review-escalate");
-});
-
-// Why: step 3; the item's stage transitions are bounded by the pack's limit; one past it escalates.
-// Spawn and task edges are not stage transitions and do not use up the limit.
-test("a stage transition past max_transitions escalates", () => {
-  const counters = { "design-done": 2, "build-done": 2, fix: 1, redesign: 1, "spawn-bug": 1 };
-  assert.deepEqual(decided(at("build", "passed", counters)), { decision: "escalate", reason: "max_transitions" });
-  assert.equal(decided(at("build", "bug_found", { ...counters, "spawn-bug": 0 })).decision, "take");
-});
 
 const ask: RequestIdentity = {
   logicalTurn: { projectId: projectId("project-1"), assignmentId: assignmentId("asg-1"), logicalTurnSeq: turnSeq(4) },
@@ -251,72 +116,6 @@ function spawnAt(ladderStep: number, counters: EdgeCounters = {}): SpawnInput {
     extensions: [],
   };
 }
-
-// Why: every spawn is an edge; an ask that maps to no edge of the stage is refused, never improvised.
-test("a spawn on ask with no edge is refused with no_edge_for_spawn", () => {
-  assert.deepEqual(spawnOnAsk({ ...spawnAt(0), target: { variant: "spawn", typeId: "incident" } }), {
-    ok: false,
-    error: { rejected: "no_edge_for_spawn" },
-  });
-});
-
-// Why: the research ladder's two spawns are distinct intents of one ask; the edge counts once, at step 1.
-test("a laddered ask counts its edge at step 1 only", () => {
-  const first = spawnOnAsk(spawnAt(1));
-  assert.ok(first.ok && first.value.decision === "take");
-  assert.equal(first.value.counted, true);
-  assert.deepEqual(first.value.counters, { "spawn-bug": 1 });
-  const third = spawnOnAsk({ ...spawnAt(3, first.value.counters), firstStep: first.value });
-  assert.ok(third.ok && third.value.decision === "take");
-  assert.equal(third.value.counted, false);
-  assert.equal(third.value.edge.edgeId, "spawn-bug");
-  assert.deepEqual(third.value.counters, { "spawn-bug": 1 });
-  assert.deepEqual(third.value.intent, { requestIdentity: ask, ladderStep: 3 });
-});
-
-// Why: a cap is never skipped silently; when step 1 of a laddered ask met the cap, step 3 follows it to
-// the on-cap edge instead of spawning on the capped edge.
-test("a later ladder step follows step 1 onto the on-cap edge", () => {
-  const first = spawnOnAsk(spawnAt(1, { "spawn-bug": 2 }));
-  assert.ok(first.ok && first.value.decision === "take");
-  assert.equal(first.value.edge.edgeId, "build-escalate");
-  const third = spawnOnAsk({ ...spawnAt(3, first.value.counters), firstStep: first.value });
-  assert.ok(third.ok && third.value.decision === "take");
-  assert.equal(third.value.edge.edgeId, "build-escalate");
-  assert.equal(third.value.counted, false);
-  assert.deepEqual(third.value.counters, { "spawn-bug": 2, "build-escalate": 1 });
-});
-
-// Why: a spawn whose cap redirects it onto a stage edge is a stage transition; the transition limit holds
-// for it as for any route, so the item escalates instead of taking one transition too many.
-test("a capped spawn redirected onto a stage edge past max_transitions escalates", () => {
-  const redirected = valid({
-    ...raw,
-    edges: raw.edges.map((e) => (e.edgeId === "spawn-bug" ? { ...e, onCap: "build-done" } : e)),
-    limits: { maxTransitions: 1 },
-  });
-  assert.deepEqual(spawnOnAsk({ ...spawnAt(1, { "spawn-bug": 2, "design-done": 1 }), def: redirected }), {
-    ok: true,
-    value: { decision: "escalate", reason: "max_transitions" },
-  });
-});
-
-// Why: edge IDs are pack data; one named like an inherited object property starts at zero, is counted,
-// and uses up the transition limit like any other.
-test("an edge named constructor is counted from zero and bounded by the limit", () => {
-  const named = valid({
-    ...raw,
-    edges: raw.edges.map((e) => (e.edgeId === "design-done" ? { ...e, edgeId: "constructor" } : e)),
-    limits: { maxTransitions: 1 },
-  });
-  const first = decided({ ...at("design", "passed"), def: named });
-  assert.ok(first.decision === "take");
-  assert.deepEqual(first.counters, { constructor: 1 });
-  assert.deepEqual(decided({ ...at("build", "passed", first.counters), def: named }), {
-    decision: "escalate",
-    reason: "max_transitions",
-  });
-});
 
 const traversal = { itemId: itemId("item-1"), stageId: "build", traversalSeq: 1 };
 const passed: TraversalOutcome = { variant: "passed" };
@@ -493,27 +292,232 @@ const outcomeCases: readonly {
   },
 ];
 
-for (const { why, signals, exitFindings = [], exitOutcome = passed, outcome, reason } of outcomeCases) {
-  test(why, () => {
-    assert.deepEqual(
-      work.resolveRoutingOutcome(
-        { tag: "exited", traversal, outcome: exitOutcome, findings: exitFindings },
-        { findings: [], ...signals },
-      ),
-      { outcome, reason },
-    );
+describe("routing", () => {
+  // Why: routing trusts the stage graph, so it takes only a definition validateWorkType accepted; a raw
+  // one is a compile error (checked by typecheck).
+  it("routing takes only a validated definition", () => {
+    // @ts-expect-error: a raw WorkDefinition is not a ValidWorkType.
+    const unchecked: RouteInput = { ...at("design", "passed"), def: raw };
+    expect<unknown>(unchecked.def).toBe(raw);
   });
-}
 
-// Why: a finding from a newer producer must not become an edge outcome the resolver does not understand.
-test("an unsupported finding classification escalates", () => {
-  const unknown = { ...finding };
-  Reflect.set(unknown, "kind", "unexpected");
-  assert.deepEqual(
-    work.resolveRoutingOutcome(
-      { tag: "exited", traversal, outcome: passed, findings: ["review"] },
-      { findings: [unknown] },
-    ),
-    { outcome: "escalated", reason: "unclassified_finding" },
-  );
+  // Why: step 1; only the edges leaving this stage on this outcome are candidates, whatever they lead to.
+  it("candidate edges are those leaving the stage on the outcome", () => {
+    expect(candidateEdges(def, "review", "failed")).toStrictEqual([edge("fix"), edge("redesign")]);
+    expect(candidateEdges(def, "build", "bug_found")).toStrictEqual([edge("spawn-bug")]);
+  });
+
+  // Why: step 2; an outcome the pack does not route escalates instead of stalling the item.
+  it("no candidate edge escalates with no_route", () => {
+    expect(decided(at("build", "on_fire"))).toStrictEqual({ decision: "escalate", reason: "no_route" });
+  });
+
+  // Why: steps 2, 3 and 5; a single edge is taken without asking, its counter rises by one, and the
+  // decision carries everything the transition record needs.
+  it("a single candidate is taken and counted", () => {
+    expect(decided(at("design", "passed", { "build-done": 1 }))).toStrictEqual({
+      decision: "take",
+      from: "design",
+      edge: edge("design-done"),
+      chosenBy: "only_edge",
+      capped: [],
+      counters: { "build-done": 1, "design-done": 1 },
+    });
+  });
+
+  // Why: step 2; with several candidates the chooser decides, and route takes only what it was offered.
+  it("several candidates go to the chooser, whose answer must be one of them", () => {
+    expect(decided(at("review", "failed"))).toStrictEqual({
+      decision: "choose",
+      candidates: [edge("fix"), edge("redesign")],
+    });
+    const chosen = decided({ ...at("review", "failed"), chosenEdgeId: "redesign" });
+    if (!(chosen.decision === "take")) expect.unreachable();
+    if (chosen.chosenBy !== "chooser") expect.unreachable();
+    expect(route({ ...at("review", "failed"), chosenEdgeId: "ship" })).toStrictEqual({
+      ok: false,
+      error: { rejected: "not_a_candidate", edgeId: "ship" },
+    });
+  });
+
+  // Why: step 3; above its cap an edge is never skipped silently: its on-cap edge is taken and counted,
+  // and the capped edge keeps its count.
+  it("an edge at its cap takes its on-cap edge instead", () => {
+    const next = decided({ ...at("review", "failed", { fix: 3 }), chosenEdgeId: "fix" });
+    expect(next).toStrictEqual({
+      decision: "take",
+      from: "review",
+      edge: edge("review-escalate"),
+      chosenBy: "on_cap",
+      capped: ["fix"],
+      counters: { fix: 3, "review-escalate": 1 },
+    });
+  });
+
+  // Why: step 3; an on-cap edge can itself be at its cap; the chain is followed to the first edge below
+  // its cap, and every capped edge on the way is recorded.
+  it("an on-cap chain is followed past each capped edge", () => {
+    const chained = valid({
+      ...raw,
+      edges: raw.edges.map((e) => (e.edgeId === "review-escalate" ? { ...e, cap: 1, onCap: "redesign" } : e)),
+    });
+    const next = decided({
+      ...at("review", "failed", { fix: 3, "review-escalate": 1 }),
+      def: chained,
+      chosenEdgeId: "fix",
+    });
+    if (!(next.decision === "take")) expect.unreachable();
+    if (next.edge.edgeId !== "redesign") expect.unreachable();
+    expect(next.capped).toStrictEqual(["fix", "review-escalate"]);
+    expect(next.counters).toStrictEqual({ fix: 3, "review-escalate": 1, redesign: 1 });
+  });
+
+  // Why: step 4; a cap hit leaves the capped edge's count as it was, so an owner extension granted after
+  // it buys exactly its extra traversals, and they run out too.
+  it("an extension after a cap hit raises the cap and keeps the count", () => {
+    const capped = decided({ ...at("review", "failed", { fix: 3 }), chosenEdgeId: "fix" });
+    if (!(capped.decision === "take")) expect.unreachable();
+    expect(capped.counters).toStrictEqual({ fix: 3, "review-escalate": 1 });
+    const extensions = [{ edgeId: "fix", extraTraversals: 1, citationRef: "decision-7" }];
+    const extended = decided({ ...at("review", "failed", capped.counters), chosenEdgeId: "fix", extensions });
+    if (!(extended.decision === "take")) expect.unreachable();
+    if (extended.edge.edgeId !== "fix") expect.unreachable();
+    expect(extended.counters).toStrictEqual({ fix: 4, "review-escalate": 1 });
+    const spent = decided({ ...at("review", "failed", extended.counters), chosenEdgeId: "fix", extensions });
+    if (!(spent.decision === "take")) expect.unreachable();
+    if (spent.edge.edgeId !== "review-escalate") expect.unreachable();
+  });
+
+  // Why: step 4; an extension only ever raises a cap. NaN or Infinity would remove it and let the item loop
+  // on the edge, and a negative number would lower it.
+  it("an extension that is not a positive safe integer is refused, naming the edge", () => {
+    for (const extraTraversals of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const extension = { extraTraversals, citationRef: "decision-7" };
+      expect(
+        () =>
+          route({
+            ...at("review", "failed", { fix: 3 }),
+            chosenEdgeId: "fix",
+            extensions: [{ ...extension, edgeId: "fix" }],
+          }),
+        `route with ${extraTraversals}`,
+      ).toThrow(
+        expect.objectContaining({ name: "Error", message: expect.stringMatching(/edge fix .*positive safe integer/) }),
+      );
+      expect(
+        () => spawnOnAsk({ ...spawnAt(1), extensions: [{ ...extension, edgeId: "spawn-bug" }] }),
+        `spawnOnAsk with ${extraTraversals}`,
+      ).toThrow(
+        expect.objectContaining({
+          name: "Error",
+          message: expect.stringMatching(/edge spawn-bug .*positive safe integer/),
+        }),
+      );
+    }
+  });
+
+  // Why: only the checked edge's extensions count, so another edge's invalid one does not stop this route.
+  it("an invalid extension of another edge does not affect the checked edge", () => {
+    const extensions = [{ edgeId: "redesign", extraTraversals: Number.NaN, citationRef: "decision-7" }];
+    const next = decided({ ...at("review", "failed", { fix: 3 }), chosenEdgeId: "fix", extensions });
+    if (!(next.decision === "take")) expect.unreachable();
+    if (next.edge.edgeId !== "review-escalate") expect.unreachable();
+  });
+
+  // Why: step 3; the item's stage transitions are bounded by the pack's limit; one past it escalates.
+  // Spawn and task edges are not stage transitions and do not use up the limit.
+  it("a stage transition past max_transitions escalates", () => {
+    const counters = { "design-done": 2, "build-done": 2, fix: 1, redesign: 1, "spawn-bug": 1 };
+    expect(decided(at("build", "passed", counters))).toStrictEqual({ decision: "escalate", reason: "max_transitions" });
+    if (decided(at("build", "bug_found", { ...counters, "spawn-bug": 0 })).decision !== "take") expect.unreachable();
+  });
+
+  // Why: every spawn is an edge; an ask that maps to no edge of the stage is refused, never improvised.
+  it("a spawn on ask with no edge is refused with no_edge_for_spawn", () => {
+    expect(spawnOnAsk({ ...spawnAt(0), target: { variant: "spawn", typeId: "incident" } })).toStrictEqual({
+      ok: false,
+      error: { rejected: "no_edge_for_spawn" },
+    });
+  });
+
+  // Why: the research ladder's two spawns are distinct intents of one ask; the edge counts once, at step 1.
+  it("a laddered ask counts its edge at step 1 only", () => {
+    const first = spawnOnAsk(spawnAt(1));
+    if (!(first.ok && first.value.decision === "take")) expect.unreachable();
+    if (first.value.counted !== true) expect.unreachable();
+    expect(first.value.counters).toStrictEqual({ "spawn-bug": 1 });
+    const third = spawnOnAsk({ ...spawnAt(3, first.value.counters), firstStep: first.value });
+    if (!(third.ok && third.value.decision === "take")) expect.unreachable();
+    if (third.value.counted !== false) expect.unreachable();
+    if (third.value.edge.edgeId !== "spawn-bug") expect.unreachable();
+    expect(third.value.counters).toStrictEqual({ "spawn-bug": 1 });
+    expect(third.value.intent).toStrictEqual({ requestIdentity: ask, ladderStep: 3 });
+  });
+
+  // Why: a cap is never skipped silently; when step 1 of a laddered ask met the cap, step 3 follows it to
+  // the on-cap edge instead of spawning on the capped edge.
+  it("a later ladder step follows step 1 onto the on-cap edge", () => {
+    const first = spawnOnAsk(spawnAt(1, { "spawn-bug": 2 }));
+    if (!(first.ok && first.value.decision === "take")) expect.unreachable();
+    if (first.value.edge.edgeId !== "build-escalate") expect.unreachable();
+    const third = spawnOnAsk({ ...spawnAt(3, first.value.counters), firstStep: first.value });
+    if (!(third.ok && third.value.decision === "take")) expect.unreachable();
+    if (third.value.edge.edgeId !== "build-escalate") expect.unreachable();
+    if (third.value.counted !== false) expect.unreachable();
+    expect(third.value.counters).toStrictEqual({ "spawn-bug": 2, "build-escalate": 1 });
+  });
+
+  // Why: a spawn whose cap redirects it onto a stage edge is a stage transition; the transition limit holds
+  // for it as for any route, so the item escalates instead of taking one transition too many.
+  it("a capped spawn redirected onto a stage edge past max_transitions escalates", () => {
+    const redirected = valid({
+      ...raw,
+      edges: raw.edges.map((e) => (e.edgeId === "spawn-bug" ? { ...e, onCap: "build-done" } : e)),
+      limits: { maxTransitions: 1 },
+    });
+    expect(spawnOnAsk({ ...spawnAt(1, { "spawn-bug": 2, "design-done": 1 }), def: redirected })).toStrictEqual({
+      ok: true,
+      value: { decision: "escalate", reason: "max_transitions" },
+    });
+  });
+
+  // Why: edge IDs are pack data; one named like an inherited object property starts at zero, is counted,
+  // and uses up the transition limit like any other.
+  it("an edge named constructor is counted from zero and bounded by the limit", () => {
+    const named = valid({
+      ...raw,
+      edges: raw.edges.map((e) => (e.edgeId === "design-done" ? { ...e, edgeId: "constructor" } : e)),
+      limits: { maxTransitions: 1 },
+    });
+    const first = decided({ ...at("design", "passed"), def: named });
+    if (!(first.decision === "take")) expect.unreachable();
+    expect(first.counters).toStrictEqual({ constructor: 1 });
+    expect(decided({ ...at("build", "passed", first.counters), def: named })).toStrictEqual({
+      decision: "escalate",
+      reason: "max_transitions",
+    });
+  });
+
+  for (const { why, signals, exitFindings = [], exitOutcome = passed, outcome, reason } of outcomeCases) {
+    it(why, () => {
+      expect<unknown>(
+        work.resolveRoutingOutcome(
+          { tag: "exited", traversal, outcome: exitOutcome, findings: exitFindings },
+          { findings: [], ...signals },
+        ),
+      ).toStrictEqual({ outcome, reason });
+    });
+  }
+
+  // Why: a finding from a newer producer must not become an edge outcome the resolver does not understand.
+  it("an unsupported finding classification escalates", () => {
+    const unknown = { ...finding };
+    Reflect.set(unknown, "kind", "unexpected");
+    expect(
+      work.resolveRoutingOutcome(
+        { tag: "exited", traversal, outcome: passed, findings: ["review"] },
+        { findings: [unknown] },
+      ),
+    ).toStrictEqual({ outcome: "escalated", reason: "unclassified_finding" });
+  });
 });

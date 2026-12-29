@@ -9,6 +9,7 @@ import { type Binding, OperationProblem } from "./http.ts";
 const priceLists = PROVIDERS.flatMap(({ prices }) => (prices ? [prices] : []));
 const models = priceLists.flatMap(({ models }) => models);
 const checkedOn = priceLists.reduce(
+  // biome-ignore lint/complexity/useMathMinMax: ISO date strings compare lexically and Math.max would return NaN.
   (latest, list) => (list.checkedOn > latest ? list.checkedOn : latest),
   PROVIDERS[0].prices.checkedOn,
 );

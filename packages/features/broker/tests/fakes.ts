@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import {
   type ApprovalScope,
   type ApprovalStepScope,
@@ -79,7 +79,7 @@ function proposalFor(existing: boolean) {
       step("merge", "merge", ["pr"]),
     ],
   };
-  assert.ok(validateEffectProposal(proposal));
+  if (!validateEffectProposal(proposal)) expect.unreachable();
   return proposal;
 }
 
@@ -156,7 +156,7 @@ export class Memory implements BrokerStore {
       }
       // As in the database, where a step of an approval has one row.
       const used = grant?.rows.map((row) => row.stepScopeDigest) ?? [];
-      assert.equal(new Set(used).size, used.length);
+      expect(new Set(used).size).toBe(used.length);
       // As in the database, where only an attempt that wasn't stored before may reserve.
       const fresh = grant?.rows.some(
         ({ state, stepScopeDigest }) =>
@@ -182,7 +182,7 @@ export class Memory implements BrokerStore {
   }
 
   get op() {
-    assert.ok(this.operation);
+    if (!this.operation) expect.unreachable();
     return this.operation;
   }
 
@@ -313,7 +313,7 @@ export function fixture(existing = false, branch = defaultBranch) {
       })),
     getChecks: async (_repo, sha) => {
       if (sha === base) return remote.baseChecks;
-      assert.equal(sha, head);
+      if (sha !== head) expect.unreachable();
       const fact = checksOfHead();
       return fact.status === "known"
         ? { ok: true, value: fact.checks }
@@ -356,20 +356,78 @@ export function fixture(existing = false, branch = defaultBranch) {
       };
     },
     render: ({ payload, proposerLabels }) => {
-      assert.deepEqual(proposerLabels, { untrusted: true, sensitive: true });
+      expect(proposerLabels).toStrictEqual({ untrusted: true, sensitive: true });
       const body = `Rendered ${payload.body}`;
       return { ok: true, value: { ...payload, body, safe: true, stripped: [], digest: digest({ ...payload, body }) } };
     },
     pushBranch: async (input) => {
+      if (input.expectedOldSha !== remote.ref)
+        return {
+          ok: false,
+          error: { kind: "precondition_failed", reason: "Stale ref lease", expected: "approved", actual: "changed" },
+        };
       writes(input);
       remote.ref = input.headSha;
       return { ok: true, value: { branch, headSha: head, previousSha: input.expectedOldSha } };
     },
     openPr: pr,
-    updatePr: pr,
+    updatePr: async (input) => {
+      if (
+        remote.draft ||
+        remote.bodyDigest !== input.expectedPreviousRepresentationDigest ||
+        (remote.prHead ?? remote.ref) !== input.expectedHeadSha
+      )
+        return {
+          ok: false,
+          error: {
+            kind: "precondition_failed",
+            reason:
+              remote.draft || remote.bodyDigest !== input.expectedPreviousRepresentationDigest
+                ? "pr_representation_changed"
+                : "host_unreadable",
+            expected: "approved",
+            actual: "changed",
+            notSent: true,
+          },
+        };
+      return pr(input);
+    },
     closePr: async () => ({ ok: true, value: undefined }),
-    mergeRule: async () => ({ ok: true, value: { requiresMergeQueue: false } }),
-    readQueue: noQueue,
+    mirrorIncludes: async () => {
+      const fact = remote.facts.headIncludesBase;
+      return !fact || (fact.status === "known" ? fact.includesBase : null);
+    },
+    readQueue: async ({ repo, prNumber }) => {
+      const read = await host.liveFacts({
+        repo,
+        prNumber,
+        effectClass: "merge",
+        branch,
+        headSha: head,
+        baseBranch: "main",
+      });
+      if (!read.ok) return read;
+      const { pr_state, base_ref, checkedAtMs } = read.value;
+      if (pr_state.status !== "known" || base_ref.status !== "known")
+        return { ok: false, error: { kind: "unavailable", retryable: true, statusCode: null, reason: "offline" } };
+      const { pr } = pr_state;
+      const current = {
+        status: "not_queued",
+        headSha: pr.headSha,
+        baseRef: pr.baseRef,
+        observedAtMs: checkedAtMs,
+      } as const;
+      return {
+        ok: true,
+        value: {
+          pr,
+          current,
+          baseTip: base_ref.state === "present" ? base_ref.sha : null,
+          pullRequestId: "pull",
+          enabled: false,
+        },
+      };
+    },
     enqueuePr: noQueue,
     dequeuePr: noQueue,
     mergePr: async (input) => {
@@ -380,21 +438,42 @@ export function fixture(existing = false, branch = defaultBranch) {
           prNumber: 7,
           merged: true,
           mergeCommitSha: merged,
-          firstParentSha: base,
-          headSha: head,
-          baseRef: "main",
-          representationDigest: remote.bodyDigest,
         },
       };
     },
-    probeRef: async () => ({
-      ok: true,
-      result: {
-        variant: "present_matching",
-        targetId: remote.target,
-        evidence: { probe: "ref_equals_sha", branch, headSha: remote.ref, observedAtMs: time.value },
-      },
-    }),
+    probeRef: async ({ branch: ref, expectedSha }) => {
+      if (ref === "main") {
+        const tip = remote.facts.base_ref ?? { status: "known", state: "present", sha: base };
+        if (tip.status !== "known")
+          return { ok: false, failure: { code: "timeout", retryable: true, reason: "offline" } };
+        const headSha = tip.state === "present" ? tip.sha : null;
+        const evidence = { probe: "ref_equals_sha", branch: ref, headSha, observedAtMs: time.value } as const;
+        if (!headSha)
+          return { ok: true, result: { variant: "absent", authoritative: true, observedAt: time.value, evidence } };
+        const targetId = "refs/heads/main";
+        if (headSha === expectedSha) return { ok: true, result: { variant: "present_matching", targetId, evidence } };
+        return {
+          ok: true,
+          result: {
+            variant: "present_conflicting",
+            targetId,
+            evidence,
+            difference: {
+              summary: "moved",
+              mismatches: [{ field: "headSha", expected: expectedSha, actual: headSha }],
+            },
+          },
+        };
+      }
+      return {
+        ok: true,
+        result: {
+          variant: "present_matching",
+          targetId: remote.target,
+          evidence: { probe: "ref_equals_sha", branch, headSha: remote.ref, observedAtMs: time.value },
+        },
+      };
+    },
     probePr: async (input) => ({
       ok: true,
       result: {
@@ -453,7 +532,7 @@ export function fixture(existing = false, branch = defaultBranch) {
     clock: {
       now: () => {
         const value = time.value;
-        assert.ok(instant(value));
+        if (!instant(value)) expect.unreachable();
         return value;
       },
     },
@@ -480,9 +559,9 @@ export function fixture(existing = false, branch = defaultBranch) {
   const probe = (stepId = "push", from: "observed" | "reconciling" = "observed") =>
     api["effect.probe.v1"]({ operationId: store.op.operationId, stepId, scope: proposal.scope, from });
   async function send(stepId: string) {
-    assert.equal((await dispatch(request(stepId))).receiptState, "observed");
+    if ((await dispatch(request(stepId))).receiptState !== "observed") expect.unreachable();
     const proof = await probe(stepId);
-    assert.ok("variant" in proof && proof.variant === "present_matching");
+    if (!("variant" in proof && proof.variant === "present_matching")) expect.unreachable();
     return proof;
   }
   return {

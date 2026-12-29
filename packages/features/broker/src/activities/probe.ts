@@ -4,6 +4,7 @@ import {
   type BaseJoinRequest,
   type ProbeFailure,
   type ProbeResult,
+  type RoundSettlementRequest,
   type StepProbeRequest,
   type StepReconciliation,
   validateDigest,
@@ -60,21 +61,20 @@ function observe(deps: Probes, op: BrokerOperation, stepId: string): Promise<Cod
       expectedPrRepresentationDigest: mergeDigest(op.proposal, op.source, snapshot.rendered),
       mergeMethod,
     });
+  const written = op.attempts.findLast((a) => a.request.stepId === stepId && a.receipt)?.receipt;
   return deps.host.probePr({
     repo,
     head: branch,
     base: baseBranch,
     expectedHeadSha: headRevision,
     expectedRepresentationDigest: required(snapshot.rendered, "missing_render").digest,
-    ...(snapshot.action === "open_pr" ? { operationId: op.operationId } : { prNumber: required(openPr, "missing_pr") }),
+    ...(snapshot.action === "open_pr"
+      ? { operationId: op.operationId, ...(written && "prNumber" in written && { prNumber: written.prNumber }) }
+      : { prNumber: required(openPr, "missing_pr") }),
   });
 }
 
-export function refShows(
-  observation: Extract<CodeHostProbeObservation, { targetId: string }>,
-  branch: string,
-  sha: string,
-) {
+function refShows(observation: Extract<CodeHostProbeObservation, { targetId: string }>, branch: string, sha: string) {
   const { evidence, targetId } = observation;
   return (
     targetId === `refs/heads/${branch}` &&
@@ -276,7 +276,24 @@ async function verify(tx: BrokerTransaction, op: BrokerOperation, observation: O
  * due, the activity fails once with that time as its retry, so the proof doesn't wait for the longer pause.
  */
 export async function probe(deps: BrokerDependencies, input: StepProbeRequest): Promise<ProbeResult | ProbeFailure> {
-  const { result, retryInMs } = await look(deps, input);
+  return probeResult(await deps.store.transaction(input.operationId, (tx) => checkStep(deps, input, tx)));
+}
+
+export async function settleRound(
+  deps: BrokerDependencies,
+  input: RoundSettlementRequest,
+): Promise<ProbeResult | ProbeFailure> {
+  const { stepId } = input;
+  return probeResult(
+    await deps.store.transaction(input.operationId, (tx) => {
+      const op = operation(tx, input);
+      const previous = op.observations.findLast((o) => o.stepId === stepId);
+      return checkRound(deps, tx, op, stepId, previous);
+    }),
+  );
+}
+
+function probeResult({ result, retryInMs }: Awaited<ReturnType<typeof checkStep>>) {
   if (retryInMs === undefined) return result;
   throw ApplicationFailure.create({
     message: "The step was not found. Its absence is no proof yet.",
@@ -285,9 +302,14 @@ export async function probe(deps: BrokerDependencies, input: StepProbeRequest): 
   });
 }
 
-export async function readProbe(deps: Probes, op: BrokerOperation, stepId: string, current: StepState) {
+async function observeStep(
+  deps: Probes,
+  op: BrokerOperation,
+  stepId: string,
+  current: StepState,
+  at = deps.clock.now(),
+) {
   // The whole read has to come after the settle time. What appears while it runs may be missing from it.
-  const at = deps.clock.now();
   const lastDispatchAt = required(current.lastDispatchAt, "missing_dispatch_time");
   const declaration = settleTime(deps, op, stepId, current);
   const settlesAt = absenceSettlesAt(declaration, lastDispatchAt);
@@ -303,12 +325,13 @@ export async function readProbe(deps: Probes, op: BrokerOperation, stepId: strin
       ? { ...found, authoritative: type === "probe_absent_authoritative" }
       : found;
   const observation: Observation = { stepId, ref, result, ...(outcome?.ok ? { observation: outcome.result } : {}) };
-  op.observations.push(observation);
   return { observation, at, type, settlesAt };
 }
 
-function look(deps: BrokerDependencies, input: StepProbeRequest) {
-  return deps.store.transaction(input.operationId, (tx) => checkStep(deps, input, tx));
+export async function readProbe(deps: Probes, op: BrokerOperation, stepId: string, current: StepState) {
+  const proof = await observeStep(deps, op, stepId, current);
+  op.observations.push(proof.observation);
+  return proof;
 }
 
 async function checkStep(
@@ -334,6 +357,87 @@ async function checkStep(
   const current = beginProbe(op, stepId);
   if (current.tag !== "observed" && current.tag !== "reconciling") throw new Refusal("step_not_dispatched");
   return recordProbe(deps, tx, op, await readProbe(deps, op, stepId, current), input.from === "observed");
+}
+
+/** A round has no further write to retry while the last one is unproved. */
+async function checkRound(
+  deps: Probes,
+  tx: BrokerTransaction,
+  op: BrokerOperation,
+  stepId: string,
+  previous: Observation | undefined,
+): ReturnType<typeof checkStep> {
+  const saved = receipt(op, stepId);
+  if (saved.tag === "verified" || saved.tag === "abandoned") return { result: required(previous, "no_probe").result };
+  const startedAt = deps.clock.now();
+  let queuedMerge: string | undefined;
+  if (op.viaQueue && step(op, stepId).action === "merge") {
+    const prNumber = required(op.verifiedPrNumber, "missing_pr_proof");
+    const queue = await deps.host.readQueue({ repo: op.source.repo, prNumber }).catch(() => null);
+    if (!queue?.ok || queue.value.current.status === "waiting")
+      return { result: { code: saved.tag === "proposed" ? "pending" : "queue_unsettled", retryable: true } };
+    const { current } = queue.value;
+    if (current.status === "merged") queuedMerge = current.mergeCommitSha;
+  }
+
+  const attempts = op.attempts.filter(({ request }) => request.stepId === stepId);
+  const refused = attempts.findLast(({ answer, reason }) => answer?.receiptState === "denied" && reason);
+  if (
+    refused &&
+    !queuedMerge &&
+    !op.queued &&
+    !previous &&
+    !partialState(op.plan.steps).unresolved.length &&
+    attempts.every(
+      (attempt) =>
+        !attempt.receipt &&
+        (attempt.check?.result !== "allowed" || (attempt === refused && attempt.authorization?.tag === "allowed")),
+    )
+  ) {
+    const { dispatchAttemptId } = refused.request;
+    await closeShipment(tx, op, dispatchAttemptId);
+    return { result: { code: "shipment_refused", retryable: false, observationRef: dispatchAttemptId } };
+  }
+
+  const previousType = previous && judgedProbe(previous.result);
+  const released =
+    (saved.tag === "denied" || (saved.tag === "needs_owner" && saved.invocation === "released")) &&
+    saved.applied === "not_applied";
+  if (saved.lastDispatchAt === undefined) return { result: { code: "step_not_dispatched", retryable: true } };
+  const { observation, type } =
+    previous && previousType === "probe_present_matching"
+      ? { observation: previous, type: previousType }
+      : await observeStep(deps, op, stepId, saved, startedAt);
+
+  const needsQueueProof = saved.tag === "proposed" || released;
+  if (queuedMerge || (needsQueueProof && type === "probe_present_matching")) {
+    const evidence = observation.observation?.evidence;
+    if (
+      type !== "probe_present_matching" ||
+      !queuedMerge ||
+      evidence?.probe !== "pr_merged_at_sha" ||
+      evidence.mergeCommitSha !== queuedMerge ||
+      !attempts.some(({ check }) => check?.result === "allowed")
+    )
+      return { result: { code: "queue_unsettled", retryable: true } };
+  }
+  if (type !== "probe_present_matching" && type !== "probe_absent_authoritative") return { result: observation.result };
+
+  if (type === "probe_present_matching" && needsQueueProof) {
+    move(op, stepId, { type: "queued_merge_verified" });
+  } else {
+    if (saved.tag === "needs_owner" && saved.invocation !== "released") move(op, stepId, { type: "round_reconcile" });
+    const current = beginProbe(op, stepId);
+    if (type === "probe_present_matching") await verify(tx, op, observation);
+    else {
+      if (current.tag === "reconciling" && current.invocation === "reserved") await settle(tx, op, stepId, false);
+      if (current.tag === "reconciling" || current.tag === "needs_owner")
+        move(op, stepId, { type: "round_absence_proved", evidenceRef: observation.ref });
+      await closeShipment(tx, op, observation.ref);
+    }
+  }
+  if (observation !== previous) op.observations.push(observation);
+  return { result: observation.result };
 }
 
 function beginProbe(op: BrokerOperation, stepId: string) {
@@ -579,9 +683,23 @@ function abandonDelivery(op: BrokerOperation, resolution: FactoryResolution) {
     if (receipt.tag === "needs_owner") move(op, stepKey, { type: "owner_abandon", decisionRef });
   }
   op.resolution = resolution;
+  closePartial(op, decisionRef);
+  if (!deliveryClosed(op)) throw new Refusal("invalid_transition");
+}
+
+/** Cancel the rest of the shipment and its approval using the stored refusal or absence proof. */
+export async function closeShipment(tx: BrokerTransaction, op: BrokerOperation, decisionRef: string) {
+  closePartial(op, decisionRef);
+  if (op.approvalId !== undefined) {
+    const grant = required(await tx.lockApproval(op.approvalId), "missing_approval");
+    invalidate(grant, "item_cancelled");
+  }
+}
+
+function closePartial(op: BrokerOperation, decisionRef: string) {
+  if (partialState(op.plan.steps).unresolved.length) throw new Refusal("shipment_unresolved");
   stopPartial(op);
   if (op.plan.tag === "needs_owner") abandon(op, decisionRef);
-  if (!deliveryClosed(op)) throw new Refusal("invalid_transition");
 }
 
 function stopPartial(op: BrokerOperation) {
@@ -729,13 +847,13 @@ export async function recover(deps: Probes, tx: BrokerTransaction): Promise<"pen
   const owner = tx.verifiedOwner;
   const decisionRef = randomUUID();
   const merge = op.steps.find((s) => s.action === "merge");
-  // The item has ended, and the host would still merge a change that waits in its queue. The next sweep looks again.
+  // An ended item takes its entry out.
   if (op.viaQueue && op.verifiedPrNumber && merge && receipt(op, merge.facts.stepId).tag !== "verified") {
     const target = { repo: op.source.repo, prNumber: op.verifiedPrNumber };
     const queue = await deps.host.readQueue(target).catch(() => null);
     if (!queue?.ok) return !queue || unreadForNow(queue, []) ? "pending" : "needs_owner";
-    if (queue.value.status === "waiting") {
-      await deps.host.dequeuePr({ ...target, entryId: queue.value.entry.id }).catch(() => null);
+    if (queue.value.current.status === "waiting") {
+      await deps.host.dequeuePr({ ...target, entryId: queue.value.current.entry.id }).catch(() => null);
       return "pending";
     }
   }

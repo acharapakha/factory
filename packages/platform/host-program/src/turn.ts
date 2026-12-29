@@ -59,6 +59,7 @@ export interface Reading {
 }
 
 export interface TurnPlan<P, E> {
+  readonly launch?: typeof launch;
   /**
    * Does everything before the start. It passes the folder to `keep` once it is there. Work that starts a process or
    * reads files goes through `stoppable`, and a wait for somebody else through `within`.
@@ -240,7 +241,7 @@ class Turn<P, E> {
       this.#folder = folder;
     });
     this.#tried = true;
-    const running = await launch({ ...command, input });
+    const running = await (this.#plan.launch ?? launch)({ ...command, input });
     this.#running = running;
     // A stop that came during the launch: `#clean` ends the program.
     if (!this.#step("launched")) throw new OutputProblem("transient", "launch_cancelled");

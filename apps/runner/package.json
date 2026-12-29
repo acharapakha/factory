@@ -6,11 +6,12 @@
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "devDependencies": {
-    "@acharapakha/factory-testkit": "workspace:*"
+    "@acharapakha/factory-testkit": "workspace:*",
+    "@acharapakha/factory-testkit-processes": "workspace:*"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test --test-timeout=300000 --test-force-exit 'tests/**/*.test.ts'"
+    "test": "bun test --parallel .test.ts"
   },
   "dependencies": {
     "@acharapakha/factory-connectors": "workspace:*",

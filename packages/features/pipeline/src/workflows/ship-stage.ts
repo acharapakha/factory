@@ -9,6 +9,7 @@ import type {
   Id,
   RecordAcceptedInput,
   Scope,
+  StageEvidence,
   StepReconciliation,
 } from "@acharapakha/factory-contracts";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
@@ -97,6 +98,11 @@ type StageScope = Scope & { readonly itemId: NonNullable<Scope["itemId"]>; reado
 export interface DeliveryPlace {
   released: boolean;
   takeTurn(approval: Approval): Promise<boolean>;
+}
+
+function legacyReviewAvailable(def: ValidWorkType, counters: Record<string, number>) {
+  const again = def.definition.edges.find(({ onOutcome }) => onOutcome === "review_after_join");
+  return again?.cap !== undefined && (counters[again.edgeId] ?? 0) < again.cap;
 }
 
 export async function ship(
@@ -201,15 +207,13 @@ export async function ship(
 
     if (verdict.variant === "owner_required" && verdict.reviewAfterJoin) {
       // The gate could not prove that the reviewed change survived the join.
-      const again = def.definition.edges.find(({ onOutcome }) => onOutcome === "review_after_join");
-      if (again?.cap !== undefined && (state.edgeCounters[again.edgeId] ?? 0) < again.cap) {
+      if (roundsEnabled() || legacyReviewAvailable(def, state.edgeCounters)) {
         const denied = await recordedNo(run, scope);
         if (denied) return leave(run, ...saidNo(denied));
         state.reviewingJoin = true;
         const findingId = verdict.assessmentRef;
         return leave(run, "review_after_join", { result: "finding", findingId, kind: "review_after_join" });
       }
-      if (roundsEnabled()) return run.stop("review_after_join");
     }
 
     // The writer never saw the joined commit, so a new round on today's target branch is the way on.
@@ -227,6 +231,7 @@ export async function ship(
     // Keep the original answer and digest for withdrawals and the delivery turn.
     const carried =
       previous?.approvalId === approvalId &&
+      previous.answer?.state === "approved" &&
       previous.joined &&
       !previous.published &&
       previous.traversalId === scope.traversalId &&
@@ -372,30 +377,18 @@ export async function ship(
         if (end === "not_started") break;
         if (end !== "complete") return end;
         if (!acceptance) {
-          const used = state.usedApprovals.at(-1);
-          if (used && !carried) used.published = true;
-          state.pushProved = true;
-          await run.operationClosed();
+          await finishPublication(run, operationKey);
           continue;
         }
         // The operation proves the merge even if the separate acceptance write loses its answer.
-        run.merged = {
-          operationId: proposed.operationId,
-          evidence: {
-            ...scope,
-            stageId: state.nextStageId,
-            assessmentRef: verdict.assessmentRef,
-            outputs: [],
-            checkpoints: [],
-          },
+        const evidence = {
+          ...scope,
+          stageId: state.nextStageId,
+          assessmentRef: verdict.assessmentRef,
+          outputs: [],
+          checkpoints: [],
         };
-        const accepted = await run.finish(orNull(run.call.recordAccepted(acceptance)));
-        // A stored revision proves this ship only when it names the approval just used.
-        if (accepted?.integrityDecisionRef !== approvalId)
-          return leave(run, "acceptance_missing", escalated("acceptance_not_recorded", approvalId));
-        const { revisionRef } = accepted;
-        run.merged.evidence.acceptedRevisionRef = revisionRef;
-        return verifyMain(run, scope, revisionRef);
+        return finishMerge(run, scope, acceptance, proposed.operationId, evidence);
       }
     }
     // Voided, or used up before anything was sent. A revocation is not the operation's fault, so it is free.
@@ -437,6 +430,32 @@ async function waitForOutsideReview(
   }
 
   return result;
+}
+
+export async function finishPublication(run: ItemRun, operationKey: Id): Promise<void> {
+  const { state } = run;
+  const used = state.usedApprovals.findLast((approval) => approval.operationKey === operationKey);
+  if (used) used.published = true;
+  state.pushProved = true;
+  await run.operationClosed();
+}
+
+export async function finishMerge(
+  run: ItemRun,
+  scope: StageScope,
+  acceptance: RecordAcceptedInput,
+  operationId: Id,
+  evidence: StageEvidence,
+): Promise<GateExit> {
+  const { approvalId } = acceptance;
+  run.merged = { operationId, evidence };
+  const accepted = await run.finish(orNull(run.call.recordAccepted(acceptance)));
+  // A stored revision proves this ship only when it names the approval just used.
+  if (accepted?.integrityDecisionRef !== approvalId)
+    return leave(run, "acceptance_missing", escalated("acceptance_not_recorded", approvalId));
+  const { revisionRef } = accepted;
+  run.merged.evidence = { ...evidence, acceptedRevisionRef: revisionRef };
+  return verifyMain(run, scope, revisionRef);
 }
 
 async function verifyMain(
@@ -834,6 +853,15 @@ async function dispatchAll(
         return join(run, scope, baseMoved(approvalId, true), { operationId, approvalId });
       // A push that was tried can still land, also after a probe proved it absent, and a join would then go over it.
       return plan.tag === "planned" ? "base_moved" : leave(run, "target_moved", baseMoved(approvalId, earlierPush));
+    }
+    if (receipt === "denied" && answer.recoveryRef?.startsWith("operation_refused:")) {
+      if (stepId === mergeStepId) move(run, "merge_denied");
+      apply(stepId, { type: "final_check_denied" });
+      return leave(
+        run,
+        stepId === mergeStepId ? "denial_stands" : "operation_stopped",
+        escalated(reported(answer.recoveryRef), approvalId),
+      );
     }
     if (stepId === mergeStepId && receipt === "denied") {
       move(run, "merge_denied");

@@ -119,6 +119,7 @@ export async function joinChange(
   { projectId, dataRoot, repository, files, scanner, updateSource, report }: JoiningOptions,
   change: FinishedChange,
   leftOver: readonly string[],
+  makeJoin: typeof joinBase = joinBase,
 ): Promise<JoinOutcome> {
   const folder = copiesOf(dataRoot, projectId);
   // Copies that nobody needs any more. One that can't be removed now is tried again with the next join.
@@ -137,7 +138,7 @@ export async function joinChange(
   const mirror = `${change.itemId}.${randomUUID()}`;
   const { itemId, branch, baseRevision, headRevision, labels, protectedPaths, onto, joins } = change;
   // A verified push must stay in the history, even when it was itself a join.
-  const made = await joinBase(
+  const made = await makeJoin(
     {
       scanner,
       async stage(_summary, diff) {

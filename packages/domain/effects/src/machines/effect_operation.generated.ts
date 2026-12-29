@@ -23,6 +23,7 @@ export const EFFECT_OPERATION_EVENTS = [
   "all_steps_verified",
   "step_denied",
   "step_needs_owner",
+  "reconciliation_resumed",
   "owner_resolved",
   "compensate_started",
   "compensation_verified",
@@ -31,6 +32,7 @@ export const EFFECT_OPERATION_EVENTS = [
 ] as const;
 export const EFFECT_OPERATION_GUARDS = [
   "nothing_applied",
+  "waiting_for_step",
   "owner_resumes",
   "owner_abandons",
 ] as const;
@@ -44,6 +46,7 @@ export type EffectOperationTransitionId =
   | "in_progress.step_denied.refused"
   | "in_progress.step_denied.needs_owner"
   | "in_progress.step_needs_owner.needs_owner"
+  | "needs_owner.reconciliation_resumed.in_progress"
   | "needs_owner.owner_resolved.in_progress"
   | "needs_owner.compensate_started.compensating"
   | "compensating.compensation_verified.compensated"
@@ -114,6 +117,10 @@ export function effectOperationStep(
       }
       return null;
     case "needs_owner":
+      if (type === "reconciliation_resumed") {
+        if (guard("waiting_for_step")) return { id: "needs_owner.reconciliation_resumed.in_progress", to: "in_progress" };
+        return null;
+      }
       if (type === "owner_resolved") {
         if (guard("owner_resumes")) return { id: "needs_owner.owner_resolved.in_progress", to: "in_progress" };
         if (guard("owner_abandons")) return { id: "needs_owner.owner_resolved.abandoned", to: "abandoned" };

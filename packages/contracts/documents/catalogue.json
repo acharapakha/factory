@@ -409,6 +409,12 @@
       "major": 1,
       "digest": "sha256:3053e68fb88422878a99114936264df3bc3a9580a692f211b11ada16878c9be5"
     },
+    "urn:factory:effects:RoundSettlementRequest:1": {
+      "family": "effects",
+      "name": "RoundSettlementRequest",
+      "major": 1,
+      "digest": "sha256:dec890530ff282686d516363d40a87a7759042df56735a11fdf3ca7d50909c34"
+    },
     "urn:factory:effects:StepDispatchRequest:1": {
       "family": "effects",
       "name": "StepDispatchRequest",
@@ -1397,7 +1403,7 @@
       "family": "pipeline",
       "name": "RoundState",
       "major": 1,
-      "digest": "sha256:7565793beb937d18a0562282323204262d3552b2910e28e34f86068bfb0a4cfc"
+      "digest": "sha256:0f6db828134764a0db167a1c9ec28e98e499a959c9119e364b29a8eeeb8142ea"
     },
     "urn:factory:pipeline:RunWaitSignal:1": {
       "family": "pipeline",
@@ -1535,7 +1541,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:3a28417185fc5e3e1103b561f8af9d89568f6c639154eeca659a264c93a607ee"
+      "digest": "sha256:695d6db56ab7c253b6545c46324d7a92599e8211fbcf75f05c08d006116f4e42"
     },
     "urn:factory:projects:ProjectRepository:1": {
       "family": "projects",
@@ -3445,6 +3451,12 @@
       "major": 1,
       "digest": "sha256:d69ff8dbcea15fdd462455b42ee8da3afb493650752cee77a923b7350faaf709"
     },
+    "urn:factory:work:SuggestionWorkList:1": {
+      "family": "work",
+      "name": "SuggestionWorkList",
+      "major": 1,
+      "digest": "sha256:b5e2e58f2fdc08f5a7fd35ba1a9752f357d5bd6a41d4f1f71ae4b4f5d3e58a61"
+    },
     "urn:factory:work:TaskStatus:1": {
       "family": "work",
       "name": "TaskStatus",
@@ -3703,6 +3715,27 @@
       "evidence": ["StepReconciled"],
       "failures": ["invalid_request", "access_denied", "POLICY_STORE_UNAVAILABLE"],
       "lifecycle": "published",
+      "version": "1.0.0"
+    },
+    {
+      "id": "effect.settleRound.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "broker",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:effects:RoundSettlementRequest:1",
+      "inputDigest": "sha256:dec890530ff282686d516363d40a87a7759042df56735a11fdf3ca7d50909c34",
+      "output": ["urn:factory:effects:ProbeResult:1", "urn:factory:effects:ProbeFailure:1"],
+      "outputDigests": {
+        "urn:factory:effects:ProbeResult:1": "sha256:a6007c95714622db9c80dc8408843e4aa223e5f5005d14bd01e8cb58f1736102",
+        "urn:factory:effects:ProbeFailure:1": "sha256:7192bd7ea3e6c3c8eb3025c6a5944433232a7d23ba93e325e5df74eb6ae92d0e"
+      },
+      "identity": "stepKey",
+      "authority": "policyDecision",
+      "evidence": ["StepProbed"],
+      "failures": ["invalid_request", "access_denied"],
+      "lifecycle": "draft",
       "version": "1.0.0"
     },
     {
@@ -4755,7 +4788,7 @@
       "inputDigest": "sha256:cca7329f140a260f87bf263931aaa4608c3998721ac0b7a3a81c58a00a6b7249",
       "output": ["urn:factory:pipeline:RoundState:1"],
       "outputDigests": {
-        "urn:factory:pipeline:RoundState:1": "sha256:7565793beb937d18a0562282323204262d3552b2910e28e34f86068bfb0a4cfc"
+        "urn:factory:pipeline:RoundState:1": "sha256:0f6db828134764a0db167a1c9ec28e98e499a959c9119e364b29a8eeeb8142ea"
       },
       "identity": "none",
       "authority": "workflowControl",
@@ -8176,6 +8209,27 @@
       "status": 200,
       "outputSchemaId": "urn:factory:configuration:OwnList:1",
       "outputDigest": "sha256:f6f305850f3d7c0fb9710cc2ee21da0e5bff4f519b7df6256852913c20aa002b"
+    },
+    {
+      "operationId": "ListSuggestionWork",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/suggestions/work",
+      "noStore": true,
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:work:SuggestionWorkList:1",
+      "outputDigest": "sha256:b5e2e58f2fdc08f5a7fd35ba1a9752f357d5bd6a41d4f1f71ae4b4f5d3e58a61"
     },
     {
       "operationId": "ListSuggestions",

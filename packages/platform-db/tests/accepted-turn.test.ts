@@ -1,12 +1,24 @@
-import assert from "node:assert/strict";
-import { type TestContext, test } from "node:test";
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { Pool } from "pg";
 import { keepShipRecord, openRepositories } from "../src/index.ts";
 
+const testCleanups: (() => unknown)[] = [];
+function registerTestCleanup(cleanup: () => unknown): void {
+  testCleanups.push(cleanup);
+}
+
 const projectId = "10000000-0000-4000-8000-000000000001";
 const worker = { kind: "service", actorId: "worker", instanceId: "local" } as const;
-async function session(t: TestContext, respond: (sql: string, params: readonly unknown[]) => unknown[]) {
-  t.mock.method(Pool.prototype, "connect", async () => ({
+async function session(respond: (sql: string, params: readonly unknown[]) => unknown[]) {
+  const pool: {
+    connect(): Promise<{
+      escapeLiteral(value: string): string;
+      release(destroy: boolean): void;
+      getTransactionStatus(): string | null;
+      query(q: string | { text: string }, params: readonly unknown[]): Promise<unknown>;
+    }>;
+  } = Pool.prototype;
+  spyOn(pool, "connect").mockImplementation(async () => ({
     escapeLiteral: () => "''",
     release() {},
     getTransactionStatus: () => "I",
@@ -27,51 +39,69 @@ async function session(t: TestContext, respond: (sql: string, params: readonly u
     ready: { open: true },
     max: 1,
   });
-  t.after(() => db.close());
+  registerTestCleanup(() => db.close());
   const scope = await db.resolveScope(worker, projectId);
-  assert.ok(scope.ok);
+  if (!scope.ok) expect.unreachable();
   return scope.value;
 }
 
-for (const scenario of ["settled", "open approval", "unfinished step", "agent", "missing", "repeat"]) {
-  test(`recording acceptance releases only a settled delivery turn (${scenario})`, async (t) => {
-    const turn = { itemId: "item", traversalId: "pass" };
-    let saved = false;
-    let released = false;
-    const ctx = await session(t, (sql, params) => {
-      if (sql.startsWith("select body")) return scenario === "repeat" ? [{ body: "prior" }] : [];
-      if (sql.startsWith("insert into public.ship_records")) {
-        saved = true;
-        return [{}];
-      }
-      assert.ok(saved);
-      if (sql.startsWith("select case")) {
-        assert.deepEqual(params, ["item", "pass"]);
-        return scenario === "missing"
-          ? []
-          : [
-              {
-                kind: scenario === "agent" ? "agent" : "delivery",
-                claim_id: "claim",
-                status: "running",
-                waiting: false,
-                requested: false,
-              },
-            ];
-      }
-      if (sql.startsWith("select operation_id"))
-        return scenario === "unfinished step" ? [{ operation_id: "merge" }] : [];
-      if (sql.startsWith("select approval_id")) return scenario === "open approval" ? [{ approval_id: "gate" }] : [];
-      assert.match(sql, /update public.stage_turns set active=false/);
-      assert.deepEqual(params, ["item", "pass"]);
-      released = true;
-      return [{ kind: "delivery" }];
-    });
-    const result = await keepShipRecord(ctx, "accepted", "merge", async () => {
-      assert.notEqual(scenario, "repeat");
-      return { body: "new", turn };
-    });
-    assert.equal(result, scenario === "repeat" ? "prior" : "new");
-    assert.equal(released, scenario === "settled");
+describe("accepted turn", () => {
+  afterEach(() => {
+    mock.restore();
   });
-}
+
+  for (const scenario of ["settled", "open approval", "unfinished step", "agent", "missing", "repeat"]) {
+    it(`recording acceptance releases only a settled delivery turn (${scenario})`, async () => {
+      const turn = { itemId: "item", traversalId: "pass" };
+      let saved = false;
+      let released = false;
+      const ctx = await session((sql, params) => {
+        if (sql.startsWith("select body")) return scenario === "repeat" ? [{ body: "prior" }] : [];
+        if (sql.startsWith("insert into public.ship_records")) {
+          saved = true;
+          return [{}];
+        }
+        if (!saved) expect.unreachable();
+        if (sql.startsWith("select case")) {
+          expect(params).toStrictEqual(["item", "pass"]);
+          return scenario === "missing"
+            ? []
+            : [
+                {
+                  kind: scenario === "agent" ? "agent" : "delivery",
+                  claim_id: "claim",
+                  status: "running",
+                  waiting: false,
+                  requested: false,
+                },
+              ];
+        }
+        if (sql.startsWith("select operation_id"))
+          return scenario === "unfinished step" ? [{ operation_id: "merge" }] : [];
+        if (sql.startsWith("select approval_id")) return scenario === "open approval" ? [{ approval_id: "gate" }] : [];
+        expect(sql).toMatch(/update public.stage_turns set active=false/);
+        expect(params).toStrictEqual(["item", "pass"]);
+        released = true;
+        return [{ kind: "delivery" }];
+      });
+      const result = await keepShipRecord(ctx, "accepted", "merge", async () => {
+        expect(scenario).not.toBe("repeat");
+        return { body: "new", turn };
+      });
+      expect(result).toBe(scenario === "repeat" ? "prior" : "new");
+      expect(released).toBe(scenario === "settled");
+    });
+  }
+});
+
+afterEach(async () => {
+  const errors: unknown[] = [];
+  for (const cleanup of testCleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
+});

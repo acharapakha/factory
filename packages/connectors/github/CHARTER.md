@@ -27,8 +27,9 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 - The login binding snapshots an explicit repository allowlist at construction.
   It refuses other repositories before any request and rejects signed events for unlisted repositories.
   It checks the account at `/user`.
-  For a check poll the check and status endpoints enforce read access.
-  Other operations also check the repository role, including `push` for writes.
+  Delivery uses that identity or an installation grant scoped to the repository.
+  GitHub enforces access on each request.
+  Explicit access checks still verify the repository role or installation permissions.
 - May import contracts, platform-scan, its own port and Node built-ins. Pushes and probes use the host's Git executable in a fresh bare repository. Both bindings pass the token through an isolated Git environment with helpers and user configuration disabled.
 
 ## Interface
@@ -43,10 +44,23 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 - `pushBranch` atomically updates a SHA-1 or SHA-256 branch with a lease. With a non-null `expectedOldSha`, `headSha` must be a strict descendant in the mirror. An unchanged, amended or rewritten commit is refused with reason `non_fast_forward` once the ancestry is known. Missing or unreadable history is `host_unreadable`. These local refusals are marked `notSent` and precede the request for write access. It rejects linked or alternate object stores before requesting write access. For both `pushBranch` and `headIncludesBase`, the host owns the mirror, fills it by fetch and keeps it stable during a call.
 - `probeRef` compares the remote branch with an expected commit using read access. Callers can reconcile an uncertain push without retrying it.
 - `mirrorRepository({ repo, branch, path })` makes or updates a bare copy of one branch and returns the commit that this call fetched. The port's suite covers a first copy, an update and a missing branch. The credential goes to Git through its environment alone. The copy names its repository. A folder that names another one, two addresses, or any setting Git doesn't write for a new copy is refused. Two calls at the same time each return the commit they fetched themselves. A failed fetch is an error, so an old commit is never returned as the current one. The first copy appears under its name only when it is complete. Each Git step has `mirrorTimeoutMs`, 10 minutes by default.
-- `publishedTexts({ mirrorPath, baseSha, headSha })` reads what a push of these commits would make public: every commit's message as it is stored and as its declared encoding gives it, the names of the files that any of them added, changed or removed, and every added line. What is removed can have any size. It also finds what a later commit removed, needs no login and asks nobody. `joins` names the commits that joins made. One with two parents is compared with the second, the target branch, so the target's own work is left out. A line can then appear twice. The texts are untrusted. An answer is complete or an error.
-- `changedFiles({ mirrorPath, baseSha, headSha }, wanted)` lists the files that differ between the two commits, with both texts of those that `wanted` names. A renamed file is one removed and one added. A side without a text is a link, no UTF-8 or larger than 4 MB. Git only reads objects, so nothing of the change can run.
+- `publishedTexts({ mirrorPath, baseSha, headSha }, executeGit?)` reads what a push of these commits would make public: every commit's message as it is stored and as its declared encoding gives it, the names of the files that any of them added, changed or removed, and every added line.
+  What is removed can have any size.
+  It also finds what a later commit removed, needs no login and asks nobody.
+  `joins` names the commits that joins made.
+  One with two parents is compared with the second, the target branch, so the target's own work is left out.
+  A line can then appear twice.
+  The texts are untrusted.
+  An answer is complete or an error.
+- `changedFiles({ mirrorPath, baseSha, headSha }, wanted, executeGit?)` lists the files that differ between the two commits, with both texts of those that `wanted` names.
+  A renamed file is one removed and one added.
+  A side without a text is a link, no UTF-8 or larger than 4 MB.
+  Git only reads objects, so nothing of the change can run.
 - `pullRequestUrl(connectorInstanceId, repo, number)` gives the address of a pull request on the host that this instance ID names. It asks nobody. Another connector's ID gives nothing.
-- `openPr` and `updatePr` write only a rendered text whose digest matches the approval. `openPr` adds a hidden marker with a hash of the operation ID, so a lost reply can be found again.
+- `openPr` and `updatePr` write only rendered text whose digest matches the approval.
+  An open sends the request once with a hidden hash of the operation ID.
+  The probe reads the returned number or searches the history for that marker when the answer was lost.
+  An update first compares the previous digest, branches and head on that pull request.
 - `closePr` checks the pull request and its live head before sending the close, which GitHub cannot condition on that head, then keeps the branch and attempts the comment once after confirmation.
 - `prStatus(repo, number)` says for one head commit whether an open pull request can be merged, what its reviews say, whose requested review is outstanding, and whether it is open, closed or merged, with the merge commit. Only this connector has it. Each person's last review counts, without comments, also if GitHub's rules don't count that person. A dismissed one decides nothing. It doesn't say whether a rule requires a review. `calculating` means GitHub hasn't worked out yet whether it can be merged. An incomplete or contradictory answer is an error, as is a draft state that disagrees with the draft flag. It reads the pull request and the reviews twice each and refuses if the head, state, draft flag, merge commit, mergeability, requested reviews or review decision differ. Only a result after `calculating` may differ.
 - `mergeRule(repo, branch)` says what GitHub itself requires before a merge, by its rulesets or a classic protection: checks, an up-to-date branch, a merge queue, a number of approvals, code owners, and resolved conversations. Only this connector has it. The strictest rule counts. `requiresUpToDate` is null if it can't be read; each of the last four is then unknown with a reason, never "not required". It doesn't look at who may bypass the rule. If a ruleset asks named teams for a review and no count is set, the number of approvals is unknown.
@@ -58,14 +72,18 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
   Before a merge or queue entry and when verifying the merged commit, the connector also reads the target branch's rulesets and classic protection.
   A missing check or one from the wrong app leaves the result pending with the check's name.
   Unreadable rules on a protected branch prevent the write and leave verification unavailable.
-- `mergePr` checks the pull request, base, ancestry and checks before sending the merge with the expected head.
-  If something can't be read, nothing is sent and the refusal is `host_unreadable`.
-  A refusal for the checks carries what they were.
-  GitHub's own refusal is `host_refused_merge`.
-  A check that starts after the last observation can be missed.
-  A base that moves in that interval is found only by the proof after the merge.
-  An unclear reply is `ambiguous`, never a success.
-- `enqueuePr`, `readQueue` and `dequeuePr` use the merge queue of the target branch, beside `mergePr` and never as its replacement. `enqueuePr` has the guards of `mergePr` except for the base, which the queue itself brings in, and sends the expected head. An entry is not a merge. `readQueue` gives `waiting`, `merged`, `removed`, `not_queued` or `closed`, and an error if GitHub's answer is incomplete. `queue_merge_unconfirmed` means that the queue merged it and the pull request doesn't show it: it must not be queued again. A write without a clear answer is `ambiguous`, and `readQueue` then tells what happened. GitHub takes out whatever entry the pull request has at that moment, so an entry that replaces the named one during a `dequeuePr` is lost with it. A GitHub App needs a permission for merge queues, which the connector doesn't ask for.
+- `readQueue` reads the pull request, including its text, head, base, current target tip, queue availability and entry, in one query.
+  It reports a conflict only when GitHub returns `CONFLICTING` on an open pull request.
+  The broker checks this observation against the approval and uses `mirrorIncludes` for ancestry of the two pinned commits before a direct merge.
+  An incomplete answer fails the read.
+  `queue_merge_unconfirmed` means the queue reports a merge that the pull request does not yet show.
+- `mergePr` sends the expected head as `sha` and `enqueuePr` sends it as `expectedHeadOid` with the observed pull request ID.
+  GitHub compares the head atomically.
+  Text, the base and checks can change between the broker's observation and the write.
+  A queue entry alone proves no merge.
+  After a lost answer the broker uses `readQueue` for a queue entry and `probeMerge` for the merged commit and its parents.
+  GitHub removes the current entry during `dequeuePr`, including a replacement made during that call.
+  A GitHub App needs a permission for merge queues, which the connector doesn't ask for.
 - `readCheckEvidence` requires `checkLogs`, supported on github.com. A cancelled run is replaced by a newer run of the same workflow, event and branch on that commit that completed with success or failure. An unfinished or unusual run on the head leaves its identity unknown. The reader verifies every failed check before considering up to five jobs in a fixed order, and compares the chosen job with the base commit, where the merge queue's own run counts if there is one. The job must have passed there, or never have run or been skipped; then `passed` is absent. A failure of the target branch itself (`preferNewFailure`) needs the passing execution and leaves two runs unknown.
 - `firstParent(repo, revision)` returns the first parent SHA or null. With `preferNewFailure`, the reader skips jobs that failed before and prefers a repeated failure over the first new one.
 - With an optional second argument `observe(head, base)`, the reader also verifies earlier attempts of the chosen job and includes `checkRunId` on `base_failed`. On success it calls the observer once with the head executions newest first and the one effective base execution. Each includes the exact job name and conclusion. A partial rerun that omitted the job contributes no execution.
@@ -75,7 +93,11 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 - `getPr`, `listPrReviews` and `listPrComments` return numeric account IDs. Who made a later edit stays unknown.
 - `verifyPocBranchProtection` reports `enforced` only for a required check without bypass and the exact active guard workflow on the default branch. GitHub binds the required check only to its name and the Actions app. The audit covers the default branch. The factory refuses workflow changes in every commit it pushes to `poc/*`, but a push outside the factory can still introduce a job with the same name. GitHub counts a skipped required check as passed, so the guard must have no job conditions, job dependencies or trigger filters that can skip it. The factory independently refuses to merge a pull request from a `poc/*` branch.
 - `judgeChecks` is the port's own function, passed on for a stand-in of this host in a test.
-- Tests can supply `gitExec` of type `GitExec`. The executor receives the scoped environment, arguments, working directory, timeout and abort signal. It must stop on cancellation and resolve only after Git exits.
+- Tests can supply `gitExec` of type `GitExec`.
+  The executor receives the scoped environment, arguments, working directory, timeout and abort signal.
+  It must stop on cancellation and resolve only after Git exits.
+  Both text readers accept that same executor as their last argument.
+  Tests can build a `GitExec` with `gitExecutor(spawn)` or a `GhExec` with `ghExecutor(run)` to check the default executors with in-memory stand-ins.
 - REST uses HTTPS except for local tests. Tests can inject the HTTP transport and clock. Errors omit upstream text and credentials.
 - `liveFacts(target)` reads fresh repository state. A known fact requires evidence for the requested repository and commit. Absence requires access proof with the same token. Repository roles alone cannot establish hook or administration permissions.
 - `base_ref` tells where the target branch is, also when `headIncludesBase` is unknown because the mirror lacks that commit.
@@ -91,7 +113,12 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 
 For repository GETs, each client keeps a bounded set of complete JSON answers in memory by credential and exact URL and reuses one only when GitHub confirms its ETag on that read.
 
-The App caches one in-memory installation token per repository and permission set, private to the instance. Concurrent callers share a mint. Expiry or a rejected token invalidates that entry. The login binding shares one in-memory token for at most a minute. A rejected credential allows one refresh and a fresh check of the operation's preconditions. An uncertain write is never replayed.
+The App caches one in-memory installation token per repository and permission set, private to the instance.
+Concurrent callers share a mint.
+Expiry or a rejected token invalidates that entry.
+The login binding shares one in-memory token for at most a minute.
+A read can refresh a rejected credential once.
+The connector never replays a write.
 
 Disposal cancels active Git and CLI commands, waits for exit and temporary directory cleanup, drops the cache and attempts revocation only for App tokens. Cleanup errors leave the Git outcome unchanged.
 

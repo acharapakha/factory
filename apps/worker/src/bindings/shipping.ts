@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { isGitObjectId, NON_FAST_FORWARD, publishedTexts } from "@acharapakha/factory-connectors/github";
+import { changedFiles, isGitObjectId, NON_FAST_FORWARD, publishedTexts } from "@acharapakha/factory-connectors/github";
 import {
   ActivityContractError,
   type ActorRef,
@@ -98,7 +98,9 @@ export const CONTENT_LIMITS: ReadonlySet<string> = new Set([
 export async function cleanFinding(
   bytes: Buffer,
   accounts: ShippingOptions["accountEmails"],
-  scanner: ShippingOptions["scanner"],
+  scanner: {
+    scan(bytes: Buffer): Promise<{ ok: true; value: readonly unknown[] } | { ok: false; error: { kind: string } }>;
+  },
 ) {
   const values = (await accounts()).map((asciiCaseInsensitive) => ({ asciiCaseInsensitive }));
   const exact = scanExact(bytes, values);
@@ -120,6 +122,8 @@ interface ForRuns {
   ): Promise<
     ({ assignmentId: AssignmentId } & Pick<ChangeSummary, "headRevision" | "baseRevision" | "diffDigest">) | null
   >;
+  /** The clone and any eligible change to start the run with. */
+  workspace(scope: Parameters<AssemblyHost["workspace"]>[0], read: Reads): ReturnType<AssemblyHost["workspace"]>;
   /** The assignment's earlier change, or the first writer's change when the second begins. */
   earlier(
     scope: { readonly itemId: string; readonly assignmentId: string; readonly traversalId: string },
@@ -153,21 +157,27 @@ export const writesIn =
  * What the ship gate and the broker need to know of a change. Everything comes from storage and from the files of the
  * host on this machine, and nothing from the workflow.
  */
-export function shipping({
-  projectId,
-  machineId,
-  home = homedir(),
-  dataRoot,
-  repository,
-  workTypes,
-  service,
-  writes,
-  criticalPaths,
-  passthrough,
-  reviewApproval = false,
-  accountEmails,
-  ...joining
-}: ShippingOptions): BrokerResolver & Pick<ShipResolver, "source" | "facts" | "join"> & ForRuns {
+export function shipping(
+  {
+    projectId,
+    machineId,
+    home = homedir(),
+    dataRoot,
+    repository,
+    workTypes,
+    service,
+    writes,
+    criticalPaths,
+    passthrough,
+    reviewApproval = false,
+    accountEmails,
+    ...joining
+  }: ShippingOptions,
+  mirror: { publishedTexts: typeof publishedTexts; changedFiles: typeof changedFiles } = {
+    publishedTexts,
+    changedFiles,
+  },
+): BrokerResolver & Pick<ShipResolver, "source" | "facts" | "join"> & ForRuns {
   const { repoId, baseRef, connectorInstanceId, place } = repository;
   const repo = { ...place.repo, defaultBranch: baseRef };
 
@@ -473,7 +483,7 @@ export function shipping({
     activity: "gate.planShip.v1" | "effect.propose.v1" | "effect.dispatch.v1",
   ) {
     const { headRevision, baseRevision, mirrorPath } = change;
-    const texts = await publishedTexts({
+    const texts = await mirror.publishedTexts({
       mirrorPath,
       baseSha: baseRevision,
       headSha: headRevision,
@@ -558,7 +568,7 @@ export function shipping({
         return { lines, failedOrUnfinished: ordered.filter((check) => !passed(check)).length };
       },
       review: await reviewOf(change, read),
-      critical: await criticalFacts(change, criticalPaths, undefined),
+      critical: await criticalFacts(change, criticalPaths, undefined, mirror.changedFiles),
     });
     await requireClean(text.title);
     await requireClean(text.body);
@@ -624,17 +634,42 @@ export function shipping({
       const { assignmentId, headRevision, baseRevision } = change;
       return { assignmentId, headRevision, baseRevision, diffDigest: change.summary.diffDigest };
     },
+    async workspace(scope, read) {
+      const { repository, baseRevision } = (await read.intake(scope.itemId)) ?? {};
+      if (!repository || !baseRevision) return undefined;
+      const item = await read.item(scope.itemId);
+
+      const round = item?.route.findLast((step) => step.round)?.round;
+      const fresh = !scope.delegation && round?.traversalId === scope.traversalId;
+      const start = fresh
+        ? undefined
+        : scope.delegation
+          ? await read.runStart(scope.delegation.parentRunId)
+          : await this.earlier(scope, read);
+      const continueFrom = await read.continuation(scope.runId);
+      const head = fresh && round.headRevision;
+      const earlier = head && !continueFrom ? await this.carry(scope.itemId, head, read) : undefined;
+      return {
+        repository,
+        baseRevision: round?.baseRevision ?? baseRevision,
+        ...(start && { start }),
+        ...(continueFrom && { continueFrom }),
+        ...(earlier && { earlier }),
+      };
+    },
     async earlier({ itemId, assignmentId, traversalId }, read) {
       const item = await read.item(itemId);
       const stage = item?.route.find((step) => step.traversalId === traversalId);
       if (item && stage && !writes(item.workType, stage.stageId)) return undefined;
       const pushed = await lastPush(itemId, read);
-      const pass = await read.earlierPass(itemId, assignmentId, traversalId);
+      const round = item && itemRound(item);
       const second = item && secondWriter(item);
+      // A new implementation supersedes the second writer's pass from the preceding round.
+      const pass = await read.earlierPass(itemId, round && second ? null : assignmentId, traversalId);
       if (second && !stage) throw new StorageRefusal("invalid_request", "the writing stage is missing from the route");
-      if (item && second && stage?.stageId === second && !pass && !pushed) {
+      if (item && second && stage?.stageId === second && (round ? pass === round.traversalId : !pass && !pushed)) {
         const [first, next] = item.route;
-        if (first?.stageId !== "implement" || next !== stage || (await read.returns(itemId)).length)
+        if (first?.stageId !== "implement" || next !== stage || (!round && (await read.returns(itemId)).length))
           throw new StorageRefusal("invalid_request", "the second writer has no matching earlier pass");
         const prior = await changeIn(itemId, item, [first.traversalId], read);
         if (!prior || prior.assignmentId === assignmentId)
@@ -650,7 +685,7 @@ export function shipping({
       const other = pushed && "assignmentId" in pushed && pushed.assignmentId !== assignmentId;
       if (!change || other || ((pushed || second) && change.assignmentId !== assignmentId))
         throw new StorageRefusal("invalid_request", "the earlier change of this stage can't be found");
-      const moved = pushed && !pushed.mirror && pushed.baseRevision !== change.baseRevision;
+      const moved = !round && pushed && !pushed.mirror && pushed.baseRevision !== change.baseRevision;
       if (moved || (pushed?.latest && pushed.from !== change.headRevision))
         throw new StorageRefusal("invalid_request", "an automatic return requires the writer's own commit and base");
       return { headRevision: change.headRevision, journalId: change.journalId };
@@ -784,15 +819,19 @@ export function shipping({
       const second = traversalId.startsWith(SECOND_LOOK);
       const quoted = second && (await objections(change, traversalId.slice(SECOND_LOOK.length), read));
       if (second && !quoted) return undefined;
-      // The comparison can span unrelated histories. The answer still names the current full diff and head.
-      const prior = !second && itemRound(change.item) && (await read.reviews(itemId)).at(-1)?.answer.headRevision;
+      // Use the gate's combined, unrevoked verdict. Individual answers cannot establish approval.
+      const previous = !second && itemRound(change.item) ? await read.review(itemId) : null;
+      const prior =
+        previous?.phase === "completed" &&
+        previous.answer?.answer === "approve" &&
+        previous.answer.headRevision === previous.headRevision &&
+        previous.headRevision;
       let comparison: { baseRevision: string; previousMirror: string } | undefined;
-      if (prior && prior !== headRevision) {
+      if (prior && prior !== headRevision && (await read.changeSummary(itemId, prior))?.baseRevision === baseRevision) {
         const previousMirror =
           (await joinsOf(read, itemId)).find((j) => j.headRevision === prior)?.mirror ??
           (await read.changeJournal(itemId, prior));
-        if (!previousMirror) return undefined;
-        comparison = { baseRevision: prior, previousMirror };
+        if (previousMirror) comparison = { baseRevision: prior, previousMirror };
       }
       return {
         writers,
@@ -882,7 +921,7 @@ export function shipping({
         amendments: [],
         justifications: [],
         actor: service,
-        critical: current && (await criticalFacts(current, criticalPaths, firstFailed)),
+        critical: current && (await criticalFacts(current, criticalPaths, firstFailed, mirror.changedFiles)),
         evidence: current ? [evidenceOf(current.summary)] : [],
       };
     },

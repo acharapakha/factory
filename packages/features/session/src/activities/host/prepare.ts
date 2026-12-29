@@ -108,13 +108,14 @@ export async function prepare(
     const folders = prepared.value;
     await resources.folders("made");
     requireHost(!!folders.workspace === !!workspace, "mount_mismatch");
+    const sink = host.output(structuredClone(receipt));
     if (review?.previousMirror && folders.workspace) {
       // Only import objects, before mounting the read-only clone. Its checkout stays at the head being judged.
       const name = review.previousMirror;
       const path = /^journal-[0-9a-f]{64}$/.test(name)
         ? mirrorPath(host.root, name)
         : join(dirname(host.root), "joined", name);
-      await mirror(join(folders.workspace, ".git"), review.baseRevision.length).take(
+      await mirror(join(folders.workspace, ".git"), review.baseRevision.length, sink.runGit).take(
         path,
         review.baseRevision,
         4 * 1024 ** 3,
@@ -147,7 +148,6 @@ export async function prepare(
     resources.move("materialize");
     await resources.issued();
     resources.move("issue");
-    const sink = host.output(structuredClone(receipt));
     /** Aborted once an output held a protected value. The agent has it, so the turn ends as failed for good. */
     const exposed = new AbortController();
     const values = (proxy: boolean) => ({
@@ -161,6 +161,7 @@ export async function prepare(
       runToken: Buffer.from(token),
     });
     const output = {
+      runGit: sink.runGit,
       store: sink.store,
       scanner: sink.scanner,
       // Everything that is withheld comes through here: answers, the agent's text, its commits and the result.

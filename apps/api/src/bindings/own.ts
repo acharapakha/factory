@@ -9,14 +9,18 @@ import {
 import { acceptedOwn, addOwn, listOwn, type OwnKind, undoOwn } from "@acharapakha/factory-platform/own";
 import { type Binding, type CheckCommand, OperationProblem } from "./http.ts";
 
+type Git = Parameters<typeof listOwn>[1];
+
 /** The entries, each with whether it is on. A connector or tool waits until the owner accepts exactly its files. */
-async function entriesWithState(root: string) {
-  const entries = await listOwn(root);
+async function entriesWithState(root: string, git: Git) {
+  const entries = await listOwn(root, git);
   const accepted = new Set<string>();
   if (entries.some(({ kind }) => kind === "connector" || kind === "tool"))
     for (const group of ["work-source", "worker-runtime", "tool"] as const)
-      for (const { kind, name, digest } of (await acceptedOwn(root, group)).accepted)
-        accepted.add(`${kind} ${name} ${digest}`);
+      for (const { name, digest } of (
+        await (group === "tool" ? acceptedOwn(root, group, git) : acceptedOwn(root, group))
+      ).accepted)
+        accepted.add(`${group === "tool" ? "tool" : "connector"} ${name} ${digest}`);
   return entries.map(({ kind, name, digest, commit, time, why }) => {
     const waits = (kind === "connector" || kind === "tool") && !accepted.has(`${kind} ${name} ${digest}`);
     return { kind, name, state: waits ? ("waiting" as const) : ("on" as const), commit, time, why };
@@ -32,6 +36,7 @@ const refused = (error: unknown) => {
 export function ownBindings(
   root: string,
   ownsInstance: (who: ClientPrincipal) => Promise<boolean>,
+  git?: Git,
 ): readonly Binding[] {
   /** The owner in person: no chat, no program with a login of its own and no agent. */
   const isOwner = async (caller: ClientPrincipal) => caller.verifiedOwnerChannel && (await ownsInstance(caller));
@@ -45,7 +50,10 @@ export function ownBindings(
 
   const list: Binding[1] = async (caller): Promise<OwnList | undefined> => {
     if (!(await isOwner(caller))) return;
-    const answer = await entriesWithState(root).then((entries) => ({ variant: "listed" as const, entries }), refused);
+    const answer = await entriesWithState(root, git).then(
+      (entries) => ({ variant: "listed" as const, entries }),
+      refused,
+    );
     return { answer };
   };
 
@@ -56,7 +64,7 @@ export function ownBindings(
     const { requestId, kind, name, why } = input;
     const files = input.files.map(({ path, content, executable }) => ({ path, bytes: content, executable }));
     // The own layer refuses a kind that it doesn't know.
-    const answer = await addOwn(root, { kind: kind as OwnKind, name, files, why }).then(
+    const answer = await addOwn(root, { kind: kind as OwnKind, name, files, why }, git).then(
       (commit) => (commit ? { variant: "changed" as const, commit } : { variant: "unchanged" as const }),
       refused,
     );
@@ -67,7 +75,7 @@ export function ownBindings(
     if (!(await isOwner(caller))) return;
     if (!validateUndoOwnInput(input)) throw new OperationProblem("invalid_request");
     await mayWrite(check, checkLogin);
-    const answer = await undoOwn(root, input.commit).then(
+    const answer = await undoOwn(root, input.commit, git).then(
       (commit) => ({ variant: "changed" as const, commit }),
       refused,
     );

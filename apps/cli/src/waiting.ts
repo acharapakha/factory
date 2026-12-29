@@ -198,7 +198,9 @@ export function waitingVerb(commands: ReturnType<typeof createCommands>): Verb {
       const seconds = waitSeconds(wait);
       if (args.length || (wait !== undefined && seconds === undefined))
         return { status: "usage", message: `use ${PROGRAM} waiting [--wait <1 to ${MAX_WAIT_SECONDS} seconds>]` };
-      return seconds === undefined ? look(project) : lookUntil(() => look(project), seconds, nothingWaits);
+      return seconds === undefined
+        ? look(project)
+        : lookUntil(() => look(project), seconds, nothingWaits, commands.clock);
     },
   };
 }

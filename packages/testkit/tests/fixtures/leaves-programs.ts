@@ -1,7 +1,7 @@
 // A test that never ends. It starts a program in a group of its own, as the launcher is. That one starts a helper in the
 // same group, and a program in one more group, which is what the launcher does.
+import { test } from "bun:test";
 import { spawn } from "node:child_process";
-import { test } from "node:test";
 import { endsWithTest } from "../../src/leftovers.ts";
 
 test("waits", async () => {

@@ -1,24 +1,18 @@
-import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { once } from "node:events";
+import { afterEach, describe, expect, it } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { text } from "node:stream/consumers";
-import { type TestContext, test } from "node:test";
-import { fileURLToPath } from "node:url";
 import type { createClient } from "@acharapakha/factory-contracts/sdk";
 import { createCommands, createRegistry } from "../src/index.ts";
-import { compiled } from "./terminal-fixture.ts";
+import { cli, clock, closeCliFixtures, api as fakeApi, registerCliCleanup, type Wire } from "./cli-fixture.ts";
 import { toolClient } from "./tool-client.ts";
 
 type InstanceProjects = Awaited<ReturnType<ReturnType<typeof createClient>["listInstanceProjects"]>>;
-type Row = InstanceProjects["projects"][number];
+type Row = Wire<InstanceProjects["projects"][number]>;
 type Problem = NonNullable<Row["problem"]>;
 
-const source = (name: string) => fileURLToPath(new URL(`../src/${name}`, import.meta.url));
 const applied = JSON.parse(
   await readFile(
     new URL("../../../packages/contracts/fixtures/valid/commands/CommandReceipt/applied.json", import.meta.url),
@@ -27,9 +21,9 @@ const applied = JSON.parse(
 );
 const versions = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const asked = { repository: "octo/docs", linearTeam: "Docs" };
-const projectId = "00000000-0000-4000-8000-000000000001" as NonNullable<Row["projectId"]>;
+const projectId = "00000000-0000-4000-8000-000000000001";
 const EARLIER = "00000000-0000-4000-8000-00000000000a";
-const since = "2026-01-02T03:04:05.000Z" as NonNullable<Row["since"]>;
+const since = "2026-01-02T03:04:05.000Z";
 
 /** The receipt of a change: it was taken in, and nothing says more about it. */
 const accepted = ({ commandId, schemaId }: { commandId?: string; schemaId?: string }) => {
@@ -40,7 +34,6 @@ const accepted = ({ commandId, schemaId }: { commandId?: string; schemaId?: stri
 
 /** An API that keeps the last request. Each look at the list takes the next of `steps`, and the last one stays. */
 async function api(
-  t: TestContext,
   steps: readonly Partial<Row>[],
   {
     closedBecause,
@@ -67,7 +60,7 @@ async function api(
   const sent: { requestId: string; name?: string; commandId?: string; schemaId?: string; payload?: object }[] = [];
   let looks = 0;
   let polls = 0;
-  const server = createServer(async (request, response) => {
+  const baseUrl = fakeApi(async (request, response) => {
     const answer = (body: object, status = 200) =>
       response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     const refuse = (code: string, status = 503) =>
@@ -141,30 +134,19 @@ async function api(
       ...(closedBecause && { closedBecause }),
       projects: rows.map((row) => ({ name: "docs", state: "checking", ...asked, ...row })),
     });
-  }).listen(0, "127.0.0.1");
-  await once(server, "listening");
+  });
   const state = await mkdtemp(join(tmpdir(), "factory-projects-"));
-  t.after(async () => {
-    server.close();
-    server.closeAllConnections();
+  registerCliCleanup(async () => {
     await rm(state, { recursive: true, force: true });
   });
   const login = join(state, "login");
   await writeFile(login, "synthetic-chat\n", { mode: 0o600 });
-  const address = server.address();
-  assert.ok(address && typeof address === "object");
   const env = {
-    ...compiled,
-    FACTORY_API_URL: `http://127.0.0.1:${address.port}`,
+    FACTORY_API_URL: baseUrl,
     FACTORY_STATE_DIR: state,
     FACTORY_TOKEN_FILE: login,
   };
-  const run = (...args: string[]) =>
-    new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
-      execFile(process.execPath, [source("main.ts"), ...args], { env, timeout: 40_000 }, (error, stdout, stderr) =>
-        resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
-      );
-    });
+  const run = (...args: string[]) => cli(env, args);
   async function call(name: string, input: Record<string, unknown> = {}) {
     const client = await toolClient(env);
     try {
@@ -176,7 +158,10 @@ async function api(
   /** The command in this process, with a shorter time to look what comes of the request. */
   async function brief(requestId?: string, change?: object) {
     const { FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: stateDir } = env;
-    const commands = createCommands(() => ({ baseUrl, stateDir, token: "synthetic-chat" }), { projectMs: 1_500 });
+    const commands = createCommands(() => ({ baseUrl, stateDir, token: "synthetic-chat" }), {
+      projectMs: 1_500,
+      clock: clock(),
+    });
     const registry = createRegistry();
     registry.add({
       name: "add",
@@ -193,284 +178,287 @@ async function api(
   return { run, call, sent, brief, polls: () => polls };
 }
 
-test("stop and start use the named project's revision and the owner command", async (t) => {
-  for (const [action, variant] of [
-    ["stop", "suspend"],
-    ["start", "resume"],
-  ] as const) {
-    const { run, sent } = await api(t, [], {
-      listed: [{ projectId, state: action === "stop" ? "ready" : "paused", revision: "4" }],
-    });
-    const result = await run("project", action, "docs");
-    assert.equal(result.status, 0, result.stderr);
-    assert.partialDeepStrictEqual(sent, [{ expectedRevision: "4", payload: { variant } }]);
-    assert.match(result.stdout, /Applied/);
-  }
-});
-
-// Why: the receipt says only that the factory has the change. Nobody may read it as "the new settings count".
-test("a change is followed to its end, and is never called done before", async (t) => {
-  const listed = [{ projectId, state: "ready", revision: "4" }] as const;
-  const change = ["project", "change", "docs", "--effort", "low", "--team", "Docs", "--team", "Web"];
-  const going = { projectId, changeOf: projectId, state: "setting_up" } as const;
-  const done = await api(t, [going, { projectId, state: "ready" }], { listed });
-  const { status, stdout, stderr } = await done.run(...change);
-  assert.equal(status, 0, stderr);
-  assert.match(stdout, /new settings count from the next ticket.*profile of its own.*p-00000000/s);
-  assert.partialDeepStrictEqual(done.sent, [
-    { expectedRevision: "4", payload: { effort: "low", linearTeams: ["Docs", "Web"] } },
-  ]);
-
-  const problem = { step: "checking", code: "ticket_open", ticket: "DOC-12" } as NonNullable<Row["problem"]>;
-  const refused = await (await api(t, [{ changeOf: projectId, state: "refused", problem }], { listed })).run(...change);
-  assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /ticket DOC-12 is still open/);
-
-  const waiting = await (await api(t, [going], { listed })).brief(undefined, {});
-  assert.equal(waiting.status, 3);
-  assert.equal(waiting.json.status, "pending");
-  assert.match(waiting.json.message, /goes back to the earlier ones.*project list/);
-});
-
-test("what a change can't be isn't sent, and a sentence says who can do it", async (t) => {
-  const { run, sent } = await api(t, [], { listed: [{ projectId, state: "ready", revision: "4" }] });
-  for (const option of [["--allowed-host", "example.org"], ["--passthrough"]]) {
-    const { status, stderr } = await run("project", "change", "docs", "--effort", "low", ...option);
-    assert.equal(status, 1);
-    assert.match(stderr, /owner edits them in the project's file/);
-  }
-  assert.equal((await run("project", "change", "docs")).status, 2);
-  assert.equal(sent.length, 0);
-});
-
 const add = ["project", "add", asked.repository, "--team", asked.linearTeam];
 
-// Why: a chat has to say what became of the user's wish without knowing how the factory works.
-test("a request is followed until the project is ready, by the command and by the tool", async (t) => {
-  const steps = [{}, { state: "setting_up", projectId }, { state: "ready", projectId }] as const;
-  const shell = await api(t, steps);
-  const { status, stdout, stderr } = await shell.run(...add);
-  assert.equal(status, 0, stderr);
-  assert.equal(
-    stdout,
-    "docs: The project is ready. Its tickets can be started.\nIts agents reach no network host yet. If its checks install packages, the owner adds the hosts to allowedHosts in the project's file and starts the factory again before the first ticket.\n",
-  );
+describe("projects", () => {
+  afterEach(closeCliFixtures);
 
-  const chat = await api(t, steps);
-  const { isError, json } = await chat.call("project_add", {
-    repository: asked.repository,
-    team: "Docs",
-    name: "manual",
+  // Why: A lifecycle command must act on the named project at the revision just read.
+  it("stop and start use the named project's revision and the owner command", async () => {
+    for (const [action, variant] of [
+      ["stop", "suspend"],
+      ["start", "resume"],
+    ] as const) {
+      const { run, sent } = await api([], {
+        listed: [{ projectId, state: action === "stop" ? "ready" : "paused", revision: "4" }],
+      });
+      const result = await run("project", action, "docs");
+      expect(result.status, result.stderr).toBe(0);
+      expect(sent).toMatchObject([{ expectedRevision: "4", payload: { variant } }]);
+      expect(result.stdout).toMatch(/Applied/);
+    }
   });
-  assert.equal(isError, false);
-  assert.equal(json.settled, true);
-  assert.equal(json.project.projectId, projectId);
-  assert.partialDeepStrictEqual(chat.sent, [{ repository: "octo/docs", linearTeam: "Docs", name: "manual" }]);
-});
 
-test("a refused request fails and says what to change", async (t) => {
-  const matches = [
-    { key: "DOC", name: "Docs" },
-    { key: "DOCS", name: "Docs" },
-  ] as Problem["matches"];
-  const { run, call } = await api(t, [
-    { state: "refused", problem: { step: "checking", code: "team_ambiguous", ...(matches && { matches }) } },
-  ]);
-  const { status, stderr } = await run(...add);
-  assert.equal(status, 1);
-  assert.match(stderr, /Ask again with the key of the right one: DOC \("Docs"\), DOCS \("Docs"\)\./);
-  const refused = await call("project_add", { repository: asked.repository, team: "Docs" });
-  assert.equal(refused.isError, true);
-  assert.equal(refused.json.code, "team_ambiguous");
-});
+  // Why: the receipt says only that the factory has the change. Nobody may read it as "the new settings count".
+  it("a change is followed to its end, and is never called done before", async () => {
+    const listed = [{ projectId, state: "ready", revision: "4" }] as const;
+    const change = ["project", "change", "docs", "--effort", "low", "--team", "Docs", "--team", "Web"];
+    const going = { projectId, changeOf: projectId, state: "setting_up" } as const;
+    const done = await api([going, { projectId, state: "ready" }], { listed });
+    const { status, stdout, stderr } = await done.run(...change);
+    expect(status, stderr).toBe(0);
+    expect(stdout).toMatch(/new settings count from the next ticket.*profile of its own.*p-00000000/s);
+    expect(done.sent).toMatchObject([
+      { expectedRevision: "4", payload: { effort: "low", linearTeams: ["Docs", "Web"] } },
+    ]);
 
-// Why: a newer factory can have a problem that this program doesn't know. It must not call that a success.
-test("a ready project with an unknown problem is no success, for a request and for a change", async (t) => {
-  const problem = { step: "checking", code: "added" } as const;
-  const steps = [{ state: "ready", projectId, problem }] as const;
-  const listed = [{ projectId, state: "ready", revision: "4" }] as const;
-  for (const command of [add, ["project", "change", "docs", "--effort", "low"]]) {
-    const { status, stdout, stderr } = await (await api(t, steps, { listed })).run(...command);
-    assert.deepEqual([status, stdout], [1, ""]);
-    assert.match(stderr, /added.*a problem that this app doesn't know/);
-  }
-});
+    const problem = { step: "checking", code: "ticket_open", ticket: "DOC-12" };
+    const refused = await (await api([{ changeOf: projectId, state: "refused", problem }], { listed })).run(...change);
+    if (refused.status !== 1) expect.unreachable();
+    expect(refused.stderr).toMatch(/ticket DOC-12 is still open/);
 
-// Why: a newer factory's step is any text, and it must not write lines of its own into the list.
-test("an unknown step stays on its project's line", async (t) => {
-  const problem = { step: "copy\n\u001b[2Jdocs  The project is ready", code: "setup_failed" } as const;
-  const { run } = await api(t, [], { listed: [{ state: "refused", problem }] });
-  const { status, stdout } = await run("project", "list");
-  assert.equal(status, 0);
-  assert.match(stdout, /Setup failed at the step "copy.*The project is ready"\. The factory's log says why\./);
-  assert.equal(stdout.trimEnd().split("\n").length, 1, stdout);
-  assert.ok(!stdout.includes("\u001b"));
-});
-
-// Why: a second request with another ID would be refused as a duplicate of the first, which the caller never heard of.
-test("a lost answer is asked for again under the same ID", async (t) => {
-  const { run, sent } = await api(t, [{ state: "ready", projectId }], { lose: 1 });
-  assert.equal((await run(...add)).status, 0);
-  assert.equal(sent.length, 2);
-  assert.equal(new Set(sent.map(({ requestId }) => requestId)).size, 1);
-});
-
-// Why: with a new ID the repeat would be a second request. The first may be stored although nobody said so.
-test("an unknown outcome names the request's ID, and a repeat with it is the same request", async (t) => {
-  const { run, call, sent } = await api(t, [{ state: "ready", projectId }], { lose: 4, closedBecause: undefined });
-  const lost = await run(...add, "--json");
-  assert.equal(lost.status, 3);
-  const { status, requestId } = JSON.parse(lost.stdout);
-  assert.equal(status, "unknown");
-  assert.equal(requestId, sent[0]?.requestId);
-
-  const input = { repository: asked.repository, team: "Docs", requestId };
-  const again = await call("project_add", input);
-  assert.deepEqual([again.isError, again.json.status, again.json.requestId], [false, "unknown", requestId]);
-  assert.equal((await call("project_add", input)).json.settled, true);
-  assert.equal((await run(...add, "--request-id", String(requestId))).status, 0);
-  assert.deepEqual([sent.length, new Set(sent.map((each) => each.requestId)).size], [6, 1]);
-});
-
-// Why: the first attempt may be stored although its repeat was refused, for example because the factory closed meanwhile.
-test("a refused repeat leaves the outcome unknown, and a refused first attempt doesn't", async (t) => {
-  const repeat = "login_unavailable";
-  assert.equal((await (await api(t, [], { lose: 1, repeat })).brief()).json.status, "unknown");
-  assert.equal((await (await api(t, [], { repeat: "POLICY_STORE_UNAVAILABLE" })).brief()).json.status, "unknown");
-  const first = await (await api(t, [], { repeat })).brief();
-  assert.deepEqual([first.status, first.json.code], [1, repeat]);
-});
-
-test("a request that the factory has is asked for again while it takes no new ones", async (t) => {
-  const { run, sent } = await api(t, [{ state: "ready", projectId }], { closedBecause: "restart_needed" });
-  const refused = await run(...add);
-  assert.match(refused.stderr, /can't be added right now\. The owner has to update or restart/);
-  assert.equal(sent.length, 0);
-  assert.equal((await run(...add, "--request-id", EARLIER)).status, 0);
-  assert.equal(sent[0]?.requestId, EARLIER);
-});
-
-// Why: the caller was told to repeat with this ID. "Refused" would make them give up or ask with a new one.
-test("a repeat keeps its ID while the factory can't list its projects or answers nothing", async (t) => {
-  const known = await api(t, [], { down: "/v1/instance/projects" });
-  assert.deepEqual((await known.brief(EARLIER)).json.status, "pending");
-  assert.equal(known.sent.length, 1);
-  const early = await api(t, [], { down: "/v1/capabilities" });
-  const { status, json } = await early.brief(EARLIER);
-  assert.deepEqual([status, json.status, json.requestId, early.sent.length], [3, "unknown", EARLIER, 0]);
-});
-
-// Why: "done" would send the agent on to a project that isn't there.
-test("a request that isn't settled in time is pending, also when the list doesn't answer", {
-  timeout: 10_000,
-}, async (t) => {
-  for (const silent of [false, true]) {
-    const { brief, sent, polls } = await api(t, [{ state: "setting_up", projectId }], { silent });
-    const { status, json } = await brief();
-    assert.deepEqual([status, json.status, json.requestId], [3, "pending", sent[0]?.requestId]);
-    assert.match(json.message, /^The factory has the request\./);
-    assert.ok(polls() > 0, "the list was asked");
-  }
-});
-
-test("a repeated request that was refused says why, or at least that it was refused", async (t) => {
-  const problem = { step: "checking", code: "repository_empty" } as const;
-  const known = await (await api(t, [{ state: "refused", problem }], { lose: 1, stored: "refused" })).brief();
-  assert.deepEqual([known.status, known.json.code], [1, "repository_empty"]);
-  const silent = await (await api(t, [], { lose: 1, stored: "refused", silent: true })).brief();
-  assert.deepEqual([silent.status, silent.json.code], [1, "project_refused"]);
-});
-
-// Why: a chat passes on what it reads, and the source project's paths and other projects' names are not its business.
-test("the list keeps private paths and the names of projects that the login doesn't open", async (t) => {
-  const found = {
-    repository: asked.repository,
-    account: "octo",
-    baseBranch: "main",
-    team: { key: "DOC", name: "Docs" },
-    profile: "writer",
-    model: "model-1",
-    effort: "high",
-    workType: "ticket",
-    allowedHosts: [],
-    skippedPaths: ["private/plan.md"],
-  } as unknown as NonNullable<Row["found"]>;
-  const inUse = (subject: string) => ({ step: "checking", code: "repository_in_use", subject }) as unknown as Problem;
-  const { call, run } = await api(t, [], {
-    listed: [
-      { name: "site", projectId, state: "ready", found },
-      { state: "refused", problem: inUse("hidden-one") },
-      { state: "refused", problem: inUse("site") },
-      { state: "refused", problem: { ...inUse("hidden-one"), code: "name_in_use" } },
-      { name: "hidden-two", state: "refused", problem: inUse("hidden-two") },
-      { state: "refused", problem: { ...inUse("site"), code: "name_in_use" } },
-    ],
+    const waiting = await (await api([going], { listed })).brief(undefined, {});
+    if (waiting.status !== 3) expect.unreachable();
+    if (waiting.json.status !== "pending") expect.unreachable();
+    expect(waiting.json.message).toMatch(/goes back to the earlier ones.*project list/);
   });
-  const { json } = await call("projects");
-  for (const said of [
-    JSON.stringify(json),
-    (await run("project", "list", "--json")).stdout,
-    (await run("project", "list")).stdout,
-  ])
-    assert.doesNotMatch(said, /private\/plan|hidden-one/);
-  assert.match(json.projects[1].now, /already belongs to another project\.$/);
-  assert.match(json.projects[2].now, /already belongs to the project site\.$/);
-  // The caller's own word for the refused project doesn't confirm that another one has this name.
-  assert.match(json.projects[4].now, /already belongs to another project\.$/);
-  assert.match(json.projects[5].now, /^The name docs is already taken/);
-});
 
-test("a closed factory gets no request and says when to come back", async (t) => {
-  const { run, sent } = await api(t, [], { closedBecause: "maintenance" });
-  const { status, stderr } = await run(...add);
-  assert.equal(status, 1);
-  assert.match(stderr, /updated or backed up.*Ask again later/);
-  assert.equal(sent.length, 0);
-});
+  // Why: Invalid settings must never reach the owner endpoint.
+  it("what a change can't be isn't sent, and a sentence says who can do it", async () => {
+    const { run, sent } = await api([], { listed: [{ projectId, state: "ready", revision: "4" }] });
+    for (const option of [["--allowed-host", "example.org"], ["--passthrough"]]) {
+      const { status, stderr } = await run("project", "change", "docs", "--effort", "low", ...option);
+      if (status !== 1) expect.unreachable();
+      expect(stderr).toMatch(/owner edits them in the project's file/);
+    }
+    if ((await run("project", "change", "docs")).status !== 2) expect.unreachable();
+    if (sent.length !== 0) expect.unreachable();
+  });
 
-test("what can't be a request isn't sent, and the caller learns its form", async (t) => {
-  const { run, sent } = await api(t, []);
-  const { status, stderr } = await run("project", "add", "docs", "--team", "Docs");
-  assert.equal(status, 1);
-  assert.match(stderr, /as owner\/name/);
-  assert.equal(sent.length, 0);
-});
+  // Why: a chat has to say what became of the user's wish without knowing how the factory works.
+  it("a request is followed until the project is ready, by the command and by the tool", async () => {
+    const steps = [{}, { state: "setting_up", projectId }, { state: "ready", projectId }] as const;
+    const shell = await api(steps);
+    const { status, stdout, stderr } = await shell.run(...add);
+    expect(status, stderr).toBe(0);
+    if (
+      stdout !==
+      "docs: The project is ready. Its tickets can be started.\nIts agents reach no network host yet. If its checks install packages, the owner adds the hosts to allowedHosts in the project's file and starts the factory again before the first ticket.\n"
+    )
+      expect.unreachable();
 
-test("every reason has a sentence of its own that names what it is about", async (t) => {
-  const matches = Array.from({ length: 12 }, (_, i) => ({ key: `T${i}`, name: "Team" })) as Problem["matches"];
-  const reasons: [Problem, RegExp][] = [
-    [{ step: "checking", code: "repository_not_found" }, /octo\/docs.*no access/],
-    [{ step: "checking", code: "repository_empty" }, /octo\/docs has no commit/],
-    [{ step: "checking", code: "no_push_access" }, /may not push to octo\/docs/],
-    [{ step: "checking", code: "github_login" }, /GitHub could not be asked/],
-    [{ step: "checking", code: "linear_login" }, /Linear could not be asked/],
-    [
-      { step: "checking", code: "team_not_found", ...(matches && { matches }) },
-      /"Docs"\. Similar.*T9 \("Team"\), and 2 more/,
-    ],
-    [{ step: "checking", code: "team_in_use", subject: "site" as NonNullable<Problem["subject"]> }, /"Docs".*site/],
-    [
-      { step: "checking", code: "repository_in_use", subject: "site" as NonNullable<Problem["subject"]> },
-      /octo\/docs.*site/,
-    ],
-    [
-      { step: "checking", code: "name_in_use", subject: "docs" as NonNullable<Problem["subject"]> },
-      /name docs.*another name/,
-    ],
-    [{ step: "checking", code: "too_many_projects" }, /as many projects/],
-    [{ step: "checking", code: "passthrough_on" }, /At most one project.*passthrough: true/],
-    [{ step: "checking", code: "project_files_invalid" }, /project file/],
-    [{ step: "checking", code: "factory_outdated" }, /changed since it started/],
-    [{ step: "checking", code: "ticket_open", ticket: "DOC-12" as NonNullable<Problem["ticket"]> }, /DOC-12 is still/],
-    [{ step: "checking", code: "ticket_open" }, /^A ticket is still open/],
-    [{ step: "checking", code: "project_stopped" }, /Start it/],
-    [{ step: "checking", code: "custom_profiles" }, /several models.*edit its file/],
-    [{ step: "repository_copy", code: "setup_failed" }, /repository_copy/],
-  ];
-  const site = { name: "site", state: "ready", projectId } as const;
-  const listed = [...reasons.map(([problem]) => ({ state: "refused", problem }) as const), site];
-  const { call, run } = await api(t, [], { listed });
-  const { projects } = (await call("projects")).json;
-  for (const [index, [{ code }, says]] of reasons.entries()) assert.match(projects[index].now, says, code);
-  assert.match((await run("project", "list")).stdout, /^- {2}"docs" {2}GitHub shows no repository octo\/docs/);
+    const chat = await api(steps);
+    const { isError, json } = await chat.call("project_add", {
+      repository: asked.repository,
+      team: "Docs",
+      name: "manual",
+    });
+    if (isError !== false) expect.unreachable();
+    if (json.settled !== true) expect.unreachable();
+    if (json.project.projectId !== projectId) expect.unreachable();
+    expect(chat.sent).toMatchObject([{ repository: "octo/docs", linearTeam: "Docs", name: "manual" }]);
+  });
+
+  // Why: A refused setup needs a reason the requester can act on.
+  it("a refused request fails and says what to change", async () => {
+    const matches = [
+      { key: "DOC", name: "Docs" },
+      { key: "DOCS", name: "Docs" },
+    ];
+    const { run, call } = await api([
+      { state: "refused", problem: { step: "checking", code: "team_ambiguous", matches } },
+    ]);
+    const { status, stderr } = await run(...add);
+    if (status !== 1) expect.unreachable();
+    expect(stderr).toMatch(/Ask again with the key of the right one: DOC \("Docs"\), DOCS \("Docs"\)\./);
+    const refused = await call("project_add", { repository: asked.repository, team: "Docs" });
+    if (refused.isError !== true) expect.unreachable();
+    if (refused.json.code !== "team_ambiguous") expect.unreachable();
+  });
+
+  // Why: a newer factory can have a problem that this program doesn't know. It must not call that a success.
+  it("a ready project with an unknown problem is no success, for a request and for a change", async () => {
+    const problem = { step: "checking", code: "added" } as const;
+    const steps = [{ state: "ready", projectId, problem }] as const;
+    const listed = [{ projectId, state: "ready", revision: "4" }] as const;
+    for (const command of [add, ["project", "change", "docs", "--effort", "low"]]) {
+      const { status, stdout, stderr } = await (await api(steps, { listed })).run(...command);
+      expect([status, stdout]).toStrictEqual([1, ""]);
+      expect(stderr).toMatch(/added.*a problem that this app doesn't know/);
+    }
+  });
+
+  // Why: a newer factory's step is any text, and it must not write lines of its own into the list.
+  it("an unknown step stays on its project's line", async () => {
+    const problem = { step: "copy\n\u001b[2Jdocs  The project is ready", code: "setup_failed" } as const;
+    const { run } = await api([], { listed: [{ state: "refused", problem }] });
+    const { status, stdout } = await run("project", "list");
+    if (status !== 0) expect.unreachable();
+    expect(stdout).toMatch(/Setup failed at the step "copy.*The project is ready"\. The factory's log says why\./);
+    expect(stdout.trimEnd().split("\n").length, stdout).toBe(1);
+    if (stdout.includes("\u001b")) expect.unreachable();
+  });
+
+  // Why: a second request with another ID would be refused as a duplicate of the first, which the caller never heard of.
+  it("a lost answer is asked for again under the same ID", async () => {
+    const { run, sent } = await api([{ state: "ready", projectId }], { lose: 1 });
+    if ((await run(...add)).status !== 0) expect.unreachable();
+    if (sent.length !== 2) expect.unreachable();
+    if (new Set(sent.map(({ requestId }) => requestId)).size !== 1) expect.unreachable();
+  });
+
+  // Why: with a new ID the repeat would be a second request. The first may be stored although nobody said so.
+  it("an unknown outcome names the request's ID, and a repeat with it is the same request", async () => {
+    const { run, call, sent } = await api([{ state: "ready", projectId }], { lose: 4, closedBecause: undefined });
+    const lost = await run(...add, "--json");
+    if (lost.status !== 3) expect.unreachable();
+    const { status, requestId } = JSON.parse(lost.stdout);
+    if (status !== "unknown") expect.unreachable();
+    expect(requestId).toBe(sent[0]?.requestId);
+
+    const input = { repository: asked.repository, team: "Docs", requestId };
+    const again = await call("project_add", input);
+    expect([again.isError, again.json.status, again.json.requestId]).toStrictEqual([false, "unknown", requestId]);
+    if ((await call("project_add", input)).json.settled !== true) expect.unreachable();
+    if ((await run(...add, "--request-id", String(requestId))).status !== 0) expect.unreachable();
+    expect([sent.length, new Set(sent.map((each) => each.requestId)).size]).toStrictEqual([6, 1]);
+  });
+
+  // Why: the first attempt may be stored although its repeat was refused, for example because the factory closed meanwhile.
+  it("a refused repeat leaves the outcome unknown, and a refused first attempt doesn't", async () => {
+    const repeat = "login_unavailable";
+    if ((await (await api([], { lose: 1, repeat })).brief()).json.status !== "unknown") expect.unreachable();
+    if ((await (await api([], { repeat: "POLICY_STORE_UNAVAILABLE" })).brief()).json.status !== "unknown")
+      expect.unreachable();
+    const first = await (await api([], { repeat })).brief();
+    expect([first.status, first.json.code]).toStrictEqual([1, repeat]);
+  });
+
+  // Why: A retry can recover a request accepted before maintenance.
+  it("a request that the factory has is asked for again while it takes no new ones", async () => {
+    const { run, sent } = await api([{ state: "ready", projectId }], { closedBecause: "restart_needed" });
+    const refused = await run(...add);
+    expect(refused.stderr).toMatch(/can't be added right now\. The owner has to update or restart/);
+    if (sent.length !== 0) expect.unreachable();
+    if ((await run(...add, "--request-id", EARLIER)).status !== 0) expect.unreachable();
+    if (sent[0]?.requestId !== EARLIER) expect.unreachable();
+  });
+
+  // Why: the caller was told to repeat with this ID. "Refused" would make them give up or ask with a new one.
+  it("a repeat keeps its ID while the factory can't list its projects or answers nothing", async () => {
+    const known = await api([], { down: "/v1/instance/projects" });
+    expect((await known.brief(EARLIER)).json.status).toStrictEqual("pending");
+    if (known.sent.length !== 1) expect.unreachable();
+    const early = await api([], { down: "/v1/capabilities" });
+    const { status, json } = await early.brief(EARLIER);
+    expect([status, json.status, json.requestId, early.sent.length]).toStrictEqual([3, "unknown", EARLIER, 0]);
+  });
+
+  // Why: "done" would send the agent on to a project that isn't there.
+  it("a request that isn't settled in time is pending, also when the list doesn't answer", async () => {
+    for (const silent of [false, true]) {
+      const { brief, sent, polls } = await api([{ state: "setting_up", projectId }], { silent });
+      const { status, json } = await brief();
+      expect([status, json.status, json.requestId]).toStrictEqual([3, "pending", sent[0]?.requestId]);
+      expect(json.message).toMatch(/^The factory has the request\./);
+      if (!(polls() > 0)) expect.unreachable("the list was asked");
+    }
+  });
+
+  // Why: A refused replay needs the reason recorded by the factory.
+  it("a repeated request that was refused says why, or at least that it was refused", async () => {
+    const problem = { step: "checking", code: "repository_empty" } as const;
+    const known = await (await api([{ state: "refused", problem }], { lose: 1, stored: "refused" })).brief();
+    expect([known.status, known.json.code]).toStrictEqual([1, "repository_empty"]);
+    const silent = await (await api([], { lose: 1, stored: "refused", silent: true })).brief();
+    expect([silent.status, silent.json.code]).toStrictEqual([1, "project_refused"]);
+  });
+
+  // Why: a chat passes on what it reads, and the source project's paths and other projects' names are not its business.
+  it("the list keeps private paths and the names of projects that the login doesn't open", async () => {
+    const found: NonNullable<Row["found"]> = {
+      repository: asked.repository,
+      account: "octo",
+      baseBranch: "main",
+      team: { key: "DOC", name: "Docs" },
+      profile: "writer",
+      model: "model-1",
+      effort: "high",
+      workType: "ticket",
+      allowedHosts: [],
+      skippedPaths: ["private/plan.md"],
+    };
+    const inUse = (subject: string): Problem => ({ step: "checking", code: "repository_in_use", subject });
+    const { call, run } = await api([], {
+      listed: [
+        { name: "site", projectId, state: "ready", found },
+        { state: "refused", problem: inUse("hidden-one") },
+        { state: "refused", problem: inUse("site") },
+        { state: "refused", problem: { ...inUse("hidden-one"), code: "name_in_use" } },
+        { name: "hidden-two", state: "refused", problem: inUse("hidden-two") },
+        { state: "refused", problem: { ...inUse("site"), code: "name_in_use" } },
+      ],
+    });
+    const { json } = await call("projects");
+    for (const said of [
+      JSON.stringify(json),
+      (await run("project", "list", "--json")).stdout,
+      (await run("project", "list")).stdout,
+    ])
+      expect(said).not.toMatch(/private\/plan|hidden-one/);
+    expect(json.projects[1].now).toMatch(/already belongs to another project\.$/);
+    expect(json.projects[2].now).toMatch(/already belongs to the project site\.$/);
+    // The caller's own word for the refused project doesn't confirm that another one has this name.
+    expect(json.projects[4].now).toMatch(/already belongs to another project\.$/);
+    expect(json.projects[5].now).toMatch(/^The name docs is already taken/);
+  });
+
+  // Why: A closed installation cannot accept new work.
+  it("a closed factory gets no request and says when to come back", async () => {
+    const { run, sent } = await api([], { closedBecause: "maintenance" });
+    const { status, stderr } = await run(...add);
+    if (status !== 1) expect.unreachable();
+    expect(stderr).toMatch(/updated or backed up.*Ask again later/);
+    if (sent.length !== 0) expect.unreachable();
+  });
+
+  // Why: Invalid project names must fail locally.
+  it("what can't be a request isn't sent, and the caller learns its form", async () => {
+    const { run, sent } = await api([]);
+    const { status, stderr } = await run("project", "add", "docs", "--team", "Docs");
+    if (status !== 1) expect.unreachable();
+    expect(stderr).toMatch(/as owner\/name/);
+    if (sent.length !== 0) expect.unreachable();
+  });
+
+  // Why: Distinct setup failures need distinct recovery advice.
+  it("every reason has a sentence of its own that names what it is about", async () => {
+    const matches = Array.from({ length: 12 }, (_, i) => ({ key: `T${i}`, name: "Team" }));
+    const reasons: [Problem, RegExp][] = [
+      [{ step: "checking", code: "repository_not_found" }, /octo\/docs.*no access/],
+      [{ step: "checking", code: "repository_empty" }, /octo\/docs has no commit/],
+      [{ step: "checking", code: "no_push_access" }, /may not push to octo\/docs/],
+      [{ step: "checking", code: "github_login" }, /GitHub could not be asked/],
+      [{ step: "checking", code: "linear_login" }, /Linear could not be asked/],
+      [{ step: "checking", code: "team_not_found", matches }, /"Docs"\. Similar.*T9 \("Team"\), and 2 more/],
+      [{ step: "checking", code: "team_in_use", subject: "site" }, /"Docs".*site/],
+      [{ step: "checking", code: "repository_in_use", subject: "site" }, /octo\/docs.*site/],
+      [{ step: "checking", code: "name_in_use", subject: "docs" }, /name docs.*another name/],
+      [{ step: "checking", code: "too_many_projects" }, /as many projects/],
+      [{ step: "checking", code: "passthrough_on" }, /At most one project.*passthrough: true/],
+      [{ step: "checking", code: "project_files_invalid" }, /project file/],
+      [{ step: "checking", code: "factory_outdated" }, /changed since it started/],
+      [{ step: "checking", code: "ticket_open", ticket: "DOC-12" }, /DOC-12 is still/],
+      [{ step: "checking", code: "ticket_open" }, /^A ticket is still open/],
+      [{ step: "checking", code: "project_stopped" }, /Start it/],
+      [{ step: "checking", code: "custom_profiles" }, /several models.*edit its file/],
+      [{ step: "repository_copy", code: "setup_failed" }, /repository_copy/],
+    ];
+    const site = { name: "site", state: "ready", projectId } as const;
+    const listed = [...reasons.map(([problem]) => ({ state: "refused", problem }) as const), site];
+    const { call, run } = await api([], { listed });
+    const { projects } = (await call("projects")).json;
+    for (const [index, [{ code }, says]] of reasons.entries()) expect(projects[index].now, code).toMatch(says);
+    expect((await run("project", "list")).stdout).toMatch(/^- {2}"docs" {2}GitHub shows no repository octo\/docs/);
+  });
 });

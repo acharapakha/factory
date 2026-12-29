@@ -115,7 +115,8 @@ export function fixtures(root: string): readonly Finding[] {
       ),
     ];
   }
-  const ajv = validatorAjv(expand(schemas), { formats });
+  // These validators run only for the fixture check, so prioritize compile time.
+  const ajv = validatorAjv(expand(schemas), { formats, code: { optimize: false } });
   const named = new Map(schemas.filter((s) => !isTemplate(s.schema)).map((s) => [`${s.family}/${s.name}`, s]));
   const out: Finding[] = [];
   const covered = new Set<string>();

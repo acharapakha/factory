@@ -1,15 +1,15 @@
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import type { GateAssessment, Labels } from "@acharapakha/factory-contracts";
 import { validateItemId, validateProjectId } from "@acharapakha/factory-contracts";
 import type { GateFacts, GateFinding } from "../src/index.ts";
 
 function projectId(id: string) {
-  assert.ok(validateProjectId(id));
+  if (!validateProjectId(id)) expect.unreachable();
   return id;
 }
 
 function itemId(id: string) {
-  assert.ok(validateItemId(id));
+  if (!validateItemId(id)) expect.unreachable();
   return id;
 }
 

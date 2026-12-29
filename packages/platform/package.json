@@ -23,7 +23,8 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node scan/scripts/fetch-gitleaks.ts && node --test --test-timeout=300000 --test-force-exit '*/tests/**/*.test.ts'"
+    "pretest": "node scan/scripts/fetch-gitleaks.ts",
+    "test": "bun test --parallel .test.ts"
   },
   "dependencies": {
     "@acharapakha/factory-contracts": "workspace:*",
@@ -47,6 +48,7 @@
     "yaml": "2.9.1"
   },
   "devDependencies": {
+    "@acharapakha/factory-testkit-processes": "workspace:*",
     "@temporalio/workflow": "^1.28.0"
   }
 }

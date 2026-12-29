@@ -62,10 +62,17 @@ function windowsOf(answer: Fields, now: number): QuotaWindow[] | undefined {
 
 const line = (message: object) => `${JSON.stringify(message)}\n`;
 
-export async function ask(path: string, cwd: string, home: string, signal: AbortSignal, readAccount = false) {
+export async function ask(
+  path: string,
+  cwd: string,
+  home: string,
+  signal: AbortSignal,
+  readAccount = false,
+  start = launch,
+) {
   const env = { ...programEnvironment(process.env, cwd), HOME: cwd, CODEX_HOME: home };
   signal.throwIfAborted();
-  const running = await launch({ path, args: quotaArguments(cwd), env, cwd, input: null });
+  const running = await start({ path, args: quotaArguments(cwd), env, cwd, input: null });
   const abort = () => void running.stop().catch(() => {});
   signal.addEventListener("abort", abort, { once: true });
   try {
@@ -111,6 +118,7 @@ export async function readQuota(
   timeoutMs: number,
   checked: (signal: AbortSignal) => Promise<{ path: string; home: string }>,
   stop?: AbortSignal,
+  start = launch,
 ): Promise<QuotaObservation> {
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = stop ? AbortSignal.any([stop, timeout]) : timeout;
@@ -119,7 +127,7 @@ export async function readQuota(
   try {
     const cwd = await privateFolder(root);
     const { path, home } = await checked(signal);
-    const answer = await ask(path, cwd, home, signal);
+    const answer = await ask(path, cwd, home, signal, false, start);
     const now = Date.now();
     const windows = answer && windowsOf(answer.limits, now);
     if (windows && !signal.aborted)

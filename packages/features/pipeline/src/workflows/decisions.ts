@@ -636,7 +636,7 @@ export function nextStage(
 }
 
 export function nextRound(previous: WorkItemState["round"], reason: EndReason, headRevision?: string) {
-  const repeated = previous?.reason === reason && previous.headRevision === headRevision;
+  const repeated = previous && previous.headRevision === headRevision;
   const delayMs = repeated ? Math.min(3_600_000, Math.max(60_000, previous.delayMs * 2)) : 0;
   return { reason, delayMs, ...(headRevision && { headRevision }) };
 }

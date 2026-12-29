@@ -37,21 +37,32 @@ export function ghResponse(stdout: string) {
   };
 }
 
-export const run: GhExec = ({ file, args, options }) =>
-  new Promise((resolve, reject) => {
-    childProcess.execFile(file, args, options, (error, stdout, stderr) => {
-      if (error && args.includes("--include")) {
-        const reply = error.code === 1 && !options.signal.aborted ? ghResponse(stdout) : undefined;
-        // GraphQL can report a resolver error with HTTP 200 and a failing CLI exit.
-        reject({
-          status: reply?.status,
-          scopes: reply?.scopes,
-          body: reply?.status === "200" ? reply.body : undefined,
-        });
-      } else if (error) reject({ code: error.code, stderr });
-      else resolve(stdout);
+type RunGh = (
+  file: string,
+  args: readonly string[],
+  options: Parameters<GhExec>[0]["options"],
+  callback: (error: { code?: string | number | null } | null, stdout: string, stderr: string) => void,
+) => void;
+
+export const ghExecutor =
+  (run: RunGh = childProcess.execFile): GhExec =>
+  ({ file, args, options }) =>
+    new Promise((resolve, reject) => {
+      run(file, args, options, (error, stdout, stderr) => {
+        if (error && args.includes("--include")) {
+          const reply = error.code === 1 && !options.signal.aborted ? ghResponse(stdout) : undefined;
+          // GraphQL can report a resolver error with HTTP 200 and a failing CLI exit.
+          reject({
+            status: reply?.status,
+            scopes: reply?.scopes,
+            body: reply?.status === "200" ? reply.body : undefined,
+          });
+        } else if (error) reject({ code: error.code, stderr });
+        else resolve(stdout);
+      });
     });
-  });
+
+export const run = ghExecutor();
 
 export function ghOptions(signal: AbortSignal, timeout: number, maxBuffer: number): Parameters<GhExec>[0]["options"] {
   return {
@@ -252,7 +263,7 @@ export function ghCredentials(
       );
     }
     const role = await readRole();
-    return role.ok ? ok({ ...session, grantedPermissions: role.value, recheck: readRole }) : role;
+    return role.ok ? ok({ ...session, grantedPermissions: role.value }) : role;
   }
 
   async function health(repo?: CodeHostRepo): Promise<CodeHostHealth> {

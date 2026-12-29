@@ -17,27 +17,17 @@ import {
   type CheckEntry,
   type ChecksSummary,
   CI_FAILED,
-  type CodeHostLiveFacts,
   type CodeHostResult,
   finished,
-  HOST_REFUSED_MERGE,
   HOST_UNREADABLE,
   hasFailed,
   hasSucceeded,
   missingCheck,
 } from "@acharapakha/factory-ports/code-host";
 import { redUntil } from "../stored-operation.ts";
-import { laggingBase, laggingHead, mergeDigest, unread } from "./facts.ts";
+import { mergeDigest } from "./facts.ts";
 import { move, Refusal, receipt, required, step } from "./records.ts";
-import type {
-  Attempt,
-  BrokerAccess,
-  BrokerApproval,
-  BrokerOperation,
-  BrokerTransaction,
-  DispatchSnapshot,
-  Snapshot,
-} from "./types.ts";
+import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, BrokerTransaction, Snapshot } from "./types.ts";
 
 /** A check still runs. */
 export const CI_PENDING = "ci_pending";
@@ -109,105 +99,43 @@ function matches(entry: ApprovalStepScope, facts: Snapshot["facts"]) {
   return isDeepStrictEqual(approved, planned);
 }
 
-/**
- * Whether an earlier call of this merge landed after all. Its answer got lost, so only a probe may say that it did. Null when
- * that can't be read: a target branch that moved is then no sign of somebody else's commit.
- */
-function mergedBefore(op: BrokerOperation, { action, facts }: Snapshot, { pr_state }: CodeHostLiveFacts) {
-  if (action !== "merge" || (!op.queued && receipt(op, facts.stepId).attempts === 0)) return false;
-  if (pr_state.status !== "known") return null;
-  const { merged, prNumber, headSha } = pr_state.pr;
-  return merged && prNumber === op.verifiedPrNumber && headSha === op.source.headRevision;
+/** Only a prior attempt or queue entry can be settled as our merge. Its probe still has to match. */
+export function hasMerged(op: BrokerOperation, planned: Snapshot, { live }: Snapshot) {
+  if (planned.action !== "merge" || (!op.queued && receipt(op, planned.facts.stepId).attempts === 0)) return false;
+  const pull = live?.pr_state;
+  return (
+    pull?.status === "known" &&
+    pull.pr.merged &&
+    pull.pr.prNumber === op.verifiedPrNumber &&
+    pull.pr.headSha === op.source.headRevision
+  );
 }
 
-/** Whether an earlier call of this merge is seen to have landed. */
-export const hasMerged = (op: BrokerOperation, planned: Snapshot, { live }: Snapshot) =>
-  live !== null && mergedBefore(op, planned, live) === true;
-
-/** After a verified push, only the pull request step can use a newer target. A missing branch still stops it. */
-function movedPullRequestBase(op: BrokerOperation, { action, live }: Snapshot) {
-  const base = live?.base_ref;
-  if (
-    (action === "open_pr" || action === "update_pr") &&
-    base?.status === "known" &&
-    base.state === "present" &&
-    base.sha !== op.source.baseRevision &&
-    receipt(op, "push").tag === "verified"
-  )
-    return base.sha;
-  return undefined;
-}
-
-/** What each fact says about the approved target. One that couldn't be read says nothing and is null. */
-function targetFacts(
-  op: BrokerOperation,
-  planned: Snapshot,
-  current: DispatchSnapshot,
-  target: string | null = null,
-): readonly (boolean | null)[] {
+function sameTarget(op: BrokerOperation, planned: Snapshot, current: Snapshot, target: string | null) {
+  if (!isDeepStrictEqual(current.facts.targetRef, planned.facts.targetRef)) return false;
   const { source } = op;
-  const { live, action, facts } = current;
-  if (!live) return [null];
-  // The queue tests the change on the newest target. Only a red one whose old target is the reason is joined with it first.
-  const anyBase =
-    action === "merge" && op.viaQueue && !(target === CI_BASE_FAILED && baseMoved(live, source.baseRevision));
-  const { repo_visibility, ref_state, headIncludesBase, pr_state } = live;
-  // An earlier push can land after its absence was proved. The host then refuses this one, and a probe adopts that one.
-  const landed = receipt(op, planned.facts.stepId).attempts > 0 && facts.branchHead === source.headRevision;
-  const head = action === "git_push" && !landed ? source.expectedOldRevision : source.headRevision;
-  // The merge moves the target branch and closes the pull request itself. The connector then sends nothing.
-  const own = mergedBefore(op, planned, live);
-  if (own !== false) return [own];
-  const movedPrBase = movedPullRequestBase(op, current);
-  const movedBase = current.queuePushBase ?? movedPrBase;
-  const pull = (): boolean | null => {
-    if (action === "git_push" && source.openPr === null) return true;
-    if (pr_state.status === "unknown") return null;
-    if (action === "open_pr") return pr_state.status === "not_applicable";
-    if (pr_state.status !== "known") return false;
-    const { pr } = pr_state;
-    const merge = action === "merge";
-    const text = merge
-      ? mergeDigest(op.proposal, source, planned.rendered)
-      : source.expectedPreviousRepresentationDigest;
-    return (
-      pr.prNumber === (merge ? op.verifiedPrNumber : source.openPr) &&
-      pr.state === "open" &&
-      pr.merged === false &&
-      pr.draft === false &&
-      pr.headRef === source.branch &&
-      pr.baseRef === source.baseBranch &&
-      (anyBase ||
-        pr.baseSha === source.baseRevision ||
-        (movedBase !== undefined && pr.baseSha === movedBase) ||
-        (source.previousBaseSha !== undefined && pr.baseSha === source.previousBaseSha)) &&
-      pr.representationDigest === text &&
-      (laggingHead(current) ? null : pr.headSha === head) &&
-      (!anyBase && laggingBase(current, source) ? null : true)
-    );
-  };
-  return [
-    isDeepStrictEqual(facts.targetRef, planned.facts.targetRef),
-    repo_visibility.status === "known" ? repo_visibility.defaultBranch !== source.branch : null,
-    ref_state.status === "known" ? (facts.branchHead ?? null) === head : null,
-    anyBase ||
-      (live.base_ref.status === "known" ? movedBase !== undefined || !baseMoved(live, source.baseRevision) : null),
-    anyBase ||
-      current.queuePushBase !== undefined ||
-      (headIncludesBase.status === "known"
-        ? facts.headIncludesBase === true ||
-          (movedPrBase !== undefined &&
-            headIncludesBase.baseSha === movedPrBase &&
-            headIncludesBase.baseBranch === source.baseBranch &&
-            headIncludesBase.headSha === head)
-        : null),
-    pull(),
-  ];
-}
-
-/** Whether a fact that was read shows another target than the approved one. No other fact has to be known for that. */
-export function targetChanged(op: BrokerOperation, planned: Snapshot, current: DispatchSnapshot) {
-  return targetFacts(op, planned, current).includes(false);
+  const { live } = current;
+  if (current.action === "git_push") return live?.base_ref.status === "known" && !baseMoved(live, source.baseRevision);
+  if (current.action !== "merge" || hasMerged(op, planned, current)) return true;
+  if (live?.pr_state.status !== "known" || live.base_ref.status !== "known" || live.base_ref.state !== "present")
+    return false;
+  const { pr } = live.pr_state;
+  return (
+    pr.prNumber === op.verifiedPrNumber &&
+    pr.state === "open" &&
+    !pr.merged &&
+    !pr.draft &&
+    !pr.conflict &&
+    pr.headRef === source.branch &&
+    pr.headSha === source.headRevision &&
+    pr.baseRef === source.baseBranch &&
+    pr.representationDigest === mergeDigest(op.proposal, source, planned.rendered) &&
+    (op.viaQueue
+      ? target !== CI_BASE_FAILED || !baseMoved(live, source.baseRevision)
+      : pr.baseSha === source.baseRevision &&
+        !baseMoved(live, source.baseRevision) &&
+        current.facts.headIncludesBase === true)
+  );
 }
 
 const sameCheck = (a: Pick<CheckEntry, "name" | "kind" | "appId">) => (b: CheckEntry) =>
@@ -292,57 +220,18 @@ export function awaitedTarget({ live }: Snapshot, target: CodeHostResult<ChecksS
 }
 
 /** Whether what the owner approved is no longer what the step would do. */
-function changes(op: BrokerOperation, planned: Snapshot, current: DispatchSnapshot, target: string | null = null) {
+function changes(op: BrokerOperation, planned: Snapshot, current: Snapshot, target: string | null = null) {
   return {
-    targetPreconditionsMatch: targetFacts(op, planned, current, target).every((fact) => fact === true),
+    targetPreconditionsMatch: sameTarget(op, planned, current, target),
     digestMatches: current.facts.finalRepresentationDigest === planned.facts.finalRepresentationDigest,
     audienceMatches: hasMerged(op, planned, current) || current.facts.audience === planned.facts.audience,
   };
 }
 
 /** Whether the change can't be merged as approved, whoever approved it: it or its target changed, or its checks failed for good. */
-export function ruledOut(op: BrokerOperation, current: DispatchSnapshot) {
+export function ruledOut(op: BrokerOperation, current: Snapshot) {
   const same = changes(op, step(op, current.facts.stepId), current);
   return Object.values(same).includes(false) || (!awaitedChecks(op, current) && failedChecks(current) !== undefined);
-}
-
-/**
- * What the fresh read explains about a refusal. A final failure needs the same unchanged target, representation
- * and repository as a wait. The host's refusal by itself says nothing about the checks.
- */
-export function afterRefusal(
-  op: BrokerOperation,
-  planned: Snapshot,
-  current: DispatchSnapshot,
-  reason: string,
-  checks?: ChecksSummary,
-) {
-  const refusal =
-    !op.viaQueue &&
-    current.queuePushBase === undefined &&
-    current.live &&
-    baseMoved(current.live, op.source.baseRevision)
-      ? { moved: true }
-      : {};
-  if (refusal.moved && movedPullRequestBase(op, current) === undefined) return refusal;
-  if (targetChanged(op, planned, current)) return refusal;
-  if (unread(current, op)) return { awaited: HOST_UNREADABLE };
-  if (Object.values(changes(op, planned, current)).includes(false)) return refusal;
-  // The fresh commit read doesn't know which checks the branch requires.
-  if (
-    current.facts.action === "merge" &&
-    current.facts.checks?.status !== "red" &&
-    checks?.headSha === op.source.headRevision &&
-    checks.overall === "pending" &&
-    checks.awaited?.startsWith("ci_check_missing:")
-  )
-    return { awaited: checks.awaited };
-  const awaited = awaitedChecks(op, current);
-  if (awaited) return { awaited };
-  if (failedChecks(current)) return { failed: current };
-  if (reason === HOST_REFUSED_MERGE) return {};
-  if (reason === HOST_UNREADABLE) return { awaited: reason };
-  return current.facts.checks?.status === "green" ? { awaited: CI_PENDING } : {};
 }
 
 /** Gate approval is compulsory even where the per-effect minimum is lower. */
@@ -351,7 +240,7 @@ export function check(
   attempt: Attempt,
   grant: BrokerApproval,
   access: BrokerAccess,
-  current: DispatchSnapshot,
+  current: Snapshot,
   target: string | null = null,
   failedInQueue = false,
 ) {

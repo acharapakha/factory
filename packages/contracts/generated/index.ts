@@ -66,6 +66,7 @@ export type { PartialDisposition } from "./types/effects/PartialDisposition.ts";
 export type { ProbeFailure } from "./types/effects/ProbeFailure.ts";
 export type { ProbeResult } from "./types/effects/ProbeResult.ts";
 export type { ReceiptState } from "./types/effects/ReceiptState.ts";
+export type { RoundSettlementRequest } from "./types/effects/RoundSettlementRequest.ts";
 export type { StepDispatchRequest } from "./types/effects/StepDispatchRequest.ts";
 export type { StepDisposition } from "./types/effects/StepDisposition.ts";
 export type { StepProbeRequest } from "./types/effects/StepProbeRequest.ts";
@@ -572,6 +573,7 @@ export type { StopWork } from "./types/work/StopWork.ts";
 export type { SubmitDirection } from "./types/work/SubmitDirection.ts";
 export type { SubmitSteer } from "./types/work/SubmitSteer.ts";
 export type { SuggestionList } from "./types/work/SuggestionList.ts";
+export type { SuggestionWorkList } from "./types/work/SuggestionWorkList.ts";
 export type { TaskStatus } from "./types/work/TaskStatus.ts";
 export type { WorkDefinition } from "./types/work/WorkDefinition.ts";
 export type { WorkList } from "./types/work/WorkList.ts";
@@ -661,6 +663,7 @@ export {
   validateProbeFailure,
   validateProbeResult,
   validateReceiptState,
+  validateRoundSettlementRequest,
   validateStepDispatchRequest,
   validateStepDisposition,
   validateStepProbeRequest,
@@ -1217,6 +1220,7 @@ export {
   validateSubmitDirection,
   validateSubmitSteer,
   validateSuggestionList,
+  validateSuggestionWorkList,
   validateTaskStatus,
   validateWorkDefinition,
   validateWorkList,

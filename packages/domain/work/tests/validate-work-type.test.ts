@@ -1,8 +1,7 @@
 // Work-type validation through the package entry: structural shape only (the stage graph refers only to
 // stages it declares). Every error is reported, not just the first, so an author fixes them in one pass.
 
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, expect, it } from "bun:test";
 import type { WorkDefinition } from "@acharapakha/factory-contracts";
 import { type DefinitionError, type ValidWorkType, validateWorkType } from "../src/index.ts";
 
@@ -36,94 +35,6 @@ const definition: WorkDefinition = {
   limits: { maxTransitions: 10 },
   lineageRules: { maximumDepth: 3 },
 };
-
-// Why: the main path; a well-formed definition comes back with the same content, now typed as valid.
-test("a well-formed definition is valid", () => {
-  const result = validateWorkType(definition);
-  assert.ok(result.ok);
-  assert.deepEqual(result.value.definition, definition);
-});
-
-// Why: routing trusts what was checked; a valid form neither follows later changes to the object it was
-// made from nor accepts changes of its own, and no spread of it passes for valid.
-test("a valid definition is a frozen copy that cannot be forged", () => {
-  const raw: WorkDefinition = structuredClone(definition);
-  const result = validateWorkType(raw);
-  assert.ok(result.ok);
-  raw.stages.length = 0;
-  assert.deepEqual(result.value.definition.stages, definition.stages);
-  assert.equal(Reflect.set(result.value.definition, "initialStage", "ghost"), false);
-  assert.equal(Reflect.set(result.value.definition.edges, 0, undefined), false);
-  // @ts-expect-error: a spread is not a ValidWorkType, and carries no definition either.
-  const forged: ValidWorkType = { ...result.value };
-  assert.equal(forged.definition, undefined);
-});
-
-// Why: a work type with no stage has nowhere for an item to start.
-test("a definition without stages is refused", () => {
-  const result = validateWorkType({ ...definition, stages: [], edges: [] });
-  // The initial stage is then undeclared too; both are reported.
-  assert.deepEqual(result, {
-    ok: false,
-    error: [{ error: "no_stages" }, { error: "unknown_initial_stage", stageId: "plan" }],
-  });
-});
-
-// Why: two stages with one id make every edge to that id ambiguous.
-test("a duplicate stage id is refused", () => {
-  const result = validateWorkType({
-    ...definition,
-    stages: [{ stageId: "plan" }, { stageId: "build" }, { stageId: "plan" }],
-  });
-  assert.deepEqual(result, { ok: false, error: [{ error: "duplicate_stage", stageId: "plan" }] });
-});
-
-// Why: an item would be admitted into a stage that does not exist.
-test("an initial stage that is not declared is refused", () => {
-  const result = validateWorkType({ ...definition, initialStage: "triage" });
-  assert.deepEqual(result, { ok: false, error: [{ error: "unknown_initial_stage", stageId: "triage" }] });
-});
-
-// Why: routing would offer an edge into or out of nowhere; the error names the edge and which end.
-test("an edge to or from an undeclared stage is refused, once per bad end", () => {
-  const result = validateWorkType({
-    ...definition,
-    edges: [stageEdge("planned", "plan", "build"), stageEdge("stray", "review", "ship")],
-  });
-  assert.deepEqual(result, {
-    ok: false,
-    error: [
-      { error: "unknown_edge_stage", edgeIndex: 1, end: "from", stageId: "review" },
-      { error: "unknown_edge_stage", edgeIndex: 1, end: "to", stageId: "ship" },
-    ],
-  });
-});
-
-// Why: a repeated required output would demand the same evidence twice before delivery.
-test("a duplicate required output is refused", () => {
-  const result = validateWorkType({ ...definition, requiredOutputs: outputs("pull_request", "pull_request") });
-  assert.deepEqual(result, { ok: false, error: [{ error: "duplicate_required_output", output: "pull_request" }] });
-});
-
-// Why: errors accumulate; one pass reports every problem with the definition.
-test("several problems are reported together", () => {
-  const result = validateWorkType({ ...definition, initialStage: "triage", requiredOutputs: outputs("a", "a") });
-  assert.deepEqual(result, {
-    ok: false,
-    error: [
-      { error: "unknown_initial_stage", stageId: "triage" },
-      { error: "duplicate_required_output", output: "a" },
-    ],
-  });
-});
-
-// Why: the valid form is a plain-data copy made without globals, so it behaves the same inside a
-// workflow; a value that is not plain JSON data cannot be copied faithfully and fails by its path.
-test("a definition holding non-JSON data fails by its path", () => {
-  const raw: WorkDefinition = structuredClone(definition);
-  Reflect.set(raw, "version", new Date(0));
-  assert.throws(() => validateWorkType(raw), /definition\/version is not plain JSON data/);
-});
 
 const planned = stageEdge("planned", "plan", "build");
 const fallback = stageEdge("fallback", "plan", "build");
@@ -216,8 +127,101 @@ const routingDefects: readonly {
   })),
 ];
 
-for (const { why, patch, errors } of routingDefects) {
-  test(why, () => {
-    assert.deepEqual(validateWorkType({ ...definition, ...patch }), { ok: false, error: errors });
+describe("validate work type", () => {
+  // Why: the main path; a well-formed definition comes back with the same content, now typed as valid.
+  it("a well-formed definition is valid", () => {
+    const result = validateWorkType(definition);
+    if (!result.ok) expect.unreachable();
+    expect(result.value.definition).toStrictEqual(definition);
   });
-}
+
+  // Why: routing trusts what was checked; a valid form neither follows later changes to the object it was
+  // made from nor accepts changes of its own, and no spread of it passes for valid.
+  it("a valid definition is a frozen copy that cannot be forged", () => {
+    const raw: WorkDefinition = structuredClone(definition);
+    const result = validateWorkType(raw);
+    if (!result.ok) expect.unreachable();
+    raw.stages.length = 0;
+    expect(result.value.definition.stages).toStrictEqual(definition.stages);
+    expect(Reflect.set(result.value.definition, "initialStage", "ghost")).toBe(false);
+    expect(Reflect.set(result.value.definition.edges, 0, undefined)).toBe(false);
+    // @ts-expect-error: a spread is not a ValidWorkType, and carries no definition either.
+    const forged: ValidWorkType = { ...result.value };
+    if (forged.definition !== undefined) expect.unreachable();
+  });
+
+  // Why: a work type with no stage has nowhere for an item to start.
+  it("a definition without stages is refused", () => {
+    const result = validateWorkType({ ...definition, stages: [], edges: [] });
+    // The initial stage is then undeclared too; both are reported.
+    expect(result).toStrictEqual({
+      ok: false,
+      error: [{ error: "no_stages" }, { error: "unknown_initial_stage", stageId: "plan" }],
+    });
+  });
+
+  // Why: two stages with one id make every edge to that id ambiguous.
+  it("a duplicate stage id is refused", () => {
+    const result = validateWorkType({
+      ...definition,
+      stages: [{ stageId: "plan" }, { stageId: "build" }, { stageId: "plan" }],
+    });
+    expect(result).toStrictEqual({ ok: false, error: [{ error: "duplicate_stage", stageId: "plan" }] });
+  });
+
+  // Why: an item would be admitted into a stage that does not exist.
+  it("an initial stage that is not declared is refused", () => {
+    const result = validateWorkType({ ...definition, initialStage: "triage" });
+    expect(result).toStrictEqual({ ok: false, error: [{ error: "unknown_initial_stage", stageId: "triage" }] });
+  });
+
+  // Why: routing would offer an edge into or out of nowhere; the error names the edge and which end.
+  it("an edge to or from an undeclared stage is refused, once per bad end", () => {
+    const result = validateWorkType({
+      ...definition,
+      edges: [stageEdge("planned", "plan", "build"), stageEdge("stray", "review", "ship")],
+    });
+    expect(result).toStrictEqual({
+      ok: false,
+      error: [
+        { error: "unknown_edge_stage", edgeIndex: 1, end: "from", stageId: "review" },
+        { error: "unknown_edge_stage", edgeIndex: 1, end: "to", stageId: "ship" },
+      ],
+    });
+  });
+
+  // Why: a repeated required output would demand the same evidence twice before delivery.
+  it("a duplicate required output is refused", () => {
+    const result = validateWorkType({ ...definition, requiredOutputs: outputs("pull_request", "pull_request") });
+    expect(result).toStrictEqual({
+      ok: false,
+      error: [{ error: "duplicate_required_output", output: "pull_request" }],
+    });
+  });
+
+  // Why: errors accumulate; one pass reports every problem with the definition.
+  it("several problems are reported together", () => {
+    const result = validateWorkType({ ...definition, initialStage: "triage", requiredOutputs: outputs("a", "a") });
+    expect(result).toStrictEqual({
+      ok: false,
+      error: [
+        { error: "unknown_initial_stage", stageId: "triage" },
+        { error: "duplicate_required_output", output: "a" },
+      ],
+    });
+  });
+
+  // Why: the valid form is a plain-data copy made without globals, so it behaves the same inside a
+  // workflow; a value that is not plain JSON data cannot be copied faithfully and fails by its path.
+  it("a definition holding non-JSON data fails by its path", () => {
+    const raw: WorkDefinition = structuredClone(definition);
+    Reflect.set(raw, "version", new Date(0));
+    expect(() => validateWorkType(raw)).toThrow(/definition\/version is not plain JSON data/);
+  });
+
+  for (const { why, patch, errors } of routingDefects) {
+    it(why, () => {
+      expect(validateWorkType({ ...definition, ...patch })).toStrictEqual({ ok: false, error: errors });
+    });
+  }
+});

@@ -1,0 +1,72 @@
+name: Cache Compose images
+description: Reuse the layers of the digest-pinned images used by this job.
+inputs:
+  group:
+    description: postgres, telemetry, nats or temporal
+    required: true
+  save:
+    description: Save a cold cache from this runner
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - id: images
+      shell: bash
+      env:
+        GROUP: ${{ inputs.group }}
+      run: |
+        case "$GROUP" in
+          postgres) services='postgres' ;;
+          telemetry) services='jaeger|trace-gate' ;;
+          nats) services='nats|nats-bootstrap' ;;
+          temporal) services='temporal|temporal-schema|temporal-ui' ;;
+          *) exit 2 ;;
+        esac
+        images=$(docker compose -f deploy/local/compose.yaml config --format json |
+          jq -er --arg services "^($services)$" '[.services | to_entries[] | select(.key | test($services)) | .value.image] | unique | join(" ")')
+        [[ -n "$images" ]]
+        read -r -a refs <<< "$images"
+        for image in "${refs[@]}"; do [[ "$image" =~ @sha256:[0-9a-f]{64}$ ]] || exit 2; done
+        echo "refs=$images" >> "$GITHUB_OUTPUT"
+        key=$(printf '%s' "$images" | sha256sum | cut -d ' ' -f1)
+        echo "key=compose-layers-v1-$RUNNER_OS-$RUNNER_ARCH-$GROUP-$key" >> "$GITHUB_OUTPUT"
+    - id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/compose-${{ inputs.group }}.tar
+        key: ${{ steps.images.outputs.key }}
+    - shell: bash
+      env:
+        GROUP: ${{ inputs.group }}
+        REFS: ${{ steps.images.outputs.refs }}
+        HIT: ${{ steps.cache.outputs.cache-hit }}
+        SAVE: ${{ inputs.save }}
+      run: |
+        archive="$RUNNER_TEMP/compose-$GROUP.tar"
+        if [[ "$HIT" == true ]]; then docker load --input "$archive" --quiet; fi
+        read -r -a refs <<< "$REFS"
+        images=()
+        pids=()
+        status=0
+        # The registry supplies the pinned manifest. Docker reuses the loaded layers by digest.
+        for image in "${refs[@]}"; do
+          if ! docker image inspect "$image" >/dev/null 2>&1; then
+            docker pull --quiet "$image" &
+            pids+=("$!")
+          fi
+        done
+        for pid in "${pids[@]}"; do wait "$pid" || status=$?; done
+        if (( status != 0 )); then exit "$status"; fi
+        if [[ "$HIT" != true && "$SAVE" == true ]]; then
+          for image in "${refs[@]}"; do
+            tag="factory-ci/$GROUP:${image##*@sha256:}"
+            docker tag "$image" "$tag"
+            images+=("$tag")
+          done
+          docker save --output "$archive" "${images[@]}"
+        fi
+    - if: inputs.save == 'true' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/compose-${{ inputs.group }}.tar
+        key: ${{ steps.images.outputs.key }}

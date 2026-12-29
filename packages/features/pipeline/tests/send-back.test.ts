@@ -1,18 +1,16 @@
-// What each answer of the owner to a finished change leads to. In a file and so a process of its own, for the reason
-// that ship-stage.test.ts gives.
+// What each answer of the owner to a finished change leads to.
 
-import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { codeHost } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
 import { approvalScope, Lab, scopeDigest, shippedType } from "./harness.ts";
 
 describe("the owner's answer to a finished change", () => {
   let lab: Lab;
-  before(async () => {
+  beforeEach(async () => {
     lab = await Lab.legacy();
   });
-  after(() => lab.env.teardown());
+  afterEach(() => lab.env.teardown());
   const { entry, stagePlans } = shippedType("ticket-first");
 
   // Why: an answer decides whether more work is paid for, whether anything ships, and what. What was sent back never
@@ -27,7 +25,7 @@ describe("the owner's answer to a finished change", () => {
     // The desk refuses the third before it gets here. The work type holds without it.
     [["sent back", "sent back", "sent back"], "sent_back"],
   ] as const) {
-    test(`${answers.join(", then ")}: ${end} after ${answers.length} of the agent's runs`, async () => {
+    it(`${answers.join(", then ")}: ${end} after ${answers.length} of the agent's runs`, async () => {
       const { host, fakes: hosted } = codeHost(["green"]);
       const fakes: Fakes = {
         ...hosted,
@@ -54,18 +52,18 @@ describe("the owner's answer to a finished change", () => {
             : item.resolveApproval(answer, { approvalId, scopeDigest: digest }));
         }
         const { item: over } = await item.result();
-        if (end === "closed") assert.equal(over.tag, end);
-        else assert.partialDeepStrictEqual(over, { tag: "failed", reasonRef: end });
+        if (end === "closed") {
+          if (over.tag !== end) expect.unreachable();
+        } else expect(over).toMatchObject({ tag: "failed", reasonRef: end });
         const sent = item.inputs("effect.dispatch.v1") as { operationKey: string; stepId: string }[];
-        assert.deepEqual(
-          sent.map(({ operationKey, stepId }) => `${operationKey} ${stepId}`),
+        expect(sent.map(({ operationKey, stepId }) => `${operationKey} ${stepId}`)).toStrictEqual(
           end === "closed" ? ["push", "pr", "merge"].map((step) => `op-key-${answers.length} ${step}`) : [],
         );
         // One assignment in a pass of its own each time. That is how a run finds the words it is started for.
         const starts = await item.runStarts();
-        assert.equal(starts.length, answers.length);
-        assert.equal(new Set(starts.map(({ traversalId }) => traversalId)).size, answers.length);
-        assert.equal(new Set(starts.map(({ assignmentId }) => assignmentId)).size, 1);
+        expect(starts.length).toBe(answers.length);
+        expect(new Set(starts.map(({ traversalId }) => traversalId)).size).toBe(answers.length);
+        if (new Set(starts.map(({ assignmentId }) => assignmentId)).size !== 1) expect.unreachable();
       });
     });
   }

@@ -1,12 +1,8 @@
 // Reference in-memory code-host fake and targeted faulty connectors for conformance self-tests.
 
-import { execFileSync } from "node:child_process";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { existsSync } from "node:fs";
-import { devNull } from "node:os";
 import {
   type CheckEntry,
-  type ChecksOverallStatus,
   type ChecksSummary,
   type CodeHost,
   type CodeHostDestination,
@@ -44,14 +40,6 @@ const SECOND_SHA256 = "222222222222222222222222222222222222222222222222222222222
 const THIRD_SHA256 = "4444444444444444444444444444444444444444444444444444444444444444";
 const MERGED_SHA256 = "3".repeat(64);
 
-/** Only local folders, and nothing of the person's own Git settings. */
-const gitEnv = {
-  PATH: process.env.PATH,
-  GIT_CONFIG_GLOBAL: devNull,
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_ALLOW_PROTOCOL: "file",
-};
-
 const CANARY_TOKEN = "ghs_conformanceCanaryToken987654321";
 const CANARY_WEBHOOK_SECRET = "canary-webhook-secret-for-conformance-tests";
 const CANARY_KEY_BYTES = Uint8Array.from([
@@ -59,25 +47,19 @@ const CANARY_KEY_BYTES = Uint8Array.from([
 ]);
 
 export const FAULTY_CONNECTOR_NAMES = [
-  "merge-receipt-omits-first-parent",
   "merge-timeout-probe-omits-commit",
   "probe-merge-ignores-first-parent",
   "probe-merge-trusts-merged-flag",
-  "merge-repeats-after-timeout",
   "push-races-on-shared-lease",
-  "merge-checks-cached-base",
   "stale-lease-leaks-secret",
-  "copy-is-never-updated",
+
   "merge-declares-t2",
   "merge-ignores-head-sha-when-both-green",
-  "open-pr-allows-identical-replay-after-merge",
   "probe-pr-ignores-operation-id-with-pr-number",
   "push-non-null-lease-checks-only-proposed-equals-leased",
-  "merge-executes-twice-same-sha",
   "update-pr-timeout-returns-precondition-failed",
   "probe-pr-failure-leaks-secret",
   "update-pr-timeout-leaks-secret",
-  "merge-ignores-required-checks-list",
   "probe-pr-ignores-head-sha",
   "probe-merge-ignores-head-and-base-sha",
   "live-facts-caches-by-target",
@@ -292,7 +274,6 @@ function buildManifest(fault?: FaultyConnectorName): readonly CodeHostEffectDecl
 interface StoredPr {
   prNumber: number;
   operationId: string;
-  initialOpenSignature: string;
   state: "open" | "closed";
   merged: boolean;
   draft: boolean;
@@ -315,16 +296,6 @@ function summarizeChecks(
   required: readonly string[] = [],
 ): ChecksSummary {
   return { headSha, ...judgeChecks({ entries, suites: [], required, settled: true }), entries: [...entries] };
-}
-
-function checksGreenFor(
-  checksBySha: ReadonlyMap<string, readonly CheckEntry[]>,
-  sha: string,
-  requiredChecks: readonly string[],
-  ignoreRequiredList: boolean,
-): { readonly green: boolean; readonly overall: ChecksOverallStatus } {
-  const { overall } = summarizeChecks(sha, checksBySha.get(sha) ?? [], ignoreRequiredList ? [] : requiredChecks);
-  return { green: overall === "green", overall };
 }
 
 export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promise<ConformanceCodeHost> {
@@ -354,7 +325,7 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
   const commentsByPr = new Map<number, PrComment[]>();
   const checksBySha = new Map<string, readonly CheckEntry[]>();
   const liveFactsCache = new Map<string, CodeHostLiveFacts>();
-  let served: string | undefined;
+
   let nextPrNumber = 1;
   let mergeMutationCount = 0;
   let timedOutMerge: number | undefined;
@@ -648,28 +619,13 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
           },
         };
       }
-      const openSignature = JSON.stringify({
-        operationId: req.operationId,
-        head: req.head,
-        expectedHeadSha: req.expectedHeadSha,
-        base: req.base,
-        digest: actualDigest,
-      });
-      const existingByOperation = [...prs.values()].find((p) => p.operationId === req.operationId);
       const existingOpen = [...prs.values()].find(
         (p) => p.state === "open" && p.headRef === req.head && p.baseRef === req.base,
       );
-      const rejectByOperation =
-        existingByOperation !== undefined &&
-        !(
-          fault === "open-pr-allows-identical-replay-after-merge" &&
-          existingByOperation.merged &&
-          existingByOperation.initialOpenSignature === openSignature
-        );
-      if (rejectByOperation || existingOpen !== undefined) {
+      if (existingOpen !== undefined) {
         return {
           ok: false,
-          error: { kind: "ambiguous", operation: "open_pr", reason: "pr_already_exists_reconcile" },
+          error: { kind: "conflict", resource: "pr", reason: "pr_already_exists" },
         };
       }
       const baseSha = refs.get(req.base) ?? SHA256;
@@ -678,7 +634,6 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
       const created: StoredPr = {
         prNumber,
         operationId: req.operationId,
-        initialOpenSignature: openSignature,
         state: "open",
         merged: false,
         draft: req.draft === true,
@@ -972,11 +927,7 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
           error: { kind: "policy_violation", rule: "poc_merge_forbidden", reason: "poc/* head merge refused" },
         };
       }
-      const allowSecondMerge =
-        pr.merged &&
-        (fault === "merge-executes-twice-same-sha" ||
-          (fault === "merge-repeats-after-timeout" && timedOutMerge === pr.prNumber));
-      if (!allowSecondMerge && (pr.state !== "open" || pr.draft || pr.merged)) {
+      if (pr.state !== "open" || pr.draft || pr.merged) {
         return {
           ok: false,
           error: { kind: "precondition_failed", expected: "open_non_draft", actual: pr.state },
@@ -992,53 +943,7 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
           error: { kind: "precondition_failed", expected: req.expectedHeadSha, actual: liveHeadSha },
         };
       }
-      const liveBaseSha =
-        allowSecondMerge || fault === "merge-checks-cached-base" ? pr.baseSha : (refs.get(pr.baseRef) ?? pr.baseSha);
-      if (pr.baseRef !== req.expectedBaseRef || liveBaseSha !== req.expectedBaseSha) {
-        return {
-          ok: false,
-          error: {
-            kind: "precondition_failed",
-            expected: `${req.expectedBaseRef}@${req.expectedBaseSha}`,
-            actual: `${pr.baseRef}@${liveBaseSha}`,
-            reason: "base_sha_moved",
-          },
-        };
-      }
-      const actualDigest = digestOfPr(pr);
-      if (actualDigest !== req.expectedPrRepresentationDigest) {
-        return {
-          ok: false,
-          error: {
-            kind: "precondition_failed",
-            expected: req.expectedPrRepresentationDigest,
-            actual: actualDigest,
-            reason: "pr_representation_changed",
-          },
-        };
-      }
-      const ignoreRequiredList = fault === "merge-ignores-required-checks-list";
-      const requestedChecks = checksGreenFor(
-        checksBySha,
-        req.expectedHeadSha,
-        req.requiredChecksOnHead,
-        ignoreRequiredList,
-      );
-      const liveChecks =
-        fault === "merge-ignores-head-sha-when-both-green"
-          ? checksGreenFor(checksBySha, liveHeadSha, req.requiredChecksOnHead, ignoreRequiredList)
-          : requestedChecks;
-      if (!requestedChecks.green || !liveChecks.green) {
-        return {
-          ok: false,
-          error: {
-            kind: "precondition_failed",
-            expected: "green",
-            actual: requestedChecks.green ? liveChecks.overall : requestedChecks.overall,
-            reason: "ci_not_green_on_head",
-          },
-        };
-      }
+      const liveBaseSha = refs.get(pr.baseRef) ?? pr.baseSha;
       mergeMutationCount += 1;
       pr.merged = true;
       pr.state = "closed";
@@ -1059,12 +964,7 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
         prNumber: pr.prNumber,
         merged: true as const,
         mergeCommitSha: pr.mergeCommitSha,
-        firstParentSha: pr.firstParentSha,
-        headSha: pr.headSha,
-        baseRef: pr.baseRef,
-        representationDigest: actualDigest,
       };
-      if (fault === "merge-receipt-omits-first-parent") Reflect.deleteProperty(receipt, "firstParentSha");
       return { ok: true, value: receipt };
     },
     probeMerge: async (req) => {
@@ -1172,22 +1072,8 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
       }
       return { ok: true, result: { variant: "present_matching", targetId, evidence: proof } };
     },
-    mirrorRepository: async ({ branch, path }) => {
-      const git = (...args: string[]) =>
-        execFileSync("git", args, { env: gitEnv, encoding: "utf8", stdio: "pipe" }).trim();
-      const ref = `refs/heads/${branch}`;
-      try {
-        if (!existsSync(path))
-          git("clone", "--quiet", "--bare", "--single-branch", "--branch", branch, `${served}`, path);
-        else if (fault !== "copy-is-never-updated")
-          git("--git-dir", path, "fetch", "--quiet", `${served}`, `+${ref}:${ref}`);
-        return { ok: true, value: { revision: git("--git-dir", path, "rev-parse", ref) } };
-      } catch {
-        return {
-          ok: false,
-          error: { kind: "unavailable", statusCode: null, retryable: true, reason: "could not copy the repository" },
-        };
-      }
+    mirrorRepository: async () => {
+      throw new Error("unexpected mirror request");
     },
     getChecks: async (_repo, sha, required) => {
       if (!GIT_OBJECT_ID.test(sha)) {
@@ -1433,9 +1319,7 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
       nextWriteTimeout = target;
     },
     getMergeMutationCount: async () => mergeMutationCount,
-    serveRepository: async (folder) => {
-      served = folder;
-    },
+    serveRepository: async () => {},
     seedPrDiscussion: async (prNumber) => {
       reviewsByPr.set(prNumber, [
         {

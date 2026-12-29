@@ -1,4 +1,4 @@
-import { parentPort, type Worker } from "node:worker_threads";
+import { parentPort } from "node:worker_threads";
 import type { TurnExecution } from "@acharapakha/factory-contracts";
 import type { RuntimeEvent } from "@acharapakha/factory-ports/worker-runtime";
 import type { OutputUpdate, Role } from "../../samples.ts";
@@ -12,8 +12,13 @@ export interface TurnObservation extends Pick<TurnExecution, "logicalTurn" | "fe
 }
 
 /** Run in a dedicated worker. Even a callback that blocks its event loop cannot stall the runtime. */
-export function observeTurns(callback: (update: TurnObservation) => void | Promise<void>) {
-  const port = parentPort;
+export function observeTurns(
+  callback: (update: TurnObservation) => void | Promise<void>,
+  port: {
+    on(event: "message", cb: (update: TurnObservation) => void): void;
+    postMessage(answer: "observed"): void;
+  } | null = parentPort,
+) {
   if (!port) throw new Error("Observation requires a worker");
   port.on("message", async (update: TurnObservation) => {
     try {
@@ -27,7 +32,9 @@ export function observeTurns(callback: (update: TurnObservation) => void | Promi
 }
 
 /** Bound the worker's mailbox even when it stops reading. Reserve a final timing slot for each observed turn. */
-export function observations(worker: Worker) {
+export function observations(
+  worker: import("node:events").EventEmitter & { unref(): void; postMessage(update: TurnObservation): void },
+) {
   const limit = 200;
   let pending = 0;
   let reserved = 0;

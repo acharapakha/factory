@@ -88,6 +88,51 @@ export const over = (item: ReturnType<typeof sql.latestTry.decode> | { status: I
 export const activeTries = async (query: Tx["query"]) =>
   (await query(sql.openTries)).filter((found) => found.status !== null || !over(found));
 
+const MAX_TRIES = 3;
+/** The owner's no or end, a protected value and a spending limit. Only a person may go on after one of these. */
+const FINAL = new Set([
+  "rejected",
+  "direction_declined",
+  // It can have been a no.
+  "answer_unreadable",
+  "workflow_gone",
+  "workflow_gone_while_shipping",
+  "workflow_end_unproven",
+  "protected_value_shown",
+  "spend_limit",
+  "spend_unknown",
+]);
+/** The repository could not be fetched, so the try ended before it had an item. */
+const NOT_FETCHED = "source_update_failed";
+
+/** Whether how a suggestion's last try ended lets the factory start it again. */
+function mayTryAgain(
+  { status, endReason, record }: Pick<ReturnType<typeof sql.latestTry.decode>, "status" | "endReason" | "record">,
+  counted: number | undefined,
+) {
+  if (counted === undefined || counted >= MAX_TRIES) return false;
+  if (status === null) return record.disposition === "dismissed" && record.rejectionRef === NOT_FETCHED;
+  // A reason can have a case after it, and that case can be the owner's no.
+  return status === "failed" && endReason !== null && !endReason.split(":").some((part) => FINAL.has(part));
+}
+
+async function canRetry(tx: Tx, id: string, last: ReturnType<typeof sql.latestTry.decode>) {
+  return (
+    mayTryAgain(last, (await tx.query(sql.countedSuggestionTries, SUGGESTION_SOURCE, id))[0]) &&
+    !(await tx.query(sql.ruledOut, last.itemId))[0]
+  );
+}
+
+/** Read the latest try of a suggestion and whether an automatic start may replace it. */
+export async function suggestionTry(tx: Tx, id: string) {
+  const [last] = await tx.query(sql.latestTry, SUGGESTION_SOURCE, id);
+  if (!last) return null;
+  const { itemId, status } = last;
+  if (!validateItemId(itemId)) throw new Error("Invalid suggestion work item");
+  const failed = status === "failed" || status === "cancelled" || (status === null && over(last));
+  return { itemId, status, failed, retryable: failed && (await canRetry(tx, id, last)) };
+}
+
 /** The oldest ticket at work in this project, if there is one. */
 export const openTicket = async (query: Tx["query"]) => (await activeTries(query))[0];
 
@@ -294,7 +339,11 @@ function startIntake(
     const [last] = await tx.query(sql.latestTry, connectorInstanceId, sourceObjectId);
     const active = await activeTries(tx.query);
     const running = last !== undefined && active.some(({ itemId }) => itemId === last.itemId);
-    if (auto && last)
+    if (
+      auto &&
+      last &&
+      (connectorInstanceId !== SUGGESTION_SOURCE || running || !(await canRetry(tx, sourceObjectId, last)))
+    )
       return { variant: "refused", reason: "earlier_try", itemId: last.itemId, intakeId: last.record.intakeId };
     const { working, count } = await takenPlaces(tx, active);
     if (auto) {
@@ -408,6 +457,7 @@ async function saveStart(
 }
 
 export const RETRO_SOURCE = "factory-retro";
+export const SUGGESTION_SOURCE = "factory-suggestion";
 
 /** A synthetic source has one try for the lifetime of the original, even if the host later selects another job. */
 export const REPAIR_SOURCE = "factory-repair";

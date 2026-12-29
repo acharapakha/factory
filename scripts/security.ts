@@ -189,6 +189,7 @@ export function scanDiff(options: {
   readonly binaryPath: string;
   readonly run?: RunScanner;
   readonly verifyBinary?: boolean;
+  readonly git?: (args: readonly string[], cwd: string, env: NodeJS.ProcessEnv, discard: boolean) => Buffer;
 }): ScanResult {
   const { base, head, binaryPath } = options;
   let repo = options.cwd;
@@ -210,6 +211,7 @@ export function scanDiff(options: {
     GITLEAKS_CONFIG_TOML: rules.config,
   };
   const gitBuf = (args: readonly string[], discard = false): Buffer => {
+    if (options.git) return options.git(args, repo, env, discard);
     const result = spawnSync("git", args, {
       cwd: repo,
       env,
@@ -329,23 +331,33 @@ export function scanDiff(options: {
   }
 }
 
-function main(): void {
-  const [command, ...rest] = process.argv.slice(2);
+export function runSecurityCli(
+  args: readonly string[],
+  cwd: string,
+  scan: typeof scanDiff = scanDiff,
+): { status: 0 | 1; stdout: string; stderr: string } {
+  const [command, ...rest] = args;
   const flag = (name: string) => (rest.includes(name) ? rest[rest.indexOf(name) + 1] : undefined);
   const [base, head, binaryPath] = [flag("--base"), flag("--head") ?? "HEAD", flag("--scanner")];
   if (command !== "scan-diff" || !base || !binaryPath) {
-    console.error("Usage: node scripts/security.ts scan-diff --base <rev> --head <rev> --scanner <binary>");
-    process.exitCode = 1;
-    return;
+    return {
+      status: 1,
+      stdout: "",
+      stderr: "Usage: node scripts/security.ts scan-diff --base <rev> --head <rev> --scanner <binary>\n",
+    };
   }
-  const result = scanDiff({ cwd: process.cwd(), base, head, binaryPath });
-  if (result.ok) console.log(`security: clean (${result.commits} commits)`);
-  else {
-    console.error(
-      `security: failed (${result.code}${result.exitCode === undefined ? "" : `, exit ${String(result.exitCode)}`})`,
-    );
-    process.exitCode = 1;
-  }
+  const result = scan({ cwd, base, head, binaryPath });
+  if (result.ok) return { status: 0, stdout: `security: clean (${result.commits} commits)\n`, stderr: "" };
+  return {
+    status: 1,
+    stdout: "",
+    stderr: `security: failed (${result.code}${result.exitCode === undefined ? "" : `, exit ${String(result.exitCode)}`})\n`,
+  };
 }
 
-if (import.meta.main) main();
+if (import.meta.main) {
+  const { status, stdout, stderr } = runSecurityCli(process.argv.slice(2), process.cwd());
+  if (stdout) process.stdout.write(stdout);
+  if (stderr) process.stderr.write(stderr);
+  if (status !== 0) process.exitCode = status;
+}

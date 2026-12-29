@@ -21,7 +21,10 @@ import {
   findProgram,
   fixSettings,
   HostProblem,
+  type launch,
   receiveToken,
+  type runBounded,
+  type runBriefly,
   type ServerUrls,
 } from "@acharapakha/factory-platform/host-program";
 import {
@@ -34,6 +37,7 @@ import {
   type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { readModels } from "./models.ts";
+import { codexPriceList } from "./prices.ts";
 import { confirmProgram, type Program, programReader, quotaHome, reviewerProgram } from "./program.ts";
 import { askCodex } from "./question.ts";
 import { readQuota } from "./quota.ts";
@@ -111,11 +115,17 @@ export interface CodexRuntime extends WorkerRuntime<CodexValues> {
   sessionRef(nativeSessionId: string): CodexSessionRef;
 }
 
-export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
+export interface CodexHost {
+  readonly launch?: typeof launch;
+  readonly run?: typeof runBriefly;
+  readonly answer?: typeof runBounded;
+}
+
+export function codexRuntime(options: CodexRuntimeOptions, host: CodexHost = {}): CodexRuntime {
   const settings = faults.outward(() => fixSettings(options.profile, options.tools, EFFORTS));
   const { profile, tools } = settings;
   const { runToken, askTimeoutMs = 20_000 } = options;
-  const readProgram = programReader(options.program, settings, askTimeoutMs);
+  const readProgram = programReader(options.program, settings, askTimeoutMs, host.run);
   const pinsOf = ({ version, digest, configDigest }: Program): CodexPins => ({
     provider: "codex",
     adapterVersion: ADAPTER_VERSION,
@@ -159,21 +169,24 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
     checkUrls(urls);
     const program = expected ?? (await readProgram());
     return faults.handle(
-      openSession<CodexValues>({
-        thread,
-        profile,
-        tools: own,
-        program,
-        readProgram,
-        runDir: spec.runDir,
-        rules: spec.prompt,
-        urls,
-        token: (signal) => faults.inward(() => receiveToken(runToken(spec.fence, signal), signal)),
-        onStarted: (id) => started.set(id, { ref: refOf(id, spec, program), thread }),
-        forget: () => {
-          if (thread.id !== undefined) started.delete(thread.id);
+      openSession<CodexValues>(
+        {
+          thread,
+          profile,
+          tools: own,
+          program,
+          readProgram,
+          runDir: spec.runDir,
+          rules: spec.prompt,
+          urls,
+          token: (signal) => faults.inward(() => receiveToken(runToken(spec.fence, signal), signal)),
+          onStarted: (id) => started.set(id, { ref: refOf(id, spec, program), thread }),
+          forget: () => {
+            if (thread.id !== undefined) started.delete(thread.id);
+          },
         },
-      }),
+        host.launch,
+      ),
     );
   };
 
@@ -202,35 +215,46 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
       }),
     pollQuota: (account) =>
       faults.outward(() =>
-        readQuota(account, askTimeoutMs, async (signal) => {
-          const program = await readProgram(signal);
-          await confirmProgram(program, signal);
-          return { path: program.path, home: await quotaHome() };
-        }),
+        readQuota(
+          account,
+          askTimeoutMs,
+          async (signal) => {
+            const program = await readProgram(signal);
+            await confirmProgram(program, signal);
+            return { path: program.path, home: await quotaHome() };
+          },
+          undefined,
+          host.launch,
+        ),
       ),
   };
 }
 
-export const codexProvider: ProviderConnector<typeof codexRuntime> = {
-  id: "codex",
-  title: "Codex",
-  trace: { providerName: "openai", models: ["gpt-6-luna", "gpt-6-sol"] },
-  install: "Run npm install -g @openai/codex.",
-  signIn: "Run codex login.",
-  find: (env) => findProgram("codex", env),
-  models: readModels,
-  ask: askCodex,
-  quota: (program, stop) =>
-    faults.outward(() =>
-      readQuota(
-        "codex",
-        QUOTA_TIMEOUT_MS,
-        async (signal) => {
-          const { path } = await reviewerProgram(program, QUOTA_TIMEOUT_MS, signal);
-          return { path, home: await quotaHome() };
-        },
-        stop,
+export function createCodexProvider(host: CodexHost = {}): ProviderConnector<typeof codexRuntime> {
+  return {
+    id: "codex",
+    title: "Codex",
+    prices: codexPriceList,
+    trace: { providerName: "openai", models: ["gpt-6-luna", "gpt-6-sol"] },
+    install: "Run npm install -g @openai/codex.",
+    signIn: "Run codex login.",
+    find: (env) => findProgram("codex", env),
+    models: (program, stop) => readModels(program, stop, host),
+    ask: (program, question, timeout, stop) => askCodex(program, question, timeout, stop, host),
+    quota: (program, stop) =>
+      faults.outward(() =>
+        readQuota(
+          "codex",
+          QUOTA_TIMEOUT_MS,
+          async (signal) => {
+            const { path } = await reviewerProgram(program, QUOTA_TIMEOUT_MS, signal, host.run);
+            return { path, home: await quotaHome() };
+          },
+          stop,
+          host.launch,
+        ),
       ),
-    ),
-  open: codexRuntime,
-};
+    open: (options, override = host) => codexRuntime(options, override),
+  };
+}
+export const codexProvider = createCodexProvider();

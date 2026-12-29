@@ -1,8 +1,8 @@
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { validateProjectId, type WorkTypePackEntry } from "@acharapakha/factory-contracts";
 
 const projectId = "demo";
-assert(validateProjectId(projectId));
+if (!validateProjectId(projectId)) expect.unreachable();
 export const project = {
   projectId,
   connectorInstanceId: "tracker",

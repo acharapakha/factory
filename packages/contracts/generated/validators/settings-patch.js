@@ -1,14 +1,14 @@
 import * as req0__ns from "ajv/dist/runtime/ucs2length.js";
 
-const req0 = req0__ns.default ?? req0__ns;
+const req0 = typeof req0__ns.default === "function" ? req0__ns : (req0__ns.default ?? req0__ns);
 
 import * as req1__ns from "ajv/dist/runtime/equal.js";
 
-const req1 = req1__ns.default ?? req1__ns;
+const req1 = typeof req1__ns.default === "function" ? req1__ns : (req1__ns.default ?? req1__ns);
 
 import * as req2__ns from "../../src/formats.ts";
 
-const req2 = req2__ns.default ?? req2__ns;
+const req2 = typeof req2__ns.default === "function" ? req2__ns : (req2__ns.default ?? req2__ns);
 ("use strict");
 export const validateSettingsPatch = validate20;
 const schema31 = {

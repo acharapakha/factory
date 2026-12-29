@@ -375,9 +375,9 @@ export interface Router {
   ): Promise<Server>;
 }
 
-/** Starts an independent world. The subprocess supplies the real HTTP router. */
-export async function startStandIn(
-  { startHttp, OperationProblem }: Router,
+/** Each world owns its clock, receipts and projects. */
+export function standIn(
+  OperationProblem: Problem,
   {
     now = Date.now,
     queue = queueAnswers(now),
@@ -640,12 +640,9 @@ export async function startStandIn(
         },
       ],
     );
-  const server = await startHttp(options, [...inFirst, ...ofInstallation]);
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("Expected a loopback listener");
   return {
-    server,
-    baseUrl: `http://127.0.0.1:${address.port}`,
+    options,
+    bindings: [...inFirst, ...ofInstallation],
     setScenario(next: string) {
       scenario = next;
     },
@@ -654,4 +651,12 @@ export async function startStandIn(
     },
     projects,
   };
+}
+
+export async function startStandIn({ startHttp, OperationProblem }: Router, settings?: Parameters<typeof standIn>[1]) {
+  const { options, bindings, ...world } = standIn(OperationProblem, settings);
+  const server = await startHttp(options, bindings);
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Expected a loopback listener");
+  return { server, baseUrl: `http://127.0.0.1:${address.port}`, ...world };
 }

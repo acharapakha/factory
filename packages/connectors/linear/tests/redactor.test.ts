@@ -1,12 +1,11 @@
 // Black-box tests for request-scoped secret detection across encodings and rotations.
 
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, expect, it } from "bun:test";
 import { createSecretRedactor } from "@acharapakha/factory-connectors/linear";
 
 describe("SecretRedactor", () => {
   // Why: active client secrets and tokens must be detected in raw, encoded, Basic-auth, and binary forms.
-  test("detects raw, encoded, Basic-auth, and binary forms of active credentials", () => {
+  it("detects raw, encoded, Basic-auth, and binary forms of active credentials", () => {
     const redactor = createSecretRedactor();
     const clientId = "linear-client-id-123";
     const clientSecret = ["lin-secret-canary", "9a4e2b8c1d"].join("-");
@@ -29,13 +28,13 @@ describe("SecretRedactor", () => {
       accessToken,
       Buffer.from(accessToken, "utf8").toString("base64"),
     ]) {
-      assert.equal(redactor.containsSecret(`prefix ${candidate} suffix`), true, `missed ${candidate.slice(0, 12)}`);
+      expect(redactor.containsSecret(`prefix ${candidate} suffix`), `missed ${candidate.slice(0, 12)}`).toBe(true);
     }
-    assert.equal(redactor.containsSecret("unrelated benign text"), false);
+    expect(redactor.containsSecret("unrelated benign text")).toBe(false);
   });
 
   // Why: rotating credentials must keep both the current generation and any generation still in use by an active request.
-  test("keeps only current credentials and those still in use across rotation", () => {
+  it("keeps only current credentials and those still in use across rotation", () => {
     const redactor = createSecretRedactor();
     const sec1 = "lin-secret-gen-1-canary-aaaa";
     const sec2 = "lin-secret-gen-2-canary-bbbb";
@@ -45,28 +44,28 @@ describe("SecretRedactor", () => {
 
     redactor.setClientSecret("cid", new TextEncoder().encode(sec1), sec1);
     redactor.setCurrentToken(1, tok1);
-    assert.equal(redactor.containsSecret(`hello ${tok1}`), true);
-    assert.equal(redactor.containsSecret(`hello ${sec1}`), true);
+    expect(redactor.containsSecret(`hello ${tok1}`)).toBe(true);
+    expect(redactor.containsSecret(`hello ${sec1}`)).toBe(true);
 
     // Retain gen 1 (simulating in-flight request), rotate client secret and token to gen 2
     const releaseGen1 = redactor.retainToken(1);
     redactor.setClientSecret("cid", new TextEncoder().encode(sec2), sec2);
     redactor.setCurrentToken(2, tok2);
-    assert.equal(redactor.containsSecret(tok1), true, "in-use gen 1 token must still be retained");
-    assert.equal(redactor.containsSecret(sec1), true, "in-use gen 1 client secret must still be retained");
-    assert.equal(redactor.containsSecret(tok2), true, "current gen 2 token must be retained");
-    assert.equal(redactor.containsSecret(sec2), true, "current gen 2 client secret must be retained");
+    expect(redactor.containsSecret(tok1), "in-use gen 1 token must still be retained").toBe(true);
+    expect(redactor.containsSecret(sec1), "in-use gen 1 client secret must still be retained").toBe(true);
+    expect(redactor.containsSecret(tok2), "current gen 2 token must be retained").toBe(true);
+    expect(redactor.containsSecret(sec2), "current gen 2 client secret must be retained").toBe(true);
 
     // Release gen 1 -> both gen 1 token and gen 1 client secret must be evicted immediately
     releaseGen1();
-    assert.equal(redactor.containsSecret(tok1), false, "released non-current gen 1 token must be evicted");
-    assert.equal(redactor.containsSecret(sec1), false, "released non-current gen 1 secret must be evicted");
-    assert.equal(redactor.containsSecret(tok2), true);
-    assert.equal(redactor.containsSecret(sec2), true);
+    expect(redactor.containsSecret(tok1), "released non-current gen 1 token must be evicted").toBe(false);
+    expect(redactor.containsSecret(sec1), "released non-current gen 1 secret must be evicted").toBe(false);
+    expect(redactor.containsSecret(tok2)).toBe(true);
+    expect(redactor.containsSecret(sec2)).toBe(true);
 
     // Rotate from gen 2 (0 refs) to gen 3 -> gen 2 evicted immediately
     redactor.setCurrentToken(3, tok3);
-    assert.equal(redactor.containsSecret(tok2), false, "unused gen 2 must be evicted on rotation");
-    assert.equal(redactor.containsSecret(tok3), true);
+    expect(redactor.containsSecret(tok2), "unused gen 2 must be evicted on rotation").toBe(false);
+    expect(redactor.containsSecret(tok3)).toBe(true);
   });
 });

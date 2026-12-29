@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { validateProjectId } from "@acharapakha/factory-contracts";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import type { Scanner } from "@acharapakha/factory-platform/scan";
@@ -22,13 +22,13 @@ export function config(overrides: Partial<TelemetryConfig> = {}): TelemetryConfi
 
 export function start(overrides: Partial<TelemetryConfig> = {}): TelemetryHandle {
   const result = initTelemetry(config(overrides));
-  assert.ok(result.ok, JSON.stringify(result));
+  if (!result.ok) expect.unreachable(JSON.stringify(result));
   return result.value;
 }
 
 /** A value made by its contract's own validator, as production code makes it. */
 export function checked<T>(guard: (input: unknown) => input is T, input: unknown): T {
-  assert.ok(guard(input), `not valid: ${String(input)}`);
+  if (!guard(input)) expect.unreachable(`not valid: ${String(input)}`);
   return input;
 }
 

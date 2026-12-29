@@ -1,3 +1,4 @@
+import type { AgyHost } from "./host.ts";
 // The runtime that offers the installed Antigravity program to a worker.
 
 import type {
@@ -30,6 +31,7 @@ import {
   type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { readModels } from "./models.ts";
+import { agyPriceList } from "./prices.ts";
 import { openSession } from "./process.ts";
 import { checkUserPrograms, confirmProgram, type Program, programReader, readVersion, userHome } from "./program.ts";
 import { askAgy } from "./question.ts";
@@ -97,11 +99,11 @@ export interface AgyRuntime extends WorkerRuntime<AgyValues> {
   pollQuota(account: Id): Promise<QuotaObservation>;
 }
 
-export function agyRuntime(options: AgyRuntimeOptions): AgyRuntime {
+export function agyRuntime(options: AgyRuntimeOptions, host?: AgyHost): AgyRuntime {
   const settings = faults.outward(() => fixSettings(options.profile, options.tools));
   const { profile, tools } = settings;
   const { runToken, askTimeoutMs = 20_000 } = options;
-  const readProgram = programReader(options.program, settings, askTimeoutMs);
+  const readProgram = programReader(options.program, settings, askTimeoutMs, host);
   const pinsOf = ({ version, digest, configDigest }: Program): AgyPins => ({
     provider: "agy",
     adapterVersion: ADAPTER_VERSION,
@@ -144,32 +146,35 @@ export function agyRuntime(options: AgyRuntimeOptions): AgyRuntime {
     )
       throw new HostProblem("fatal", "session_changed");
     return faults.handle(
-      openSession<AgyValues>({
-        conversation: ref?.nativeSessionId,
-        onStarted: (nativeSessionId) => {
-          if (ref === undefined)
-            started.set(
-              nativeSessionId,
-              Object.freeze({ nativeSessionId, ...binding, configDigest: first.configDigest }),
-            );
+      openSession<AgyValues>(
+        {
+          conversation: ref?.nativeSessionId,
+          onStarted: (nativeSessionId) => {
+            if (ref === undefined)
+              started.set(
+                nativeSessionId,
+                Object.freeze({ nativeSessionId, ...binding, configDigest: first.configDigest }),
+              );
+          },
+          profile,
+          tools: own,
+          runDir: spec.runDir,
+          program: async (signal) => {
+            const program = await readProgram(signal);
+            if (!sameProgram(program, first)) throw new HostProblem("fatal", "program_changed");
+            return program;
+          },
+          rules: spec.prompt,
+          urls,
+          // Only the turn may give up the wait. What the host checks before it releases the token has to finish.
+          token: (signal) =>
+            faults.inward(async () => {
+              const token = await runToken(spec.fence, signal);
+              return typeof token === "string" ? token : () => faults.inward(token);
+            }),
         },
-        profile,
-        tools: own,
-        runDir: spec.runDir,
-        program: async (signal) => {
-          const program = await readProgram(signal);
-          if (!sameProgram(program, first)) throw new HostProblem("fatal", "program_changed");
-          return program;
-        },
-        rules: spec.prompt,
-        urls,
-        // Only the turn may give up the wait. What the host checks before it releases the token has to finish.
-        token: (signal) =>
-          faults.inward(async () => {
-            const token = await runToken(spec.fence, signal);
-            return typeof token === "string" ? token : () => faults.inward(token);
-          }),
-      }),
+        host,
+      ),
     );
   };
 
@@ -181,7 +186,14 @@ export function agyRuntime(options: AgyRuntimeOptions): AgyRuntime {
     pins: (signal) =>
       faults.outward(async () => {
         const program = await readProgram(signal);
-        await checkUserPrograms(program, userHome(), askTimeoutMs, signal ?? AbortSignal.timeout(2 * askTimeoutMs));
+        await checkUserPrograms(
+          program,
+          host?.home ?? userHome(),
+          askTimeoutMs,
+          signal ?? AbortSignal.timeout(2 * askTimeoutMs),
+          undefined,
+          host,
+        );
         return pinsOf(program);
       }),
     health: async () => {
@@ -205,25 +217,27 @@ export function agyRuntime(options: AgyRuntimeOptions): AgyRuntime {
         const signal = AbortSignal.timeout(3 * askTimeoutMs);
         const program = await readProgram(signal);
         await confirmProgram(program, signal);
-        return readQuota(account, program, userHome(), askTimeoutMs, signal);
+        return readQuota(account, program, host?.home ?? userHome(), askTimeoutMs, signal, host);
       }),
   };
 }
 
-export const agyProvider: ProviderConnector<typeof agyRuntime> = {
+export const createAgyProvider = (host?: AgyHost): ProviderConnector<typeof agyRuntime> => ({
   id: "agy",
   title: "Antigravity",
+  prices: agyPriceList,
   trace: { providerName: "google.gemini", models: ["gemini-4-hydrogen-low", "gemini-4-neon-high"] },
   install: "Install Antigravity's program agy, on a Mac with brew install --cask antigravity-cli.",
   signIn: "Run agy and sign in.",
   find: (env) => findProgram("agy", env),
-  models: readModels,
-  ask: askAgy,
+  models: readModels(host),
+  ask: askAgy(host),
   quota: (path, signal) =>
     faults.outward(async () => {
       // Before it may touch the user's login. An old one could delete that.
-      if (!(await readVersion(path, QUOTA_TIMEOUT_MS, signal))) throw new HostProblem("transient", "no_answer");
-      return readQuota("agy", { path }, userHome(), QUOTA_TIMEOUT_MS, signal);
+      if (!(await readVersion(path, QUOTA_TIMEOUT_MS, signal, host))) throw new HostProblem("transient", "no_answer");
+      return readQuota("agy", { path }, host?.home ?? userHome(), QUOTA_TIMEOUT_MS, signal, host);
     }),
-  open: agyRuntime,
-};
+  open: host ? (options) => agyRuntime(options, host) : agyRuntime,
+});
+export const agyProvider = createAgyProvider();

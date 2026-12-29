@@ -370,3 +370,44 @@ export function verifyAgentsLayout(root: string, options: Options): Report {
 export function formatFinding(finding: Finding): string {
   return `agents-layout ${finding.rule} ${finding.path}: ${finding.what}. ${finding.fix}.`;
 }
+
+function usage(message: string): never {
+  throw new Error(`${message}. Usage: cli.ts [--root <dir>] [--scope repo|user]`);
+}
+
+function main(argv: readonly string[], write: (line: string) => void): number {
+  let root = process.cwd();
+  let scope: "repo" | "user" = "repo";
+  for (let index = 0; index < argv.length; index += 2) {
+    const flag = argv[index];
+    const value = argv[index + 1];
+    if (value === undefined) usage(`${flag} needs a value`);
+    if (flag === "--root") root = value;
+    else if (flag === "--scope" && (value === "repo" || value === "user")) scope = value;
+    else usage(`unknown argument ${flag} ${value}`);
+  }
+  const report = verifyAgentsLayout(root, { scope, requireClaudeLinks: true });
+  if (report.findings.length > 0) {
+    write(`${report.findings.map(formatFinding).join("\n")}\n`);
+    return 1;
+  }
+  const absent = [
+    ...(report.agentsPresent ? [] : ["no .agents folder"]),
+    ...(report.claudePresent ? [] : ["no .claude folder"]),
+  ];
+  const counts = `${report.skills} skills, ${report.sharedFiles} shared files verified`;
+  write(`agents-layout ok (${absent.length > 0 ? `${counts}; ${absent.join(", ")}` : counts})\n`);
+  return 0;
+}
+
+export function runLayout(argv: readonly string[]) {
+  let stdout = "";
+  try {
+    const status = main(argv, (line) => {
+      stdout += line;
+    });
+    return { status, stdout, stderr: "" };
+  } catch (error) {
+    return { status: 2, stdout, stderr: `agents-layout: ${error instanceof Error ? error.message : String(error)}\n` };
+  }
+}

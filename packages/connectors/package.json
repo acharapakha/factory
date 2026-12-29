@@ -5,9 +5,6 @@
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "description": "Every connector, one folder each, behind the port it implements.",
-  "ci": {
-    "testShards": 2
-  },
   "exports": {
     "./artifacts-fs": "./artifacts-fs/src/index.ts",
     "./attach-tmux": "./attach-tmux/src/index.ts",
@@ -27,14 +24,9 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test --test-timeout=300000 --test-force-exit '*/tests/**/*.test.ts'",
-    "conformance": "node --test container-docker/tests/docker.conformance.ts",
-    "sandbox": "node --test container-docker/tests/docker.sandbox.ts",
-    "live-agy": "node --test runtime-agy/tests/agy.live.ts",
-    "live-claude": "node --test runtime-claude/tests/claude.live.ts",
-    "live-claude-usage": "node --test runtime-claude/tests/usage.live.ts",
-    "live-codex": "node --test runtime-codex/tests/codex.live.ts",
-    "live-github-guard": "node --test github/tests/protection.live.ts"
+    "test": "bun test --parallel .test.ts",
+    "conformance": "bun test --timeout 0 ./container-docker/tests/docker.conformance.ts",
+    "sandbox": "bun test --timeout 0 ./container-docker/tests/docker.sandbox.ts"
   },
   "dependencies": {
     "@acharapakha/factory-contracts": "workspace:*",
@@ -44,6 +36,7 @@
     "yaml": "2.9.1"
   },
   "devDependencies": {
+    "@acharapakha/factory-testkit-processes": "workspace:*",
     "@xterm/headless": "6.0.0"
   }
 }

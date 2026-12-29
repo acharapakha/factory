@@ -14,9 +14,15 @@ import {
   projectNamespace,
   runWorkers,
   type SupportedNamespaceMode,
-  type WorkerRegistration,
 } from "@acharapakha/factory-platform/temporal";
-import { type CheckReports, checkReports, openSessionHost, ProgramCheckFailed, runnerStopped } from "./session.ts";
+import {
+  type CheckReports,
+  checkReports,
+  NoAgent,
+  openSessionHost,
+  ProgramCheckFailed,
+  runnerStopped,
+} from "./session.ts";
 import { runnerTracing } from "./tracing.ts";
 
 /** The only variables a runner may be started with: its own settings and what a plain login shell sets. */
@@ -34,6 +40,7 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_MCP_URL",
   "FACTORY_NAMESPACE_MODE",
   "FACTORY_OTLP_TRACES_URL",
+  "FACTORY_OWN_ROOT",
   "FACTORY_PROFILES",
   "FACTORY_PROJECT_HOSTS",
   "FACTORY_PROJECTS",
@@ -83,6 +90,8 @@ export interface HostSettings {
   readonly scanner: string;
   readonly traces?: { build: string; url: string };
   readonly helpers: boolean;
+  /** The user's own folder, with the own skills of a run. */
+  readonly ownRoot?: string;
   readonly profiles: SettingsValues["user.model_profiles.{id}"];
   readonly codexProgram?: string;
   readonly agyProgram?: string;
@@ -176,6 +185,7 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     scanner: path("FACTORY_SCANNER"),
     ...(build && url && port && Number(port) <= 65535 && { traces: { build, url } }),
     helpers: env.FACTORY_HELPERS === "on",
+    ...(env.FACTORY_OWN_ROOT?.trim() && { ownRoot: path("FACTORY_OWN_ROOT") }),
     profiles,
     ...(needs("claude") && { claudeProgram: claudeProgram(env) }),
     ...(needs("codex") && { codexProgram: path("FACTORY_CODEX_PROGRAM") }),
@@ -287,29 +297,49 @@ async function hostRegistrations(
   report: (line: string) => void,
   checks: CheckReports,
   lifetime: AsyncDisposableStack,
+  dependencies: RunnerDependencies,
 ) {
-  const registrations = [];
-  let failure: string | undefined;
   // The hosts of one runner share its trace address, scanner, key and account file.
   const [shared] = "projects" in settings ? settings.projects.values() : [settings];
   if (!shared) throw new Error("Missing project host settings");
   const tracing = runnerTracing(shared, lifetime);
+  return recoverHosts(
+    config,
+    settings,
+    report,
+    (host, id) => openSessionHost(host, id, config.hostId, report, checks, lifetime, tracing, dependencies.session),
+    undefined,
+    dependencies.wait,
+  );
+}
+
+export async function recoverHosts<T>(
+  config: RunnerShellConfig,
+  settings: Hosts,
+  report: (line: string) => void,
+  recoverHost: (host: HostSettings, id: ProjectId) => Promise<T>,
+  api?: Parameters<typeof runnerStopped>[3],
+  wait?: Parameters<typeof runnerStopped>[4],
+) {
+  const registrations = [];
+  let failure: string | undefined;
   const recover = "Check access to the project's host folder and Docker, then stop the factory and start it again.";
   for (const projectId of config.projectIds) {
     try {
       const host = "projects" in settings ? settings.projects.get(projectId) : settings;
       if (!host) throw new Error("Missing project host settings");
-      const activities = await openSessionHost(host, projectId, config.hostId, report, checks, lifetime, tracing);
+      const activities = await recoverHost(host, projectId);
       registrations.push({
         role: "host",
         projectId,
         hostId: config.hostId,
         activities,
         calls,
-      } satisfies WorkerRegistration);
+      } as const);
     } catch (error) {
       if (error instanceof ProgramCheckFailed) {
-        if (!("projects" in settings)) throw await runnerStopped(settings.live, config.projectIds, error.message);
+        if (!("projects" in settings))
+          throw await runnerStopped(settings.live, config.projectIds, error.message, api, wait);
         failure ??= error.message;
         report(`Runner skipped project ${projectId}. ${error.message}`);
         continue;
@@ -319,8 +349,14 @@ async function hostRegistrations(
       report(`Runner skipped project ${projectId} because its host could not recover. ${recover}`);
     }
   }
-  if (!registrations.length) throw await runnerStopped(settings.live, config.projectIds, failure ?? recover);
+  if (!registrations.length) throw await runnerStopped(settings.live, config.projectIds, failure ?? recover, api, wait);
   return registrations;
+}
+
+export interface RunnerDependencies {
+  workers?: typeof runWorkers;
+  session?: Parameters<typeof openSessionHost>[7];
+  wait?: Parameters<typeof runnerStopped>[4];
 }
 
 /** Only connected workers may advertise their checks. A failed start must clear even projects it never opened. */
@@ -329,25 +365,55 @@ export async function runRunner(
   settings: Hosts,
   report: (line: string) => void,
   ready: (line: string) => void,
+  dependencies: RunnerDependencies = {},
 ) {
   await using lifetime = new AsyncDisposableStack();
   const checks = await checkReports(settings.live, config.projectIds, report);
-  let stopping: Promise<unknown> | undefined;
-  const stop = () => (stopping ??= Promise.all(Array.from(checks.values(), (check) => check.stop())));
+  const { stop, connected } = reporting(checks);
   try {
-    const registrations = await hostRegistrations(config, settings, report, checks, lifetime);
+    const registrations = await hostRegistrations(config, settings, report, checks, lifetime, dependencies);
     const served = registrations.map(({ projectId }) => projectId);
     // The SDK starts draining on the signal. Withdraw now, even while open work is finishing.
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
-    await runWorkers(config.temporalAddress, { namespaceMode: config.namespaceMode, registrations }, () => {
-      if (stopping) return;
-      ready(`Runner ready for ${served.join(", ")} on host ${config.hostId}`);
-      for (const id of served) checks.get(id)?.connect();
-    });
+    await (dependencies.workers ?? runWorkers)(
+      config.temporalAddress,
+      { namespaceMode: config.namespaceMode, registrations },
+      () => {
+        connected(served, () => ready(`Runner ready for ${served.join(", ")} on host ${config.hostId}`));
+      },
+    );
   } finally {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
     await stop();
+  }
+}
+
+// Withdrawal is final even if the worker connection finishes while workers drain.
+export function reporting(checks: CheckReports) {
+  let stopping: Promise<unknown> | undefined;
+  return {
+    stop: () => (stopping ??= Promise.all(Array.from(checks.values(), (check) => check.stop()))),
+    connected(served: readonly ProjectId[], ready: () => void) {
+      if (stopping) return;
+      ready();
+      for (const id of served) checks.get(id)?.connect();
+    },
+  };
+}
+
+export async function startRunner(
+  env: NodeJS.ProcessEnv,
+  output: { report(line: string): void; ready(line: string): void; exit(code: number): void },
+  dependencies?: RunnerDependencies,
+) {
+  try {
+    const config = parseRunnerConfig(env);
+    const settings = parseHosts(env, config);
+    await runRunner(config, settings, output.report, output.ready, dependencies);
+  } catch (error) {
+    output.report(`Runner stopped: ${error instanceof Error ? error.message : String(error)}`);
+    output.exit(error instanceof NoAgent ? 75 : 1);
   }
 }

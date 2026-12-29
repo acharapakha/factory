@@ -15,7 +15,7 @@ knowledge_links: []
 
 Source: architecture review, 2026-12; credential probe runs in the sandbox images, 2026-12.
 
-> **Amended 2026-12-28.** For `claude` and `codex` the probe no longer runs at each start of the runner, and since 2026-12-29 the same holds for `agy`. Their closed start settings are tested by hand, once for each new version of the program, before a release: with `scripts/start-options.live.ts`, and for `agy` with `pnpm run live-agy`. A turn that still uses a tool of the host fails. Where this record requires the probe before an adapter is enabled, that now holds only for a connector that brings a `probe` of its own.
+> **Amended 2026-12-28.** For `claude` and `codex` the probe no longer runs at each start of the runner, and since 2026-12-29 the same holds for `agy`. Their closed start settings are tested by hand, once for each new version of the program, before a release: with `scripts/start-options.ts` for Claude and Codex, and with the runtime-agy connector’s `runCheck` for Antigravity. A turn that still uses a tool of the host fails. Where this record requires the probe before an adapter is enabled, that now holds only for a connector that brings a `probe` of its own.
 
 ## What changed from v1
 

@@ -11,9 +11,9 @@ The container in which an agent's commands run, and the profile it must meet. `i
 - `sandbox-entry` starts every process. It restores each file under `/etc/factory/harness` at the same path in `$HOME`, over an edited file or a planted symlink. The image has no such file now.
 
 ```sh
-node --test --test-name-pattern='profile schema' images/test/sandbox.test.ts # no Docker needed
+pnpm exec bun test ./images/test/sandbox.test.ts # no Docker needed
 images/build.sh                         # builds sandbox-base:local; pushes nothing
-node --test images/test/sandbox.test.ts # starts it with the profile and checks it from inside, against a host-side observer
+pnpm exec bun test --timeout 0 ./images/test/sandbox.test.ts # starts it with the profile and checks it from inside, against a host-side observer
 ```
 
 `sandbox-base/seccomp.json` is Docker's default profile (moby/profiles `seccomp/v0.3.0`, `seccomp/default.json`) plus one marker rule: `remap_file_pages` fails with EOPNOTSUPP. The runtime always loads this file, never a daemon default, and the test checks the marker. To bump it, take the new upstream file and apply the same `jq` edit (drop `remap_file_pages` from the first allow rule, append the marker rule).

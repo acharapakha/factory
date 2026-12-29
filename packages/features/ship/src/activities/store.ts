@@ -211,7 +211,11 @@ async function previousApproval(read: Reads, input: GateAssessmentInput, source:
 }
 
 /** Binds the gate's store to the project's database. */
-export function shipStore(context: ProjectContext, resolver: ShipResolver): ShipStore {
+export function shipStore(
+  context: ProjectContext,
+  resolver: ShipResolver,
+  storage = { readTogether, keepShipRecord },
+): ShipStore {
   const own = (activity: GateActivity, projectId: string | undefined) => {
     if (projectId !== context.projectId) refuse(activity, "projectId");
   };
@@ -265,29 +269,24 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       previous?.stageId === "review" ? { traversalId: previous.traversalId, run: await read.review(itemId) } : null;
     if (!reviewer && item.workType === "ticket_with_review") return null;
     const summary = await read.changeSummary(itemId, source.headRevision);
-    if (reviewer) {
-      const { run, traversalId } = reviewer;
-      if (
-        run?.traversalId !== traversalId ||
-        run.phase !== "completed" ||
-        !run.answer ||
-        run.answer.headRevision !== run.headRevision
-      )
-        return null;
-      if (run.headRevision === source.headRevision) {
-        if (run.answer.diffDigest !== summary?.diffDigest) return null;
-      } else {
-        const original = await reviewedBeforeJoin(
-          read,
-          itemId,
-          input.scope.traversalId,
-          source,
-          run.headRevision,
-          run.answer.diffDigest,
-        );
-        if (original && !run.refusal) reviewer.original = original;
-        else if (run.answer.answer !== "approve" || run.refusal) return null;
-      }
+    if (
+      reviewer &&
+      reviewer.run?.traversalId === reviewer.traversalId &&
+      reviewer.run.phase === "completed" &&
+      reviewer.run.answer?.headRevision === reviewer.run.headRevision &&
+      reviewer.run.headRevision !== source.headRevision &&
+      !reviewer.run.refusal
+    ) {
+      const { headRevision, diffDigest } = reviewer.run.answer;
+      const original = await reviewedBeforeJoin(
+        read,
+        itemId,
+        input.scope.traversalId,
+        source,
+        headRevision,
+        diffDigest,
+      );
+      if (original) reviewer.original = original;
     }
     const { firstFailed, sentBack, returned, programs } = await returnHistory(read, itemId);
     const { critical: observed, ...facts } = await resolver.facts(input, source, read, firstFailed, reviewer);
@@ -370,7 +369,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       const unproved = { variant: "refused", reason: "base_moved_after_push" } as const;
       const before = await final(
         activity,
-        readTogether(context, async (read) => {
+        storage.readTogether(context, async (read) => {
           const stored = await read.shipRecord("joined", joinId(input));
           if (stored) return stored;
           // The owner can stop the item while Git works. The workflow goes on with the answer only after a resume.
@@ -390,7 +389,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       // Another try can have been faster. Its commit is the one that counts, and this one's copy is not used.
       const stored = await final(
         activity,
-        keepShipRecord(context, "joined", joinId(input), async (read) => {
+        storage.keepShipRecord(context, "joined", joinId(input), async (read) => {
           const writerTraversalId = writerOf(await atStage(activity, input, read, true));
           const prior = await beforeJoin(read, input);
           if (!prior || prior.number !== before.prior.number)

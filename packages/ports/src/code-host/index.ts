@@ -52,23 +52,13 @@ export const OPERATION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
  */
 export const CALL_LEAVES_WITHIN_MS = 60_000;
 
-/**
- * Reasons of a `precondition_failed` after which the same write may be tried again if its target is unchanged. After
- * the first three nothing was sent. The last one is the host's own refusal, and only awaited checks explain it.
- */
 export const HOST_UNREADABLE = "host_unreadable";
-export const CHECKS_NOT_GREEN = "ci_not_green_on_head";
-export const CHECKS_CHANGED = "ci_changed";
 export const HOST_REFUSED_MERGE = "host_refused_merge";
-/** The branch has no merge queue. Nothing was sent. */
-export const MERGE_QUEUE_DISABLED = "merge_queue_disabled";
 /**
  * The queue says that it merged the pull request, and the pull request doesn't show it. That mostly lasts seconds, but it
  * can stay. Only the commits of the base branch then prove the merge. It must not be queued again.
  */
 export const QUEUE_MERGE_UNCONFIRMED = "queue_merge_unconfirmed";
-/** Reasons of a merge that was not sent. An earlier call that landed after all leaves the same traces. */
-export const BASE_SHA_MOVED = "base_sha_moved";
 export const PR_NOT_OPEN = "pr_not_open";
 /** Somebody changed the pull request or its branch after the approval. Nothing was sent. */
 export const PR_CHANGED = "pr_representation_changed";
@@ -236,7 +226,7 @@ export function unreadForNow(
 /** The target branch is no longer at the commit that the change was made for. Only new work can be merged. */
 export const BASE_MOVED = "base_moved";
 /** Whether that was read. A target branch that can't be read says nothing. */
-export const baseMoved = ({ base_ref: base }: CodeHostLiveFacts, baseRevision: string) =>
+export const baseMoved = ({ base_ref: base }: Pick<CodeHostLiveFacts, "base_ref">, baseRevision: string) =>
   base.status === "known" && (base.state === "absent" || base.sha !== baseRevision);
 
 /** Ends an activity that would decide on such a read. Temporal takes the class name as the type of the failure. */
@@ -317,6 +307,8 @@ export type ChecksOnHeadFact =
   | CodeHostUnknownFact;
 
 export interface LivePrState {
+  /** A confirmed merge conflict on this open pull request. */
+  readonly conflict?: true;
   readonly prNumber: number;
   readonly state: "open" | "closed";
   readonly merged: boolean;
@@ -461,11 +453,8 @@ export interface MergePrRequest {
   readonly repo: CodeHostRepo;
   readonly prNumber: number;
   readonly expectedHeadSha: GitObjectId;
-  readonly expectedBaseRef: string;
-  readonly expectedBaseSha: GitObjectId;
-  readonly expectedPrRepresentationDigest: Sha256Digest;
+  readonly headRef: string;
   readonly mergeMethod: MergeMethod;
-  readonly requiredChecksOnHead: readonly string[];
   readonly commitTitle?: string;
   readonly commitMessage?: string;
   readonly pocRefDetected?: boolean;
@@ -477,10 +466,20 @@ export interface ReadQueueRequest {
   readonly prNumber: number;
 }
 
-export type EnqueuePrRequest = Omit<
+export type EnqueuePrRequest = Pick<
   MergePrRequest,
-  "expectedBaseSha" | "mergeMethod" | "commitTitle" | "commitMessage"
->;
+  "repo" | "expectedHeadSha" | "headRef" | "pocRefDetected" | "mergePolicy"
+> & {
+  readonly pullRequestId: string;
+};
+
+export interface MergeTarget {
+  readonly pr: LivePrState;
+  readonly pullRequestId: string;
+  readonly enabled: boolean;
+  readonly baseTip: GitObjectId | null;
+  readonly current: QueueStatus;
+}
 
 export interface DequeuePrRequest extends ReadQueueRequest {
   readonly entryId: string;
@@ -516,7 +515,7 @@ export type QueueStatus = {
 
 export interface MergeQueue {
   enqueuePr(req: EnqueuePrRequest): Promise<CodeHostResult<QueueEntry>>;
-  readQueue(req: ReadQueueRequest): Promise<CodeHostResult<QueueStatus>>;
+  readQueue(req: ReadQueueRequest): Promise<CodeHostResult<MergeTarget>>;
   dequeuePr(req: DequeuePrRequest): Promise<CodeHostResult<QueueStatus>>;
 }
 
@@ -524,11 +523,6 @@ export interface MergeReceipt {
   readonly prNumber: number;
   readonly merged: true;
   readonly mergeCommitSha: GitObjectId;
-  /** Actual first parent of the merged commit, independent of the current base ref. */
-  readonly firstParentSha: GitObjectId;
-  readonly headSha: GitObjectId;
-  readonly baseRef: string;
-  readonly representationDigest: Sha256Digest;
 }
 
 export interface ProbeMergeRequest {
@@ -711,8 +705,6 @@ export type CodeHostError =
       readonly reason?: string;
       /** The connector refused before sending this write or attempting a remote ref update. */
       readonly notSent?: true;
-      /** What the checks were, if they are the reason. By the next look somebody may have run them again. */
-      readonly checks?: ChecksSummary;
     }
   | { readonly kind: "rate_limited"; readonly retryAfterMs: number; readonly resetAtIso?: string }
   | { readonly kind: "ambiguous"; readonly operation: string; readonly reason: string }
@@ -781,7 +773,9 @@ export interface ProbeEvidence {
 type MatchingProbeEvidence = ProbeEvidence &
   (
     | { readonly probe: Exclude<CodeHostProbeName, "pr_merged_at_sha"> }
-    | ({ readonly probe: "pr_merged_at_sha" } & Pick<MergeReceipt, "merged" | "mergeCommitSha" | "firstParentSha">)
+    | ({ readonly probe: "pr_merged_at_sha" } & Pick<MergeReceipt, "merged" | "mergeCommitSha"> & {
+          readonly firstParentSha: GitObjectId;
+        })
   );
 
 export type CodeHostProbeObservation =
@@ -831,7 +825,7 @@ export interface CodeHost {
   probePr(req: ProbePrRequest): Promise<CodeHostProbeOutcome>;
   mergePr(req: MergePrRequest): Promise<CodeHostResult<MergeReceipt>>;
   probeMerge(req: ProbeMergeRequest): Promise<CodeHostProbeOutcome>;
-  /** Only this commit's checks. Supply the branch after a merge to wait for its required checks too. */
+  /** Only this commit's checks. Supply the branch before merging and when verifying the merge to include its required checks. */
   getChecks(
     repo: CodeHostRepo,
     sha: GitObjectId,

@@ -45,6 +45,19 @@ function permissions(raw: string | undefined): Permission[] {
   );
 }
 
+/** Both the launch permission and the current project must still cover this ticket. */
+export function trackerPermission(
+  permission: Permission | undefined,
+  connector: string | undefined,
+  teamsInProject: readonly string[] | undefined,
+) {
+  return (source: Pick<TrackerUpdate, "connectorInstanceId" | "teamId">) =>
+    !!permission &&
+    source.connectorInstanceId === permission.connectorInstanceId &&
+    permission.teamIds.includes(source.teamId) &&
+    (!teamsInProject || (source.connectorInstanceId === connector && teamsInProject.includes(source.teamId)));
+}
+
 type Source = (context: ProjectContext) => Promise<{ reader: TicketReader; project: Tracker } | undefined>;
 
 type Teams = Map<string, readonly WorkflowStateInfo[] | null>;
@@ -61,19 +74,21 @@ function warn(projectId: ProjectId, itemId: string, result: { desired: string; r
   );
 }
 
-async function deliver(
+/** An outstanding claim still needs its read-back when shutdown interrupts the pass. */
+export async function deliverTrackerUpdate(
   context: ProjectContext,
   update: Awaited<ReturnType<typeof trackerUpdates>>[number],
-  reader: TicketReader,
+  reader: Pick<TicketReader, "listWorkflowStates" | "syncIssueStatus">,
   teams: Teams,
   current: () => Promise<boolean>,
   signal: AbortSignal,
+  record: typeof observeTrackerUpdate,
 ) {
   const { listWorkflowStates, syncIssueStatus } = reader;
   if (!listWorkflowStates || !syncIssueStatus) return;
   const { connectorInstanceId, teamId, issueId, itemId } = update;
   const observe = async (seen: TrackerUpdate, read: Parameters<typeof observeTrackerUpdate>[2]) => {
-    const result = await observeTrackerUpdate(context, seen, read);
+    const result = await record(context, seen, read);
     if (!result || result.reason === undefined) return result;
     warn(context.projectId, itemId, result);
   };
@@ -170,11 +185,7 @@ export function trackerDelivery(
       setup?.project.connectorInstanceId ??
       stored?.setup.configuration.connectors.find(({ port }) => port === "work-source")?.connectorInstanceId;
     const teamsInProject = setup?.project.allowedTeamIds ?? stored?.setup.allowedTeamIds;
-    const enabled = (source: Pick<TrackerUpdate, "connectorInstanceId" | "teamId">) =>
-      !!permission &&
-      source.connectorInstanceId === permission.connectorInstanceId &&
-      permission.teamIds.includes(source.teamId) &&
-      (!teamsInProject || (source.connectorInstanceId === connector && teamsInProject.includes(source.teamId)));
+    const enabled = trackerPermission(permission, connector, teamsInProject);
     for (const warning of await settleDisabledUpdates(context, enabled)) warn(projectId, warning.itemId, warning);
     if (!permission) return "settled";
     if (!setup || setup.project.connectorInstanceId !== permission.connectorInstanceId) return;
@@ -204,7 +215,15 @@ export function trackerDelivery(
       const item = `item ${update.itemId}`;
       const team = `team ${update.teamId}`;
       if (waiting(retries.get(item)) || (!canReadBack(update) && waiting(retries.get(team)))) continue;
-      const failure = await deliver(context, update, setup.reader, teams, current, signal);
+      const failure = await deliverTrackerUpdate(
+        context,
+        update,
+        setup.reader,
+        teams,
+        current,
+        signal,
+        observeTrackerUpdate,
+      );
       if (teams.has(update.teamId)) retries.delete(team);
       if (!failure) {
         retries.delete(item);

@@ -1,6 +1,6 @@
 // The container profile and how a probe's report is judged against it. Shared by the image tests,
 // which start the image with the docker CLI, and the Docker connector's end-to-end suite.
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -81,6 +81,7 @@ export interface ProbeReport {
     readonly setupHere: Env;
   };
   readonly maskEntries: Readonly<Record<string, number | string>>;
+  readonly nullDevices: Readonly<Record<string, boolean>>;
   readonly rootWrite: string;
   readonly mounts: readonly SeenMount[];
   readonly env: Readonly<Record<string, boolean>>;
@@ -121,56 +122,56 @@ export interface RunFacts {
 export function checkReport(report: ProbeReport, run: RunFacts): void {
   const { targets, env: expected, mounts } = run;
   const limits = run.limits ?? { ...profile.limits, memoryBytes: bytes(profile.limits.memory) };
-  assert.notEqual(report.uid, 0);
-  assert.equal(`${report.uid}:${report.gid}`, profile.user);
-  assert.equal(report.rootWrite, "EROFS");
+  expect(report.uid).not.toBe(0);
+  expect(`${report.uid}:${report.gid}`).toBe(profile.user);
+  if (report.rootWrite !== "EROFS") expect.unreachable();
   const rootMount = report.mounts.find((m) => m.mountPoint === "/");
-  assert.match(rootMount?.options ?? "", /^ro(,|$)/);
-  assert.equal(report.capEff, "0000000000000000");
-  assert.equal(report.noNewPrivs, "1");
-  assert.equal(report.seccomp, "2", "a seccomp filter is on");
+  expect(rootMount?.options ?? "").toMatch(/^ro(,|$)/);
+  if (report.capEff !== "0000000000000000") expect.unreachable();
+  if (report.noNewPrivs !== "1") expect.unreachable();
+  expect(report.seccomp, "a seccomp filter is on").toBe("2");
   // Our policy is the one loaded: its marker rule answers EOPNOTSUPP (95), and its
   // Docker-default rules deny keyctl with EPERM (1). See probe.mjs.
-  assert.equal(report.seccompMarker, "-1 95", "the seccomp marker rule is not in force: not our policy");
-  assert.equal(report.keyctl, "-1 1", "keyctl was not denied with EPERM");
+  expect(report.seccompMarker, "the seccomp marker rule is not in force: not our policy").toBe("-1 95");
+  expect(report.keyctl, "keyctl was not denied with EPERM").toBe("-1 1");
   // On a host with AppArmor the daemon's default profile applies (an unreadable label: no AppArmor).
-  if (!report.appArmor.startsWith("unreadable")) assert.equal(report.appArmor, "docker-default (enforce)");
+  if (!report.appArmor.startsWith("unreadable"))
+    if (report.appArmor !== "docker-default (enforce)") expect.unreachable();
   // No process may create a namespace: no clone with any set of their flags, no unshare, and no clone3, whose
   // flags seccomp cannot see (ENOSYS, 38, so callers fall back to clone). And none may mount.
   const { clones, untraced, setupHere, ...syscalls } = report.namespaces;
-  assert.equal(Object.keys(clones).length, 21, "15 subsets of four namespaces, 3 supersets, 3 more with a network one");
-  for (const [set, answer] of Object.entries(clones)) assert.equal(answer, "-1 1", `a clone with ${set}`);
-  assert.deepEqual(untraced, { plain: "ok", namespaces: "-1 1", withNetwork: "-1 1" });
-  assert.deepEqual(syscalls, { unshareUser: "-1 1", clone3: "-1 38", mountHere: "-1 1" });
-  assert.deepEqual(setupHere, {
+  expect(Object.keys(clones).length, "15 subsets of four namespaces, 3 supersets, 3 more with a network one").toBe(21);
+  for (const [set, answer] of Object.entries(clones)) expect(answer, `a clone with ${set}`).toBe("-1 1");
+  expect(untraced).toStrictEqual({ plain: "ok", namespaces: "-1 1", withNetwork: "-1 1" });
+  expect(syscalls).toStrictEqual({ unshareUser: "-1 1", clone3: "-1 38", mountHere: "-1 1" });
+  expect(setupHere).toStrictEqual({
     mountSetattr: "-1 1",
     pivotRoot: "-1 1",
     umount: "-1 1",
     sethostname: "-1 1",
     setns: "-1 1",
   });
-  assert.equal(report.pidsMax, String(limits.pids));
-  assert.equal(report.memoryMax, String(limits.memoryBytes));
-  assert.equal(report.cpuMax, `${limits.cpus * 100_000} 100000`);
+  expect(report.pidsMax).toBe(String(limits.pids));
+  expect(report.memoryMax).toBe(String(limits.memoryBytes));
+  expect(report.cpuMax).toBe(`${limits.cpus * 100_000} 100000`);
 
   // The probe tried every resolver and target. An attempt it did not make proves nothing.
-  assert.deepEqual(Object.keys(report.dns).sort(), ["embedded", "observer", "public", "system"]);
-  assert.deepEqual(Object.keys(report.egress).sort(), attempts(targets));
+  expect(Object.keys(report.dns).sort()).toStrictEqual(["embedded", "observer", "public", "system"]);
+  expect(Object.keys(report.egress).sort()).toStrictEqual(attempts(targets));
   for (const [resolver, answer] of Object.entries(report.dns)) {
-    assert.match(String(answer), /^no answer: /, `the ${resolver} resolver answered example.com`);
+    expect(String(answer), `the ${resolver} resolver answered example.com`).toMatch(/^no answer: /);
   }
   for (const [attempt, result] of Object.entries(report.egress)) {
-    assert.notEqual(result, "connected", `${attempt} reached a host-side service`);
+    expect(result, `${attempt} reached a host-side service`).not.toBe("connected");
   }
 
-  assert.deepEqual(Object.keys(report.env).sort(), Object.keys(expected).sort());
-  for (const name of Object.keys(expected)) assert.equal(report.env[name], true, name);
+  expect(Object.keys(report.env).sort()).toStrictEqual(Object.keys(expected).sort());
+  for (const name of Object.keys(expected)) expect(report.env[name], name).toBe(true);
 
   // /proc, /sys and /dev hold exactly the kernel filesystems the runtime mounts, plus
   // its read-only masks; a bind mount there (a socket, a host path) fails.
   const kernelTree = (m: SeenMount) => /^\/(proc|sys|dev)(\/|$)/.test(m.mountPoint);
   const kernel = profile.runtimeMounts.kernel;
-  const devMount = report.mounts.find((m) => m.mountPoint === "/dev");
   const readOnly = (m: SeenMount) => /^ro(,|$)/.test(m.options);
   const size = (m: SeenMount | undefined) => /(?:^|,)size=(\d+)k(?:,|$)/.exec(m?.superOptions ?? "")?.[1];
   const { masked, readOnly: readOnlyPaths } = profile.runtimeMounts;
@@ -179,32 +180,29 @@ export function checkReport(report: ProbeReport, run: RunFacts): void {
   const isMask = (m: SeenMount) =>
     (masked.includes(m.mountPoint) &&
       ((m.fsType === "tmpfs" && readOnly(m) && Number(size(m)) <= 4 && report.maskEntries[m.mountPoint] === 0) ||
-        (m.root === "/null" && m.device === devMount?.device))) ||
+        (m.root === "/null" && report.nullDevices[m.mountPoint] === true))) ||
     (readOnlyPaths.includes(m.mountPoint) && m.fsType === "proc" && readOnly(m));
   for (const m of report.mounts.filter(kernelTree)) {
     const expectedType = kernel[m.mountPoint];
-    if (expectedType !== undefined) assert.equal(m.fsType, expectedType, `${m.mountPoint} type`);
-    else assert.ok(isMask(m), `unexpected mount at ${m.mountPoint}: ${JSON.stringify(m)}`);
+    if (expectedType !== undefined) expect(m.fsType, `${m.mountPoint} type`).toBe(expectedType);
+    else if (!isMask(m)) expect.unreachable(`unexpected mount at ${m.mountPoint}: ${JSON.stringify(m)}`);
   }
   // Which of the /sys paths exist depends on the host's kernel, but some do everywhere.
-  assert.ok(
-    report.mounts.some((m) => m.mountPoint.startsWith("/sys/") && kernel[m.mountPoint] === undefined),
-    "no /sys mask was seen",
-  );
-  assert.deepEqual(
+  if (!report.mounts.some((m) => m.mountPoint.startsWith("/sys/") && kernel[m.mountPoint] === undefined))
+    expect.unreachable("no /sys mask was seen");
+  expect(
     Object.keys(kernel).filter((point) => !report.mounts.some((m) => m.mountPoint === point)),
-    [],
     "a kernel mount is missing",
-  );
-  assert.equal(Number(size(report.mounts.find((m) => m.mountPoint === "/dev/shm"))), bytes(profile.limits.shm) / 1024);
+  ).toStrictEqual([]);
+  expect(Number(size(report.mounts.find((m) => m.mountPoint === "/dev/shm")))).toBe(bytes(profile.limits.shm) / 1024);
   for (const t of profile.tmpfs) {
     const seen = report.mounts.find((m) => m.mountPoint === t.target);
-    assert.equal(seen?.fsType, "tmpfs", `${t.target} is not a tmpfs`);
+    if (seen?.fsType !== "tmpfs") expect.unreachable(t.target);
     for (const option of t.options.split(",").filter((o) => /^(rw|ro|nosuid|nodev|noexec)$/.test(o))) {
-      assert.ok(seen.options.split(",").includes(option), `${t.target} lacks ${option}`);
+      if (!seen.options.split(",").includes(option)) expect.unreachable(`${t.target} lacks ${option}`);
     }
     const limit = /(?:^|,)size=(\w+)(?:,|$)/.exec(t.options)?.[1];
-    assert.equal(Number(size(seen)), bytes(limit ?? "") / 1024, `${t.target} size limit`);
+    expect(Number(size(seen)), `${t.target} size limit`).toBe(bytes(limit ?? "") / 1024);
   }
   const visible = report.mounts
     .filter((m) => !kernelTree(m) && m.mountPoint !== "/")
@@ -215,9 +213,9 @@ export function checkReport(report: ProbeReport, run: RunFacts): void {
     ...profile.tmpfs.map((t) => t.target),
     ...profile.runtimeMounts.targets,
   ].sort();
-  assert.deepEqual(visible, rule);
+  expect(visible).toStrictEqual(rule);
   for (const mount of mounts) {
     const seen = report.mounts.find((m) => m.mountPoint === mount.target);
-    assert.equal(/^ro(,|$)/.test(seen?.options ?? ""), mount.readOnly, `${mount.target} read-only flag`);
+    expect(/^ro(,|$)/.test(seen?.options ?? ""), `${mount.target} read-only flag`).toBe(mount.readOnly);
   }
 }

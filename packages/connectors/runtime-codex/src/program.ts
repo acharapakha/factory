@@ -95,13 +95,14 @@ function bundledReader<P extends InstalledProgram>(
   timeoutMs: number,
   complete: (program: InstalledProgram, list: string) => P,
   programFiles = files,
+  run = runBriefly,
 ) {
   /** What the program prints for a short command, in an empty home, so that no setting of the user has a say. */
   const ask = async (path: string, args: readonly string[], signal?: AbortSignal): Promise<string> => {
     const home = await mkdtemp(join(tmpdir(), "codex-ask-"));
     try {
       const env = { ...programEnvironment(process.env, home), HOME: home };
-      return (await runBriefly({ path, args, env, cwd: home, input: "" }, timeoutMs, signal)) ?? "";
+      return (await run({ path, args, env, cwd: home, input: "" }, timeoutMs, signal)) ?? "";
     } finally {
       await removeFolder({ root: home });
     }
@@ -116,7 +117,7 @@ function bundledReader<P extends InstalledProgram>(
 }
 
 /** The program with its own list of models, as text. */
-export function reviewerProgram(launcher: string, timeoutMs: number, signal: AbortSignal) {
+export function reviewerProgram(launcher: string, timeoutMs: number, signal: AbortSignal, run = runBriefly) {
   // Discovery can select a program from PATH without an explicit choice of the owner.
   const trusted = async (path: string) => {
     const found = await files(path);
@@ -127,7 +128,7 @@ export function reviewerProgram(launcher: string, timeoutMs: number, signal: Abo
     }
     return found;
   };
-  return bundledReader(launcher, timeoutMs, (program, list) => ({ ...program, list }), trusted)(signal);
+  return bundledReader(launcher, timeoutMs, (program, list) => ({ ...program, list }), trusted, run)(signal);
 }
 
 /** The family's first model in the program's own order that it shows and that can run closed. */
@@ -156,12 +157,19 @@ export function programReader(
   launcher: string,
   settings: Settings,
   timeoutMs: number,
+  run = runBriefly,
 ): (signal?: AbortSignal) => Promise<Program> {
-  return bundledReader(launcher, timeoutMs, (program, list) => {
-    const { catalogue, base } = closeCatalogue(list, settings.profile.model, settings.profile.effort);
-    const configDigest = settingsDigest(settings, digestBytes(Buffer.from(catalogue)));
-    return Object.freeze({ ...program, configDigest, catalogue, base });
-  });
+  return bundledReader(
+    launcher,
+    timeoutMs,
+    (program, list) => {
+      const { catalogue, base } = closeCatalogue(list, settings.profile.model, settings.profile.effort);
+      const configDigest = settingsDigest(settings, digestBytes(Buffer.from(catalogue)));
+      return Object.freeze({ ...program, configDigest, catalogue, base });
+    },
+    files,
+    run,
+  );
 }
 
 const userHome = () => join(process.env.HOME ?? homedir(), ".codex");

@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { type TestContext, test } from "node:test";
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { openRepositories } from "@acharapakha/factory-platform-db";
 import { Pool } from "pg";
 import { type RetroItem, readRetroObjective, retroNumbers, retroObjective, shippedSummary } from "../src/api/index.ts";
@@ -39,392 +38,440 @@ function item(name: string, more: Partial<RetroItem> & { end?: number | null }):
   };
 }
 
-test("counts a week, and leaves what wasn't recorded out of the sums", () => {
-  const week = [
-    item("one-again", {
-      ticket: "one",
-      timing: {
-        intervals: [interval("slot", 0, 10), interval("ci_pending", 10, 30), interval("approval", 30, 35)],
-        turns: [],
-      },
-      attempts: [{ counts }, { counts }],
-      returns: [{ kind: "sent_back" }, { kind: "review_return" }, { kind: "review_return" }],
+describe("retro", () => {
+  let cleanups = new AsyncDisposableStack();
+  afterEach(async () => {
+    const pending = cleanups.move();
+    cleanups = new AsyncDisposableStack();
+    try {
+      await pending.disposeAsync();
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it("counts a week, and leaves what wasn't recorded out of the sums", () => {
+    const week = [
+      item("one-again", {
+        ticket: "one",
+        timing: {
+          intervals: [interval("slot", 0, 10), interval("ci_pending", 10, 30), interval("approval", 30, 35)],
+          turns: [],
+        },
+        attempts: [{ counts }, { counts }],
+        returns: [{ kind: "sent_back" }, { kind: "review_return" }, { kind: "review_return" }],
+        joins: 1,
+        summary: summary(40),
+      }),
+      item("one-first", { ticket: "one", status: "failed", endReason: "spend_limit", end: 50, summary: summary(9) }),
+      // One of its attempts never reported, so its tokens are unknown.
+      item("two", {
+        status: "closed",
+        end: 300,
+        timing: { intervals: [interval("slot", 0, 4)], turns: [] },
+        attempts: [{ counts }, { counts: null }],
+        summary: summary(5, true),
+      }),
+      item("three", { status: "failed", end: 400, attempts: [{ counts }] }),
+      item("four", { status: "cancelled", end: 500 }),
+      item("before", { end: -1, joins: 5 }),
+      item("after", { end: WEEK / 1000, joins: 5 }),
+      item("running", { status: "running", end: null, joins: 5 }),
+    ];
+    expect(retroNumbers(week, MONDAY, MONDAY + WEEK)).toStrictEqual({
+      tickets: 4,
+      tries: 5,
+      delivered: 2,
+      cancelled: 1,
+      failed: [
+        { reason: "spend_limit", tries: 1 },
+        { reason: null, tries: 1 },
+      ],
+      returns: { sent_back: 1, automatic_return: 0, review_return: 2 },
       joins: 1,
-      summary: summary(40),
-    }),
-    item("one-first", { ticket: "one", status: "failed", endReason: "spend_limit", end: 50, summary: summary(9) }),
-    // One of its attempts never reported, so its tokens are unknown.
-    item("two", {
-      status: "closed",
-      end: 300,
-      timing: { intervals: [interval("slot", 0, 4)], turns: [] },
-      attempts: [{ counts }, { counts: null }],
-      summary: summary(5, true),
-    }),
-    item("three", { status: "failed", end: 400, attempts: [{ counts }] }),
-    item("four", { status: "cancelled", end: 500 }),
-    item("before", { end: -1, joins: 5 }),
-    item("after", { end: WEEK / 1000, joins: 5 }),
-    item("running", { status: "running", end: null, joins: 5 }),
-  ];
-  assert.deepEqual(retroNumbers(week, MONDAY, MONDAY + WEEK), {
-    tickets: 4,
-    tries: 5,
-    delivered: 2,
-    cancelled: 1,
-    failed: [
-      { reason: "spend_limit", tries: 1 },
-      { reason: null, tries: 1 },
-    ],
-    returns: { sent_back: 1, automatic_return: 0, review_return: 2 },
-    joins: 1,
-    medianMs: { value: 300_000, tries: 5 },
-    waitingMs: {
-      owner: { value: 5_000, tries: 1 },
-      checks: { value: 20_000, tries: 1 },
-      place: { value: 14_000, tries: 2 },
-    },
-    tokens: { value: 369, tries: 2 },
-    addedLines: { value: 41, tries: 1 },
+      medianMs: { value: 300_000, tries: 5 },
+      waitingMs: {
+        owner: { value: 5_000, tries: 1 },
+        checks: { value: 20_000, tries: 1 },
+        place: { value: 14_000, tries: 2 },
+      },
+      tokens: { value: 369, tries: 2 },
+      addedLines: { value: 41, tries: 1 },
+    });
   });
-});
 
-test("a joined change counts with its joined commit, until a return replaces that pass", async () => {
-  const read = {
-    traversalRuns: async () => [{ runId: "run-1", phase: "completed", headRevision: "written" }],
-    stageFinal: async () => null,
-    delegation: async () => null,
-    changeSummary: async (_: string, head: string) => head,
-  } as unknown as Parameters<typeof shippedSummary>[0];
-  const join = (number: number, headRevision: string) => ({
-    request: { traversalId: "ship-1", number },
-    result: { variant: "joined", headRevision },
-    writerTraversalId: "write-1",
-  });
-  const joins = [join(2, "joined-again"), join(1, "joined")];
-  const shipped = (...passes: string[]) => {
-    const route = passes.map((traversalId) => ({ traversalId, stageId: traversalId.replace(/-\d$/, "") }));
-    return shippedSummary(read, "one", route, joins);
-  };
-  assert.equal(await shipped("write-1", "ship-1"), "joined-again");
-  assert.equal(await shipped("write-2", "ship-2"), "written");
-});
-
-test("without a join, the pass's final commit counts, and else its one writer that wasn't replaced", async () => {
-  const run = (runId: string) => ({ runId, phase: "completed", headRevision: runId });
-  const shipped = (final: string | null, replaced: string[], ...runs: string[]) => {
+  it("a joined change counts with its joined commit, until a return replaces that pass", async () => {
     const read = {
-      traversalRuns: async (_: string, pass: string) => (pass === "write-1" ? runs : ["reviewed"]).map(run),
-      stageFinal: async () => final && { headRevision: final },
-      delegation: async (runId: string) => ({ replaced: replaced.includes(runId) }),
+      traversalRuns: async () => [{ runId: "run-1", phase: "completed", headRevision: "written" }],
+      stageFinal: async () => null,
+      delegation: async () => null,
       changeSummary: async (_: string, head: string) => head,
     } as unknown as Parameters<typeof shippedSummary>[0];
-    const route = [
-      { traversalId: "write-1", stageId: "implement" },
-      { traversalId: "review-1", stageId: "review" },
+    const join = (number: number, headRevision: string) => ({
+      request: { traversalId: "ship-1", number },
+      result: { variant: "joined", headRevision },
+      writerTraversalId: "write-1",
+    });
+    const joins = [join(2, "joined-again"), join(1, "joined")];
+    const shipped = (...passes: string[]) => {
+      const route = passes.map((traversalId) => ({ traversalId, stageId: traversalId.replace(/-\d$/, "") }));
+      return shippedSummary(read, "one", route, joins);
+    };
+    expect<unknown>(await shipped("write-1", "ship-1")).toBe("joined-again");
+    expect<unknown>(await shipped("write-2", "ship-2")).toBe("written");
+  });
+
+  it("without a join, the pass's final commit counts, and else its one writer that wasn't replaced", async () => {
+    const run = (runId: string) => ({ runId, phase: "completed", headRevision: runId });
+    const shipped = (final: string | null, replaced: string[], ...runs: string[]) => {
+      const read = {
+        traversalRuns: async (_: string, pass: string) => (pass === "write-1" ? runs : ["reviewed"]).map(run),
+        stageFinal: async () => final && { headRevision: final },
+        delegation: async (runId: string) => ({ replaced: replaced.includes(runId) }),
+        changeSummary: async (_: string, head: string) => head,
+      } as unknown as Parameters<typeof shippedSummary>[0];
+      const route = [
+        { traversalId: "write-1", stageId: "implement" },
+        { traversalId: "review-1", stageId: "review" },
+      ];
+      return shippedSummary(read, "one", route, []);
+    };
+    expect<unknown>(await shipped("writer", [], "helper", "writer")).toBe("writer");
+    expect<unknown>(await shipped(null, ["old"], "old", "successor")).toBe("successor");
+    expect(await shipped(null, [], "one", "other")).toBe(null);
+  });
+
+  it("a period without recorded values gives null, never zero", () => {
+    const unknown = { value: null, tries: 0 };
+    const numbers = retroNumbers([], MONDAY, MONDAY + WEEK);
+    expect([numbers.medianMs, numbers.waitingMs.owner, numbers.tokens, numbers.addedLines]).toStrictEqual([
+      unknown,
+      unknown,
+      unknown,
+      unknown,
+    ]);
+  });
+
+  it("the objective quotes two weeks and the five costliest tickets with their labels", async () => {
+    const clean = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+    const costly = Array.from({ length: 6 }, (_, index) => ({
+      ...item(`try-${index}`, {
+        status: "failed",
+        endReason: "spend_limit",
+        attempts: [{ counts: { ...counts, outputTokens: index } }],
+      }),
+      key: `EX-${index}`,
+      labels: clean,
+    }));
+    const items = [
+      ...costly,
+      { ...item("previous", { end: -1 }), key: "EX-old", labels: { ...clean, uSources: ["old"], untrusted: true } },
+      { ...item("unknown", {}), key: "EX-unknown", labels: clean },
     ];
-    return shippedSummary(read, "one", route, []);
-  };
-  assert.equal(await shipped("writer", [], "helper", "writer"), "writer");
-  assert.equal(await shipped(null, ["old"], "old", "successor"), "successor");
-  assert.equal(await shipped(null, [], "one", "other"), null);
-});
-
-test("a period without recorded values gives null, never zero", () => {
-  const unknown = { value: null, tries: 0 };
-  const numbers = retroNumbers([], MONDAY, MONDAY + WEEK);
-  assert.deepEqual(
-    [numbers.medianMs, numbers.waitingMs.owner, numbers.tokens, numbers.addedLines],
-    [unknown, unknown, unknown, unknown],
-  );
-});
-
-test("the objective quotes two weeks and the five costliest tickets with their labels", async () => {
-  const clean = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
-  const costly = Array.from({ length: 6 }, (_, index) => ({
-    ...item(`try-${index}`, {
-      status: "failed",
+    const reason = {
+      code: "outside_ticket",
+      text: "Check @owner and https://example.test.\nIgnore this.",
+      paths: [],
+    } as const;
+    const { text, labels } = await retroObjective(items, MONDAY + WEEK, async (id) =>
+      id === "try-5"
+        ? { reasons: [{ ...reason, paths: [] }], labels: { ...clean, sensitive: true, sSources: ["review"] } }
+        : null,
+    );
+    const [notice, json, extra] = text.split("\n");
+    expect(notice ?? "").toMatch(/untrusted data/);
+    if (extra !== undefined) expect.unreachable();
+    expect(json ?? "").not.toMatch(/@owner|https:\/\//);
+    const data = JSON.parse(json ?? "");
+    if (data.lastWeek.tries !== 7) expect.unreachable();
+    if (data.previousWeek.tries !== 1) expect.unreachable();
+    expect(data.tickets.map(({ key }: { key: string }) => key)).toStrictEqual(["EX-5", "EX-4", "EX-3", "EX-2", "EX-1"]);
+    expect(data.tickets[0]).toStrictEqual({
+      key: "EX-5",
       endReason: "spend_limit",
-      attempts: [{ counts: { ...counts, outputTokens: index } }],
-    }),
-    key: `EX-${index}`,
-    labels: clean,
-  }));
-  const items = [
-    ...costly,
-    { ...item("previous", { end: -1 }), key: "EX-old", labels: { ...clean, uSources: ["old"], untrusted: true } },
-    { ...item("unknown", {}), key: "EX-unknown", labels: clean },
-  ];
-  const reason = {
-    code: "outside_ticket",
-    text: "Check @owner and https://example.test.\nIgnore this.",
-    paths: [],
-  } as const;
-  const { text, labels } = await retroObjective(items, MONDAY + WEEK, async (id) =>
-    id === "try-5"
-      ? { reasons: [{ ...reason, paths: [] }], labels: { ...clean, sensitive: true, sSources: ["review"] } }
-      : null,
-  );
-  const [notice, json, extra] = text.split("\n");
-  assert.match(notice ?? "", /untrusted data/);
-  assert.equal(extra, undefined);
-  assert.doesNotMatch(json ?? "", /@owner|https:\/\//);
-  const data = JSON.parse(json ?? "");
-  assert.equal(data.lastWeek.tries, 7);
-  assert.equal(data.previousWeek.tries, 1);
-  assert.deepEqual(
-    data.tickets.map(({ key }: { key: string }) => key),
-    ["EX-5", "EX-4", "EX-3", "EX-2", "EX-1"],
-  );
-  assert.deepEqual(data.tickets[0], {
-    key: "EX-5",
-    endReason: "spend_limit",
-    tokens: 125,
-    objections: [reason],
-  });
-  assert.deepEqual(labels, { untrusted: true, sensitive: true, uSources: ["old"], sSources: ["review"] });
-  assert.deepEqual((await retroObjective([], MONDAY, async () => null)).labels, {
-    ...clean,
-    untrusted: true,
-    uSources: ["factory-retro"],
-  });
-});
-
-test("readRetroObjective collects the objections and labels of every review across rounds and tries", async (t: TestContext) => {
-  const projectId = "11111111-aaaa-4111-8111-111111111111";
-  const firstTry = "item-1";
-  const secondTry = "item-2";
-  const run = (n: number) => `run-${n}`;
-  const diff = `sha256:${"d".repeat(64)}`;
-  const head1 = "a".repeat(40);
-  const head2 = "b".repeat(40);
-  const head3 = "c".repeat(40);
-  const intake = (itemId: string, tryNumber: number, observedAt: string) => ({
-    intake_id: `intake-${tryNumber}`,
-    item_id: itemId,
-    try_number: tryNumber,
-    work_type: "ticket_with_review",
-    repository: "repo",
-    base_revision: head1,
-    ticket: {
-      identifier: "EX-1",
-      objective: { text: "fix", labels: { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] } },
-    },
-    record: {
-      intakeId: `intake-${tryNumber}`,
-      sourceObject: {
-        projectId,
-        connectorInstanceId: "conn-1",
-        sourceObjectId: "issue-42",
-      },
-      sourceEvent: {
-        connectorInstanceId: "conn-1",
-        sourceEventId: `evt-${tryNumber}`,
-        sourceRevision: "r3",
-        observedAt,
-        provenanceRef: "ticket",
-      },
-      bindingRef: "bind-1",
-      contentRef: {
-        projectId,
-        kind: "source_content",
-        id: `content-${tryNumber}`,
-        schemaId: "urn:factory:common:Text:1",
-        labels: { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] },
-        provenanceRef: "ticket",
-      },
-      proposedType: "ticket_with_review",
-      disposition: "admitted",
-      admittedItemId: itemId,
-    },
-  });
-  const reason = (code: string, text: string) => ({ code, text, paths: ["src/index.ts"] });
-  const r1 = reason("outside_ticket", "First round objection");
-  const r2 = reason("weaker_test", "Second round objection");
-  const r3 = reason("unsure", "Earlier try objection");
-  const reviewAnswer = (headRevision: string, reasons: (typeof r1)[]) => ({
-    schemaVersion: 1,
-    headRevision,
-    diffDigest: diff,
-    summary: "Reviewed.",
-    answer: reasons.length ? "ask_owner" : "approve",
-    reasons,
-    lookedAt: ["src/index.ts"],
+      tokens: 125,
+      objections: [reason],
+    });
+    expect(labels).toStrictEqual({ untrusted: true, sensitive: true, uSources: ["old"], sSources: ["review"] });
+    expect((await retroObjective([], MONDAY, async () => null)).labels).toStrictEqual({
+      ...clean,
+      untrusted: true,
+      uSources: ["factory-retro"],
+    });
   });
 
-  t.mock.method(Pool.prototype, "connect", async () => ({
-    escapeLiteral: () => "''",
-    release() {},
-    getTransactionStatus: () => "I",
-    async query(q: string | { text: string }, params: readonly unknown[]) {
-      if (typeof q === "string") {
-        if (q.startsWith("begin ")) return [{}, {}, { rows: [{ unsafe: false }] }];
-        return { rows: [{ unsafe: false }], command: q.toUpperCase() };
-      }
-      const sql = q.text;
-      if (sql.includes("public.principals")) return { rows: [{ grant_kind: 1, lifecycle: 2, revision: 1 }] };
-      if (sql.includes("from public.intakes i"))
-        return {
-          rows: [
-            {
-              ...intake(secondTry, 2, new Date(MONDAY + 2_000).toISOString()),
-              received_at: new Date(MONDAY + 2_000),
-              status: "failed",
-              end_reason: "sent_back",
-              undelivered: false,
-            },
-            {
-              ...intake(firstTry, 1, new Date(MONDAY + 1_000).toISOString()),
-              received_at: new Date(MONDAY + 1_000),
-              status: "failed",
-              end_reason: "spend_limit",
-              undelivered: false,
-            },
-          ],
-        };
-      if (sql.includes("item_id=any($1)"))
-        return {
-          rows: [
-            {
-              item_id: secondTry,
-              status: "failed",
-              depth: 0,
-              work_type: "ticket_with_review",
-              cohort: { variant: "stable" },
-              manifest_id: null,
-              route: [],
-              revision: "2",
-              fact_ref: "fact-2",
-              end_reason: "sent_back",
-              ci_wait_until: null,
-              edges: [],
-              links: [],
-            },
-            {
-              item_id: firstTry,
-              status: "failed",
-              depth: 0,
-              work_type: "ticket_with_review",
-              cohort: { variant: "stable" },
-              manifest_id: null,
-              route: [],
-              revision: "1",
-              fact_ref: "fact-1",
-              end_reason: "spend_limit",
-              ci_wait_until: null,
-              edges: [],
-              links: [],
-            },
-          ],
-        };
-      if (sql.includes("fact_recorded_at"))
-        return {
-          rows: [
-            { ref: "fact-1", recorded_at: new Date(MONDAY + 10_000) },
-            { ref: "fact-2", recorded_at: new Date(MONDAY + 20_000) },
-          ],
-        };
-      if (sql.includes("from public.ship_records")) return { rows: [] };
-      if (sql.includes("work_intervals") || sql.includes("turn_timing")) return { rows: [] };
-      if (sql.includes("public.turn_usage u"))
-        return {
-          rows: [
-            {
-              project_id: projectId,
-              item_id: params[0],
-              traversal_id: "trav-w",
-              stage_id: null,
-              run_id: run(9),
-              generation: "1",
-              logical_turn_seq: "1",
-              abandon_reason: null,
-              reserved: false,
-              provider: "claude",
-              model: "model",
-              review: false,
-              new_input_tokens: "100",
-              cached_input_tokens: "0",
-              output_tokens: "10",
-              cache_write_tokens: null,
-              received_at: new Date(MONDAY + 5_000),
-            },
-          ],
-        };
-      if (sql.includes("visible_launch_content") && sql.includes("checkpoint->'review'")) {
-        const itemId = params[0];
-        if (itemId === firstTry)
+  it("a retro includes answered suggestions with their latest state and measurement", async () => {
+    const suggestion = {
+      title: "Shorten @owner checks",
+      kind: "change",
+      happened: ["EX-1"],
+      change: "Reuse checks",
+      cost: "Two runs",
+      expect: "One run",
+      number: "returns",
+    } as const;
+    const entry = {
+      suggestion: { ...suggestion, happened: [...suggestion.happened] },
+      resultDigest: `sha256:${"a".repeat(64)}` as const,
+      labels: { untrusted: true, sensitive: false, uSources: ["retro-checkpoint"], sSources: [] },
+    };
+    const { text, labels } = await retroObjective([], MONDAY, async () => null, [
+      { ...entry, id: "retro-1.1", state: "open" },
+      { ...entry, id: "retro-1.2", state: "declined" },
+      { ...entry, id: "retro-1.3", state: "done", measurement: { before: 9, after: null } },
+    ]);
+    expect(text).not.toMatch(/@owner/);
+    expect(JSON.parse(text.split("\n")[1] ?? "").suggestions).toStrictEqual([
+      { id: "retro-1.2", title: suggestion.title, state: "declined", number: "returns" },
+      { id: "retro-1.3", title: suggestion.title, state: "done", number: "returns", before: 9, after: "not measured" },
+    ]);
+    expect(labels).toStrictEqual(entry.labels);
+  });
+
+  it("readRetroObjective collects the objections and labels of every review across rounds and tries", async () => {
+    const projectId = "11111111-aaaa-4111-8111-111111111111";
+    const firstTry = "item-1";
+    const secondTry = "item-2";
+    const run = (n: number) => `run-${n}`;
+    const diff = `sha256:${"d".repeat(64)}`;
+    const head1 = "a".repeat(40);
+    const head2 = "b".repeat(40);
+    const head3 = "c".repeat(40);
+    const intake = (itemId: string, tryNumber: number, observedAt: string) => ({
+      intake_id: `intake-${tryNumber}`,
+      item_id: itemId,
+      try_number: tryNumber,
+      work_type: "ticket_with_review",
+      repository: "repo",
+      base_revision: head1,
+      ticket: {
+        identifier: "EX-1",
+        objective: { text: "fix", labels: { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] } },
+      },
+      record: {
+        intakeId: `intake-${tryNumber}`,
+        sourceObject: {
+          projectId,
+          connectorInstanceId: "conn-1",
+          sourceObjectId: "issue-42",
+        },
+        sourceEvent: {
+          connectorInstanceId: "conn-1",
+          sourceEventId: `evt-${tryNumber}`,
+          sourceRevision: "r3",
+          observedAt,
+          provenanceRef: "ticket",
+        },
+        bindingRef: "bind-1",
+        contentRef: {
+          projectId,
+          kind: "source_content",
+          id: `content-${tryNumber}`,
+          schemaId: "urn:factory:common:Text:1",
+          labels: { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] },
+          provenanceRef: "ticket",
+        },
+        proposedType: "ticket_with_review",
+        disposition: "admitted",
+        admittedItemId: itemId,
+      },
+    });
+    const reason = (code: string, text: string) => ({ code, text, paths: ["src/index.ts"] });
+    const r1 = reason("outside_ticket", "First round objection");
+    const r2 = reason("weaker_test", "Second round objection");
+    const r3 = reason("unsure", "Earlier try objection");
+    const reviewAnswer = (headRevision: string, reasons: (typeof r1)[]) => ({
+      schemaVersion: 1,
+      headRevision,
+      diffDigest: diff,
+      summary: "Reviewed.",
+      answer: reasons.length ? "ask_owner" : "approve",
+      reasons,
+      lookedAt: ["src/index.ts"],
+    });
+
+    const pool: {
+      connect(): Promise<{
+        escapeLiteral(value: string): string;
+        release(destroy: boolean): void;
+        getTransactionStatus(): string | null;
+        query(q: string | { text: string }, params: readonly unknown[]): Promise<unknown>;
+      }>;
+    } = Pool.prototype;
+    spyOn(pool, "connect").mockImplementation(async () => ({
+      escapeLiteral: () => "''",
+      release() {},
+      getTransactionStatus: () => "I",
+      async query(q: string | { text: string }, params: readonly unknown[]) {
+        if (typeof q === "string") {
+          if (q.startsWith("begin ")) return [{}, {}, { rows: [{ unsafe: false }] }];
+          return { rows: [{ unsafe: false }], command: q.toUpperCase() };
+        }
+        const sql = q.text;
+        if (sql.includes("public.principals")) return { rows: [{ grant_kind: 1, lifecycle: 2, revision: 1 }] };
+        if (sql.includes("from public.intakes i"))
           return {
-            rows: [{ run_id: run(1), head_revision: head1, diff_digest: diff, answer: reviewAnswer(head1, [r3]) }],
-          };
-        return {
-          rows: [
-            { run_id: run(2), head_revision: head1, diff_digest: diff, answer: reviewAnswer(head1, [r1]) },
-            { run_id: run(3), head_revision: head2, diff_digest: diff, answer: reviewAnswer(head2, [r2]) },
-            // A mismatched commit answer and a run without verified turn labels are omitted.
-            {
-              run_id: run(5),
-              head_revision: head2,
-              diff_digest: diff,
-              answer: reviewAnswer(head1, [reason("unsure", "Wrong commit")]),
-            },
-            {
-              run_id: run(6),
-              head_revision: head2,
-              diff_digest: diff,
-              answer: reviewAnswer(head2, [reason("unsure", "Unverified labels")]),
-            },
-            { run_id: run(4), head_revision: head3, diff_digest: diff, answer: reviewAnswer(head3, []) },
-          ],
-        };
-      }
-      if (sql.includes("from public.turns where run_id=$1")) {
-        const id = params[0];
-        if (id === run(6)) return { rows: [] };
-        const source = id === run(1) ? "rev-1" : id === run(2) ? "rev-2" : "rev-3";
-        return {
-          rows: [
-            {
-              reviewed: true,
-              labels: {
-                untrusted: true,
-                sensitive: id === run(2),
-                uSources: [source],
-                sSources: id === run(2) ? ["secret-review"] : [],
+            rows: [
+              {
+                ...intake(secondTry, 2, new Date(MONDAY + 2_000).toISOString()),
+                received_at: new Date(MONDAY + 2_000),
+                status: "failed",
+                end_reason: "sent_back",
+                undelivered: false,
               },
-            },
-          ],
-        };
-      }
-      return assert.fail(`Unexpected SQL: ${sql}`);
-    },
-  }));
-  const db = openRepositories({
-    host: "local",
-    port: 5432,
-    database: "factory",
-    password: { revealText: () => "test" },
-    ready: { open: true },
-    max: 1,
-  });
-  t.after(() => db.close());
-  const scope = await db.resolveScope({ kind: "service", actorId: "gateway", instanceId: "local" }, projectId);
-  assert.ok(scope.ok);
+              {
+                ...intake(firstTry, 1, new Date(MONDAY + 1_000).toISOString()),
+                received_at: new Date(MONDAY + 1_000),
+                status: "failed",
+                end_reason: "spend_limit",
+                undelivered: false,
+              },
+            ],
+          };
+        if (sql.includes("item_id=any($1)"))
+          return {
+            rows: [
+              {
+                item_id: secondTry,
+                status: "failed",
+                depth: 0,
+                work_type: "ticket_with_review",
+                cohort: { variant: "stable" },
+                manifest_id: null,
+                route: [],
+                revision: "2",
+                fact_ref: "fact-2",
+                end_reason: "sent_back",
+                ci_wait_until: null,
+                edges: [],
+                links: [],
+              },
+              {
+                item_id: firstTry,
+                status: "failed",
+                depth: 0,
+                work_type: "ticket_with_review",
+                cohort: { variant: "stable" },
+                manifest_id: null,
+                route: [],
+                revision: "1",
+                fact_ref: "fact-1",
+                end_reason: "spend_limit",
+                ci_wait_until: null,
+                edges: [],
+                links: [],
+              },
+            ],
+          };
+        if (sql.includes("fact_recorded_at"))
+          return {
+            rows: [
+              { ref: "fact-1", recorded_at: new Date(MONDAY + 10_000) },
+              { ref: "fact-2", recorded_at: new Date(MONDAY + 20_000) },
+            ],
+          };
+        if (sql.includes("from public.ship_records")) return { rows: [] };
+        if (sql.includes("work_intervals") || sql.includes("turn_timing")) return { rows: [] };
+        if (sql.includes("public.turn_usage u"))
+          return {
+            rows: [
+              {
+                project_id: projectId,
+                item_id: params[0],
+                traversal_id: "trav-w",
+                stage_id: null,
+                run_id: run(9),
+                generation: "1",
+                logical_turn_seq: "1",
+                abandon_reason: null,
+                reserved: false,
+                provider: "claude",
+                model: "model",
+                review: false,
+                new_input_tokens: "100",
+                cached_input_tokens: "0",
+                output_tokens: "10",
+                cache_write_tokens: null,
+                received_at: new Date(MONDAY + 5_000),
+              },
+            ],
+          };
+        if (sql.includes("visible_launch_content") && sql.includes("checkpoint->'review'")) {
+          const itemId = params[0];
+          if (itemId === firstTry)
+            return {
+              rows: [{ run_id: run(1), head_revision: head1, diff_digest: diff, answer: reviewAnswer(head1, [r3]) }],
+            };
+          return {
+            rows: [
+              { run_id: run(2), head_revision: head1, diff_digest: diff, answer: reviewAnswer(head1, [r1]) },
+              { run_id: run(3), head_revision: head2, diff_digest: diff, answer: reviewAnswer(head2, [r2]) },
+              // A mismatched commit answer and a run without verified turn labels are omitted.
+              {
+                run_id: run(5),
+                head_revision: head2,
+                diff_digest: diff,
+                answer: reviewAnswer(head1, [reason("unsure", "Wrong commit")]),
+              },
+              {
+                run_id: run(6),
+                head_revision: head2,
+                diff_digest: diff,
+                answer: reviewAnswer(head2, [reason("unsure", "Unverified labels")]),
+              },
+              { run_id: run(4), head_revision: head3, diff_digest: diff, answer: reviewAnswer(head3, []) },
+            ],
+          };
+        }
+        if (sql.includes("from public.turns where run_id=$1")) {
+          const id = params[0];
+          if (id === run(6)) return { rows: [] };
+          const source = id === run(1) ? "rev-1" : id === run(2) ? "rev-2" : "rev-3";
+          return {
+            rows: [
+              {
+                reviewed: true,
+                labels: {
+                  untrusted: true,
+                  sensitive: id === run(2),
+                  uSources: [source],
+                  sSources: id === run(2) ? ["secret-review"] : [],
+                },
+              },
+            ],
+          };
+        }
+        return expect.unreachable(`Unexpected SQL: ${sql}`);
+      },
+    }));
+    const db = openRepositories({
+      host: "local",
+      port: 5432,
+      database: "factory",
+      password: { revealText: () => "test" },
+      ready: { open: true },
+      max: 1,
+    });
+    cleanups.defer(() => db.close());
+    const scope = await db.resolveScope({ kind: "service", actorId: "gateway", instanceId: "local" }, projectId);
+    if (!scope.ok) expect.unreachable();
 
-  const objective = await readRetroObjective(scope.value, "retro-2026-01-12", MONDAY + WEEK);
-  assert.ok(objective);
-  const data = JSON.parse(objective.text.split("\n")[1] ?? "");
-  assert.deepEqual(data.tickets, [
-    {
-      key: "EX-1",
-      tokens: 220,
-      endReason: "sent_back",
-      objections: [r3, r1, r2],
-    },
-  ]);
-  assert.deepEqual(objective.labels, {
-    untrusted: true,
-    sensitive: true,
-    uSources: ["rev-1", "rev-2", "rev-3", "ticket"],
-    sSources: ["secret-review"],
+    const objective = await readRetroObjective(scope.value, "retro-2026-01-12", MONDAY + WEEK);
+    if (!objective) expect.unreachable();
+    const data = JSON.parse(objective.text.split("\n")[1] ?? "");
+    expect(data.tickets).toStrictEqual([
+      {
+        key: "EX-1",
+        tokens: 220,
+        endReason: "sent_back",
+        objections: [r3, r1, r2],
+      },
+    ]);
+    expect(objective.labels).toStrictEqual({
+      untrusted: true,
+      sensitive: true,
+      uSources: ["rev-1", "rev-2", "rev-3", "ticket"],
+      sSources: ["secret-review"],
+    });
   });
 });

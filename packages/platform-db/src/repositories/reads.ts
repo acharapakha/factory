@@ -42,7 +42,7 @@ import { itemSpendAttempts, spendAttempts, spendStarts } from "../statements/spe
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
 import { delegation } from "./delegations.ts";
-import { activeTries, automaticPlaces, intakeOf, REPAIR_SOURCE, ticketsAtWork } from "./intakes.ts";
+import { activeTries, automaticPlaces, intakeOf, REPAIR_SOURCE, suggestionTry, ticketsAtWork } from "./intakes.ts";
 import { bugInput, chosenBrief, outlineId, workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
@@ -85,6 +85,8 @@ export function reads(tx: Tx, projectId: string) {
   const stageResult = async (itemId: string) => (await tx.query(researchResult, known(itemId), null))[0] ?? null;
   return Object.freeze({
     item: async (itemId: string) => (await tx.query(items.item, known(itemId)))[0] ?? null,
+    roundShipment: async (itemId: string, traversalId: string) =>
+      (await tx.query(items.roundShipment, known(itemId), known(traversalId)))[0] ?? null,
     canClosePublication: async (operationId: string) =>
       (await tx.query(items.endedPublications, known(operationId))).length > 0,
     publicationUpdates: (itemId: string) => tx.query(publicationUpdates, known(itemId)),
@@ -193,6 +195,7 @@ export function reads(tx: Tx, projectId: string) {
       (await tx.query(items.reproduction, known(itemId), known(traversalId)))[0] ?? null,
     stageResult,
     researchBrief: stageResult,
+    suggestionTry: (id: string) => suggestionTry(tx, known(id)),
     async retroReports(itemId: string | null) {
       const reports = [];
       for (const id of await tx.query(recentRetros, itemId)) {

@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";
 import type { Fakes } from "./contract-checks.ts";
 import { approvalScope, type Item, revisionOf, shipPlan, stepDigest, targetOf } from "./harness.ts";
@@ -29,10 +29,15 @@ export const codeHost = (
     if (check === "red") denied.set(operationKey, "ci_failed");
     return check === "pending" ? "proposed" : check === "red" ? "denied" : "observed";
   };
+  const probe: NonNullable<Fakes["effect.settleRound.v1"]> = async ({ stepId }) => {
+    probes += 1;
+    if (!host.sent.some((sent) => sent.endsWith(` ${stepId}`))) expect.unreachable("only a sent step is probed");
+    return { variant: "present_matching", targetRef: targetOf(stepId), evidenceRef: `ev-${probes}` };
+  };
   const fakes: Fakes = {
     "gate.planShip.v1": async (request) => shipPlan(request, plannedOn()),
     "approval.request.v1": async (request) => {
-      assert.ok(request.variant === "open");
+      if (!(request.variant === "open")) expect.unreachable();
       const { approvalId, scopeDigest, steps } = request.approvalScope;
       approvals.set(approvalId, steps[0]?.operationKey ?? "");
       return { approvalId, scopeDigest, state: "pending" };
@@ -53,14 +58,8 @@ export const codeHost = (
       const red = stepId === "merge" && receiptState === "denied" && denied.get(operationKey) === "ci_failed";
       return { operationId, stepId, receiptState, observationRefs: [], ...(red && { recoveryRef: "ci_failed" }) };
     },
-    "effect.probe.v1": async ({ stepId }) => {
-      probes += 1;
-      assert.ok(
-        host.sent.some((sent) => sent.endsWith(` ${stepId}`)),
-        "only a sent step is probed",
-      );
-      return { variant: "present_matching", targetRef: targetOf(stepId), evidenceRef: `ev-${probes}` };
-    },
+    "effect.probe.v1": probe,
+    "effect.settleRound.v1": probe,
     "gate.assess.v1": async ({ operationKey, previousApprovalId }) => {
       const assessmentRef = `assess-${operationKey}`;
       const reasonCode = denied.get(operationKey);
@@ -77,7 +76,7 @@ export const codeHost = (
 export const restless = (moves: number, found: "gate" | "broker", answer?: Fakes["gate.joinBase.v1"]) => {
   const { host, fakes } = codeHost(["green"]);
   const { "effect.dispatch.v1": dispatch, "gate.assess.v1": assess } = fakes;
-  assert.ok(dispatch && assess);
+  if (!(dispatch && assess)) expect.unreachable();
   const main = { moves };
   /** Whether the branch moved on from under this operation. */
   const moved = () => {
@@ -113,7 +112,7 @@ export const restless = (moves: number, found: "gate" | "broker", answer?: Fakes
 export const approve = async (item: Item, approvalId: string) => {
   await item.until(`${approvalId} pending`, (s) => approvalPending(s) && s.approval?.approvalId === approvalId);
   const { approval } = await item.state();
-  assert.ok(approval);
+  if (!approval) expect.unreachable();
   await item.resolveApproval("approved", { approvalId, scopeDigest: approval.scopeDigest });
 };
 
@@ -126,7 +125,7 @@ export const sendBack = async (
 ) => {
   await item.until(`${approvalId} pending`, (s) => approvalPending(s) && s.approval?.approvalId === approvalId);
   const { approval } = await item.state();
-  assert.ok(approval);
+  if (!approval) expect.unreachable();
   host.head += 1;
   host.base = 1;
   main.moves = moves;
@@ -137,7 +136,7 @@ export const sendBack = async (
 export const withdraw = async (item: Item, from: number, last: number) => {
   for (let n = from; n <= last; n += 1) {
     const { approval } = await item.until(`approval ${n}`, (s) => approvalPending(s) && s.usedApprovals.length === n);
-    assert.ok(approval);
+    if (!approval) expect.unreachable();
     const { approvalId, scopeDigest } = approval;
     await item.resolveApproval("voided", { approvalId, scopeDigest, voidCause: "revoked" });
   }

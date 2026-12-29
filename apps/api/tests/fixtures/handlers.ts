@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import type { ActorRef, ClientPrincipal } from "@acharapakha/factory-contracts";
@@ -60,6 +60,6 @@ export async function callHandlers(
   child.send({ owner, calls });
   const [outcomes]: unknown[] = await Promise.race([once(child, "message"), closed]);
   await closed;
-  assert.ok(Array.isArray(outcomes), "the handlers answered nothing");
+  if (!Array.isArray(outcomes)) expect.unreachable("the handlers answered nothing");
   return outcomes;
 }

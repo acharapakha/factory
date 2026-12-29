@@ -1,7 +1,6 @@
 // Black-box tests for the pure RateLimitState guard and rate-limit header parser.
 
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, expect, it } from "bun:test";
 import {
   initialRateLimitState,
   parseRateLimitHeaders,
@@ -10,11 +9,11 @@ import {
 
 describe("RateLimitState guard", () => {
   // Why: open state allows requests and throttles when remaining reaches zero with a future reset.
-  test("open allows requests, throttles on remaining=0, and reopens at resetAtMs", () => {
+  it("open allows requests, throttles on remaining=0, and reopens at resetAtMs", () => {
     const s0 = initialRateLimitState();
     const c0 = transitionRateLimitState(s0, { type: "check", nowMs: 10_000 });
-    assert.equal(c0.allowed, true);
-    assert.equal(c0.state.kind, "open");
+    expect(c0.allowed).toBe(true);
+    expect(c0.state.kind).toBe("open");
 
     const h1 = transitionRateLimitState(c0.state, {
       type: "headers",
@@ -23,8 +22,8 @@ describe("RateLimitState guard", () => {
       scope: "requests",
       nowMs: 10_000,
     });
-    assert.equal(h1.allowed, true);
-    assert.equal(h1.state.kind, "open");
+    expect(h1.allowed).toBe(true);
+    expect(h1.state.kind).toBe("open");
 
     const h2 = transitionRateLimitState(h1.state, {
       type: "headers",
@@ -33,22 +32,22 @@ describe("RateLimitState guard", () => {
       scope: "requests",
       nowMs: 10_000,
     });
-    assert.equal(h2.state.kind, "throttled");
+    expect(h2.state.kind).toBe("throttled");
 
     const blocked = transitionRateLimitState(h2.state, { type: "check", nowMs: 15_000 });
-    assert.equal(blocked.allowed, false);
+    expect(blocked.allowed).toBe(false);
     if (!blocked.allowed) {
-      assert.equal(blocked.retryAfterMs, 10_000);
-      assert.equal(blocked.scope, "requests");
+      expect(blocked.retryAfterMs).toBe(10_000);
+      expect(blocked.scope).toBe("requests");
     }
 
     const reopened = transitionRateLimitState(h2.state, { type: "check", nowMs: 25_000 });
-    assert.equal(reopened.allowed, true);
-    assert.equal(reopened.state.kind, "open");
+    expect(reopened.allowed).toBe(true);
+    expect(reopened.state.kind).toBe("open");
   });
 
   // Why: concurrent responses arriving while throttled must extend the window if later and never error.
-  test("throttled state extends resetAtMs on later headers or 429 and clamps minimum retryAfterMs", () => {
+  it("throttled state extends resetAtMs on later headers or 429 and clamps minimum retryAfterMs", () => {
     const s0 = initialRateLimitState();
     const r1 = transitionRateLimitState(s0, {
       type: "rate_limited",
@@ -56,11 +55,11 @@ describe("RateLimitState guard", () => {
       scope: "complexity",
       nowMs: 10_000,
     });
-    assert.equal(r1.allowed, false);
-    assert.equal(r1.state.kind, "throttled");
+    expect(r1.allowed).toBe(false);
+    expect(r1.state.kind).toBe("throttled");
     if (r1.state.kind === "throttled") {
       // Minimum 1000 ms floor when resetAtMs is too close or in the past.
-      assert.equal(r1.state.resetAtMs, 11_000);
+      expect(r1.state.resetAtMs).toBe(11_000);
     }
 
     const r2 = transitionRateLimitState(r1.state, {
@@ -70,9 +69,9 @@ describe("RateLimitState guard", () => {
       scope: "complexity",
       nowMs: 10_500,
     });
-    assert.equal(r2.state.kind, "throttled");
+    expect(r2.state.kind).toBe("throttled");
     if (r2.state.kind === "throttled") {
-      assert.equal(r2.state.resetAtMs, 18_000);
+      expect(r2.state.resetAtMs).toBe(18_000);
     }
 
     // Earlier reset does not shorten an active throttle window.
@@ -82,14 +81,14 @@ describe("RateLimitState guard", () => {
       scope: "requests",
       nowMs: 10_600,
     });
-    assert.equal(r3.state.kind, "throttled");
+    expect(r3.state.kind).toBe("throttled");
     if (r3.state.kind === "throttled") {
-      assert.equal(r3.state.resetAtMs, 18_000);
+      expect(r3.state.resetAtMs).toBe(18_000);
     }
   });
 
   // Why: Linear sends request and complexity rate-limit headers as epoch ms or seconds; parsing must handle both and ignore garbage.
-  test("parseRateLimitHeaders extracts request and complexity quotas safely", () => {
+  it("parseRateLimitHeaders extracts request and complexity quotas safely", () => {
     const parsed = parseRateLimitHeaders(
       {
         "x-ratelimit-requests-remaining": "42",
@@ -99,10 +98,10 @@ describe("RateLimitState guard", () => {
       },
       1_700_000_000_000,
     );
-    assert.equal(parsed.snapshot?.requestsRemaining, 42);
-    assert.equal(parsed.snapshot?.requestsResetAtMs, 1_700_000_000_000);
-    assert.equal(parsed.snapshot?.complexityRemaining, 0);
-    assert.equal(parsed.snapshot?.complexityResetAtMs, 1_700_000_060_000);
+    expect(parsed.snapshot?.requestsRemaining).toBe(42);
+    expect(parsed.snapshot?.requestsResetAtMs).toBe(1_700_000_000_000);
+    expect(parsed.snapshot?.complexityRemaining).toBe(0);
+    expect(parsed.snapshot?.complexityResetAtMs).toBe(1_700_000_060_000);
 
     const garbage = parseRateLimitHeaders(
       {
@@ -111,16 +110,16 @@ describe("RateLimitState guard", () => {
       },
       1_700_000_000_000,
     );
-    assert.equal(garbage.snapshot, undefined);
+    expect(garbage.snapshot).toBe(undefined);
 
     const retryAfterSec = parseRateLimitHeaders({ "Retry-After": "60" }, 1_700_000_000_000);
-    assert.equal(retryAfterSec.latestResetAtMs, 1_700_000_060_000);
+    expect(retryAfterSec.latestResetAtMs).toBe(1_700_000_060_000);
 
     const retryAfterDate = parseRateLimitHeaders(
       { "Retry-After": new Date(1_700_000_120_000).toUTCString() },
       1_700_000_000_000,
     );
-    assert.equal(retryAfterDate.latestResetAtMs, 1_700_000_120_000);
+    expect(retryAfterDate.latestResetAtMs).toBe(1_700_000_120_000);
 
     // Out-of-range counts and timestamps (such as numeric tokens) must be dropped.
     const outOfRange = parseRateLimitHeaders(
@@ -133,7 +132,7 @@ describe("RateLimitState guard", () => {
       },
       1_700_000_000_000,
     );
-    assert.equal(outOfRange.snapshot, undefined);
-    assert.equal(outOfRange.latestResetAtMs, undefined);
+    expect(outOfRange.snapshot).toBe(undefined);
+    expect(outOfRange.latestResetAtMs).toBe(undefined);
   });
 });

@@ -35,8 +35,23 @@ Intake stores the ticket text. A return from shipping names either a citation of
 
 The closing writer reads each helper report as quoted, untrusted text. The objective includes the artifact and its labels only after matching the report to the completed helper's checkpoint. It adds no untrusted source for the report itself.
 
-- `messaging.bindBatch.v1` gives a turn its objective and the pending inline messages addressed to this writer run, in sequence order. The objective includes the item's newest ticket text and quotes all owner return notes in order. It quotes program reports separately as untrusted evidence and keeps their labels. An investigation also quotes the committed brief’s summary, questions and the direction selected by the owner, with the brief’s labels. The bug reproducer gets the triage finding. The writer gets the sealed test with an explicit warning that untrusted code can fabricate the failure report. A finding before shipping explains one more pass of that assignment, even if the owner or a failed check also sent the change back. Only the writer gets the check output or reviewer’s finding on the pass right after that return, matched by artifact ID, digest, assignment and return number. Only an automatic return proves a push. A later ordinary finding gets the usual wording. A review counts all returns and its own findings, but quotes no finding.
-  The content goes to the project's file store first and is then registered with the labels of everything it was made from. The digest, ordered membership and owner citations are bound together. A repeat keeps the first content. Tickets and findings count as untrusted, whoever stored them. The owner's words keep their own labels. The call refuses missing or empty ticket text or findings, missing owner notes and repeated passes without a stored reason.
+- `messaging.bindBatch.v1` gives a turn its objective and the pending inline messages addressed to this writer run, in sequence order.
+  The objective includes the item's newest ticket text and quotes all owner return notes in order.
+  It quotes program reports separately as untrusted evidence and keeps their labels.
+  An investigation also quotes the committed brief’s summary, questions and the direction selected by the owner, with the brief’s labels.
+  The bug reproducer gets the triage finding.
+  The writer gets the sealed test with an explicit warning that untrusted code can fabricate the failure report.
+  Within a round, only a finding recorded with a return of that round can explain a pass.
+  Only the writer gets the check output or reviewer’s finding on the pass right after that return, matched by artifact ID, digest, assignment and return number.
+  Only an automatic return proves a push.
+  Outside a round, a later ordinary finding gets the usual wording.
+  A review counts all returns and its own findings, but quotes no finding.
+  The content goes to the project's file store first and is then registered with the labels of everything it was made from.
+  The digest, ordered membership and owner citations are bound together.
+  A repeat keeps the first content.
+  Tickets and findings count as untrusted, whoever stored them.
+  The owner's words keep their own labels.
+  The call refuses missing or empty ticket text or findings, missing owner notes and repeated passes within a round without a stored reason for that round.
 - `messaging.present.v1` checks the recipient, refuses sensitive content unless every sensitive source is a recorded finding from a check or review return, and raises the run's labels in the transaction that records presentation. The host checks that record and gets the same digest and ordered IDs.
 - `messaging.scanMailbox.v1` returns interrupted deliveries to pending with `possibly_seen` and lists pending IDs for this run. Only a checkpoint acknowledges the deliveries it consumed.
 - `messaging.resolveWait.v1` reads or ends the wait of an owner question. An open question comes back with its end time. An observation can name an earlier end, which the owner then sees, never a later one. Once that has passed, the call records the timeout with the option the writer recommended. Repeats return the recorded end. `messaging.redirect.v1` and `messaging.publishOwner.v1` refuse with `invalid_request`.

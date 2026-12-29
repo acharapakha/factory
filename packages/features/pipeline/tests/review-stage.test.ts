@@ -1,8 +1,6 @@
-// A stage whose agent only reads the finished change, between the work and its shipping. In a file and so a process of its
-// own, because the SDK keeps memory for every worker.
+// A stage whose agent only reads the finished change, between the work and its shipping.
 
-import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { ApplicationFailure } from "@temporalio/workflow";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -16,10 +14,10 @@ const reviewRuns = (state: WorkItemSnapshot) =>
 // still ends the item, because the owner has to find out how the agent got it.
 describe("the shipped type with a review", () => {
   let lab: Lab;
-  before(async () => {
+  beforeEach(async () => {
     lab = await Lab.legacy();
   });
-  after(() => lab.env.teardown());
+  afterEach(() => lab.env.teardown());
 
   const { entry, stagePlans } = shippedType("ticket-with-review");
   const reviewed = (profile: string, plan = {}) => ({
@@ -29,24 +27,24 @@ describe("the shipped type with a review", () => {
   const delivers = async (item: Item) => {
     await item.until("approval pending", approvalPending);
     await item.resolveApproval("approved");
-    assert.equal((await item.result()).item.tag, "closed");
-    assert.equal((await item.runStarts()).length, 2);
+    if ((await item.result()).item.tag !== "closed") expect.unreachable();
+    if ((await item.runStarts()).length !== 2) expect.unreachable();
   };
 
   for (const profile of ["default", "gives_up", "moves", "puzzles", "misfits", "quota_reset_too_far"])
-    test(`a review that ends as "${profile}" leads to the owner`, async () => {
+    it(`a review that ends as "${profile}" leads to the owner`, async () => {
       await lab.item(reviewed(profile), {}, delivers);
     });
 
   // Why: with only one of the two answers, nobody has looked at the whole change.
-  test("two reviewers work at the same time, and the owner is asked if one gives up", async () => {
+  it("two reviewers work at the same time, and the owner is asked if one gives up", async () => {
     const big: Fakes = { "releases.resolveRuntime.v1": async () => ({ ...resolved("rt-1"), bigChange: true }) };
     await lab.item(reviewed("held"), big, async (item) => {
       const { runs } = await item.until(
         "both reviews run",
         ({ stage, heldTurnSlots }) => stage?.traversal.stageId === "review" && heldTurnSlots === 2,
       );
-      assert.deepEqual(Object.values(runs).sort(), ["review-1", "review-1-design"]);
+      expect<unknown>(Object.values(runs).sort()).toStrictEqual(["review-1", "review-1-design"]);
       const [runId = ""] = Object.keys(runs);
       await item.signal("pipeline.successorRequested.v1", {
         projectId: PROJECT,
@@ -55,14 +53,14 @@ describe("the shipped type with a review", () => {
         commandKey: crypto.randomUUID(),
       });
       await item.until("approval pending", approvalPending);
-      assert.equal((await item.state()).edgeCounters.review_failed, 1);
+      if ((await item.state()).edgeCounters.review_failed !== 1) expect.unreachable();
       await item.resolveApproval("approved");
-      assert.equal((await item.result()).item.tag, "closed");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
     });
   });
 
   // The reviewer may already have handed in a result when its runtime is revoked.
-  test("a completed review is repeated when its runtime is revoked during assessment", async () => {
+  it("a completed review is repeated when its runtime is revoked during assessment", async () => {
     const waiting = Promise.withResolvers<void>();
     let first = true;
     const calls: Fakes = {
@@ -88,16 +86,13 @@ describe("the shipped type with a review", () => {
       waiting.resolve();
       await item.until("approval pending", approvalPending);
       const reviews = (await item.runStarts()).filter((run) => run.assignmentId === "review-1");
-      assert.deepEqual(
-        reviews.map((run) => run.stageRuntime.runtimeManifestRef),
-        ["rt-1", "rt-2"],
-      );
+      expect(reviews.map((run) => run.stageRuntime.runtimeManifestRef)).toStrictEqual(["rt-1", "rt-2"]);
       await item.resolveApproval("approved");
-      assert.equal((await item.result()).item.tag, "closed");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
     });
   });
 
-  test("a review without the evidence of its stage leads to the owner", async () => {
+  it("a review without the evidence of its stage leads to the owner", async () => {
     const finding: Fakes = {
       "pipeline.assessStage.v1": async ({ requestId, ...stageOf }) =>
         stageOf.stageId === "review"
@@ -107,9 +102,9 @@ describe("the shipped type with a review", () => {
     await lab.item(reviewed("default"), finding, delivers);
   });
 
-  test("a review that shows a protected value ends the item", async () => {
+  it("a review that shows a protected value ends the item", async () => {
     await lab.item(reviewed("shows"), {}, async (item) => {
-      assert.partialDeepStrictEqual((await item.result()).item, {
+      expect((await item.result()).item).toMatchObject({
         tag: "failed",
         reasonRef: "protected_value_shown",
       });
@@ -117,20 +112,20 @@ describe("the shipped type with a review", () => {
   });
 
   // Why: even a review the stage could skip has to explain why its end is unknown.
-  test("a journal outage during review ends the item with its own reason", async () => {
+  it("a journal outage during review ends the item with its own reason", async () => {
     await lab.item(reviewed("journal_unread"), {}, async (item) => {
-      assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: "journal_unread" });
+      expect((await item.result()).item).toMatchObject({ tag: "failed", reasonRef: "journal_unread" });
     });
   });
 
-  test("a review whose provider is gone is ended, and the owner is asked", async () => {
+  it("a review whose provider is gone is ended, and the owner is asked", async () => {
     await lab.item(reviewed("held"), {}, async (item) => {
       const { runs } = await item.until("the review runs", reviewRuns);
       const [runId = ""] = Object.keys(runs);
       const ask = { projectId: PROJECT, assignmentId: "review-1", runId, commandKey: crypto.randomUUID() };
       await item.signal("pipeline.successorRequested.v1", ask);
       await delivers(item);
-      assert.equal(await item.child(`run/${runId}`), "COMPLETED");
+      expect(await item.child(`run/${runId}`)).toBe("COMPLETED");
     });
   });
 
@@ -139,15 +134,15 @@ describe("the shipped type with a review", () => {
     (await item.sent()).filter(({ payload }) => JSON.stringify(payload).includes("stage_time_over"));
 
   // Why: at the provider's limit a run waits until the limit resets, which can take days.
-  test("a review is ended after 30 minutes, not before and not later, and the owner is asked", async () => {
+  it("a review is ended after 30 minutes, not before and not later, and the owner is asked", async () => {
     await lab.item(limited("held"), {}, async (item) => {
       const { runs } = await item.until("the review runs", reviewRuns);
       const [runId = ""] = Object.keys(runs);
       await item.sleep("29 minutes");
-      assert.deepEqual((await item.state()).runs, runs);
-      assert.deepEqual(await item.sent(), []);
+      expect((await item.state()).runs).toStrictEqual(runs);
+      expect(await item.sent()).toStrictEqual([]);
       await item.sleep("2 minutes");
-      assert.deepEqual(await item.sent(), [
+      expect(await item.sent()).toStrictEqual([
         {
           to: `run/${runId}`,
           name: "session.runCommand.v1",
@@ -159,17 +154,17 @@ describe("the shipped type with a review", () => {
   });
 
   // Why: the time bounds how long an agent may work on the change, and a pause must not hand it more.
-  test("a pause doesn't lengthen the time of a review", async () => {
+  it("a pause doesn't lengthen the time of a review", async () => {
     await lab.item(limited("held"), {}, async (item) => {
       await item.until("the review runs", reviewRuns);
       await item.command({ variant: "pause" });
       await item.sleep("29 minutes");
-      assert.equal((await cancels(item)).length, 0);
+      if ((await cancels(item)).length !== 0) expect.unreachable();
       await item.sleep("2 minutes");
-      assert.equal((await cancels(item)).length, 1);
+      if ((await cancels(item)).length !== 1) expect.unreachable();
       const { item: paused, stage: at } = await item.until("the run ended", ({ runs }) => !Object.keys(runs).length);
-      assert.equal(paused.tag, "paused");
-      assert.equal(at?.traversal.stageId, "review");
+      if (paused.tag !== "paused") expect.unreachable();
+      if (at?.traversal.stageId !== "review") expect.unreachable();
       await item.command({ variant: "resume" });
       await delivers(item);
     });
@@ -178,7 +173,7 @@ describe("the shipped type with a review", () => {
   // Why: nothing of the review may still work when the change ships. A run returns a result after its cancel only if it
   // had completed before, so throwing that away would lose a review that was in time, also one that says no.
   for (const profile of ["lingers", "held"])
-    test(`the item waits for the end of a review that is over, and ${profile === "lingers" ? "counts the result of one that had completed" : "has none of one that was cancelled"}`, async () => {
+    it(`the item waits for the end of a review that is over, and ${profile === "lingers" ? "counts the result of one that had completed" : "has none of one that was cancelled"}`, async () => {
       const assessed: string[] = [];
       const counting: Fakes = {
         "pipeline.assessStage.v1": async ({ requestId, ...stageOf }) => {
@@ -193,14 +188,14 @@ describe("the shipped type with a review", () => {
         await item.until("the review runs", reviewRuns);
         await item.sleep("29 minutes");
         await item.sleep("2 minutes");
-        assert.equal((await cancels(item)).length, 1);
+        if ((await cancels(item)).length !== 1) expect.unreachable();
         if (profile === "lingers") {
-          assert.equal((await item.state()).stage?.traversal.stageId, "review");
+          if ((await item.state()).stage?.traversal.stageId !== "review") expect.unreachable();
           await item.finishRun("review-1");
         }
         await delivers(item);
-        assert.ok(assessed.includes("implement"));
-        assert.equal(assessed.includes("review"), profile === "lingers");
+        if (!assessed.includes("implement")) expect.unreachable();
+        expect(assessed.includes("review")).toBe(profile === "lingers");
       });
     });
 
@@ -213,10 +208,10 @@ describe("the shipped type with a review", () => {
     "unproven_misfits",
     "unproven_quota_reset_too_far",
   ])
-    test(`a review that ends as "${profile}" ends the item`, async () => {
+    it(`a review that ends as "${profile}" ends the item`, async () => {
       await lab.item(reviewed(profile), {}, async (item) => {
         const end = await item.until("failure or approval", (s) => s.item.tag === "failed" || approvalPending(s));
-        assert.partialDeepStrictEqual(end.item, { tag: "failed", reasonRef: "run_end_unproven" });
+        expect(end.item).toMatchObject({ tag: "failed", reasonRef: "run_end_unproven" });
       });
     });
 
@@ -224,28 +219,28 @@ describe("the shipped type with a review", () => {
     ["shows_late", "protected_value_shown"],
     ["unproven_held", "run_end_unproven"],
   ] as const)
-    test(`a review that is over and then ends with ${reasonRef} ends the item`, async () => {
+    it(`a review that is over and then ends with ${reasonRef} ends the item`, async () => {
       await lab.item(limited(profile), {}, async (item) => {
         await item.until("the review runs", reviewRuns);
         await item.sleep("29 minutes");
-        assert.equal((await item.state()).item.tag, "running");
+        if ((await item.state()).item.tag !== "running") expect.unreachable();
         await item.sleep("2 minutes");
-        assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef });
+        expect((await item.result()).item).toMatchObject({ tag: "failed", reasonRef });
       });
     });
 
   // Why: the owner cancelled for another reason, and would never learn that an agent saw a login.
-  test("a review that shows a protected value while the item is cancelled is the reason of its end", async () => {
+  it("a review that shows a protected value while the item is cancelled is the reason of its end", async () => {
     await lab.item(limited("shows_late"), {}, async (item) => {
       await item.until("the review runs", reviewRuns);
       await item.command({ variant: "cancel", reasonRef: "owner_cancelled" });
       const { item: ended, lastEscalation } = await item.result();
-      assert.deepEqual([ended.tag, lastEscalation], ["cancelled", "protected_value_shown"]);
+      expect([ended.tag, lastEscalation]).toStrictEqual(["cancelled", "protected_value_shown"]);
     });
   });
 
   // Why: the same for an item whose own workflow fails. It handles no result any more, so it has to keep the reason.
-  test("a review that shows a protected value while the item's workflow fails is the reason of its end", async () => {
+  it("a review that shows a protected value while the item's workflow fails is the reason of its end", async () => {
     const refused: Fakes = {
       "pipeline.recordTransition.v1": async ({ itemId, toState, expectedRevision = 0 }) => {
         if (toState === "paused") throw ApplicationFailure.nonRetryable("refused", "invalid_request");
@@ -255,9 +250,9 @@ describe("the shipped type with a review", () => {
     await lab.item(limited("shows_late"), refused, async (item) => {
       await item.until("the review runs", reviewRuns);
       const paused = item.command({ variant: "pause" }).catch(() => {});
-      await assert.rejects(item.result());
+      await expect(item.result()).rejects.toThrow();
       await paused;
-      assert.partialDeepStrictEqual(item.inputs("pipeline.recordTransition.v1").at(-1), {
+      expect(item.inputs("pipeline.recordTransition.v1").at(-1)).toMatchObject({
         toState: "failed",
         reasonRef: "protected_value_shown",
       });
@@ -266,7 +261,7 @@ describe("the shipped type with a review", () => {
 
   // Why: the owner's pause is stored first, and that waits for storage as long as it takes. The agent must not go on
   // with the change meanwhile.
-  test("a review whose time is over ends while a pause can't be stored", async () => {
+  it("a review whose time is over ends while a pause can't be stored", async () => {
     let refusals = 0;
     const away: Fakes = {
       "pipeline.recordTransition.v1": async ({ itemId, toState, expectedRevision = 0 }) => {
@@ -280,12 +275,13 @@ describe("the shipped type with a review", () => {
       const { runs } = await item.until("the review runs", reviewRuns);
       const [runId = ""] = Object.keys(runs);
       const paused = item.command({ variant: "pause" });
-      while (refusals === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+      await lab.env.idle();
+      expect(refusals).toBeGreaterThan(0);
       await item.sleep("29 minutes");
-      assert.equal(await item.child(`run/${runId}`), "RUNNING");
+      expect(await item.child(`run/${runId}`)).toBe("RUNNING");
       await item.sleep("3 minutes");
-      assert.equal(await item.child(`run/${runId}`), "COMPLETED");
-      assert.equal(refusals, 1);
+      expect(await item.child(`run/${runId}`)).toBe("COMPLETED");
+      if (refusals !== 1) expect.unreachable();
       await item.sleep("3 hours");
       await paused;
       await item.command({ variant: "resume" });
@@ -294,7 +290,7 @@ describe("the shipped type with a review", () => {
   });
 
   // Why: the item may have given the review up already, for another reason, and hang on a job before it tells the run.
-  test("a review that was given up ends once its time is over, also while its leases can't be released", async () => {
+  it("a review that was given up ends once its time is over, also while its leases can't be released", async () => {
     let pauses = 0;
     let releases = 0;
     const away: Fakes = {
@@ -314,24 +310,25 @@ describe("the shipped type with a review", () => {
       const { runs } = await item.until("the review runs", reviewRuns);
       const [runId = ""] = Object.keys(runs);
       const paused = item.command({ variant: "pause" });
-      while (pauses === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+      await lab.env.idle();
+      expect(pauses).toBeGreaterThan(0);
       const of = { projectId: PROJECT, assignmentId: "review-1" };
       await item.signal("pipeline.successorRequested.v1", { ...of, runId, commandKey: crypto.randomUUID() });
       await item.signal("pipeline.humanStepRequested.v1", { ...of, stepId: "hs_1" });
       await item.sleep("29 minutes");
       await paused;
-      assert.equal(releases, 1);
-      assert.equal(await item.child(`run/${runId}`), "RUNNING");
+      if (releases !== 1) expect.unreachable();
+      expect(await item.child(`run/${runId}`)).toBe("RUNNING");
       await item.sleep("3 minutes");
-      assert.equal(await item.child(`run/${runId}`), "COMPLETED");
-      assert.equal(releases, 1);
+      expect(await item.child(`run/${runId}`)).toBe("COMPLETED");
+      if (releases !== 1) expect.unreachable();
     });
   });
 
   // Why: a run that has to leave its provider can wait for a person at that moment. Once the step is done, its task
   // would start again, with the provider that is gone.
   for (const ending of ["the provider is gone", "the time is over"] as const)
-    test(`a step that the review asked for is withdrawn when ${ending}, and the review doesn't start again`, async () => {
+    it(`a step that the review asked for is withdrawn when ${ending}, and the review doesn't start again`, async () => {
       await lab.item(limited("held"), {}, async (item) => {
         const { runs } = await item.until("the review runs", reviewRuns);
         const [runId = ""] = Object.keys(runs);

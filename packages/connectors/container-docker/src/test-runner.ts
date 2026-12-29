@@ -33,43 +33,102 @@ afterEach(t => {
   t.diagnostic(JSON.stringify(assertion));
 });`;
 
-// No log text, stack, expected or actual value is sent back. Reject noisy runs rather than parsing their text.
-const reporter = `
-export default async function* (events) {
-  let test, assertion, summary, fileSummary, invalid;
+interface ReporterEvent {
+  readonly type: string;
+  readonly data: {
+    readonly file?: string;
+    readonly name?: string;
+    readonly skip?: boolean;
+    readonly todo?: boolean;
+    readonly nesting?: number;
+    readonly details?: {
+      readonly type?: string;
+      readonly error?: {
+        readonly failureType?: string;
+        readonly cause?: { readonly code?: string; readonly operator?: string };
+      };
+    };
+    readonly message?: string;
+    readonly counts?: { readonly tests: number };
+    readonly success?: boolean;
+  };
+}
+
+interface ReporterAssertion {
+  readonly file: string;
+  readonly line: number;
+  readonly column: number;
+  readonly passed: boolean;
+}
+
+// This function is also shipped as a standalone Node reporter, so it has no module dependencies.
+// No log text, stack, expected or actual value is sent back.
+export async function* reproductionReporter(
+  events: AsyncIterable<ReporterEvent>,
+  setExitCode: (code: number) => void = (code) => {
+    process.exitCode = code;
+  },
+) {
+  let test: { name?: string | undefined; file?: string | undefined; passed: boolean } | undefined;
+  let assertion: ReporterAssertion | undefined;
+  let summary: ReporterEvent["data"] | undefined;
+  let fileSummary: ReporterEvent["data"] | undefined;
+  let invalid = false;
   for await (const { type, data } of events) {
     if (invalid) continue;
     if (type === "test:stdout" || type === "test:stderr") invalid = true;
     if (type === "test:pass" || type === "test:fail") {
-      if (test || data.skip || data.todo || data.nesting || data.details.type !== "test") invalid = true;
+      if (test || data.skip || data.todo || data.nesting || data.details?.type !== "test") invalid = true;
       const passed = type === "test:pass";
-      const error = data.details.error;
-      if (!passed && (error?.failureType !== "testCodeFailure" ||
-          error.cause?.code !== "ERR_ASSERTION" || error.cause.operator !== "strictEqual")) invalid = true;
+      const error = data.details?.error;
+      if (
+        !passed &&
+        (error?.failureType !== "testCodeFailure" ||
+          error.cause?.code !== "ERR_ASSERTION" ||
+          error.cause.operator !== "strictEqual")
+      )
+        invalid = true;
       test = { name: data.name, file: data.file, passed };
     }
     if (type === "test:diagnostic" && data.file) {
       if (assertion !== undefined) invalid = true;
-      try { assertion = JSON.parse(data.message); } catch { invalid = true; }
+      try {
+        assertion = JSON.parse(data.message ?? "");
+      } catch {
+        invalid = true;
+      }
     }
     if (type === "test:summary") {
-      if (data.counts.tests !== 1 || (data.file ? fileSummary : summary)) invalid = true;
+      if (data.counts?.tests !== 1 || (data.file ? fileSummary : summary)) invalid = true;
       if (data.file) fileSummary = data;
       else summary = data;
     }
   }
   // An early exit can look like a passing file. Require the child summary as well as the parent's.
-  if (invalid || !test || !assertion || fileSummary?.file !== test.file ||
-      fileSummary.success !== test.passed || summary?.success !== test.passed ||
-      assertion.passed !== test.passed || assertion.file !== "file://" + test.file) {
-    process.exitCode = 2;
+  if (
+    invalid ||
+    !test ||
+    !assertion ||
+    !fileSummary ||
+    fileSummary.file !== test.file ||
+    fileSummary.success !== test.passed ||
+    summary?.success !== test.passed ||
+    assertion.passed !== test.passed ||
+    assertion.file !== `file://${test.file}`
+  ) {
+    setExitCode(2);
     return;
   }
   yield JSON.stringify({ ...test, line: assertion.line, column: assertion.column });
-}`;
+}
 
 const moduleUrl = (code: string) => `data:text/javascript,${encodeURIComponent(code)}`;
-const command = ["node", "--test", `--import=${moduleUrl(hook)}`, `--test-reporter=${moduleUrl(reporter)}`];
+const command = [
+  "node",
+  "--test",
+  `--import=${moduleUrl(hook)}`,
+  `--test-reporter=${moduleUrl(`export default (events) => (${reproductionReporter.toString()})(events);`)}`,
+];
 
 interface Options {
   readonly runtime: ContainerRuntime;

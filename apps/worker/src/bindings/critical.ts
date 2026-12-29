@@ -65,14 +65,15 @@ export async function criticalFacts(
   change: Change,
   criticalPaths: readonly string[],
   firstFailed: { readonly headRevision: string; readonly baseRevision: string } | undefined,
+  compare: typeof changedFiles = changedFiles,
 ) {
   const { mirrorPath, baseRevision, headRevision, ownSources } = change;
-  const files = await changedFiles({ mirrorPath, baseSha: baseRevision, headSha: headRevision }, contentMatters);
+  const files = await compare({ mirrorPath, baseSha: baseRevision, headSha: headRevision }, contentMatters);
   if (!files.ok) throw new host_unreadable("The files of the finished change can't be read now");
   const facts = { files: files.value, paths: criticalPaths, ownSources, commands: ticketCommands(change) };
   if (!firstFailed) return facts;
   const changed = async (baseSha: string, headSha: string) => {
-    const compared = await changedFiles({ mirrorPath, baseSha, headSha }, () => false);
+    const compared = await compare({ mirrorPath, baseSha, headSha }, () => false);
     if (!compared.ok) throw new host_unreadable("The changes since the failed check can't be read now");
     return compared.value.map(({ path }) => path);
   };

@@ -89,6 +89,9 @@ export type StepEvent =
   | { readonly type: "call_never_left" }
   | { readonly type: "call_ambiguous" }
   | { readonly type: "reconcile_started" }
+  | { readonly type: "round_reconcile" }
+  | { readonly type: "round_absence_proved"; readonly evidenceRef: Id }
+  | { readonly type: "queued_merge_verified" }
   | { readonly type: "probe_present_matching" }
   | { readonly type: "probe_present_conflicting" }
   | { readonly type: "probe_absent_authoritative"; readonly at: Instant }
@@ -115,6 +118,10 @@ const dispatched = ({ stepKey, attempts, applied, lastDispatchAt }: Dispatched):
   lastDispatchAt,
 });
 const none: readonly EffectsEffect[] = [];
+const verifiedByProbe = (s: Core) => ({
+  state: { tag: "verified", how: "probe", ...core(s) } as const,
+  effects: [{ type: "record_completion", stepKey: s.stepKey, how: "probe" }] as const,
+});
 const foundLate = (s: Core) =>
   ({
     state: { tag: "needs_owner", cause: "found_after_release", invocation: "released", ...core(s), applied: "unknown" },
@@ -123,6 +130,11 @@ const foundLate = (s: Core) =>
 
 const guards = {
   within_retry_budget: (state: StepState) => state.attempts < DEFAULT_BUDGET.dispatchAttempts,
+  invocation_unsettled: (state: StepState) =>
+    state.tag === "needs_owner" && state.invocation !== "released" && state.lastDispatchAt !== undefined,
+  absence_already_proved: (state: StepState) =>
+    state.applied === "not_applied" &&
+    (state.tag === "denied" || (state.tag === "needs_owner" && state.invocation === "released")),
   // An authoritative absence allows another dispatch only while both budgets hold.
   within_both_budgets: (state: StepState, event: StepEvent) =>
     state.tag === "reconciling" &&
@@ -193,14 +205,19 @@ const build: Builders<StepState, StepEvent, EffectsEffect, EffectStepTransitionI
     state: { tag: "reconciling", invocation: "reserved", missedProbes: 0, ...dispatched(s) },
     effects: [{ type: "run_probe", stepKey: s.stepKey }],
   }),
-  "reconciling.probe_present_matching.verified": (s) => ({
-    state: { tag: "verified", how: "probe", ...core(s) },
-    effects: [{ type: "record_completion", stepKey: s.stepKey, how: "probe" }],
-  }),
-  "observed.probe_present_matching.verified": (s) => ({
-    state: { tag: "verified", how: "probe", ...core(s) },
-    effects: [{ type: "record_completion", stepKey: s.stepKey, how: "probe" }],
-  }),
+  "needs_owner.round_reconcile.reconciling": (s) => {
+    const { invocation, lastDispatchAt } = s;
+    if (invocation === "released" || lastDispatchAt === undefined) throw new Error("Missing unsettled invocation");
+    return {
+      state: { ...core(s), tag: "reconciling", invocation, lastDispatchAt, missedProbes: 0 },
+      effects: none,
+    };
+  },
+  "reconciling.probe_present_matching.verified": verifiedByProbe,
+  "observed.probe_present_matching.verified": verifiedByProbe,
+  "proposed.queued_merge_verified.verified": verifiedByProbe,
+  "needs_owner.queued_merge_verified.verified": verifiedByProbe,
+  "denied.queued_merge_verified.verified": verifiedByProbe,
   // Back to eligibility under the same step key. A reserved invocation is released; a consumed one stays
   // consumed, so the step needs new authority.
   "reconciling.probe_absent_authoritative.proposed": (s) => ({
@@ -210,6 +227,32 @@ const build: Builders<StepState, StepEvent, EffectsEffect, EffectStepTransitionI
         ? { type: "release_authority", stepKey: s.stepKey }
         : { type: "request_authorization", stepKey: s.stepKey, prior: "consumed" },
     ],
+  }),
+  "reconciling.round_absence_proved.proposed": (s) => ({
+    state: { ...core(s), tag: "proposed", applied: "not_applied" },
+    effects: [{ type: "release_authority", stepKey: s.stepKey }],
+  }),
+  "reconciling.round_absence_proved.abandoned": (s, { evidenceRef }) => ({
+    state: {
+      ...core(s),
+      tag: "abandoned",
+      decisionRef: evidenceRef,
+      cause: "absent_past_budget",
+      invocation: "released",
+      applied: "not_applied",
+    },
+    effects: [{ type: "release_authority", stepKey: s.stepKey }],
+  }),
+  "needs_owner.round_absence_proved.abandoned": (s, { evidenceRef }) => ({
+    state: {
+      ...core(s),
+      tag: "abandoned",
+      decisionRef: evidenceRef,
+      cause: s.cause,
+      invocation: "released",
+      applied: "not_applied",
+    },
+    effects: none,
   }),
   // Provably not applied, but no budget is left: the owner decides. A reserved invocation was never used.
   "reconciling.probe_absent_authoritative.needs_owner": (s) => ({

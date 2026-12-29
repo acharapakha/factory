@@ -1,20 +1,42 @@
 import { StartError } from "./database.ts";
 import { startHttp } from "./http.ts";
 import { openItems } from "./items.ts";
-import { clientAuth } from "./logins.ts";
+import { loginsFor } from "./logins.ts";
 import { startMcp } from "./mcp.ts";
 import { projectReadiness } from "./readiness.ts";
 import { startRunnerAnswers } from "./runner.ts";
 import { approvalNeedsCode, criticalPathsNow, programsMayApprove } from "./switches.ts";
-import { type TrackerEntry, trackers } from "./trackers.ts";
+import { loadTrackers, type TrackerEntry } from "./trackers.ts";
 
 /** The outside world of the service. A test on this machine brings its own tickets. */
 export interface Outside {
-  readonly trackers: readonly TrackerEntry[];
+  readonly trackers?: readonly TrackerEntry[];
+  readonly listen?: (...args: Parameters<typeof startHttp>) => Promise<Listener>;
 }
 
+type Listener = Pick<
+  Awaited<ReturnType<typeof startHttp>>,
+  "address" | "closeIdleConnections" | "closeAllConnections"
+> & {
+  close(done: () => void): void;
+};
+
 /** Runs the service until a shutdown signal. */
-export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { trackers: trackers(env) }) {
+export async function serve(
+  env: NodeJS.ProcessEnv,
+  outside?: Outside,
+  io = {
+    out: (text: string) => {
+      process.stdout.write(text);
+    },
+    err: (text: string) => {
+      process.stderr.write(text);
+    },
+    onSignal: (signal: "SIGINT" | "SIGTERM", stop: () => void) => {
+      process.on(signal, stop);
+    },
+  },
+) {
   const host = env.FACTORY_API_HOST ?? "127.0.0.1";
   const port = env.FACTORY_API_PORT ?? "8080";
   if (!host.trim()) throw new StartError("FACTORY_API_HOST must name a host");
@@ -24,19 +46,40 @@ export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker
   const passthrough = programsMayApprove(env, approvalCode);
   const criticalPaths = criticalPathsNow(env);
   const readiness = projectReadiness(env, passthrough);
-  const items = await openItems(env, outside.trackers, { approvalCode, passthrough, criticalPaths }, readiness);
-  const server = await startHttp(
+  let trackers = outside?.trackers;
+  if (!trackers) {
+    const list = await loadTrackers(env);
+    if (list.scanProblem) io.err(`${list.scanProblem}\n`);
+    for (const problem of list.problems?.values() ?? []) io.err(`${problem}\n`);
+    trackers = list;
+  }
+  const items = await openItems(env, trackers, { approvalCode, passthrough, criticalPaths }, readiness);
+  const server = await (outside?.listen ?? startHttp)(
     {
       host,
       port: Number(port),
-      clientAuth,
+      clientAuth: loginsFor(env).clientAuth,
       ...(items && { visibleProjects: items.visibleProjects, archived: items.archived, checks: items.checks }),
     },
     items?.bindings ?? [],
   );
   // Agents and the runner get an answer only once everything before works.
-  const tools = await startMcp(env, items?.checks);
-  const answers = await startRunnerAnswers(env, readiness, items?.checked, items?.runner);
+  const { tools, answers } = await (async () => {
+    let tools: Awaited<ReturnType<typeof startMcp>>;
+    try {
+      tools = await startMcp(env, items?.checks);
+      const answers = await startRunnerAnswers(env, readiness, items?.checked, items?.runner);
+      return { tools, answers };
+    } catch (error) {
+      items?.stopReads();
+      await Promise.allSettled([
+        new Promise<void>((done) => server.close(() => done())),
+        tools?.close(),
+        items?.close(),
+      ]);
+      throw error;
+    }
+  })();
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("No TCP listener");
   const boundHost = address.family === "IPv6" ? `[${address.address}]` : address.address;
@@ -55,11 +98,11 @@ export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker
     server.closeIdleConnections();
     setTimeout(() => server.closeAllConnections(), 500).unref();
   };
-  process.on("SIGINT", stop);
-  process.on("SIGTERM", stop);
+  io.onSignal("SIGINT", stop);
+  io.onSignal("SIGTERM", stop);
   items?.delivery.start();
   items?.auto.start();
   if (!items && env.FACTORY_PROJECTS === undefined && passthrough === undefined)
-    process.stderr.write("FACTORY_PROJECTS is unset. The API accepts no starts.\n");
-  process.stdout.write(`Listening on http://${boundHost}:${address.port}\n`);
+    io.err("FACTORY_PROJECTS is unset. The API accepts no starts.\n");
+  io.out(`Listening on http://${boundHost}:${address.port}\n`);
 }

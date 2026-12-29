@@ -47,6 +47,11 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:effects:StepReconciliation:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:effects:StepDisposition:1"], v),
   },
+  "effect.settleRound.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:effects:RoundSettlementRequest:1"], v),
+    validateOutput: (v) =>
+      contractResultErrors(["urn:factory:effects:ProbeResult:1", "urn:factory:effects:ProbeFailure:1"], v),
+  },
   "gate.assess.v1": {
     validateInput: (v) => contractErrors(["urn:factory:ship:GateAssessmentInput:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:ship:GateVerdict:1"], v),

@@ -94,36 +94,41 @@ const fail = (rule: string, file: string, what: string): Finding => ({
   what,
   fix: FIX[rule] ?? "Fix the compatibility finding",
 });
-const git = (root: string, args: readonly string[]) => {
-  const r = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+type Command = (
+  bin: string,
+  args: readonly string[],
+  options: { encoding: "utf8"; maxBuffer?: number },
+) => { status: number | null; stdout: string; stderr: string; error?: Error };
+const git = (run: Command, root: string, args: readonly string[]) => {
+  const r = run("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   return { ok: r.status === 0 && r.error === undefined, out: r.stdout ?? "", err: r.stderr ?? r.error?.message ?? "" };
 };
 
-function loadBaseFromGit(root: string, baseRef: string | undefined) {
+function loadBaseFromGit(run: Command, root: string, baseRef: string | undefined) {
   const unavail = (what: string) => ({ status: "unavailable" as const, finding: fail("unavailable", PUB, what) });
   const rev =
     baseRef !== undefined
-      ? git(root, ["rev-parse", "--verify", `${baseRef}^{commit}`])
-      : git(root, ["merge-base", "HEAD", "origin/main"]);
+      ? git(run, root, ["rev-parse", "--verify", `${baseRef}^{commit}`])
+      : git(run, root, ["merge-base", "HEAD", "origin/main"]);
   const commit = rev.out.trim();
   if (!rev.ok || !commit) return unavail(`cannot resolve base ref ${baseRef ?? "origin/main"} (${rev.err.trim()})`);
-  const pref = git(root, ["rev-parse", "--show-prefix"]);
+  const pref = git(run, root, ["rev-parse", "--show-prefix"]);
   if (!pref.ok || !pref.out.endsWith("\n")) return unavail(`cannot inspect git prefix (${pref.err.trim()})`);
   // Address the package tree directly. Only a positive listing of its contents can prove absence.
   const pkg = `${commit}:${pref.out.slice(0, -1)}`;
-  const entries = git(root, ["ls-tree", "--full-tree", "-z", "--name-only", pkg]);
+  const entries = git(run, root, ["ls-tree", "--full-tree", "-z", "--name-only", pkg]);
   const names = entries.out.split("\0").filter(Boolean);
   if (!entries.ok || !entries.out.endsWith("\0") || !names.length) return unavail(`cannot list package at ${pkg}`);
   const first = { status: "first-baseline" as const };
   if (!names.includes(PUB)) return first;
-  const tree = git(root, ["ls-tree", "--full-tree", "-rz", "--name-only", pkg + PUB]);
+  const tree = git(run, root, ["ls-tree", "--full-tree", "-rz", "--name-only", pkg + PUB]);
   if (!tree.ok || !tree.out.endsWith("\0")) return unavail(`cannot list ${PUB} at ${pkg}`);
   const allRels = tree.out.split("\0").filter(Boolean);
   if (!allRels.length) return unavail(`empty ${PUB} tree at ${pkg}`);
   const nonBoot = allRels.filter((r) => !r.startsWith("bootstrap/"));
   if (nonBoot.length === 0) return first;
   const show = (rel: string) => {
-    const r = git(root, ["show", `${pkg}${rel}`]);
+    const r = git(run, root, ["show", `${pkg}${rel}`]);
     return r.ok ? parseObject(r.out) : undefined;
   };
   const doc = show(`${PUB}/${BASELINE}`);
@@ -228,8 +233,8 @@ const semverBump = (oldV: string, newV: string): Bump => {
         ? "patch"
         : "none";
 };
-const runOasdiff = (bin: string, basePath: string, revPath: string, label: string): Finding[] => {
-  const r = spawnSync(bin, ["breaking", "--fail-on", "WARN", "--severity-levels", SEVERITY, basePath, revPath], {
+const runOasdiff = (run: Command, bin: string, basePath: string, revPath: string, label: string): Finding[] => {
+  const r = run(bin, ["breaking", "--fail-on", "WARN", "--severity-levels", SEVERITY, basePath, revPath], {
     encoding: "utf8",
   });
   if (r.error !== undefined) return [fail("unavailable", "oasdiff", `oasdiff failed (${r.error.message})`)];
@@ -248,9 +253,10 @@ export function compatCheck(
   root: string,
   options: CompatOptions = {},
   report?: (line: string) => void,
+  run: Command = spawnSync,
 ): readonly Finding[] {
   const bin = options.oasdiffBin ?? process.env.OASDIFF_BIN ?? "oasdiff";
-  const probe = spawnSync(bin, ["--version"], { encoding: "utf8" });
+  const probe = run(bin, ["--version"], { encoding: "utf8" });
   if (probe.error || probe.status !== 0 || probe.stdout.trim() !== "oasdiff version 1.46.0")
     return [
       fail(
@@ -262,7 +268,7 @@ export function compatCheck(
     ];
   const col = collectPublished(root);
   if (typeof col === "string") return [fail("blocked", "schemas", `blocked: ${col}`)];
-  const base = loadBaseFromGit(root, options.baseRef);
+  const base = loadBaseFromGit(run, root, options.baseRef);
   if (base.status === "unavailable") return [base.finding];
   if (base.status === "invalid") return base.findings;
   const out: Finding[] = [];
@@ -405,7 +411,7 @@ export function compatCheck(
       }
       writeFileSync(b, JSON.stringify(rel === COMPAT_REL ? directionalDocument(before) : before));
       writeFileSync(r, JSON.stringify(rel === COMPAT_REL ? directionalDocument(after) : after));
-      out.push(...runOasdiff(bin, b, r, `${PUB}/${rel}`));
+      out.push(...runOasdiff(run, bin, b, r, `${PUB}/${rel}`));
       if (rel === COMPAT_REL) continue;
       const next = httpShapes(after);
       for (const [label, { schema, input }] of httpShapes(before)) {

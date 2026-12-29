@@ -149,7 +149,12 @@ export function declaredCalls(workflowId: string, count: () => number) {
       callActivity("releases.checkMigration.v1", CONTROL, i)) as Activity<"releases.checkMigration.v1">),
     snapshotSettings: counted(((i) =>
       callActivity("settings.snapshot.v1", CONTROL, i)) as Activity<"settings.snapshot.v1">),
-    readRound: counted(((i) => callActivity("pipeline.readRound.v1", CONTROL, i)) as Activity<"pipeline.readRound.v1">),
+    readRound: counted(((i) =>
+      callActivity(
+        "pipeline.readRound.v1",
+        { ...CONTROL, retry: { maximumAttempts: 1 } },
+        i,
+      )) as Activity<"pipeline.readRound.v1">),
     recordTransition: sequenced(((i) =>
       callActivity(
         "pipeline.recordTransition.v1",
@@ -171,6 +176,7 @@ export function declaredCalls(workflowId: string, count: () => number) {
       callActivity("gate.returnReview.v1", RETURN_REVIEW, i)) as Activity<"gate.returnReview.v1">),
     proposeEffect: counted(((i) => callActivity("effect.propose.v1", CONTROL, i)) as Activity<"effect.propose.v1">),
     dispatchStep: counted(((i) => callActivity("effect.dispatch.v1", DISPATCH, i)) as Activity<"effect.dispatch.v1">),
+    settleRound: counted(((i) => callActivity("effect.settleRound.v1", STEP, i)) as Activity<"effect.settleRound.v1">),
     probeStep: counted(((i) => callActivity("effect.probe.v1", STEP, i)) as Activity<"effect.probe.v1">),
     reconcileStep: counted(((i) => callActivity("effect.reconcile.v1", STEP, i)) as Activity<"effect.reconcile.v1">),
     reproduce: counted(((i) =>

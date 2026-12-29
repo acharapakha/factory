@@ -2,12 +2,41 @@
 kind: testkit
 name: testkit
 purpose: "Test support: named fault points for crash fixtures and builders for lifecycle values."
-imports: [connector-stepup-local, contracts, domain-effects, domain-settings, domain-work, platform-fault-hook, ports]
+imports:
+  [
+    connector-stepup-local,
+    contracts,
+    domain-effects,
+    domain-settings,
+    domain-work,
+    platform-fault-hook,
+    platform-temporal,
+    ports,
+  ]
 domains: [domain-runs, domain-channel, domain-policy]
 external:
   - { name: "@temporalio/worker", verdict: direct, reason: Keep what Temporal logs in a test process }
+  - {
+      name: "@temporalio/activity",
+      verdict: direct,
+      dev: true,
+      reason: Check activity context in the in-memory Temporal suite,
+    }
+  - {
+      name: "@temporalio/client",
+      verdict: direct,
+      dev: true,
+      reason: Check client behavior in the in-memory Temporal suite,
+    }
+  - {
+      name: "@temporalio/workflow",
+      verdict: direct,
+      dev: true,
+      reason: Define workflows for the in-memory Temporal suite,
+    }
+  - { name: yaml, verdict: direct, dev: true, reason: Read contract schemas for the Temporal routing checks }
   - { name: pg, verdict: direct, reason: Seed a project for the live storage proofs of a feature }
-entries: [".", "./isolation-manifest", "./leftovers", "./postgres", "./replay", "./temporal-log"]
+entries: [".", "./isolation-manifest", "./leftovers", "./postgres", "./memory-temporal", "./replay", "./temporal-log"]
 ---
 
 # testkit (testkit)
@@ -19,6 +48,8 @@ Test support for the run lifecycle: arming one fault point of `platform-fault-ho
 - **Owns:** the `FACTORY_FAULTS` start check, its refusal outside `NODE_ENV=test`, the armed handler and its `SIGKILL` default (`src/faults.ts`), the builders (`src/builders/`), and the isolation proof manifest (`src/isolation-manifest.ts`).
 - **Does not own:** the point registry and the hook production code calls (`platform-fault-hook`), the wire shapes the builders fill (`contracts`), the crash fixtures and their expected outcomes (the suites that use this unit).
 - **May import:** `contracts`, `platform-fault-hook`, and `ports` for test doubles and conformance tests. Dev-only: never a runtime dependency of anything (C9), so no production artifact can arm a point or kill a process.
+
+The in-memory Temporal suite lives here and exercises the public `platform-temporal` interface through the in-memory server.
 
 ## Interface
 

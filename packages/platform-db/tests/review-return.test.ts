@@ -1,16 +1,20 @@
-import assert from "node:assert/strict";
-import { type TestContext, test } from "node:test";
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { validateItemId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { aFence, aLogicalTurn, approvalPolicy, testRunRules } from "@acharapakha/factory-testkit";
 import { Pool } from "pg";
 import { openRepositories, readTogether, recordApproval } from "../src/index.ts";
 
+const testCleanups: (() => unknown)[] = [];
+function registerTestCleanup(cleanup: () => unknown): void {
+  testCleanups.push(cleanup);
+}
+
 const { runId } = aFence();
 const { projectId, assignmentId } = aLogicalTurn({ projectId: "10000000-0000-4000-8000-000000000001" });
 const worker = { kind: "service", actorId: "worker", instanceId: "local" } as const;
 const itemId = "item";
-assert.ok(validateItemId(itemId));
+if (!validateItemId(itemId)) expect.unreachable();
 const scope = { projectId, itemId, traversalId: "pass" };
 const request = {
   ...scope,
@@ -86,7 +90,7 @@ const check = {
   inputs: [],
 };
 
-async function session(t: TestContext, history: string[]) {
+async function session(history: string[]) {
   const writes: unknown[] = [];
   const locks: string[] = [];
   let turns: unknown[] = [];
@@ -121,8 +125,8 @@ async function session(t: TestContext, history: string[]) {
     if (sql.includes("select t.checkpoint_id")) return research;
     if (sql.includes("from public.items_projection")) return [item];
     if (sql.includes("select r.kind")) {
-      assert.match(sql, /'review_return'/);
-      assert.match(sql, /order by .*number.*::int/);
+      expect(sql).toMatch(/'review_return'/);
+      expect(sql).toMatch(/order by .*number.*::int/);
       return history.map((kind, i) => ({
         kind,
         record_id: `record-${i}`,
@@ -134,7 +138,7 @@ async function session(t: TestContext, history: string[]) {
       }));
     }
     if (sql.includes("from public.ship_records where kind=$1")) {
-      assert.deepEqual(params, ["assessment", request.approvalId]);
+      expect(params).toStrictEqual(["assessment", request.approvalId]);
       return [{ body: assessment }];
     }
     if (sql.includes("from public.approvals")) return [];
@@ -151,9 +155,17 @@ async function session(t: TestContext, history: string[]) {
       writes.push(JSON.parse(String(params[0])));
       return [{ outcome: "inserted" }];
     }
-    assert.fail(sql);
+    expect.unreachable(sql);
   }
-  t.mock.method(Pool.prototype, "connect", async () => ({
+  const pool: {
+    connect(): Promise<{
+      escapeLiteral(value: string): string;
+      release(destroy: boolean): void;
+      getTransactionStatus(): string | null;
+      query(q: string | { text: string }, params: readonly unknown[]): Promise<unknown>;
+    }>;
+  } = Pool.prototype;
+  spyOn(pool, "connect").mockImplementation(async () => ({
     escapeLiteral: () => "''",
     release() {},
     getTransactionStatus: () => "I",
@@ -171,9 +183,9 @@ async function session(t: TestContext, history: string[]) {
     ready: { open: true },
     max: 1,
   });
-  t.after(() => db.close());
+  registerTestCleanup(() => db.close());
   const opened = await db.resolveScope(worker, projectId);
-  assert.ok(opened.ok);
+  if (!opened.ok) expect.unreachable();
   const ctx = opened.value;
   const save = (input = request, evidence = finding, verify = async (): Promise<typeof runId | null> => runId) =>
     recordApproval(
@@ -194,136 +206,154 @@ async function session(t: TestContext, history: string[]) {
   };
 }
 
-test("history includes review returns in ordinal order without a program citation", async (t) => {
-  const { ctx } = await session(t, ["review_return", "sent_back"]);
-  assert.deepEqual(await readTogether(ctx, (read) => read.returns(itemId)), [
-    { kind: "review_return", number: 1, approvalId: "approval-0", recordId: "record-0" },
-    { kind: "sent_back", number: 2, approvalId: "approval-1", recordId: "record-1" },
-  ]);
-});
-
-test("a review after two returns saves only the exhausted answer", async (t) => {
-  const { save, writes, locks } = await session(t, ["automatic_return", "review_return"]);
-  assert.equal(await save(), "exhausted");
-  assert.deepEqual(locks, ["labels", "item"]);
-  assert.deepEqual(writes, []);
-});
-
-test("a review cannot send back another pass or a paused item", async (t) => {
-  const { save, writes, item } = await session(t, []);
-  assert.equal(await save({ ...request, traversalId: "other" }), "stale_revision");
-  item.status = "paused";
-  assert.equal(await save(), "stale_revision");
-  assert.deepEqual(writes, []);
-});
-
-test("only the gate assessment for this item and pass can allow the return", async (t) => {
-  const { save, writes, assessment } = await session(t, []);
-  assessment.mayReturn = false;
-  assert.equal(await save(), "invalid_request");
-  assessment.mayReturn = true;
-  assessment.assessment.scope.traversalId = "other";
-  assert.equal(await save(), "invalid_request");
-  assert.deepEqual(writes, []);
-});
-
-test("a sensitive source without a recorded return cannot reach the writer", async (t) => {
-  const { save, writes } = await session(t, []);
-  assert.equal(await save(), "not_needed");
-  assert.deepEqual(writes, []);
-});
-
-test("the stored assessment binds the review to its head, diff and finding carrying a recorded failed check", async (t) => {
-  const { save, writes } = await session(t, ["automatic_return"]);
-  assert.equal(await save(request, { ...finding, diffDigest: digest("other") }), "invalid_request");
-  assert.equal(await save(request, { ...finding, headRevision: "b".repeat(40) }), "invalid_request");
-  assert.equal(await save(), 2);
-  assert.deepEqual(writes[0], [
-    "review_return",
-    { ...request, ...change, number: 2, artifactId: "finding", digest: finding.digest, assignmentId },
-  ]);
-  assert.partialDeepStrictEqual(writes[1], {
-    mediaKind: "stage_finding",
-    id: "finding",
-    labels: { ...labels, sensitive: true, sSources: ["private", "review"] },
-    provenance: { provenanceId: "review" },
+describe("review return", () => {
+  afterEach(() => {
+    mock.restore();
   });
-});
 
-test("a review replaced during scanning closes the request without spending a return", async (t) => {
-  const { save, writes } = await session(t, []);
-  assert.equal(await save(request, finding, async () => null), "stale_revision");
-  assert.deepEqual(writes, []);
-});
-
-test("reviewLabels joins verified turn labels and drops incomplete reviews", async (t) => {
-  const { ctx, setTurns } = await session(t, []);
-  const readLabels = () => readTogether(ctx, (read) => read.reviewLabels(runId));
-  assert.equal(await readLabels(), null);
-  setTurns([{ labels, reviewed: false }]);
-  assert.equal(await readLabels(), null);
-  setTurns([
-    { labels, reviewed: false },
-    { labels: null, reviewed: true },
-  ]);
-  assert.equal(await readLabels(), null);
-  setTurns([
-    { labels: { ...labels, uSources: ["ticket"] }, reviewed: false },
-    { labels: { ...labels, sensitive: true, uSources: ["note"], sSources: ["secret"] }, reviewed: true },
-  ]);
-  assert.deepEqual(await readLabels(), {
-    untrusted: true,
-    sensitive: true,
-    uSources: ["note", "ticket"],
-    sSources: ["secret"],
+  it("history includes review returns in ordinal order without a program citation", async () => {
+    const { ctx } = await session(["review_return", "sent_back"]);
+    expect(await readTogether(ctx, (read) => read.returns(itemId))).toStrictEqual([
+      { kind: "review_return", number: 1, approvalId: "approval-0", recordId: "record-0" },
+      { kind: "sent_back", number: 2, approvalId: "approval-1", recordId: "record-1" },
+    ]);
   });
-});
 
-test("researchReport returns null labels for missing or invalid stored labels without rejecting the read", async (t) => {
-  const { ctx, setResearch } = await session(t, []);
-  const resultDigest = digest("report");
-  const readReport = () => readTogether(ctx, (read) => read.researchReport(itemId));
-  assert.equal(await readReport(), null);
+  it("a review after two returns saves only the exhausted answer", async () => {
+    const { save, writes, locks } = await session(["automatic_return", "review_return"]);
+    expect(await save()).toBe("exhausted");
+    expect(locks).toStrictEqual(["labels", "item"]);
+    expect(writes).toStrictEqual([]);
+  });
 
-  for (const [badLabels, rejectsBrief] of [
-    [null, true],
-    [{ untrusted: false }, true],
-    [{ ...labels, uSources: [] }, false],
-  ] as const) {
+  it("a review cannot send back another pass or a paused item", async () => {
+    const { save, writes, item } = await session([]);
+    expect(await save({ ...request, traversalId: "other" })).toBe("stale_revision");
+    item.status = "paused";
+    expect(await save()).toBe("stale_revision");
+    expect(writes).toStrictEqual([]);
+  });
+
+  it("only the gate assessment for this item and pass can allow the return", async () => {
+    const { save, writes, assessment } = await session([]);
+    assessment.mayReturn = false;
+    expect(await save()).toBe("invalid_request");
+    assessment.mayReturn = true;
+    assessment.assessment.scope.traversalId = "other";
+    expect(await save()).toBe("invalid_request");
+    expect(writes).toStrictEqual([]);
+  });
+
+  it("a sensitive source without a recorded return cannot reach the writer", async () => {
+    const { save, writes } = await session([]);
+    expect(await save()).toBe("not_needed");
+    expect(writes).toStrictEqual([]);
+  });
+
+  it("the stored assessment binds the review to its head, diff and finding carrying a recorded failed check", async () => {
+    const { save, writes } = await session(["automatic_return"]);
+    expect(await save(request, { ...finding, diffDigest: digest("other") })).toBe("invalid_request");
+    expect(await save(request, { ...finding, headRevision: "b".repeat(40) })).toBe("invalid_request");
+    expect(await save()).toBe(2);
+    expect(writes[0]).toStrictEqual([
+      "review_return",
+      { ...request, ...change, number: 2, artifactId: "finding", digest: finding.digest, assignmentId },
+    ]);
+    expect(writes[1]).toMatchObject({
+      mediaKind: "stage_finding",
+      id: "finding",
+      labels: { ...labels, sensitive: true, sSources: ["private", "review"] },
+      provenance: { provenanceId: "review" },
+    });
+  });
+
+  it("a review replaced during scanning closes the request without spending a return", async () => {
+    const { save, writes } = await session([]);
+    expect(await save(request, finding, async () => null)).toBe("stale_revision");
+    expect(writes).toStrictEqual([]);
+  });
+
+  it("reviewLabels joins verified turn labels and drops incomplete reviews", async () => {
+    const { ctx, setTurns } = await session([]);
+    const readLabels = () => readTogether(ctx, (read) => read.reviewLabels(runId));
+    expect(await readLabels()).toBe(null);
+    setTurns([{ labels, reviewed: false }]);
+    expect(await readLabels()).toBe(null);
+    setTurns([
+      { labels, reviewed: false },
+      { labels: null, reviewed: true },
+    ]);
+    expect(await readLabels()).toBe(null);
+    setTurns([
+      { labels: { ...labels, uSources: ["ticket"] }, reviewed: false },
+      { labels: { ...labels, sensitive: true, uSources: ["note"], sSources: ["secret"] }, reviewed: true },
+    ]);
+    expect(await readLabels()).toStrictEqual({
+      untrusted: true,
+      sensitive: true,
+      uSources: ["note", "ticket"],
+      sSources: ["secret"],
+    });
+  });
+
+  it("researchReport returns null labels for missing or invalid stored labels without rejecting the read", async () => {
+    const { ctx, setResearch } = await session([]);
+    const resultDigest = digest("report");
+    const readReport = () => readTogether(ctx, (read) => read.researchReport(itemId));
+    expect(await readReport()).toBe(null);
+
+    for (const [badLabels, rejectsBrief] of [
+      [null, true],
+      [{ untrusted: false }, true],
+      [{ ...labels, uSources: [] }, false],
+    ] as const) {
+      setResearch([
+        {
+          checkpoint_id: "checkpoint",
+          run_id: runId,
+          traversal_id: scope.traversalId,
+          digest: resultDigest,
+          labels: badLabels,
+        },
+      ]);
+      if (rejectsBrief) await expect(readTogether(ctx, (read) => read.researchBrief(itemId))).rejects.toThrow();
+      expect(await readReport()).toStrictEqual({
+        artifactId: "checkpoint",
+        runId,
+        traversalId: scope.traversalId,
+        resultDigest,
+        labels: null,
+      });
+    }
+
+    const sensitiveOnly = { untrusted: false, sensitive: true, uSources: [], sSources: ["private"] };
     setResearch([
       {
         checkpoint_id: "checkpoint",
         run_id: runId,
         traversal_id: scope.traversalId,
         digest: resultDigest,
-        labels: badLabels,
+        labels: sensitiveOnly,
       },
     ]);
-    if (rejectsBrief) await assert.rejects(readTogether(ctx, (read) => read.researchBrief(itemId)));
-    assert.deepEqual(await readReport(), {
+    expect(await readReport()).toStrictEqual({
       artifactId: "checkpoint",
       runId,
       traversalId: scope.traversalId,
       resultDigest,
-      labels: null,
-    });
-  }
-
-  const sensitiveOnly = { untrusted: false, sensitive: true, uSources: [], sSources: ["private"] };
-  setResearch([
-    {
-      checkpoint_id: "checkpoint",
-      run_id: runId,
-      traversal_id: scope.traversalId,
-      digest: resultDigest,
       labels: sensitiveOnly,
-    },
-  ]);
-  assert.deepEqual(await readReport(), {
-    artifactId: "checkpoint",
-    runId,
-    traversalId: scope.traversalId,
-    resultDigest,
-    labels: sensitiveOnly,
+    });
   });
+});
+
+afterEach(async () => {
+  const errors: unknown[] = [];
+  for (const cleanup of testCleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
 });

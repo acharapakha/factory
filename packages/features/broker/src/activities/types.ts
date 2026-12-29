@@ -31,8 +31,6 @@ import type {
   CodeHostLiveFacts,
   CodeHostProbeObservation,
   CodeHostRepo,
-  CodeHostResult,
-  CodeHostUnknownFact,
   LivePrState,
   MergeMethod,
   MergeQueue,
@@ -61,29 +59,8 @@ export type BrokerHost = Pick<
   | "probeMerge"
 > &
   MergeQueue & {
-    includesCommit?(repo: CodeHostRepo, branch: string, base: string, head: string): Promise<boolean | null>;
-    prStatus?(
-      repo: CodeHostRepo,
-      number: number,
-    ): Promise<
-      CodeHostResult<
-        | { readonly state: "open" | "closed"; readonly headSha?: string; readonly mergeability?: string }
-        | {
-            readonly state: "merged";
-            readonly headSha: string;
-            readonly baseRef: string;
-            readonly mergeCommitSha: string;
-          }
-      >
-    >;
-    mergeRule(
-      repo: CodeHostRepo,
-      branch: string,
-    ): Promise<CodeHostResult<{ requiresMergeQueue: boolean | CodeHostUnknownFact }>>;
+    mirrorIncludes(path: string, base: string, head: string): Promise<boolean | null>;
   };
-
-/** Fresh dispatch facts. The advanced base is checked again for each attempt. */
-export type DispatchSnapshot = Snapshot & { queuePushBase?: string };
 
 export interface BrokerDependencies {
   store: BrokerStore;
@@ -170,7 +147,9 @@ export interface Snapshot {
   destination: Destination;
   decision: Decision;
   action: CodeHostEffectClass;
-  live: CodeHostLiveFacts | null;
+  live:
+    | (Pick<CodeHostLiveFacts, "checkedAtMs" | "base_ref" | "checks_on_head" | "pr_state"> & Partial<CodeHostLiveFacts>)
+    | null;
   rendered?: RenderedBody;
 }
 
@@ -178,12 +157,12 @@ export type WriteReceipt = PushReceipt | PrReceipt | MergeReceipt;
 
 export interface Attempt {
   request: StepDispatchRequest;
-  /** A poll that ended before the target was read. */
+  /** Checks that still require a wait. */
   waiting?: Pick<CodeHostLiveFacts, "checkedAtMs" | "checks_on_head">;
   authorization?: AuthorizationState;
   check?: FinalCheck;
   snapshot?: Snapshot;
-  /** A second look after a definite refusal. The original check still proves the reservation. */
+  /** Host diagnostic, queue failure proof or a reassessment recorded by an earlier worker. */
   refusal?: {
     reason: string;
     snapshot?: Snapshot;

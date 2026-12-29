@@ -343,7 +343,7 @@ export function currentDocuments(root: string, col: Published) {
   return docs;
 }
 
-export function writeBaselines(root: string): readonly string[] {
+export function writeBaselines(root: string, format: typeof formatJson = formatJson): readonly string[] {
   const col = collectPublished(root);
   if (typeof col === "string") throw new Error(col);
   const current = currentDocuments(root, col);
@@ -365,8 +365,8 @@ export function writeBaselines(root: string): readonly string[] {
   const { doc, documents } = buildBaselines(col, current, seed);
   for (const [rel, data] of documents) {
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
-    writeFileSync(join(dir, rel), formatJson(data, `${PUB}/${rel}`));
+    writeFileSync(join(dir, rel), format(data, `${PUB}/${rel}`));
   }
-  writeFileSync(manifest, formatJson(doc, `${PUB}/${BASELINE}`));
+  writeFileSync(manifest, format(doc, `${PUB}/${BASELINE}`));
   return [BASELINE, ...documents.keys()].map((rel) => `${PUB}/${rel}`).sort();
 }

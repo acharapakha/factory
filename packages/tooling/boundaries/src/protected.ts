@@ -28,7 +28,7 @@ export const PROTECTED_GLOBS = [
   "packages/contracts/src/rules-pack.ts",
   "scripts/public-text.ts",
   "scripts/ci-jobs.ts",
-  "scripts/isolation-reporter.ts",
+  "scripts/isolation-report.ts",
   "packages/testkit/src/isolation-manifest.ts",
   "packages/platform-db/tests/postgres.sh",
   "packages/platform-db/tests/postgres.ts",
@@ -160,9 +160,18 @@ function fence(text: string): string {
  * builds them from the charters), so the summary points at the charters for those. `base` must
  * be a revision, not an option.
  */
-export function protectedSummary(root: string, base: string): string {
+export function protectedSummary(root: string, base: string, gitCommand = git): string {
   if (base.startsWith("-")) throw new Error(`--base ${base} is not a revision`);
-  const changed = git(root, ["diff", "--name-only", "--no-renames", "-z", "--end-of-options", base, "HEAD", "--"])
+  const changed = gitCommand(root, [
+    "diff",
+    "--name-only",
+    "--no-renames",
+    "-z",
+    "--end-of-options",
+    base,
+    "HEAD",
+    "--",
+  ])
     .split("\0")
     .filter((p) => p !== "");
   const hits = changed.filter((p) => PROTECTED_GLOBS.some((glob) => isProtected(p, glob)));
@@ -184,7 +193,7 @@ export function protectedSummary(root: string, base: string): string {
     "Import rules are not in this diff: check C3 builds them from the charters, so review any charter listed above for them.",
     "",
   );
-  let diff = git(root, ["diff", "--no-renames", "--end-of-options", base, "HEAD", "--", GENERATED_DIR]);
+  let diff = gitCommand(root, ["diff", "--no-renames", "--end-of-options", base, "HEAD", "--", GENERATED_DIR]);
   if (diff === "") {
     lines.push("The generated files did not change.");
     return lines.join("\n");

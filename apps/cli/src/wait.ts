@@ -1,6 +1,10 @@
 import { setTimeout as pause } from "node:timers/promises";
 import type { Outcome } from "./index.ts";
 
+export interface Clock {
+  now(): number;
+  pause(ms: number): Promise<void>;
+}
 const INTERVAL_MS = 10_000;
 export const MAX_WAIT_SECONDS = 86_400;
 /** What a factory that restarts gives. Any other refusal won't pass by waiting. */
@@ -20,16 +24,17 @@ export async function lookUntil(
   look: () => Promise<Outcome>,
   seconds: number,
   goesOn: (data: object) => boolean,
+  clock: Clock = { now: () => performance.now(), pause },
 ): Promise<Outcome> {
-  const end = performance.now() + seconds * 1000;
+  const end = clock.now() + seconds * 1000;
   let answered = false;
   for (;;) {
     const outcome = await look();
     answered ||= outcome.status === "ok";
     const lost = outcome.status === "refused" && LOST.includes(outcome.code);
     const again = outcome.status === "ok" ? goesOn(outcome.data) : answered && lost;
-    const left = end - performance.now();
+    const left = end - clock.now();
     if (left <= 0 || !again) return outcome;
-    await pause(Math.min(INTERVAL_MS, left));
+    await clock.pause(Math.min(INTERVAL_MS, left));
   }
 }

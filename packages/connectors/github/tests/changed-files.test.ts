@@ -1,71 +1,113 @@
-import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, it } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
-import { changedFiles } from "@acharapakha/factory-connectors/github";
+import { changedFiles, type GitExec } from "@acharapakha/factory-connectors/github";
 
-function repository(t: TestContext, format: "sha1" | "sha256") {
-  const root = mkdtempSync(join(tmpdir(), "github-changed-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const git = (...args: string[]) =>
-    execFileSync("git", ["-c", "user.name=Tester", "-c", "user.email=test@example.com", ...args], {
-      cwd: root,
-      env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-  git("init", "--template=", "-b", "main", `--object-format=${format}`);
-  const commit = () => {
-    git("add", "--all");
-    git("commit", "-m", "change");
-    return git("rev-parse", "HEAD");
-  };
-  return { root, commit };
-}
+describe("changed files", () => {
+  const roots: string[] = [];
+  afterEach(() => {
+    const errors: unknown[] = [];
+    for (const root of roots.splice(0).reverse()) {
+      try {
+        rmSync(root, { recursive: true, force: true });
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
+  });
 
-// Why: the rules judge by these names and texts. A side that is left out without a trace would look like no change.
-test("every changed file is listed, with both texts where they are wanted and can be read", async (t) => {
-  for (const format of ["sha1", "sha256"] as const) {
-    const { root, commit } = repository(t, format);
-    const at = (name: string) => join(root, name);
-    mkdirSync(at("want"));
-    writeFileSync(at("want/changed é\n.txt"), "old");
-    writeFileSync(at("want/moved.txt"), "same");
-    writeFileSync(at("want/linked.txt"), "text");
-    writeFileSync(at("want/kept.txt"), "kept");
-    writeFileSync(at("other.txt"), "old");
-    // Attributes of the change must not alter what is read.
-    writeFileSync(at(".gitattributes"), "* -diff filter=other\n");
-    const base = commit();
-    writeFileSync(at("want/changed é\n.txt"), "new\r\n");
-    rmSync(at("want/moved.txt"));
-    writeFileSync(at("want/moved-here.txt"), "same");
-    rmSync(at("want/linked.txt"));
-    symlinkSync("elsewhere", at("want/linked.txt"));
-    writeFileSync(at("want/binary"), Buffer.from([0xff, 0xfe, 0]));
-    writeFileSync(at("want/large"), "x".repeat(4 * 1024 * 1024 + 1));
-    writeFileSync(at("other.txt"), "new");
-    const head = commit();
-    const wanted = (path: string) => path.startsWith("want/");
-    const read = await changedFiles({ mirrorPath: root, baseSha: base, headSha: head }, wanted);
-    assert.ok(read.ok, JSON.stringify(read));
-    assert.deepEqual(
-      new Map(read.value.map(({ path, ...file }) => [path, file])),
-      new Map<string, object>([
-        ["other.txt", { change: "changed" }],
-        ["want/binary", { change: "added" }],
-        ["want/changed é\n.txt", { change: "changed", before: "old", after: "new\r\n" }],
-        ["want/large", { change: "added" }],
-        ["want/linked.txt", { change: "changed", before: "text" }],
-        ["want/moved-here.txt", { change: "added", after: "same" }],
-        ["want/moved.txt", { change: "removed", before: "same" }],
-      ]),
-    );
-    const same = await changedFiles({ mirrorPath: root, baseSha: head, headSha: head }, wanted);
-    assert.deepEqual(same, { ok: true, value: [] });
-    const unknown = await changedFiles({ mirrorPath: root, baseSha: base, headSha: "1".repeat(head.length) }, wanted);
-    assert.equal(unknown.ok, false);
-  }
+  // Why: the rules judge by these names and texts. A side that is left out without a trace would look like no change.
+  it("every changed file is listed, with both texts where they are wanted and can be read", async () => {
+    for (const format of ["sha1", "sha256"] as const) {
+      const root = mkdtempSync(join(tmpdir(), "github-changed-"));
+      roots.push(root);
+      const objects = join(root, "objects");
+      mkdirSync(objects);
+      const length = format === "sha1" ? 40 : 64;
+      const id = (digit: string) => digit.repeat(length);
+      const [base, head] = [id("a"), id("b")];
+      const blobs = new Map([
+        [id("2"), Buffer.from("old")],
+        [id("3"), Buffer.from("new\r\n")],
+        [id("4"), Buffer.from("same")],
+        [id("5"), Buffer.from("text")],
+        [id("6"), Buffer.from([0xff, 0xfe, 0])],
+        [id("7"), Buffer.alloc(4 * 1024 * 1024 + 1, "x")],
+      ]);
+      const entries = [
+        ["100644", "100644", "8", "9", "M", "other.txt"],
+        ["000000", "100644", "0", "6", "A", "want/binary"],
+        ["100644", "100644", "2", "3", "M", "want/changed é\n.txt"],
+        ["000000", "100644", "0", "7", "A", "want/large"],
+        ["100644", "120000", "5", "8", "T", "want/linked.txt"],
+        ["000000", "100644", "0", "4", "A", "want/moved-here.txt"],
+        ["100644", "000000", "4", "0", "D", "want/moved.txt"],
+      ] as const;
+      const execute: GitExec = async ({ args, env, input, onOutput }) => {
+        if (args[0] === "init") {
+          expect(args).toContain(`--object-format=${format}`);
+          return { code: 0, stdout: "" };
+        }
+        expect(env.GIT_OBJECT_DIRECTORY).toBe(objects);
+        expect(env.GIT_CONFIG_GLOBAL).toBe("/dev/null");
+        switch (true) {
+          case args.includes("diff-tree"):
+            expect(args).toContain("--no-renames");
+            expect(args).toContain("--no-ext-diff");
+            if (args.at(-2) !== head) return { code: 128, stdout: "" };
+            if (args.at(-3) !== head)
+              onOutput?.(
+                Buffer.from(
+                  entries
+                    .map(
+                      ([before, after, old, next, status, path]) =>
+                        `:${before} ${after} ${id(old)} ${id(next)} ${status}\0${path}\0`,
+                    )
+                    .join(""),
+                ),
+              );
+            break;
+          case args.includes("cat-file"):
+            for (const sha of input?.trim().split("\n").filter(Boolean) ?? []) {
+              const blob = blobs.get(sha);
+              if (!blob) expect.unreachable(`Unexpected blob ${sha}`);
+              onOutput?.(Buffer.from(`${sha} blob ${blob.length}\n`));
+              if (args.includes("--batch")) {
+                expect(blob.length).toBeLessThanOrEqual(4 * 1024 * 1024);
+                onOutput?.(blob);
+                onOutput?.(Buffer.from("\n"));
+              }
+            }
+            break;
+          default:
+            expect.unreachable(args.join(" "));
+        }
+        return { code: 0, stdout: "" };
+      };
+      const wanted = (path: string) => path.startsWith("want/");
+      const read = await changedFiles({ mirrorPath: root, baseSha: base, headSha: head }, wanted, execute);
+      if (!read.ok) expect.unreachable(JSON.stringify(read));
+      expect<unknown>(new Map(read.value.map(({ path, ...file }) => [path, file]))).toStrictEqual(
+        new Map<string, object>([
+          ["other.txt", { change: "changed" }],
+          ["want/binary", { change: "added" }],
+          ["want/changed é\n.txt", { change: "changed", before: "old", after: "new\r\n" }],
+          ["want/large", { change: "added" }],
+          ["want/linked.txt", { change: "changed", before: "text" }],
+          ["want/moved-here.txt", { change: "added", after: "same" }],
+          ["want/moved.txt", { change: "removed", before: "same" }],
+        ]),
+      );
+      const same = await changedFiles({ mirrorPath: root, baseSha: head, headSha: head }, wanted, execute);
+      expect(same).toStrictEqual({ ok: true, value: [] });
+      const unknown = await changedFiles(
+        { mirrorPath: root, baseSha: base, headSha: "1".repeat(head.length) },
+        wanted,
+        execute,
+      );
+      if (unknown.ok !== false) expect.unreachable();
+    }
+  });
 });
