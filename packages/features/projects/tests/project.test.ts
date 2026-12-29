@@ -11,11 +11,13 @@ import {
   draftProjectFile,
   parseProjectFile,
   parseProjectFileWithLaunch,
+  runtimeManifest,
   SERVED_TOOLS,
   type SetupHost,
   type SetupInput,
   servedTools,
   setUpProject,
+  unservedEntries,
 } from "../src/api/index.ts";
 
 function fixture<T>(path: string, check: (input: unknown) => input is T) {
@@ -408,6 +410,30 @@ test("accept a project kind by its stages, not by its name", () => {
     workTypes: ["documentation"],
   });
   assert.throws(() => checkWorkType("research", workTypes), { code: "ticket_only", workTypes: ["documentation"] });
+});
+
+// Why: a skill that is named but doesn't ship would fail every start, so the two lists have to fit together.
+test("put each shipped skill into the release and deny every other one", () => {
+  const skills = [{ name: "tdd", digest: digest("tdd") }];
+  const packs = { common: { ...defaults.pack.common, commonSkills: ["handoff", "tdd"] }, roles: [], workTypes: [] };
+  const denied = unservedEntries(packs, skills, { "session.skills": ["own", "tdd"], "session.tools": [] });
+  assert.deepEqual(
+    denied.filter((entry) => entry.startsWith("skill:")),
+    ["skill:handoff", "skill:own"],
+  );
+  const pin = { adapterVersion: "1", configDigest: digest("model"), cliVersion: "1", cliDigest: digest("program") };
+  const facts = { pins: { default: pin }, sandboxImageDigest: digest("image"), workflowBuild: "build-1", packs: [] };
+  const catalogue = SERVED_TOOLS.map((name) => ({ name, version: "1", inputSchemaId: "in", outputSchemaId: "out" }));
+  const manifest = runtimeManifest(
+    { profileId: "default", storedProfiles: parseProject(file).profiles, helpers: false },
+    facts,
+    catalogue as unknown as SetupInput["catalogue"],
+    skills,
+  );
+  assert.deepEqual(
+    manifest.skills.map((skill) => [skill.kind, skill.family, skill.digest]),
+    [["skill", "tdd", digest("tdd")]],
+  );
 });
 
 /** The digest that setup claims the project with. The stubs end the setup there, so it writes nothing. */

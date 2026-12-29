@@ -41,7 +41,7 @@ The typed contracts the factory uses for any product a user might swap: trackers
 
 - **Owns:** port interfaces, their capability declarations, their error unions, their conformance suites.
 - **Does not own:** any implementation (connectors), the choice of connector (apps register, settings bind).
-- **May import:** nothing at run time; no runtime dependencies (C2). Each port is its own entry point, with no barrel. A conformance suite may use Node's built-in test modules: it is dev-only and runs only inside a connector's tests or `scripts/check-connector.ts`. That script is dev-only too and may use Node's built-in modules.
+- **May import:** nothing at run time; no runtime dependencies (C2). Each port is its own entry point, with no barrel. A conformance suite may use Node's built-in test modules: it is dev-only and runs only inside a connector's tests or `scripts/check-connector.ts`. That script is dev-only too and may use Node's built-in modules. The command line program starts it as a process of its own for a user who develops a connector, and never imports it. The example in `guide/` takes only types from the ports and may use Node's built-in modules.
 
 ## Interface
 
@@ -128,6 +128,7 @@ The typed contracts the factory uses for any product a user might swap: trackers
 - `./workspace/conformance`: `workspaceConformance(label, open)` registers the suite on real repositories: no shared file between runs, no remote, login or hook in the copy, clear refusals, private and empty folders, and exact removal.
 - `./connector-resolver` exposes the type-only `ConnectorResolver<P>`. It takes a structural project ID and returns the bound port or a closed refusal.
 - `node packages/ports/scripts/check-connector.ts <kind> <folder>` runs the `work-source` or `worker-runtime` suite against the connector in a folder, whose `conformance.ts` exports `open`. The suite runs in its own process with an empty environment and `--permission`: it may read only that folder and this package, and can't write, start a program or use the network. A folder that holds a symbolic link is refused, since the lock would follow it. Exit 0 means every case passed; 1 means a failed case or a refusal. The connector shares the suite's process, so the result is no proof against one written to fake it.
+- `guide/` is what an agent of a user reads to build a connector: the skill `build-connector/SKILL.md` and, in `work-source/`, the smallest connector that the check passes. The command line program reads these files and each port's `src/<kind>` types by path.
 - Other ports join as entries when the parts that need them land.
 
 ## State

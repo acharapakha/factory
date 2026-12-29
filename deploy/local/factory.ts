@@ -69,6 +69,7 @@ import {
   watchIncident,
 } from "./maintenance.ts";
 import { refreshModels, withMachineModels } from "./models.ts";
+import { ownCommand } from "./own.ts";
 import { checkConflicts, type Draft, ProjectConflict, readProjects } from "./projects.ts";
 import { installation, lastProjects, localReport, verifiedStorage } from "./recovery.ts";
 import { type Program, type Projects, supervise } from "./supervisor.ts";
@@ -537,10 +538,7 @@ function programs(
       ready: /^Runner ready /,
       // While a ticket is open and Claude can't be used, the owner can still see, decide and cancel.
       maySitOut: true,
-      withinMs: startLimitMs(
-        Object.keys(project.profiles).length,
-        Object.values(project.profiles).filter(({ provider }) => provider === "agy").length,
-      ),
+      withinMs: startLimitMs(Object.keys(project.profiles).length),
     }),
   };
 }
@@ -1724,6 +1722,7 @@ if (import.meta.main) {
   const temporary = resume && rest.length === 1 && rest[0] === "--maintenance";
   try {
     if (command === "project") process.exitCode = await runProject(rest, places(), process.env);
+    else if (command === "own") console.log(await ownCommand(rest, places().home));
     else if (command === "board") console.log(await boardCommand(places(), process.env, rest));
     else if (command === "connector") {
       const refused = testVariables(process.env);

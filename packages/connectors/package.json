@@ -22,6 +22,7 @@
     "./runtime-codex": "./runtime-codex/src/index.ts",
     "./secrets-file": "./secrets-file/src/index.ts",
     "./stepup-local": "./stepup-local/src/index.ts",
+    "./tickets-folder": "./tickets-folder/src/index.ts",
     "./workspace-clone": "./workspace-clone/src/index.ts"
   },
   "scripts": {

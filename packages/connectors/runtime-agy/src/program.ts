@@ -1,5 +1,4 @@
-// The installed program: which files it is, its version, its digest, and what of its user it would run by itself. A
-// pass of the check holds for exactly these.
+// The installed program: which files it is, its version, its digest, and what of its user it would run by itself.
 
 import { createHash } from "node:crypto";
 import { lstat, mkdtemp, readFile, stat } from "node:fs/promises";

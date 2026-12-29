@@ -47,6 +47,9 @@ const live = (file: string) =>
   /^(deploy\/local|images)\/test\/.*\.test\.\w+$/.test(file) ||
   /\/tests\/(ship-storage\/)?(postgres|nats)\.ts$/.test(file);
 
+/** More test files than this take too long beside other agents. Then only those next to the change run here. */
+const LIMIT = 30;
+
 /** Static imports and exports carry names. A loader call can use the whole module. */
 function imports(api: API, file: string, load: (path: string, imported?: string, exported?: string) => void) {
   const text = readFileSync(file, "utf8");
@@ -173,10 +176,14 @@ function choose(changed: string[], all: boolean) {
     )
     .sort();
   const reasons = new Map<string, string>();
+  const near = new Set(changed);
   if (all) {
     for (const test of tests) reasons.set(test, `--all -> ${test}`);
   } else if (changed.length) {
     const users = usersOf(repo, tests, changed, deleted);
+    const owners = new Set(changed.map(packageOf));
+    for (const file of changed)
+      for (const user of users.get(file) ?? []) if (owners.has(packageOf(user.file))) near.add(user.file);
     const queue = changed.map((file) => ({ file, name: "", reason: file }));
     const seen = new Set<string>();
     // Breadth first from every change keeps the first reason the shortest one.
@@ -208,7 +215,15 @@ function choose(changed: string[], all: boolean) {
   const selected = tests.filter((test) => reasons.has(test));
   const skipped = selected.filter((test) => !local(test));
   if (skipped.length) console.log(`CI runs these: ${skipped.join(", ")}`);
-  return selected.filter(local).map((file) => ({ file, reason: reasons.get(file) }));
+  let here = selected.filter(local);
+  if (!all && here.length > LIMIT) {
+    const reached = here.length;
+    here = here.filter((test) => near.has(test));
+    console.log(
+      `The change reaches ${reached} local test files. ${reached - here.length} are left out: CI runs those of the changed packages now, the others in its next full run.`,
+    );
+  }
+  return here.map((file) => ({ file, reason: reasons.get(file) }));
 }
 
 function run(cwd: string, ...args: string[]) {
@@ -241,7 +256,15 @@ function main() {
   const groups = Map.groupBy(selected, ({ file }) => packageOf(file) ?? ".");
   for (const [cwd, tests] of groups) {
     if (cwd === "packages/platform" && !run(cwd, "scan/scripts/fetch-gitleaks.ts")) continue;
-    run(cwd, "--test", "--test-timeout=600000", "--test-force-exit", ...tests.map(({ file }) => relative(cwd, file)));
+    // Node would use all processors but one, and other agents test at the same time.
+    run(
+      cwd,
+      "--test",
+      "--test-concurrency=4",
+      "--test-timeout=600000",
+      "--test-force-exit",
+      ...tests.map(({ file }) => relative(cwd, file)),
+    );
   }
 }
 
