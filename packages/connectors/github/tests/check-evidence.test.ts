@@ -710,6 +710,9 @@ test("the merge queue's run of the base commit is compared, not the one after th
   const result = await f.read();
   assert.equal(result.kind, "available");
   assert.equal(result.passed.runId, run.id);
+  assert.partialDeepStrictEqual(await f.read(undefined, undefined, { preferNewFailure: true }), {
+    reason: "base_unknown",
+  });
   listed(push, { ...run, event: "workflow_dispatch" });
   assert.partialDeepStrictEqual(await f.read(), { kind: "unavailable", reason: "base_unknown" });
 });

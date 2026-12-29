@@ -331,7 +331,8 @@ export async function readEvidence(
     if (selected && failed.attempt === 1) continue;
     const ran = base?.filter((r) => r.workflow_id === failed.workflowId && !superseded(r, base));
     // The merge queue tests a commit before the push to the branch starts its own run, which may skip jobs.
-    const queued = ran?.filter((r) => r.event === "merge_group");
+    // A failure on the branch itself has to look at both, so it stays unknown.
+    const queued = preferNewFailure ? [] : ran?.filter((r) => r.event === "merge_group");
     const run = unique(queued?.length ? queued : ran);
     if (!run || head.some((r) => r.id === run.id)) continue;
     const previous = await execution(session, cache, run, entry, baseSha);
