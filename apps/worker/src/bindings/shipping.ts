@@ -532,7 +532,7 @@ export function shipping({
       const reason = before?.endReason?.split(":")[0];
       if (
         before?.status !== "failed" ||
-        (reason !== "base_clash" && reason !== "review_objected") ||
+        (reason !== "base_clash" && reason !== "head_moved" && reason !== "review_objected") ||
         // Bug work starts from the original clone.
         now?.workType === "bug" ||
         now?.workType !== before.workType ||
@@ -544,7 +544,7 @@ export function shipping({
       // A run may not go on with private sources that it never read itself.
       if (!change?.summary || change.summary.truncated || change.summary.labels.sensitive) return undefined;
       const { diffDigest, labels } = change.summary;
-      if (reason === "base_clash") return { diffDigest, labels };
+      if (reason !== "review_objected") return { diffDigest, labels };
       const review = await read.review(before.itemId, true);
       const reviewPass = item?.route.at(-2);
       if (
