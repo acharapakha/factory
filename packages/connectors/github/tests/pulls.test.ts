@@ -1830,7 +1830,6 @@ test("gh keeps unproven administration and hooks unknown and reports account pro
   assert.equal(access.repository_hooks, undefined);
   const facts = value(await h.host.liveFacts({ repo, effectClass: "open_pr", branch: "topic" }));
   assert.equal(facts.branch_protection.status, "unknown");
-  assert.equal(facts.integrations.status, "unknown");
   value(await h.host.openPr(create));
   const pr = value(await h.host.getPr(repo, 1));
   assert.equal(pr.authorship.status, "unknown");

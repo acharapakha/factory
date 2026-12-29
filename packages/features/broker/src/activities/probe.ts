@@ -480,7 +480,7 @@ async function checkDelivery(
 
   const { repo, branch, headRevision, baseBranch } = op.source;
   const read = await deps.host
-    .liveFacts({ repo, branch, baseBranch, headSha: headRevision, prNumber, effectClass: "merge", skipWorkflows: true })
+    .liveFacts({ repo, branch, baseBranch, headSha: headRevision, prNumber, effectClass: "merge" })
     .catch(() => null);
   // Another sweep helps only against what can be gone by then.
   if (!read?.ok) return !read || unreadForNow(read, []) ? "pending" : "needs_owner";
@@ -696,7 +696,7 @@ async function closeEndedPull(
   heads: ReadonlySet<string>,
 ): Promise<boolean> {
   const { repo, branch, prNumber } = target;
-  const read = await deps.host.liveFacts({ ...target, effectClass: "open_pr", skipWorkflows: true }).catch(() => null);
+  const read = await deps.host.liveFacts({ ...target, effectClass: "open_pr" }).catch(() => null);
   if (!read?.ok || read.value.pr_state.status === "unknown" || read.value.ref_state.status === "unknown") {
     console.warn("Could not read the pull request or branch for ended shipment cleanup.");
     return read !== null && !unreadForNow(read, ["pr_state", "ref_state"]);

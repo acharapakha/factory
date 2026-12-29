@@ -22,10 +22,8 @@ import type {
   IdentityCheck,
   InvocationRow,
   LiveFacts,
-  TriggeredPath,
 } from "@acharapakha/factory-domain/policy";
 import type {
-  AudienceFact,
   CheckEntry,
   ChecksSummary,
   CodeHost,
@@ -42,7 +40,6 @@ import type {
   PrReceipt,
   PushReceipt,
   RenderedBody,
-  TriggeredWorkflowJob,
 } from "@acharapakha/factory-ports/code-host";
 
 import type { PublishedChange } from "./published.ts";
@@ -94,8 +91,6 @@ export interface BrokerDependencies {
   host: BrokerHost;
   connectorInstanceId: string;
   repositories: readonly CodeHostRepo[];
-  audience(fact: Extract<AudienceFact, { status: "known" }>): "project" | "wider" | "unknown";
-  runner(job: TriggeredWorkflowJob): TriggeredPath;
 }
 
 /** Resolved from the checked change and the configured destination for this proposal. */

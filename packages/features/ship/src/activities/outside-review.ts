@@ -39,7 +39,6 @@ export async function outsideReview(
     headSha: headRevision,
     effectClass: "merge",
     prNumber,
-    skipWorkflows: true,
     ...(requiredChecks === undefined ? {} : { requiredChecks }),
   });
   if (!live.ok || live.value.base_ref.status !== "known" || baseMoved(live.value, baseRevision)) return "go_on";

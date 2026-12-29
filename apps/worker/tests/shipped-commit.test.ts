@@ -242,7 +242,7 @@ function mirrorOf(t: TestContext) {
   const make = (subject: string, parent?: string, tree = git("mktree")) =>
     git("commit-tree", tree, "-m", subject, ...(parent ? ["-p", parent] : []));
   const base = make("Base");
-  return { root, journal, base, make, treeOf, mirror };
+  return { root, journal, base, make, treeOf, mirror, run };
 }
 
 // A return chooses the exact journal to resume. A later owner return changes that start but keeps the last push as
@@ -814,13 +814,27 @@ test("a program's approval covers the owner's words on its card and none after i
 
 // Even a publication planned earlier must go through the gate and the desk before the first push.
 test("only the clean commit gets a push from the publication rule", (t) => {
-  const { root, journal, base, make, treeOf, mirror } = mirrorOf(t);
+  const { root, journal, base, make, treeOf, mirror, run } = mirrorOf(t);
   const path = ["", "home", "fixture-person", "notes"].join("/");
   const clean = treeOf("test.ts", "clean");
+  const files: Record<string, string> = {};
+  const critical = [
+    [".github/workflows/build.yml", "on: push\njobs: { build: { runs-on: self-hosted, steps: [{ run: build }] } }"],
+    [".github/actions/build/action.yml", "name: Build"],
+    [".github/workflows/broken.yml", "jobs: ["],
+  ] as const;
   const heads = [
     make("Change", base, clean),
     make("Change", base, treeOf("test.ts", path)),
     make(`Change\n\nSee ${path}`, base, clean),
+    ...critical.map(([file, text]) => {
+      run("", "read-tree", base);
+      const blob = run(text, "hash-object", "-w", "--stdin");
+      run("", "update-index", "--add", "--cacheinfo", "100644", blob, file);
+      const sha = make("Change", base, run("", "write-tree"));
+      files[sha] = file;
+      return sha;
+    }),
   ];
   const repository = join(root, "repository.git");
   cpSync(mirror, repository, { recursive: true });
@@ -831,7 +845,7 @@ test("only the clean commit gets a push from the publication rule", (t) => {
     itemId: "item",
     assignmentId: "writer",
   };
-  runWriter({ root, journal, base, proof, heads }, PUBLICATION, MEMORY);
+  runWriter({ root, journal, base, proof: { ...proof, files }, heads }, PUBLICATION, MEMORY);
 });
 
 const MEMORY = `
@@ -862,6 +876,7 @@ const MEMORY = `
     const workTypes = [{definition: {typeId: "work", edges: []}, mergePolicy: "ship_gate"}];
     const worker = shipping({...options, workTypes, service, home: ["", "home", "fixture-person"].join("/")});
     const intake = await read.intake();
+    intake.ticket.identifier = "original-request";
     intake.ticket.objective.text = "Ticket:\\n" + JSON.stringify({description: {text: "Change"}});
     read.intake = async () => intake;
     read.item = async () => ({status: "running", workType: "work", route: [writer, {...scope, stageId: "ship"}]});
@@ -892,9 +907,10 @@ const PUBLICATION = `
   for (head of heads) {
     read.effect = async () => null;
     const request = { ...scope, projectId, stageId: "ship", requestId: head };
+    const file = proof.files[head];
     const summary = {repository: "repo", baseRevision: base, headRevision: head, diffRef: "diff",
       diffDigest: digest(head), labels, truncated: false, commitCount: 1,
-      files: ["source.ts","test.ts"].map(path => ({path, status: "added", additions: 1, deletions: 0, binary: false}))};
+      files: (file ? [file] : ["source.ts","test.ts"]).map(path => ({path, status: "added", additions: 1, deletions: 0, binary: false}))};
     read.changeSummary = async () => summary;
     const plan = await gate["gate.planPublication.v1"](request);
     const source = await worker.source(request, read);
@@ -908,7 +924,7 @@ const PUBLICATION = `
       access: (request, decision) => worker.access(request, decision, read),
     };
     const broker = brokerActivities({host, repositories: [repo], connectorInstanceId: "host", clock: {now: Date.now},
-      store: {transaction: (_, work) => work(tx)}, audience: () => "unknown"});
+      store: {transaction: (_, work) => work(tx)}});
     const {operationId} = await broker["effect.propose.v1"](proposal);
     const {bindingDigest, steps} = tx.operation;
     read.effect = async () => ({proposal, state: "planned", bindingDigest, body: tx.operation, steps: steps.map(s => s.facts)});
@@ -924,9 +940,12 @@ const PUBLICATION = `
       stepId: "push", dispatchAttemptId: "attempt", approval: {approvalId: approvalScope.approvalId,
         stepScopeDigest: approvalScope.steps[0].stepScopeDigest}});
     assert.equal(push.receiptState, head === heads[0] ? "observed" : "denied");
-    results.push([plan.variant, stored.state.tag, mark.hits.filter(h => h.rule === "private_text").flatMap(h => h.subjects)]);
+    const reasons = mark.hits.flatMap(hit => hit.rule === "private_text" ? hit.subjects : [hit.rule]);
+    results.push([plan.variant, stored.state.tag, reasons]);
   }
   assert.deepEqual(pushes, [heads[0]]);
   assert.deepEqual(results, [["planned", "approved", []], ["not_now", "pending", ["Private path in file: source.ts"]],
-    ["not_now", "pending", ["Private path in commit message: " + heads[2]]]]);
+    ["not_now", "pending", ["Private path in commit message: " + heads[2]]],
+    ["not_now", "pending", ["outside_effect"]], ["not_now", "pending", ["outside_effect"]],
+    ["not_now", "pending", ["unreadable"]]]);
 `;

@@ -8,7 +8,6 @@ import {
   type CheckEntry,
   type ChecksOverallStatus,
   type ChecksSummary,
-  CODE_HOST_REACH_FACTS,
   type CodeHost,
   type CodeHostDestination,
   type CodeHostEffectDeclaration,
@@ -241,14 +240,14 @@ function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown
 }
 
 function buildManifest(fault?: FaultyConnectorName): readonly CodeHostEffectDeclaration[] {
-  const trigger = { probe: "workflow_triggers_for_ref", on_unknown: "project_active" } as const;
+  const trigger = { probe: "workflow_triggers_for_ref", on_unknown: "outside" } as const;
   return [
     {
       effectClass: "git_push",
-      reach_floor: "project_inert",
+      reach_floor: "outside",
       shipping: false,
       caller_controlled: [],
-      live_facts: [...CODE_HOST_REACH_FACTS],
+      live_facts: [],
       triggers_executor: { ...trigger },
       probe: "ref_equals_sha",
       absenceAuthoritativeAfter: "never",
@@ -256,10 +255,10 @@ function buildManifest(fault?: FaultyConnectorName): readonly CodeHostEffectDecl
     },
     {
       effectClass: "open_pr",
-      reach_floor: "project_inert",
+      reach_floor: "outside",
       shipping: false,
       caller_controlled: [],
-      live_facts: [...CODE_HOST_REACH_FACTS],
+      live_facts: [],
       triggers_executor: { ...trigger },
       probe: "pr_exists_matching",
       absenceAuthoritativeAfter: "never",
@@ -267,10 +266,10 @@ function buildManifest(fault?: FaultyConnectorName): readonly CodeHostEffectDecl
     },
     {
       effectClass: "update_pr",
-      reach_floor: "project_inert",
+      reach_floor: "outside",
       shipping: false,
       caller_controlled: [],
-      live_facts: [...CODE_HOST_REACH_FACTS],
+      live_facts: [],
       triggers_executor: { ...trigger },
       probe: "pr_matches_digest",
       absenceAuthoritativeAfter: "never",
@@ -278,10 +277,10 @@ function buildManifest(fault?: FaultyConnectorName): readonly CodeHostEffectDecl
     },
     {
       effectClass: "merge",
-      reach_floor: "project_active",
+      reach_floor: "outside",
       shipping: true,
       caller_controlled: [],
-      live_facts: [...CODE_HOST_REACH_FACTS],
+      live_facts: [],
       triggers_executor: { ...trigger },
       probe: "pr_merged_at_sha",
       absenceAuthoritativeAfter: "never",
@@ -449,9 +448,6 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
           ownerType: "Organization",
           defaultBranch: repo.defaultBranch,
         },
-        audience: { status: "known", members: [], teams: [], appInstallations: [] },
-        triggers_executor: { status: "known", triggeredJobs: [] },
-        integrations: { status: "known", webhooks: [], appInstallations: [] },
         ref_state:
           refSha !== undefined
             ? { status: "known", state: "present", sha: refSha }

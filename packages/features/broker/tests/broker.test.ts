@@ -10,13 +10,7 @@ import {
 } from "@acharapakha/factory-ports/code-host";
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { MockActivityEnvironment } from "@temporalio/testing";
-import {
-  brokerActivities,
-  closeForJoin,
-  readFailedMerge,
-  readShipment,
-  recoverShipment,
-} from "../src/activities/index.ts";
+import { closeForJoin, readFailedMerge, readShipment, recoverShipment } from "../src/activities/index.ts";
 import { readChange } from "../src/api/index.ts";
 import { base, fixture, head, merged, old } from "./fakes.ts";
 
@@ -233,45 +227,31 @@ test("proposal replay refreshes only the planned facts and rejects conflicting k
   assert.equal(f.reads.length, 6);
 });
 
-// A caller's local classification cannot hide a workflow, a stale runner or a forwarding hook.
-test("active reach and human approval cover listeners as well as direct execution", async () => {
-  const job = { source: "pushed", workflowPath: "build", jobId: "job", event: "push", runsOn: ["linux"] } as const;
-  for (const path of ["unlisted", "stale", "forwarder", "listener", "unreadable"]) {
-    const f = fixture();
-    const files = path === "listener" ? [{ path: "deploy.yml", name: "Deploy" }] : [];
-    const listeners = { files, digest: digest(files), incomplete: path === "unreadable" };
-    f.remote.facts.triggers_executor = { status: "known", triggeredJobs: [job], listeners };
-    if (path === "forwarder")
-      f.remote.facts.integrations = {
-        status: "known",
-        appInstallations: [],
-        webhooks: [{ scope: "org", id: "hook", active: true, events: ["push"] }],
-      };
-    const api = brokerActivities({
-      ...f.deps,
-      runner: () => ({ listedRunner: path !== "unlisted", probeCurrent: path !== "stale", destinationsInside: true }),
-    });
-    const receipt = await api["effect.propose.v1"](f.proposal);
-    assert.deepEqual(receipt.permittedNextSteps, ["assess_gate"]);
-    assert.equal(f.store.op.steps[0]?.destination.reach, "project_active");
-    assert.equal(f.store.op.steps[0]?.decision.approval, "action");
-    assert.equal((await api["effect.dispatch.v1"](f.request())).receiptState, "denied");
-    assert.equal(f.sends.length, 0);
+test("a local classification by the caller never narrows the repository's reach", async () => {
+  const f = fixture();
+  const receipt = await f.propose();
+  assert.deepEqual(receipt.permittedNextSteps, ["assess_gate"]);
+  for (const { destination, facts } of f.store.op.steps) {
+    assert.equal(destination.reach, "outside");
+    assert.equal(destination.triggersExecutor, "unknown");
+    assert.equal(facts.audience, digest(["outside", "connector", "org", "repo"]));
   }
+  assert.equal((await f.dispatch(f.request())).receiptState, "denied");
+  assert.equal(f.sends.length, 0);
 });
 
 // A failed final read cannot reuse an earlier, less restrictive decision.
-test("timeout and connector failure both raise reach and prevent sending", async () => {
+test("timeout and connector failure both prevent sending", async () => {
   for (const timeout of [false, true]) {
     const f = fixture();
     await f.ready();
-    assert.equal(f.store.op.steps[0]?.destination.reach, "project_inert");
+    assert.equal(f.store.op.steps[0]?.destination.reach, "outside");
     f.host.liveFacts = async () => {
       if (timeout) throw new Error("timeout");
       return { ok: false, error: { kind: "unavailable", retryable: true, statusCode: null, reason: "offline" } };
     };
     assert.equal((await f.dispatch(f.request())).receiptState, "proposed");
-    assert.equal(f.store.op.attempts.at(-1)?.snapshot?.destination.reach, "project_active");
+    assert.equal(f.store.op.attempts.at(-1)?.snapshot?.destination.reach, "outside");
     assert.equal(f.sends.length, 0);
   }
 });
@@ -401,9 +381,9 @@ test("no PR before a verified push and no dispatch for a foreign item", async ()
   assert.equal(f.sends.length, 0);
 });
 
-// The owner reviewed specific bytes, recipients, provenance and revisions.
+// The owner reviewed specific bytes, repository, provenance and revisions.
 test("drift voids the decision and records the notification without a send", async () => {
-  for (const field of ["body", "target", "audience", "provenance", "remote", "default", "ancestry", "binding"]) {
+  for (const field of ["body", "target", "repository", "provenance", "remote", "default", "ancestry", "binding"]) {
     const f = fixture();
     await f.ready();
     const { source, grant } = f.store;
@@ -411,13 +391,7 @@ test("drift voids the decision and records the notification without a send", asy
     if (field === "body") source.body = "Changed";
     if (field === "target") source.headRevision = old;
     if (field === "provenance") source.provenanceDigest = digest("other");
-    if (field === "audience")
-      f.remote.facts.audience = {
-        status: "known",
-        members: [{ accountId: "new", role: "read", affiliation: "outside" }],
-        appInstallations: [],
-        teams: [],
-      };
+    if (field === "repository") source.repo = { ...source.repo, name: "other" };
     if (field === "remote") f.remote.ref = old;
     if (field === "default")
       f.remote.facts.repo_visibility = {
@@ -1010,20 +984,13 @@ for (const [reason, attempts] of [
 }
 
 // A failure at the same time as a change of authority cannot stand in for the reason the merge stopped.
-for (const change of ["audience", "approval", "source", "access", "policy", "head"] as const) {
+for (const change of ["approval", "source", "access", "policy", "head"] as const) {
   test(`a late red check cannot explain a refusal after a change of ${change}`, async () => {
     const f = await atMerge();
     const ask = mergeAsker(f);
     assert.deepEqual(await ask(0, "failed"), red);
     f.host.mergePr = async () => {
       f.remote.ci = "failed";
-      if (change === "audience")
-        f.remote.facts.repo_visibility = {
-          status: "known",
-          visibility: "public",
-          ownerType: "Organization",
-          defaultBranch: "main",
-        };
       if (change === "approval" && f.store.grant) f.store.grant.bindingDigest = digest("changed");
       if (change === "source") f.store.source.body = "Changed";
       if (change === "access") f.store.access.revocationClear = false;
@@ -1167,7 +1134,7 @@ const unknown = { status: "unknown", reason: "upstream_error" } as const;
 // A busy host says nothing about the target. Taking that for a change would void an approval the owner has given.
 test("a step whose facts can't be read waits under its approval", async () => {
   for (const step of ["push", "pr", "merge"]) {
-    const facts = ["repo_visibility", "ref_state", "headIncludesBase", "audience", "integrations", "triggers_executor"];
+    const facts = ["repo_visibility", "ref_state", "headIncludesBase"];
     if (step === "merge") facts.push("pr_state", "checks_on_head");
     for (const fact of ["error", "exception", ...facts]) {
       const f = fixture();
@@ -1233,7 +1200,7 @@ test("a known change voids at once, whatever else can't be read", async () => {
       draft: { draft: true },
       closed: { state: "closed" as const },
     }[change];
-    Object.assign(f.remote.facts, { checks_on_head: unknown, ref_state: unknown, audience: unknown });
+    Object.assign(f.remote.facts, { checks_on_head: unknown, ref_state: unknown });
     f.remote.facts.pr_state = { status: "known", pr: { ...pr, ...more } };
     assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied", change);
     assert.equal(f.store.grant?.state.tag, "voided", change);
@@ -1250,7 +1217,7 @@ test("a proposal that can't read the host just now changes nothing", async () =>
   const before = structuredClone(f.store.op);
   const { liveFacts } = f.host;
   const late = { code: "host_unreadable", nonRetryable: true };
-  for (const fact of ["repo_visibility", "audience", "integrations", "triggers_executor", "ref_state", "pr_state"]) {
+  for (const fact of ["repo_visibility", "ref_state", "pr_state"]) {
     Object.assign(f.remote.facts, { [fact]: unknown });
     await assert.rejects(f.propose(), late, fact);
     f.remote.facts = {};
@@ -1264,16 +1231,6 @@ test("a proposal that can't read the host just now changes nothing", async () =>
   assert.equal(f.store.grant?.state.tag, "approved");
   await f.propose();
   await f.send("push");
-});
-
-// The owner approved with these facts unknown. As long as that stays so, nothing has changed.
-test("a fact that was unknown at the approval doesn't hold the step back", async () => {
-  const f = fixture();
-  f.remote.facts.audience = { status: "unknown", reason: "app_installations_unenumerable" };
-  await f.ready();
-  await f.send("push");
-  f.remote.facts.audience = unknown;
-  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "proposed");
 });
 
 // Something can go wrong or register between the final check and the write. Most refusals still have to be final.
@@ -1403,19 +1360,6 @@ test("wrong-head CI refuses merge and a moved branch or edited PR voids approval
   }
 });
 
-// A refresh must not replace the target or audience already reviewed under a still-live decision.
-test("refreshing planned facts leaves the old approval immutable and voids it on drift", async () => {
-  const f = fixture();
-  await f.ready();
-  const original = structuredClone(f.store.grant?.state.scope);
-  f.remote.facts.audience = { status: "unknown", reason: "missing_permission" };
-  await f.propose();
-  assert.equal((await f.dispatch(f.request())).receiptState, "denied");
-  assert.deepEqual(f.store.grant?.state.scope, original);
-  assert.equal(f.store.grant?.state.tag, "voided");
-  assert.equal(f.sends.length, 0);
-});
-
 // An update can word the text anew. What the owner approved still goes out as it was, and new words need a new approval.
 test("an approved item keeps its text when the wording changes, and a new proposal voids the approval", async () => {
   const f = fixture();
@@ -1480,14 +1424,6 @@ test("a valid digest for a different audience cannot substitute for the planned 
   assert.equal((await f.dispatch(f.request())).receiptState, "denied");
   assert.equal(f.store.op.attempts.at(-1)?.reason, "scope_mismatch");
   assert.equal(f.sends.length, 0);
-});
-
-// A connector can serve multiple projects, so its allowlist alone cannot prove containment.
-test("unknown project membership raises reach to outside", async () => {
-  const f = fixture();
-  f.store.source.destination = "unknown";
-  await f.propose();
-  assert.ok(f.store.op.steps.every((s) => s.destination.reach === "outside"));
 });
 
 for (const step of ["push", "pr", "merge"]) {

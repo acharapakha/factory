@@ -96,9 +96,7 @@ export async function repairFailure(
   if (checks.overall !== "failed") return "evidence_changed" as const;
   const baseSha = await host.firstParent?.(repo, headSha);
   if (!baseSha) return null;
-  const facts = await host
-    .liveFacts({ repo, branch: repository.baseRef, effectClass: "merge", skipWorkflows: true })
-    .catch(() => null);
+  const facts = await host.liveFacts({ repo, branch: repository.baseRef, effectClass: "merge" }).catch(() => null);
   const visibility = facts?.ok ? facts.value.repo_visibility : undefined;
   const provenanceId = digest(["check", target]);
   const evidence = await readCheckLog(host, {

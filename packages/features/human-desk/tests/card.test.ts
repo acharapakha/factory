@@ -63,7 +63,7 @@ function card(actions: string[], openPr: number | null, effectClass: string, cri
     steps: steps.map((facts) => ({
       action: facts.action,
       facts,
-      live: { triggers_executor: { status: "known", triggeredJobs: [] } },
+      live: {},
       ...(facts.stepId === "pr" && { rendered: { ...rendered, digest: text } }),
     })),
   };
@@ -150,7 +150,8 @@ test("a merge shows only its own step and checks and quotes only proved text", (
   assert.match(view.text, /^You decide .*\nmerge .*pull request #7/);
   assert.ok(view.text.includes(`1. Merge pull request #7 into "main" at ${baseRevision}`));
   assert.match(view.text, /Checks now: no result yet/);
-  assert.match(view.text, /The merge: none/);
+  assert.match(view.text, /outside the project/);
+  assert.doesNotMatch(view.text, /Jobs each step|The merge:/);
   assert.match(view.text, /Message.*work\.ts/s);
   assert.match(view.text, /text stands on the pull request/);
   assert.doesNotMatch(view.title + view.text, /Unproved|Never display|push|2\. /i);

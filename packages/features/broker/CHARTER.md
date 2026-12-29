@@ -21,8 +21,9 @@ api:
 
 # feature-broker (feature)
 
-The broker binds a shipping proposal to the repository, revisions, rendered text and audience
-the owner will review. Each write spends one approved step.
+The broker binds a shipping proposal to the repository, exact revisions and rendered text.
+Every repository counts as outside the project for delivery.
+Each write spends one approved step.
 A publication ends when the push and pull request are verified, and `readPublication(body)` gives their proof.
 A separate merge needs its own approval and checks the live pull request against the published number, head, base and text.
 
@@ -49,7 +50,7 @@ waits for, after a failed check also until when. It reads the broker's own calls
 
 - `effect.propose.v1` records a plan and refreshes facts while planned. Only gate assessment may follow.
 - `effect.dispatch.v1` sends heartbeats while it checks one approved step, commits its reservation and calls the host.
-  When a required queue will test the pushed head, the broker accepts a newer target that contains the approved base and still checks the branch lease, pull request identity and workflow definitions.
+  When a required queue will test the pushed head, the broker accepts a newer target that contains the approved base and still checks the branch lease and pull request identity.
   A push whose approved lease and head are the same can succeed by reading that exact branch and commit without writing.
 - `effect.probe.v1` checks the recorded target. A matching observation verifies a reported success.
 - `effect.reconcile.v1` verifies an uncertain call using the broker's own matching probe evidence.
@@ -107,20 +108,26 @@ Once the time stored with the item, `ciWaitUntil`, is over, nothing is sent. Tha
 use is released and the step is `proposed`. The connector's own last look comes after that and may take two minutes. A merge that is seen to be done is
 adopted all the same, whatever the time or the checks say, and whatever became of the settings, the readers or the right to merge: nothing is sent
 for it, and a probe proves it.
-A fact that can't be read says nothing about the target. The step is then `proposed` with `host_unreadable`, whatever
-its action, and the approval stays. A known change of the target voids it at once, whatever else can't be read.
-The approval also falls when a step could start a direct job missing from a known list or when a workflow listening
-for those runs changes. The broker compares the full lists even if the card only had room for part of them.
-A missing target branch voids the approval with `base_moved`. A different target commit does the same at a push or a direct merge.
-Once the operation's own push is verified, it can open or update its pull request even if the head lacks the new
-target commit. An update may also show the target commit read in the same look. After a move the planned and
-fresh workflow digests must both be present and equal, even when the jobs are unknown or the list is empty.
-The digest covers the workflow and local action directories on both the target and default branches.
-A default branch that changes while another target branch stays where it was is not compared.
-A script elsewhere on the target branch that a job calls can still change. A temporary read failure waits.
-Refreshing an older plan keeps its missing digest. That plan still works on the original base.
-The broker still checks the jobs and all other facts. Publication proof keeps the approved base. If the operation includes a merge, its refusal
-with `base_moved` lets `closeForJoin` record the base the live pull request shows.
+
+A fact that can't be read says nothing about the target.
+The step is then `proposed` with `host_unreadable`, whatever its action, and the approval stays.
+A known change of the target voids it at once, whatever else can't be read.
+
+The approval covers the repository even if its readers, integrations or upstream workflows change.
+The broker does not list them or predict which jobs will run.
+The gate still checks the change itself for critical workflow and action changes in the local copy.
+The broker verifies earlier records with their original binding, including the workflow facts and previous pull request digest.
+It can settle an earlier write but sends nothing new under that approval.
+Before the first reservation it returns `approval_withdrawn` so the gate can ask again.
+After shipping has begun it returns `approval_outdated` for a new write.
+
+A missing target branch voids the approval with `base_moved`.
+A different target commit does the same at a push or a direct merge unless a required queue permits the push.
+Once the operation's own push is verified, it can open or update its pull request even if the head lacks the new target commit.
+An update may also show the target commit read in the same look.
+Publication proof keeps the approved base.
+If the operation includes a merge, its refusal with `base_moved` lets `closeForJoin` record the base the live pull request shows.
+
 When the branch requires a merge queue, its rules require checks on the group, so the broker waits for GitHub
 to confirm that the pull request merged exactly the approved head into the approved branch, even if its tip moved.
 If the queue itself takes the change out for `failed_checks`, the checks of the commit that it tested (`groupHeadSha`) are read and
