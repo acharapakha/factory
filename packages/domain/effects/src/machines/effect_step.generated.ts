@@ -70,6 +70,8 @@ export type EffectStepTransitionId =
   | "reconciling.probe_present_matching.verified"
   | "observed.probe_present_matching.verified"
   | "proposed.queued_merge_verified.verified"
+  | "needs_owner.queued_merge_verified.verified"
+  | "denied.queued_merge_verified.verified"
   | "reconciling.probe_absent_authoritative.proposed"
   | "reconciling.probe_absent_authoritative.needs_owner"
   | "reconciling.probe_absent_nonauth_or_unavailable.reconciling"
@@ -170,6 +172,10 @@ export function effectStepStep(
         if (guard("absence_already_proved")) return { id: "needs_owner.round_absence_proved.abandoned", to: "abandoned" };
         return null;
       }
+      if (type === "queued_merge_verified") {
+        if (guard("absence_already_proved")) return { id: "needs_owner.queued_merge_verified.verified", to: "verified" };
+        return null;
+      }
       if (type === "owner_adopt") {
         return { id: "needs_owner.owner_adopt.verified", to: "verified" };
       }
@@ -215,6 +221,10 @@ export function effectStepStep(
       }
       return null;
     case "denied":
+      if (type === "queued_merge_verified") {
+        if (guard("absence_already_proved")) return { id: "denied.queued_merge_verified.verified", to: "verified" };
+        return null;
+      }
       if (type === "found_after_release") {
         return { id: "denied.found_after_release.needs_owner", to: "needs_owner" };
       }

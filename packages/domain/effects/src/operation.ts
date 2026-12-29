@@ -131,8 +131,8 @@ const guards = {
   owner_abandons: (_s: OperationPlan, e: OperationEvent) => e.type === "owner_resolved" && e.decision === "abandon",
   waiting_for_step: (s: OperationPlan) =>
     s.tag === "needs_owner" &&
-    s.waitingFor === "step_owner" &&
-    !s.steps.some(({ receipt }) => receipt.tag === "needs_owner"),
+    ((s.waitingFor === "step_owner" && !s.steps.some(({ receipt }) => receipt.tag === "needs_owner")) ||
+      (s.waitingFor === "denied" && s.steps.every(({ receipt }) => receipt.tag === "verified"))),
 } as const;
 
 const build: Builders<OperationPlan, OperationEvent, EffectsEffect, EffectOperationTransitionId> = {
@@ -313,7 +313,12 @@ function whileWaiting(
     const notify: EffectsEffect = { type: "notify_owner", operationKey: plan.operationKey, partial: updated.partial };
     return { plan: updated, effects: [notify], resolve: null };
   }
-  if ((event.type === "round_reconcile" || event.type === "round_absence_proved") && guards.waiting_for_step(updated))
+  if (
+    (event.type === "round_reconcile" ||
+      event.type === "round_absence_proved" ||
+      event.type === "queued_merge_verified") &&
+    guards.waiting_for_step(updated)
+  )
     return { plan: updated, effects: none, resolve: { type: "reconciliation_resumed" } };
   if (event.type !== "owner_adopt" && event.type !== "owner_retry" && event.type !== "owner_abandon")
     return { plan: updated, effects: none, resolve: null };

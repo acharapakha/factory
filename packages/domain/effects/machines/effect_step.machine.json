@@ -130,6 +130,18 @@
       "to": "verified"
     },
     {
+      "from": "needs_owner",
+      "event": "queued_merge_verified",
+      "to": "verified",
+      "guard": "absence_already_proved"
+    },
+    {
+      "from": "denied",
+      "event": "queued_merge_verified",
+      "to": "verified",
+      "guard": "absence_already_proved"
+    },
+    {
       "from": "reconciling",
       "event": "probe_absent_authoritative",
       "to": "proposed",
