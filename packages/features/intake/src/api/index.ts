@@ -283,11 +283,12 @@ export function buildWorkItemStart(
     const tasks = [];
     if (!gates.includes("ship_gate")) {
       const { choices } = project;
-      // Read-only research has no role choice yet. It always uses the project's own profile.
       const researching = primaryRole === "researcher";
-      const chain = researching ? undefined : choices?.bindings[primaryRole]?.chain;
+      const chosen = choices?.bindings[primaryRole]?.chain;
+      // Without models of this machine, research has no role choice. It then uses the project's own profile.
+      const chain = researching && !chosen?.length ? undefined : chosen;
       let selected = provider;
-      if (choices && !researching) {
+      if (choices && (chain || !researching)) {
         if (!chain?.length) return err(`one_profile:${primaryRole}`);
         for (const id of chain) {
           const profile = choices.profiles[id];

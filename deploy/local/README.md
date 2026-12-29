@@ -34,13 +34,13 @@ An Antigravity profile takes only a model whose name begins with `gemini-`. It n
 
 You can always change the lines `approvalCode`, `criticalPaths`, `reviewApproval` and `passthrough`, and the rest of the file while no ticket is open. Once a first ticket was started, `configuration` and `profileId` stay as they are, and no setting that protects can be taken out or made looser. Each change counts from the next start.
 
-### Automatic review by Codex
+### Which models do the work
 
-At each full start the factory checks whether Codex is installed and signed in with a ChatGPT plan. If the project's `provider` is `claude` and you have chosen no profiles or roles of your own, the factory adds Codex as a reviewer in the project file. An open ticket keeps its settings until it ends. A resume leaves the file alone. The factory never reads the address of the Codex login.
+At each full start the factory asks every installed and signed-in program (Claude, Codex, Antigravity) which models it offers. Each provider gives its best fitting model for writing, for reviews and for research. A provider without a model of its own for one of these is only used for it when no other provider has one. A model that would cost extra beyond your plan is never used. All providers are equal: each ticket draws up to two of them at random, the one with more of its plan left writes, and the other one reviews. With one provider, that one does both.
 
-If Codex signs out or reaches its limit, the next full start restores the previous kind of work. The factory adds the reviewer again when Codex is available.
+The start says which models it found and keeps them in `~/.factory/models.json`. A ticket that is open keeps the models it started with. If no program answers, the projects keep the models they had. The lines `provider`, `model` and `effort` of the project file count only until a program has answered once.
 
-To turn automatic review off, remove both roles under `project.bindings.{role}` and write `profiles: {}` and `workType: ticket_without_validation` in the project file. This works even while the reviewer is withdrawn.
+To choose for yourself, name the roles under `project.bindings.{role}` in the project file, for example `lead: { chain: [main] }`, and further models under `profiles`. The factory then uses exactly those.
 
 ### More than one project
 

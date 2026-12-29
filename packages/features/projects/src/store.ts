@@ -100,7 +100,7 @@ export class SetupStepFailed extends Error {
 export interface SetupInput {
   readonly attempt?: boolean;
   readonly places?: number;
-  readonly project: Parsed;
+  readonly project: Parsed & { readonly file?: Parsed };
   /** Whether the file switches helpers on. Like the other launch switches it isn't stored, but it decides the tools. */
   readonly helpers: boolean;
   readonly owner: ActorRef;
@@ -466,12 +466,18 @@ async function recordRelease(
   );
 }
 
-/** Each profile has one pool. Profiles of the same provider share the host login. */
+/**
+ * Each profile has one pool. Profiles of the same provider share the host login. The project's own profile always has
+ * one, which says how many agents the project may use, even if no role runs on it.
+ */
 async function planSlots({ project, machineId: hostId, places }: SetupInput, ctx: ProjectContext) {
   const changes = [];
   const main = await readCapacityPools(ctx, project.profileId);
   const totalSlots = places ?? main.find((pool) => pool.poolId === "main")?.totalSlots ?? 2;
-  for (const [profileId, { provider }] of Object.entries(project.storedProfiles)) {
+  for (const [profileId, { provider }] of Object.entries({
+    [project.profileId]: { provider: project.provider },
+    ...project.storedProfiles,
+  })) {
     const poolId = profileId === project.profileId ? "main" : `profile-${profileId}`;
     const providerAccountRef = provider === "claude" ? "host-login" : `${provider}-host-login`;
     const binding = { poolId, hostId, profileId, provider, providerAccountRef };
@@ -518,7 +524,9 @@ async function openWork({ project, owner }: SetupInput, { repositories }: SetupH
   return scope.ok && (await hasOpenItems(scope.value)) ? scope.value : undefined;
 }
 
-export function fileIdentity(project: Parsed) {
+/** What the file itself says. The models of this machine can change without it. */
+export function fileIdentity(given: Parsed & { readonly file?: Parsed }) {
+  const project = given.file ?? given;
   const { provider, profileId, workType, allowedTeamIds, configuration, merge } = project;
   const setup: ProjectSetup = { provider, profileId, workType, allowedTeamIds, configuration };
   const fileDigest = (settings: Parsed["settings"]) =>
@@ -544,7 +552,7 @@ async function runSteps(
   // The owner must always reach an open ticket. So what is new here is only judged once none is open.
   const busy = await openWork(input, host);
   const profile = busy ? undefined : check(input);
-  let file = fileDigest(project.settings);
+  let file = fileDigest((project.file ?? project).settings);
   // Leave open tickets of an earlier setup alone. The next idle setup can record that the file made no choice.
   if (busy && earlier && (await readProjectSetup(busy))?.digest === earlier) file = earlier;
   const loosened = profile && (await loosenedSetting(input, host));
