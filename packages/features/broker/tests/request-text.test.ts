@@ -110,7 +110,8 @@ test("the last commit’s sections lead the pull request in writer order", () =>
     "",
     "```mermaid",
     "flowchart LR",
-    "  Writer --> Broker",
+    '  Writer["request-text.ts"] -.yes.-> Broker["execute.ts"]',
+    '  Broker --> Report["1.5 links"]',
     "```",
   ].join("\n");
   const { body } = pullRequestText(
@@ -129,6 +130,8 @@ test("section text is inert and diagrams with active markup become plain code", 
     "A[https://example.test]",
     'A@{ img: "/image" }',
     "sequenceDiagram\nparticipant A\nlink A: Details @ /details",
+    'sequenceDiagram\nparticipant A\nlinks A: {"Details": "/details"}',
+    'A["`[Details](/details)`"]',
     "%%{init: {}}%%",
     "A[<b>Label</b>]",
   ]) {

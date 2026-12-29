@@ -107,7 +107,8 @@ const HEADING = /^## +\S/m;
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 // Mermaid supports Markdown labels, entity escapes and its own link and image syntax.
 const UNSAFE_DIAGRAM =
-  /\b(?:click|links?)\b|%%\{|<[/!?a-z]|\]\s*[([]|&(?:#|[a-z]+;)|#(?:\d+|[a-z]+);|\b(?:href|img|src)\s*[:(]/i;
+  /\bclick\b|:\/\/|\b(?:www\.|mailto:)\S|%%\{|<[/!?a-z]|\]\s*[([]|&(?:#|[a-z]+;)|#(?:\d+|[a-z]+);|\b(?:href|img|src)\s*[:(]/i;
+const SEQUENCE_LINK = /(?:^|;)[ \t]*links?[ \t]+[^:\n]+:/im;
 
 function sectionProse(lines: string[]) {
   let indent = "";
@@ -183,8 +184,8 @@ function sectionParts(body: string) {
       const safe =
         closed &&
         fence[2]?.trim() === "mermaid" &&
-        !LINK.test(diagram) &&
         !UNSAFE_DIAGRAM.test(diagram) &&
+        !SEQUENCE_LINK.test(diagram) &&
         !diagram.includes(WITHHELD);
       rendered = `${marker}${safe ? "mermaid" : "text"}\n${diagram}\n${marker}`;
     } else {
