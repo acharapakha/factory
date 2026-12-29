@@ -221,3 +221,24 @@ test("a refusal of the profile that research runs on leaves the next ticket its 
   assert.deepEqual(events, ["minute", "queue", ...submitted, ...end]);
   assert.deepEqual(lines, [refused(first, "profile_not_checked"), started("EX-2")]);
 });
+
+test("labels start research and retro, override a Plan title, and skip a conflict", async (t) => {
+  const { events, lines } = await run(t, "labeled", [first], true);
+  assert.deepEqual(events, ["minute", "queue", "submit EX-1 research", "submit EX-2 retro", ...end]);
+  assert.deepEqual(lines, [
+    "Ticket EX-3 cannot start automatically because its labels select different kinds of work.",
+    started("EX-1"),
+    started("EX-2"),
+  ]);
+});
+
+test("the queue distinguishes conflicting and disallowed labels from an allowed label", async (t) => {
+  const { events } = await run(t, "queue-labels", [first], true);
+  assert.deepEqual(events, ["queue", "queue response 200 cd-", ...end]);
+});
+
+test("a refusal specific to a labeled kind leaves the next ticket its place", async (t) => {
+  const { events, lines } = await run(t, "label-unchecked", [first], true);
+  assert.deepEqual(events, ["minute", "queue", "submit EX-1 retro", "submit EX-2 ticket_without_validation", ...end]);
+  assert.deepEqual(lines, [refused(first, "profile_not_checked"), started("EX-2")]);
+});

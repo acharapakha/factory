@@ -25,7 +25,7 @@ async function boardQueue(
   t: TestContext,
   work: string,
   tickets: readonly object[],
-  { complete = true, asking = false } = {},
+  { complete = true, asking = false, refusalCodes = "" } = {},
 ) {
   const child = spawn(
     process.execPath,
@@ -33,14 +33,17 @@ async function boardQueue(
       "--input-type=module",
       "--eval",
       `
-    import { OperationProblem, startHttp } from "./src/bindings/http.ts";
+    import { JsonWithHeaders, OperationProblem, startHttp } from "./src/bindings/http.ts";
     import { startStandIn } from "./tests/stand-in/server.ts";
     const list = { tickets: JSON.parse(process.env.TICKETS), complete: process.env.COMPLETE === "true",
       backlog: { count: 0, complete: true } };
     const { baseUrl } = await startStandIn({ startHttp, OperationProblem }, {
       scenario: process.env.WORK,
-      queue: () => ({ projectId: "proj-1", source: "tracker", asking: process.env.ASKING === "true",
-        answer: { at: new Date().toISOString(), list } }),
+      queue: () => {
+        const body = { projectId: "proj-1", source: "tracker", asking: process.env.ASKING === "true",
+          answer: { at: new Date().toISOString(), list } };
+        return process.env.REFUSALS ? new JsonWithHeaders(body, { "Factory-Ticket-Label-Refusals": process.env.REFUSALS }) : body;
+      },
     });
     // The test process is gone, however it ended.
     process.on("disconnect", () => process.exit());
@@ -49,7 +52,13 @@ async function boardQueue(
     ],
     {
       cwd: new URL("../../api/", import.meta.url),
-      env: { WORK: work, TICKETS: JSON.stringify(tickets), COMPLETE: String(complete), ASKING: String(asking) },
+      env: {
+        WORK: work,
+        TICKETS: JSON.stringify(tickets),
+        COMPLETE: String(complete),
+        ASKING: String(asking),
+        REFUSALS: refusalCodes,
+      },
       stdio: ["ignore", "ignore", "inherit", "ipc"],
     },
   );
@@ -72,6 +81,20 @@ const ticket = (number: number, state = "unstarted") => ({
   createdAt: "2026-01-02T03:04:05.000Z",
   ready: true,
   dependsOn: [],
+});
+
+test("queue shows each label refusal beside its ticket and leaves allowed tickets ready", async (t) => {
+  const text = await boardQueue(t, "all-ended", [ticket(1), ticket(2), ticket(3)], { refusalCodes: "cd-" });
+  assert.match(text, /\nReady: 1\n {2}EX-3:/);
+  assert.match(
+    text,
+    /\nCannot start automatically: 2\n {2}EX-1:[^\n]*\n[^\n]*\n {4}Its labels select different kinds of work\./,
+  );
+  assert.match(
+    text,
+    /\n {2}EX-2:[^\n]*\n[^\n]*\n {4}Its label selects a kind of work this project cannot start automatically\./,
+  );
+  assert.match(text, /\nWaiting for other tickets: None\n/);
 });
 
 // Why: the owner picks the next ticket from this. A cut list or an unknown dependency must be plain to see, and a title

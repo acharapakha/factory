@@ -43,8 +43,26 @@ if (mode === "blocked") tickets = [queued("EX-1", 1, true), queued("EX-2", 3)];
 if (mode === "nothing" || mode === "slow") tickets = [];
 // The plan modes: one title asks for a plan, and one only mentions it.
 const planned = mode?.startsWith("plan") === true;
-const titleOf = (key: string) => (!planned ? "Secret title" : key === "EX-1" ? "Plan: Secret" : "A plan: Secret");
-tickets = tickets.map((ticket) => ({ ...ticket, title: titleOf(ticket.key) }));
+const labeled = mode === "labeled";
+const refusedLabel = mode === "label-unchecked";
+const queueLabels = mode === "queue-labels";
+if (queueLabels)
+  tickets = [
+    { ...queued("EX-1", 1), labels: ["research", "retro", "Secret"] },
+    { ...queued("EX-2", 2), labels: ["ticket_without_validation"] },
+    { ...queued("EX-3", 3), labels: ["research"] },
+  ];
+const titleOf = (key: string) => {
+  if ((planned && key === "EX-1") || (labeled && key === "EX-2")) return "Plan: Secret";
+  return planned ? "A plan: Secret" : "Secret title";
+};
+if (labeled) tickets.push({ ...queued("EX-3", 1), labels: ["research", "ticket_without_validation", "Secret"] });
+tickets = tickets.map((ticket) => ({
+  ...ticket,
+  title: titleOf(ticket.key),
+  ...(labeled && ticket.key !== "EX-3" && { labels: [ticket.key === "EX-1" ? "research" : "retro"] }),
+  ...(refusedLabel && ticket.key === "EX-1" && { labels: ["retro"] }),
+}));
 
 const admission = {
   mode: "auto" as "auto" | "manual",
@@ -113,7 +131,7 @@ mock.module("@acharapakha/factory-platform-db", {
       setup: {
         provider: "claude",
         profileId: "profile",
-        workType: "ticket_without_validation",
+        workType: queueLabels ? "ticket_with_review" : "ticket_without_validation",
         allowedTeamIds: [teamId],
         configuration: { connectors: [{ port: "work-source", connector, connectorInstanceId }] },
       },
@@ -130,8 +148,11 @@ mock.module("@acharapakha/factory-platform-db", {
       const { sourceObjectId, ticket, setupDigest, releaseId } = source;
       const { identifier } = ticket;
       submitted.resolve();
-      record(planned ? `submit ${identifier} ${source.workType}` : `submit ${identifier}`);
-      if (mode === "plan-unchecked" && source.workType === "research")
+      record(planned || labeled || refusedLabel ? `submit ${identifier} ${source.workType}` : `submit ${identifier}`);
+      if (
+        (mode === "plan-unchecked" && source.workType === "research") ||
+        (refusedLabel && source.workType === "retro")
+      )
         return { variant: "refused", reason: "profile_not_checked:profile" };
       const refused = delivered
         ? [identifier]
@@ -263,7 +284,13 @@ async function switchOn(baseUrl: string) {
 }
 
 async function play(baseUrl: string) {
-  if (mode === "switched") {
+  if (queueLabels) {
+    const response = await fetch(`${baseUrl}/v1/projects/${first}/tickets`, {
+      headers: { Authorization: "Bearer synthetic-owner" },
+    });
+    record(`queue response ${response.status} ${response.headers.get("Factory-Ticket-Label-Refusals")}`);
+    await response.body?.cancel();
+  } else if (mode === "switched") {
     Object.assign(admission, { mode: "manual" });
     await minutes(1);
     await switchOn(baseUrl);

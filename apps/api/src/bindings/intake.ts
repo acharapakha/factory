@@ -15,6 +15,7 @@ import type { Digest } from "@acharapakha/factory-contracts/digest";
 import {
   buildWorkItemStart,
   chooseWorkType,
+  isReadOnlyWorkType,
   type ReadyTicket,
   readTicket,
 } from "@acharapakha/factory-features/intake/api";
@@ -196,25 +197,37 @@ export async function admitAuto(
   ready: ProjectReady,
   passed: NonNullable<Options["passed"]>,
   researchAvailable?: boolean,
+  labeled?: WorkTypePackEntry,
 ) {
   const refused = (reason: string) => ({ variant: "refused", reason }) as const;
   if (!setupDigest || context.projectId !== project.projectId || !ready(context.projectId))
     return refused("project_not_ready");
   if (!(await isProjectActive(context))) return refused("project_suspended");
-  const chosen = chooseWorkType(project.workType, workTypes, selected.workType);
-  if (!chosen.ok) return refused(chosen.error);
-  const research = chosen.value.definition.typeId === "research";
+  let chosen = labeled;
+  if (!chosen) {
+    const fallback = chooseWorkType(project.workType, workTypes, selected.workType);
+    if (!fallback.ok) return refused(fallback.error);
+    chosen = fallback.value;
+  }
+  const research = chosen.definition.typeId === "research";
+  const reading = research || isReadOnlyWorkType(chosen);
   if (research && !researchAvailable) return refused("result_unavailable");
   const release = await matchingRelease(context, shippedPacks);
   if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
-  // Research runs on the project's own profile, whatever the lead is bound to.
+  // Read-only work uses the project's own account for admission.
   const { choices: _, ...own } = project;
-  const [first, ...others] = await leadAccounts(context, research ? own : project);
+  const [first, ...others] = await leadAccounts(context, reading ? own : project);
   if (!first) return refused("provider_unavailable");
   const trackerVersion = await readTrackerVersion(context);
-  const ticket = await readTicket(reader, project, selected.identifier, selected.workType, selected);
+  const ticket = await readTicket(
+    reader,
+    project,
+    selected.identifier,
+    reading ? "research" : selected.workType,
+    selected,
+  );
   if (!ticket.ok) return refused(ticket.error);
-  const prepared = prepare(context, project, chosen.value, ticket.value, release, passed);
+  const prepared = prepare(context, project, chosen, ticket.value, release, passed);
   const submit = ({ account, writers }: WriterAccount) =>
     submitIntake(context, {
       source: { ...prepared.source, setupDigest, trackerVersion },

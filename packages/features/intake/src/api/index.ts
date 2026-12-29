@@ -15,8 +15,10 @@ import { err, ok, type ProjectId } from "@acharapakha/factory-contracts/kernel";
 import {
   assessCandidate,
   isPlanTitle,
+  isReadOnlyWorkType,
   kindOfWork,
   type LocalCandidateState,
+  selectLabeledWorkType,
   validateWorkType,
 } from "@acharapakha/factory-domain/work";
 import type {
@@ -35,6 +37,7 @@ export {
   type TrackerObservation,
   trackerUpdates,
 } from "./status.ts";
+export { isReadOnlyWorkType };
 
 interface Scope {
   projectId: ProjectId;
@@ -70,7 +73,7 @@ export interface ReadyTicket
   extends Pick<Ticket, "projectId" | "connectorInstanceId" | "id" | "identifier" | "teamId"> {
   readonly sourceRevision: string;
   readonly blockerIds: readonly string[];
-  /** The kind of work that the title asks for. */
+  /** The kind of work selected for automatic admission. */
   readonly workType: string;
 }
 
@@ -202,7 +205,13 @@ function checkRunnableWorkType(workType: WorkTypePackEntry) {
   const cannotRun = (why: string) =>
     err(`unsupported_work_type: the first version can't run work type ${definition.typeId}: ${why}`);
   const research = definition.typeId === "research";
-  if (!research) {
+  const reading = !research && isReadOnlyWorkType(workType);
+  if (
+    reading &&
+    (definition.requiredOutputs.length || definition.humanCheckpoints.length || definition.completionPredicates.length)
+  )
+    return cannotRun("it requires outputs or checkpoints that are not carried yet");
+  if (!research && !reading) {
     const kind = kindOfWork(workType);
     if (!kind.ok) return cannotRun(kind.error);
   }
@@ -332,10 +341,24 @@ export function buildWorkItemStart(
   });
 }
 
+/** Share the same label checks between the queue display and automatic selection. */
+export function chooseLabeledWorkType(
+  labels: readonly string[] | undefined,
+  workType: WorkTypePackEntry,
+  workTypes: readonly WorkTypePackEntry[],
+) {
+  const choice = selectLabeledWorkType(labels, workType, workTypes);
+  if (choice.ok && choice.value && (!validWorkTypeEntry(choice.value) || !checkRunnableWorkType(choice.value).ok))
+    return err("work_type_not_allowed" as const);
+  return choice;
+}
+
 export interface ReadyTicketQuery {
   readonly reader: QueueReader;
   readonly project: Project;
   readonly workType: WorkTypePackEntry;
+  readonly workTypes?: readonly WorkTypePackEntry[];
+  readonly onLabelRefusal?: (reason: "conflicting_work_types" | "work_type_not_allowed", key: string) => void;
   readonly local?: ReadonlyMap<string, LocalCandidateState>;
   /** The source IDs of tickets that start before the others of their priority. */
   readonly first?: ReadonlySet<string>;
@@ -354,7 +377,15 @@ function sameBlockers(issue: Pick<IssueFacts, "id" | "relations">, expected: Rea
 }
 
 /** Read anew and verify each eligible candidate and its blockers together before planning try one. */
-export async function selectReadyTicket({ reader, project, workType, local, first }: ReadyTicketQuery) {
+export async function selectReadyTicket({
+  reader,
+  project,
+  workType,
+  workTypes = [workType],
+  onLabelRefusal,
+  local,
+  first,
+}: ReadyTicketQuery) {
   const { projectId, connectorInstanceId, allowedTeamIds } = project;
   if (!validateId(connectorInstanceId) || reader.instanceId !== connectorInstanceId) return err("invalid_source");
   if (!allowedTeamIds.length || !allowedTeamIds.every(validateId)) return err("outside_project");
@@ -367,7 +398,6 @@ export async function selectReadyTicket({ reader, project, workType, local, firs
   let unconfirmed = false;
   for (const candidate of ordered) {
     if (assessCandidate(candidate, local).state !== "eligible") continue;
-    unconfirmed = true;
     const { key, sourceId } = candidate;
     if (!sourceId) return err("malformed_payload");
     const refs = new Map([[sourceId, key]]);
@@ -377,7 +407,10 @@ export async function selectReadyTicket({ reader, project, workType, local, firs
     }
     const result = await reader.getIssueFacts([...refs.keys()]);
     if (!result.ok) {
-      if (result.error.kind === "not_found") continue;
+      if (result.error.kind === "not_found") {
+        unconfirmed = true;
+        continue;
+      }
       return err(result.error.kind);
     }
     const issues = new Map(result.value.map((issue) => [issue.id, issue]));
@@ -396,10 +429,22 @@ export async function selectReadyTicket({ reader, project, workType, local, firs
           !allowedTeamIds.includes(fact.teamId) ||
           fact.category !== (fact.id === sourceId ? "unstarted" : "completed"),
       )
-    )
+    ) {
+      unconfirmed = true;
       continue;
+    }
     refs.delete(sourceId);
-    if (!sameBlockers(issue, new Set(refs.keys()))) continue;
+    if (!sameBlockers(issue, new Set(refs.keys()))) {
+      unconfirmed = true;
+      continue;
+    }
+    // The verified issue has the revision of the queue entry that supplied the labels and title.
+    const choice = chooseLabeledWorkType(candidate.labels, workType, workTypes);
+    if (!choice.ok) {
+      onLabelRefusal?.(choice.error, key);
+      continue;
+    }
+    const labeled = choice.value;
     const ticket = {
       projectId,
       connectorInstanceId,
@@ -408,12 +453,11 @@ export async function selectReadyTicket({ reader, project, workType, local, firs
       teamId: issue.teamId,
       sourceRevision: issue.sourceRevision,
       blockerIds: [...refs.keys()],
-      // The issue has the revision of the queue entry, so this is that entry's title.
-      workType: isPlanTitle(candidate.title) ? "research" : project.workType,
+      workType: labeled?.definition.typeId ?? (isPlanTitle(candidate.title) ? "research" : project.workType),
     };
     const start = buildWorkItemStart(project, workType, ticket);
     if (!start.ok) return start;
-    return ok({ variant: "ready", key, ticket, start: start.value } as const);
+    return ok({ variant: "ready", key, ticket, start: start.value, ...(labeled && { labeled }) } as const);
   }
   return ok({ variant: "none", reason: unconfirmed ? "candidate_unconfirmed" : "no_eligible_candidate" } as const);
 }
