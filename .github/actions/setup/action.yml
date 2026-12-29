@@ -16,7 +16,8 @@ runs:
       id: node
       with:
         node-version-file: .nvmrc
-        check-latest: true
+        # The machine brings a Node that fits. Only the full run by schedule downloads the newest one.
+        check-latest: ${{ github.event_name == 'workflow_dispatch' }}
         package-manager-cache: false
     - id: key
       shell: bash
