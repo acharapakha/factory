@@ -29,10 +29,16 @@ test("the usable addresses count, and everything else is left out", async (t) =>
     "codex: a@b.co",
     "codex:three@example.com",
     'agy: "four@example.com"',
-    "other: five@example.com",
+    "newcomer: five@example.com",
+    "New comer: seven@example.com",
     "",
     "agy: six@example.com\n",
   ];
-  assert.deepEqual(await read(mixed.join("\n")), ["one@example.com", "two@example.com", "six@example.com"]);
+  assert.deepEqual(await read(mixed.join("\n")), [
+    "one@example.com",
+    "two@example.com",
+    "five@example.com",
+    "six@example.com",
+  ]);
   assert.deepEqual(await read(`claude: one@example.com\n${"x".repeat(4096)}`), ["one@example.com"]);
 });
