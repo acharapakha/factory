@@ -111,7 +111,7 @@ export async function openItems(
   const db = servedProjects(database, () => [...(served?.() ?? []), ...archived]);
   const { tickets, delivery } = await projectSource(trackers, db, env)
     .then(async (tickets) => {
-      await checkTrackers(trackers, db, env, readiness.configured);
+      await checkTrackers(trackers, db, env, [...new Set([...readiness.configured, ...(served?.() ?? [])])]);
       return { tickets, delivery: trackerDelivery(env, db, tickets, readiness.configured) };
     })
     .catch(async (error: unknown) => {

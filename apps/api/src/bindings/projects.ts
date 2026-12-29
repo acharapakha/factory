@@ -239,13 +239,13 @@ function readProject(
     models && !choosesModels(parsed.value.project) ? withModels(parsed.value.project, models) : parsed.value.project;
   const { helpers } = launch;
   const { repos, connectors } = project.configuration;
-  for (const repo of repos) {
-    const host = connectors.find(
-      ({ port, connectorInstanceId }) => port === "code-host" && connectorInstanceId === repo.codeHostInstanceId,
-    )?.connector;
-    if (host !== "connector-github") throw new SetupProblem(`The factory has no code host with the name ${host}.`);
-    github(repo);
+  // All of them, also one that nothing uses yet: after the first ticket the setup can't be changed any more.
+  for (const { port, connector } of connectors) {
+    if (port === "code-host" && connector !== "connector-github")
+      throw new SetupProblem(`The factory has no code host with the name ${connector}.`);
+    if (port === "work-source" && !trackerNamed(trackers, connector)) throw new SetupProblem(noTracker(connector));
   }
+  for (const repo of repos) github(repo);
   const tracker = trackerOf(connectors, trackers);
   const readers = Object.entries(project.storedProfiles).map(([id, profile]) => {
     const { variable: name } = programOf(profile.provider);

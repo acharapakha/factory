@@ -90,11 +90,22 @@ test("a project file may name each connector of the list, and another name is re
     .replace("<owner>:<repository>", "octo:widget")
     .replaceAll(/<account[^>]*>/g, "octo")
     .replaceAll(/<[^>]+>/g, "value");
+  const unused = (port: string, connector: string) => `    - port: ${port}
+      connector: ${connector}
+      slot: second
+      requiredCapabilities: []
+      connectorInstanceId: second:${port}
+      enrollmentGeneration: 1
+      configDigest: sha256:${"0".repeat(64)}
+`;
   const files = [
     text,
     text.replace("connector-linear", "connector-second"),
     text.replace("connector-linear", "connector-other"),
     text.replace("connector-github", "connector-other"),
+    // Nothing uses these two, but after the first ticket the file could not be changed any more.
+    text.replace("  profileImports:", `${unused("work-source", "connector-other")}  profileImports:`),
+    text.replace("  profileImports:", `${unused("code-host", "connector-other")}  profileImports:`),
   ].map((content, index) => {
     const file = join(folder, `${index}.yaml`);
     writeFileSync(file, content);
@@ -114,6 +125,8 @@ test("a project file may name each connector of the list, and another name is re
   assert.deepEqual(said, [
     "The project file is well formed.",
     "The project file is well formed.",
+    "The factory has no ticket tracker with the name connector-other.",
+    "The factory has no code host with the name connector-other.",
     "The factory has no ticket tracker with the name connector-other.",
     "The factory has no code host with the name connector-other.",
     [],

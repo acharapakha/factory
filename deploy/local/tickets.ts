@@ -128,11 +128,14 @@ async function run(argv: readonly string[], io: Required<TicketsIo>): Promise<nu
     print("No result was found for this item.");
     return 1;
   }
-  const file = save(at, item, found.answer);
-
   const { project, linearProjectId } = found.entry;
   const { configuration, allowedTeamIds } = project;
-  const connector = configuration.connectors.find(({ port }) => port === "work-source")?.connectorInstanceId;
+  const tracker = configuration.connectors.find(({ port }) => port === "work-source");
+  if (tracker && tracker.connector !== "connector-linear") {
+    print(`This command creates tickets only in Linear. The project's tracker is ${tracker.connector}.`);
+    return 1;
+  }
+  const file = save(at, item, found.answer);
   const chosen = team ?? (allowedTeamIds.length === 1 ? allowedTeamIds[0] : undefined);
   if (chosen === undefined || !allowedTeamIds.includes(chosen)) {
     print(`Name the team with --team: ${allowedTeamIds.join(", ")}`);
@@ -143,7 +146,7 @@ async function run(argv: readonly string[], io: Required<TicketsIo>): Promise<nu
   const plugin = env.FACTORY_LINEAR_PLUGIN ?? linearPlugin(home);
   const plain = ["HOME", "LANG", "LOGNAME", "PATH", "TMPDIR", "TZ", "USER"];
   const options = [
-    `--connector=${connector ?? ""}`,
+    `--connector=${tracker?.connectorInstanceId ?? ""}`,
     `--team=${chosen}`,
     ...(linearProjectId === undefined ? [] : [`--project=${linearProjectId}`]),
     ...(todo ? ["--todo"] : []),
