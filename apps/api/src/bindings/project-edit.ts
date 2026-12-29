@@ -39,7 +39,7 @@ export async function editProject(
   };
 
   const { linearTeams, projectId: _, expectedRevision: _seen, ...change } = request.change;
-  const organizations = new Set<string>();
+  const trackerIds = new Set<string>();
   const teamIds: string[] = [];
   for (const name of linearTeams ?? []) {
     const linear = await (outside.team ?? team)(name, env);
@@ -51,8 +51,8 @@ export async function editProject(
         ...(isProjectRequestProblem({ step: "checking", ...problem }) ? problem : { code: linear.code }),
       });
     }
-    organizations.add(`linear:agent:${linear.organization.id}:${linear.organization.slug}`);
-    teamIds.push(linear.team.id);
+    trackerIds.add(linear.settings.connectorInstanceId);
+    teamIds.push(...linear.settings.allowedTeamIds);
   }
 
   const { common, presets, roles, workTypes } = await loadPacks();
@@ -70,8 +70,7 @@ export async function editProject(
     return answer({ ok: false, code: "setup_failed" });
   }
   // The login of the plugin can belong to another organization than the project.
-  if ([...organizations].some((id) => id !== result.value.tracker))
-    return answer({ ok: false, code: "team_not_found" });
+  if ([...trackerIds].some((id) => id !== result.value.tracker)) return answer({ ok: false, code: "team_not_found" });
   await replace(draft, result.value.text);
   const { ownProfile } = result.value;
   return answer({ ok: true, ...(ownProfile && { ownProfile }) });

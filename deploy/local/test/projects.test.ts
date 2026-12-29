@@ -407,6 +407,12 @@ test("find answers what a chat asked for and leaves a readable refusal", async (
         account: "author",
         repo: { owner: "octo", name: "docs" },
         baseBranch: "main",
+        settings: {
+          connector: "connector-github",
+          connectorInstanceId: "github:gh:github.com:author",
+          externalRepoId: "octo:docs",
+          baseRef: "main",
+        },
       }),
       team: async () => ({ ok: false, code: "team_not_found", matches }),
     });

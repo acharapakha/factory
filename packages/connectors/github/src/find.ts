@@ -172,7 +172,13 @@ async function check(
   const baseBranch = defaultBranchRef.name;
   if (!branch(baseBranch) || baseBranch.length > 255) return { result: failed };
   const repo = { owner: choice.owner, name: choice.name };
-  return { result: { ok: true, hostname, account, repo, baseBranch } as const, choice };
+  const settings = {
+    connector: "connector-github",
+    connectorInstanceId: `github:gh:${hostname}:${account}`,
+    externalRepoId: `${repo.owner}:${repo.name}`,
+    baseRef: baseBranch,
+  };
+  return { result: { ok: true, hostname, account, repo, baseBranch, settings } as const, choice };
 }
 
 export async function findGitHubRepository(repository: string, exec: GhExec = run) {

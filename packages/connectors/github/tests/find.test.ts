@@ -56,6 +56,12 @@ test("the active GitHub account and default branch come from checked CLI reads w
     account: "octo",
     repo: { owner: "Example", name: "Docs" },
     baseBranch: "release/next",
+    settings: {
+      connector: "connector-github",
+      connectorInstanceId: "github:gh:github.com:octo",
+      externalRepoId: "Example:Docs",
+      baseRef: "release/next",
+    },
   });
   assert.deepEqual(calls.slice(0, 2), [
     [
