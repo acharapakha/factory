@@ -186,6 +186,10 @@ for (const lead of ["astra", "main, astra"])
 test("a value that the file can't hold is refused", () => {
   for (const change of [{ effort: "HIGH" }, { workType: "research" }, { teamIds: [] }])
     assert.equal(changeProjectFile(file, change, [], defaults).ok, false);
+  assert.deepEqual(parseProjectFileWithLaunch(file.replace("ticket_without_validation", "retro"), defaults), {
+    ok: false,
+    error: { code: "ticket_only", line: 7, workType: "retro" },
+  });
 });
 
 const { profiles, bindings } = generatedReviewer("main", "test-model");

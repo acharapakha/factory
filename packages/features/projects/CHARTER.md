@@ -61,7 +61,10 @@ Setup stores explicit bindings in the project layer and configured profiles in t
 - The release pins each readable profile. Identical configurations share one adapter component. Pool IDs stay fixed across edits to the model or effort. A profile name keeps its provider. Profiles of the same provider share one account reference.
 - Setup gives each profile pool the same number of agent places. The launcher can supply `input.places`. Otherwise setup keeps the size of the `main` pool or uses two for a new project. Open tickets keep the installed pools unchanged.
 - After setup, `readProjectSetup` gives the profile ID in `setup.profileId`, and its model and effort in `snapshot.values["user.model_profiles.{id}"]` under that ID.
-- `checkWorkType(name, workTypes)` accepts a work type that `kindOfWork` of `domain-work` calls a change, whatever its name. It refuses one that no pack has, `research`, which only a ticket can choose, and one that can't run, with the reason. Each refusal names those that a project can have.
+- `checkWorkType(name, workTypes)` accepts a work type that `kindOfWork` of `domain-work` calls a change.
+  Reports and the built-in `research` kind are ticket-only.
+  It refuses unknown kinds and kinds that can't run, with the reason.
+  Each refusal names those that a project can have.
 - `helpers: true` in the file switches helpers on, without a proof: the owner chose that their own line is enough. Each start reads it, and it isn't a setting, so a chat, a service or the API can't set it. A draft for another project leaves it out. `servedTools` adds `delegate` for such a project, so its release differs.
 - The release lists every skill in `input.skills`, the ones that come with the factory, with its digest. A run gets those that the packs or the settings name.
 - Every other skill, and every tool outside `SERVED_TOOLS`, that the packs or the settings name goes on the project's hard-deny list.

@@ -32,8 +32,15 @@ Decides how a work item moves: which intake records may be admitted, which stage
 - Every terminal outcome of an item names its linked waiters: `linked_resumed` (with the updated criteria and inputs, which the waiting task keeps for its next run) or `linked_superseded` (with the replacing items) as the delivered outcome says, `linked_ended_unresolved` otherwise.
 - `admit(record: IntakeRecord, manifest: ItemManifestRef): Result<AdmittedItem, AdmissionRejection>`: structural shape only. A record that already admitted an item is refused as `already_admitted`, a manifest of another project as `project_mismatch`; an admitted item carries what the intake machine's `admission_selected` event needs.
 - `orderCandidates` orders normalized queue candidates by priority (none last), creation time and key, with the source IDs in `first` ahead of the others of their priority, and refuses malformed entries, conflicting identities and closed dependencies listed as open tickets. `assessCandidate` derives readiness from tracker facts and local tries. A key alias must agree with the source ID's fact.
-- `kindOfWork({ definition, stageBindings })` answers from the stages, not the name, what a kind of work does: `change`, reviewed or not, or one sentence why it can't run. A change has the stage `implement` with the role `lead`, which alone writes, and the stage `ship` with the ship gate. The only other stage is `review` with the role `validator`, and then no way leads to `ship` around it. Only `ship` may end the work successfully. Outputs, checkpoints, completion predicates, parallel agents and other gates are not carried yet.
-- `changeSize(files)` counts the added source lines and the parts of the repository of a change, without tests and generated files. `isBigChange(files)` is true for more than 600 lines or at least three parts: two reviewers then look at it at once. `secondReviewer(assignmentId)` names the assignment of the second.
+- `kindOfWork({ definition, stageBindings })` classifies a kind by its stages as a change or report, or gives one sentence why it can't run.
+  A report runs one researcher per stage and declares no gates or effects.
+  A change has the stage `implement` with the role `lead`, which alone writes, and the stage `ship` with the ship gate.
+  The only other stage is `review` with the role `validator`, and then no way leads to `ship` around it.
+  Only `ship` may end the work successfully.
+  Outputs, checkpoints, completion predicates, parallel agents and other gates are not carried yet.
+- `changeSize(files)` counts the added source lines and the parts of the repository of a change, without tests and generated files.
+  `isBigChange(files)` is true for more than 600 lines or at least three parts: two reviewers then look at it at once.
+  `secondReviewer(assignmentId)` names the assignment of the second.
 - `isPlanTitle` tells whether a ticket's title asks for a plan: it starts with `Plan:`.
 - `selectLabeledWorkType` matches exact work type IDs and refuses conflicts or choices that omit a required stage.
   `isReadOnlyWorkType` identifies kinds with only researcher stages and no writing permissions, gates or merges.

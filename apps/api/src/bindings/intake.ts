@@ -15,7 +15,7 @@ import type { Digest } from "@acharapakha/factory-contracts/digest";
 import {
   buildWorkItemStart,
   chooseWorkType,
-  isReadOnlyWorkType,
+  isReadOnlyTicketWork,
   type ReadyTicket,
   readTicket,
 } from "@acharapakha/factory-features/intake/api";
@@ -209,23 +209,16 @@ export async function admitAuto(
     if (!fallback.ok) return refused(fallback.error);
     chosen = fallback.value;
   }
-  const research = chosen.definition.typeId === "research";
-  const reading = research || isReadOnlyWorkType(chosen);
-  if (research && !researchAvailable) return refused("result_unavailable");
+  const readOnly = isReadOnlyTicketWork(chosen);
+  if (readOnly && !researchAvailable) return refused("result_unavailable");
   const release = await matchingRelease(context, shippedPacks);
   if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
-  // Read-only work uses the project's own account for admission.
+  // Use the project's own account for read-only admission.
   const { choices: _, ...own } = project;
-  const [first, ...others] = await leadAccounts(context, reading ? own : project);
+  const [first, ...others] = await leadAccounts(context, readOnly ? own : project);
   if (!first) return refused("provider_unavailable");
   const trackerVersion = await readTrackerVersion(context);
-  const ticket = await readTicket(
-    reader,
-    project,
-    selected.identifier,
-    reading ? "research" : selected.workType,
-    selected,
-  );
+  const ticket = await readTicket(reader, project, selected.identifier, chosen, selected);
   if (!ticket.ok) return refused(ticket.error);
   const prepared = prepare(context, project, chosen, ticket.value, release, passed);
   const submit = ({ account, writers }: WriterAccount) =>
@@ -329,11 +322,11 @@ export function intakeBindings({
           }
           return decline(chosen.error);
         }
-        if (chosen.value.definition.typeId === "research" && !researchAvailable) return decline("result_unavailable");
+        if (isReadOnlyTicketWork(chosen.value) && !researchAvailable) return decline("result_unavailable");
         const release = await matchingRelease(context, shippedPacks);
         if (!release) return decline(WORK_TYPE_RELEASE_MISMATCH);
         const trackerVersion = await readTrackerVersion(context);
-        const ticket = await readTicket(reader, project, ticketRef, chosen.value.definition.typeId);
+        const ticket = await readTicket(reader, project, ticketRef, chosen.value);
         if (!ticket.ok) {
           if (NO_ANSWER.includes(ticket.error)) throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
           return decline(ticket.error);
