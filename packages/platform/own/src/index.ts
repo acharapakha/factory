@@ -29,6 +29,8 @@ export async function readOwnText(root: string, { roleId, stageId }: { roleId: s
     } catch {
       throw unusable("it isn't UTF-8");
     }
+    // Other encodings can look like UTF-8 with these, and the database takes none.
+    if (text.includes("\0")) throw unusable("it isn't UTF-8 text");
     if (text) texts.push(text);
   }
   return texts.join("\n\n") || undefined;

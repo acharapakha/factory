@@ -432,11 +432,20 @@ test("the stored rules end with the user's own text, and a resumed run keeps the
   const resumed = assembled(await run({ ...second, resumeFromDigest: receipt.assemblyDigest }));
   assert.equal(resumed.launchContentDigest, receipt.launchContentDigest);
   assert.match(rules(assembled(await run(await attempt("fresh")))), /second own text lead implement$/);
-  const unusable = recordAssembly({ ...host, ownText: () => Promise.reject(new Error("unusable")) });
-  assert.deepEqual(await unusable.run(await attempt("unusable")), {
-    refused: true,
-    errors: [{ variant: "own_text_unusable" }],
-  });
+});
+
+// Why: another decision at a retry is a conflict. It would end the item and take a finished change with it.
+test("a text that can't be used refuses the session, and a retry decides the same after the file changed", async (t) => {
+  const { attempt, host } = await setup(t);
+  const good = recordAssembly({ ...host, ownText: async () => "own text" });
+  const bad = recordAssembly({ ...host, ownText: () => Promise.reject(new Error("unusable")) });
+  const refused = { refused: true, errors: [{ variant: "own_text_unusable" }] };
+  const first = await attempt("first");
+  assert.deepEqual(await bad.run(first), refused);
+  assert.deepEqual(await good.run(first), refused);
+  const second = await attempt("second");
+  const receipt = assembled(await good.run(second));
+  assert.deepEqual(await bad.run(second), receipt);
 });
 
 // A resumed session holds files made from the first assembly, and a revocation has to stop it all the same.

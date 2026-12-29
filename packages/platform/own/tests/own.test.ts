@@ -29,6 +29,7 @@ test("own instructions reach their role and stage, and an unusable file is named
   };
   await refused("a".repeat(64 * 1024 + 1), "it is larger than 64 KiB");
   await refused(new Uint8Array([0xff]), "it isn't UTF-8");
+  await refused("a\0", "it isn't UTF-8 text");
   rmSync(join(folder, "implement.md"));
   mkdirSync(join(folder, "implement.md"));
   await assert.rejects(readOwnText(root, lead), {
