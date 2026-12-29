@@ -27,7 +27,7 @@ import {
   reviewApprovalHolds,
 } from "@acharapakha/factory-features/human-desk/api";
 import { sameTicket } from "@acharapakha/factory-features/intake/api";
-import { stageChange } from "@acharapakha/factory-features/pipeline/activities";
+import { isBigChange, stageChange } from "@acharapakha/factory-features/pipeline/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
 import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
 import {
@@ -596,6 +596,7 @@ export function shipping({
       if (!writers) return undefined;
       return {
         writers,
+        ...(isBigChange(summary.files) && { big: true }),
         workspace: { repository: repoId, baseRevision: headRevision },
         review: { baseRevision, diffDigest: summary.diffDigest, journalId, ...(joinedMirror && { joinedMirror }) },
       };

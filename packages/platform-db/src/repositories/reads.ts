@@ -10,9 +10,11 @@ import { read as approval, newestOfItem } from "../statements/approvals.ts";
 import {
   direction,
   earlierLabels,
-  lastReview,
+  lastReviews,
+  type ReviewRow,
   researchResult,
   runStart,
+  type StoredReview,
   selectedRun,
   summary,
 } from "../statements/assemblies.ts";
@@ -37,6 +39,32 @@ import { activeTries, automaticPlaces, intakeOf, REPAIR_SOURCE, ticketsAtWork, t
 import { bugInput, chosenBrief, outlineId, workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
+
+/** The reviews of one stage as one. An objection comes first, then a missing answer. Only two approvals approve. */
+function oneReview(found: readonly ReviewRow[]): StoredReview | null {
+  const answered = found.filter(({ phase, answer }) => phase === "completed" && answer);
+  const reviews = [
+    ...answered.filter(({ answer }) => answer?.answer === "ask_owner"),
+    ...found.filter((review) => !answered.includes(review)),
+    ...answered.filter(({ answer }) => answer?.answer === "approve"),
+  ];
+  const [first, other] = reviews;
+  if (!first) return null;
+  const { revoked: _, focus, ...review } = first;
+  if (!focus) return review;
+  const said = first.answer;
+  if (!other) return said?.answer === "ask_owner" ? review : { ...review, answer: null };
+  const both = answered.length === 2 ? other.answer : null;
+  return {
+    ...review,
+    otherRunId: other.runId,
+    answer: said && {
+      ...said,
+      reasons: [...said.reasons, ...(both?.reasons ?? [])].slice(0, 50),
+      lookedAt: [...said.lookedAt, ...(both?.lookedAt ?? [])].slice(0, 100),
+    },
+  };
+}
 
 /**
  * The project's reads on an open transaction. Storage hands them to a callback that may open no transaction of its own.
@@ -156,15 +184,20 @@ export function reads(tx: Tx, projectId: string) {
     chosenBrief: (itemId: string) => chosenBrief(tx, known(itemId)),
     /**
      * The last review of the item's finished change, if one has started. None when its runtime was withdrawn, unless
-     * `evenRevoked`: for what was decided by it before.
+     * `evenRevoked`: for what was decided by it before. The two reviews of a big change count as one: an objection of
+     * either is the answer, and without both there is no approval.
      */
     async review(itemId: string, evenRevoked = false) {
-      const [found] = await tx.query(lastReview, known(itemId));
-      if (!found || (found.revoked && !evenRevoked)) return null;
-      const { revoked: _, ...review } = found;
+      const [last, ...earlier] = await tx.query(lastReviews, known(itemId));
+      if (!last) return null;
+      const found = [last, ...earlier.filter((review) => review?.traversalId === last.traversalId)]
+        .filter((review) => review !== null)
+        .toSorted((a, b) => (a.focus ?? "").localeCompare(b.focus ?? ""));
+      if (found.some(({ revoked }) => revoked) && !evenRevoked) return null;
       // A replacement may have selected its runtime but never reached assembly.
-      const [latest] = await tx.query(selectedRun, itemId, review.traversalId);
-      return latest === review.runId ? review : null;
+      const [latest] = await tx.query(selectedRun, itemId, last.traversalId);
+      if (!found.some(({ runId }) => runId === latest)) return null;
+      return oneReview(found);
     },
     selectedRun: async (itemId: string, traversalId: string) =>
       (await tx.query(selectedRun, known(itemId), known(traversalId)))[0] ?? null,

@@ -50,6 +50,10 @@ export interface LaunchContent {
     joinedMirror?: Id;
     diffDigest: Digest;
     journalId: string;
+    /**
+     * What this one of the two reviewers of a big change judges. Absent means a single reviewer.
+     */
+    focus?: "correctness" | "design";
   };
   /**
    * Present when this run belongs to a published delegation in this traversal. A helper checks every commit since its start head against allowedPaths at seal and returns a report.

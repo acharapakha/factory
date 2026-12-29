@@ -18,6 +18,7 @@ function given({
   stage = true,
   evidence = stage,
   attempts = [writer, reviewer],
+  otherRunId,
   rules = [],
   marked = true,
   ownerInput = [],
@@ -48,6 +49,7 @@ function given({
   attempts?: { runId: string; review: boolean; provider: string }[];
   ownerInput?: object[];
   returns?: object[];
+  otherRunId?: string;
   questions?: string[];
 } = {}) {
   const review = answer && { answer, headRevision: head, diffDigest: diff };
@@ -57,7 +59,7 @@ function given({
       route: [...(stage ? [{ stageId: "review", traversalId: "visit" }] : []), { stageId: "ship" }],
     }),
     review: async (_: string, evenRevoked = false) =>
-      revoked && !evenRevoked ? null : { runId: reviewer.runId, phase, traversalId, answer: review },
+      revoked && !evenRevoked ? null : { runId: reviewer.runId, phase, traversalId, answer: review, otherRunId },
     changeSummary: async () => ({ files: files.map((path) => ({ path })), truncated: false }),
     itemAttemptUsage: async () => attempts,
     shipRecords: async () => (marked ? [{ mark, facts: { ownerInput: [], projectPaths } }] : []),
@@ -116,6 +118,18 @@ test("the reviewer has one known provider distinct from every writer's", async (
     [writer, { ...reviewer, review: false }],
   ])
     assert.equal(await judge({ attempts }), null, JSON.stringify(attempts));
+});
+
+// Two reviewers of a big change may come from the same provider, but neither from a writer's.
+test("each of two reviewers is independent of the writer", async () => {
+  const otherRunId = "other";
+  const other = { ...reviewer, runId: otherRunId };
+  assert.ok(await judge({ otherRunId, attempts: [writer, reviewer, other] }));
+  for (const attempts of [
+    [writer, reviewer],
+    [writer, reviewer, { ...other, provider: writer.provider }],
+  ])
+    assert.equal(await judge({ otherRunId, attempts }), null, JSON.stringify(attempts));
 });
 
 // The mark can be older than a return, question or remark.

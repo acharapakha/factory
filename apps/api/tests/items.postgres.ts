@@ -1465,6 +1465,55 @@ test("an answer is shown only if its run completed and the item went on from the
   await shows(unanswered);
 });
 
+// Why: a single approval of a big change must not count, and an objection must not get lost behind an approval.
+test("the reviews of a big change count together", async (t) => {
+  const { owner: _, ...project } = await setup(t);
+  const { projectId, context, asOwner } = project;
+  const headRevision = "a".repeat(40);
+  const review = () => readTogether(context, (read) => read.review("item-big"));
+  const starts = (focus: "correctness" | "design") =>
+    startRun(project, focus, { item: "big", traversal: "review", reviews: headRevision, focus });
+  const says = async ({ runId }: { runId: string }, ...texts: string[]) => {
+    const reasons = texts.map((text) => ({ code: "unsure", text, paths: [] }));
+    const said = { schemaVersion: 1, headRevision, diffDigest: digest("diff"), summary: "Read.", lookedAt: [runId] };
+    await asOwner(
+      `update public.turns set reserved=false,checkpoint_id='checkpoint-'||run_id,command_digest=$3,checkpoint=$4
+       where project_id=$1 and run_id=$2`,
+      [
+        ...[projectId, runId, Buffer.alloc(32)],
+        JSON.stringify({ review: { ...said, answer: texts.length ? "ask_owner" : "approve", reasons } }),
+      ],
+    );
+    await asOwner(`update public.run_fences set run_state='{"tag":"completed"}' where project_id=$1 and run_id=$2`, [
+      projectId,
+      runId,
+    ]);
+  };
+  const counts = async (answer: string | undefined, ...texts: string[]) => {
+    const found = await review();
+    assert.equal(found?.answer?.answer, answer);
+    assert.deepEqual(found?.answer?.reasons.map(({ text }) => text) ?? [], texts);
+    return found;
+  };
+  const correctness = await starts("correctness");
+  await says(correctness);
+  await counts(undefined);
+  await says(correctness, "It is wrong.");
+  await counts("ask_owner", "It is wrong.");
+  const design = await starts("design");
+  await counts("ask_owner", "It is wrong.");
+  await says(correctness);
+  await counts(undefined);
+  await says(design);
+  const both = await counts("approve");
+  assert.deepEqual([both?.runId, both?.otherRunId], [correctness.runId, design.runId]);
+  assert.deepEqual(both?.answer?.lookedAt, [correctness.runId, design.runId]);
+  await says(design, "It leaks.");
+  assert.equal((await counts("ask_owner", "It leaks."))?.runId, design.runId);
+  await says(correctness, "It is wrong.");
+  await counts("ask_owner", "It is wrong.", "It leaks.");
+});
+
 // A reviewer may finish just before revocation. A failed replacement in the same pass must hide its vote.
 for (const revoked of [true, false])
   test(`an unassembled replacement hides a completed review (revoked: ${revoked})`, async (t) => {

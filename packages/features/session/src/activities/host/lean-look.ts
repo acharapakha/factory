@@ -1,3 +1,4 @@
+import { changeSize } from "@acharapakha/factory-domain/work";
 import type { SessionHostOptions } from "./bindings.ts";
 import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
 
@@ -9,7 +10,6 @@ const MAX_LENGTH = 500;
 
 const without = (...paths: string[]) => paths.map((path) => `:(exclude,glob)**/${path}`);
 const GENERATED = without("generated/**", "*.generated.*", "*.lock", "pnpm-lock.yaml", "package-lock.json", "*.snap");
-const TESTS = without("test/**", "tests/**", "*.test.*", "*.spec.*");
 
 const RULES = [
   "You get the figures and the diff of a finished change, and the ticket it was made for. Answer one question: does the change hold something that the ticket doesn't need?",
@@ -18,15 +18,12 @@ const RULES = [
   `Answer with one JSON object and nothing else: {"extra":false}, or {"extra":true,"leaveOut":[{"file":"src/a.ts","line":12,"what":"What to leave out, in one sentence."}]} with at most ${MAX_POINTS} entries, the largest first.`,
 ].join("\n");
 
-/** Added source lines without tests and generated files, and the folders they are in, down to the second level. */
 function sizeOf(numstat: string) {
   const files = numstat
     .split("\0")
     .filter(Boolean)
     .map((line) => line.split("\t"));
-  const added = files.reduce((sum, [lines]) => sum + (Number(lines) || 0), 0);
-  const parts = new Set(files.map(([, , path = ""]) => path.split("/").slice(0, -1).slice(0, 2).join("/") || "."));
-  return { added, parts: [...parts] };
+  return changeSize(files.map(([lines, , path = ""]) => ({ path, additions: Number(lines) || 0 })));
 }
 
 /** The points of a "yes". Undefined for a "no", and an error for anything that is neither. */
@@ -73,7 +70,7 @@ export async function leanLook(
   }
   try {
     const range = [baseRevision, revision, "--", "."];
-    const size = sizeOf(await diff("--numstat", "-z", ...range, ...GENERATED, ...TESTS));
+    const size = sizeOf(await diff("--numstat", "-z", ...range));
     const change = await diff(...range, ...GENERATED);
     // The texts as they are, since JSON writes a quote or a line end differently.
     if (!(await clean([ticket, ...size.parts, change].join("\n")))) throw new Error("withheld");

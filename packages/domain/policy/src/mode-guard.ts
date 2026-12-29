@@ -117,7 +117,7 @@ const WATCHED = new Map([
     ],
   ],
   ["packages/platform-db/src/repositories/projects.ts", ["projectActive"]],
-  ["packages/platform-db/src/statements/assemblies.ts", ["insertSummary", "lastReview", "selectedRun", "summary"]],
+  ["packages/platform-db/src/statements/assemblies.ts", ["insertSummary", "lastReviews", "selectedRun", "summary"]],
   ["packages/platform-db/src/repositories/assemblies.ts", ["checks", "insertChangeSummary"]],
   ["packages/features/session/src/activities/journal.ts", ["readSummary"]],
   ["packages/platform-db/src/repositories/activity.ts", ["actsFor", "chatOf", "grantee", "isOwner", "sponsor"]],
@@ -286,7 +286,7 @@ const WHOLE = new Set([
   "itemAttempts",
   "itemAttemptUsage",
   "insertSummary",
-  "lastReview",
+  "lastReviews",
   "selectedRun",
   "summary",
 ]);
