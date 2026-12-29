@@ -28,7 +28,14 @@ import type {
 import { INERT_TOOLS } from "./check-script.ts";
 import { type Cause, type Frame, type Reason, readComplaint, readFrames } from "./frames.ts";
 import { checkAbove, checkUserPrograms, confirmProgram, type Program, userHome } from "./program.ts";
-import { createRunFolder, programArguments, programInput, programName, programSwitches } from "./settings.ts";
+import {
+  createRunFolder,
+  isConversationId,
+  programArguments,
+  programInput,
+  programName,
+  programSwitches,
+} from "./settings.ts";
 
 /** One question to the program before a start. */
 const ASK_MS = 20_000;
@@ -39,6 +46,8 @@ export interface SessionPlan {
   readonly profile: SessionProfile;
   readonly tools: readonly string[];
   readonly runDir: string;
+  readonly conversation?: string | undefined;
+  onStarted?(id: string): void;
   /** Gives the program to start, or refuses when it is no longer the one that the turn was opened with. */
   program(signal: AbortSignal): Promise<Program>;
   readonly rules: string;
@@ -176,6 +185,7 @@ function watchHost(tools: readonly string[]) {
 class Output {
   readonly #reading: Reading;
   readonly #version: string;
+  readonly #plan: SessionPlan;
   readonly #own: ReadonlyMap<string, string>;
   readonly #open = new Map<string, string>();
   readonly #seen = new Set<string>();
@@ -195,6 +205,7 @@ class Output {
 
   constructor(plan: SessionPlan, reading: Reading, version: string) {
     this.#reading = reading;
+    this.#plan = plan;
     this.#version = version;
     this.#own = new Map(plan.tools.map((tool) => [programName(tool), tool]));
   }
@@ -208,7 +219,11 @@ class Output {
 
   read(frame: Frame): readonly Event[] {
     if (frame.kind === "session") {
+      if (this.#plan.conversation !== undefined && frame.id !== this.#plan.conversation)
+        throw new OutputProblem("fatal", "session_changed");
+      if (!isConversationId(frame.id)) throw unknown();
       this.#reading.started();
+      this.#plan.onStarted?.(frame.id);
       this.opened = true;
       return [{ type: "session.started", nativeSessionId: frame.id, cliVersion: this.#version }];
     }
@@ -392,7 +407,7 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
 
 /** A handle for one turn. Nothing is started, written or sent before `turn` is read. */
 export function openSession<V extends RuntimeValues>(plan: SessionPlan): SessionHandle<V> {
-  const { profile, tools, urls, rules, runDir } = plan;
+  const { profile, tools, urls, rules, runDir, conversation } = plan;
   const handle = openTurn<Program, Event>({
     format: (parts) => programInput(parts.join("\n\n")),
     prepare: async (signal, keep) => {
@@ -412,7 +427,7 @@ export function openSession<V extends RuntimeValues>(plan: SessionPlan): Session
         program,
         command: {
           path: program.path,
-          args: programArguments(profile, tools),
+          args: programArguments(profile, tools, undefined, conversation),
           env: programSwitches(process.env, folder.tmp),
           cwd: folder.cwd,
           complaint: true,
