@@ -24,7 +24,7 @@ function isPlainRepoPath(path: string): boolean {
 
 function branchHeadMoved(facts: BoundGateFacts): boolean {
   if (facts.branch.status !== "observed") return false;
-  if (facts.branch.headIncludesBase === false) return true;
+  if (facts.branch.headIncludesBase === false && !facts.branch.queueTestsAdvancedBase) return true;
   const { expectation, branchHead } = facts.branch;
   return expectation.kind === "before_push"
     ? branchHead !== expectation.expectedOldRevision

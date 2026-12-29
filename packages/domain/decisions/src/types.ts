@@ -38,8 +38,10 @@ export type GateBranchFacts =
       /** Current head of the task branch on the code host, or `null` when absent. */
       readonly branchHead: string | null;
       readonly expectation: BranchExpectation;
-      /** Whether the proposed head includes the live base branch; `false` fires B7, absent fires O7 (`branch_state`). */
+      /** Whether the proposed head includes the live base branch; `false` fires B7 unless the queue covers the advance. Absent fires O7 (`branch_state`). */
       readonly headIncludesBase?: boolean;
+      /** A required queue will test this head together with the advanced target. */
+      readonly queueTestsAdvancedBase?: true;
       readonly evidenceRefs?: readonly Id[];
     };
 
@@ -156,6 +158,7 @@ export interface BoundGateFacts {
         readonly branchHead: string | null;
         readonly expectation: BranchExpectation;
         readonly headIncludesBase: boolean | undefined;
+        readonly queueTestsAdvancedBase?: true;
         readonly evidenceRefs: readonly Id[];
       };
   readonly ci: { readonly status: GateAssessment["ci"]; readonly evidenceRefs: readonly Id[] };
