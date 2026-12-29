@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -64,25 +64,33 @@ test("the API loads accepted trackers in order and uses the same list for checki
   await install(root, "connector-mismatch", connector("another-id"));
   await install(root, "connector-waiting", touched + connector("connector-waiting"), false);
 
+  await install(root, "connector-oversized", touched + connector("connector-oversized"));
+  writeFileSync(join(root, "connectors/connector-oversized/extra"), Buffer.alloc(1024 * 1024));
+  mkdirSync(join(root, "skills", "notes"), { recursive: true });
+  symlinkSync(marker, join(root, "skills", "notes", "link"));
+
   const env = { FACTORY_OWN_ROOT: root, FACTORY_OWN_SECRETS_ROOT: join(home, "secrets/own") };
   const waiting =
     "Own connector connector-waiting is waiting for acceptance until you run factory.ts own accept connector-waiting.";
-  const { status, stderr } = run(
-    [
-      "--input-type=module",
-      "--eval",
-      `
+  const start = (root: string) =>
+    run(
+      [
+        "--input-type=module",
+        "--eval",
+        `
     import { serve } from "./src/bindings/serve.ts";
     await serve(process.env);
     process.emit("SIGTERM");
   `,
-    ],
-    { ...env, FACTORY_API_PORT: "0" },
-  );
+      ],
+      { ...env, FACTORY_OWN_ROOT: root, FACTORY_API_PORT: "0" },
+    );
+  const { status, stderr } = start(root);
   assert.equal(status, 0, stderr);
   assert.ok(stderr.includes(waiting));
   for (const name of ["connector-a-broken", "connector-mismatch", "connector-linear"])
     assert.equal(stderr.split("\n").filter((line) => line.includes(name)).length, 1, stderr);
+  assert.match(stderr, /^Own connector connector-oversized could not be loaded\.$/m);
   assert.doesNotMatch(stderr, /private diagnostic/);
   assert.throws(() => readFileSync(marker), { code: "ENOENT" });
 
@@ -97,9 +105,18 @@ test("the API loads accepted trackers in order and uses the same list for checki
   const accepted = check("connector-jira");
   assert.equal(accepted.status, 0, accepted.stderr);
   assert.equal(accepted.stdout.trim(), "The project file is well formed.");
+  const builtIn = check("connector-linear");
+  assert.equal(builtIn.status, 0, builtIn.stderr);
+  const oversized = check("connector-oversized");
+  assert.equal(oversized.status, 1);
+  assert.equal(oversized.stderr.trim(), "Own connector connector-oversized could not be loaded.");
   const refused = check("connector-waiting");
   assert.equal(refused.status, 1);
   assert.equal(refused.stderr.trim(), waiting);
+
+  const unreadable = start(file);
+  assert.equal(unreadable.status, 0, unreadable.stderr);
+  assert.match(unreadable.stderr, /^The own connectors folder could not be read\.$/m);
 });
 
 test("an own tracker reads only its own login, including one stored after startup", async (t) => {

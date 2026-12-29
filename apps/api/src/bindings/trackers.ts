@@ -44,7 +44,10 @@ export interface TrackerEntry {
 /** A tracker is one more line here. */
 export const trackers = (env: NodeJS.ProcessEnv): readonly TrackerEntry[] => [linearTracker(env), folderTracker(env)];
 
-type TrackerList = readonly TrackerEntry[] & { readonly problems?: ReadonlyMap<string, string> };
+type TrackerList = readonly TrackerEntry[] & {
+  readonly problems?: ReadonlyMap<string, string>;
+  readonly scanProblem?: string | undefined;
+};
 
 function readConnector(value: unknown): WorkSourceConnector | undefined {
   if (typeof value !== "object" || value === null || Object.getPrototypeOf(value) !== Object.prototype) return;
@@ -67,7 +70,7 @@ export async function loadTrackers(env: NodeJS.ProcessEnv): Promise<TrackerList>
   if (secretRoot !== undefined && !isAbsolute(secretRoot))
     throw new StartError("FACTORY_OWN_SECRETS_ROOT must be an absolute folder.");
   const store = secretRoot === undefined ? undefined : fileSecretStore({ root: secretRoot });
-  const { entries, problems } = await loadOwnConnectors(
+  const { entries, problems, scanProblem } = await loadOwnConnectors(
     root,
     "work-source",
     new Set(builtIn.map(({ id }) => id)),
@@ -94,12 +97,12 @@ export async function loadTrackers(env: NodeJS.ProcessEnv): Promise<TrackerList>
           }),
     }),
   );
-  return Object.assign([...builtIn, ...own], { problems });
+  return Object.assign([...builtIn, ...own], { problems, scanProblem });
 }
 
 export const trackerNamed = (list: readonly TrackerEntry[], name: string) => list.find(({ id }) => id === name);
 export const noTracker = (name: string, list: TrackerList) =>
-  list.problems?.get(name) ?? `The factory has no ticket tracker with the name ${name}.`;
+  list.problems?.get(name) ?? list.scanProblem ?? `The factory has no ticket tracker with the name ${name}.`;
 
 /**
  * At the start, before anybody asks for tickets: names each project whose tracker is missing. A tracker that is set up

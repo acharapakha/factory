@@ -27,6 +27,7 @@ export async function serve(env: NodeJS.ProcessEnv, outside?: Outside) {
   const trackers = outside
     ? outside.trackers
     : await loadTrackers(env).then((list) => {
+        if (list.scanProblem) process.stderr.write(`${list.scanProblem}\n`);
         for (const problem of list.problems?.values() ?? []) process.stderr.write(`${problem}\n`);
         return list;
       });

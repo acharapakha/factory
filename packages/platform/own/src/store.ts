@@ -37,7 +37,7 @@ export interface ListedOwn {
 
 const MAX_ENTRY_FILES = 64;
 const MAX_ENTRY_BYTES = 1024 * 1024;
-const NAME = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+export const NAME = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 const COMMIT_ID = /^[0-9a-f]{4,64}$/i;
 const LOCK_REFUSAL =
   /Unable to create '.*\.lock'|Another git process seems to be running|cannot lock ref|could not lock config file/i;
@@ -82,7 +82,7 @@ export function decodeInstruction(name: string, bytes: Uint8Array): string {
   return text;
 }
 
-interface NormalizedFile {
+export interface NormalizedFile {
   readonly path: string;
   readonly bytes: Buffer;
   readonly executable: boolean;
@@ -194,7 +194,7 @@ function validateEntry(entry: OwnEntry): {
   return { kind, name, files: normalized, why: message, relPath };
 }
 
-async function lstatOrUndefined(path: string) {
+export async function lstatOrUndefined(path: string) {
   try {
     return await lstat(path);
   } catch (error) {
@@ -463,6 +463,7 @@ export async function readDiskFiles(base: string, strict: boolean): Promise<Norm
 
   async function collect(dir: string): Promise<void> {
     for (const itemName of await readdir(dir)) {
+      if (!validSegments(itemName)) throw new Error("A file path leaves the own entry.");
       const full = join(dir, itemName);
       const itemStat = await lstat(full);
       if (itemStat.isSymbolicLink()) throw new Error("Symbolic links are not allowed in the own folder.");
@@ -488,7 +489,6 @@ export async function readDiskFiles(base: string, strict: boolean): Promise<Norm
         throw new Error("An own entry cannot be larger than 1 MiB.");
       }
       const rel = relative(base, full).split(sep).join("/");
-      if (rel.includes("\n") || rel.includes("\r")) throw new Error("A file path leaves the own entry.");
       collected.push({ path: rel, bytes: await readFile(full), executable: (itemStat.mode & 0o100) !== 0 });
     }
   }
