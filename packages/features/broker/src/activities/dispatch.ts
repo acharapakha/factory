@@ -126,7 +126,9 @@ function prepare(deps: BrokerDependencies, op: BrokerOperation, snapshot: Snapsh
       }
       // An unclear reply can hide a successful enqueue. The next dispatch looks before trying again.
       const put = await deps.host.enqueuePr(input).catch(() => null);
-      return !put || put.ok || !REJECTIONS.has(put.error.kind) ? IN_MERGE_QUEUE : put;
+      if (put && (put.ok || REJECTIONS.has(put.error.kind))) return put.ok ? IN_MERGE_QUEUE : put;
+      // The failure still shown is an earlier change's. It must not count as this one's if nothing was added.
+      return queue.status === "removed" && queue.reason === "failed_checks" ? HOST_UNREADABLE : IN_MERGE_QUEUE;
     };
   }
   const { title, body, digest } = required(snapshot.rendered, "missing_render");

@@ -1798,6 +1798,26 @@ for (const alone of [true, false]) {
   });
 }
 
+// Why: a corrected change must not be sent back for the failure that it corrected.
+test("an earlier failure in the queue isn't the next change's when its place there is unclear", async () => {
+  for (const added of [false, true]) {
+    const f = await atQueue();
+    f.remove("failed_checks", merged);
+    const { enqueuePr } = f.host;
+    f.host.enqueuePr = async (input) => {
+      f.host.enqueuePr = enqueuePr;
+      if (added) await enqueuePr(input);
+      throw new Error("lost");
+    };
+    assert.equal((await f.ask()).recoveryRef, "host_unreadable");
+    assert.equal((await f.ask()).recoveryRef, "in_merge_queue");
+    // It is added once either way.
+    assert.deepEqual(f.calls, ["main", head]);
+    f.remove("merge_conflict");
+    assert.equal((await f.ask()).recoveryRef, "base_moved");
+  }
+});
+
 test("a change that the queue removed for a failure that nobody finds is refused", async () => {
   const f = await atQueue();
   await f.ask();
