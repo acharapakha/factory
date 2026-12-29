@@ -411,6 +411,13 @@ test("projects share the places of the host, and one with nothing at work still 
   const sixth = await busy.request("six");
   const answers = await Promise.all([busy.admit(sixth), late.admit(fifth)]);
   assert.deepEqual(answers.map((answer) => answer.variant).sort(), ["granted", "unavailable"]);
+  // A run that comes back from a wait takes a place like any other while they are full.
+  const [winner, run] = answers[0]?.variant === "granted" ? [busy, sixth] : [late, fifth];
+  const loser = winner === busy ? { project: late, run: fifth } : { project: busy, run: sixth };
+  const { projectId, runId, fence, requestId } = run;
+  await winner.release({ projectId, runId, fence, requestId, reason: "wait" });
+  assert.equal((await loser.project.admit(loser.run)).variant, "granted");
+  assert.equal((await winner.admit({ ...run, requestId: "again" })).variant, "unavailable");
 });
 
 test("two agents can share a profile and keep their places between turns", async (t) => {
