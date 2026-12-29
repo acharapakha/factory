@@ -65,11 +65,10 @@ const machine: Machine = {
     helpers: false,
   },
   build: "build-1",
-  linearPlugin: "/plugin",
+  apiEnv: { FACTORY_CLAUDE_PROGRAM: "/claude", FACTORY_LINEAR_PLUGIN: "/plugin" },
   dockerSocket: "/d",
   image: `sandbox-base@sha256:${"a".repeat(64)}`,
   scanner: "/scanner",
-  claudeProgram: "/claude",
 };
 
 function home(t: TestContext): string {
@@ -1626,8 +1625,9 @@ test("only the runner gets the normalized project profiles and reserves extra ti
   const bin = home(t);
   const caller = { PATH: `${bin}:${user}`, FACTORY_PROFILES: "canary", OPENAI_API_KEY: "canary", CODEX_HOME: "canary" };
   writeFileSync(join(user, "codex"), "");
-  const local = { ...machine, project, claudeProgram: join(bin, "claude") };
-  writeFileSync(local.claudeProgram, "");
+  const claudeProgram = join(bin, "claude");
+  const local = { ...machine, project, apiEnv: { ...machine.apiEnv, FACTORY_CLAUDE_PROGRAM: claudeProgram } };
+  writeFileSync(claudeProgram, "");
   const start = (env: NodeJS.ProcessEnv) =>
     plan(at, readStack(config), local, env, {
       stackRuns: true,
@@ -1933,6 +1933,40 @@ test("the update check reports missing prerequisites while the installed factory
   assert.equal(existsSync(join(at.runner, "key")), false);
 });
 
+test("a Codex-only project can start with a tracker that has no machine requirements", async (t) => {
+  const { root, env, projectFile, put, start, read } = recoveryHome(t);
+  rmSync(join(root, "bin/claude"));
+  Reflect.deleteProperty(env, "FACTORY_LINEAR_PLUGIN");
+  projectFile(1, (text) =>
+    text
+      .replace("provider: claude", "provider: codex")
+      .replace("connector: connector-linear", "connector: connector-other"),
+  );
+  put(
+    "apps/api/src/bindings/trackers.ts",
+    `
+    export const trackers = () => [{ id: "connector-other", title: "Other", connect: () => () => undefined }];
+    export { trackerNamed } from ${JSON.stringify(join(repository, "apps/api/src/bindings/trackers.ts"))};
+  `,
+  );
+  await start("up");
+  for (const settings of [read("api").env, read("setup-programs")]) {
+    assert.equal(Object.hasOwn(settings, "FACTORY_CLAUDE_PROGRAM"), false);
+    assert.equal(Object.hasOwn(settings, "FACTORY_LINEAR_PLUGIN"), false);
+  }
+});
+
+test("a Codex-only project using Linear still needs Claude and its plugin", (t) => {
+  const { root, env, projectFile, run } = recoveryHome(t);
+  rmSync(join(root, "bin/claude"));
+  Reflect.deleteProperty(env, "FACTORY_LINEAR_PLUGIN");
+  projectFile(1, (text) => text.replace("provider: claude", "provider: codex"));
+  const { status, stderr } = run("up");
+  assert.equal(status, 1);
+  assert.match(stderr, /The Claude program is not installed\. Install Claude Code, run claude and enter \/login/);
+  assert.match(stderr, /No Claude plugin brings Linear\. Install one with Linear's server in Claude Code\./);
+});
+
 // Why: the owner should learn everything that is missing at once, and nothing may be started before it is there.
 test("a start that can't work says everything that is missing and starts nothing", (t) => {
   const user = home(t);
@@ -1955,8 +1989,7 @@ test("a start that can't work says everything that is missing and starts nothing
   assert.match(stderr, /project\.yaml/);
   assert.doesNotMatch(stderr, /e-mail|runner\/account/);
   assert.doesNotMatch(stderr, /stepup enroll/);
-  assert.match(stderr, /Claude program is not installed/);
-  assert.match(stderr, /No Claude plugin brings Linear/);
+  assert.doesNotMatch(stderr, /Claude program is not installed|No Claude plugin brings Linear/);
   // It checked Docker without starting the stack.
   assert.deepEqual(new Set(readFileSync(join(user, "calls"), "utf8").trim().split("\n")), new Set(["info", "context"]));
   assert.ok(statSync(join(user, ".factory/secrets")).isDirectory());

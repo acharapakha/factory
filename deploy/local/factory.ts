@@ -25,6 +25,7 @@ import { homedir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
+import { trackerNamed, trackers } from "../../apps/api/src/bindings/trackers.ts";
 import { deviceLogins } from "../../packages/connectors/client-auth-file/src/index.ts";
 import { fileSecretStore } from "../../packages/connectors/secrets-file/src/index.ts";
 import { uuid } from "../../packages/contracts/src/formats.ts";
@@ -40,6 +41,7 @@ import {
 } from "../../packages/features/projects/src/switches.ts";
 import { hostClean } from "../../packages/features/session/src/activities/host/cleanup.ts";
 import { startLimitMs } from "../../packages/features/session/src/activities/host/start-limit.ts";
+import { installed } from "../../packages/platform/host-program/src/find.ts";
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { additionEffects } from "./addition-effects.ts";
 import { additions } from "./additions.ts";
@@ -55,7 +57,7 @@ import {
 import { readBuild, sameBuild } from "./build.ts";
 import { writeClientFile } from "./client.ts";
 import { ask, type Env, PLAIN, pick } from "./command.ts";
-import { connectorCommand, installed, linearPlugin } from "./connectors.ts";
+import { connectorCommand } from "./connectors.ts";
 import { imageProgram, sandboxImage } from "./images.ts";
 import { compatible, directory, launch } from "./launch.ts";
 import {
@@ -180,12 +182,11 @@ export interface Machine {
   readonly project: Project;
   /** Names the code that runs. An open item stays with the build it started on. */
   readonly build: string;
-  /** The folder of the Claude plugin with the owner's Linear integration. */
-  readonly linearPlugin: string;
+  /** Local prerequisite settings for setup and the API. */
+  readonly apiEnv: Env;
   readonly dockerSocket: string;
   readonly image: string;
   readonly scanner: string;
-  readonly claudeProgram: string;
 }
 const forDocker = (env: NodeJS.ProcessEnv): Env =>
   pick(env, [...PLAIN, ...Object.keys(env).filter((name) => name.startsWith("DOCKER_"))]);
@@ -233,6 +234,8 @@ export function plan(at: Places, stack: Stack, machine: Machine, env: NodeJS.Pro
   ];
 }
 
+const needs = ({ profiles }: Project, id: string) => Object.values(profiles).some(({ provider }) => provider === id);
+
 function programs(
   at: Places,
   stack: Stack,
@@ -250,12 +253,12 @@ function programs(
   const database = databaseEnv(at, stack);
   const script = join(REPOSITORY, "deploy/local/stack.sh");
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
-  const needs = ({ profiles }: Project, id: string) => Object.values(profiles).some(({ provider }) => provider === id);
+  const claudeProgram = machine.apiEnv.FACTORY_CLAUDE_PROGRAM;
   // If a program has gone from PATH, let setup check beside Claude and keep an open ticket's pins.
   const paths = (id: "codex" | "agy", needed: boolean) => {
     const name = `FACTORY_${id.toUpperCase()}_PROGRAM`;
     const path = needed
-      ? env[name]?.trim() || installed(env, id) || join(dirname(machine.claudeProgram), id)
+      ? env[name]?.trim() || installed(env, id) || (claudeProgram && join(dirname(claudeProgram), id))
       : env[name];
     return path ? { [name]: path } : {};
   };
@@ -310,8 +313,7 @@ function programs(
       ...(needs(project, "agy") && paths("agy", true)),
       ...(project.fromModels && { FACTORY_MODELS: JSON.stringify(project.profiles) }),
       FACTORY_ACCOUNT_FILE: accountFile(at),
-      FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
-      FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
+      ...machine.apiEnv,
       FACTORY_LOGIN_ROOT: logins,
       FACTORY_TOKEN: token,
     },
@@ -403,7 +405,7 @@ function programs(
       );
       return {
         name: "API",
-        // Allow the active Linear call and its read-back to finish, including their quota checks.
+        // Allow the active tracker call and its read-back to finish, including their quota checks.
         ...(permissions.length && { stopWithinMs: 150_000 }),
         command: [node, "apps/api/src/main.ts"],
         cwd,
@@ -430,8 +432,7 @@ function programs(
             }),
           FACTORY_SCANNER: machine.scanner,
           FACTORY_ACCOUNT_FILE: accountFile(at),
-          FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
-          FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
+          ...machine.apiEnv,
         },
         ready: /^Listening on /,
       };
@@ -1070,23 +1071,40 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
   const endpoint = ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"];
   const dockerSocket = /^unix:\/\/(\/.*)$/.exec((await ask("docker", endpoint, forDocker(env))) ?? "")?.[1];
   if (docker && !dockerSocket) missing.push("Docker must run on this machine, behind a local socket.");
-  const claudeProgram = installed(env, "claude");
-  if (!claudeProgram)
-    missing.push("The Claude program is not installed. Install Claude Code, run claude and enter /login");
+  const entries = trackers(env);
+  const names = new Set(
+    projects.map(
+      ({ project }) => project.configuration.connectors.find(({ port }) => port === "work-source")?.connector,
+    ),
+  );
+  const requirements = new Set<string>();
+  const apiEnv: Record<string, string> = {};
+  for (const name of names) {
+    if (name === undefined) continue;
+    const result = trackerNamed(entries, name)?.requirements?.(env);
+    if (!result) continue;
+    if ("missing" in result) {
+      for (const sentence of result.missing) requirements.add(sentence);
+    } else Object.assign(apiEnv, result.env);
+  }
+  if (projects.some((project) => needs(project, "claude")) && !apiEnv.FACTORY_CLAUDE_PROGRAM) {
+    const claudeProgram = installed(env, "claude");
+    if (claudeProgram) apiEnv.FACTORY_CLAUDE_PROGRAM = claudeProgram;
+    else requirements.add("The Claude program is not installed. Install Claude Code, run claude and enter /login");
+  }
+  missing.push(...requirements);
   if (!installed(env, "gh")) missing.push("GitHub's program gh is not installed. Install it and run: gh auth login");
-  const plugin = env.FACTORY_LINEAR_PLUGIN ?? linearPlugin(env.HOME ?? homedir());
-  if (!plugin) missing.push("No Claude plugin brings Linear. Install one with Linear's server in Claude Code.");
   const fetchScanner = join(REPOSITORY, "packages/platform/scan/scripts/fetch-gitleaks.ts");
   const scanner = await ask(process.execPath, [fetchScanner], pick(env, PLAIN));
   if (!scanner) missing.push(`The secret scanner can't be fetched. Run: node ${relative(REPOSITORY, fetchScanner)}`);
   if (!checkout?.build) missing.push("The factory runs from its Git repository, and Git gives no commit here.");
   if (missing.length > 0) return { missing, projects };
-  return dockerSocket && claudeProgram && scanner && plugin && checkout?.build
+  return dockerSocket && scanner && checkout?.build
     ? {
         commit: checkout.commit,
         projects,
         notices,
-        machine: { build: checkout.build, dockerSocket, scanner, claudeProgram, linearPlugin: plugin },
+        machine: { build: checkout.build, dockerSocket, scanner, apiEnv },
       }
     : { missing, projects };
 }

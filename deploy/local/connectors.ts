@@ -1,12 +1,12 @@
 // The catalogue of what a person can connect, and whether each is ready. It works without a project and while the
 // factory doesn't run. No line holds an address, a path or a login.
 
-import { existsSync, globSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
 import { findGitHubRepositories } from "../../packages/connectors/github/src/index.ts";
+import { linearPlugin } from "../../packages/connectors/linear-agent/src/index.ts";
 import { PROVIDERS } from "../../packages/connectors/providers/src/index.ts";
+import { installed } from "../../packages/platform/host-program/src/find.ts";
 import { type ProviderConnector, RuntimeFault } from "../../packages/ports/src/worker-runtime/index.ts";
 
 interface Found {
@@ -68,23 +68,6 @@ export const githubEntry = (find: () => Promise<{ readonly ok: boolean }> = find
           next: "If gh is missing, install it, on a Mac with brew install gh. If it isn't signed in, run gh auth login. Otherwise check the network.",
         },
 });
-
-export const installed = (env: NodeJS.ProcessEnv, name: string) =>
-  (env.PATH ?? "")
-    .split(":")
-    .map((folder) => join(folder, name))
-    .find((path) => isAbsolute(path) && existsSync(path));
-
-/** Claude keeps plugins in these folders. One of them brings the owner's Linear integration. */
-export function linearPlugin(home: string): string | undefined {
-  const plugins = join(home, ".claude/plugins");
-  const found = ["synced/*/*/.mcp.json", "cache/*/*/*/.mcp.json"].flatMap((glob) => globSync(glob, { cwd: plugins }));
-  return found
-    .map((file) => join(plugins, file))
-    .filter((file) => readFileSync(file, "utf8").includes('"https://mcp.linear.app/mcp"'))
-    .map((file) => dirname(file))
-    .find((folder) => existsSync(join(folder, ".claude-plugin/plugin.json")));
-}
 
 const linearEntry: Connector = {
   id: "linear-agent",

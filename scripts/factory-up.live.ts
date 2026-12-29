@@ -67,9 +67,7 @@ test("an empty home is told everything it lacks, and once it has it the factory 
 
   const project = /Write the project file/;
   const linear = /No Claude plugin brings Linear/;
-  says(await refused(), project, linear);
-
-  linearPlugin();
+  // Without a project nothing names a tracker, so nothing asks for its needs yet.
   says(await refused(), project);
 
   steps.account();
@@ -81,6 +79,10 @@ test("an empty home is told everything it lacks, and once it has it the factory 
 
   chmodSync(join(at.runner, "account"), 0o600);
   steps.project();
+  // The project's tracker is Linear.
+  says(await refused(), linear);
+
+  linearPlugin();
   await seed();
 
   const running = () =>

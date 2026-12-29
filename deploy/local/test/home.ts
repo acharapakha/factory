@@ -89,10 +89,15 @@ export function recoveryHome(t: TestContext, config = stackConfig()) {
     "packages/domain",
     "packages/ports",
     "packages/platform/temporal/src/routes.ts",
+    "packages/platform/host-program/src/find.ts",
     "packages/platform/packs",
     "packages/platform/scan/src/pin.ts",
   ])
     symlinkSync(join(repository, path), file(path));
+  put(
+    "apps/api/src/bindings/trackers.ts",
+    `export * from ${JSON.stringify(join(repository, "apps/api/src/bindings/trackers.ts"))};`,
+  );
   put("packages/platform/scan/scripts/fetch-gitleaks.ts", 'console.log("/scanner")');
   put(
     "packages/platform/temporal/src/inspection.ts",
@@ -143,6 +148,8 @@ export function recoveryHome(t: TestContext, config = stackConfig()) {
         console.log(readFileSync("inventory", "utf8"));
       } else {
         if (verb === "setup") {
+          const { FACTORY_CLAUDE_PROGRAM, FACTORY_LINEAR_PLUGIN } = env;
+          writeFileSync("setup-programs", JSON.stringify({ FACTORY_CLAUDE_PROGRAM, FACTORY_LINEAR_PLUGIN }));
           writeFileSync("places-" + env.FACTORY_PROJECTS, JSON.stringify(env.FACTORY_AGENT_PLACES ?? null));
           if (existsSync("fail-" + env.FACTORY_PROJECTS)) process.exit(1);
           if (existsSync("installed")) writeFileSync("inventory", readFileSync("installed"));
@@ -264,7 +271,8 @@ esac
   const command = (verb: string) => [file("deploy/local/factory.ts"), verb];
   const run = (verb: string, ...args: string[]) =>
     spawnSync(process.execPath, [...command(verb), ...args], { cwd: root, env, encoding: "utf8", timeout: 15_000 });
-  assert.equal(run("secrets").status, 0);
+  const secrets = run("secrets");
+  assert.equal(secrets.status, 0, secrets.stderr);
   const projectFile = (n: number, change = (text: string) => text) => {
     const folder = join(at.home, "projects");
     if (n !== 1 && !existsSync(folder)) mkdirSync(folder, { mode: 0o700 });
