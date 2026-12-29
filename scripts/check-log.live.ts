@@ -37,7 +37,7 @@ async function probe() {
       "head attempts",
       result.head.length,
       "base job",
-      result.passed.jobId,
+      result.passed?.jobId ?? "none",
     );
   } finally {
     await host.dispose();

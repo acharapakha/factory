@@ -27,6 +27,7 @@ import type {
 import type {
   AudienceFact,
   CheckEntry,
+  ChecksSummary,
   CodeHost,
   CodeHostEffectClass,
   CodeHostLiveFacts,
@@ -165,7 +166,13 @@ export interface Attempt {
   check?: FinalCheck;
   snapshot?: Snapshot;
   /** A second look after a definite refusal. The original check still proves the reservation. */
-  refusal?: { reason: string; snapshot?: Snapshot; check?: FinalCheck };
+  refusal?: {
+    reason: string;
+    snapshot?: Snapshot;
+    check?: FinalCheck;
+    /** The failed checks of the commit that the merge queue tested. */
+    tested?: ChecksSummary;
+  };
   reason?: string;
   receipt?: WriteReceipt;
   answer?: StepDisposition;

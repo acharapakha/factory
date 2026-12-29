@@ -39,6 +39,7 @@ function executions(results: readonly CheckResult[]) {
 /**
  * The host binds the revisions and selects the job, including its matrix name. The broker owns the wait.
  * A later attempt number alone says nothing about whether this job ran in an earlier attempt.
+ * An empty base means that the job never ran there, so it wasn't red there either.
  */
 export function classifyCheckFailure(head: readonly CheckResult[], base: readonly CheckResult[]) {
   const current = executions(head);
@@ -50,6 +51,8 @@ export function classifyCheckFailure(head: readonly CheckResult[], base: readonl
   if (conclusions.has("timed_out")) return "ci_timed_out";
   if (conclusions.size !== 1 || !conclusions.has("failure")) return "ci_evidence_unsupported";
 
+  const kind = current.jobs.size > 1 ? "repeated_failure" : "single_failure";
+  if (!base.length) return kind;
   const before = executions(base);
   if (
     before?.jobs.size !== 1 ||
@@ -60,5 +63,5 @@ export function classifyCheckFailure(head: readonly CheckResult[], base: readonl
     return "ci_base_unknown";
   if (before.first.conclusion === "failure") return "ci_base_failed";
   if (before.first.conclusion !== "success") return "ci_base_unknown";
-  return current.jobs.size > 1 ? "repeated_failure" : "single_failure";
+  return kind;
 }

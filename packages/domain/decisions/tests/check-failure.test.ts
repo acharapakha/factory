@@ -33,10 +33,10 @@ test("only distinct attempts of the same workflow run and exact matrix job can r
   }
 });
 
-test("the base needs one passing execution of the same job", () => {
+test("a job that ran on the base needs one passing execution there", () => {
   assert.equal(classifyCheckFailure([failed], [{ ...passed, conclusion: "failure" }]), "ci_base_failed");
+  assert.equal(classifyCheckFailure([failed], []), "single_failure", "it never ran there");
   for (const base of [
-    [],
     [passed, { ...passed, jobId: 43 }],
     [passed, { ...passed, attempt: 1, jobId: 43 }],
     [passed, { ...passed, conclusion: "failure" }],

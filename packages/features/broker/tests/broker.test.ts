@@ -4,6 +4,7 @@ import { approvalScopeDigest, digest, type JsonValue, stepScopeDigest } from "@a
 import {
   type ChecksSummary,
   type CodeHostLiveFacts,
+  type CodeHostResult,
   host_unreadable,
   type QueueStatus,
 } from "@acharapakha/factory-ports/code-host";
@@ -1628,12 +1629,12 @@ async function atQueue(alone = false, repairsTarget?: true) {
     groupHeadSha: null,
   } as const;
   const facts = { headSha: head, baseRef: "main", observedAtMs: f.time.value };
-  const removed = (reason: string): QueueStatus => ({
+  const removed = (reason: string, groupHeadSha: string | null = null): QueueStatus => ({
     ...facts,
     status: "removed",
     reason,
     removedAt: enqueuedAt,
-    groupHeadSha: null,
+    groupHeadSha,
   });
   // A removal left by an earlier operation must not rule this one out.
   let current = removed("manual");
@@ -1657,8 +1658,8 @@ async function atQueue(alone = false, repairsTarget?: true) {
     ...f,
     ask,
     calls,
-    remove(reason: string) {
-      current = removed(reason);
+    remove(reason: string, tested?: string) {
+      current = removed(reason, tested);
     },
   };
 }
@@ -1731,7 +1732,8 @@ test("a merge stays the factory's own when the worker dies before it stores that
   assert.equal(readShipment(f.store.op).mergeTried, true);
 });
 
-// Why: only a failure of the group calls for a join. An owner removing the change must be obeyed.
+// Why: only a conflict calls for a join. An owner removing the change must be obeyed, and a failure that names no tested
+// commit has nothing to show the writer.
 for (const reason of ["failed_checks", "merge_conflict", "manual"]) {
   test(`a queued merge removed for ${reason} stops`, async () => {
     const f = await atQueue();
@@ -1739,12 +1741,12 @@ for (const reason of ["failed_checks", "merge_conflict", "manual"]) {
     f.remove(reason);
     const answer = await f.ask();
     assert.equal(answer.receiptState, "denied");
-    assert.equal(answer.recoveryRef, reason === "manual" ? undefined : "base_moved");
-    assert.equal(f.store.grant?.state.tag, reason === "manual" ? "approved" : "voided");
+    assert.equal(answer.recoveryRef, reason === "merge_conflict" ? "base_moved" : undefined);
+    assert.equal(f.store.grant?.state.tag, reason === "merge_conflict" ? "voided" : "approved");
     assert.deepEqual(f.calls, ["main", head]);
     const { projectId, itemId, traversalId } = f.proposal.scope;
     assert.ok(itemId && traversalId);
-    if (reason !== "manual")
+    if (reason === "merge_conflict")
       assert.ok(
         await closeForJoin(f.deps, {
           projectId,
@@ -1758,6 +1760,72 @@ for (const reason of ["failed_checks", "merge_conflict", "manual"]) {
       );
   });
 }
+
+// Why: only the queue tested the change on the newest target. Its writer has to hear what failed there, or the change is
+// joined and queued again and again.
+for (const alone of [true, false]) {
+  test(`a check that failed in the queue goes back to the writer${alone ? " of a merge alone" : ""}`, async () => {
+    const f = await atQueue(alone);
+    await f.ask();
+    f.remove("failed_checks", merged);
+    const group = (overall: ChecksSummary["overall"]): ChecksSummary => ({
+      ...redTarget.value,
+      headSha: merged,
+      overall,
+    });
+    let read: CodeHostResult<ChecksSummary> = {
+      ok: false,
+      error: { kind: "ambiguous", operation: "read", reason: "down" },
+    };
+    f.host.getChecks = async (_, sha) => {
+      assert.equal(sha, merged);
+      return read;
+    };
+    assert.partialDeepStrictEqual(await f.ask(), { receiptState: "proposed", recoveryRef: "host_unreadable" });
+    read = { ok: true, value: group("pending") };
+    const running = await f.ask();
+    assert.deepEqual([running.receiptState, running.recoveryRef], ["proposed", undefined]);
+    const checks = { ...group("failed"), awaited: "ci_failed:test" };
+    read = { ok: true, value: checks };
+    const request = f.request("merge");
+    // The queue's result is final. Nobody runs it again, so there is no wait.
+    assert.partialDeepStrictEqual(await f.dispatch(request), { receiptState: "denied", recoveryRef: "ci_failed:test" });
+    const key = proofRequest(request.operationId, request.dispatchAttemptId);
+    const { op } = f.store;
+    assert.partialDeepStrictEqual(readFailedMerge(op, key), { headRevision: head, baseRevision: base, checks });
+    assert.equal(readFailedMerge({ ...op, queued: undefined }, key), null);
+    assert.deepEqual(f.calls, ["main", head]);
+  });
+}
+
+// Why: a corrected change must not be sent back for the failure that it corrected.
+test("an earlier failure in the queue isn't the next change's when its place there is unclear", async () => {
+  for (const added of [false, true]) {
+    const f = await atQueue();
+    f.remove("failed_checks", merged);
+    const { enqueuePr } = f.host;
+    f.host.enqueuePr = async (input) => {
+      f.host.enqueuePr = enqueuePr;
+      if (added) await enqueuePr(input);
+      throw new Error("lost");
+    };
+    assert.equal((await f.ask()).recoveryRef, "host_unreadable");
+    assert.equal((await f.ask()).recoveryRef, "in_merge_queue");
+    // It is added once either way.
+    assert.deepEqual(f.calls, ["main", head]);
+    f.remove("merge_conflict");
+    assert.equal((await f.ask()).recoveryRef, "base_moved");
+  }
+});
+
+test("a change that the queue removed for a failure that nobody finds is refused", async () => {
+  const f = await atQueue();
+  await f.ask();
+  f.remove("failed_checks", merged);
+  f.host.getChecks = async () => ({ ok: true, value: { headSha: merged, overall: "green", entries: [] } });
+  const { receiptState, recoveryRef } = await f.ask();
+  assert.deepEqual([receiptState, recoveryRef], ["denied", undefined]);
+});
 
 // Why: the host can merge on its own until it confirms removal. A failed cleanup must retry.
 test("a queued merge leaves the queue when its approval is gone", async () => {
@@ -1779,11 +1847,11 @@ test("a queued merge leaves the queue when its approval is gone", async () => {
 
 // Why: an open operation keeps every other ticket of the project from its delivery. The stage joins without closing it.
 for (const removed of [true, false]) {
-  test(`a merge alone that ${removed ? "failed" : "turned red"} in the queue closes its operation for the join`, async () => {
+  test(`a merge alone that ${removed ? "clashed" : "turned red"} in the queue closes its operation for the join`, async () => {
     const f = await atQueue(true);
     await f.ask();
     assert.equal(f.store.op.plan.tag, "in_progress");
-    if (removed) f.remove("failed_checks");
+    if (removed) f.remove("merge_conflict");
     else {
       f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
       f.remote.baseChecks = redTarget;

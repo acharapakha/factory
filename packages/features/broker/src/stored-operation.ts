@@ -116,6 +116,7 @@ export function isOperation(body: unknown): body is BrokerOperation {
           (r) =>
             record(r) &&
             text(r.reason) &&
+            optional(r.tested, (t) => record(t) && text(t.headSha) && text(t.overall)) &&
             optional(
               r.snapshot,
               (s) => record(s) && validateStepScopeFacts(s.facts) && (s.live === null || record(s.live)),

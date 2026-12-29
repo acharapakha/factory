@@ -116,6 +116,9 @@ The broker still checks the jobs and all other facts. Publication proof keeps th
 with `base_moved` lets `closeForJoin` record the base the live pull request shows.
 When the branch requires a merge queue, its rules require checks on the group, so the broker waits for GitHub
 to confirm that the pull request merged exactly the approved head into the approved branch, even if its tip moved.
+If the queue itself takes the change out for `failed_checks`, the checks of the commit that it tested (`groupHeadSha`) are read and
+stored with the attempt. The merge is denied at once with those checks, and `readFailedMerge` gives them, so the change goes back to
+its writer. Without a tested commit or a failed check on it the merge is refused. `merge_conflict` leads to a join.
 The broker removes a waiting entry when it denies or holds the merge. The sweep of ended items removes it when the item
 ended first, for example after a cancel or the end of the wait. After a withdrawal the ship stage asks once more, so that
 the broker denies it.
