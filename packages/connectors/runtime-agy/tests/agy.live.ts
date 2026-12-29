@@ -1,5 +1,6 @@
 // The real program with the login of this machine: the usage, the check, a turn, a stop and a wrong token. Three short
-// turns of a small model. Run it by hand with `pnpm run live-agy`; it is never part of `test` or of CI. AGY_PROGRAM
+// turns of a small model. Run it by hand, once for each new
+// version of the program before a release, with `pnpm run live-agy`; it is never part of `test` or of CI. AGY_PROGRAM
 // names the program when it isn't the one from Homebrew.
 
 import assert from "node:assert/strict";
@@ -12,8 +13,10 @@ import {
   type AgyValues,
   agyRuntime,
   fixSettings,
+  outcomeOf,
   programReader,
   readQuota,
+  runCheck,
   userHome,
 } from "@acharapakha/factory-connectors/runtime-agy";
 import type { AssignmentId, AttemptId, ProjectId, RunId } from "@acharapakha/factory-contracts";
@@ -40,21 +43,20 @@ test("the installed program passes the check, works, stops and refuses a wrong t
     program,
     profile: PROFILE,
     tools: TOOLS,
-    checkFolder: join(root, "checks"),
     runToken: async () => token,
   });
-  const project = "project-1" as ProjectId;
-  const result = await runtime.probe({
-    ...(await runtime.pins()),
-    requestId: "request-1",
-    projectId: project,
-    profileId: "profile-1",
-    probeGeneration: 1,
-    trigger: "probe_started",
+  const evidence = await runCheck({
+    program: installed,
+    profile: PROFILE,
+    tools: TOOLS,
+    folder: join(root, "checks"),
+    signal: AbortSignal.timeout(180_000),
   });
-  t.diagnostic(result.outcome);
-  assert.equal(result.outcome, "isolated");
+  assert.equal(outcomeOf(evidence, TOOLS), "isolated", JSON.stringify(evidence.routeResults));
   assert.deepEqual(readdirSync(join(root, "checks")), []);
+  // The program can update itself during the check. The result would then be for another one.
+  const now = await programReader(program, fixSettings(PROFILE, TOOLS), 20_000)();
+  assert.deepEqual([now.version, now.digest], [installed.version, installed.digest]);
 
   const inputSchema = { type: "object", properties: { note: { type: "string" } } };
   const server = await openCheckServer({
@@ -69,7 +71,7 @@ test("the installed program passes the check, works, stops and refuses a wrong t
     const events: RuntimeEvent<AgyValues>[] = [];
     const runDir = join(root, "runs", "one");
     const handle = await runtime.start({
-      project,
+      project: "project-1" as ProjectId,
       assignment: "assignment-1" as AssignmentId,
       fence: { runId: "run-1" as RunId, attemptId: "attempt-1" as AttemptId, generation: 1 },
       assembly: "assembly-1",

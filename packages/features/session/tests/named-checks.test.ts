@@ -401,6 +401,23 @@ test("a tool of the host in the second go ends the turn", async (t) => {
   assert.equal(goes, 2);
 });
 
+// Why: the program tells it only while it is being stopped. The time limit must not hide it.
+test("a tool of the host at the end of the second go's time ends the turn", async (t) => {
+  const w = writer(t, objective(`- [ ] \`${FAILS}\``));
+  const stopped = Promise.withResolvers<void>();
+  w.f.state.interrupted = stopped.resolve;
+  let goes = 0;
+  w.f.state.turn = async function* () {
+    yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
+    if (++goes === 2) {
+      await stopped.promise;
+      yield { type: "error", errorClass: "adapter_incompatible", detail: "host_tool_answered" };
+    } else yield { type: "turn.completed", stopReason: "end" };
+  };
+  await assert.rejects(w.finish(5 * 60_000 + 5000), { type: "turn_lost" });
+  assert.equal(goes, 2);
+});
+
 // Why: a second go near the turn's time limit must leave the time to seal what is finished.
 test("the first commit is kept when the second go takes until the turn's time is over", async (t) => {
   const w = writer(t, objective(`- [ ] \`${FAILS}\``));

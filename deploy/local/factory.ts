@@ -538,10 +538,7 @@ function programs(
       ready: /^Runner ready /,
       // While a ticket is open and Claude can't be used, the owner can still see, decide and cancel.
       maySitOut: true,
-      withinMs: startLimitMs(
-        Object.keys(project.profiles).length,
-        Object.values(project.profiles).filter(({ provider }) => provider === "agy").length,
-      ),
+      withinMs: startLimitMs(Object.keys(project.profiles).length),
     }),
   };
 }

@@ -124,7 +124,7 @@ A tool call can take hours. Wait for its answer before you give your final answe
 ${rules}
 `;
 
-/** What a passed check is bound to: every start setting that is not chosen per run. */
+/** Every start setting that is not chosen per run. */
 export interface Settings extends CommonSettings {
   readonly digest: Digest;
 }
