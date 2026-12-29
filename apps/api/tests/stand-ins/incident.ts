@@ -15,6 +15,7 @@ const clientAuth = () => ({
     value: {
       ...principal(answered && mode === "renewed" ? "replacement" : "owner"),
       verifiedOwnerChannel: mode !== "delegated",
+      ...(mode === "web" && { channel: "web" }),
     },
   }),
 });
@@ -25,7 +26,12 @@ mock.module("@acharapakha/factory-connectors/client-auth-file", {
 // RFC 6238, first test instant. Only made-up credentials in this process.
 const seedHex = Buffer.from("12345678901234567890").toString("hex");
 const revealText = () => JSON.stringify({ version: 1, seedHex, recoveryHashes: ["a".repeat(64)] });
-const fileSecretStore = () => ({ get: async () => ({ ok: true, value: { revealText } }) });
+const fileSecretStore = () => ({
+  get: async (name: string) =>
+    name === "stepup/owner" && process.env.FACTORY_APPROVAL_CODE === "false"
+      ? { ok: false, error: { kind: "not_found" } }
+      : { ok: true, value: { revealText } },
+});
 mock.module("@acharapakha/factory-connectors/secrets-file", { exports: { fileSecretStore } });
 
 const store = memoryStepUpStore();
@@ -46,7 +52,7 @@ mock.module("@acharapakha/factory-platform-db", {
   },
 });
 
-Object.assign(process.stdout, { isTTY: true });
+Object.assign(process.stdout, { isTTY: mode !== "pipe" });
 Object.assign(process.stdin, {
   isTTY: true,
   setRawMode(raw: boolean) {

@@ -1,4 +1,4 @@
-import { localStepUp } from "@acharapakha/factory-connectors/stepup-local";
+import { localConfirmation, localStepUp } from "@acharapakha/factory-connectors/stepup-local";
 import { confirmProjectChange, type ProjectChange } from "@acharapakha/factory-features/projects/api";
 import { isOwner, type openRepositories, stepUpStore } from "@acharapakha/factory-platform-db";
 import { type Env, SetupProblem, setting } from "./project-operator.ts";
@@ -12,43 +12,61 @@ const refusals = {
   challenge_closed: "This confirmation is closed. Review the change again.",
   challenge_expired: "This confirmation expired after five minutes. Review the change again.",
   locked: "Too many incorrect codes. Authenticator checks are locked for up to 15 minutes.",
-  unavailable: "Could not check the authenticator. Check the database and try again.",
+  unavailable: "Could not verify the confirmation. Check the database and try again.",
 };
 
 export async function proveProjectChange(
   change: ProjectChange,
   repositories: Pick<ReturnType<typeof openRepositories>, "resolveScope">,
   env: Env,
+  { approvalCode, yes }: { approvalCode: boolean; yes: string | undefined },
   terminal = createProcessTerminal(),
 ) {
-  if (!terminal.isTTY) throw new SetupProblem("Confirm the project change in an interactive terminal.");
   try {
     const result = await confirmProjectChange(change, {
+      approvalCode,
       async ownerScope(principal, ref) {
         const scope = await repositories.resolveScope(principal, ref);
         return scope.ok && isOwner(scope.value) ? scope.value : undefined;
       },
+      review(preview, digest) {
+        if (terminal.isTTY && yes === undefined) return;
+        terminal.write(`${preview}\nDigest: ${digest}\n`);
+        if (approvalCode)
+          throw new SetupProblem("Enter the authenticator code in an interactive terminal without --yes.");
+        if (yes === undefined) throw new SetupProblem("Review the change and repeat with --yes <digest>.");
+        if (yes !== digest) throw new SetupProblem("The digest differs. Review the current change.");
+        return "yes";
+      },
       async stepUp(owner) {
-        const { seed } = await loadStepUpCredentials(setting(env, "FACTORY_SECRETS_ROOT"));
         const clock = stepUpStore(owner);
         // The store exposes the sample only during the connector's transaction.
         let sample = Number.NaN;
-        const connector = localStepUp({
+        const options = {
           ...clock,
-          seed,
-          recoveryHashes: [],
           now() {
             sample = clock.now();
             return sample;
           },
-        });
+        };
+        const connector = approvalCode
+          ? localStepUp({
+              ...options,
+              seed: (await loadStepUpCredentials(setting(env, "FACTORY_SECRETS_ROOT"))).seed,
+              recoveryHashes: [],
+            })
+          : localConfirmation(options);
         return { ...connector, sampledAt: () => sample };
       },
-      readCode(preview) {
+      async readAnswer(preview) {
         terminal.write(preview);
-        return terminal.readHidden("Authenticator code (hidden): ");
+        return approvalCode
+          ? terminal.readHidden("Authenticator code (hidden): ")
+          : terminal.readHidden("Type yes to confirm: ", true);
       },
     });
+    if (!result.ok && !approvalCode && result.error === "invalid_input")
+      throw new SetupProblem("Project change cancelled.");
     if (!result.ok) throw new SetupProblem(refusals[result.error]);
     return result.value;
   } catch (error) {

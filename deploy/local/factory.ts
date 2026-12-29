@@ -616,33 +616,28 @@ export function readProject(at: Places): Project | string[] {
     .split("\n")
     .flatMap((line, index) => (/<[^>]+>/.test(line.replace(/(^|\s)#.*$/, "")) ? [index + 1] : []));
   if (left.length > 0) return [`${file} still has the example's values in angle brackets, in line ${left.join(", ")}.`];
-  // Without the line a code is needed: whoever never wrote it has one, and an update must not take it away.
-  // In quotes it would be a text, which setup refuses.
-  const code = /^approvalCode[ \t]*:/m.test(text)
-    ? /^approvalCode:[ \t]+(true|false)[ \t]*(?:#.*)?$/m.exec(text)?.[1]
-    : "true";
-  if (code !== "true" && code !== "false")
-    return [`${file} must say approvalCode: true or approvalCode: false. With false a plain yes approves a merge.`];
   // A line that is read in another way than setup reads it would protect nothing, and nobody would notice.
   const yaml = readProjectYaml(text);
   if (!yaml.ok) return [`${file} can't be read: see line ${yaml.error.line}.`];
   const input: unknown = yaml.value.doc.toJS();
+  const code = mapping(input) ? input.approvalCode : undefined;
+  if (
+    code !== undefined &&
+    (typeof code !== "boolean" || !/^approvalCode:[ \t]+(true|false)[ \t]*(?:#.*)?$/m.test(text))
+  )
+    return [`${file} must say approvalCode: true or approvalCode: false. With false a plain yes approves a merge.`];
   const criticalPaths = criticalPathsOf(input);
   if (!criticalPaths) return [`${file} must give criticalPaths as a list, like this: criticalPaths: ["infra/**"]`];
   const passthrough = passthroughOf(input);
   if (passthrough === undefined) return [`${file} must say passthrough: true or passthrough: false.`];
   const reviewApproval = reviewApprovalOf(input);
   if (reviewApproval === undefined) return [`${file} must say reviewApproval: true or reviewApproval: false.`];
-  if (reviewApproval && code === "true")
-    return [
-      `${file} says reviewApproval: true, but with approvalCode: true only you can approve. Change one of the two lines.`,
-    ];
+  if (reviewApproval && code !== false)
+    return [`${file} says reviewApproval: true, but only you can approve unless you set approvalCode: false.`];
   const helpers = helpersOf(input);
   if (helpers === undefined) return [`${file} must say helpers: true or helpers: false.`];
-  if (passthrough && code === "true")
-    return [
-      `${file} says passthrough: true, but with approvalCode: true only you can approve. Change one of the two lines.`,
-    ];
+  if (passthrough && code !== false)
+    return [`${file} says passthrough: true, but only you can approve unless you set approvalCode: false.`];
   if (
     !mapping(input) ||
     typeof input.projectId !== "string" ||
@@ -659,7 +654,7 @@ export function readProject(at: Places): Project | string[] {
     projectId: input.projectId,
     profileId,
     profiles,
-    approvalCode: code === "true",
+    approvalCode: code === true,
     criticalPaths,
     passthrough,
     reviewApproval,
@@ -1651,14 +1646,13 @@ export async function runProject(
     (args.length === 3 || (args.length === 5 && (args[3] === "accept" || args[3] === "by-hand")));
   const abandon = args[0] === "abandon" && args.length === 2;
   const settings = args[0] === "settings" && (args[1] === "explain" || args[1] === "history") && args.length === 4;
+  const length = args.at(-2) === "--yes" ? args.length - 2 : args.length;
   const add =
-    args[0] === "settings" &&
-    args[1] === "add" &&
-    (args.length === 5 || (args.length === 7 && args[5] === "--command-id"));
+    args[0] === "settings" && args[1] === "add" && (length === 5 || (length === 7 && args[5] === "--command-id"));
   const questions =
     args[0] === "settings" &&
     args[1] === "allow-questions" &&
-    (args.length === 4 || (args.length === 6 && args[4] === "--command-id"));
+    (length === 4 || (length === 6 && args[4] === "--command-id"));
   const archive = args[0] === "archive";
   if (
     !recheck &&
@@ -1670,7 +1664,7 @@ export async function runProject(
     (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle"))
   )
     throw new Error(
-      "Use factory.ts project inventory, idle, abandon <project UUID>, archive <project UUID> [--command-id <id>], recheck <project UUID> <operation> [accept|by-hand <commit>], settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>] or settings allow-questions <project UUID> <revision> [--command-id <id>].",
+      "Use factory.ts project inventory, idle, abandon <project UUID>, archive <project UUID> [--command-id <id>] [--yes <digest>], recheck <project UUID> <operation> [accept|by-hand <commit>], settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>] [--yes <digest>] or settings allow-questions <project UUID> <revision> [--command-id <id>] [--yes <digest>].",
     );
   const problem = folderProblem(at.home);
   if (problem) throw new Error(problem);
@@ -1686,6 +1680,15 @@ export async function runProject(
   const config = choice.config ?? (await compose(choice.env, "config", "--format", "json"));
   if (!config) throw new Error("Could not read the local stack's settings.");
   const stack = readStack(config);
+  // An unreadable project file must not hide a setting, but nothing is allowed without it.
+  const local =
+    archive || add || questions || args[1] === "explain"
+      ? await readLocal(at, stackEnv).catch((error: unknown) => {
+          if (archive || add || questions) throw error;
+        })
+      : undefined;
+  const file = local?.projects.find(({ projectId }) => projectId === args[archive ? 1 : 2])?.file;
+  if (questions && !file) throw new Refused(`No project file names ${args[2]}.`);
   if (archive) {
     const projectId = args[1];
     if (!validateProjectId(projectId) || !uuid(projectId)) throw new Refused("Use project archive <project UUID>.");
@@ -1702,6 +1705,7 @@ export async function runProject(
     try {
       console.log(
         await archiveCommand(args.slice(1), {
+          ...(file && { FACTORY_PROJECT_FILE: file }),
           ...databaseEnv(at, stack),
           FACTORY_LOGIN_ROOT: at.logins,
           FACTORY_TOKEN,
@@ -1721,15 +1725,6 @@ export async function runProject(
     args[1] === "explain" || add || questions
       ? { FACTORY_DATA_ROOT: at.data, FACTORY_SANDBOX_IMAGE: (await imageFor(stackEnv, "look")).image }
       : {};
-  // An unreadable project file must not hide a setting, but nothing is allowed without it.
-  const local =
-    questions || args[1] === "explain"
-      ? await readLocal(at, stackEnv).catch((error: unknown) => {
-          if (questions) throw error;
-        })
-      : undefined;
-  const file = local?.projects.find(({ projectId }) => projectId === args[2])?.file;
-  if (questions && !file) throw new Refused(`No project file names ${args[2]}.`);
   const result = spawnSync(process.execPath, command, {
     stdio: "inherit",
     env: {

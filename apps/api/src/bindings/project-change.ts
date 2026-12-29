@@ -1,4 +1,4 @@
-import type { CommandId } from "@acharapakha/factory-contracts";
+import { type CommandId, validateCommandId } from "@acharapakha/factory-contracts";
 import {
   addProtectedPath,
   allowQuestions,
@@ -17,6 +17,16 @@ import {
 } from "./project-operator.ts";
 import { proveProjectChange } from "./project-proof.ts";
 
+export function changeOptions(words: readonly string[]) {
+  if (words.at(-1) === "--yes") throw new SetupProblem("Supply the preview digest after --yes.");
+  const yes = words.at(-2) === "--yes" ? words.at(-1) : undefined;
+  const args = yes === undefined ? words : words.slice(0, -2);
+  const named = args.at(-2) === "--command-id";
+  const commandId = named ? args.at(-1) : crypto.randomUUID();
+  if (!validateCommandId(commandId)) throw new SetupProblem("Invalid command ID.");
+  return { args: named ? args.slice(0, -2) : args, commandId, yes };
+}
+
 export async function runChange(
   input: { projectId: string; commandId: CommandId } & (
     | { operation: "add_protected_path"; path: string }
@@ -24,6 +34,7 @@ export async function runChange(
     | { operation: "archive" }
   ),
   env: Env,
+  yes: string | undefined,
 ) {
   const { commandId } = input;
   const owner = await ownerLogin(env);
@@ -33,22 +44,24 @@ export async function runChange(
   const db = openRepositories(service);
   closing.defer(() => db.close().catch(() => {}));
   try {
+    const read = projectFileReader(env);
+    const approvalCodeForProject = async () => {
+      const file = await read();
+      if (file?.project.projectId !== input.projectId)
+        throw new SetupProblem("Check the project file and its project ID.");
+      return file.approvalCode;
+    };
     const prove = async (change: ProjectChange) => {
-      const proof = await proveProjectChange(change, db, env);
+      const approvalCode = await approvalCodeForProject();
+      const proof = await proveProjectChange(change, db, env, { approvalCode, yes });
+      if ((await approvalCodeForProject()) !== approvalCode)
+        throw new SetupProblem("The approval setting changed. Review the change again.");
       // The owner may have revoked this device while the terminal was waiting.
       if ((await ownerLogin(env)).sessionId !== owner.sessionId) throw new ProvisionError("identity_closed");
-      return proof;
+      return { proof, approvalCode };
     };
     if (input.operation === "allow_questions") {
-      const receipt = await allowQuestions(
-        db,
-        directory,
-        owner,
-        input,
-        await installedDefaults(env),
-        prove,
-        projectFileReader(env),
-      );
+      const receipt = await allowQuestions(db, directory, owner, input, await installedDefaults(env), prove, read);
       return JSON.stringify({ ...receipt, message: "Open tickets continue without the question tool." }, null, 2);
     }
     const receipt =

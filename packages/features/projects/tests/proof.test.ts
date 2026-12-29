@@ -46,10 +46,11 @@ const change = {
   effective: [".github/**", "z"],
 } as const satisfies ProjectChange;
 
-function terminal({ code = "012345", delay = 1, approval = false, missing = "" } = {}) {
+function terminal({ approvalCode = true, code = "012345", delay = 1, approval = false, missing = "" } = {}) {
   let text = "";
   let verified = false;
   const host: Parameters<typeof confirmProjectChange>[1] = {
+    approvalCode,
     async ownerScope(caller, name) {
       assert.deepEqual(caller, principal);
       if (name === missing) return undefined;
@@ -68,16 +69,17 @@ function terminal({ code = "012345", delay = 1, approval = false, missing = "" }
           return { ok: true, value: "challenge" };
         },
         async verify(challengeId, answer, aggregateDigest) {
-          assert.equal(answer, "012345");
+          assert.equal(answer, approvalCode ? "012345" : "yes");
           assert.ok(text.includes(change.commandId));
           assert.equal(aggregateDigest, expected);
           verified = true;
           const approvalId = approval ? "approval" : `project-change:${projectId}`;
+          if (!approvalCode) return { ok: true, value: { approvalId, aggregateDigest, challengeId, method: "yes" } };
           return { ok: true, value: { approvalId, aggregateDigest, challengeId, method: "totp", timeStep: 0 } };
         },
       };
     },
-    async readCode(preview) {
+    async readAnswer(preview) {
       text = preview;
       return code;
     },
@@ -85,12 +87,13 @@ function terminal({ code = "012345", delay = 1, approval = false, missing = "" }
   return { host, preview: () => text };
 }
 
-test("the command shown before verification covers just the displayed addition and the same login", async () => {
-  const { host, preview } = terminal();
+test("a plain yes covers only the displayed addition and the same login", async () => {
+  const { host, preview } = terminal({ approvalCode: false, code: "yes" });
   const result = await confirmProjectChange(change, host);
   assert.ok(result.ok);
   const proof = result.value;
-  const checked = checkedProjectChange(change, proof, proof.verifiedAt);
+  assert.equal(checkedProjectChange(change, proof, proof.verifiedAt, true), undefined);
+  const checked = checkedProjectChange(change, proof, proof.verifiedAt, false);
   assert.ok(checked?.subject.operation === "add_protected_path");
   assert.deepEqual(checked.subject.patch, { "policy.protected_paths": [change.path, "z"] });
   assert.equal(checked.subjectDigest, proof.challenge.aggregateDigest);
@@ -101,8 +104,8 @@ test("the command shown before verification covers just the displayed addition a
     { ...change, principal: renewed },
     { ...change, path: "other" },
   ])
-    assert.equal(checkedProjectChange(other, proof, proof.verifiedAt), undefined);
-  assert.equal(checkedProjectChange(change, proof, proof.challenge.expiresAt), undefined);
+    assert.equal(checkedProjectChange(other, proof, proof.verifiedAt, false), undefined);
+  assert.equal(checkedProjectChange(change, proof, proof.challenge.expiresAt, false), undefined);
 });
 
 test("archive shows the project version and proves the final lifecycle", async () => {

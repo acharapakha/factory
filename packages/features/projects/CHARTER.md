@@ -26,7 +26,12 @@ The caller supplies host and pack defaults. The feature binds the owner's proof 
 
 ## Interface
 
-`parseProjectFile(text, defaults)` accepts one YAML mapping with projectId, provider (any ID; the app refuses one that it has no connector for), profileId, model, effort, workType, allowedTeamIds, configuration (ProjectConfiguration with at least one repository) and optional settings (project patch), approvalCode (true or false), criticalPaths (a list of patterns), passthrough (true or false, `true` only beside `approvalCode: false`), reviewApproval (true or false, on by default exactly when `approvalCode: false`, refused when enabled with a code) and helpers (true or false). The last five aren't part of the result: each start of the factory reads them (`criticalPaths` with the same parsers, `src/project-yaml.ts` and `src/switches.ts`), so they can change while the project is active. The project ID is a UUID in lower case. The configuration ID binds the resolved settings. Success includes ownerProof requirements with source lines. Failure gives a code and line without echoing file values.
+`parseProjectFile(text, defaults)` accepts one YAML mapping with projectId, provider (any ID; the app refuses one that it has no connector for), profileId, model, effort, workType, allowedTeamIds, configuration (ProjectConfiguration with at least one repository) and optional settings (project patch), approvalCode (false unless explicitly true), criticalPaths (a list of patterns), passthrough (true or false, `true` only beside `approvalCode: false`), reviewApproval (true or false, on by default exactly when `approvalCode: false`, refused when enabled with a code) and helpers (true or false).
+The last five aren't part of the result: each start of the factory reads them (`criticalPaths` with the same parsers, `src/project-yaml.ts` and `src/switches.ts`), so they can change while the project is active.
+The project ID is a UUID in lower case.
+The configuration ID binds the resolved settings.
+Success includes ownerProof requirements with source lines.
+Failure gives a code and line without echoing file values.
 
 Both parsers validate the optional `allowedHosts` list against the runner's hostname grammar. `parseProjectFileWithLaunch(text, defaults)` returns the same setup result alongside the launch switches, including `allowedHosts` when specified. The caller decides whether to supply the legacy host list when this field is absent.
 
@@ -71,7 +76,12 @@ Setup stores explicit bindings in the project layer and configured profiles in t
 - `helpers: true` in the file switches helpers on, without a proof: the owner chose that their own line is enough. Each start reads it, and it isn't a setting, so a chat, a service or the API can't set it. A draft for another project leaves it out. `servedTools` adds `delegate` for such a project, so its release differs.
 - The release lists every skill in `input.skills`, the ones that come with the factory, with its digest. A run gets those that the packs or the settings name.
 - Every other skill, and every tool outside `SERVED_TOOLS`, that the packs or the settings name goes on the project's hard-deny list.
-- An entry of `policy.hard_deny` or `policy.protected_paths` that is stored stays, even if a retry's file no longer names it. There is one exception: setup takes back the denial of a skill that now comes with the factory, without a proof, if `project_deny_sources` says that a setup added it and that no file of the project ever named it. A tool that is served later stays denied to projects set up before. Only the owner can remove it with `allowQuestions`, for `tool:pipeline_ask` and for the skills in the active release, with one code for all of them. The file, the current user layer and the pack can each forbid this. A skill needs a project without open tickets, because their release may not have it.
+- An entry of `policy.hard_deny` or `policy.protected_paths` that is stored stays, even if a retry's file no longer names it.
+  There is one exception: setup takes back the denial of a skill that now comes with the factory, without a proof, if `project_deny_sources` says that a setup added it and that no file of the project ever named it.
+  A tool that is served later stays denied to projects set up before.
+  Only the owner can remove it with `allowQuestions`, for `tool:pipeline_ask` and for the skills in the active release, with one confirmation for all of them.
+  The file, the current user layer and the pack can each forbid this.
+  A skill needs a project without open tickets, because their release may not have it.
 - A revoked release is refused. Open items keep their release: `setUpProject` then writes nothing and answers with the changes of the parts that differ. If a program cannot confirm one profile, the comparison uses the stored pins for that provider and reports the program as unreadable. With no open items, a changing program or an unreadable profile used by a role fails the release step with a `ProgramFailure` as its cause. Setup leaves unreadable unused profiles out of the release, reports each through `host.skippedProfile` and keeps their settings and pools. Setup answers `undefined` when the project has what is installed.
 - `host.checkTracker()` is asked in the step `ticket_tracker`, while the project isn't active yet, because it can cost a call of the model.
 - `serviceIdentities(instanceId)` names the worker and the `gateway`, the server of the run's tools. Each gets member access to the project, the lowest right that opens one. They get it in the last step, so a setup that fails adds no access. A repeated setup adds a missing grant. Another instance ID adds that instance's services and closes none.
@@ -81,7 +91,11 @@ Setup stores explicit bindings in the project layer and configured profiles in t
 - Owner settings that change after setup don't reach the project in the first version: its services read the copy made by the last setup that finished.
 - A changed file takes an active project back into provisioning, so it never looks active with settings it doesn't have. While a ticket is open it is refused before anything is written. Once a ticket was started, the whole `configuration` and the profile ID are fixed. The copy of a repository that a ticket may have used is never replaced. An archived UUID cannot be used again.
 
-`confirmProjectChange(change, host)` checks both owner scopes and asks for a six-digit authenticator code for one protected path addition, the denials of agent questions and shipped skills or permanent archive. It builds the terminal preview and challenge from the same subject, including the project, command, login, setup and pinned revisions. A successful answer spends the code. The caller must pass the verified state to `checkedProjectChange` with freshly read inputs and database time under the project lock. Only the returned subject may be applied.
+`confirmProjectChange(change, host)` checks both owner scopes for a protected path addition, the removal of denials of agent questions and shipped skills or permanent archive.
+It builds the terminal preview and challenge from the same subject, including the project, command, login, setup and pinned revisions.
+The owner confirms with `yes` when the host reads `approvalCode` as false from the project file, otherwise with a six-digit authenticator code.
+The caller must pass the verified state and the project's choice to `checkedProjectChange` with freshly read inputs and database time under the project lock.
+Only the returned subject may be applied.
 
 `archiveProject` replays the owner’s command before requesting proof. A new archive needs an active or suspended standard project with no outstanding work or live connector binding. It checks the confirmed version and snapshot again under lock and takes the permanent archive transition. Setup and history stay readable.
 

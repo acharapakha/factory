@@ -29,7 +29,7 @@ export interface StepUpTerminal {
   readonly columns?: number | undefined;
   readonly rows?: number | undefined;
   write(text: string): void;
-  readHidden(prompt: string): Promise<string>;
+  readHidden(prompt: string, exact?: boolean): Promise<string>;
 }
 
 export interface HiddenInputStream {
@@ -315,7 +315,7 @@ export function createProcessTerminal(
     write(text: string) {
       output.write(text);
     },
-    readHidden(prompt: string): Promise<string> {
+    readHidden(prompt: string, exact?: boolean): Promise<string> {
       if (!isTTY || typeof input.setRawMode !== "function") {
         return Promise.reject(new StepUpSetupError("tty"));
       }
@@ -366,7 +366,7 @@ export function createProcessTerminal(
               return;
             }
             if (ch === "\r" || ch === "\n") {
-              finish({ ok: true, value: buffer.trim() });
+              finish({ ok: true, value: exact ? buffer : buffer.trim() });
               return;
             }
             if (ch === "\u007f" || ch === "\b") {
@@ -374,7 +374,7 @@ export function createProcessTerminal(
               continue;
             }
             const code = ch.charCodeAt(0);
-            if (code >= 0x20 && code <= 0x7e && buffer.length < MAX_INPUT_LENGTH) {
+            if ((exact || (code >= 0x20 && code <= 0x7e)) && buffer.length < MAX_INPUT_LENGTH) {
               buffer += ch;
             }
           }

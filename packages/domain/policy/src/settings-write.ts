@@ -63,6 +63,8 @@ export interface SettingsWriteContext {
   readonly now?: Instant;
   /** The challenge the command's `stepUpProof` names, as stored; absent when none was found. */
   readonly stepUp?: StepUpState;
+  /** Only the terminal operator supplies the project's choice for a confirmed change. */
+  readonly projectApprovalCode?: boolean;
   /** The grant the command's `privilegedGrantRef` names, as stored; absent when none was found. */
   readonly grant?: PrivilegedGrant;
 }
@@ -258,8 +260,14 @@ export function checkSettingsWrite(
 
   if (stepUpNeeded) {
     const s = ctx.stepUp;
+    const projectConfirmation =
+      ctx.projectApprovalCode === false &&
+      command.layer === "project" &&
+      s?.challenge.approvalId === projectChangeId(command.scopeId) &&
+      entries.length === 1 &&
+      (PROTECTED in patch || "policy.hard_deny" in patch);
     if (
-      !isVerifiedAt(s, ctx.now) ||
+      !isVerifiedAt(s, ctx.now, projectConfirmation ? "project_change" : undefined) ||
       s.challenge.challengeId !== command.stepUpProof ||
       s.challenge.aggregateDigest !== ctx.writeDigest
     )
@@ -401,12 +409,13 @@ export function verifiedProjectChange(
   digest: string,
   state: StepUpState | undefined,
   now: Instant,
+  approvalCode = true,
 ): boolean {
   return (
     validateProjectId(projectId) &&
     validateDigest(digest) &&
-    isVerifiedAt(state, now) &&
-    state.proof.method === "totp" &&
+    isVerifiedAt(state, now, approvalCode ? undefined : "project_change") &&
+    state.proof.method === (approvalCode ? "totp" : "yes") &&
     state.challenge.approvalId === projectChangeId(projectId) &&
     state.challenge.aggregateDigest === digest
   );
