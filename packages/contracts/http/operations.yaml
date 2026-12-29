@@ -1561,17 +1561,16 @@ operations:
     outputSchemaId: urn:factory:settings:SettingsChallenge:1
 
   - operationId: GetEffectiveSettings
-    draft: true
     method: GET
     path: /v1/projects/{projectId}/settings/effective
-    actors: [settings_reader]
+    actors: [human_owner]
     scope: project
     idempotency: R
     problems:
       [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
     status: 200
-    inputSchemaId: urn:factory:settings:SettingsExplainRequest:1
-    outputSchemaId: urn:factory:settings:EffectiveSettings:1
+    inputSchemaId: urn:factory:settings:ProjectSettingsQuery:1
+    outputSchemaId: urn:factory:settings:ProjectEffectiveSettings:1
 
   - operationId: UpdateProjectSettings
     draft: true

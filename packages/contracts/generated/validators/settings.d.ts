@@ -8,6 +8,9 @@ import type { IssueSettingsChallenge } from "../types/settings/IssueSettingsChal
 import type { ItemExtensionReceipt } from "../types/settings/ItemExtensionReceipt.ts";
 import type { ItemExtensionRequest } from "../types/settings/ItemExtensionRequest.ts";
 import type { PolicyWidenDelta } from "../types/settings/PolicyWidenDelta.ts";
+import type { ProjectEffectiveSettings } from "../types/settings/ProjectEffectiveSettings.ts";
+import type { ProjectSettingOrigin } from "../types/settings/ProjectSettingOrigin.ts";
+import type { ProjectSettingsQuery } from "../types/settings/ProjectSettingsQuery.ts";
 import type { SettingsApplyPoint } from "../types/settings/SettingsApplyPoint.ts";
 import type { SettingsChallenge } from "../types/settings/SettingsChallenge.ts";
 import type { SettingsKey } from "../types/settings/SettingsKey.ts";
@@ -36,6 +39,9 @@ export declare const validateIssueSettingsChallenge: Validator<IssueSettingsChal
 export declare const validateItemExtensionReceipt: Validator<ItemExtensionReceipt>;
 export declare const validateItemExtensionRequest: Validator<ItemExtensionRequest>;
 export declare const validatePolicyWidenDelta: Validator<PolicyWidenDelta>;
+export declare const validateProjectEffectiveSettings: Validator<ProjectEffectiveSettings>;
+export declare const validateProjectSettingOrigin: Validator<ProjectSettingOrigin>;
+export declare const validateProjectSettingsQuery: Validator<ProjectSettingsQuery>;
 export declare const validateSettingsApplyPoint: Validator<SettingsApplyPoint>;
 export declare const validateSettingsChallenge: Validator<SettingsChallenge>;
 export declare const validateSettingsKey: Validator<SettingsKey>;

@@ -5505,6 +5505,55 @@
           }
         }
       }
+    },
+    "/schemas/settings/ProjectEffectiveSettings/v1": {
+      "post": {
+        "operationId": "ProjectEffectiveSettings_v1",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/ProjectEffectiveSettings_v1" } }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ProjectEffectiveSettings_v1" } }
+            }
+          }
+        }
+      }
+    },
+    "/schemas/settings/ProjectSettingOrigin/v1": {
+      "post": {
+        "operationId": "ProjectSettingOrigin_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProjectSettingOrigin_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProjectSettingOrigin_v1" } } }
+          }
+        }
+      }
+    },
+    "/schemas/settings/ProjectSettingsQuery/v1": {
+      "post": {
+        "operationId": "ProjectSettingsQuery_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProjectSettingsQuery_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProjectSettingsQuery_v1" } } }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -11702,6 +11751,68 @@
             "properties": { "variant": { "const": "cancelled" }, "runId": { "$ref": "#/components/schemas/RunId_v1" } }
           }
         ]
+      },
+      "ProjectEffectiveSettings_v1": {
+        "title": "ProjectEffectiveSettings",
+        "description": "Settings from the project's recorded setup. An unknown key returns an empty list.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "settings"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "settings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["key"],
+              "properties": {
+                "key": { "$ref": "#/components/schemas/SettingsKey_v1" },
+                "value": {},
+                "origin": { "$ref": "#/components/schemas/ProjectSettingOrigin_v1" },
+                "memberOrigins": {
+                  "type": "object",
+                  "x-factory-map": {
+                    "key": "^(?!(?:constructor|prototype)(?:\\.|$))[a-z][a-z0-9_-]{0,63}(?:\\.(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63})?$"
+                  },
+                  "additionalProperties": false,
+                  "patternProperties": {
+                    "^(?!(?:constructor|prototype)(?:\\.|$))[a-z][a-z0-9_-]{0,63}(?:\\.(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63})?$": {
+                      "$ref": "#/components/schemas/ProjectSettingOrigin_v1"
+                    }
+                  }
+                },
+                "overridden": {
+                  "description": "Earlier contributions for a selected key, when they can be reconstructed.",
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["origin", "value"],
+                    "properties": {
+                      "member": { "type": "string" },
+                      "origin": { "$ref": "#/components/schemas/ProjectSettingOrigin_v1" },
+                      "value": {}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "ProjectSettingOrigin_v1": {
+        "title": "ProjectSettingOrigin",
+        "description": "The source of a recorded setting value or map member.",
+        "type": "string",
+        "enum": ["installation", "pack", "machine", "user", "project", "work_type", "role", "stage", "session"]
+      },
+      "ProjectSettingsQuery_v1": {
+        "title": "ProjectSettingsQuery",
+        "description": "Select one catalogue key, or omit it to list the project settings.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": { "key": { "type": "string", "minLength": 1, "maxLength": 128 } }
       },
       "SettingsSnapshot_v1": {
         "title": "SettingsSnapshot",
