@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import {
   type ApprovalScope,
   type ApprovalStepScope,
@@ -79,7 +79,7 @@ function proposalFor(existing: boolean) {
       step("merge", "merge", ["pr"]),
     ],
   };
-  assert.ok(validateEffectProposal(proposal));
+  if (!validateEffectProposal(proposal)) expect.unreachable();
   return proposal;
 }
 
@@ -156,7 +156,7 @@ export class Memory implements BrokerStore {
       }
       // As in the database, where a step of an approval has one row.
       const used = grant?.rows.map((row) => row.stepScopeDigest) ?? [];
-      assert.equal(new Set(used).size, used.length);
+      expect(new Set(used).size).toBe(used.length);
       // As in the database, where only an attempt that wasn't stored before may reserve.
       const fresh = grant?.rows.some(
         ({ state, stepScopeDigest }) =>
@@ -182,7 +182,7 @@ export class Memory implements BrokerStore {
   }
 
   get op() {
-    assert.ok(this.operation);
+    if (!this.operation) expect.unreachable();
     return this.operation;
   }
 
@@ -313,7 +313,7 @@ export function fixture(existing = false, branch = defaultBranch) {
       })),
     getChecks: async (_repo, sha) => {
       if (sha === base) return remote.baseChecks;
-      assert.equal(sha, head);
+      if (sha !== head) expect.unreachable();
       const fact = checksOfHead();
       return fact.status === "known"
         ? { ok: true, value: fact.checks }
@@ -356,7 +356,7 @@ export function fixture(existing = false, branch = defaultBranch) {
       };
     },
     render: ({ payload, proposerLabels }) => {
-      assert.deepEqual(proposerLabels, { untrusted: true, sensitive: true });
+      expect(proposerLabels).toStrictEqual({ untrusted: true, sensitive: true });
       const body = `Rendered ${payload.body}`;
       return { ok: true, value: { ...payload, body, safe: true, stripped: [], digest: digest({ ...payload, body }) } };
     },
@@ -532,7 +532,7 @@ export function fixture(existing = false, branch = defaultBranch) {
     clock: {
       now: () => {
         const value = time.value;
-        assert.ok(instant(value));
+        if (!instant(value)) expect.unreachable();
         return value;
       },
     },
@@ -559,9 +559,9 @@ export function fixture(existing = false, branch = defaultBranch) {
   const probe = (stepId = "push", from: "observed" | "reconciling" = "observed") =>
     api["effect.probe.v1"]({ operationId: store.op.operationId, stepId, scope: proposal.scope, from });
   async function send(stepId: string) {
-    assert.equal((await dispatch(request(stepId))).receiptState, "observed");
+    if ((await dispatch(request(stepId))).receiptState !== "observed") expect.unreachable();
     const proof = await probe(stepId);
-    assert.ok("variant" in proof && proof.variant === "present_matching");
+    if (!("variant" in proof && proof.variant === "present_matching")) expect.unreachable();
     return proof;
   }
   return {

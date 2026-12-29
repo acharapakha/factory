@@ -1,9 +1,8 @@
-import assert from "node:assert/strict";
+import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
 import { fork } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import "@acharapakha/factory-testkit/temporal-log";
@@ -13,6 +12,10 @@ import { MockActivityEnvironment, TestWorkflowEnvironment } from "@temporalio/te
 import { Worker } from "@temporalio/worker";
 import { Refusal } from "../src/activities/host/index.ts";
 import { email, execution, fixtureHost, lookup, teardown } from "./host-fixture.ts";
+
+afterEach(() => {
+  mock.restore();
+});
 
 const measurement = {
   type: "usage",
@@ -54,17 +57,17 @@ function leftBehind(f: ReturnType<typeof fixtureHost>, operationId: string) {
 
 if (process.send) {
   const root = process.argv[2];
-  assert.ok(root);
-  test("run until the host is killed", async (t) => {
-    const f = fixtureHost(t, root);
-    if (process.argv[3] === "fail") assert.fail("stopped before the turn");
+  if (!root) expect.unreachable();
+  test("run until the host is killed", async () => {
+    const f = fixtureHost(root);
+    if (process.argv[3] === "fail") expect.unreachable("stopped before the turn");
     if (process.argv[3] === "cleanup") {
       const host = await f.open();
       await host.ready();
       const operationId = f.sandboxes[0]?.operationId ?? "";
       leftBehind(f, operationId);
       f.options.containers.remove = async () => err({ kind: "unavailable", reason: "busy" });
-      await assert.rejects(host.end(), { type: "cleanup_failed" });
+      await expect(host.end()).rejects.toMatchObject({ type: "cleanup_failed" });
       Object.assign(f.receipt, lookup.fence);
       const refused = await host.calls["session.provision.v1"](f.receipt);
       process.send?.({ steps: f.steps, errors: f.errors, result: refused.variant, operationId });
@@ -89,71 +92,69 @@ if (process.send) {
     await once(process, "message");
   });
 } else {
-  test("a failed crash-test child leaves the parent folder alone and runs only its own test", async (t) => {
-    const f = fixtureHost(t);
+  test("a failed crash-test child leaves the parent folder alone and runs only its own test", async () => {
+    const f = fixtureHost();
     const child = fork(new URL(import.meta.url), [f.root, "fail"], {
       execArgv: [],
       env: { ...process.env, NODE_TEST_CONTEXT: "" },
       stdio: ["ignore", "pipe", "ignore", "ipc"],
     });
     const closed = once(child, "close");
-    t.after(() => child.kill("SIGKILL"));
+    onTestFinished(() => child.kill("SIGKILL"));
     let output = "";
     child.stdout?.on("data", (chunk: Buffer) => {
       output += chunk.toString();
     });
-    assert.deepEqual(await closed, [1, null]);
-    assert.ok((await fs.stat(f.root)).isDirectory());
-    assert.match(output, /tests 1\b/);
+    expect(await closed).toStrictEqual([1, null]);
+    if (!(await fs.stat(f.root)).isDirectory()) expect.unreachable();
+    expect(output).toMatch(/tests 1\b/);
   });
 
   // Recovery must still empty the folders after the agent's container is proved gone.
-  test("a killed host leaves both failed removals for the next worker before provision", {
-    timeout: 10_000,
-  }, async (t) => {
-    const f = fixtureHost(t);
+  test("a killed host leaves both failed removals for the next worker before provision", async () => {
+    const f = fixtureHost();
     const child = fork(new URL(import.meta.url), [f.root, "cleanup"], {
       execArgv: [],
       stdio: ["ignore", "ignore", "inherit", "ipc"],
     });
     const exited = once(child, "exit");
-    t.after(async () => {
+    onTestFinished(async () => {
       child.kill("SIGKILL");
       await exited;
     });
     const [message] = await Promise.race([once(child, "message"), exited]);
     child.kill("SIGKILL");
-    assert.deepEqual(await exited, [null, "SIGKILL"]);
-    assert.equal(message.result, "provision_failed");
-    assert.deepEqual(message.errors, ["container_remove_failed", "container_remove_failed"]);
-    assert.deepEqual(message.steps, ["sandbox"]);
-    assert.equal(typeof message.operationId, "string");
+    expect(await exited).toStrictEqual([null, "SIGKILL"]);
+    if (message.result !== "provision_failed") expect.unreachable();
+    expect(message.errors).toStrictEqual(["container_remove_failed", "container_remove_failed"]);
+    expect(message.steps).toStrictEqual(["sandbox"]);
+    if (typeof message.operationId !== "string") expect.unreachable();
     leftBehind(f, message.operationId);
     const host = await f.open();
     Object.assign(f.receipt, lookup.fence);
     await host.ready();
-    assert.deepEqual(f.steps, ["remove-sandbox", "empty", "remove-empty", "network", "workspace", "sandbox"]);
+    expect(f.steps).toStrictEqual(["remove-sandbox", "empty", "remove-empty", "network", "workspace", "sandbox"]);
     await host.calls["session.teardown.v1"]({ ...teardown, fence: lookup.fence });
-  });
+  }, 10_000);
 
   for (const phase of ["started", "completed"]) {
-    test(`a killed host recovers counts once and keeps the ${phase} turn`, { timeout: 10_000 }, async (t) => {
-      const f = fixtureHost(t);
+    test(`a killed host recovers counts once and keeps the ${phase} turn`, async () => {
+      const f = fixtureHost();
       const child = fork(new URL(import.meta.url), [f.root, phase], {
         execArgv: [],
         stdio: ["ignore", "ignore", "inherit", "ipc"],
       });
       const exited = once(child, "exit");
-      t.after(async () => {
+      onTestFinished(async () => {
         child.kill("SIGKILL");
         await exited;
       });
       const [message] = await Promise.race([once(child, "message"), exited]);
-      assert.equal(message, phase === "started" ? "reported" : "sending");
+      expect(message).toBe(phase === "started" ? "reported" : "sending");
       // Give the host time to seal the turn while the store is still silent.
       if (phase === "completed") await setTimeout(500);
       child.kill("SIGKILL");
-      assert.deepEqual(await exited, [null, "SIGKILL"]);
+      expect(await exited).toStrictEqual([null, "SIGKILL"]);
       const recovered: unknown[] = [];
       f.options.used = async (used) => {
         recovered.push(used);
@@ -161,20 +162,18 @@ if (process.send) {
       };
       const host = await f.open(false);
       const journal = await host.read();
-      assert.ok(journal.variant === "found");
-      assert.equal(journal.phase, phase);
-      if (phase === "completed") assert.deepEqual(await host.run(execution), journal.result);
+      if (!(journal.variant === "found")) expect.unreachable();
+      if (journal.phase !== phase) expect.unreachable();
+      if (phase === "completed") expect<unknown>(await host.run(execution)).toStrictEqual(journal.result);
       await host.retryUsage();
-      assert.deepEqual(recovered, [counts]);
+      expect(recovered).toStrictEqual([counts]);
       await (await f.open(false)).retryUsage();
-      assert.deepEqual(recovered, [counts]);
-    });
+      expect(recovered).toStrictEqual([counts]);
+    }, 10_000);
   }
 
-  test("usage recovery starts in the background and retries only its snapshot after a network error", {
-    timeout: 5_000,
-  }, async (t) => {
-    const f = fixtureHost(t);
+  test("usage recovery starts in the background and retries only its snapshot after a network error", async () => {
+    const f = fixtureHost();
     const dir = spool(f);
     await fs.mkdir(dir, { recursive: true, mode: 0o700 });
     const old = [name("a"), name("b")];
@@ -196,22 +195,22 @@ if (process.send) {
     const host = await f.open(false);
     await started.promise;
     const pass = host.retryUsage();
-    assert.equal(host.retryUsage(), pass);
+    expect(host.retryUsage()).toBe(pass);
     await fs.writeFile(join(dir, name("c")), JSON.stringify({ ...counts, turn: 3 }));
     fail.reject(new Error("network unavailable"));
     await pass;
-    assert.equal(sent.length, 1);
-    assert.deepEqual((await fs.readdir(dir)).sort(), [...old, name("c")]);
+    if (sent.length !== 1) expect.unreachable();
+    expect((await fs.readdir(dir)).sort()).toStrictEqual([...old, name("c")]);
     await host.retryUsage();
     await host.retryUsage();
     const first = sent[0];
-    assert.deepEqual(sent, [first, first, first === 1 ? 2 : 1]);
-    assert.deepEqual(await fs.readdir(dir), [name("c")]);
-    assert.deepEqual(f.errors, ["usage_store_failed", "usage_store_failed"]);
-  });
+    expect<unknown>(sent).toStrictEqual([first, first, first === 1 ? 2 : 1]);
+    expect(await fs.readdir(dir)).toStrictEqual([name("c")]);
+    expect(f.errors).toStrictEqual(["usage_store_failed", "usage_store_failed"]);
+  }, 5_000);
 
-  test("usage recovery discards unusable records and reports fixed codes once", async (t) => {
-    const f = fixtureHost(t);
+  test("usage recovery discards unusable records and reports fixed codes once", async () => {
+    const f = fixtureHost();
     const dir = spool(f);
     await fs.mkdir(dir, { recursive: true, mode: 0o700 });
     await fs.writeFile(join(dir, name("a")), "{malformed");
@@ -221,12 +220,12 @@ if (process.send) {
     await fs.writeFile(join(dir, `${name("e")}.00000000-0000-4000-8000-000000000000.partial`), "");
     const legacy = join(f.root, "usage", name("f"));
     await fs.writeFile(legacy, JSON.stringify([measurement]));
-    f.options.used = async () => assert.fail("an unusable record was sent");
+    f.options.used = async () => expect.unreachable("an unusable record was sent");
     await (await f.open(false)).retryUsage();
     await (await f.open(false)).retryUsage();
-    assert.deepEqual(await fs.readdir(dir), []);
-    await assert.rejects(fs.stat(legacy), { code: "ENOENT" });
-    assert.deepEqual(f.errors.sort(), [
+    expect(await fs.readdir(dir)).toStrictEqual([]);
+    await expect(fs.stat(legacy)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(f.errors.sort()).toStrictEqual([
       "usage_record_invalid",
       "usage_record_invalid",
       "usage_record_invalid",
@@ -235,8 +234,8 @@ if (process.send) {
     ]);
   });
 
-  test("a usage unlink error reports a recovery failure", async (t) => {
-    const f = fixtureHost(t);
+  test("a usage unlink error reports a recovery failure", async () => {
+    const f = fixtureHost();
     const dir = spool(f);
     await fs.mkdir(dir, { recursive: true, mode: 0o700 });
     const file = join(dir, name("a"));
@@ -246,16 +245,16 @@ if (process.send) {
       throw new Error("report failed");
     };
     const { rm } = fs;
-    t.mock.method(fs, "rm", async (...args: Parameters<typeof rm>) => {
+    spyOn(fs, "rm").mockImplementation(async (...args: Parameters<typeof rm>) => {
       if (args[0] === file) throw new Error("unlink failed");
       return rm(...args);
     });
     await (await f.open(false)).retryUsage();
-    assert.deepEqual(f.errors, ["usage_recovery_failed"]);
+    expect(f.errors).toStrictEqual(["usage_recovery_failed"]);
   });
 
-  test("a second host cannot recover a checkpoint from a live turn in the same root", async (t) => {
-    const f = fixtureHost(t);
+  test("a second host cannot recover a checkpoint from a live turn in the same root", async () => {
+    const f = fixtureHost();
     const reached = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
     const sent: unknown[] = [];
@@ -278,20 +277,20 @@ if (process.send) {
       await reached.promise;
       f.options.hostId = "host-two";
       await (await f.open(false)).retryUsage();
-      assert.deepEqual(sent, []);
+      expect(sent).toStrictEqual([]);
     } finally {
       finish.resolve();
       await running;
       await host.end();
     }
-    assert.deepEqual(sent, [
+    expect(sent).toStrictEqual([
       { ...counts, newInputTokens: 6, cacheWriteTokens: 4, cachedInputTokens: 14, outputTokens: 4 },
     ]);
   });
 
   for (const stuck of [false, true]) {
-    test(`only current counts are sent when checkpoint removal ${stuck ? "fails" : "succeeds"} after a failed update`, async (t) => {
-      const f = fixtureHost(t);
+    test(`only current counts are sent when checkpoint removal ${stuck ? "fails" : "succeeds"} after a failed update`, async () => {
+      const f = fixtureHost();
       const sent: unknown[] = [];
       f.options.used = async (used) => {
         sent.push(used);
@@ -303,11 +302,11 @@ if (process.send) {
       let writing = false;
       const { open, rm } = fs;
       if (stuck)
-        t.mock.method(fs, "rm", async (...args: Parameters<typeof rm>) => {
+        spyOn(fs, "rm").mockImplementation(async (...args: Parameters<typeof rm>) => {
           if (String(args[0]).startsWith(spool(f))) throw new Error("read only");
           return rm(...args);
         });
-      t.mock.method(fs, "open", async (...args: Parameters<typeof open>) => {
+      spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof open>) => {
         if (writing && String(args[0]).startsWith(spool(f)) && String(args[0]).endsWith(".partial")) {
           throw new Error("no space");
         }
@@ -316,32 +315,30 @@ if (process.send) {
       f.state.turn = async function* () {
         yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
         yield measurement;
-        assert.equal((await fs.readdir(spool(f))).length, 1);
+        if ((await fs.readdir(spool(f))).length !== 1) expect.unreachable();
         writing = true;
         yield measurement;
         yield terminal;
       };
-      assert.equal((await host.run(execution)).variant, "completed");
+      if ((await host.run(execution)).variant !== "completed") expect.unreachable();
       await host.end();
       if (stuck) await host.retryUsage();
       else await (await f.open(false)).retryUsage();
-      assert.deepEqual(sent, [
+      expect(sent).toStrictEqual([
         { ...counts, newInputTokens: 6, cacheWriteTokens: 4, cachedInputTokens: 14, outputTokens: 4 },
       ]);
-      assert.deepEqual(f.errors, [
+      expect(f.errors).toStrictEqual([
         "usage_checkpoint_failed",
         ...(stuck ? ["usage_checkpoint_remove_failed"] : []),
         "usage_store_failed",
       ]);
-      assert.equal((await fs.readdir(spool(f))).length, stuck ? 1 : 0);
+      expect((await fs.readdir(spool(f))).length).toBe(stuck ? 1 : 0);
     });
   }
 
   for (const exposed of [false, true]) {
-    test(`a slow usage send leaves ${exposed ? "exposure" : "completion"} sealed and cleaned up`, {
-      timeout: 5_000,
-    }, async (t) => {
-      const f = fixtureHost(t);
+    test(`a slow usage send leaves ${exposed ? "exposure" : "completion"} sealed and cleaned up`, async () => {
+      const f = fixtureHost();
       const sending = Promise.withResolvers<void>();
       const reply = Promise.withResolvers<true>();
       const cleaning = Promise.withResolvers<void>();
@@ -367,30 +364,30 @@ if (process.send) {
       const turn = host.run(execution).finally(() => {
         answered = true;
       });
-      const result = exposed ? assert.rejects(turn, { type: "turn_lost" }) : turn;
+      const result = exposed ? expect(turn).rejects.toMatchObject({ type: "turn_lost" }) : turn;
       try {
         await sending.promise;
         await cleaning.promise;
-        assert.equal((await host.end()).disposition, "absent");
-        assert.equal(answered, false);
+        if ((await host.end()).disposition !== "absent") expect.unreachable();
+        if (answered !== false) expect.unreachable();
         const found = await host.read();
-        assert.ok(found.variant === "found");
-        assert.equal(found.phase, exposed ? "lost" : "completed");
-        assert.equal(found.loss?.reason, exposed ? "protected_value_shown" : undefined);
+        if (!(found.variant === "found")) expect.unreachable();
+        expect(found.phase).toBe(exposed ? "lost" : "completed");
+        expect(found.loss?.reason).toBe(exposed ? "protected_value_shown" : undefined);
       } finally {
         if (exposed) reply.reject(new Error("unavailable"));
         else reply.resolve(true);
         const outcome = await result;
-        if (!exposed) assert.equal(outcome?.variant, "completed");
+        if (!exposed) if (outcome?.variant !== "completed") expect.unreachable();
       }
-      assert.equal((await fs.readdir(spool(f))).length, exposed ? 1 : 0);
-    });
+      expect((await fs.readdir(spool(f))).length).toBe(exposed ? 1 : 0);
+    }, 5_000);
   }
 
-  test("a heartbeat delivers cancellation while a sealed turn waits for usage", async (t) => {
+  test("a heartbeat delivers cancellation while a sealed turn waits for usage", async () => {
     const env = await TestWorkflowEnvironment.createTimeSkipping();
-    t.after(() => env.teardown());
-    const f = fixtureHost(t);
+    onTestFinished(() => env.teardown());
+    const f = fixtureHost();
     measuredTurn(f);
     const sending = Promise.withResolvers<AbortSignal>();
     const reply = Promise.withResolvers<true>();
@@ -416,15 +413,15 @@ if (process.send) {
       });
       const result = handle.result();
       try {
-        const signal = await Promise.race([sending.promise, result.then(() => assert.fail("usage never sent"))]);
+        const signal = await Promise.race([sending.promise, result.then(() => expect.unreachable("usage never sent"))]);
         // A replay waits for the host slot, so the first turn has finished cleanup before we cancel.
         const sealed = await host.run(execution);
-        assert.equal(sealed.variant, "completed");
-        assert.equal(signal.aborted, false);
+        if (sealed.variant !== "completed") expect.unreachable();
+        if (signal.aborted !== false) expect.unreachable();
         await handle.cancel();
-        assert.deepEqual(await Promise.race([result, setTimeout(12_000, undefined, { ref: false })]), sealed);
-        assert.equal(signal.aborted, true);
-        assert.equal((await fs.readdir(spool(f))).length, 1);
+        expect(await Promise.race([result, setTimeout(12_000, undefined, { ref: false })])).toStrictEqual(sealed);
+        expect<unknown>(signal.aborted).toBe(true);
+        if ((await fs.readdir(spool(f))).length !== 1) expect.unreachable();
       } finally {
         reply.resolve(true);
         await result;
@@ -432,10 +429,8 @@ if (process.send) {
     });
   });
 
-  test("a late deadline leaves a clean turn sealed while the usage store is silent", {
-    timeout: 5_000,
-  }, async (t) => {
-    const f = fixtureHost(t);
+  test("a late deadline leaves a clean turn sealed while the usage store is silent", async () => {
+    const f = fixtureHost();
     measuredTurn(f);
     const sending = Promise.withResolvers<void>();
     const reply = Promise.withResolvers<true>();
@@ -450,17 +445,17 @@ if (process.send) {
     try {
       await sending.promise;
       await setTimeout(600);
-      assert.equal((await result).variant, "completed");
-      assert.ok(f.steps.includes("workspace"));
-      assert.deepEqual(await host.run(execution), await result);
-      assert.equal((await fs.readdir(spool(f))).length, 1);
+      if ((await result).variant !== "completed") expect.unreachable();
+      if (!f.steps.includes("workspace")) expect.unreachable();
+      expect(await host.run(execution)).toStrictEqual(await result);
+      if ((await fs.readdir(spool(f))).length !== 1) expect.unreachable();
     } finally {
       reply.resolve(true);
     }
-  });
+  }, 5_000);
 
-  test("a throwing reporter cannot lose a turn or prevent a live usage retry", async (t) => {
-    const f = fixtureHost(t);
+  test("a throwing reporter cannot lose a turn or prevent a live usage retry", async () => {
+    const f = fixtureHost();
     measuredTurn(f);
     const sent: unknown[] = [];
     f.options.used = async (used) => {
@@ -475,14 +470,14 @@ if (process.send) {
     const host = await f.open();
     await host.ready();
     const result = await host.run(execution);
-    assert.equal(result.variant, "completed");
-    assert.deepEqual(f.errors, ["usage_store_failed"]);
-    assert.equal((await fs.readdir(spool(f))).length, 1);
-    assert.deepEqual(await host.run(execution), result);
-    assert.deepEqual(sent, [counts]);
+    if (result.variant !== "completed") expect.unreachable();
+    expect(f.errors).toStrictEqual(["usage_store_failed"]);
+    if ((await fs.readdir(spool(f))).length !== 1) expect.unreachable();
+    expect(await host.run(execution)).toStrictEqual(result);
+    expect(sent).toStrictEqual([counts]);
     await host.retryUsage();
-    assert.deepEqual(sent, [counts, counts]);
-    assert.deepEqual(await fs.readdir(spool(f)), []);
+    expect(sent).toStrictEqual([counts, counts]);
+    expect(await fs.readdir(spool(f))).toStrictEqual([]);
   });
 
   const { inputTokens, cachedTokens, outputTokens, cacheWriteTokens, ...event } = measurement;
@@ -496,8 +491,8 @@ if (process.send) {
     "count above the limit": { ...measurement, outputTokens: 1e10 + 1 },
   } as const;
   for (const outcome of ["limited", "failed", "interrupted", "unknown split", ...Object.keys(invalidCounts)] as const) {
-    test(`usage of a ${outcome} turn`, { timeout: 10_000 }, async (t) => {
-      const f = fixtureHost(t);
+    test(`usage of a ${outcome} turn`, async () => {
+      const f = fixtureHost();
       const invalid = Object.entries(invalidCounts).find(([name]) => name === outcome)?.[1];
       const sent: unknown[] = [];
       const reached = Promise.withResolvers<void>();
@@ -531,23 +526,23 @@ if (process.send) {
       await host.ready();
       const turn = host.run(execution);
       if (outcome === "interrupted") {
-        const failed = assert.rejects(turn, { message: "stopped" });
+        const failed = expect(turn).rejects.toMatchObject({ message: "stopped" });
         await reached.promise;
         await host.end();
         await failed;
       } else if (outcome === "failed") {
-        await assert.rejects(turn, { type: "turn_lost" });
+        await expect(turn).rejects.toMatchObject({ type: "turn_lost" });
       } else {
-        assert.equal((await turn).variant, outcome === "limited" ? "limit_hit" : "completed");
+        expect((await turn).variant).toBe(outcome === "limited" ? "limit_hit" : "completed");
         await host.end();
       }
       if (invalid) {
-        assert.deepEqual(await fs.readdir(spool(f)), []);
-        assert.deepEqual(sent, []);
+        expect(await fs.readdir(spool(f))).toStrictEqual([]);
+        expect(sent).toStrictEqual([]);
       } else {
         const { cacheWriteTokens: _, ...withoutSplit } = counts;
         const twice = { ...withoutSplit, newInputTokens: 6, cachedInputTokens: 14, outputTokens: 4 };
-        assert.deepEqual(sent, [
+        expect(sent).toStrictEqual([
           outcome === "failed"
             ? { ...twice, cacheWriteTokens: 2 * cacheWriteTokens }
             : outcome === "unknown split"
@@ -555,12 +550,12 @@ if (process.send) {
               : counts,
         ]);
       }
-    });
+    }, 10_000);
   }
   // Stop the final write at every boundary. A reader must see precisely the pre-rename or post-rename seal.
   for (const cut of ["open", "writeFile", "chmod", "sync", "close", "rename", "directory"] as const) {
-    test(`journal interruption at ${cut}`, async (t) => {
-      const f = fixtureHost(t);
+    test(`journal interruption at ${cut}`, async () => {
+      const f = fixtureHost();
       const a = await f.open();
       await a.ready();
       const { open, rename } = fs;
@@ -575,7 +570,7 @@ if (process.send) {
         yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
         yield { type: "turn.completed", stopReason: "end" };
       };
-      t.mock.method(fs, "open", async (...args: Parameters<typeof open>) => {
+      spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof open>) => {
         const [path] = args;
         if (!writing) return open(...args);
         if (path === f.root && cut === "directory") crash();
@@ -584,23 +579,23 @@ if (process.send) {
         const file = await open(...args);
         if (cut === "close") {
           const close = file.close.bind(file);
-          t.mock.method(file, "close", async () => {
+          spyOn(file, "close").mockImplementation(async () => {
             await close();
             crash();
           });
-        } else if (cut === "sync" || cut === "writeFile" || cut === "chmod") t.mock.method(file, cut, crash);
+        } else if (cut === "sync" || cut === "writeFile" || cut === "chmod") spyOn(file, cut).mockImplementation(crash);
         return file;
       });
-      t.mock.method(fs, "rename", async (...args: Parameters<typeof rename>) => {
+      spyOn(fs, "rename").mockImplementation(async (...args: Parameters<typeof rename>) => {
         if (writing && cut === "rename" && String(args[1]).includes("/journal-")) crash();
         return rename(...args);
       });
-      await assert.rejects(a.run(execution), { type: "turn_lost" });
-      assert.ok(sawCut);
+      await expect(a.run(execution)).rejects.toMatchObject({ type: "turn_lost" });
+      if (!sawCut) expect.unreachable();
       const visible = await a.read();
-      assert.ok(visible.variant === "found");
-      assert.equal(visible.phase, cut === "directory" ? "completed" : "started");
-      assert.equal(visible.result?.variant, cut === "directory" ? "completed" : undefined);
+      if (!(visible.variant === "found")) expect.unreachable();
+      expect(visible.phase).toBe(cut === "directory" ? "completed" : "started");
+      expect(visible.result?.variant).toBe(cut === "directory" ? "completed" : undefined);
     });
   }
 }

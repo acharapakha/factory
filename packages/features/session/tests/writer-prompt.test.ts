@@ -1,8 +1,7 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { validateItemId, validateRunId } from "@acharapakha/factory-contracts";
 import { execution, fixtureHost, hash } from "./host-fixture.ts";
 
@@ -23,8 +22,8 @@ function git(cwd: string, ...args: string[]) {
 }
 
 /** A run whose agent committed one change. */
-function writing(t: TestContext) {
-  const f = fixtureHost(t);
+function writing() {
+  const f = fixtureHost();
   mkdirSync(f.workspace);
   git(f.workspace, "init", "--template=", "--initial-branch=work");
   function commit(body: string) {
@@ -45,28 +44,28 @@ async function sentences(f: Host) {
   await host.run(execution);
   await host.end();
   const prompt = f.specs[0]?.prompt;
-  assert.ok(prompt);
+  if (!prompt) expect.unreachable();
   return [rules, checks].map((sentence) => prompt.split(sentence).length - 1);
 }
 
 // Why: without this advice, a change can break local conventions or fail a check only after the agent has stopped.
-test("a writer is told to read the repository's rules and to run the ticket's commands", async (t) => {
-  assert.deepEqual(await sentences(writing(t)), [1, 1]);
+test("a writer is told to read the repository's rules and to run the ticket's commands", async () => {
+  expect(await sentences(writing())).toStrictEqual([1, 1]);
 });
 
 // Why: checks of the whole change may fail while a helper holds just one piece of it.
-test("a helper is told to read the repository's rules and not to run the ticket's commands", async (t) => {
-  const f = writing(t);
+test("a helper is told to read the repository's rules and not to run the ticket's commands", async () => {
+  const f = writing();
   const parentRunId = "parent-run";
-  assert.ok(validateRunId(parentRunId));
+  if (!validateRunId(parentRunId)) expect.unreachable();
   f.launch.writer = true;
   f.launch.delegation = { variant: "helper", parentRunId, partIndex: 0, allowedPaths: ["file"] };
-  assert.deepEqual(await sentences(f), [1, 0]);
+  expect(await sentences(f)).toStrictEqual([1, 0]);
 });
 
 // Why: a review and research change nothing, so neither sentence applies to them.
-test("a review is told neither", async (t) => {
-  const f = fixtureHost(t);
+test("a review is told neither", async () => {
+  const f = fixtureHost();
   f.state.head = "1".repeat(40);
   f.launch.workspace = { repository: "repo", baseRevision: f.state.head };
   f.launch.review = {
@@ -74,13 +73,13 @@ test("a review is told neither", async (t) => {
     diffDigest: hash("diff"),
     journalId: `journal-${"3".repeat(64)}`,
   };
-  assert.deepEqual(await sentences(f), [0, 0]);
+  expect(await sentences(f)).toStrictEqual([0, 0]);
 });
 
-test("research is told neither", async (t) => {
-  const f = fixtureHost(t);
+test("research is told neither", async () => {
+  const f = fixtureHost();
   const itemId = "item";
-  assert.ok(validateItemId(itemId));
+  if (!validateItemId(itemId)) expect.unreachable();
   f.state.head = "a".repeat(40);
   f.launch.workspace = { repository: "repo", baseRevision: f.state.head };
   f.launch.research = { kind: "brief", itemId, traversalId: "visit" };
@@ -89,5 +88,5 @@ test("research is told neither", async (t) => {
     questions: ["Which source?"],
     directions: ["Trace calls", "Read logs"],
   });
-  assert.deepEqual(await sentences(f), [0, 0]);
+  expect(await sentences(f)).toStrictEqual([0, 0]);
 });

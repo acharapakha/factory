@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -29,7 +29,7 @@ export const stepId = "step-1";
 const workflowId = `hs/${stepId}`;
 function start(): HumanStepStart {
   const value = { stepId, scope: { projectId: "project-1", itemId: "item-1" } };
-  assert.ok(validateHumanStepStart(value));
+  if (!validateHumanStepStart(value)) expect.unreachable();
   return value;
 }
 export const START = start();
@@ -250,10 +250,10 @@ export async function teardown() {
   if (!histories.length) return;
   let replayed = 0;
   for await (const result of Worker.runReplayHistories({ workflowBundle: bundle }, histories)) {
-    assert.ifError(result.error);
+    expect(result.error).toBeFalsy();
     replayed++;
   }
-  assert.equal(replayed, histories.length);
+  expect(replayed).toBe(histories.length);
 }
 
 export async function run(fixture: Desk, scenario = "control", args: unknown[] = [START]) {
@@ -266,7 +266,7 @@ export async function run(fixture: Desk, scenario = "control", args: unknown[] =
   });
   try {
     const result: unknown = await handle.result();
-    assert.ok(validateContract("urn:factory:human-desk:VerifiedHumanOutcome:1", result).ok);
+    if (!validateContract("urn:factory:human-desk:VerifiedHumanOutcome:1", result).ok) expect.unreachable();
     return result;
   } finally {
     let id: string | undefined = handle.firstExecutionRunId;

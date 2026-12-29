@@ -2,8 +2,7 @@
 // instance gets the scenario's events in the scenario's order, and every guard is computed from real data instead
 // of forced. The scenario is the acceptance sequence for this domain, so it is kept whole even where a step repeats
 // a unit test; how the interpreter orders calls across machines is the workflow's to test.
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import {
   type LogicalTurnState,
@@ -42,10 +41,10 @@ const tags = (states: readonly { readonly tag: string }[]): readonly string[] =>
 // Why: a revocation while the batch is being bound must stop the turn and the run, abandon the turn, and end
 // the run superseded once its successor starts.
 test("A: revocation while the batch is being bound", () => {
-  assert.deepEqual(tags(trace(turnExecutionTransition, binding, [fenced])), ["stopping_handoff"]);
-  assert.deepEqual(tags(trace(logicalTurnTransition, reserved, [{ type: "stop_or_cancel" }])), ["abandoned"]);
+  expect(tags(trace(turnExecutionTransition, binding, [fenced]))).toStrictEqual(["stopping_handoff"]);
+  expect(tags(trace(logicalTurnTransition, reserved, [{ type: "stop_or_cancel" }]))).toStrictEqual(["abandoned"]);
   const run = trace(runTransition, inTurn, [fenced, { type: "interrupt_confirmed" }, { type: "successor_started" }]);
-  assert.deepEqual(tags(run), ["stopping", "stopped", "superseded"]);
+  expect(tags(run)).toStrictEqual(["stopping", "stopped", "superseded"]);
 });
 
 // Why: containment while the batch is presented interrupts the turn like any other substate.
@@ -54,7 +53,7 @@ test("B: containment while presenting", () => {
     { type: "batch_bound", batchId: "b2" },
     { type: "run_fenced", reason: "contained" },
   ] as const;
-  assert.deepEqual(tags(trace(turnExecutionTransition, binding, events)), ["presenting", "stopping_handoff"]);
+  expect(tags(trace(turnExecutionTransition, binding, events))).toStrictEqual(["presenting", "stopping_handoff"]);
 });
 
 // Why: when the checkpoint commits before the bump, the turn stays committed and the run takes the fence in its
@@ -66,7 +65,7 @@ test("C: the checkpoint commits first", () => {
     { type: "adapter_turn_completed" },
     { type: "turn_committed", outcome: "continue" },
   ] as const;
-  assert.deepEqual(tags(trace(turnExecutionTransition, binding, turnEvents)), [
+  expect(tags(trace(turnExecutionTransition, binding, turnEvents))).toStrictEqual([
     "presenting",
     "executing",
     "committing",
@@ -78,10 +77,10 @@ test("C: the checkpoint commits first", () => {
     current: live,
     digest: digest("c"),
   }).state;
-  assert.equal(committed.tag, "committed");
+  expect(committed.tag).toBe("committed");
   const run = trace(runTransition, inTurn, [{ type: "turn_committed", outcome: "continue" }, fenced]);
-  assert.deepEqual(tags(run), ["idle", "stopped"]);
-  assert.equal(logicalTurnTransition(committed, { type: "stop_or_cancel" }).ok, false);
+  expect(tags(run)).toStrictEqual(["idle", "stopped"]);
+  expect(logicalTurnTransition(committed, { type: "stop_or_cancel" }).ok).toBe(false);
 });
 
 // Why: when the bump commits first, the checkpoint is refused under the old fence, and the turn is then
@@ -94,21 +93,21 @@ test("D: the bump commits first", () => {
     current: bumped,
     digest: digest("d"),
   }).state;
-  assert.equal(refused.tag, "reserved");
-  assert.equal(accept(logicalTurnTransition, refused, { type: "stop_or_cancel" }).state.tag, "abandoned");
+  expect(refused.tag).toBe("reserved");
+  expect(accept(logicalTurnTransition, refused, { type: "stop_or_cancel" }).state.tag).toBe("abandoned");
   const turnEvents = [
     { type: "batch_bound", batchId: "b4" },
     { type: "adapter_turn_started" },
     { type: "adapter_turn_completed" },
     fenced,
   ] as const;
-  assert.deepEqual(tags(trace(turnExecutionTransition, binding, turnEvents)), [
+  expect(tags(trace(turnExecutionTransition, binding, turnEvents))).toStrictEqual([
     "presenting",
     "executing",
     "committing",
     "stopping_handoff",
   ]);
-  assert.deepEqual(tags(trace(runTransition, inTurn, [fenced, { type: "interrupt_confirmed" }])), [
+  expect(tags(trace(runTransition, inTurn, [fenced, { type: "interrupt_confirmed" }]))).toStrictEqual([
     "stopping",
     "stopped",
   ]);
@@ -122,7 +121,7 @@ test("E: an owner cancel at a quota limit", () => {
     { type: "adapter_turn_limit" },
     { type: "cmd_cancel" },
   ] as const;
-  assert.deepEqual(tags(trace(turnExecutionTransition, binding, events)), [
+  expect(tags(trace(turnExecutionTransition, binding, events))).toStrictEqual([
     "presenting",
     "executing",
     "limit_hit",

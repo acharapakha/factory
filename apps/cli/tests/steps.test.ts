@@ -1,9 +1,8 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import { json } from "node:stream/consumers";
-import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { createClient } from "@acharapakha/factory-contracts/sdk";
 import { factoryEnvironment } from "./terminal-fixture.ts";
@@ -81,7 +80,7 @@ function sendProblem(res: ServerResponse, code: string, status: number) {
   res.writeHead(status, { "content-type": "application/problem+json" }).end(JSON.stringify(problem));
 }
 
-async function fixture(t: TestContext, view: View = base, canReport = true) {
+async function fixture(view: View = base, canReport = true) {
   const details: Step = { revision: "7", view };
   const { stepId, projectId, state, recipe, createdAt } = view;
   const list: Awaited<ReturnType<Client["listHumanSteps"]>> = {
@@ -148,13 +147,13 @@ async function fixture(t: TestContext, view: View = base, canReport = true) {
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  t.after(() => {
+  onTestFinished(() => {
     server.closeAllConnections();
     server.close();
   });
   const host = server.address();
-  assert.ok(host && typeof host === "object");
-  const env = await factoryEnvironment(t, `http://127.0.0.1:${host.port}`);
+  if (!(host && typeof host === "object")) expect.unreachable();
+  const env = await factoryEnvironment(`http://127.0.0.1:${host.port}`);
   const run = (args: string[], status = 0) =>
     new Promise<string>((resolve, reject) => {
       execFile(process.execPath, [MAIN, ...args], { env, timeout: 10_000 }, (error, stdout, stderr) => {
@@ -168,11 +167,11 @@ async function fixture(t: TestContext, view: View = base, canReport = true) {
 }
 
 // Why: the owner needs a command that opens the listed step, and an explicit answer when none is open.
-test("list names the open step or says there is none", async (t) => {
-  const { run, list } = await fixture(t);
-  assert.equal(await run(["steps", "list"]), `${GUIDE.goal}\n${SHOW_CMD}\n`);
+test("list names the open step or says there is none", async () => {
+  const { run, list } = await fixture();
+  expect(await run(["steps", "list"])).toBe(`${GUIDE.goal}\n${SHOW_CMD}\n`);
   list.items = [];
-  assert.equal(await run(["steps", "list"]), "No open steps.\n");
+  expect(await run(["steps", "list"])).toBe("No open steps.\n");
 });
 
 const reported = { ...base, lastObservation: missing, reports: { items: [pending] }, nextCheckAt: NEXT_CHECK_AT };
@@ -182,33 +181,31 @@ Next check: ${NEXT_CHECK_AT}
 Report at ${pending.receivedAt}: done (pending).`;
 
 // Why: storing a report and judging it both leave the previous check visible until a new observation arrives.
-test("show waits for the next check after a pending or accepted report", async (t) => {
-  const { show, details } = await fixture(t, reported);
-  assert.equal(await show(), `${waiting}\n${CANCEL}\n`);
+test("show waits for the next check after a pending or accepted report", async () => {
+  const { show, details } = await fixture(reported);
+  expect(await show()).toBe(`${waiting}\n${CANCEL}\n`);
   details.view = { ...reported, reports: { items: [accepted] } };
-  assert.equal(await show(), `${waiting.replace("(pending)", "(accepted)")}\n${CANCEL}\n`);
+  expect(await show()).toBe(`${waiting.replace("(pending)", "(accepted)")}\n${CANCEL}\n`);
 });
 
 // Why: status also directs the owner to act on a waiting ticket.
-test("status acknowledges a pending report without asking again", async (t) => {
-  const { run } = await fixture(t, reported);
+test("status acknowledges a pending report without asking again", async () => {
+  const { run } = await fixture(reported);
   const text = await run(["status", "item-1"]);
-  assert.ok(text.includes(`Next: ${waiting}\n`), text);
-  assert.doesNotMatch(text, /gh auth login|steps report|You can report/);
+  if (!text.includes(`Next: ${waiting}\n`)) expect.unreachable(text);
+  expect(text).not.toMatch(/gh auth login|steps report|You can report/);
 });
 
 // Why: once a later check fails the owner needs the full guide and a command for the current revision again.
-test("show restores the guide after a later check", async (t) => {
-  const { show, details } = await fixture(t, {
+test("show restores the guide after a later check", async () => {
+  const { show, details } = await fixture({
     ...base,
     lastObservation: { ...missing, observedAt: NEXT_CHECK_AT },
     reports: { items: [accepted], nextCursor: "5" },
     nextCheckAt: "2026-12-22T10:11:00.000Z",
   });
   details.latestNotice = { notice: "instructions", sentAt: "2026-12-22T10:02:00.000Z" };
-  assert.equal(
-    await show(),
-    `${GUIDE.goal}
+  expect(await show()).toBe(`${GUIDE.goal}
 ${GUIDE.agentReason}
 ${GUIDE.whyHuman}
 Step hs-1
@@ -226,65 +223,58 @@ node apps/cli/src/main.ts --project proj-1 steps report hs-1 done --revision 7
 Report at ${pending.receivedAt}: done (accepted).
 ${SHOW_CMD} --after 5
 ${CANCEL}
-`,
-  );
+`);
   details.view.reports = { items: [pending] };
-  assert.match(await show(), /gh auth login[\s\S]*steps report/);
+  expect(await show()).toMatch(/gh auth login[\s\S]*steps report/);
 });
 
 // Why: the guide still helps a reader who cannot submit a report.
-test("show omits the report prompt for a reader and skips an absent working directory", async (t) => {
-  const { show } = await fixture(t, { ...base, instructions: { ...GUIDE, environment: { kind: "both" } } }, false);
+test("show omits the report prompt for a reader and skips an absent working directory", async () => {
+  const { show } = await fixture({ ...base, instructions: { ...GUIDE, environment: { kind: "both" } } }, false);
   const text = await show();
-  assert.match(text, /gh auth login/);
-  assert.doesNotMatch(text, /Open Terminal|undefined|steps report|You can report/);
+  expect(text).toMatch(/gh auth login/);
+  expect(text).not.toMatch(/Open Terminal|undefined|steps report|You can report/);
 });
 
 // Why: verification can be asleep until a scheduled retry.
-test("show distinguishes the last result from the next verification", async (t) => {
-  const { show, details } = await fixture(t, {
+test("show distinguishes the last result from the next verification", async () => {
+  const { show, details } = await fixture({
     ...reported,
     state: "verifying",
     reports: { items: [accepted] },
     lastObservation: { ...unavailable, observedAt: "2026-12-22T10:05:10.000Z" },
   });
   details.latestNotice = { notice: "instructions", sentAt: "2026-12-22T10:02:00.000Z" };
-  assert.equal(
-    await show(),
-    `Waiting for read access to the code host to be confirmed for step hs-1.
+  expect(await show()).toBe(`Waiting for read access to the code host to be confirmed for step hs-1.
 Last notice: instructions at 2026-12-22T10:02:00.000Z
 Last check: The code host could not be checked. Current access is unknown.
 Next check: ${NEXT_CHECK_AT}
 Report at ${pending.receivedAt}: done (accepted).
 ${CANCEL}
-`,
-  );
+`);
 });
 
 // Why: no report is needed before handover or after confirmation, and closed steps cannot be cancelled.
-test("show offers only actions still available at each transition", async (t) => {
-  const { show, details } = await fixture(t, { ...base, state: "preparing" });
-  assert.equal(await show(), `Checking access to the code host for step hs-1.\n${CANCEL}\n`);
+test("show offers only actions still available at each transition", async () => {
+  const { show, details } = await fixture({ ...base, state: "preparing" });
+  expect(await show()).toBe(`Checking access to the code host for step hs-1.\n${CANCEL}\n`);
   details.view = { ...base, lastObservation: met };
-  assert.equal(await show(), `Step hs-1\nLast check: Read access confirmed.\n${CANCEL}\n`);
+  expect(await show()).toBe(`Step hs-1\nLast check: Read access confirmed.\n${CANCEL}\n`);
   const lateAt = "2026-12-22T10:08:00.000Z";
   const late = { ...pending, reportId: "rep-2", disposition: "late_report", receivedAt: lateAt } as const;
   details.view = { ...done, reports: { items: [late, accepted] } };
-  assert.equal(
-    await show(),
-    `Step hs-1 is done. Read access confirmed.
+  expect(await show()).toBe(`Step hs-1 is done. Read access confirmed.
 Report at ${late.receivedAt}: done (late_report).
 Report at ${pending.receivedAt}: done (accepted).
-`,
-  );
+`);
   details.view = cancelled;
-  assert.equal(await show(), "Step hs-1 was cancelled.\n");
+  expect(await show()).toBe("Step hs-1 was cancelled.\n");
 });
 
 // Why: a missing repository, an unusable login and a failed check call for different responses.
-test("show explains each check result", async (t) => {
-  const { show, details } = await fixture(t);
-  assert.ok((await show()).split("\n").includes("Checking access to the code host."));
+test("show explains each check result", async () => {
+  const { show, details } = await fixture();
+  if (!(await show()).split("\n").includes("Checking access to the code host.")) expect.unreachable();
   for (const [lastObservation, sentence] of [
     [unavailable, "The code host could not be checked. Current access is unknown."],
     [missing, "The repository is missing or inaccessible."],
@@ -294,37 +284,32 @@ test("show explains each check result", async (t) => {
   ] as const) {
     details.view = { ...base, lastObservation };
     const lines = (await show()).split("\n");
-    assert.equal(
-      lines.find((line) => line.startsWith("Last check:")),
-      `Last check: ${sentence}`,
-    );
+    expect(lines.find((line) => line.startsWith("Last check:"))).toBe(`Last check: ${sentence}`);
   }
 });
 
 // Why: following an older page must not repeat the latest reports or the guide.
-test("show sends the cursor and prints only older reports", async (t) => {
-  const { show } = await fixture(t);
-  assert.equal(
-    await show("--after", "42"),
+test("show sends the cursor and prints only older reports", async () => {
+  const { show } = await fixture();
+  expect(await show("--after", "42")).toBe(
     `Report at ${pending.receivedAt}: failed (report_while_checking).\n${SHOW_CMD} --after 10\n`,
   );
-  assert.equal(await show("--after", "10"), "No older reports.\n");
+  expect(await show("--after", "10")).toBe("No older reports.\n");
 });
 
 // Why: the report must carry the owner's answer and the revision they saw, even when it is stale.
-test("report sends the outcome and revision and offers a fresh read on refusal", async (t) => {
-  const { run, posted, details } = await fixture(t);
+test("report sends the outcome and revision and offers a fresh read on refusal", async () => {
+  const { run, posted, details } = await fixture();
   async function report(commandId: string, outcome: Report["payload"]["outcome"], revision?: string) {
     const args = ["steps", "report", STEP, outcome, "--command-id", commandId];
     if (revision) args.push("--revision", revision);
     const expectedRevision = revision ?? details.revision;
     const text = await run(args, expectedRevision === details.revision ? 0 : 1);
     const payload = { commandId, outcome };
-    assert.deepEqual(posted.splice(0), [{ commandId, schemaId: SCHEMA, expectedRevision, payload }]);
+    expect<unknown>(posted.splice(0)).toStrictEqual([{ commandId, schemaId: SCHEMA, expectedRevision, payload }]);
     return text;
   }
-  assert.equal(
-    await report("cmd-open", "done"),
+  expect(await report("cmd-open", "done")).toBe(
     `Applied: cmd-open (proj-1). Report recorded. See the latest check with ${SHOW_CMD}\n`,
   );
   for (const [view, outcome] of [
@@ -334,10 +319,9 @@ test("report sends the outcome and revision and offers a fresh read on refusal",
     details.view = view;
     const command = `cmd-${view.state}`;
     const expected = `Applied: ${command} (proj-1). Report recorded. The step was already ${view.state}.\n`;
-    assert.equal(await report(command, outcome), expected);
+    expect(await report(command, outcome)).toBe(expected);
   }
-  assert.equal(
-    await report("cmd-stale", "unsure", "1"),
+  expect(await report("cmd-stale", "unsure", "1")).toBe(
     `factory: refused: stale_revision. The target revision has changed. Read the step again with ${SHOW_CMD} Command cmd-stale.\n`,
   );
 });

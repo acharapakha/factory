@@ -1,10 +1,9 @@
-import assert from "node:assert/strict";
+import { afterAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, describe, test } from "node:test";
 import { type GitExec, githubCodeHost } from "@acharapakha/factory-connectors/github";
 import type { CodeHostLiveFacts, CodeHostResult } from "@acharapakha/factory-ports/code-host";
 
@@ -29,7 +28,7 @@ const gitEnv = {
 };
 
 const root = mkdtempSync(join(tmpdir(), "github-base-proof-"));
-after(() => rmSync(root, { recursive: true, force: true }));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync(
@@ -80,7 +79,7 @@ function refResponse(sha: string): Response {
 }
 
 function okValue<T>(result: CodeHostResult<T>): T {
-  if (!result.ok) assert.fail(`expected success, got ${JSON.stringify(result.error)}`);
+  if (!result.ok) expect.unreachable(`expected success, got ${JSON.stringify(result.error)}`);
   return result.value;
 }
 
@@ -157,7 +156,7 @@ describe("connector-github mirror headIncludesBase proof", () => {
       const { factsFor } = createHost(fixture.baseSha);
 
       const ahead = await factsFor(fixture.aheadSha, fixture.mirrorPath);
-      assert.deepEqual(ahead.headIncludesBase, {
+      expect(ahead.headIncludesBase).toStrictEqual({
         status: "known",
         headSha: fixture.aheadSha,
         baseBranch: "main",
@@ -166,7 +165,7 @@ describe("connector-github mirror headIncludesBase proof", () => {
       });
 
       const identical = await factsFor(fixture.baseSha, fixture.bareMirrorPath);
-      assert.deepEqual(identical.headIncludesBase, {
+      expect(identical.headIncludesBase).toStrictEqual({
         status: "known",
         headSha: fixture.baseSha,
         baseBranch: "main",
@@ -175,7 +174,7 @@ describe("connector-github mirror headIncludesBase proof", () => {
       });
 
       const diverged = await factsFor(fixture.divergedSha, fixture.mirrorPath);
-      assert.deepEqual(diverged.headIncludesBase, {
+      expect(diverged.headIncludesBase).toStrictEqual({
         status: "known",
         headSha: fixture.divergedSha,
         baseBranch: "main",
@@ -199,13 +198,13 @@ describe("connector-github mirror headIncludesBase proof", () => {
 
     const { factsFor } = createHost(c1);
     const missingParent = await factsFor(c3, missingChainDir);
-    assert.deepEqual(missingParent.headIncludesBase, { status: "unknown", reason: "ancestry_unverified" });
+    expect(missingParent.headIncludesBase).toStrictEqual({ status: "unknown", reason: "ancestry_unverified" });
 
     const missingHead = await factsFor("e".repeat(40), missingChainDir);
-    assert.deepEqual(missingHead.headIncludesBase, { status: "unknown", reason: "ancestry_unverified" });
+    expect(missingHead.headIncludesBase).toStrictEqual({ status: "unknown", reason: "ancestry_unverified" });
 
     const mismatchedCommitTree = await factsFor(c1, missingChainDir, c3);
-    assert.deepEqual(mismatchedCommitTree.headIncludesBase, { status: "unknown", reason: "ancestry_unverified" });
+    expect(mismatchedCommitTree.headIncludesBase).toStrictEqual({ status: "unknown", reason: "ancestry_unverified" });
 
     const mixedGitCalls: unknown[] = [];
     const { factsFor: mixedFactsFor } = createHost(c1, {
@@ -215,13 +214,13 @@ describe("connector-github mirror headIncludesBase proof", () => {
       },
     });
     const mixedHashLength = await mixedFactsFor("e".repeat(64), missingChainDir);
-    assert.deepEqual(mixedHashLength.headIncludesBase, { status: "unknown", reason: "ancestry_unverified" });
-    assert.equal(mixedGitCalls.length, 0);
+    expect(mixedHashLength.headIncludesBase).toStrictEqual({ status: "unknown", reason: "ancestry_unverified" });
+    if (mixedGitCalls.length !== 0) expect.unreachable();
 
     const intact = createRepoFixture("missing-base-intact", "sha1");
     const { factsFor: missingBaseFacts } = createHost("f".repeat(40));
     const missingBase = await missingBaseFacts(intact.aheadSha, intact.mirrorPath);
-    assert.deepEqual(missingBase.headIncludesBase, { status: "unknown", reason: "ancestry_unverified" });
+    expect(missingBase.headIncludesBase).toStrictEqual({ status: "unknown", reason: "ancestry_unverified" });
   });
 
   // Why: annotated tag IDs dereference in git merge-base and must be rejected as non-commits.
@@ -229,20 +228,20 @@ describe("connector-github mirror headIncludesBase proof", () => {
     const fixture = createRepoFixture("annotated-tag", "sha1");
     git(fixture.mirrorPath, "tag", "-a", "v1", fixture.baseSha, "-m", "annotated tag");
     const tagSha = git(fixture.mirrorPath, "rev-parse", "v1");
-    assert.equal(git(fixture.mirrorPath, "cat-file", "-t", tagSha), "tag");
+    expect(git(fixture.mirrorPath, "cat-file", "-t", tagSha)).toBe("tag");
 
     const { factsFor: tagBaseFacts } = createHost(tagSha);
-    assert.deepEqual((await tagBaseFacts(tagSha, fixture.mirrorPath)).headIncludesBase, {
+    expect((await tagBaseFacts(tagSha, fixture.mirrorPath)).headIncludesBase).toStrictEqual({
       status: "unknown",
       reason: "ancestry_unverified",
     });
-    assert.deepEqual((await tagBaseFacts(fixture.aheadSha, fixture.mirrorPath)).headIncludesBase, {
+    expect((await tagBaseFacts(fixture.aheadSha, fixture.mirrorPath)).headIncludesBase).toStrictEqual({
       status: "unknown",
       reason: "ancestry_unverified",
     });
 
     const { factsFor: commitBaseFacts } = createHost(fixture.baseSha);
-    assert.deepEqual((await commitBaseFacts(tagSha, fixture.mirrorPath)).headIncludesBase, {
+    expect((await commitBaseFacts(tagSha, fixture.mirrorPath)).headIncludesBase).toStrictEqual({
       status: "unknown",
       reason: "ancestry_unverified",
     });
@@ -290,9 +289,9 @@ describe("connector-github mirror headIncludesBase proof", () => {
       dotGitSymlinkMirror,
     ]) {
       const facts = await factsFor(fixture.aheadSha, badPath);
-      assert.deepEqual(facts.headIncludesBase, { status: "unknown", reason: "ancestry_unverified" });
+      expect(facts.headIncludesBase).toStrictEqual({ status: "unknown", reason: "ancestry_unverified" });
     }
-    assert.equal(gitCalls, 0);
+    if (gitCalls !== 0) expect.unreachable();
   });
 
   // Why: the ancestry check must run in its own empty repository with clean env and ignore mirror config, hooks, and replace refs.
@@ -305,7 +304,7 @@ describe("connector-github mirror headIncludesBase proof", () => {
 
     const { factsFor } = createHost(fixture.baseSha);
     const diverged = await factsFor(fixture.divergedSha, fixture.mirrorPath);
-    assert.deepEqual(diverged.headIncludesBase, {
+    expect(diverged.headIncludesBase).toStrictEqual({
       status: "known",
       headSha: fixture.divergedSha,
       baseBranch: "main",
@@ -326,8 +325,8 @@ describe("connector-github mirror headIncludesBase proof", () => {
       },
     });
     const spyFacts = await spyFactsFor(fixture.aheadSha, fixture.mirrorPath);
-    assert.equal(spyFacts.headIncludesBase.status, "known");
-    assert.equal(recorded.length, 4);
+    if (spyFacts.headIncludesBase.status !== "known") expect.unreachable();
+    if (recorded.length !== 4) expect.unreachable();
     const mirrorFlags = [
       "-c",
       "core.hooksPath=/dev/null",
@@ -336,10 +335,10 @@ describe("connector-github mirror headIncludesBase proof", () => {
       "-c",
       "core.multiPackIndex=false",
     ];
-    assert.notEqual(recorded[0]?.cwd, fixture.mirrorPath);
+    expect(recorded[0]?.cwd).not.toBe(fixture.mirrorPath);
     for (const entry of recorded.slice(1)) {
-      assert.equal(entry.cwd, recorded[0]?.cwd);
-      assert.deepEqual(Object.keys(entry.env).sort(), [
+      expect<unknown>(entry.cwd).toBe(recorded[0]?.cwd);
+      expect(Object.keys(entry.env).sort()).toStrictEqual([
         "GIT_CONFIG_GLOBAL",
         "GIT_CONFIG_NOSYSTEM",
         "GIT_OBJECT_DIRECTORY",
@@ -348,12 +347,12 @@ describe("connector-github mirror headIncludesBase proof", () => {
         "LC_ALL",
         "PATH",
       ]);
-      assert.equal(entry.env.GIT_OBJECT_DIRECTORY, join(fixture.mirrorPath, ".git", "objects"));
+      expect(entry.env.GIT_OBJECT_DIRECTORY).toBe(join(fixture.mirrorPath, ".git", "objects"));
     }
-    assert.deepEqual(recorded[0]?.args, ["init", "--bare", "--template=", "--object-format=sha1"]);
-    assert.deepEqual(recorded[1]?.args, [...mirrorFlags, "cat-file", "-t", fixture.baseSha]);
-    assert.deepEqual(recorded[2]?.args, [...mirrorFlags, "cat-file", "-t", fixture.aheadSha]);
-    assert.deepEqual(recorded[3]?.args, [
+    expect(recorded[0]?.args).toStrictEqual(["init", "--bare", "--template=", "--object-format=sha1"]);
+    expect(recorded[1]?.args).toStrictEqual([...mirrorFlags, "cat-file", "-t", fixture.baseSha]);
+    expect(recorded[2]?.args).toStrictEqual([...mirrorFlags, "cat-file", "-t", fixture.aheadSha]);
+    expect(recorded[3]?.args).toStrictEqual([
       ...mirrorFlags,
       "merge-base",
       "--is-ancestor",
@@ -369,7 +368,7 @@ describe("connector-github mirror headIncludesBase proof", () => {
     const initFailed = createHost(fixture.baseSha, {
       gitExec: async () => ({ code: 1, stdout: "" }),
     });
-    assert.deepEqual((await initFailed.factsFor(fixture.aheadSha, fixture.mirrorPath)).headIncludesBase, {
+    expect((await initFailed.factsFor(fixture.aheadSha, fixture.mirrorPath)).headIncludesBase).toStrictEqual({
       status: "unknown",
       reason: "ancestry_unverified",
     });
@@ -377,7 +376,7 @@ describe("connector-github mirror headIncludesBase proof", () => {
     const initTimedOut = createHost(fixture.baseSha, {
       gitExec: async () => ({ code: null, stdout: "", timedOut: true }),
     });
-    assert.deepEqual((await initTimedOut.factsFor(fixture.aheadSha, fixture.mirrorPath)).headIncludesBase, {
+    expect((await initTimedOut.factsFor(fixture.aheadSha, fixture.mirrorPath)).headIncludesBase).toStrictEqual({
       status: "unknown",
       reason: "timeout",
     });
@@ -389,7 +388,7 @@ describe("connector-github mirror headIncludesBase proof", () => {
         return { code: 128, stdout: "" };
       },
     });
-    assert.deepEqual((await mergeBaseError.factsFor(fixture.aheadSha, fixture.mirrorPath)).headIncludesBase, {
+    expect((await mergeBaseError.factsFor(fixture.aheadSha, fixture.mirrorPath)).headIncludesBase).toStrictEqual({
       status: "unknown",
       reason: "ancestry_unverified",
     });
@@ -401,7 +400,7 @@ describe("connector-github mirror headIncludesBase proof", () => {
         return { code: 0, stdout: "noise\n" };
       },
     });
-    assert.deepEqual((await unexpectedStdout.factsFor(fixture.aheadSha, fixture.mirrorPath)).headIncludesBase, {
+    expect((await unexpectedStdout.factsFor(fixture.aheadSha, fixture.mirrorPath)).headIncludesBase).toStrictEqual({
       status: "unknown",
       reason: "ancestry_unverified",
     });
@@ -413,7 +412,7 @@ describe("connector-github mirror headIncludesBase proof", () => {
         return { code: null, stdout: "", timedOut: true };
       },
     });
-    assert.deepEqual((await mergeBaseTimedOut.factsFor(fixture.aheadSha, fixture.mirrorPath)).headIncludesBase, {
+    expect((await mergeBaseTimedOut.factsFor(fixture.aheadSha, fixture.mirrorPath)).headIncludesBase).toStrictEqual({
       status: "unknown",
       reason: "timeout",
     });
@@ -429,7 +428,7 @@ describe("connector-github mirror headIncludesBase proof", () => {
       return refResponse(movedCalls === 1 ? fixture.baseSha : fixture.divergedSha);
     });
     const movedFacts = await movedHost.factsFor(fixture.aheadSha, fixture.mirrorPath);
-    assert.deepEqual(movedFacts.headIncludesBase, { status: "unknown", reason: "ancestry_unverified" });
+    expect(movedFacts.headIncludesBase).toStrictEqual({ status: "unknown", reason: "ancestry_unverified" });
 
     let goneCalls = 0;
     const goneHost = createHost(() => {
@@ -437,7 +436,7 @@ describe("connector-github mirror headIncludesBase proof", () => {
       return goneCalls === 1 ? refResponse(fixture.baseSha) : json({ message: "Not Found" }, 404);
     });
     const goneFacts = await goneHost.factsFor(fixture.aheadSha, fixture.mirrorPath);
-    assert.deepEqual(goneFacts.headIncludesBase, { status: "unknown", reason: "ancestry_unverified" });
+    expect(goneFacts.headIncludesBase).toStrictEqual({ status: "unknown", reason: "ancestry_unverified" });
 
     let timeoutCalls = 0;
     const timeoutHost = createHost(async () => {
@@ -446,7 +445,7 @@ describe("connector-github mirror headIncludesBase proof", () => {
       throw new DOMException("Timed out", "TimeoutError");
     });
     const timeoutFacts = await timeoutHost.factsFor(fixture.aheadSha, fixture.mirrorPath);
-    assert.deepEqual(timeoutFacts.headIncludesBase, { status: "unknown", reason: "timeout" });
+    expect(timeoutFacts.headIncludesBase).toStrictEqual({ status: "unknown", reason: "timeout" });
   });
 
   // Why: the proof must not depend on which login reads GitHub, and a mirror must not open a repository off the list.
@@ -489,10 +488,10 @@ describe("connector-github mirror headIncludesBase proof", () => {
       });
 
     const refused = await factsFor("other");
-    assert.equal(!refused.ok && refused.error.kind, "permission_denied");
-    assert.deepEqual(requests, []);
+    if ((!refused.ok && refused.error.kind) !== "permission_denied") expect.unreachable();
+    expect(requests).toStrictEqual([]);
 
-    assert.deepEqual(okValue(await factsFor("widget")).headIncludesBase, {
+    expect(okValue(await factsFor("widget")).headIncludesBase).toStrictEqual({
       status: "known",
       headSha: fixture.aheadSha,
       baseBranch: "main",

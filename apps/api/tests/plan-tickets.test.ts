@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { afterEach, expect, jest, mock, onTestFinished, spyOn, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -15,7 +15,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mock, type TestContext, test } from "node:test";
 import * as timers from "node:timers/promises";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import * as auth from "@acharapakha/factory-connectors/client-auth-file";
@@ -51,6 +50,11 @@ import { Pool } from "pg";
 import { principal } from "./fixtures/client-sessions.ts";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
 import "@acharapakha/factory-testkit/leftovers";
+
+afterEach(() => {
+  mock.restore();
+  jest.useRealTimers();
+});
 
 const asId = (value: string): Id => {
   if (!validateId(value)) throw new Error(`Invalid Id: ${value}`);
@@ -151,7 +155,7 @@ if (process.env.PLAN_SCENARIO !== undefined) {
   const maxPasses = Number(process.env.PLAN_PASSES ?? "2");
   const record = (line: string) => process.stdout.write(`event ${line}\n`);
 
-  mock.timers.enable({ apis: ["Date"], now: BOOT_MS + Number(process.env.PLAN_CLOCK_OFFSET_MS ?? "0") });
+  jest.useFakeTimers({ now: BOOT_MS + Number(process.env.PLAN_CLOCK_OFFSET_MS ?? "0") });
 
   const statesOf = (teamId: string): WorkflowStateInfo[] => [
     { id: `${teamId.slice(-2)}-backlog`, teamId, name: "Backlog", category: "backlog" },
@@ -417,7 +421,7 @@ if (process.env.PLAN_SCENARIO !== undefined) {
     const bytes = Buffer.from(canonicalJson({ ...report }));
     const digest = digestBytes(bytes);
     const put = await store.put(PROJECT_ID, bytes, digest);
-    assert.ok(put.ok);
+    if (!put.ok) expect.unreachable();
     digests.set(spec.itemId, digest);
   }
   // Also place a decoy ticket in TEAM_READ_ONLY that happens to share DOC-31's key, so looking up by key instead of ID would hit it.
@@ -479,7 +483,7 @@ if (process.env.PLAN_SCENARIO !== undefined) {
           await timers.setImmediate();
           return value;
         }
-        mock.timers.tick(ms);
+        jest.advanceTimersByTime(ms);
         await timers.setImmediate();
         return value;
       },
@@ -525,7 +529,7 @@ if (process.env.PLAN_SCENARIO !== undefined) {
     },
   });
 
-  mock.method(Pool.prototype, "connect", async () => ({
+  spyOn(Pool.prototype, "connect").mockImplementation(async () => ({
     escapeLiteral: () => "''",
     release() {},
     getTransactionStatus: () => "I",
@@ -569,7 +573,7 @@ if (process.env.PLAN_SCENARIO !== undefined) {
     { kind: "service", actorId: "gateway", instanceId: "instance" },
     PROJECT_ID,
   );
-  assert.ok(sqlScope.ok);
+  if (!sqlScope.ok) expect.unreachable();
   const sqlContext = sqlScope.value;
 
   mock.module("@acharapakha/factory-platform-db", {
@@ -975,18 +979,18 @@ if (process.env.PLAN_SCENARIO !== undefined) {
     readonly seedState?: string;
   }
 
-  async function runScenario(t: TestContext, scenario: string, options: RunOptions = {}) {
+  async function runScenario(scenario: string, options: RunOptions = {}) {
     const root = options.dataRoot ?? realpathSync(mkdtempSync(join(tmpdir(), "plan-tickets-")));
     if (!options.dataRoot) {
       chmodSync(root, 0o700);
-      t.after(() => rmSync(root, { recursive: true, force: true }));
+      onTestFinished(() => rmSync(root, { recursive: true, force: true }));
     }
     const artifacts = join(root, "artifacts");
     mkdirSync(artifacts, { recursive: true, mode: 0o700 });
     chmodSync(artifacts, 0o700);
 
     const plugin = realpathSync(mkdtempSync(join(tmpdir(), "plan-plugin-")));
-    t.after(() => rmSync(plugin, { recursive: true, force: true }));
+    onTestFinished(() => rmSync(plugin, { recursive: true, force: true }));
     mkdirSync(join(plugin, ".claude-plugin"));
     writeFileSync(join(plugin, ".claude-plugin/plugin.json"), '{"name":"tickets"}');
     writeFileSync(join(plugin, ".mcp.json"), '{"mcpServers":{"linear":{"url":"https://mcp.linear.app/mcp"}}}');
@@ -1029,7 +1033,7 @@ if (process.env.PLAN_SCENARIO !== undefined) {
     const stderr = child.stderr.setEncoding("utf8").toArray();
     const [code, signal] = await closed;
     const errors = (await stderr).join("");
-    assert.deepEqual([code, signal], [0, null], errors);
+    expect([code, signal], errors).toStrictEqual([0, null]);
     const events = (await stdout)
       .join("")
       .split("\n")
@@ -1053,74 +1057,73 @@ if (process.env.PLAN_SCENARIO !== undefined) {
     return { root, dumpFile, events, stderr: errors, dump, statusOf };
   }
 
-  test("publishes a delivered plan in Backlog with unknown integrations, skips old, unpermitted, non-plan and listless reports, and creates nothing on a second pass", async (t) => {
-    const { root, events, stderr, dump, statusOf } = await runScenario(t, "main", { passes: 2, checkHttp: true });
-    assert.ok(dump);
+  test("publishes a delivered plan in Backlog with unknown integrations, skips old, unpermitted, non-plan and listless reports, and creates nothing on a second pass", async () => {
+    const { root, events, stderr, dump, statusOf } = await runScenario("main", { passes: 2, checkHttp: true });
+    if (!dump) expect.unreachable();
     const created = dump.issues.filter((i) => i.id.startsWith("15500000-0000-4000-8000-0000000001"));
-    assert.deepEqual(
+    expect(
       created.map((i) => ({
         title: i.title,
         teamId: i.teamId,
         projectId: i.projectId,
         stateId: i.stateId,
       })),
-      [
-        {
-          title: "Ticket read",
-          teamId: TEAM_ALLOWED,
-          projectId: LINEAR_PROJECT,
-          stateId: `${TEAM_ALLOWED.slice(-2)}-backlog`,
-        },
-        {
-          title: "Ticket write",
-          teamId: TEAM_ALLOWED,
-          projectId: LINEAR_PROJECT,
-          stateId: `${TEAM_ALLOWED.slice(-2)}-backlog`,
-        },
-      ],
-    );
-    assert.deepEqual(dump.relations, [{ issueId: created[0]?.id, relatedIssueId: created[1]?.id }]);
+    ).toStrictEqual([
+      {
+        title: "Ticket read",
+        teamId: TEAM_ALLOWED,
+        projectId: LINEAR_PROJECT,
+        stateId: `${TEAM_ALLOWED.slice(-2)}-backlog`,
+      },
+      {
+        title: "Ticket write",
+        teamId: TEAM_ALLOWED,
+        projectId: LINEAR_PROJECT,
+        stateId: `${TEAM_ALLOWED.slice(-2)}-backlog`,
+      },
+    ]);
+    expect<unknown>(dump.relations).toStrictEqual([{ issueId: created[0]?.id, relatedIssueId: created[1]?.id }]);
     // Exactly 2 ticket creations + 1 blocking relation across two passes.
-    assert.equal(dump.mutations, 3);
-    assert.equal(statSync(join(root, "plans")).mode & 0o777, 0o700);
-    assert.equal(statSync(join(root, "plans", PROJECT_ID)).mode & 0o777, 0o700);
+    if (dump.mutations !== 3) expect.unreachable();
+    if ((statSync(join(root, "plans")).mode & 0o777) !== 0o700) expect.unreachable();
+    if ((statSync(join(root, "plans", PROJECT_ID)).mode & 0o777) !== 0o700) expect.unreachable();
 
     const goodStatus = statusOf("item-good");
-    assert.equal(goodStatus?.state, "published");
-    assert.equal(goodStatus?.links, 1);
+    if (goodStatus?.state !== "published") expect.unreachable();
+    if (goodStatus?.links !== 1) expect.unreachable();
 
-    assert.equal(statusOf("item-old"), undefined);
-    assert.equal(statusOf("item-no-perm"), undefined);
-    assert.equal(statusOf("item-other-research"), undefined);
+    expect(statusOf("item-old")).toBe(undefined);
+    expect(statusOf("item-no-perm")).toBe(undefined);
+    expect(statusOf("item-other-research")).toBe(undefined);
 
     const noListStatus = statusOf("item-no-list");
-    assert.equal(noListStatus?.state, "refused");
-    assert.deepEqual(noListStatus?.problems, ["the findings have no json block"]);
-    assert.match(stderr, /item-no-list.*the findings have no json block/);
+    if (noListStatus?.state !== "refused") expect.unreachable();
+    expect(noListStatus?.problems).toStrictEqual(["the findings have no json block"]);
+    expect(stderr).toMatch(/item-no-list.*the findings have no json block/);
 
-    assert.ok(events.includes("readable item-no-list report"));
-    assert.ok(events.includes("readable item-good report"));
+    if (!events.includes("readable item-no-list report")) expect.unreachable();
+    if (!events.includes("readable item-good report")) expect.unreachable();
   });
 
-  test("stops while team visibility or members are unknown, backs off with a growing pause, preserves half-published state, and finishes once known", async (t) => {
+  test("stops while team visibility or members are unknown, backs off with a growing pause, preserves half-published state, and finishes once known", async () => {
     for (const [scenario, expected] of [
       ["unknown-visibility", /visibility/i],
       ["unknown-members", /member/i],
     ] as const) {
-      const { events, stderr, dump, statusOf } = await runScenario(t, scenario, { passes: 7, checkHttp: true });
-      assert.equal(dump?.mutations, 0);
-      assert.deepEqual(dump?.liveFactPasses, [1, 3, 7]);
+      const { events, stderr, dump, statusOf } = await runScenario(scenario, { passes: 7, checkHttp: true });
+      if (dump?.mutations !== 0) expect.unreachable();
+      expect(dump?.liveFactPasses).toStrictEqual([1, 3, 7]);
       const status = statusOf("item-unknown");
-      assert.equal(status?.state, "stopped");
-      assert.match(JSON.stringify(status), expected);
-      assert.match(stderr, expected);
-      assert.ok(events.includes("readable item-unknown report"));
+      if (status?.state !== "stopped") expect.unreachable();
+      expect(JSON.stringify(status)).toMatch(expected);
+      expect(stderr).toMatch(expected);
+      if (!events.includes("readable item-unknown report")) expect.unreachable();
     }
 
     const seedHalfPublished = () => {
       const root = realpathSync(mkdtempSync(join(tmpdir(), "plan-unknown-recovery-")));
       chmodSync(root, 0o700);
-      t.after(() => rmSync(root, { recursive: true, force: true }));
+      onTestFinished(() => rmSync(root, { recursive: true, force: true }));
       const projectPlans = join(root, "plans", PROJECT_ID);
       mkdirSync(projectPlans, { recursive: true, mode: 0o700 });
       writeFileSync(join(root, "plans", "since.json"), JSON.stringify({ since: new Date(BOOT_MS).toISOString() }), {
@@ -1145,7 +1148,7 @@ if (process.env.PLAN_SCENARIO !== undefined) {
           },
           UNTRUSTED_ONLY,
         );
-      assert.ok(marker.ok && marker.value.renderedFields.kind === "create_issue");
+      if (!(marker.ok && marker.value.renderedFields.kind === "create_issue")) expect.unreachable();
       const seedFile = join(root, "seed.json");
       writeFileSync(
         seedFile,
@@ -1187,106 +1190,102 @@ if (process.env.PLAN_SCENARIO !== undefined) {
 
     // During a transient unknown-facts pass, nothing is created and a half-published plan keeps its created list and retry keys.
     const outage = seedHalfPublished();
-    const duringOutage = await runScenario(t, "unknown-recovery", {
+    const duringOutage = await runScenario("unknown-recovery", {
       dataRoot: outage.root,
       passes: 1,
       clockOffsetMs: 5_000,
       seedState: outage.seedFile,
     });
-    assert.equal(duringOutage.dump?.mutations, 0);
-    assert.equal(duringOutage.statusOf("item-fresh")?.state, "stopped");
-    assert.deepEqual(duringOutage.statusOf("item-half")?.created, outage.createdRead);
-    assert.deepEqual(duringOutage.statusOf("item-half")?.retry, ["write"]);
+    if (duringOutage.dump?.mutations !== 0) expect.unreachable();
+    if (duringOutage.statusOf("item-fresh")?.state !== "stopped") expect.unreachable();
+    expect(duringOutage.statusOf("item-half")?.created).toStrictEqual(outage.createdRead);
+    expect(duringOutage.statusOf("item-half")?.retry).toStrictEqual(["write"]);
 
     // Across passes, pass 2 waits out the 2-minute pause and pass 3 publishes both the fresh and half-published plans.
     const recovery = seedHalfPublished();
-    const recovered = await runScenario(t, "unknown-recovery", {
+    const recovered = await runScenario("unknown-recovery", {
       dataRoot: recovery.root,
       passes: 3,
       clockOffsetMs: 5_000,
       seedState: recovery.seedFile,
     });
-    assert.deepEqual(recovered.dump?.liveFactPasses, [1, 3]);
-    assert.equal(recovered.statusOf("item-fresh")?.state, "published");
-    assert.equal(recovered.statusOf("item-fresh")?.links, 1);
-    assert.equal(recovered.statusOf("item-half")?.state, "published");
-    assert.equal(recovered.statusOf("item-half")?.links, 1);
-    assert.equal(recovered.dump?.relations.length, 2);
+    expect(recovered.dump?.liveFactPasses).toStrictEqual([1, 3]);
+    if (recovered.statusOf("item-fresh")?.state !== "published") expect.unreachable();
+    if (recovered.statusOf("item-fresh")?.links !== 1) expect.unreachable();
+    if (recovered.statusOf("item-half")?.state !== "published") expect.unreachable();
+    if (recovered.statusOf("item-half")?.links !== 1) expect.unreachable();
+    if (recovered.dump?.relations.length !== 2) expect.unreachable();
   });
 
-  test("writes nothing to the tracker when both labels are set or labels are missing, and publishes when only one label is set", async (t) => {
-    const { events, stderr, dump, statusOf } = await runScenario(t, "labels", { passes: 2, checkHttp: true });
-    assert.ok(dump);
+  test("writes nothing to the tracker when both labels are set or labels are missing, and publishes when only one label is set", async () => {
+    const { events, stderr, dump, statusOf } = await runScenario("labels", { passes: 2, checkHttp: true });
+    if (!dump) expect.unreachable();
     const created = dump.issues.filter((i) => i.id.startsWith("15500000-0000-4000-8000-0000000001"));
-    assert.deepEqual(
-      created.map((i) => i.title),
-      ["Ticket only-u", "Ticket only-s"],
-    );
-    assert.equal(dump.mutations, 2);
+    expect(created.map((i) => i.title)).toStrictEqual(["Ticket only-u", "Ticket only-s"]);
+    if (dump.mutations !== 2) expect.unreachable();
     // None of the refused plans even read its issue in the tracker.
-    assert.ok(!dump.issueReads.includes("id:15500000-0000-4000-8000-000000000021"));
-    assert.ok(!dump.issueReads.includes("id:15500000-0000-4000-8000-000000000022"));
-    assert.ok(!dump.issueReads.includes("id:15500000-0000-4000-8000-000000000025"));
+    if (dump.issueReads.includes("id:15500000-0000-4000-8000-000000000021")) expect.unreachable();
+    if (dump.issueReads.includes("id:15500000-0000-4000-8000-000000000022")) expect.unreachable();
+    if (dump.issueReads.includes("id:15500000-0000-4000-8000-000000000025")) expect.unreachable();
 
-    assert.equal(statusOf("item-both-labels")?.state, "refused");
-    assert.match(JSON.stringify(statusOf("item-both-labels")), /untrusted.*sensitive/i);
-    assert.equal(statusOf("item-missing-labels")?.state, "refused");
-    assert.equal(statusOf("item-missing-labels")?.reason, "labels_missing");
-    assert.match(JSON.stringify(statusOf("item-missing-labels")), /label/i);
-    assert.equal(statusOf("item-unreadable-labels")?.state, "refused");
-    assert.equal(statusOf("item-unreadable-labels")?.reason, "labels_missing");
-    assert.match(stderr, /item-missing-labels.*labels_missing/);
-    assert.match(stderr, /item-unreadable-labels.*labels_missing/);
+    if (statusOf("item-both-labels")?.state !== "refused") expect.unreachable();
+    expect(JSON.stringify(statusOf("item-both-labels"))).toMatch(/untrusted.*sensitive/i);
+    if (statusOf("item-missing-labels")?.state !== "refused") expect.unreachable();
+    if (statusOf("item-missing-labels")?.reason !== "labels_missing") expect.unreachable();
+    expect(JSON.stringify(statusOf("item-missing-labels"))).toMatch(/label/i);
+    if (statusOf("item-unreadable-labels")?.state !== "refused") expect.unreachable();
+    if (statusOf("item-unreadable-labels")?.reason !== "labels_missing") expect.unreachable();
+    expect(stderr).toMatch(/item-missing-labels.*labels_missing/);
+    expect(stderr).toMatch(/item-unreadable-labels.*labels_missing/);
 
-    assert.equal(statusOf("item-untrusted-only")?.state, "published");
-    assert.equal(statusOf("item-sensitive-only")?.state, "published");
-    assert.ok(events.includes("readable item-both-labels report"));
-    assert.ok(events.includes("readable item-untrusted-only report"));
+    if (statusOf("item-untrusted-only")?.state !== "published") expect.unreachable();
+    if (statusOf("item-sensitive-only")?.state !== "published") expect.unreachable();
+    if (!events.includes("readable item-both-labels report")) expect.unreachable();
+    if (!events.includes("readable item-untrusted-only report")) expect.unreachable();
   });
 
-  test("scopes the publisher to the plan's own permitted team, reads the plan ticket by stable ID, and checks both ends of every link", async (t) => {
+  test("scopes the publisher to the plan's own permitted team, reads the plan ticket by stable ID, and checks both ends of every link", async () => {
     for (const scenario of ["team-and-links", "link-blocked-moved"] as const) {
-      const { dump, statusOf } = await runScenario(t, scenario, { passes: 1 });
-      assert.ok(dump);
+      const { dump, statusOf } = await runScenario(scenario, { passes: 1 });
+      if (!dump) expect.unreachable();
       // Every publisher opened for plan creation was scoped strictly to TEAM_ALLOWED, never TEAM_READ_ONLY.
       const publisherScopes = dump.openedTeams.filter((teams) => teams.length === 1);
-      assert.ok(publisherScopes.length >= 1);
-      assert.ok(publisherScopes.every((teams) => teams[0] === TEAM_ALLOWED));
+      if (!(publisherScopes.length >= 1)) expect.unreachable();
+      if (!publisherScopes.every((teams) => teams[0] === TEAM_ALLOWED)) expect.unreachable();
       // Only stable IDs were queried, never keys such as DOC-31 or DOC-32.
-      assert.ok(dump.issueReads.every((read) => read.startsWith("id:")));
+      if (!dump.issueReads.every((read) => read.startsWith("id:"))) expect.unreachable();
       // No blocking relation was created after either end moved to TEAM_READ_ONLY.
-      assert.deepEqual(dump.relations, []);
-      assert.notEqual(statusOf("item-link-guard")?.state, "published");
+      expect(dump.relations).toStrictEqual([]);
+      expect(statusOf("item-link-guard")?.state).not.toBe("published");
     }
   });
 
-  test("scans decoded ticket texts for secrets and never logs unchecked problem text", async (t) => {
-    const { stderr, dump, statusOf } = await runScenario(t, "secrets", { passes: 1 });
-    assert.equal(dump?.mutations, 0);
-    assert.equal(statusOf("item-escaped-secret")?.state, "refused");
-    assert.equal(statusOf("item-escaped-secret")?.reason, "quarantined");
-    assert.equal(statusOf("item-secret-in-problem")?.state, "refused");
-    assert.equal(statusOf("item-secret-in-problem")?.reason, "quarantined");
-    assert.ok(!stderr.includes(SECRET));
-    assert.ok(!JSON.stringify(statusOf("item-secret-in-problem")).includes(SECRET));
+  test("scans decoded ticket texts for secrets and never logs unchecked problem text", async () => {
+    const { stderr, dump, statusOf } = await runScenario("secrets", { passes: 1 });
+    if (dump?.mutations !== 0) expect.unreachable();
+    if (statusOf("item-escaped-secret")?.state !== "refused") expect.unreachable();
+    if (statusOf("item-escaped-secret")?.reason !== "quarantined") expect.unreachable();
+    if (statusOf("item-secret-in-problem")?.state !== "refused") expect.unreachable();
+    if (statusOf("item-secret-in-problem")?.reason !== "quarantined") expect.unreachable();
+    if (stderr.includes(SECRET)) expect.unreachable();
+    if (JSON.stringify(statusOf("item-secret-in-problem")).includes(SECRET)) expect.unreachable();
   });
 
-  test("consumes retry permission before the call, restores it only on a certain failure, and never creates a ticket twice across a crash", async (t) => {
+  test("consumes retry permission before the call, restores it only on a certain failure, and never creates a ticket twice across a crash", async () => {
     // 1. Certain failures (rate_limited on pass 1 and pass 2) give retry permission back so pass 3 finishes cleanly.
-    const recovered = await runScenario(t, "retry-certain-fail", { passes: 4 });
-    assert.equal(recovered.statusOf("item-retry")?.state, "published");
-    assert.deepEqual(
+    const recovered = await runScenario("retry-certain-fail", { passes: 4 });
+    if (recovered.statusOf("item-retry")?.state !== "published") expect.unreachable();
+    expect(
       recovered.dump?.issues.filter((i) => i.id.startsWith("15500000-0000-4000-8000-0000000001")).map((i) => i.title),
-      ["Ticket read", "Ticket write"],
-    );
+    ).toStrictEqual(["Ticket read", "Ticket write"]);
     // While createIssue ran on pass 2 and pass 3, retry on disk had already been consumed.
-    assert.ok(recovered.dump?.retryOnDiskDuringCreate.every((entry) => entry === null));
+    if (!recovered.dump?.retryOnDiskDuringCreate.every((entry) => entry === null)) expect.unreachable();
 
     // 2. If retry permission was on disk, and the process crashes right after createIssue sends the write,
     //    a restart while Linear search lags must NOT create the ticket a second time.
     const root = realpathSync(mkdtempSync(join(tmpdir(), "plan-crash-")));
     chmodSync(root, 0o700);
-    t.after(() => rmSync(root, { recursive: true, force: true }));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
     const projectPlans = join(root, "plans", PROJECT_ID);
     mkdirSync(projectPlans, { recursive: true, mode: 0o700 });
     writeFileSync(join(root, "plans", "since.json"), JSON.stringify({ since: new Date(BOOT_MS).toISOString() }), {
@@ -1302,25 +1301,25 @@ if (process.env.PLAN_SCENARIO !== undefined) {
       mode: 0o600,
     });
 
-    const crashed = await runScenario(t, "retry-crash-lag", { dataRoot: root, passes: 1, clockOffsetMs: 5_000 });
-    assert.equal(crashed.dump?.mutations, 2); // Created `read` and `write` once, then exited before publishPlan returned.
-    assert.deepEqual(crashed.dump?.retryOnDiskDuringCreate, [null, null]);
+    const crashed = await runScenario("retry-crash-lag", { dataRoot: root, passes: 1, clockOffsetMs: 5_000 });
+    if (crashed.dump?.mutations !== 2) expect.unreachable(); // Created `read` and `write` once, then exited before publishPlan returned.
+    expect(crashed.dump?.retryOnDiskDuringCreate).toStrictEqual([null, null]);
 
-    const restarted = await runScenario(t, "retry-after-crash", {
+    const restarted = await runScenario("retry-after-crash", {
       dataRoot: root,
       passes: 1,
       clockOffsetMs: 10_000,
       seedState: crashed.dumpFile,
     });
     // Search lags (`listIssues` returns empty), and retry was already consumed before the crashed call, so zero new creations!
-    assert.equal(restarted.dump?.mutations, 0);
-    assert.equal(restarted.dump?.issues.filter((i) => i.title === "Ticket write").length, 1);
+    if (restarted.dump?.mutations !== 0) expect.unreachable();
+    if (restarted.dump?.issues.filter((i) => i.title === "Ticket write").length !== 1) expect.unreachable();
   });
 
-  test("records tickets whose text changed or whose first text is unknown in the plan status when resuming", async (t) => {
+  test("records tickets whose text changed or whose first text is unknown in the plan status when resuming", async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "plan-changed-")));
     chmodSync(root, 0o700);
-    t.after(() => rmSync(root, { recursive: true, force: true }));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
     const seedFile = join(root, "seed.json");
     // Pre-existing `Ticket read` with the plan's marker, an edited title, and no `first` text recorded in any journal.
     const marker = linear
@@ -1342,7 +1341,7 @@ if (process.env.PLAN_SCENARIO !== undefined) {
         },
         UNTRUSTED_ONLY,
       );
-    assert.ok(marker.ok && marker.value.renderedFields.kind === "create_issue");
+    if (!(marker.ok && marker.value.renderedFields.kind === "create_issue")) expect.unreachable();
     const markerLine = marker.value.renderedFields.description.slice(
       marker.value.renderedFields.description.lastIndexOf("\n\n"),
     );
@@ -1364,20 +1363,20 @@ if (process.env.PLAN_SCENARIO !== undefined) {
         ],
       }),
     );
-    const { dump, statusOf } = await runScenario(t, "changed-ticket-resume", {
+    const { dump, statusOf } = await runScenario("changed-ticket-resume", {
       dataRoot: root,
       passes: 1,
       seedState: seedFile,
     });
-    assert.ok(dump);
+    if (!dump) expect.unreachable();
     const status = statusOf("item-retry");
-    assert.equal(status?.state, "published");
-    assert.deepEqual(status?.changed, [{ key: "read", identifier: "DOC-101", differs: ["title"] }]);
+    if (status?.state !== "published") expect.unreachable();
+    expect(status?.changed).toStrictEqual([{ key: "read", identifier: "DOC-101", differs: ["title"] }]);
 
     // If a marker is copied onto another ticket than the journal recorded, the pass refuses before changing anything.
     const conflictRoot = realpathSync(mkdtempSync(join(tmpdir(), "plan-conflict-")));
     chmodSync(conflictRoot, 0o700);
-    t.after(() => rmSync(conflictRoot, { recursive: true, force: true }));
+    onTestFinished(() => rmSync(conflictRoot, { recursive: true, force: true }));
     const conflictPlans = join(conflictRoot, "plans", PROJECT_ID);
     mkdirSync(conflictPlans, { recursive: true, mode: 0o700 });
     writeFileSync(
@@ -1389,14 +1388,14 @@ if (process.env.PLAN_SCENARIO !== undefined) {
       }),
       { mode: 0o600 },
     );
-    const conflicted = await runScenario(t, "changed-ticket-resume", {
+    const conflicted = await runScenario("changed-ticket-resume", {
       dataRoot: conflictRoot,
       passes: 1,
       seedState: seedFile,
     });
-    assert.equal(conflicted.dump?.mutations, 0);
-    assert.deepEqual(conflicted.dump?.relations, []);
-    assert.equal(conflicted.statusOf("item-retry")?.state, "stopped");
-    assert.equal(conflicted.statusOf("item-retry")?.key, "read");
+    if (conflicted.dump?.mutations !== 0) expect.unreachable();
+    expect(conflicted.dump?.relations).toStrictEqual([]);
+    if (conflicted.statusOf("item-retry")?.state !== "stopped") expect.unreachable();
+    if (conflicted.statusOf("item-retry")?.key !== "read") expect.unreachable();
   });
 }

@@ -1,5 +1,5 @@
 // A disposable home and checkout for tests of the real launcher, with small programs in place of the real ones.
-import assert from "node:assert/strict";
+import { afterAll, expect, onTestFinished } from "bun:test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
@@ -15,7 +15,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { after, type TestContext } from "node:test";
 import { endsWithTest } from "../../../packages/testkit/src/leftovers.ts";
 import { places } from "../factory.ts";
 import { freePorts } from "./free-ports.ts";
@@ -37,12 +36,12 @@ function stackConfig() {
 
 // Each test starts Node many times with the same modules. Without a cache they are compiled anew each time.
 const compiled = mkdtempSync(join(tmpdir(), "factory-recovery-compiled-"));
-after(() => rmSync(compiled, { recursive: true, force: true }));
+afterAll(() => rmSync(compiled, { recursive: true, force: true }));
 
 // A disposable checkout runs the real launcher and supervisor. Only the programs they call are stand-ins.
-export function recoveryHome(t: TestContext, config = stackConfig()) {
+export function recoveryHome(config = stackConfig()) {
   const user = realpathSync(mkdtempSync(join(tmpdir(), "factory-recovery-")));
-  t.after(() => rmSync(user, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(user, { recursive: true, force: true }));
   const at = places(join(user, ".factory"));
   const root = join(user, "checkout");
   const file = (name: string) => {
@@ -276,7 +275,7 @@ esac
   const run = (verb: string, ...args: string[]) =>
     spawnSync(process.execPath, [...command(verb), ...args], { cwd: root, env, encoding: "utf8", timeout: 15_000 });
   const secrets = run("secrets");
-  assert.equal(secrets.status, 0, secrets.stderr);
+  expect(secrets.status, secrets.stderr).toBe(0);
   const projectFile = (n: number, change = (text: string) => text) => {
     const folder = join(at.home, "projects");
     if (n !== 1 && !existsSync(folder)) mkdirSync(folder, { mode: 0o700 });
@@ -344,8 +343,8 @@ esac
       }
     });
     const [code] = await once(child, "close");
-    assert.equal(code, incident || crash ? 1 : 0, text);
-    assert.match(text, /The factory runs/);
+    expect(code, text).toBe(incident || crash ? 1 : 0);
+    expect(text).toMatch(/The factory runs/);
     return { text, calls: readFileSync(file("calls"), "utf8") };
   }
   const check = () =>

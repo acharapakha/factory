@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { ApiError, type createClient } from "@acharapakha/factory-contracts/sdk";
 
 type Client = ReturnType<typeof createClient>;
@@ -8,28 +8,27 @@ async function pages<T>(
   read: (input: { limit: number; cursor?: string }) => Promise<{ rows: T[]; next?: string }>,
   rows: T[],
 ) {
-  assert.ok(rows.length > 1);
+  expect(rows.length > 1).toBeTruthy();
   let cursor: string | undefined;
   for (const [index, row] of rows.entries()) {
     const page = await read({ limit: 1, ...(cursor !== undefined && { cursor }) });
-    assert.deepEqual(page.rows, [row]);
-    assert.equal(page.next !== undefined, index < rows.length - 1);
+    expect(page.rows).toStrictEqual([row]);
+    expect(page.next !== undefined).toBe(index < rows.length - 1);
     cursor = page.next ?? cursor;
   }
-  assert.ok(cursor);
+  expect(cursor).toBeTruthy();
   return cursor;
 }
 
 export async function workPages(client: Client) {
   const { items } = await client.listWork({ limit: 100 });
-  assert.deepEqual(
-    items.map((item) => item.startedAt),
+  expect(items.map((item) => item.startedAt)).toStrictEqual(
     items
       .map((item) => item.startedAt)
       .sort()
       .reverse(),
   );
-  await assert.rejects(client.listWork({ cursor: "bad" }), problem("invalid_request"));
+  await expect(client.listWork({ cursor: "bad" })).rejects.toMatchObject(problem("invalid_request"));
   return pages(async (input) => {
     const { items: rows, ...rest } = await client.listWork(input);
     return { rows, ...rest };
@@ -37,8 +36,8 @@ export async function workPages(client: Client) {
 }
 
 export async function inboxPages(client: Client) {
-  await assert.rejects(client.getInbox({ cursor: "bad" }), problem("cursor_expired"));
-  await assert.rejects(client.getInbox({ snapshotId: "snap-1" }), problem("cursor_expired"));
+  await expect(client.getInbox({ cursor: "bad" })).rejects.toMatchObject(problem("cursor_expired"));
+  await expect(client.getInbox({ snapshotId: "snap-1" })).rejects.toMatchObject(problem("cursor_expired"));
   return pages(
     async (input) => {
       const { entries: rows, ...rest } = await client.getInbox(input);
@@ -49,4 +48,4 @@ export async function inboxPages(client: Client) {
 }
 
 export const ownSpendOnly = (client: Client, id: string) =>
-  assert.rejects(client.getSpend(id, "chain"), problem("invalid_request"));
+  expect(client.getSpend(id, "chain")).rejects.toMatchObject(problem("invalid_request"));

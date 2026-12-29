@@ -1,17 +1,16 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 
 const action = readFileSync(new URL("../.github/actions/discover/action.yml", import.meta.url), "utf8");
 const run = action.match(/^ {6}run: \|\n((?: {8}[^\n]*\n|\n)+)/m)?.[1];
-assert.ok(run);
+if (!run) expect.unreachable();
 
-test("discover expands the test shard count and defaults to one test job", (t) => {
+test("discover expands the test shard count and defaults to one test job", () => {
   const root = mkdtempSync(join(tmpdir(), "discover-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const output = join(root, "output");
   writeFileSync(join(root, "package.json"), JSON.stringify({ name: "root", private: true }));
   writeFileSync(join(root, "pnpm-workspace.yaml"), "packages: [packages/*]\n");
@@ -31,36 +30,35 @@ test("discover expands the test shard count and defaults to one test job", (t) =
   writePackage("plain");
   writePackage("sharded", { testShards: 2 });
   const result = discover();
-  assert.ifError(result.error);
-  assert.equal(result.status, 0, result.stderr);
+  expect(result.error).toBeFalsy();
+  expect(result.status, result.stderr).toBe(0);
   const packages = readFileSync(output, "utf8").match(/^packages=(.*)$/m)?.[1];
-  assert.ok(packages);
-  assert.deepEqual(
+  if (!packages) expect.unreachable();
+  expect(
     JSON.parse(packages).map(({ name, testShards }: { name: string; testShards: string[] }) => ({ name, testShards })),
-    [
-      { name: "plain", testShards: ["1/1"] },
-      { name: "sharded", testShards: ["1/2", "2/2"] },
-    ],
-  );
+  ).toStrictEqual([
+    { name: "plain", testShards: ["1/1"] },
+    { name: "sharded", testShards: ["1/2", "2/2"] },
+  ]);
 
   // An invalid manifest must fail discovery even when a valid package follows it.
   writePackage("plain", { testShards: 1.5 });
   const invalid = discover();
-  assert.ifError(invalid.error);
-  assert.notEqual(invalid.status, 0);
-  assert.match(invalid.stderr, /ci\.testShards must be an integer/);
+  expect(invalid.error).toBeFalsy();
+  expect(invalid.status).not.toBe(0);
+  expect(invalid.stderr).toMatch(/ci\.testShards must be an integer/);
 });
 
 // Why: a package that is left out of the list is not tested before the merge.
-test("discover selects what a pull request changes", (t) => {
+test("discover selects what a pull request changes", () => {
   const root = mkdtempSync(join(tmpdir(), "discover-change-"));
   const output = `${root}.output`;
-  t.after(() => {
+  onTestFinished(() => {
     for (const path of [root, output]) rmSync(path, { recursive: true, force: true });
   });
   const git = (...args: string[]) => {
     const result = spawnSync("git", ["-c", "user.name=CI", "-c", "user.email=ci@example.com", ...args], { cwd: root });
-    assert.equal(result.status, 0, String(result.stderr));
+    expect(result.status, String(result.stderr)).toBe(0);
   };
   const change = (path: string, text: string) => {
     mkdirSync(join(root, path, ".."), { recursive: true });
@@ -88,21 +86,21 @@ test("discover selects what a pull request changes", (t) => {
     writeFileSync(output, "");
     const env = { ...process.env, GITHUB_OUTPUT: output, SINCE: "HEAD~1" };
     const result = spawnSync("bash", ["-c", run.replace(/^ {8}/gm, "")], { cwd: root, encoding: "utf8", env });
-    assert.equal(result.status, 0, result.stderr);
+    expect(result.status, result.stderr).toBe(0);
     const packages = readFileSync(output, "utf8").match(/^packages=(.*)$/m)?.[1] ?? "";
     return (JSON.parse(packages) as { name: string; scripts: string[]; testShards: string[] }[]).map(
       ({ name, scripts, testShards }) => [name, scripts, testShards],
     );
   };
-  assert.deepEqual(selected("docs/page.md"), []);
+  expect(selected("docs/page.md")).toStrictEqual([]);
   const full = (name: string) => [name, ["build", "test", "typecheck"], ["1/1"]];
-  assert.deepEqual(selected("packages/one/cases.json"), [full("one")]);
+  expect(selected("packages/one/cases.json")).toStrictEqual([full("one")]);
   // As scripts/ci-jobs.ts: new plain exports change their own package, and anything else in a manifest changes all.
   const manifest = JSON.parse(readFileSync(join(root, "packages/one/package.json"), "utf8"));
   const exporting = (changed: object) =>
     selected("packages/one/package.json", JSON.stringify({ ...manifest, ...changed }));
   const first = { ".": "./index.ts" };
-  assert.deepEqual(exporting({ exports: first }), [full("one")]);
+  expect(exporting({ exports: first })).toStrictEqual([full("one")]);
   for (const changed of [
     { exports: { ".": "./other.ts" } },
     { exports: { ".": "./other.ts", "./any/*": "./*.ts" } },
@@ -116,15 +114,15 @@ test("discover selects what a pull request changes", (t) => {
     { exports: false },
     { exports: first, version: "1.0.1" },
   ])
-    assert.deepEqual(exporting(changed), [full("one"), full("other")], JSON.stringify(changed));
-  assert.deepEqual(selected("scripts/tool.ts"), []);
-  assert.deepEqual(selected("scripts/ci-jobs.ts"), [full("one"), full("other")]);
-  assert.deepEqual(selected(".nvmrc"), [full("one"), full("other")]);
+    expect(exporting(changed), JSON.stringify(changed)).toStrictEqual([full("one"), full("other")]);
+  expect(selected("scripts/tool.ts")).toStrictEqual([]);
+  expect(selected("scripts/ci-jobs.ts")).toStrictEqual([full("one"), full("other")]);
+  expect(selected(".nvmrc")).toStrictEqual([full("one"), full("other")]);
 });
 
-test("a viewer-only change selects the CLI terminal tests", (t) => {
+test("a viewer-only change selects the CLI terminal tests", () => {
   const root = mkdtempSync(join(tmpdir(), "discover-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const output = join(root, "output");
   const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
   const git = (...args: string[]) =>
@@ -150,11 +148,10 @@ test("a viewer-only change selects the CLI terminal tests", (t) => {
     env: { ...env, GITHUB_OUTPUT: output, SINCE: "HEAD^" },
   });
   const packages = readFileSync(output, "utf8").match(/^packages=(.*)$/m)?.[1];
-  assert.ok(packages);
-  assert.deepEqual(
+  if (!packages) expect.unreachable();
+  expect(
     JSON.parse(packages)
       .filter(({ scripts }: { scripts: string[] }) => scripts.includes("test"))
       .map(({ id }: { id: string }) => id),
-    ["cli", "viewer"],
-  );
+  ).toStrictEqual(["cli", "viewer"]);
 });

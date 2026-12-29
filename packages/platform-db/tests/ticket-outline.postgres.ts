@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { type Labels, type TransitionRecordRequest, validateItemId } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import {
@@ -30,16 +29,16 @@ async function readAllLedger(ctx: ProjectContext) {
 const causation = { variant: "root", correlationId: "corr" } as const;
 const cancelKey = ["0b0f6c1e", "0c7c-5d1c-9d53-3d1f5a4a7c11"].join("-");
 function item(id: string) {
-  assert.ok(validateItemId(id));
+  if (!validateItemId(id)) expect.unreachable();
   return id;
 }
 
 // Why: closing after the delivery observation window must keep the single delivery outline and leave transition replay intact.
-test("delivery then closure stores one linked ticket outline and rebuilds the item from the ledger", async (t) => {
-  const project = await openProject(t);
+test("delivery then closure stores one linked ticket outline and rebuilds the item from the ledger", async () => {
+  const project = await openProject();
   const { context: ctx, projectId, actor } = project;
   const itemId = "item-deliver";
-  assert.ok(validateItemId(itemId));
+  if (!validateItemId(itemId)) expect.unreachable();
   const labels: Labels = untrusted("tracker");
   const fact = (eventId: string, provenanceId = `prov-${eventId}`) => ({
     eventId,
@@ -138,7 +137,7 @@ test("delivery then closure stores one linked ticket outline and rebuilds the it
       fact("delivered-1", "prov-delivered-1"),
     );
   const deliveredReceipt = await deliver();
-  assert.deepEqual(await deliver(), deliveredReceipt);
+  expect(await deliver()).toStrictEqual(deliveredReceipt);
 
   await recordItemTransition(
     ctx,
@@ -149,20 +148,17 @@ test("delivery then closure stores one linked ticket outline and rebuilds the it
 
   const expectedOutlineId = `outline-${digest(["item.outline", projectId, itemId]).slice(7)}`;
   const rows = await readAllLedger(ctx);
-  assert.deepEqual(
-    rows.map((r) => [r.eventId, r.body.variant === "fact" ? r.body.factType : r.body.variant]),
-    [
-      ["t-1", "item.transition"],
-      ["t-2", "item.transition"],
-      ["t-3", "item.transition"],
-      ["t-4", "item.transition"],
-      ["delivered-1", "item.transition"],
-      [expectedOutlineId, "item.outline"],
-      ["closed-1", "item.transition"],
-    ],
-  );
+  expect(rows.map((r) => [r.eventId, r.body.variant === "fact" ? r.body.factType : r.body.variant])).toStrictEqual([
+    ["t-1", "item.transition"],
+    ["t-2", "item.transition"],
+    ["t-3", "item.transition"],
+    ["t-4", "item.transition"],
+    ["delivered-1", "item.transition"],
+    [expectedOutlineId, "item.outline"],
+    ["closed-1", "item.transition"],
+  ]);
   const outlineRow = rows.find((r) => r.eventId === expectedOutlineId);
-  assert.deepEqual(outlineRow?.body, {
+  expect(outlineRow?.body).toStrictEqual({
     variant: "fact",
     factType: "item.outline",
     subjectId: itemId,
@@ -178,12 +174,13 @@ test("delivery then closure stores one linked ticket outline and rebuilds the it
      where n.project_id=$1 and n.kind='ledger' and n.id=$2`,
     [projectId, expectedOutlineId],
   );
-  assert.deepEqual(
-    [linkRow?.input_kind, linkRow?.input_id, linkRow?.source_ref],
-    ["ledger", "delivered-1", "prov-delivered-1"],
-  );
-  assert.deepEqual(linkRow?.labels, labels);
-  assert.deepEqual(linkRow?.record, {
+  expect([linkRow?.input_kind, linkRow?.input_id, linkRow?.source_ref]).toStrictEqual([
+    "ledger",
+    "delivered-1",
+    "prov-delivered-1",
+  ]);
+  expect(linkRow?.labels).toStrictEqual(labels);
+  expect(linkRow?.record).toStrictEqual({
     provenanceId: expectedOutlineId,
     sourceKind: "factory_control",
     producer: actor,
@@ -193,8 +190,8 @@ test("delivery then closure stores one linked ticket outline and rebuilds the it
   });
 
   const [evidenceRow] = await project.asOwner("select public.item_evidence($1, 5000) as evidence", [itemId]);
-  assert.ok(evidenceRow && typeof evidenceRow.evidence === "object" && evidenceRow.evidence !== null);
-  assert.ok("entries" in evidenceRow.evidence && Array.isArray(evidenceRow.evidence.entries));
+  if (!(evidenceRow && typeof evidenceRow.evidence === "object" && evidenceRow.evidence !== null)) expect.unreachable();
+  if (!("entries" in evidenceRow.evidence && Array.isArray(evidenceRow.evidence.entries))) expect.unreachable();
   const outlineIds = evidenceRow.evidence.entries.flatMap((entry: unknown) => {
     if (!entry || typeof entry !== "object" || !("id" in entry) || !("body" in entry)) return [];
     const { id, body } = entry;
@@ -206,16 +203,16 @@ test("delivery then closure stores one linked ticket outline and rebuilds the it
       ? [id]
       : [];
   });
-  assert.deepEqual(outlineIds, [expectedOutlineId]);
+  expect(outlineIds).toStrictEqual([expectedOutlineId]);
 
   const rebuilt = (await rebuildFromLedger(ctx)).get(itemId);
-  assert.deepEqual(rebuilt?.item, await readItem(ctx, itemId));
-  assert.deepEqual(rebuilt?.outputs, await readStageOutputs(ctx, itemId));
+  expect(rebuilt?.item).toStrictEqual(await readItem(ctx, itemId));
+  expect<unknown>(rebuilt?.outputs).toStrictEqual(await readStageOutputs(ctx, itemId));
 });
 
 // Why: failed, cancelled and lost-workflow items must commit their outline atomically with the transition or roll back together.
-test("failure, cancellation, lost workflow and rollback keep outlines atomic with item state", async (t) => {
-  const project = await openProject(t);
+test("failure, cancellation, lost workflow and rollback keep outlines atomic with item state", async () => {
+  const project = await openProject();
   const { context: ctx, projectId, actor } = project;
   const makeFact = (itemId: string, eventId: string) => ({
     eventId,
@@ -238,7 +235,7 @@ test("failure, cancellation, lost workflow and rollback keep outlines atomic wit
     change: Pick<TransitionRecordRequest, "fromState" | "toState"> & Partial<TransitionRecordRequest>,
     eventId = `${itemId}-${effectSeq}`,
   ) => {
-    assert.ok(validateItemId(itemId));
+    if (!validateItemId(itemId)) expect.unreachable();
     return recordItemTransition(
       ctx,
       {
@@ -276,8 +273,8 @@ test("failure, cancellation, lost workflow and rollback keep outlines atomic wit
   );
   const before = await readAllLedger(ctx);
   const running = await readItem(ctx, rollbackItem);
-  assert.equal(running?.status, "running");
-  await assert.rejects(
+  if (running?.status !== "running") expect.unreachable();
+  await expect(
     move(rollbackItem, 2, {
       fromState: "running",
       toState: "delivered",
@@ -291,23 +288,24 @@ test("failure, cancellation, lost workflow and rollback keep outlines atomic wit
         checkpoints: [],
       },
     }),
-    (err: unknown) => err instanceof StorageRefusal && err.code === "IDEMPOTENCY_CONFLICT",
+  ).rejects.toThrow(
+    expect.toSatisfy((err: unknown) => err instanceof StorageRefusal && err.code === "IDEMPOTENCY_CONFLICT"),
   );
-  assert.deepEqual(await readItem(ctx, rollbackItem), running);
-  assert.deepEqual(await readAllLedger(ctx), before);
+  expect(await readItem(ctx, rollbackItem)).toStrictEqual(running);
+  expect(await readAllLedger(ctx)).toStrictEqual(before);
   const rolledBack = await project.asOwner("select id from public.ledger_entries where project_id=$1 and id=$2", [
     projectId,
     `${rollbackItem}-2`,
   ]);
-  assert.deepEqual(rolledBack, []);
+  expect(rolledBack).toStrictEqual([]);
 
   // The detailed reason stays in the item and transition. Only fixed codes reach the outline.
   await move("item-ci", 1, { fromState: "received", toState: "failed", reasonRef: "ci_failed:check-name:more" });
   await move("item-early", 1, { fromState: "received", toState: "failed", reasonRef: "unlisted_reason" });
-  assert.deepEqual(await outlinesFor("item-ci"), ["Failed. Reason: ci_failed."]);
-  assert.deepEqual(await outlinesFor("item-early"), ["Failed. Reason: other."]);
-  assert.equal((await readItem(ctx, "item-ci"))?.endReason, "ci_failed:check-name:more");
-  assert.equal((await readItem(ctx, "item-early"))?.endReason, "unlisted_reason");
+  expect(await outlinesFor("item-ci")).toStrictEqual(["Failed. Reason: ci_failed."]);
+  expect(await outlinesFor("item-early")).toStrictEqual(["Failed. Reason: other."]);
+  if ((await readItem(ctx, "item-ci"))?.endReason !== "ci_failed:check-name:more") expect.unreachable();
+  if ((await readItem(ctx, "item-early"))?.endReason !== "unlisted_reason") expect.unreachable();
 
   for (const reasonRef of [
     "direction_declined",
@@ -328,7 +326,7 @@ test("failure, cancellation, lost workflow and rollback keep outlines atomic wit
   ]) {
     const id = `item-${reasonRef}`;
     await move(id, 1, { fromState: "received", toState: "failed", reasonRef });
-    assert.deepEqual(await outlinesFor(id), [`Failed. Reason: ${reasonRef}.`]);
+    expect(await outlinesFor(id)).toStrictEqual([`Failed. Reason: ${reasonRef}.`]);
   }
 
   await move("item-cancel", 1, {
@@ -337,14 +335,14 @@ test("failure, cancellation, lost workflow and rollback keep outlines atomic wit
     enteredStage: { stageId: "review", traversalId: "rev-1" },
   });
   await move("item-cancel", 2, { fromState: "running", toState: "stopping", commandKey: cancelKey });
-  assert.deepEqual(await outlinesFor("item-cancel"), []);
+  expect(await outlinesFor("item-cancel")).toStrictEqual([]);
   await move("item-cancel", 3, {
     fromState: "stopping",
     toState: "cancelled",
     reasonRef: "owner_cancelled",
     commandKey: cancelKey,
   });
-  assert.deepEqual(await outlinesFor("item-cancel"), ["Cancelled. Stage: review. Reason: owner_cancelled."]);
+  expect(await outlinesFor("item-cancel")).toStrictEqual(["Cancelled. Stage: review. Reason: owner_cancelled."]);
 
   // Lost workflow: an active item fails with workflow_gone and its outline; a delivered item closes keeping its one outline.
   await move("item-lost", 1, {
@@ -394,26 +392,26 @@ test("failure, cancellation, lost workflow and rollback keep outlines atomic wit
         payload: { variant: "cancel", commandKey, projectId, itemId: target, reasonRef: "owner_cancelled" },
       }),
     );
-    assert.equal(accepted.disposition, "accepted");
+    if (accepted.disposition !== "accepted") expect.unreachable();
     const relayed = await relayOnce(ctx, {
       check: async () => "absent",
       dispatch: async () => "target_not_found",
       inspect: async () => ({ state: "closed", runs: [] }),
       publishWake: async () => {},
     });
-    assert.equal(relayed?.state, "delivered");
+    if (relayed?.state !== "delivered") expect.unreachable();
   }
 
-  assert.deepEqual(
-    [(await readItem(ctx, "item-lost"))?.status, (await readItem(ctx, "item-lost"))?.endReason],
-    ["failed", "workflow_gone"],
-  );
-  assert.deepEqual(await outlinesFor("item-lost"), ["Failed. Stage: ship. Reason: workflow_gone."]);
-  assert.equal((await readItem(ctx, "item-lost-ok"))?.status, "closed");
-  assert.deepEqual(await outlinesFor("item-lost-ok"), ["Delivered. Stage: ship."]);
+  expect([(await readItem(ctx, "item-lost"))?.status, (await readItem(ctx, "item-lost"))?.endReason]).toStrictEqual([
+    "failed",
+    "workflow_gone",
+  ]);
+  expect(await outlinesFor("item-lost")).toStrictEqual(["Failed. Stage: ship. Reason: workflow_gone."]);
+  if ((await readItem(ctx, "item-lost-ok"))?.status !== "closed") expect.unreachable();
+  expect(await outlinesFor("item-lost-ok")).toStrictEqual(["Delivered. Stage: ship."]);
 
   const rebuilt = await rebuildFromLedger(ctx);
   for (const id of ["item-rollback", "item-ci", "item-early", "item-cancel", "item-lost", "item-lost-ok"]) {
-    assert.deepEqual(rebuilt.get(id)?.item, await readItem(ctx, id));
+    expect(rebuilt.get(id)?.item).toStrictEqual(await readItem(ctx, id));
   }
 });

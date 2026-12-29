@@ -2,12 +2,11 @@
 // proved by the fixture runner (cli.test.ts); fixtures cannot hold symlinks, so the
 // refusal to follow one is proved here.
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 
 const PACKAGE = join(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "src/cli.ts");
@@ -28,10 +27,10 @@ test("C8 reports a symlinked binding and a symlinked folder in a server app with
     symlinkSync(join(outside, "logic.ts"), join(dir, "apps/api/src/bindings/logic.ts"));
     symlinkSync(outside, join(dir, "apps/api/src/helpers"));
     const run = c8(dir);
-    assert.equal(run.status, 1);
-    assert.match(run.stdout, /^C8 app-unanalysable apps\/api\/src\/bindings\/logic\.ts: is a symlink/m);
-    assert.match(run.stdout, /^C8 app-unanalysable apps\/api\/src\/helpers: is a symlink/m);
-    assert.doesNotMatch(run.stdout, /helpers\/logic\.ts/);
+    expect(run.status).toBe(1);
+    expect(run.stdout).toMatch(/^C8 app-unanalysable apps\/api\/src\/bindings\/logic\.ts: is a symlink/m);
+    expect(run.stdout).toMatch(/^C8 app-unanalysable apps\/api\/src\/helpers: is a symlink/m);
+    expect(run.stdout).not.toMatch(/helpers\/logic\.ts/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });

@@ -1,25 +1,28 @@
 // The launcher learns from the runner's own words whether new tickets can start.
 
-import assert from "node:assert/strict";
+import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import { checkReports } from "../apps/runner/src/bindings/session.ts";
 import { checkReport } from "../deploy/local/launch.ts";
 import { validateDigest, validateProjectId } from "../packages/contracts/src/index.ts";
 
+afterEach(() => {
+  mock.restore();
+});
+
 const projectId: string = "11111111-1111-4111-8111-111111111111";
 
 // Why: a changed text in the runner would leave the launcher waiting for a report that has long come.
-test("the launcher understands what the runner says about its checks", async (t) => {
-  assert.ok(validateProjectId(projectId));
+test("the launcher understands what the runner says about its checks", async () => {
+  if (!validateProjectId(projectId)) expect.unreachable();
   const folder = mkdtempSync(join(tmpdir(), "check-report-"));
-  t.after(() => rmSync(folder, { recursive: true }));
+  onTestFinished(() => rmSync(folder, { recursive: true }));
   const keyFile = join(folder, "key");
   writeFileSync(keyFile, "k".repeat(43), { mode: 0o600 });
   let up = true;
-  t.mock.method(globalThis, "fetch", async () => {
+  spyOn(globalThis, "fetch").mockImplementation(async () => {
     if (!up) throw new Error("no answer");
     return Response.json({ answer: true });
   });
@@ -30,19 +33,19 @@ test("the launcher understands what the runner says about its checks", async (t)
     return line;
   };
   const reports = await checkReports({ url: "http://127.0.0.1:1", keyFile }, [projectId], (line) => said.resolve(line));
-  const checks = reports.get(projectId) ?? assert.fail();
+  const checks = reports.get(projectId) ?? expect.unreachable();
   const check = `sha256:${"1".repeat(64)}`;
-  assert.ok(validateDigest(check));
+  if (!validateDigest(check)) expect.unreachable();
   checks.passed.set("main", check);
 
   checks.connect();
   const confirmed = await next();
-  assert.equal(checkReport(confirmed, projectId), "confirmed");
-  assert.equal(checkReport(confirmed, projectId.replaceAll("1", "2")), undefined);
+  expect(checkReport(confirmed, projectId)).toBe("confirmed");
+  expect(checkReport(confirmed, projectId.replaceAll("1", "2"))).toBe(undefined);
   checks.invalidate("main");
-  assert.equal(checkReport(await next(), projectId), "closed");
+  expect(checkReport(await next(), projectId)).toBe("closed");
   up = false;
   checks.connect();
-  assert.equal(checkReport(await next(), projectId), "waiting");
+  expect(checkReport(await next(), projectId)).toBe("waiting");
   await checks.stop();
 });

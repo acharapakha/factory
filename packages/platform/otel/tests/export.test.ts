@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { afterEach, expect, jest, mock, onTestFinished, spyOn, test } from "bun:test";
 import { join } from "node:path";
-import { afterEach, mock, test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { GITLEAKS, openScanner, type Scanner } from "@acharapakha/factory-platform/scan";
@@ -8,7 +7,12 @@ import { log, metric, registerExactRedactionToken, withGenAiSpan, withSpan } fro
 import { collect } from "./support/collector.ts";
 import { PROJECT, start } from "./support/telemetry.ts";
 
-afterEach(() => mock.restoreAll());
+afterEach(() => {
+  mock.restore();
+  jest.useRealTimers();
+});
+
+afterEach(() => mock.restore());
 const project = { projectId: PROJECT };
 const turn = (requestModel: string) =>
   withGenAiSpan(
@@ -37,12 +41,13 @@ test("redacts a locally held token and its encoding synchronously", async () => 
   metric("gen_ai.client.token.usage", 1, { ...project, providerName: "local", requestModel: hex, tokenType: "input" });
   remove();
   await h.forceFlush();
-  for (const secret of [token, hex]) assert.ok(!JSON.stringify([scanned, c.spans, c.logs, c.metrics]).includes(secret));
-  assert.equal(c.spans[0]?.attributes["gen_ai.request.model"], "[REDACTED:TELEMETRY]");
-  assert.equal(c.logs[0]?.attributes["factory.operation_key"], "[REDACTED:TELEMETRY]");
+  for (const secret of [token, hex])
+    if (JSON.stringify([scanned, c.spans, c.logs, c.metrics]).includes(secret)) expect.unreachable();
+  if (c.spans[0]?.attributes["gen_ai.request.model"] !== "[REDACTED:TELEMETRY]") expect.unreachable();
+  if (c.logs[0]?.attributes["factory.operation_key"] !== "[REDACTED:TELEMETRY]") expect.unreachable();
   await turn(hex);
   await h.shutdown();
-  assert.equal(c.spans[1]?.attributes["gen_ai.request.model"], hex);
+  if (c.spans[1]?.attributes["gen_ai.request.model"] !== hex) expect.unreachable();
 });
 
 // A format-valid model identifier can still be a credential. Exercise the pinned rules.
@@ -54,7 +59,7 @@ test("a real scan prevents a credential and allows subsequent clean telemetry", 
       "gitleaks",
     ),
   });
-  assert.ok(opened.ok);
+  if (!opened.ok) expect.unreachable();
   const c = collect();
   // The program starts slowly on a busy machine. The time limit has its own test.
   const h = start({ scanner: opened.value, scanTimeoutMs: 20_000 });
@@ -62,11 +67,8 @@ test("a real scan prevents a credential and allows subsequent clean telemetry", 
   await h.forceFlush();
   await turn("model-2");
   await h.shutdown();
-  assert.deepEqual(
-    c.spans.map((s) => s.attributes["gen_ai.request.model"]),
-    ["model-2"],
-  );
-  assert.ok(c.points().some((p) => p.attributes.reason === "scan_finding"));
+  expect(c.spans.map((s) => s.attributes["gen_ai.request.model"])).toStrictEqual(["model-2"]);
+  if (!c.points().some((p) => p.attributes.reason === "scan_finding")) expect.unreachable();
 });
 
 // An engine error and a stuck engine take separate paths. Neither may leak to stdout.
@@ -78,7 +80,7 @@ for (const [failure, scanner] of Object.entries(failures)) {
   test(`scan ${failure} drops unscanned traces, logs and metrics`, async () => {
     const c = collect();
     const lines: string[] = [];
-    mock.method(console, "log", (line: string) => lines.push(line));
+    spyOn(console, "log").mockImplementation((line: string) => lines.push(line));
     let calls = 0;
     const h = start({
       scanner: {
@@ -94,14 +96,14 @@ for (const [failure, scanner] of Object.entries(failures)) {
     await turn("model");
     metric("factory.journal.depth", 1, project);
     await h.shutdown();
-    assert.equal(c.spans.length + lines.length + c.metrics.length, 0);
-    assert.equal(calls, 3);
+    if (c.spans.length + lines.length + c.metrics.length !== 0) expect.unreachable();
+    if (calls !== 3) expect.unreachable();
   });
 }
 
 // Timed-out work must stay bounded without using another signal's scan slots.
-test("stuck span scans leave logs and metrics independent", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+test("stuck span scans leave logs and metrics independent", async () => {
+  jest.useFakeTimers();
   const c = collect();
   let spanScans = 0;
   const h = start({
@@ -119,16 +121,16 @@ test("stuck span scans leave logs and metrics independent", async (t) => {
   for (let i = 0; i < 3; i++) {
     await turn("model");
     const flushing = h.forceFlush();
-    t.mock.timers.tick(10);
+    jest.advanceTimersByTime(10);
     await flushing;
   }
   log("info", "service.started", project);
   metric("factory.journal.depth", 7, project);
   await h.shutdown();
-  assert.equal(spanScans, 2);
-  assert.equal(c.spans.length, 0);
-  assert.equal(c.logs.length, 1);
-  assert.ok(c.points().some((p) => p.name === "factory.journal.depth" && p.value === 7));
+  if (spanScans !== 2) expect.unreachable();
+  if (c.spans.length !== 0) expect.unreachable();
+  if (c.logs.length !== 1) expect.unreachable();
+  if (!c.points().some((p) => p.name === "factory.journal.depth" && p.value === 7)) expect.unreachable();
 });
 
 // Hold the trace callback until the other collectors have had a chance to finish.
@@ -137,16 +139,16 @@ for (const operation of ["forceFlush", "shutdown"] as const) {
     const c = collect();
     const h = start();
     const release = Promise.withResolvers<void>();
-    c.trace.mock.mockImplementationOnce((_, done) => void release.promise.then(() => done({ code: 0 })));
+    c.trace.mockImplementationOnce((_, done) => void release.promise.then(() => done({ code: 0 })));
     await turn("model");
     log("info", "service.started", project);
     metric("factory.journal.depth", 7, project);
     const pending = h[operation]();
     try {
       await nextTurn();
-      assert.equal(c.trace.mock.callCount(), 1);
-      assert.equal(c.logs.length, 1);
-      assert.ok(c.points().some((p) => p.name === "factory.journal.depth" && p.value === 7));
+      expect(c.trace.mock.calls.length).toBe(1);
+      if (c.logs.length !== 1) expect.unreachable();
+      if (!c.points().some((p) => p.name === "factory.journal.depth" && p.value === 7)) expect.unreachable();
     } finally {
       release.resolve();
       await pending;
@@ -157,36 +159,36 @@ for (const operation of ["forceFlush", "shutdown"] as const) {
 
 // The diagnostic runs synchronously when the probe succeeds, before its promise settles.
 for (const mode of ["automatic", "forceFlush"] as const) {
-  test(`${mode} export sends a log queued during probe recovery`, async (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout", "Date", "setImmediate"] });
+  test(`${mode} export sends a log queued during probe recovery`, async () => {
+    jest.useFakeTimers();
     const c = collect();
     const h = start({ failureThreshold: 1, probeBaseMs: 5000 });
-    c.logger.mock.mockImplementationOnce((_, done) => done({ code: 1 }));
-    mock.method(console, "error", (message: string) => {
+    c.logger.mockImplementationOnce((_, done) => done({ code: 1 }));
+    spyOn(console, "error").mockImplementation((message: string) => {
       if (message === "telemetry.recovered log") log("info", "service.started", project);
     });
     log("info", "service.stopping", project);
     await h.forceFlush();
-    t.mock.timers.tick(5000);
+    jest.advanceTimersByTime(5000);
     const release = Promise.withResolvers<void>();
-    c.logger.mock.mockImplementationOnce((batch, done) => {
+    c.logger.mockImplementationOnce((batch, done) => {
       c.logs.push(...batch);
       void release.promise.then(() => done({ code: 0 }));
     });
-    const flushed = mock.fn();
+    const flushed = mock();
     const flushing = mode === "forceFlush" ? h.forceFlush().then(flushed) : undefined;
     try {
       await nextTurn();
-      t.mock.timers.tick(0);
+      jest.advanceTimersByTime(0);
       await nextTurn();
-      assert.equal(flushed.mock.callCount(), 0);
-      assert.equal(c.logs[0]?.body, "service.started");
+      expect(flushed.mock.calls.length).toBe(0);
+      if (c.logs[0]?.body !== "service.started") expect.unreachable();
     } finally {
       release.resolve();
       await flushing;
       await h.shutdown();
     }
-    assert.equal(c.logs.length, 1);
+    if (c.logs.length !== 1) expect.unreachable();
   });
 }
 
@@ -194,18 +196,18 @@ for (const mode of ["automatic", "forceFlush"] as const) {
 test("overlapping flushes finish when log export stops", async () => {
   const c = collect();
   const h = start({ failureThreshold: 1 });
-  c.logger.mock.mockImplementationOnce((_, done) => {
+  c.logger.mockImplementationOnce((_, done) => {
     log("info", "service.stopping", project);
     done({ code: 1 });
   });
   const empty = h.forceFlush();
   log("info", "service.started", project);
   await Promise.all([empty, h.forceFlush()]);
-  const attempts = c.logger.mock.callCount();
+  const attempts = c.logger.mock.calls.length;
   await h.shutdown();
   await h.forceFlush();
-  assert.equal(attempts, 1);
-  assert.equal(c.logger.mock.callCount(), 1);
+  if (attempts !== 1) expect.unreachable();
+  expect(c.logger.mock.calls.length).toBe(1);
 });
 
 // A burst must stay bounded in both record count and encoded bytes.
@@ -223,23 +225,24 @@ test("queue overflow is counted and batches fit the scan limit", async () => {
   for (let i = 0; i < 1025; i++)
     log("info", "service.started", { ...project, operationKey: "a".repeat(128), stepId: "b".repeat(128) });
   await h.shutdown();
-  assert.equal(c.logs.length, 1024);
-  assert.ok(sizes.length > 1 && Math.max(...sizes) <= 256 * 1024);
-  assert.ok(
-    c.points().some((p) => p.attributes.signal === "log" && p.attributes.reason === "scan_error_drop" && p.value === 1),
-  );
+  if (c.logs.length !== 1024) expect.unreachable();
+  if (!(sizes.length > 1 && Math.max(...sizes) <= 256 * 1024)) expect.unreachable();
+  if (
+    !c.points().some((p) => p.attributes.signal === "log" && p.attributes.reason === "scan_error_drop" && p.value === 1)
+  )
+    expect.unreachable();
 });
 
 // Success breaks a failure streak. Failed probes back off without blocking the other signals.
-test("trace failures recover independently, one probe at a time", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+test("trace failures recover independently, one probe at a time", async () => {
+  jest.useFakeTimers();
   const c = collect();
   const h = start({ failureThreshold: 2, probeBaseMs: 10, probeMaxMs: 20 });
-  t.after(() => h.shutdown());
+  onTestFinished(() => h.shutdown());
   let fail = true;
-  c.trace.mock.mockImplementation((_, done) => done({ code: fail ? 1 : 0 }));
+  c.trace.mockImplementation((_, done) => done({ code: fail ? 1 : 0 }));
   async function emit() {
-    assert.equal(await withSpan("session.turn", project, async () => 42), 42);
+    expect(await withSpan("session.turn", project, async () => 42)).toBe(42);
     await h.forceFlush();
   }
   await emit();
@@ -250,23 +253,24 @@ test("trace failures recover independently, one probe at a time", async (t) => {
   await emit();
   log("info", "service.started", project);
   await emit();
-  assert.equal(c.trace.mock.callCount(), 4);
-  assert.equal(c.logs.length, 1);
-  assert.ok(c.points().some((p) => p.attributes.reason === "collector_degraded" && p.attributes.signal === "span"));
-  t.mock.timers.tick(10);
+  expect(c.trace.mock.calls.length).toBe(4);
+  if (c.logs.length !== 1) expect.unreachable();
+  if (!c.points().some((p) => p.attributes.reason === "collector_degraded" && p.attributes.signal === "span"))
+    expect.unreachable();
+  jest.advanceTimersByTime(10);
   await h.forceFlush();
-  assert.equal(c.trace.mock.callCount(), 5);
-  t.mock.timers.tick(19);
+  expect(c.trace.mock.calls.length).toBe(5);
+  jest.advanceTimersByTime(19);
   await emit();
-  assert.equal(c.trace.mock.callCount(), 5);
+  expect(c.trace.mock.calls.length).toBe(5);
   fail = false;
-  t.mock.timers.tick(1);
+  jest.advanceTimersByTime(1);
   await h.forceFlush();
   await emit();
-  assert.equal(c.trace.mock.callCount(), 7);
+  expect(c.trace.mock.calls.length).toBe(7);
   await h.shutdown();
-  t.mock.timers.tick(100);
-  assert.equal(c.trace.mock.callCount(), 7);
+  jest.advanceTimersByTime(100);
+  expect(c.trace.mock.calls.length).toBe(7);
 });
 
 // A rejected series must not suppress another series from the same interval.
@@ -300,10 +304,7 @@ test("a metric finding drops only the offending point", async () => {
     providerName: "local",
   });
   await h.shutdown();
-  assert.deepEqual(
-    c.points().map((p) => p.attributes["gen_ai.request.model"]),
-    ["model-2"],
-  );
+  expect(c.points().map((p) => p.attributes["gen_ai.request.model"])).toStrictEqual(["model-2"]);
 });
 
 // A collector must see one instrument with its accepted points, even when they have different labels.
@@ -313,29 +314,30 @@ test("groups accepted series under one instrument after scanning", async () => {
   for (const kind of ["wake", "dispatch"] as const) metric("factory.outbox.dead", 1, { ...project, kind });
   await h.shutdown();
   const instruments = c.metrics.flatMap((r) => r.scopeMetrics.flatMap((s) => s.metrics));
-  assert.equal(instruments.length, 1);
-  assert.equal(instruments[0]?.dataPoints.length, 2);
+  if (instruments.length !== 1) expect.unreachable();
+  if (instruments[0]?.dataPoints.length !== 2) expect.unreachable();
 });
 
 // A metric created during an outage cannot be held and replayed on the next collection.
-test("degraded metric export drops new measurements before aggregation", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+test("degraded metric export drops new measurements before aggregation", async () => {
+  jest.useFakeTimers();
   const c = collect();
   const h = start({ failureThreshold: 1, probeBaseMs: 10 });
-  t.after(() => h.shutdown());
-  c.meter.mock.mockImplementationOnce((_, done) => done({ code: 1 }));
+  onTestFinished(() => h.shutdown());
+  c.meter.mockImplementationOnce((_, done) => done({ code: 1 }));
   metric("factory.journal.depth", 1, project);
   await h.forceFlush();
   metric("factory.journal.depth", 2, project);
-  t.mock.timers.tick(10);
+  jest.advanceTimersByTime(10);
   await h.forceFlush();
   await h.shutdown();
-  assert.ok(!c.points().some((p) => p.name === "factory.journal.depth"));
-  assert.ok(
-    c
+  if (c.points().some((p) => p.name === "factory.journal.depth")) expect.unreachable();
+  if (
+    !c
       .points()
-      .some((p) => p.attributes.reason === "collector_degraded" && p.attributes["factory.project_id"] === PROJECT),
-  );
+      .some((p) => p.attributes.reason === "collector_degraded" && p.attributes["factory.project_id"] === PROJECT)
+  )
+    expect.unreachable();
 });
 
 // Scanning a metric only at collection would miss a value after its local handle is released.
@@ -346,5 +348,5 @@ test("a token in a metric resource is rejected while registered", async () => {
   metric("factory.journal.depth", 1, project);
   remove();
   await h.shutdown();
-  assert.equal(c.metrics.length, 0);
+  if (c.metrics.length !== 0) expect.unreachable();
 });

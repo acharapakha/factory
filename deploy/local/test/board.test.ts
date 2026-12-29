@@ -1,12 +1,11 @@
 // An install while the factory runs, with a stand-in board under the real supervisor. No Docker.
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 import { boardProgram, findBoard } from "../board.ts";
@@ -24,16 +23,15 @@ function alive(pid: number): boolean {
   }
 }
 
-test("an install ends the running board, and the supervisor starts the installed one", async (t) => {
+test("an install ends the running board, and the supervisor starts the installed one", async () => {
   const user = realpathSync(mkdtempSync(join(tmpdir(), "factory-home-")));
-  t.after(() => rmSync(user, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(user, { recursive: true, force: true }));
   const cli = ["deploy/local/factory.ts"];
-  assert.equal(
+  expect(
     spawnSync(process.execPath, [...cli, "secrets"], { cwd: repository, env: { ...env, HOME: user } }).status,
-    0,
-  );
+  ).toBe(0);
   const at = join(user, ".factory");
-  const { web, archive, current, publish } = releases(t, at);
+  const { web, archive, current, publish } = releases(at);
   const release = (version: string, changes = {}) =>
     archive(version, changes, `console.log("Board ready: ${version}"); setInterval(() => {}, 1000);`);
   await publish("1.0.0", release("1.0.0"));
@@ -65,7 +63,7 @@ test("an install ends the running board, and the supervisor starts the installed
     },
     againAfterMs: [10],
   });
-  t.after(async () => {
+  onTestFinished(async () => {
     stop.abort();
     await running;
   });
@@ -96,22 +94,20 @@ test("an install ends the running board, and the supervisor starts the installed
   };
   const first = pids[0] ?? 0;
   const later = "is installed for the next start.";
-  assert.equal(await install("1.0.1"), `Board 1.0.1 ${later}`);
+  expect(await install("1.0.1")).toBe(`Board 1.0.1 ${later}`);
   since = started(process.pid);
   record();
-  assert.equal(
-    await install("1.0.2", {}, { FACTORY_BOARD_APP: join(repository, "scripts/stand-in-board") }),
+  expect(await install("1.0.2", {}, { FACTORY_BOARD_APP: join(repository, "scripts/stand-in-board") })).toBe(
     `Board 1.0.2 ${later}`,
   );
-  assert.match(await install("1.0.3", { contract: "2.0.0" }), /needs contract 2\.0\.0/);
-  assert.equal(current(), "1.0.2");
-  assert.ok(alive(first));
+  expect(await install("1.0.3", { contract: "2.0.0" })).toMatch(/needs contract 2\.0\.0/);
+  expect(current()).toBe("1.0.2");
+  expect(alive(first)).toBeTruthy();
 
-  assert.equal(
-    await install("1.1.0"),
+  expect(await install("1.1.0")).toBe(
     "Board 1.1.0 is installed. The running board was ended, for the factory to start the installed one.",
   );
   await said("[board] Board ready: 1.1.0");
-  assert.equal(alive(first), false);
-  assert.equal(realpathSync(join(web, "current/main.js")), join(web, "1.1.0/main.js"));
+  expect(alive(first)).toBe(false);
+  expect(realpathSync(join(web, "current/main.js"))).toBe(join(web, "1.1.0/main.js"));
 });

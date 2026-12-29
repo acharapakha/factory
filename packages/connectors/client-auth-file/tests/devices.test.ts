@@ -1,14 +1,13 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { linkSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 
-function setup(t: TestContext, now = Date.now) {
+function setup(now = Date.now) {
   const root = mkdtempSync(join(tmpdir(), "devices-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const file = join(root, "logins");
   const store = {
     health: async () => ({ status: "ok" }),
@@ -22,41 +21,41 @@ function setup(t: TestContext, now = Date.now) {
 }
 
 // Start the second command while the first is committing, without relying on scheduling.
-test("a competing command cannot remove the writer's lock or undo its revocation", async (t) => {
-  const { root, store, logins } = setup(t);
+test("a competing command cannot remove the writer's lock or undo its revocation", async () => {
+  const { root, store, logins } = setup();
   const token = (await logins.create("desk"))();
   const writer = deviceLogins(root, () => ({
     ...store,
     async put(name, value) {
-      await assert.rejects(logins.create("desk"), { code: "locked" });
-      assert.ok(statSync(join(root, ".writer")).isDirectory());
+      await expect(logins.create("desk")).rejects.toMatchObject({ code: "locked" });
+      if (!statSync(join(root, ".writer")).isDirectory()) expect.unreachable();
       return store.put(name, value);
     },
   }));
   await writer.revoke("desk");
-  assert.deepEqual(await logins.clientAuth(token).authenticate(), { ok: false, error: "unauthenticated" });
-  assert.equal((await logins.list())[0]?.revoked, true);
+  expect(await logins.clientAuth(token).authenticate()).toStrictEqual({ ok: false, error: "unauthenticated" });
+  if ((await logins.list())[0]?.revoked !== true) expect.unreachable();
 });
 
 // A second name for the snapshot could retain a credential after replacement.
-test("a hard link blocks authentication and updates", async (t) => {
-  const { root, file, logins } = setup(t);
+test("a hard link blocks authentication and updates", async () => {
+  const { root, file, logins } = setup();
   const token = (await logins.create("desk"))();
   linkSync(file, join(root, "copy"));
-  assert.deepEqual(await logins.clientAuth(token).authenticate(), { ok: false, error: "unavailable" });
-  await assert.rejects(logins.revoke("desk"), { code: "store" });
+  expect(await logins.clientAuth(token).authenticate()).toStrictEqual({ ok: false, error: "unavailable" });
+  await expect(logins.revoke("desk")).rejects.toMatchObject({ code: "store" });
 });
 
 // An uninitialized clock must not establish the first validity window.
-test("zero time prevents first issuance", async (t) => {
-  const { logins } = setup(t, () => 0);
-  await assert.rejects(logins.create("desk"), { code: "clock" });
+test("zero time prevents first issuance", async () => {
+  const { logins } = setup(() => 0);
+  await expect(logins.create("desk")).rejects.toMatchObject({ code: "clock" });
 });
 
 // Issuance survives reopening the store, while a backward step inside the window is allowed.
-test("the clock must reach issuance before authentication or further creation", async (t) => {
+test("the clock must reach issuance before authentication or further creation", async () => {
   let now = 100;
-  const { root, store, logins } = setup(t, () => now);
+  const { root, store, logins } = setup(() => now);
   const token = (await logins.create("desk"))();
   const reopened = deviceLogins(
     root,
@@ -64,34 +63,34 @@ test("the clock must reach issuance before authentication or further creation", 
     () => now,
   );
   now = 99;
-  assert.deepEqual(await reopened.clientAuth(token).authenticate(), { ok: false, error: "unavailable" });
-  await assert.rejects(reopened.create("phone"), { code: "clock" });
+  expect(await reopened.clientAuth(token).authenticate()).toStrictEqual({ ok: false, error: "unavailable" });
+  await expect(reopened.create("phone")).rejects.toMatchObject({ code: "clock" });
   now = 100 + 30 * 24 * 60 * 60 * 1000;
-  assert.deepEqual(await reopened.clientAuth(token).authenticate(), { ok: false, error: "unauthenticated" });
+  expect(await reopened.clientAuth(token).authenticate()).toStrictEqual({ ok: false, error: "unauthenticated" });
   now--;
-  assert.ok((await reopened.clientAuth(token).authenticate()).ok);
+  if (!(await reopened.clientAuth(token).authenticate()).ok) expect.unreachable();
 });
 
 for (const state of ["missing", "damaged"]) {
   // Listing must distinguish store failure from an empty device list.
-  test(`list reports a ${state} store`, async (t) => {
-    const { file, logins } = setup(t);
+  test(`list reports a ${state} store`, async () => {
+    const { file, logins } = setup();
     if (state === "damaged") writeFileSync(file, "{");
-    await assert.rejects(logins.list(), { code: state === "damaged" ? "store" : "none" });
+    await expect(logins.list()).rejects.toMatchObject({ code: state === "damaged" ? "store" : "none" });
   });
 }
 
 // The operator's next step is a first login, so this is not reported as damage.
-test("an empty folder has no login to list or revoke, and stays empty", async (t) => {
-  const { root, logins } = setup(t);
-  await assert.rejects(logins.list(), { code: "none" });
-  await assert.rejects(logins.revoke("desk"), { code: "none" });
-  assert.deepEqual(readdirSync(root), []);
+test("an empty folder has no login to list or revoke, and stays empty", async () => {
+  const { root, logins } = setup();
+  await expect(logins.list()).rejects.toMatchObject({ code: "none" });
+  await expect(logins.revoke("desk")).rejects.toMatchObject({ code: "none" });
+  expect(readdirSync(root)).toStrictEqual([]);
 });
 
 // The file store throws on an unset or relative root and reports other unusable folders in its health.
-test("every command names a folder the store refuses", async (t) => {
-  const { root, store } = setup(t);
+test("every command names a folder the store refuses", async () => {
+  const { root, store } = setup();
   const refusals = [
     () => {
       throw new TypeError("root must be an absolute path");
@@ -101,34 +100,34 @@ test("every command names a folder the store refuses", async (t) => {
   for (const files of refusals) {
     const logins = deviceLogins(root, files);
     for (const command of [() => logins.list(), () => logins.create("desk"), () => logins.revoke("desk")])
-      await assert.rejects(command(), { code: "folder" });
+      await expect(command()).rejects.toMatchObject({ code: "folder" });
   }
 });
 
 // Renewal cannot transfer the device to another intermediary.
-test("a different --via leaves the original delegated login intact", async (t) => {
-  const { logins } = setup(t);
+test("a different --via leaves the original delegated login intact", async () => {
+  const { logins } = setup();
   const token = (await logins.create("bot", "bridge"))();
-  await assert.rejects(logins.create("bot", "other"), { code: "via" });
+  await expect(logins.create("bot", "other")).rejects.toMatchObject({ code: "via" });
   const result = await logins.clientAuth(token).authenticate();
-  assert.ok(result.ok);
-  assert.equal(result.value.actor.via, "bridge");
+  if (!result.ok) expect.unreachable();
+  if (result.value.actor.via !== "bridge") expect.unreachable();
 });
 
 // Why: a dropped option would leave the owner believing in a login that they don't have.
-test("a login for chats takes no program and no channel, new or renewed", async (t) => {
-  const { file, logins } = setup(t);
+test("a login for chats takes no program and no channel, new or renewed", async () => {
+  const { file, logins } = setup();
   await logins.create("chats", undefined, undefined, true);
   const before = readFileSync(file, "utf8");
-  await assert.rejects(logins.create("more", "bridge", undefined, true), { code: "chats" });
-  await assert.rejects(logins.create("more", undefined, "web", true), { code: "chats" });
-  await assert.rejects(logins.create("chats", undefined, "api"), { code: "chats" });
-  assert.equal(readFileSync(file, "utf8"), before);
+  await expect(logins.create("more", "bridge", undefined, true)).rejects.toMatchObject({ code: "chats" });
+  await expect(logins.create("more", undefined, "web", true)).rejects.toMatchObject({ code: "chats" });
+  await expect(logins.create("chats", undefined, "api")).rejects.toMatchObject({ code: "chats" });
+  expect(readFileSync(file, "utf8")).toBe(before);
 });
 
 // A replacement after the size check can still be a valid checksummed snapshot.
-test("the limit applies to the actual bytes returned by the store", async (t) => {
-  const { root, file, store, logins } = setup(t);
+test("the limit applies to the actual bytes returned by the store", async () => {
+  const { root, file, store, logins } = setup();
   await logins.create("desk");
   const {
     devices: [sample],
@@ -136,10 +135,10 @@ test("the limit applies to the actual bytes returned by the store", async (t) =>
   const digest = (text: string) => createHash("sha256").update(text).digest("hex");
   const devices = Array.from({ length: 3000 }, (_, i) => ({ ...sample, device: String(i), digest: digest(String(i)) }));
   const bytes = Buffer.from(JSON.stringify({ devices, checksum: digest(JSON.stringify(devices)) }));
-  assert.ok(bytes.byteLength > 1024 * 1024);
+  if (!(bytes.byteLength > 1024 * 1024)) expect.unreachable();
   const replaced = deviceLogins(root, () => ({
     ...store,
     get: async () => ({ ok: true, value: { reveal: () => bytes } }),
   }));
-  await assert.rejects(replaced.list(), { code: "store" });
+  await expect(replaced.list()).rejects.toMatchObject({ code: "store" });
 });

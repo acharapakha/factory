@@ -1,16 +1,15 @@
 // The models of the installed program, asked from a stand-in. The real program is never started here.
 
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { claudeProvider } from "@acharapakha/factory-connectors/runtime-claude";
 import { providerConformance } from "@acharapakha/factory-ports/worker-runtime/conformance";
 
-function install(t: TestContext) {
+function install() {
   const root = mkdtempSync(join(tmpdir(), "claude-models-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const says = (name: string, text: string) => writeFileSync(join(root, name), text);
   const model = (family: string, name: string, more = "") =>
     says(
@@ -41,10 +40,10 @@ function install(t: TestContext) {
 providerConformance("claude", install);
 
 // Why: usage credits cost money beyond the plan, and nobody agreed to that.
-test("a model is named by the version that the program tells, and marked when the plan doesn't cover it", async (t) => {
-  const { env, model } = install(t);
+test("a model is named by the version that the program tells, and marked when the plan doesn't cover it", async () => {
+  const { env, model } = install();
   const names = async () =>
-    (await claudeProvider.models(claudeProvider.find(env) ?? "", t.signal)).map((entry) => [
+    (await claudeProvider.models(claudeProvider.find(env) ?? "", new AbortController().signal)).map((entry) => [
       entry.model,
       entry.beyondPlan,
     ]);
@@ -52,20 +51,22 @@ test("a model is named by the version that the program tells, and marked when th
     ["claude-opus-5-6", false],
     ["claude-haiku-5-5", false],
   ];
-  assert.deepEqual(await names(), [["claude-fable-5-2", true], ...others]);
+  expect(await names()).toStrictEqual([["claude-fable-5-2", true], ...others]);
   model("fable", "Fable 6");
-  assert.deepEqual(await names(), [["claude-fable-6", false], ...others]);
+  expect(await names()).toStrictEqual([["claude-fable-6", false], ...others]);
 });
 
 // Why: a key bills each token beyond the plan.
-test("a login without a plan joins no pool", async (t) => {
-  const { env, says } = install(t);
+test("a login without a plan joins no pool", async () => {
+  const { env, says } = install();
   says("login", '{"loggedIn":true,"email":"someone@example.com"}');
-  await assert.rejects(claudeProvider.models(claudeProvider.find(env) ?? "", t.signal), { reason: "login_missing" });
+  await expect(
+    claudeProvider.models(claudeProvider.find(env) ?? "", new AbortController().signal),
+  ).rejects.toMatchObject({ reason: "login_missing" });
 });
 
 test("the connector publishes the checked list prices for its models", () => {
-  assert.deepEqual(claudeProvider.prices, {
+  expect(claudeProvider.prices).toStrictEqual({
     source: "https://platform.claude.com/docs/en/about-claude/pricing",
     checkedOn: "2026-12-27",
     models: [

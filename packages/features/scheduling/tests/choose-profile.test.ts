@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import test from "node:test";
 
 interface Facts {
   itemId?: string;
@@ -93,23 +92,23 @@ const ITEMS = ["a", "b", "c", "d", "e", "f", "g", "h"];
 
 test("each ticket draws two providers, and the one with more quota left does the work", () => {
   const drawn = choose(...ITEMS.map((itemId) => ({ itemId })));
-  assert.ok(new Set(drawn).size > 1);
-  assert.deepEqual(choose(...ITEMS.map((itemId) => ({ itemId }))), drawn);
+  expect(new Set(drawn).size > 1).toBeTruthy();
+  expect(choose(...ITEMS.map((itemId) => ({ itemId })))).toStrictEqual(drawn);
   const left = { agy: 10, claude: 20, codex: 90 };
   // The least is never chosen. Where codex isn't in the draw, claude has more.
   const chosen = new Set(choose(...ITEMS.map((itemId) => ({ itemId, left }))));
-  assert.deepEqual([...chosen].sort(), ["claude", "codex"]);
+  expect([...chosen].sort()).toStrictEqual(["claude", "codex"]);
   // An unknown rest ranks last but excludes nobody.
   const two = ITEMS.map((itemId) => ({ itemId, among: ["claude", "codex"], left: { codex: 1 } }));
-  assert.deepEqual(new Set(choose(...two)), new Set(["codex"]));
-  assert.deepEqual(choose({ among: ["agy"] }), ["agy"]);
+  expect(new Set(choose(...two))).toStrictEqual(new Set(["codex"]));
+  expect(choose({ among: ["agy"] })).toStrictEqual(["agy"]);
 });
 
 test("a provider without a switch works, and one that is switched off doesn't", () => {
   const among = ["codex", "newcomer"];
   const works = (off?: string) => new Set(choose(...ITEMS.map((itemId) => ({ itemId, among, ...(off && { off }) }))));
-  assert.deepEqual(works(), new Set(among));
-  assert.deepEqual(works("codex"), new Set(["newcomer"]));
+  expect(works()).toStrictEqual(new Set(among));
+  expect(works("codex")).toStrictEqual(new Set(["newcomer"]));
 });
 
 test("the second provider of the draw reviews", () => {
@@ -117,23 +116,16 @@ test("the second provider of the draw reviews", () => {
   const second = choose(...ITEMS.map((itemId, n) => ({ itemId, empty: [first[n] ?? ""] })));
   const reviewers = (writers: string[]) =>
     choose(...ITEMS.map((itemId, n) => ({ itemId, role: "validator" as const, wrote: writers[n] ?? "" })));
-  assert.deepEqual(
-    reviewers(first),
-    second.map((id) => `${id}-review`),
-  );
-  assert.deepEqual(
-    reviewers(second),
-    first.map((id) => `${id}-review`),
-  );
+  expect(reviewers(first)).toStrictEqual(second.map((id) => `${id}-review`));
+  expect(reviewers(second)).toStrictEqual(first.map((id) => `${id}-review`));
 });
 
 // Why: once both have written a change, nobody is left who may review it.
 test("a correction goes to its writer and waits for that provider's quota", () => {
   const all = ["agy", "claude", "codex"];
   const left = { agy: 50, claude: 50, codex: 50 };
-  assert.deepEqual(choose(...all.map((wrote) => ({ wrote, left: { ...left, [wrote]: 1 } }))), all);
-  assert.deepEqual(
-    choose(...all.map((wrote) => ({ wrote, empty: [wrote] }))),
+  expect(choose(...all.map((wrote) => ({ wrote, left: { ...left, [wrote]: 1 } })))).toStrictEqual(all);
+  expect(choose(...all.map((wrote) => ({ wrote, empty: [wrote] })))).toStrictEqual(
     all.map(() => "binding_exhausted 60"),
   );
 });

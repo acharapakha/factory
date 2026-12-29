@@ -1,6 +1,6 @@
 // Run the service with a synthetic tracker and database, and move its clock minute by minute.
+import { afterEach, jest, mock } from "bun:test";
 import { readFileSync } from "node:fs";
-import { mock } from "node:test";
 import { setTimeout as pause, setImmediate as settle } from "node:timers/promises";
 import * as artifacts from "@acharapakha/factory-connectors/artifacts-fs";
 import * as auth from "@acharapakha/factory-connectors/client-auth-file";
@@ -14,6 +14,11 @@ import * as database from "@acharapakha/factory-platform-db";
 import type { QueueTicket, WorkSource } from "@acharapakha/factory-ports/work-source";
 import { principal } from "../fixtures/client-sessions.ts";
 
+afterEach(() => {
+  mock.restore();
+  jest.useRealTimers();
+});
+
 const first = "11111111-aaaa-4111-8111-111111111111";
 const second = "22222222-aaaa-4222-8222-222222222222";
 const record = (line: string) => process.stdout.write(`event ${line}\n`);
@@ -22,7 +27,7 @@ const connectorInstanceId = mode === "folder" ? "folder:NOTES" : "linear:agent:o
 const teamId = mode === "folder" ? "NOTES" : "team";
 const { shippedPacks } = await loadPacks();
 
-mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.parse("2026-01-05T12:00:00Z") });
+jest.useFakeTimers({ now: Date.parse("2026-01-05T12:00:00Z") });
 
 /** A lower number is more urgent. `EX-9` is what an open dependency waits for. */
 const queued = (key: string, priority: number, blocked = false): QueueTicket => ({
@@ -492,7 +497,7 @@ Object.assign(process.env, {
 async function minutes(count: number) {
   for (let i = 0; i < count; i++) {
     record("minute");
-    mock.timers.tick(60_000);
+    jest.advanceTimersByTime(60_000);
     await settle();
   }
 }
@@ -521,7 +526,7 @@ async function play(baseUrl: string) {
     await switchOn(baseUrl);
     await minutes(1);
   } else if (mode === "closed") {
-    mock.timers.tick(59_999);
+    jest.advanceTimersByTime(59_999);
     await settle();
     admission.mode = "manual";
     await minutes(1);

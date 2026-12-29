@@ -2,11 +2,10 @@
 // fresh workspace; every case goes through the port, and looks at the folders it returns.
 // Dev-only: it registers node:test cases, so it runs only inside a test process.
 
-import assert from "node:assert/strict";
+import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, test } from "node:test";
 import type { Workspace, WorkspaceError, WorkspaceResult } from "./index.ts";
 
 export interface ConformanceWorkspace {
@@ -50,11 +49,11 @@ function repository(scratch: string, name = "source") {
 }
 
 function value<T>(result: WorkspaceResult<T>): T {
-  if (!result.ok) assert.fail(`expected success, got ${JSON.stringify(result.error)}`);
+  if (!result.ok) expect.unreachable(`expected success, got ${JSON.stringify(result.error)}`);
   return result.value;
 }
 function failure<T>(result: WorkspaceResult<T>): WorkspaceError["kind"] {
-  if (result.ok) assert.fail("expected a failure, got success");
+  if (result.ok) expect.unreachable("expected a failure, got success");
   return result.error.kind;
 }
 const files = (root: string) =>
@@ -81,23 +80,23 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
       const { path, first, head } = repository(scratch);
       const one = value(await workspace.prepare({ scope: scope("one"), repository: { path, baseRevision: first } }));
       const two = value(await workspace.prepare({ scope: scope("two"), repository: { path, baseRevision: head } }));
-      assert.ok(one.workspace && two.workspace);
-      assert.equal(readFileSync(join(one.workspace, "file.txt"), "utf8"), "first\n");
-      assert.equal(readFileSync(join(two.workspace, "file.txt"), "utf8"), "second\n");
+      if (!(one.workspace && two.workspace)) expect.unreachable();
+      expect(readFileSync(join(one.workspace, "file.txt"), "utf8")).toBe("first\n");
+      expect(readFileSync(join(two.workspace, "file.txt"), "utf8")).toBe("second\n");
       for (const [root, revision] of [
         [one.workspace, first],
         [two.workspace, head],
       ] as const) {
-        assert.ok(lstatSync(join(root, ".git")).isDirectory(), "the Git folder is elsewhere");
-        assert.ok(!existsSync(join(root, ".git/objects/info/alternates")), "objects are borrowed");
-        for (const file of files(root)) assert.equal(lstatSync(file).nlink, 1, `${file} is linked elsewhere`);
-        assert.equal(git(root, "rev-parse", "HEAD"), revision);
-        assert.equal(git(root, "symbolic-ref", "HEAD"), "refs/heads/work");
-        assert.equal(git(root, "status", "--porcelain"), "");
+        if (!lstatSync(join(root, ".git")).isDirectory()) expect.unreachable("the Git folder is elsewhere");
+        if (existsSync(join(root, ".git/objects/info/alternates"))) expect.unreachable("objects are borrowed");
+        for (const file of files(root)) expect(lstatSync(file).nlink, `${file} is linked elsewhere`).toBe(1);
+        expect(git(root, "rev-parse", "HEAD")).toBe(revision);
+        expect(git(root, "symbolic-ref", "HEAD")).toBe("refs/heads/work");
+        expect(git(root, "status", "--porcelain")).toBe("");
       }
       // The copy is complete without its source.
       rmSync(path, { recursive: true });
-      assert.equal(git(two.workspace, "rev-list", "--count", "HEAD"), "2");
+      expect(git(two.workspace, "rev-list", "--count", "HEAD")).toBe("2");
       git(two.workspace, "fsck", "--strict");
     });
 
@@ -106,14 +105,14 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
       const { workspace, scratch } = await fresh();
       const { path, head } = repository(scratch);
       const made = value(await workspace.prepare({ scope: scope("r"), repository: { path, baseRevision: head } }));
-      assert.ok(made.workspace);
-      assert.equal(git(made.workspace, "remote"), "");
+      if (!made.workspace) expect.unreachable();
+      expect(git(made.workspace, "remote")).toBe("");
       for (const file of files(join(made.workspace, ".git"))) {
         const text = readFileSync(file, "latin1");
-        assert.ok(!text.includes("planted-login") && !text.includes(path), `${file} names the source`);
+        if (!(!text.includes("planted-login") && !text.includes(path))) expect.unreachable(`${file} names the source`);
       }
-      assert.ok(!existsSync(join(made.workspace, ".git/hooks")));
-      assert.ok(!existsSync(join(scratch, "hook-ran")));
+      if (existsSync(join(made.workspace, ".git/hooks"))) expect.unreachable();
+      if (existsSync(join(scratch, "hook-ran"))) expect.unreachable();
     });
 
     // Why: a partial folder would pass for a prepared one, and its files would stay on the host.
@@ -127,10 +126,10 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
         [{ path, baseRevision: "main" }, "invalid_spec"],
         [{ path: LOGIN, baseRevision: head }, "invalid_spec"],
       ] as const) {
-        assert.equal(failure(await workspace.prepare({ scope: scope("r"), repository: repo })), kind);
+        expect(failure(await workspace.prepare({ scope: scope("r"), repository: repo }))).toBe(kind);
         const made = value(await workspace.prepare({ scope: scope("r") }));
-        assert.equal(made.workspace, null);
-        assert.ok(!existsSync(join(made.home, "..", "..", "workspace")), `${kind} left a workspace`);
+        if (made.workspace !== null) expect.unreachable();
+        if (existsSync(join(made.home, "..", "..", "workspace"))) expect.unreachable(`${kind} left a workspace`);
         value(await workspace.remove(scope("r")));
       }
     });
@@ -152,7 +151,9 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
         [submodule, "submodules"],
         [large, "large_file_storage"],
       ] as const)
-        assert.deepEqual(await workspace.prepare({ scope: scope("r"), repository: { path, baseRevision: revision } }), {
+        expect(
+          await workspace.prepare({ scope: scope("r"), repository: { path, baseRevision: revision } }),
+        ).toStrictEqual({
           ok: false,
           error: { kind: "unsupported", feature },
         });
@@ -164,27 +165,27 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
       const { path, head } = repository(scratch);
       const spec = { scope: scope("r"), repository: { path, baseRevision: head } };
       const made = value(await workspace.prepare(spec));
-      assert.ok(made.workspace);
-      for (const folder of [made.home, made.skills]) assert.deepEqual(readdirSync(folder), []);
+      if (!made.workspace) expect.unreachable();
+      for (const folder of [made.home, made.skills]) expect(readdirSync(folder)).toStrictEqual([]);
       for (const folder of [made.workspace, made.home, made.skills])
-        assert.equal(lstatSync(folder).mode & 0o007, 0, `${folder} is open to others`);
+        expect(lstatSync(folder).mode & 0o007, `${folder} is open to others`).toBe(0);
       writeFileSync(join(made.home, "left"), "by the agent");
-      assert.equal(failure(await workspace.prepare(spec)), "already_prepared");
+      expect(failure(await workspace.prepare(spec))).toBe("already_prepared");
       const journal = join(made.skills, "..", "journal");
       mkdirSync(journal);
       value(await workspace.remove(spec.scope));
-      for (const folder of [made.workspace, made.home, made.skills]) assert.ok(!existsSync(folder));
-      assert.ok(existsSync(journal), "the host's own record is gone");
+      for (const folder of [made.workspace, made.home, made.skills]) if (existsSync(folder)) expect.unreachable();
+      if (!existsSync(journal)) expect.unreachable("the host's own record is gone");
       value(await workspace.remove(spec.scope));
-      assert.deepEqual(readdirSync(value(await workspace.prepare(spec)).home), []);
+      expect(readdirSync(value(await workspace.prepare(spec)).home)).toStrictEqual([]);
     });
 
     // Why: the folders belong to the run, so a wrong assignment would delete the files of the right one.
     test("the scope of another assignment removes nothing", async () => {
       const { workspace } = await fresh();
       const made = value(await workspace.prepare({ scope: scope("r") }));
-      assert.equal(failure(await workspace.remove({ ...scope("r"), assignmentId: "b" })), "invalid_spec");
-      assert.ok(existsSync(made.home) && existsSync(made.skills));
+      expect(failure(await workspace.remove({ ...scope("r"), assignmentId: "b" }))).toBe("invalid_spec");
+      if (!(existsSync(made.home) && existsSync(made.skills))) expect.unreachable();
       value(await workspace.remove(scope("r")));
     });
 
@@ -203,15 +204,16 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
       const made = await workspace.prepare({ scope: scope("r"), repository: repo });
       const ignoresCase = existsSync(join(scratch, "CONTENT"));
       if (ignoresCase)
-        assert.deepEqual(made, { ok: false, error: { kind: "unsupported", feature: "file_names_or_contents" } });
-      else assert.equal(files(value(made).workspace ?? "").filter((file) => /\/name\.txt$/i.test(file)).length, 2);
+        expect(made).toStrictEqual({ ok: false, error: { kind: "unsupported", feature: "file_names_or_contents" } });
+      else if (files(value(made).workspace ?? "").filter((file) => /\/name\.txt$/i.test(file)).length !== 2)
+        expect.unreachable();
     });
 
     test("an unsafe scope is refused before anything is created or removed", async () => {
       const { workspace } = await fresh();
       for (const runId of ["..", "a/b", "", ".hidden"]) {
-        assert.equal(failure(await workspace.prepare({ scope: scope(runId) })), "invalid_spec");
-        assert.equal(failure(await workspace.remove(scope(runId))), "invalid_spec");
+        expect(failure(await workspace.prepare({ scope: scope(runId) }))).toBe("invalid_spec");
+        expect(failure(await workspace.remove(scope(runId)))).toBe("invalid_spec");
       }
     });
   });

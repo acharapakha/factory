@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import type { Ref } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
@@ -58,7 +57,7 @@ const change = {
 
 function hash(input: ProjectChange) {
   const subject = projectChangeSubject(input);
-  assert.ok(subject);
+  if (!subject) expect.unreachable();
   return digest(JSON.parse(JSON.stringify(subject)));
 }
 
@@ -77,15 +76,15 @@ function verified(
     at: at(10),
     proof: method === "totp" ? { ...binding, method, timeStep: 1 } : { ...binding, method },
   });
-  assert.ok(result.ok);
+  if (!result.ok) expect.unreachable();
   return result.value.state;
 }
 
 test("the project patch keeps earlier additions without copying inherited rules", () => {
   const subject = projectChangeSubject(change);
-  assert.ok(subject?.operation === "add_protected_path");
-  assert.deepEqual(subject.patch, { "policy.protected_paths": ["a", change.path, "z"] });
-  assert.equal(hash({ ...change, prior: ["a", "z"] }), expected);
+  if (!(subject?.operation === "add_protected_path")) expect.unreachable();
+  expect(subject.patch).toStrictEqual({ "policy.protected_paths": ["a", change.path, "z"] });
+  expect(hash({ ...change, prior: ["a", "z"] })).toBe(expected);
   const stepUp = verified("totp");
   const command = {
     layer: "project",
@@ -102,12 +101,12 @@ test("the project patch keeps earlier additions without copying inherited rules"
     writeDigest: expected,
     now: at(10),
   };
-  assert.deepEqual(checkSettingsWrite(command, { ...context, stepUp }), []);
-  assert.deepEqual(checkSettingsWrite(command, context), [{ rule: "step_up_invalid" }]);
+  expect(checkSettingsWrite(command, { ...context, stepUp })).toStrictEqual([]);
+  expect(checkSettingsWrite(command, context)).toStrictEqual([{ rule: "step_up_invalid" }]);
 });
 
 test("only a new plain path or a trailing subtree is accepted, including after folding", () => {
-  assert.ok(projectChangeSubject({ ...change, path: "docs/a file.md" }));
+  if (!projectChangeSubject({ ...change, path: "docs/a file.md" })) expect.unreachable();
   for (const path of [
     "",
     "/root",
@@ -137,7 +136,7 @@ test("only a new plain path or a trailing subtree is accepted, including after f
     ".github/**",
     ".GITHUB/**",
   ])
-    assert.equal(projectChangeSubject({ ...change, path }), undefined, JSON.stringify(path));
+    expect(projectChangeSubject({ ...change, path }), JSON.stringify(path)).toBe(undefined);
 });
 
 test("the effective diff must tighten just the requested path and keep every prior rule", () => {
@@ -147,7 +146,7 @@ test("the effective diff must tighten just the requested path and keep every pri
     previous: change.effective,
     next: [change.path, ...change.effective],
   };
-  assert.ok(isProtectedPathAddition(change.path, [delta]));
+  if (!isProtectedPathAddition(change.path, [delta])) expect.unreachable();
   for (const changes of [
     [],
     [delta, delta],
@@ -157,14 +156,15 @@ test("the effective diff must tighten just the requested path and keep every pri
     [{ ...delta, next: [...delta.next, "other"] }],
     [{ ...delta, next: change.effective }],
   ])
-    assert.equal(isProtectedPathAddition(change.path, changes), false);
+    expect(isProtectedPathAddition(change.path, changes)).toBe(false);
 });
 
 test("a proof follows one project change, login and set of pinned inputs", () => {
   const proof = verified("totp");
   const archive = { ...change, operation: "archive" } as const;
   const subject = projectChangeSubject(archive);
-  assert.ok(subject?.operation === "archive" && subject.lifecycle === "archived" && !("patch" in subject));
+  if (!(subject?.operation === "archive" && subject.lifecycle === "archived" && !("patch" in subject)))
+    expect.unreachable();
   for (const input of [
     archive,
     { ...change, path: "other" },
@@ -179,38 +179,39 @@ test("a proof follows one project change, login and set of pinned inputs", () =>
     { ...change, layerRevisionRefs: [source("settings_machine", "host", "1"), owner, project] },
     { ...change, expectedRevision: 11, layerRevisionRefs: [owner, { ...project, revision: "11" }] },
   ])
-    assert.equal(verifiedProjectChange(projectId, hash(input), proof, at(10)), false);
-  assert.ok(verifiedProjectChange(projectId, hash(archive), verified("totp", undefined, hash(archive)), at(10)));
+    expect(verifiedProjectChange(projectId, hash(input), proof, at(10))).toBe(false);
+  if (!verifiedProjectChange(projectId, hash(archive), verified("totp", undefined, hash(archive)), at(10)))
+    expect.unreachable();
 });
 
 test("an unverified login or inconsistent layer pins cannot produce a preview", () => {
   const { channel, ...login } = principal;
-  assert.equal(projectChangeSubject({ ...change, principal: { ...login, verifiedOwnerChannel: false } }), undefined);
-  assert.equal(projectChangeSubject({ ...change, expectedRevision: 9 }), undefined);
+  expect(projectChangeSubject({ ...change, principal: { ...login, verifiedOwnerChannel: false } })).toBe(undefined);
+  expect(projectChangeSubject({ ...change, expectedRevision: 9 })).toBe(undefined);
   for (const layerRevisionRefs of [[project], [owner, project, project], [{ ...owner, id: "" }, project]])
-    assert.equal(projectChangeSubject({ ...change, layerRevisionRefs }), undefined);
+    expect(projectChangeSubject({ ...change, layerRevisionRefs })).toBe(undefined);
 });
 
 test("only a live TOTP for the configuration subject counts, even with the right digest", () => {
   const totp = verified("totp");
-  assert.ok(verifiedProjectChange(projectId, expected, totp, at(STEP_UP_TTL_MS - 1)));
+  if (!verifiedProjectChange(projectId, expected, totp, at(STEP_UP_TTL_MS - 1))) expect.unreachable();
   for (const proof of [undefined, verified("yes"), verified("recovery"), verified("totp", "approval")])
-    assert.equal(verifiedProjectChange(projectId, expected, proof, at(10)), false);
-  assert.equal(verifiedProjectChange("other", expected, totp, at(10)), false);
-  assert.equal(verifiedProjectChange(projectId, expected, totp, at(9)), false);
-  assert.equal(verifiedProjectChange(projectId, expected, totp, at(STEP_UP_TTL_MS)), false);
+    expect(verifiedProjectChange(projectId, expected, proof, at(10))).toBe(false);
+  expect(verifiedProjectChange("other", expected, totp, at(10))).toBe(false);
+  expect(verifiedProjectChange(projectId, expected, totp, at(9))).toBe(false);
+  expect(verifiedProjectChange(projectId, expected, totp, at(STEP_UP_TTL_MS))).toBe(false);
 });
 
 test("even with proof an ordinary write cannot remove the question deny", () => {
   const prior = { "policy.hard_deny": ["tool:pipeline_ask", "other"] };
   const given = { ...change, operation: "allow_questions", prior: prior["policy.hard_deny"] } as const;
   const input = { ...given, removals: ["tool:pipeline_ask"] };
-  assert.equal(projectChangeSubject({ ...input, prior: ["other"] }), undefined);
+  expect(projectChangeSubject({ ...input, prior: ["other"] })).toBe(undefined);
   // The command is for questions and skills. It never lifts another protection.
   for (const removals of [[], ["other"], ["tool:pipeline_ask", "other"], ["skill:absent"]])
-    assert.equal(projectChangeSubject({ ...given, removals }), undefined);
+    expect(projectChangeSubject({ ...given, removals })).toBe(undefined);
   const subject = projectChangeSubject(input);
-  assert.ok(subject?.operation === "allow_questions");
+  if (!(subject?.operation === "allow_questions")) expect.unreachable();
   const stepUp = verified("totp");
   const result = checkSettingsWrite(
     {
@@ -223,5 +224,7 @@ test("even with proof an ordinary write cannot remove the question deny", () => 
     },
     { prior, below: {}, baseline: {}, writeDigest: expected, now: at(10), stepUp },
   );
-  assert.deepEqual(result, [{ rule: "deny_entry_dropped", key: "policy.hard_deny", entries: ["tool:pipeline_ask"] }]);
+  expect(result).toStrictEqual([
+    { rule: "deny_entry_dropped", key: "policy.hard_deny", entries: ["tool:pipeline_ask"] },
+  ]);
 });

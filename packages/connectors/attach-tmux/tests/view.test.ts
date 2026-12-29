@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { afterEach, expect, jest, mock, onTestFinished, spyOn, test } from "bun:test";
 import { ChildProcess, execFileSync, spawn } from "node:child_process";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { once } from "node:events";
@@ -19,7 +19,6 @@ import fs, {
 } from "node:fs";
 import { Server, Socket } from "node:net";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { setTimeout as delay, setImmediate as immediate } from "node:timers/promises";
 import { tmuxAttachView } from "@acharapakha/factory-connectors/attach-tmux";
 import type { AttachViewResult } from "@acharapakha/factory-ports/attach-view";
@@ -40,15 +39,15 @@ attachViewConformance("connector-attach-tmux", async (authority) => {
 });
 
 function value<T>(result: AttachViewResult<T>): T {
-  if (!result.ok) assert.fail(JSON.stringify(result.error));
+  if (!result.ok) expect.unreachable(JSON.stringify(result.error));
   return result.value;
 }
 
-function fixture(t: TestContext, check = async () => true) {
+function fixture(check = async () => true) {
   const root = makeRoot();
   const view = tmuxAttachView({ root, authority: { check } });
   const cleanups: (() => Promise<void>)[] = [];
-  t.after(async () => {
+  onTestFinished(async () => {
     try {
       for (const cleanup of cleanups) await cleanup();
     } finally {
@@ -73,7 +72,7 @@ function fixture(t: TestContext, check = async () => true) {
 
 function socket(root: string) {
   const dirs = readdirSync(root).filter((name) => lstatSync(join(root, name)).isDirectory());
-  assert.equal(dirs.length, 1, "one private directory per view");
+  expect(dirs.length, "one private directory per view").toBe(1);
   return join(root, dirs[0] ?? "", "tmux");
 }
 
@@ -87,11 +86,11 @@ function inspect(path: string, ...args: string[]) {
 }
 
 // Why: user config and environment must never run commands, enable paste or reveal other sessions.
-test("hostile config is ignored and the only client and pane are read-only", async (t) => {
-  const { root, view, start, watch } = fixture(t);
+test("hostile config is ignored and the only client and pane are read-only", async () => {
+  const { root, view, start, watch } = fixture();
   const marker = join(root, "loaded");
   const home = makeRoot();
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
   mkdirSync(join(home, "tmux"));
   for (const name of [".tmux.conf", "tmux/tmux.conf"])
     writeFileSync(
@@ -107,40 +106,40 @@ test("hostile config is ignored and the only client and pane are read-only", asy
     VIEW_CANARY: "never-pass",
     SHELL: "/bin/false",
   };
-  t.after(() => {
+  onTestFinished(() => {
     process.env = original;
   });
   const handle = await start();
   const path = socket(root);
   const watching = await watch();
   const viewer = value(await view.open(handle, "grant", watching.terminal));
-  assert.equal(existsSync(marker), false);
-  assert.equal(lstatSync(join(path, "..")).mode & 0o7777, 0o700);
-  assert.equal(lstatSync(path).mode & 0o7777, 0o600);
-  assert.match(inspect(path, "list-clients", "-F", "#{client_flags}"), /read-only/);
-  assert.equal(inspect(path, "list-panes", "-a", "-F", "#{pane_current_command}"), "node");
-  assert.doesNotMatch(inspect(path, "show-environment", "-g"), /VIEW_CANARY/);
-  assert.equal(inspect(path, "show-options", "-gv", "prefix"), "C-b");
-  assert.equal(inspect(path, "show-options", "-gv", "prefix2"), "None");
+  expect(existsSync(marker)).toBe(false);
+  if ((lstatSync(join(path, "..")).mode & 0o7777) !== 0o700) expect.unreachable();
+  if ((lstatSync(path).mode & 0o7777) !== 0o600) expect.unreachable();
+  expect(inspect(path, "list-clients", "-F", "#{client_flags}")).toMatch(/read-only/);
+  expect(inspect(path, "list-panes", "-a", "-F", "#{pane_current_command}")).toBe("node");
+  expect(inspect(path, "show-environment", "-g")).not.toMatch(/VIEW_CANARY/);
+  expect(inspect(path, "show-options", "-gv", "prefix")).toBe("C-b");
+  expect(inspect(path, "show-options", "-gv", "prefix2")).toBe("None");
   const keys = inspect(path, "list-keys")
     .split("\n")
     .filter((line) => /-T (root|prefix)\s/.test(line));
-  assert.equal(keys.length, 1);
-  assert.match(keys[0] ?? "", /^bind-key\s+-T prefix\s+d\s+detach-client$/);
-  assert.equal(inspect(path, "show-options", "-gwv", "remain-on-exit"), "off");
+  if (keys.length !== 1) expect.unreachable();
+  expect(keys[0] ?? "").toMatch(/^bind-key\s+-T prefix\s+d\s+detach-client$/);
+  expect(inspect(path, "show-options", "-gwv", "remain-on-exit")).toBe("off");
   await view.close(viewer);
   await view.stop(handle);
-  assert.deepEqual(readdirSync(root), []);
+  expect(readdirSync(root)).toStrictEqual([]);
 });
 
 // Why: even a valid grant cannot allow a replaced socket to redirect the viewer or cleanup to a sibling.
-test("substitution during admission refuses the open and leaves the other server alone", async (t) => {
+test("substitution during admission refuses the open and leaves the other server alone", async () => {
   let swap = () => {};
-  const { root, view, start, watch } = fixture(t, async () => {
+  const { root, view, start, watch } = fixture(async () => {
     swap();
     return true;
   });
-  const other = fixture(t);
+  const other = fixture();
   const handle = await start();
   const sibling = await other.start();
   value(other.view.append(sibling, { phase: "only-sibling" }));
@@ -152,33 +151,37 @@ test("substitution during admission refuses the open and leaves the other server
   };
   const watching = await watch();
   const result = await view.open(handle, "grant", watching.terminal);
-  assert.equal(result.ok ? "opened" : result.error.kind, "unsafe");
+  if ((result.ok ? "opened" : result.error.kind) !== "unsafe") expect.unreachable();
   await view.stop(handle);
-  assert.equal(inspect(foreign, "list-sessions", "-F", "#{session_attached}"), "0");
-  assert.doesNotMatch(await watching.screen(), /only-sibling/);
+  expect(inspect(foreign, "list-sessions", "-F", "#{session_attached}")).toBe("0");
+  expect(await watching.screen()).not.toMatch(/only-sibling/);
 });
 
 // Why: a server that loses its private permissions must stop serving even existing grants.
-test("a change to socket permissions ends access", async (t) => {
-  const { root, view, start, watch } = fixture(t);
+test("a change to socket permissions ends access", async () => {
+  const { root, view, start, watch } = fixture();
   const handle = await start();
   const viewer = value(await view.open(handle, "grant", (await watch()).terminal));
   const path = socket(root);
   chmodSync(path, 0o666);
-  assert.equal(await Promise.race([viewer.ended, delay(3000, "pending", { ref: false })]), "revoked");
-  assert.equal(lstatSync(path).mode & 0o077, 0);
-  assert.equal((await view.open(handle, "grant", (await watch()).terminal)).ok, false);
+  expect(await Promise.race([viewer.ended, delay(3000, "pending", { ref: false })])).toBe("revoked");
+  if ((lstatSync(path).mode & 0o077) !== 0) expect.unreachable();
+  if ((await view.open(handle, "grant", (await watch()).terminal)).ok !== false) expect.unreachable();
 });
 
 // Why: renderer loss must close viewers, fail further appends and require a clean start.
-test("losing the pane makes the view unavailable even when loss is reported late", { timeout: 5000 }, async (t) => {
+test("losing the pane makes the view unavailable even when loss is reported late", async () => {
   const reportLoss = Promise.withResolvers<void>();
-  t.after(() => reportLoss.resolve());
-  const { root, view, start, watch } = fixture(t);
+  onTestFinished(() => reportLoss.resolve());
+  const { root, view, start, watch } = fixture();
   let holdLoss = false;
   const clientClosed = Promise.withResolvers<void>();
   const childEmit = ChildProcess.prototype.emit;
-  t.mock.method(ChildProcess.prototype, "emit", function (this: ChildProcess, event: string, ...args: unknown[]) {
+  spyOn(ChildProcess.prototype, "emit").mockImplementation(function (
+    this: ChildProcess,
+    event: string,
+    ...args: unknown[]
+  ) {
     if (holdLoss && event === "close") {
       if (this.spawnargs.includes("-D")) {
         void reportLoss.promise.then(() => childEmit.call(this, event, ...args));
@@ -189,11 +192,11 @@ test("losing the pane makes the view unavailable even when loss is reported late
     return childEmit.call(this, event, ...args);
   });
   const serverEmit = Server.prototype.emit;
-  t.mock.method(Server.prototype, "emit", function (this: Server, event: string, ...args: unknown[]) {
+  spyOn(Server.prototype, "emit").mockImplementation(function (this: Server, event: string, ...args: unknown[]) {
     if (event === "connection" && args[0] instanceof Socket) {
       const feed = args[0];
       const emit = feed.emit;
-      t.mock.method(feed, "emit", (event: string, ...args: unknown[]) => {
+      spyOn(feed, "emit").mockImplementation((event: string, ...args: unknown[]) => {
         if (holdLoss && event === "close") {
           void reportLoss.promise.then(() => emit.call(feed, event, ...args));
           return true;
@@ -211,20 +214,20 @@ test("losing the pane makes the view unavailable even when loss is reported late
   await clientClosed.promise;
   await delay(250);
   reportLoss.resolve();
-  assert.equal(await Promise.race([viewer.ended, delay(3000, "pending", { ref: false })]), "lost");
-  assert.equal(await Promise.race([second.ended, delay(3000, "pending", { ref: false })]), "lost");
+  expect(await Promise.race([viewer.ended, delay(3000, "pending", { ref: false })])).toBe("lost");
+  expect(await Promise.race([second.ended, delay(3000, "pending", { ref: false })])).toBe("lost");
   const result = view.append(handle, { phase: "late" });
-  assert.equal(result.ok ? "appended" : result.error.kind, "unavailable");
-});
+  if ((result.ok ? "appended" : result.error.kind) !== "unavailable") expect.unreachable();
+}, 5000);
 
 // Why: a shared root lets another user replace a whole view directory.
-test("an insecure root is unavailable before launch", async (t) => {
-  const { root, view } = fixture(t);
+test("an insecure root is unavailable before launch", async () => {
+  const { root, view } = fixture();
   chmodSync(root, 0o777);
-  assert.equal((await view.health()).status, "unavailable");
+  if ((await view.health()).status !== "unavailable") expect.unreachable();
   const result = await view.start("run");
-  assert.equal(result.ok ? "started" : result.error.kind, "unsafe");
-  assert.deepEqual(readdirSync(root), []);
+  if ((result.ok ? "started" : result.error.kind) !== "unsafe") expect.unreachable();
+  expect(readdirSync(root)).toStrictEqual([]);
 });
 
 async function shown(watching: Awaited<ReturnType<typeof terminal>>, check: (screen: string) => boolean) {
@@ -232,15 +235,15 @@ async function shown(watching: Awaited<ReturnType<typeof terminal>>, check: (scr
   for (;;) {
     const screen = await watching.screen();
     if (check(screen)) return screen;
-    if (Date.now() > deadline) assert.fail(screen);
+    if (Date.now() > deadline) expect.unreachable(screen);
     await delay(20);
   }
 }
 
 // Why: Ctrl-B d lets one person leave a read-only terminal without affecting other viewers or enabling other keys.
-test("Ctrl-B d detaches only the viewer that typed it while plain keys and paste stay inert", async (t) => {
-  t.mock.property(process, "env", { ...process.env, TMUX: "" });
-  const { root, view, start, watch } = fixture(t);
+test("Ctrl-B d detaches only the viewer that typed it while plain keys and paste stay inert", async () => {
+  Object.assign(process, { ["env"]: { ...process.env, TMUX: "" } });
+  const { root, view, start, watch } = fixture();
   const handle = await start();
   const path = socket(root);
   const one = await watch();
@@ -248,24 +251,24 @@ test("Ctrl-B d detaches only the viewer that typed it while plain keys and paste
   const first = value(await view.open(handle, "grant", one.terminal));
   const second = value(await view.open(handle, "grant", two.terminal));
   value(view.append(handle, { phase: "before-detach" }));
-  assert.match(await shown(one, (screen) => screen.includes("before-detach")), /Detach: Ctrl-B d/);
+  expect(await shown(one, (screen) => screen.includes("before-detach"))).toMatch(/Detach: Ctrl-B d/);
   await shown(two, (screen) => screen.includes("before-detach"));
   for (const keys of ["d", "\x02x", "\x02D", "\x02\x02", "\x1b[200~\x02d\x1b[201~"]) await one.type(keys);
   value(view.append(handle, { phase: "still-attached" }));
   await shown(one, (screen) => screen.includes("still-attached"));
-  assert.equal(await Promise.race([first.ended, delay(100, "pending", { ref: false })]), "pending");
+  expect(await Promise.race([first.ended, delay(100, "pending", { ref: false })])).toBe("pending");
   // A failed session query during detach must not freeze the other viewer.
   let probeFailed = false;
-  failCommand(t, "list-panes", () => (probeFailed = true));
+  failCommand("list-panes", () => (probeFailed = true));
   await one.type("\x02d");
-  assert.equal(await Promise.race([first.ended, delay(3000, "pending", { ref: false })]), "detached");
-  assert.ok(probeFailed);
+  expect(await Promise.race([first.ended, delay(3000, "pending", { ref: false })])).toBe("detached");
+  if (!probeFailed) expect.unreachable();
   await shown(one, (screen) => !screen.includes("before-detach"));
-  assert.equal(lstatSync(path).mode & 0o7777, 0o600);
+  if ((lstatSync(path).mode & 0o7777) !== 0o600) expect.unreachable();
   value(view.append(handle, { phase: "after-detach" }));
   await shown(two, (screen) => screen.includes("after-detach"));
-  assert.equal(await Promise.race([second.ended, delay(100, "pending", { ref: false })]), "pending");
-  assert.doesNotMatch(await one.screen(), /after-detach/);
+  expect(await Promise.race([second.ended, delay(100, "pending", { ref: false })])).toBe("pending");
+  expect(await one.screen()).not.toMatch(/after-detach/);
   const reopened = value(await view.open(handle, "grant", one.terminal));
   await shown(one, (screen) => screen.includes("after-detach"));
   await view.close(reopened);
@@ -273,9 +276,9 @@ test("Ctrl-B d detaches only the viewer that typed it while plain keys and paste
 });
 
 // Why: the outer tmux consumes the first prefix. Following the hint must leave that client attached.
-test("nested and standalone viewers see their own detach hints", async (t) => {
-  t.mock.property(process, "env", { ...process.env, TMUX: "" });
-  const { root, view, start, watch } = fixture(t);
+test("nested and standalone viewers see their own detach hints", async () => {
+  Object.assign(process, { ["env"]: { ...process.env, TMUX: "" } });
+  const { root, view, start, watch } = fixture();
   const handle = await start();
   const standalone = await watch();
   const direct = value(await view.open(handle, "grant", standalone.terminal));
@@ -295,10 +298,10 @@ test("nested and standalone viewers see their own detach hints", async (t) => {
     await shown(watching, (screen) => screen.includes("Detach: Ctrl-B Ctrl-B d"));
     await shown(standalone, (screen) => screen.includes("Detach: Ctrl-B d"));
     await watching.type("\x02\x02d");
-    assert.equal(await Promise.race([viewer.ended, delay(3000, "pending", { ref: false })]), "detached");
-    assert.equal(inspect(outer, "list-sessions", "-F", "#{session_attached}"), "1");
+    expect(await Promise.race([viewer.ended, delay(3000, "pending", { ref: false })])).toBe("detached");
+    expect(inspect(outer, "list-sessions", "-F", "#{session_attached}")).toBe("1");
     await standalone.type("\x02d");
-    assert.equal(await Promise.race([direct.ended, delay(3000, "pending", { ref: false })]), "detached");
+    expect(await Promise.race([direct.ended, delay(3000, "pending", { ref: false })])).toBe("detached");
   } finally {
     if (pane !== undefined) closeSync(pane);
     inspect(outer, "kill-server");
@@ -307,15 +310,15 @@ test("nested and standalone viewers see their own detach hints", async (t) => {
 });
 
 // Why: a missing socket revokes access, but restoring the original socket permits a fresh grant.
-test("detaching with a renamed socket preserves the renderer", async (t) => {
-  const { root, view, start, watch } = fixture(t);
+test("detaching with a renamed socket preserves the renderer", async () => {
+  const { root, view, start, watch } = fixture();
   const handle = await start();
   const one = await watch();
   const first = value(await view.open(handle, "grant", one.terminal));
   const path = socket(root);
   renameSync(path, `${path}.old`);
   await one.type("\x02d");
-  assert.equal(await first.ended, "revoked");
+  expect(await first.ended).toBe("revoked");
   renameSync(`${path}.old`, path);
   value(view.append(handle, { phase: "available-again" }));
   value(await view.open(handle, "grant", one.terminal));
@@ -323,11 +326,11 @@ test("detaching with a renamed socket preserves the renderer", async (t) => {
 });
 
 // Why: a client exit cannot erase a denial from an outstanding renewal.
-test("detaching during renewal waits for the grant decision", async (t) => {
+test("detaching during renewal waits for the grant decision", async () => {
   const checking = Promise.withResolvers<void>();
   const decision = Promise.withResolvers<boolean>();
   let renew = false;
-  const { view, start, watch } = fixture(t, async () => {
+  const { view, start, watch } = fixture(async () => {
     if (!renew) return true;
     checking.resolve();
     return decision.promise;
@@ -337,36 +340,36 @@ test("detaching during renewal waits for the grant decision", async (t) => {
   renew = true;
   await checking.promise;
   await one.type("\x02d");
-  assert.equal(await Promise.race([viewer.ended, delay(150, "pending")]), "pending");
+  expect(await Promise.race([viewer.ended, delay(150, "pending")])).toBe("pending");
   decision.resolve(false);
-  assert.equal(await viewer.ended, "revoked");
+  expect(await viewer.ended).toBe("revoked");
 });
 
 // Why: a failed socket inspection must still settle the viewer so stop can finish.
-test("an inspection error on detach revokes the viewer and permits shutdown", async (t) => {
-  const { root, view, start, watch } = fixture(t);
+test("an inspection error on detach revokes the viewer and permits shutdown", async () => {
+  const { root, view, start, watch } = fixture();
   const handle = await start();
   const one = await watch();
   const viewer = value(await view.open(handle, "grant", one.terminal));
   const path = socket(root);
   const stat = fs.lstatSync;
-  t.mock.method(fs, "lstatSync", (file: fs.PathLike, options?: fs.StatOptions) => {
+  spyOn(fs, "lstatSync").mockImplementation((file: fs.PathLike, options?: fs.StatOptions) => {
     if (file === path) throw new Error("inspection failed");
     return stat(file, options);
   });
   await one.type("\x02d");
-  assert.equal(await Promise.race([viewer.ended, delay(3000, "pending", { ref: false })]), "revoked");
+  expect(await Promise.race([viewer.ended, delay(3000, "pending", { ref: false })])).toBe("revoked");
   await view.stop(handle);
 });
 
 // Why: detaching after a socket swap must revoke the tampered view without touching the sibling server.
-test("detaching with Ctrl-B d after socket replacement revokes the view and leaves the other server alone", async (t) => {
+test("detaching with Ctrl-B d after socket replacement revokes the view and leaves the other server alone", async () => {
   let swapped = false;
-  const { root, view, start, watch } = fixture(t, async () => {
+  const { root, view, start, watch } = fixture(async () => {
     if (swapped) await delay(900, undefined, { ref: false });
     return true;
   });
-  const other = fixture(t);
+  const other = fixture();
   const handle = await start();
   const sibling = await other.start();
   value(view.append(handle, { phase: "own-row" }));
@@ -385,43 +388,43 @@ test("detaching with Ctrl-B d after socket replacement revokes the view and leav
   renameSync(path, `${path}.old`);
   symlinkSync(foreign, path);
   await one.type("\x02d");
-  assert.equal(await Promise.race([first.ended, delay(800, "pending", { ref: false })]), "revoked");
-  assert.equal(await Promise.race([second.ended, delay(800, "pending", { ref: false })]), "revoked");
+  expect(await Promise.race([first.ended, delay(800, "pending", { ref: false })])).toBe("revoked");
+  expect(await Promise.race([second.ended, delay(800, "pending", { ref: false })])).toBe("revoked");
   swapped = false;
   const retry = await view.open(handle, "grant", one.terminal);
-  assert.equal(retry.ok ? "opened" : retry.error.kind, "unsafe");
-  assert.equal(inspect(foreign, "list-sessions", "-F", "#{session_attached}"), "1");
-  assert.equal(await Promise.race([foreignViewer.ended, delay(100, "pending", { ref: false })]), "pending");
-  assert.doesNotMatch(await one.screen(), /only-sibling/);
+  if ((retry.ok ? "opened" : retry.error.kind) !== "unsafe") expect.unreachable();
+  expect(inspect(foreign, "list-sessions", "-F", "#{session_attached}")).toBe("1");
+  expect(await Promise.race([foreignViewer.ended, delay(100, "pending", { ref: false })])).toBe("pending");
+  expect(await one.screen()).not.toMatch(/only-sibling/);
 });
 
 // Why: the owner can disconnect independently of a run or a grant. A fresh open must still work.
-test("detaching a client keeps the renderer available", async (t) => {
-  const { root, view, start, watch } = fixture(t);
+test("detaching a client keeps the renderer available", async () => {
+  const { root, view, start, watch } = fixture();
   const handle = await start();
   const watching = await watch();
   const first = value(await view.open(handle, "grant", watching.terminal));
   inspect(socket(root), "detach-client", "-s", "view");
-  assert.equal(await Promise.race([first.ended, delay(3000, "pending", { ref: false })]), "detached");
+  expect(await Promise.race([first.ended, delay(3000, "pending", { ref: false })])).toBe("detached");
   const second = value(await view.open(handle, "grant", watching.terminal));
   await view.close(second);
 });
 
 // Why: checking a grant may yield long enough for the caller to close its terminal.
-test("a terminal lost during authorization cannot receive a viewer", async (t) => {
+test("a terminal lost during authorization cannot receive a viewer", async () => {
   const watching = await terminal();
-  const { view, start } = fixture(t, async () => {
+  const { view, start } = fixture(async () => {
     await watching.dispose();
     return true;
   });
   const result = await view.open(await start(), "grant", watching.terminal);
-  assert.equal(result.ok ? "opened" : result.error.kind, "invalid_terminal");
+  if ((result.ok ? "opened" : result.error.kind) !== "invalid_terminal") expect.unreachable();
 });
 
 // Why: tmux can mark the socket attached again as another client disconnects.
-test("detaching one viewer keeps the other live and permits a fresh open", { timeout: 5000 }, async (t) => {
+test("detaching one viewer keeps the other live and permits a fresh open", async () => {
   let onCheck = () => {};
-  const { root, view, start, watch } = fixture(t, async () => {
+  const { root, view, start, watch } = fixture(async () => {
     onCheck();
     return true;
   });
@@ -434,56 +437,60 @@ test("detaching one viewer keeps the other live and permits a fresh open", { tim
   inspect(path, "detach-client", "-t", tty);
   // Drive the mode change before Node handles the client's exit, even on tmux versions that omit it.
   chmodSync(path, 0o700);
-  assert.equal(await first.ended, "detached");
-  assert.equal(lstatSync(path).mode & 0o7777, 0o600);
+  expect(await first.ended).toBe("detached");
+  if ((lstatSync(path).mode & 0o7777) !== 0o600) expect.unreachable();
   value(view.append(handle, { phase: "still-live" }));
   const again = value(await view.open(handle, "grant", watching.terminal));
   const closing = view.close(again);
   chmodSync(path, 0o700);
   await closing;
-  assert.equal(lstatSync(path).mode & 0o7777, 0o600);
+  if ((lstatSync(path).mode & 0o7777) !== 0o600) expect.unreachable();
   // A mode change during renewal must allow the following renewal to run.
   const renewed = Promise.withResolvers<void>();
   onCheck = () => {
     chmodSync(path, 0o700);
     onCheck = renewed.resolve;
   };
-  assert.equal(await Promise.race([renewed.promise, second.ended]), undefined);
-  assert.equal(lstatSync(path).mode & 0o7777, 0o600);
+  expect(await Promise.race([renewed.promise, second.ended])).toBe(undefined);
+  if ((lstatSync(path).mode & 0o7777) !== 0o600) expect.unreachable();
   await view.close(second);
-  assert.equal(await second.ended, "closed");
-});
+  expect(await second.ended).toBe("closed");
+}, 5000);
 
 // Report a command failure only after real tmux has performed the action under test.
-function failCommand(t: TestContext, command: string, when: () => boolean) {
+function failCommand(command: string, when: () => boolean) {
   const emit = ChildProcess.prototype.emit;
-  t.mock.method(ChildProcess.prototype, "emit", function (this: ChildProcess, event: string, ...args: unknown[]) {
+  spyOn(ChildProcess.prototype, "emit").mockImplementation(function (
+    this: ChildProcess,
+    event: string,
+    ...args: unknown[]
+  ) {
     if (event === "close" && this.spawnargs.includes(command) && when()) return emit.call(this, event, 1, null);
     return emit.call(this, event, ...args);
   });
 }
 
 // Why: a failed client query after attach must release only the new client.
-test("a failed open after attach leaves the first viewer alone", async (t) => {
-  const { root, view, start, watch } = fixture(t);
+test("a failed open after attach leaves the first viewer alone", async () => {
+  const { root, view, start, watch } = fixture();
   const handle = await start();
   const path = socket(root);
   const first = value(await view.open(handle, "grant", (await watch()).terminal));
   const original = inspect(path, "list-clients", "-F", "#{client_pid}");
   let failed = false;
-  failCommand(t, "list-clients", () => {
+  failCommand("list-clients", () => {
     if (inspect(path, "list-clients", "-F", "#{client_pid}").split("\n").length !== 2) return false;
     failed = true;
     chmodSync(path, 0o700);
     return true;
   });
   const result = await view.open(handle, "grant", (await watch()).terminal);
-  assert.ok(failed);
-  assert.equal(result.ok, false);
-  assert.equal(lstatSync(path).mode & 0o7777, 0o600);
-  assert.equal(inspect(path, "list-clients", "-F", "#{client_pid}"), original);
+  if (!failed) expect.unreachable();
+  if (result.ok !== false) expect.unreachable();
+  if ((lstatSync(path).mode & 0o7777) !== 0o600) expect.unreachable();
+  expect(inspect(path, "list-clients", "-F", "#{client_pid}")).toBe(original);
   await view.close(first);
-  assert.equal(await first.ended, "closed");
+  expect(await first.ended).toBe("closed");
 });
 
 interface Look {
@@ -497,21 +504,21 @@ interface Look {
  * The clock stands still: only `looked` decides what comes first, however slow the machine is. With `hang` a look never
  * ends by itself and ignores SIGTERM, and `looked` is called once it runs.
  */
-function holdClient(t: TestContext, looked: (look: Look) => unknown, hang = false) {
+function holdClient(looked: (look: Look) => unknown, hang = false) {
   const dir = makeRoot();
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   const gate = join(dir, "gate");
   const never = join(dir, "never");
   execFileSync("mkfifo", [gate, never]);
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  jest.useFakeTimers();
   const release = () => writeFileSync(gate, "\n");
   let client: ChildProcess | undefined;
   let count = 0;
   const spawned = (message: unknown) => {
     const child = typeof message === "object" && message && "process" in message && message.process;
-    assert.ok(child instanceof ChildProcess);
+    if (!(child instanceof ChildProcess)) expect.unreachable();
     const spawn: unknown = Reflect.get(child, "spawn");
-    assert.ok(typeof spawn === "function");
+    if (!(typeof spawn === "function")) expect.unreachable();
     // The connector goes on first, so that it waits again when `looked` moves the clock.
     const look = () => setImmediate(() => client && looked({ client, process: child, count: ++count, release }));
     Reflect.set(child, "spawn", (options: { file: string; args: string[] }) => {
@@ -528,41 +535,49 @@ function holdClient(t: TestContext, looked: (look: Look) => unknown, hang = fals
     });
   };
   subscribe("child_process", spawned);
-  t.after(() => unsubscribe("child_process", spawned));
+  onTestFinished(() => unsubscribe("child_process", spawned));
 }
 const outcome = (result: AttachViewResult<unknown>) => (result.ok ? "opened" : JSON.stringify(result.error));
 const limit = { timeout: 10_000 };
 
 // Why: on a busy machine the client can pause before it attaches. How often it was looked for says nothing about it.
-test("a viewer whose client attaches late still opens", limit, async (t) => {
-  const { root, view, start, watch } = fixture(t);
-  const handle = await start();
-  const watching = await watch();
-  const path = socket(root);
-  holdClient(t, async ({ client, count, release }) => {
-    if (count === 25) {
-      release();
-      while (!inspect(path, "list-clients", "-F", "#{client_pid}").split("\n").includes(String(client.pid)))
-        await immediate();
-    }
-    t.mock.timers.tick(10);
-  });
-  await view.close(value(await view.open(handle, "grant", watching.terminal)));
-});
+test(
+  "a viewer whose client attaches late still opens",
+  async () => {
+    const { root, view, start, watch } = fixture();
+    const handle = await start();
+    const watching = await watch();
+    const path = socket(root);
+    holdClient(async ({ client, count, release }) => {
+      if (count === 25) {
+        release();
+        while (!inspect(path, "list-clients", "-F", "#{client_pid}").split("\n").includes(String(client.pid)))
+          await immediate();
+      }
+      jest.advanceTimersByTime(10);
+    });
+    await view.close(value(await view.open(handle, "grant", watching.terminal)));
+  },
+  limit,
+);
 
 // Why: a shorter limit refuses a slow machine again, and a longer one keeps the caller waiting.
-test("a client has exactly two seconds to attach", limit, async (t) => {
-  const { view, start, watch } = fixture(t);
-  const handle = await start();
-  const watching = await watch();
-  let looks = 0;
-  holdClient(t, ({ count }) => {
-    looks = count;
-    t.mock.timers.tick(count === 1 ? 1999 : 1);
-  });
-  assert.match(outcome(await view.open(handle, "grant", watching.terminal)), /did not attach in time/);
-  assert.equal(looks, 2);
-});
+test(
+  "a client has exactly two seconds to attach",
+  async () => {
+    const { view, start, watch } = fixture();
+    const handle = await start();
+    const watching = await watch();
+    let looks = 0;
+    holdClient(({ count }) => {
+      looks = count;
+      jest.advanceTimersByTime(count === 1 ? 1999 : 1);
+    });
+    expect(outcome(await view.open(handle, "grant", watching.terminal))).toMatch(/did not attach in time/);
+    if (looks !== 2) expect.unreachable();
+  },
+  limit,
+);
 
 // Why: the wait must end even if tmux hangs, and the reason must tell a slow machine from a client that can't run.
 for (const [what, expected, act] of [
@@ -582,55 +597,59 @@ for (const [what, expected, act] of [
   RegExp,
   (act: { client: ChildProcess; tick: (ms: number) => void; stop: () => unknown; withdraw: () => void }) => unknown,
 ][])
-  test(`a viewer whose client ${what} during a look that hangs is refused with that reason`, limit, async (t) => {
-    let granted = true;
-    const { view, start, watch } = fixture(t, async () => granted);
-    const handle = await start();
-    const watching = await watch();
-    const tick = (ms: number) => t.mock.timers.tick(ms);
-    const looks: Look[] = [];
-    const killed = Promise.withResolvers<unknown>();
-    holdClient(
-      t,
-      (look) => {
+  test(
+    `a viewer whose client ${what} during a look that hangs is refused with that reason`,
+    async () => {
+      let granted = true;
+      const { view, start, watch } = fixture(async () => granted);
+      const handle = await start();
+      const watching = await watch();
+      const tick = (ms: number) => jest.advanceTimersByTime(ms);
+      const looks: Look[] = [];
+      const killed = Promise.withResolvers<unknown>();
+      holdClient((look) => {
         looks.push(look);
         look.process.once("exit", (_, signal) => killed.resolve(signal));
         act({ client: look.client, tick, stop: () => view.stop(handle), withdraw: () => (granted = false) });
-      },
-      true,
-    );
-    assert.match(outcome(await view.open(handle, "grant", watching.terminal)), expected);
-    assert.equal(await killed.promise, "SIGKILL");
-    // A timer that is left would keep the host's process alive and signal a client that is long gone.
-    const [look] = looks;
-    assert.ok(look);
-    const kill = t.mock.method(look.client, "kill");
-    tick(2000);
-    assert.equal(kill.mock.callCount(), 0);
-  });
+      }, true);
+      expect(outcome(await view.open(handle, "grant", watching.terminal))).toMatch(expected);
+      expect(await killed.promise).toBe("SIGKILL");
+      // A timer that is left would keep the host's process alive and signal a client that is long gone.
+      const [look] = looks;
+      if (!look) expect.unreachable();
+      const kill = spyOn(look.client, "kill");
+      tick(2000);
+      expect(kill.mock.calls.length).toBe(0);
+    },
+    limit,
+  );
 
 // Why: a client that attaches right after its grant was withdrawn must never be shown the run.
-test("a grant that is withdrawn just before the client attaches is refused", limit, async (t) => {
-  let granted = true;
-  const { root, view, start, watch } = fixture(t, async () => granted);
-  const handle = await start();
-  const watching = await watch();
-  const path = socket(root);
-  holdClient(t, async ({ client, count, release }) => {
-    if (count > 1) return;
-    granted = false;
-    release();
-    while (!inspect(path, "list-clients", "-F", "#{client_pid}").split("\n").includes(String(client.pid)))
-      await immediate();
-    t.mock.timers.tick(10);
-  });
-  assert.match(outcome(await view.open(handle, "grant", watching.terminal)), /denied/);
-  assert.equal(inspect(path, "list-clients"), "");
-});
+test(
+  "a grant that is withdrawn just before the client attaches is refused",
+  async () => {
+    let granted = true;
+    const { root, view, start, watch } = fixture(async () => granted);
+    const handle = await start();
+    const watching = await watch();
+    const path = socket(root);
+    holdClient(async ({ client, count, release }) => {
+      if (count > 1) return;
+      granted = false;
+      release();
+      while (!inspect(path, "list-clients", "-F", "#{client_pid}").split("\n").includes(String(client.pid)))
+        await immediate();
+      jest.advanceTimersByTime(10);
+    });
+    expect(outcome(await view.open(handle, "grant", watching.terminal))).toMatch(/denied/);
+    expect(inspect(path, "list-clients")).toBe("");
+  },
+  limit,
+);
 
-function suspendRenderer(t: TestContext, root: string) {
+function suspendRenderer(root: string) {
   const [server, renderer] = inspect(socket(root), "list-panes", "-F", "#{pid} #{pane_pid}").split(" ").map(Number);
-  assert.ok(server && server > 1 && renderer && renderer > 1);
+  if (!(server && server > 1 && renderer && renderer > 1)) expect.unreachable();
   process.kill(renderer, "SIGSTOP");
   const alive = () =>
     [server, renderer].filter((pid) => {
@@ -638,11 +657,11 @@ function suspendRenderer(t: TestContext, root: string) {
         process.kill(pid, 0);
         return true;
       } catch (error) {
-        assert.equal((error as NodeJS.ErrnoException).code, "ESRCH");
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") expect.unreachable();
         return false;
       }
     });
-  t.after(() => {
+  onTestFinished(() => {
     for (const pid of alive()) {
       try {
         process.kill(pid, "SIGKILL");
@@ -653,27 +672,27 @@ function suspendRenderer(t: TestContext, root: string) {
 }
 
 // Why: unlinking the directory cannot prove that a blocked renderer and its server exited.
-test("stop waits for both processes even with a suspended renderer", async (t) => {
-  const { root, start, view } = fixture(t);
+test("stop waits for both processes even with a suspended renderer", async () => {
+  const { root, start, view } = fixture();
   const handle = await start();
-  const alive = suspendRenderer(t, root);
+  const alive = suspendRenderer(root);
   await view.stop(handle);
-  assert.deepEqual(alive(), []);
-  assert.deepEqual(readdirSync(root), []);
+  expect(alive()).toStrictEqual([]);
+  expect(readdirSync(root)).toStrictEqual([]);
 });
 
 // Why: the renderer can stall before the host accepts its feed.
-test("failed startup reaps both processes before returning", async (t) => {
-  const { root, view } = fixture(t);
-  const other = fixture(t);
+test("failed startup reaps both processes before returning", async () => {
+  const { root, view } = fixture();
+  const other = fixture();
   await other.start();
   const foreign = socket(other.root);
   const sibling = inspect(foreign, "list-panes", "-F", "#{pid} #{pane_pid}");
   let alive: (() => number[]) | undefined;
   const emit = Server.prototype.emit;
-  t.mock.method(Server.prototype, "emit", function (this: Server, event: string, ...args: unknown[]) {
+  spyOn(Server.prototype, "emit").mockImplementation(function (this: Server, event: string, ...args: unknown[]) {
     if (event === "connection" && args[0] instanceof Socket) {
-      alive = suspendRenderer(t, root);
+      alive = suspendRenderer(root);
       const path = socket(root);
       renameSync(path, `${path}.old`);
       symlinkSync(foreign, path);
@@ -682,19 +701,19 @@ test("failed startup reaps both processes before returning", async (t) => {
     }
     return emit.call(this, event, ...args);
   });
-  assert.match(outcome(await view.start("run")), /: the renderer did not get ready"/);
-  assert.ok(alive);
-  assert.equal(inspect(foreign, "list-panes", "-F", "#{pid} #{pane_pid}"), sibling);
-  assert.deepEqual(alive(), []);
-  assert.deepEqual(readdirSync(root), []);
+  expect(outcome(await view.start("run"))).toMatch(/: the renderer did not get ready"/);
+  if (!alive) expect.unreachable();
+  expect(inspect(foreign, "list-panes", "-F", "#{pid} #{pane_pid}")).toBe(sibling);
+  expect(alive()).toStrictEqual([]);
+  expect(readdirSync(root)).toStrictEqual([]);
 });
 
 // Why: no process may start while binding the feed can still fail.
-test("the feed is listening before tmux starts", async (t) => {
-  const { start } = fixture(t);
+test("the feed is listening before tmux starts", async () => {
+  const { start } = fixture();
   let listening = false;
   const emit = Server.prototype.emit;
-  t.mock.method(Server.prototype, "emit", function (this: Server, event: string, ...args: unknown[]) {
+  spyOn(Server.prototype, "emit").mockImplementation(function (this: Server, event: string, ...args: unknown[]) {
     if (event === "listening") listening = true;
     return emit.call(this, event, ...args);
   });
@@ -706,29 +725,29 @@ test("the feed is listening before tmux starts", async (t) => {
   } finally {
     unsubscribe("child_process", spawned);
   }
-  assert.equal(launches[0], true);
+  if (launches[0] !== true) expect.unreachable();
 });
 
 // Why: the session command can fail after tmux has already forked its pane.
-test("a failed session command leaves no process behind", async (t) => {
-  const { root, view } = fixture(t);
+test("a failed session command leaves no process behind", async () => {
+  const { root, view } = fixture();
   let alive: (() => number[]) | undefined;
-  failCommand(t, "new-session", () => {
-    alive = suspendRenderer(t, root);
+  failCommand("new-session", () => {
+    alive = suspendRenderer(root);
     return true;
   });
-  assert.match(outcome(await view.start("run")), /: tmux did not open the session"/);
-  assert.ok(alive);
-  assert.deepEqual(alive(), []);
+  expect(outcome(await view.start("run"))).toMatch(/: tmux did not open the session"/);
+  if (!alive) expect.unreachable();
+  expect(alive()).toStrictEqual([]);
 });
 
 /** Runs `script` with Python in the place of the tmux server. Its arguments are tmux and what tmux was called with. */
-function serverThrough(t: TestContext, script: string, called?: (args: string[]) => unknown) {
+function serverThrough(script: string, called?: (args: string[]) => unknown) {
   const spawned = (message: unknown) => {
     const child = typeof message === "object" && message && "process" in message && message.process;
-    assert.ok(child instanceof ChildProcess);
+    if (!(child instanceof ChildProcess)) expect.unreachable();
     const spawn: unknown = Reflect.get(child, "spawn");
-    assert.ok(typeof spawn === "function");
+    if (!(typeof spawn === "function")) expect.unreachable();
     Reflect.set(child, "spawn", (options: { file: string; args: string[] }) => {
       called?.(options.args);
       const args = ["python3", "-I", "-c", script, ...options.args];
@@ -736,13 +755,13 @@ function serverThrough(t: TestContext, script: string, called?: (args: string[])
     });
   };
   subscribe("child_process", spawned);
-  t.after(() => unsubscribe("child_process", spawned));
+  onTestFinished(() => unsubscribe("child_process", spawned));
 }
 
 /** Calls `connected` for each connection that a client socket of this process gets or is refused. */
-function watchConnections(t: TestContext, connected: (outcome: "accepted" | "refused") => void) {
+function watchConnections(connected: (outcome: "accepted" | "refused") => void) {
   const emit = Socket.prototype.emit;
-  t.mock.method(Socket.prototype, "emit", function (this: Socket, event: string, ...args: unknown[]) {
+  spyOn(Socket.prototype, "emit").mockImplementation(function (this: Socket, event: string, ...args: unknown[]) {
     if (event === "connect") connected("accepted");
     if (event === "error" && (args[0] as NodeJS.ErrnoException).code === "ECONNREFUSED") connected("refused");
     return emit.call(this, event, ...args);
@@ -750,15 +769,17 @@ function watchConnections(t: TestContext, connected: (outcome: "accepted" | "ref
 }
 
 // Why: tmux binds its socket and only then listens on it. On a busy machine a client can come in between.
-test("a session is opened only once the server accepts a connection", limit, async (t) => {
-  const { root, start } = fixture(t);
-  const dir = makeRoot();
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const gate = join(dir, "gate");
-  execFileSync("mkfifo", [gate]);
-  const events: string[] = [];
-  // The first server never listens. Once it has refused a connection, the real one takes its place.
-  const script = `
+test(
+  "a session is opened only once the server accepts a connection",
+  async () => {
+    const { root, start } = fixture();
+    const dir = makeRoot();
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const gate = join(dir, "gate");
+    execFileSync("mkfifo", [gate]);
+    const events: string[] = [];
+    // The first server never listens. Once it has refused a connection, the real one takes its place.
+    const script = `
 import os, socket, sys
 os.umask(0o177)
 early = socket.socket(socket.AF_UNIX)
@@ -767,26 +788,31 @@ open(${JSON.stringify(gate)}).read()
 os.umask(0o022)
 os.execvp(sys.argv[1], sys.argv[1:])
 `;
-  serverThrough(t, script, (args) => args.includes("new-session") && events.push("session"));
-  watchConnections(t, (outcome) => {
-    events.push(outcome);
-    if (events.length > 1) return;
-    const path = socket(root);
-    const early = lstatSync(path).ctimeMs;
-    writeFileSync(gate, "\n");
-    // The connector must not see one server's socket replaced by the other's, so nothing else runs until it is.
-    const deadline = Date.now() + 5000;
-    while ((lstatSync(path, { throwIfNoEntry: false })?.ctimeMs ?? early) === early) assert.ok(Date.now() < deadline);
-  });
-  await start();
-  assert.equal(events[0], "refused");
-  assert.deepEqual(events.slice(-2), ["accepted", "session"]);
-});
+    serverThrough(script, (args) => args.includes("new-session") && events.push("session"));
+    watchConnections((outcome) => {
+      events.push(outcome);
+      if (events.length > 1) return;
+      const path = socket(root);
+      const early = lstatSync(path).ctimeMs;
+      writeFileSync(gate, "\n");
+      // The connector must not see one server's socket replaced by the other's, so nothing else runs until it is.
+      const deadline = Date.now() + 5000;
+      while ((lstatSync(path, { throwIfNoEntry: false })?.ctimeMs ?? early) === early)
+        if (!(Date.now() < deadline)) expect.unreachable();
+    });
+    await start();
+    if (events[0] !== "refused") expect.unreachable();
+    expect(events.slice(-2)).toStrictEqual(["accepted", "session"]);
+  },
+  limit,
+);
 
 // Why: a socket that others can use may not be ours, so not even the look for a listening server may connect to it.
-test("a shared server socket gets no connection", limit, async (t) => {
-  const { view } = fixture(t);
-  const script = `
+test(
+  "a shared server socket gets no connection",
+  async () => {
+    const { view } = fixture();
+    const script = `
 import os, socket, sys, time
 os.umask(0)
 shared = socket.socket(socket.AF_UNIX)
@@ -794,52 +820,63 @@ shared.bind(sys.argv[-1])
 shared.listen()
 time.sleep(60)
 `;
-  serverThrough(t, script);
-  const connections: string[] = [];
-  watchConnections(t, (outcome) => connections.push(outcome));
-  assert.match(outcome(await view.start("run")), /: the tmux server did not start"/);
-  assert.deepEqual(connections, []);
-});
+
+    afterEach(() => {
+      mock.restore();
+      jest.useRealTimers();
+    });
+    serverThrough(script);
+    const connections: string[] = [];
+    watchConnections((outcome) => connections.push(outcome));
+    expect(outcome(await view.start("run"))).toMatch(/: the tmux server did not start"/);
+    expect(connections).toStrictEqual([]);
+  },
+  limit,
+);
 
 // Why: one common reason leaves nothing to look for when a view does not start, and an error's own text can hold a path.
-test("a view that does not start says which step failed", async (t) => {
+test("a view that does not start says which step failed", async () => {
   const reason = (text: string) => JSON.stringify({ kind: "unavailable", reason: `viewer is unavailable: ${text}` });
-  const { root, view } = fixture(t);
+  const { root, view } = fixture();
   const long = join(root, "x".repeat(80));
   mkdirSync(long, { mode: 0o700 });
   const far = tmuxAttachView({ root: long, authority: { check: async () => true } });
-  assert.equal(outcome(await far.start("run")), reason("its private folder could not be made"));
+  expect(outcome(await far.start("run"))).toBe(reason("its private folder could not be made"));
 
   const emit = Server.prototype.emit;
-  const feed = t.mock.method(Server.prototype, "emit", function (this: Server, event: string, ...args: unknown[]) {
+  const feed = spyOn(Server.prototype, "emit").mockImplementation(function (
+    this: Server,
+    event: string,
+    ...args: unknown[]
+  ) {
     if (event === "listening") return emit.call(this, "error", new Error(root));
     return emit.call(this, event, ...args);
   });
-  assert.equal(outcome(await view.start("run")), reason("its feed could not be opened"));
-  feed.mock.restore();
+  expect(outcome(await view.start("run"))).toBe(reason("its feed could not be opened"));
+  feed.mockRestore();
 
-  serverThrough(t, "exit(1)");
-  assert.equal(outcome(await view.start("run")), reason("the tmux server did not start"));
+  serverThrough("exit(1)");
+  expect(outcome(await view.start("run"))).toBe(reason("the tmux server did not start"));
 });
 
 // A failed directory removal must leave the view closed to clients but still removable.
-test("a view retries directory removal once for concurrent stops", async (t) => {
-  const { root, view, start } = fixture(t);
+test("a view retries directory removal once for concurrent stops", async () => {
+  const { root, view, start } = fixture();
   const handle = await start();
   chmodSync(root, 0o500);
   try {
-    await assert.rejects(view.stop(handle));
-    assert.deepEqual(view.append(handle, { sequence: 1, phase: "running" }), {
+    await expect(view.stop(handle)).rejects.toThrow();
+    expect(view.append(handle, { sequence: 1, phase: "running" })).toStrictEqual({
       ok: false,
       error: { kind: "unknown_view" },
     });
-    assert.equal(readdirSync(root).length, 1);
+    if (readdirSync(root).length !== 1) expect.unreachable();
   } finally {
     chmodSync(root, 0o700);
   }
   const retry = view.stop(handle);
   const concurrent = view.stop(handle);
   await Promise.all([retry, concurrent]);
-  assert.equal(retry, concurrent);
-  assert.deepEqual(readdirSync(root), []);
+  if (retry !== concurrent) expect.unreachable();
+  expect(readdirSync(root)).toStrictEqual([]);
 });

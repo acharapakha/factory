@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   type BindingChange,
   type BindingRemovalState,
@@ -49,7 +48,7 @@ test("settingsRevisionTransition enforces draft, step-up and concurrency guards 
     ["owner", false, true, "t3", "SETTINGS_VALIDATION_FAILED"],
     ["owner", true, false, "none", "INVARIANT_FLOOR_VIOLATION"],
   ] as const) {
-    assert.deepEqual(stepRev(draft, { type: "draft_checked", actorKind, valid, floorValid, widenGate }), {
+    expect(stepRev(draft, { type: "draft_checked", actorKind, valid, floorValid, widenGate })).toStrictEqual({
       tag: "rejected",
       reason,
     });
@@ -61,43 +60,41 @@ test("settingsRevisionTransition enforces draft, step-up and concurrency guards 
     floorValid: true,
     widenGate: "t3_citation",
   });
-  assert.deepEqual(cite, { tag: "awaiting_step_up", widenGate: "t3_citation" });
-  assert.deepEqual(stepRev(cite, { type: "step_up_result", stepUpVerified: true, grantVerified: false }), {
+  expect(cite).toStrictEqual({ tag: "awaiting_step_up", widenGate: "t3_citation" });
+  expect(stepRev(cite, { type: "step_up_result", stepUpVerified: true, grantVerified: false })).toStrictEqual({
     tag: "rejected",
     reason: "STEP_UP_OR_CITATION_REQUIRED",
   });
   const conc = stepRev(cite, { type: "step_up_result", stepUpVerified: true, grantVerified: true });
-  assert.deepEqual(conc, { tag: "validating_concurrency" });
-  assert.deepEqual(
+  expect(conc).toStrictEqual({ tag: "validating_concurrency" });
+  expect(
     stepRev(conc, {
       type: "concurrency_checked",
       revisionMatches: false,
       activeBindingsNonEmpty: true,
       nextRevision: 2,
     }),
-    { tag: "rejected", reason: "stale_revision" },
-  );
-  assert.deepEqual(
+  ).toStrictEqual({ tag: "rejected", reason: "stale_revision" });
+  expect(
     stepRev(conc, {
       type: "concurrency_checked",
       revisionMatches: true,
       activeBindingsNonEmpty: false,
       nextRevision: 2,
     }),
-    { tag: "rejected", reason: "EMPTY_ACTIVE_BINDING" },
-  );
+  ).toStrictEqual({ tag: "rejected", reason: "EMPTY_ACTIVE_BINDING" });
   const done = stepRev(conc, {
     type: "concurrency_checked",
     revisionMatches: true,
     activeBindingsNonEmpty: true,
     nextRevision: 4,
   });
-  assert.deepEqual(done, { tag: "committed", revision: 4 });
-  assert.equal(
+  expect(done).toStrictEqual({ tag: "committed", revision: 4 });
+  if (
     refusal(settingsRevisionTransition, done, { type: "step_up_result", stepUpVerified: true, grantVerified: true })
-      ?.rejected,
-    "invalid_transition",
-  );
+      ?.rejected !== "invalid_transition"
+  )
+    expect.unreachable();
 });
 
 // Why: immediate and tightening obligations apply live, whereas loosening and deferred edits queue until reached or superseded by a newer revision.
@@ -105,19 +102,23 @@ test("settingsApplyTransition classifies live versus queued obligations and enfo
   const imm: SettingsApplyState = { tag: "pending", key: "policy.hard_deny", point: "immediate" };
   const live = accept(settingsApplyTransition, imm, { type: "apply_classified", direction: "unordered" }).state;
   const sess: SettingsApplyState = { tag: "pending", key: "research.sensitive_web", point: "next_session" };
-  assert.equal(
-    accept(settingsApplyTransition, sess, { type: "apply_classified", direction: "tighten" }).state.tag,
-    "applied_live",
-  );
+  if (
+    accept(settingsApplyTransition, sess, { type: "apply_classified", direction: "tighten" }).state.tag !==
+    "applied_live"
+  )
+    expect.unreachable();
   const queued = accept(settingsApplyTransition, sess, { type: "apply_classified", direction: "loosen" }).state;
   const activated = accept(settingsApplyTransition, queued, { type: "apply_point_reached" }).state;
   const superseded = accept(settingsApplyTransition, queued, { type: "newer_revision_committed" }).state;
-  assert.deepEqual(
-    [live.tag, queued.tag, activated.tag, superseded.tag],
-    ["applied_live", "queued", "activated", "superseded"],
-  );
+  expect([live.tag, queued.tag, activated.tag, superseded.tag]).toStrictEqual([
+    "applied_live",
+    "queued",
+    "activated",
+    "superseded",
+  ]);
   for (const s of [live, activated, superseded])
-    assert.equal(refusal(settingsApplyTransition, s, { type: "apply_point_reached" })?.rejected, "invalid_transition");
+    if (refusal(settingsApplyTransition, s, { type: "apply_point_reached" })?.rejected !== "invalid_transition")
+      expect.unreachable();
 });
 
 // Why: removing a provider with stop_now while runs are live fences once per affected item and finishes only after fencing and ask redirection complete; a drain can still be escalated.
@@ -129,36 +130,33 @@ test("bindingRemovalTransition fences on stop_now, drains by default and escalat
     affectedRunIds: ["r1", "r2"],
     affectedItemIds: ["i1", "i1"],
   };
-  assert.equal(
+  if (
     refusal(bindingRemovalTransition, active, { type: "removal_committed", successorChain: [], mode: "stop_now" })
-      ?.rejected,
-    "invalid_transition",
-  );
+      ?.rejected !== "invalid_transition"
+  )
+    expect.unreachable();
   const fence = [{ type: "dispatch_stop_fences", role: "lead", itemIds: ["i1"], reason: "binding_removed" }];
   const stop = accept(bindingRemovalTransition, active, {
     type: "removal_committed",
     successorChain: ["c1"],
     mode: "stop_now",
   });
-  assert.deepEqual([stop.state.tag, stop.effects], ["stopping", fence]);
-  assert.equal(
-    refusal(bindingRemovalTransition, stop.state, { type: "all_runs_terminal" })?.rejected,
-    "invalid_transition",
-  );
-  assert.equal(
-    accept(bindingRemovalTransition, stop.state, { type: "all_fenced_and_asks_redirected" }).state.tag,
-    "updated",
-  );
+  expect<unknown>([stop.state.tag, stop.effects]).toStrictEqual(["stopping", fence]);
+  if (refusal(bindingRemovalTransition, stop.state, { type: "all_runs_terminal" })?.rejected !== "invalid_transition")
+    expect.unreachable();
+  if (accept(bindingRemovalTransition, stop.state, { type: "all_fenced_and_asks_redirected" }).state.tag !== "updated")
+    expect.unreachable();
 
   const drain = accept(bindingRemovalTransition, active, {
     type: "removal_committed",
     successorChain: ["c1"],
     mode: "drain",
   });
-  assert.deepEqual([drain.state.tag, drain.effects], ["draining", []]);
-  assert.equal(accept(bindingRemovalTransition, drain.state, { type: "all_runs_terminal" }).state.tag, "updated");
+  expect([drain.state.tag, drain.effects]).toStrictEqual(["draining", []]);
+  if (accept(bindingRemovalTransition, drain.state, { type: "all_runs_terminal" }).state.tag !== "updated")
+    expect.unreachable();
   const esc = accept(bindingRemovalTransition, drain.state, { type: "stop_now_requested" });
-  assert.deepEqual([esc.state.tag, esc.effects], ["stopping", fence]);
+  expect<unknown>([esc.state.tag, esc.effects]).toStrictEqual(["stopping", fence]);
 });
 
 // Why: reordering profiles or dropping one of two profiles on the same provider changes selection only, and removing a provider with zero affected runs commits directly with no removal machine.
@@ -171,26 +169,23 @@ test("validateBindingChange distinguishes same-provider selection edits, zero-ru
     validateBindingChange({ before, after: snap(bindings), ...(mode ? { mode } : {}), roles: CORE_ROLES }, uses);
 
   const reord = changeTo({ lead: { chain: ["x1", "c2"] }, architect: { chain: ["ca"] } }, runOn("claude"));
-  assert.ok(reord.ok);
-  assert.deepEqual(reord.value, { removals: [], selectionChangedRoles: ["lead"] });
+  if (!reord.ok) expect.unreachable();
+  expect(reord.value).toStrictEqual({ removals: [], selectionChangedRoles: ["lead"] });
 
   const zero = changeTo({ lead: { chain: ["c2"] } }, runOn("claude"));
-  assert.ok(zero.ok);
-  assert.deepEqual(
-    zero.value.removals.map((r) => [r.role, r.removedProviders, r.machine]),
-    [
-      ["architect", ["claude"], undefined],
-      ["lead", ["codex"], undefined],
-    ],
-  );
+  if (!zero.ok) expect.unreachable();
+  expect(zero.value.removals.map((r) => [r.role, r.removedProviders, r.machine])).toStrictEqual([
+    ["architect", ["claude"], undefined],
+    ["lead", ["codex"], undefined],
+  ]);
 
   const live = changeTo({ lead: { chain: ["c2"] } }, runOn("codex"), "stop_now");
-  assert.ok(live.ok);
+  if (!live.ok) expect.unreachable();
   const plan = live.value.removals.find((r) => r.role === "lead");
-  assert.deepEqual(
-    [plan?.machine?.tag, plan?.effects],
-    ["stopping", [{ type: "dispatch_stop_fences", role: "lead", itemIds: ["i1"], reason: "binding_removed" }]],
-  );
+  expect([plan?.machine?.tag, plan?.effects]).toStrictEqual([
+    "stopping",
+    [{ type: "dispatch_stop_fences", role: "lead", itemIds: ["i1"], reason: "binding_removed" }],
+  ]);
 });
 
 // Why: invalid chains, empty required bindings, model-class mismatches, unsatisfiable diversity and reintroduced providers in narrower scopes must fail closed before commit.
@@ -254,20 +249,20 @@ test("validateBindingChange rejects broken chains, empty required roles, unsatis
   ];
   for (const [name, bindings, uses, code, extra] of rows) {
     const res = validateBindingChange({ before: base, after: snap(bindings), roles: CORE_ROLES, ...extra }, uses);
-    assert.equal(res.ok, false, name);
-    if (!res.ok) assert.equal(res.error.code, code, name);
+    expect(res.ok, name).toBe(false);
+    if (!res.ok) expect<unknown>(res.error.code, name).toBe(code);
   }
   const okAfter = snap({
     lead: { chain: ["c1", "x1"] },
     validator: { chain: ["cr"], distinct_provider_from: "lead" },
   });
-  assert.equal(
+  if (
     validateBindingChange({ before: base, after: okAfter, roles: CORE_ROLES }, [
       { role: "lead" },
       { role: "validator" },
-    ]).ok,
-    true,
-  );
+    ]).ok !== true
+  )
+    expect.unreachable();
 });
 
 // Why: a provider turned off on the host leaves its live runs behind exactly as a dropped profile does; planning nothing would keep them running on it.
@@ -276,13 +271,12 @@ test("validateBindingChange plans the removal of a provider the host turned off"
   const uses: readonly RoleUse[] = [{ role: "lead", runs: [{ runId: "r1", itemId: "i1", provider: "codex" }] }];
   const off = snap(bindings, PROFILES, { ...HOSTS, codex: OFF });
   const res = validateBindingChange({ before: snap(bindings), after: off, roles: CORE_ROLES }, uses);
-  assert.ok(res.ok);
-  assert.deepEqual(
-    res.value.removals.map((r) => [r.role, r.removedProviders, r.affectedRunIds, r.machine?.tag]),
-    [["lead", ["codex"], ["r1"], "draining"]],
-  );
+  if (!res.ok) expect.unreachable();
+  expect(res.value.removals.map((r) => [r.role, r.removedProviders, r.affectedRunIds, r.machine?.tag])).toStrictEqual([
+    ["lead", ["codex"], ["r1"], "draining"],
+  ]);
   const still = validateBindingChange({ before: off, after: off, roles: CORE_ROLES }, uses);
-  assert.deepEqual(still, { ok: true, value: { removals: [], selectionChangedRoles: [] } }, "already off");
+  expect(still, "already off").toStrictEqual({ ok: true, value: { removals: [], selectionChangedRoles: [] } });
 });
 
 // Why: a role's selection is what its chain resolves to; a changed profile or a dropped provider distinction with the same chain ids must not pass as no change.
@@ -295,9 +289,8 @@ test("validateBindingChange reports a selection change behind unchanged chain id
     ["distinction dropped", snap({ lead: { ...lead.lead, distinct_provider_from: "validator" } }), snap(lead)],
   ];
   for (const [name, before, after] of rows)
-    assert.deepEqual(
-      validateBindingChange({ before, after, roles: CORE_ROLES }, []),
-      { ok: true, value: { removals: [], selectionChangedRoles: ["lead"] } },
-      name,
-    );
+    expect(validateBindingChange({ before, after, roles: CORE_ROLES }, []), name).toStrictEqual({
+      ok: true,
+      value: { removals: [], selectionChangedRoles: ["lead"] },
+    });
 });

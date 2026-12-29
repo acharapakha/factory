@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import type { Delivery, Fence, LogicalTurn, StagedRequest } from "@acharapakha/factory-contracts";
 import { validateAttemptId, validateStagedRequest } from "@acharapakha/factory-contracts";
 import * as channel from "../src/index.ts";
@@ -70,8 +69,8 @@ test("a role resolves only inside its pipeline and an ask cannot fan out", () =>
     kind: "question" as const,
     roster,
   };
-  assert.deepEqual(channel.resolveAddress(input), { ok: true, value: [recipient] });
-  assert.equal(
+  expect(channel.resolveAddress(input)).toStrictEqual({ ok: true, value: [recipient] });
+  if (
     channel.resolveAddress({
       ...input,
       roster: [
@@ -85,32 +84,33 @@ test("a role resolves only inside its pipeline and an ask cannot fan out", () =>
           eligible: true,
         },
       ],
-    }).ok,
-    false,
-  );
+    }).ok !== false
+  )
+    expect.unreachable();
 });
 
 test("agent submissions cannot forge an owner steer or use duplicate options", () => {
-  assert.equal(
+  if (
     channel.validateMessage({
       operation: "send",
       kind: "steer",
       body: { variant: "steer", text: "Change course", baseRevision: "initial", confirmed: true },
-    }).ok,
-    false,
-  );
-  assert.equal(
+    }).ok !== false
+  )
+    expect.unreachable();
+  if (
     channel.validateMessage({
       operation: "ask",
       kind: "question",
       body: { variant: "question", text: "Continue?", options: ["yes", "yes"] },
-    }).ok,
-    false,
-  );
-  assert.equal(
-    channel.validateMessage({ operation: "send", kind: "status", body: { variant: "status", text: "Working" } }).ok,
-    true,
-  );
+    }).ok !== false
+  )
+    expect.unreachable();
+  if (
+    channel.validateMessage({ operation: "send", kind: "status", body: { variant: "status", text: "Working" } }).ok !==
+    true
+  )
+    expect.unreachable();
 });
 
 test("adoption keeps the request identity and bars an earlier fence from promotion", () => {
@@ -118,14 +118,15 @@ test("adoption keeps the request identity and bars an earlier fence from promoti
     { tag: "staged", request },
     { type: "adopt", fence: nextFence, transferRef: "resume" },
   );
-  assert.ok(adopted.ok);
-  assert.equal(adopted.value.state.tag, "staged");
-  assert.deepEqual(adopted.value.state.request.requestIdentity, request.requestIdentity);
-  assert.deepEqual(adopted.value.state.request.adoptedFences, [nextFence]);
-  assert.equal(
-    channel.stagedMessageTransition(adopted.value.state, { type: "commit_promote", fence, checkpointId: "commit" }).ok,
-    false,
-  );
+  if (!adopted.ok) expect.unreachable();
+  if (adopted.value.state.tag !== "staged") expect.unreachable();
+  expect(adopted.value.state.request.requestIdentity).toStrictEqual(request.requestIdentity);
+  expect(adopted.value.state.request.adoptedFences).toStrictEqual([nextFence]);
+  if (
+    channel.stagedMessageTransition(adopted.value.state, { type: "commit_promote", fence, checkpointId: "commit" })
+      .ok !== false
+  )
+    expect.unreachable();
 });
 
 test("cancelling a held question refuses its delivery and preserves prior exposure", () => {
@@ -137,14 +138,15 @@ test("cancelling a held question refuses its delivery and preserves prior exposu
     target: { variant: "agent", assignmentId: recipient, deadline: 100 },
   } as const;
   const event = { type: "ask_cancelled", reason: "withdrawn_authority", proofRef: "withdrawal" } as const;
-  assert.equal(channel.resolveAsk(ask, [], event, { ...held, projectId: projectId("foreign") }).ok, false);
+  if (channel.resolveAsk(ask, [], event, { ...held, projectId: projectId("foreign") }).ok !== false)
+    expect.unreachable();
   const cancelled = channel.resolveAsk(ask, [], event, held);
-  assert.ok(cancelled.ok);
-  assert.equal(cancelled.value.state.tag, "cancelled");
-  assert.ok(cancelled.value.delivery);
-  assert.equal(cancelled.value.delivery.possibly_seen, true);
-  assert.equal(cancelled.value.delivery.state, "refused");
-  assert.equal(
+  if (!cancelled.ok) expect.unreachable();
+  if (cancelled.value.state.tag !== "cancelled") expect.unreachable();
+  if (!cancelled.value.delivery) expect.unreachable();
+  if (cancelled.value.delivery.possibly_seen !== true) expect.unreachable();
+  if (cancelled.value.delivery.state !== "refused") expect.unreachable();
+  if (
     channel.deliveryTransition(
       { tag: "refused", delivery: cancelled.value.delivery },
       {
@@ -154,9 +156,9 @@ test("cancelling a held question refuses its delivery and preserves prior exposu
         askLive: true,
         resolutionRef: "resumed",
       },
-    ).ok,
-    false,
-  );
+    ).ok !== false
+  )
+    expect.unreachable();
 });
 
 test("deadline equality closes an agent wait and human reminders never expire it", () => {
@@ -167,8 +169,8 @@ test("deadline equality closes an agent wait and human reminders never expire it
     correlationId: "q",
     target: { variant: "agent", assignmentId: recipient, deadline: 100 },
   } as const;
-  assert.equal(channel.askDeadlineDue(question, 99), false);
-  assert.equal(channel.askDeadlineDue(question, 100), true);
+  expect(channel.askDeadlineDue(question, 99)).toBe(false);
+  expect(channel.askDeadlineDue(question, 100)).toBe(true);
   const event = {
     ...scope,
     type: "answer_committed",
@@ -179,12 +181,9 @@ test("deadline equality closes an agent wait and human reminders never expire it
     publishedAt: 100,
     eligible: true,
   } as const;
-  assert.equal(channel.askTransition(question, event).ok, false);
-  assert.equal(channel.askTransition(question, { ...event, publishedAt: 99 }).ok, true);
-  assert.equal(
-    channel.askDeadlineDue({ ...question, target: { variant: "human", respondentId: "owner" } }, 100),
-    false,
-  );
+  if (channel.askTransition(question, event).ok !== false) expect.unreachable();
+  if (channel.askTransition(question, { ...event, publishedAt: 99 }).ok !== true) expect.unreachable();
+  expect(channel.askDeadlineDue({ ...question, target: { variant: "human", respondentId: "owner" } }, 100)).toBe(false);
 });
 
 test("redirects cannot cross assignments or bypass an owner stop", () => {
@@ -198,26 +197,28 @@ test("redirects cannot cross assignments or bypass an owner stop", () => {
     successorDeliveryId: "child",
     resolutionRef: "lifecycle",
   };
-  assert.equal(channel.redirect(input).ok, false);
-  assert.equal(channel.redirect({ ...input, policy: "hold", deadRunId: successor }).ok, false);
+  if (channel.redirect(input).ok !== false) expect.unreachable();
+  if (channel.redirect({ ...input, policy: "hold", deadRunId: successor }).ok !== false) expect.unreachable();
   const stopped = channel.redirect({
     ...input,
     reason: "owner_stopped",
     successor: { ...input.successor, assignmentId: recipient },
   });
-  assert.ok(stopped.ok);
-  assert.equal(stopped.value.state.tag, "held");
+  if (!stopped.ok) expect.unreachable();
+  if (stopped.value.state.tag !== "held") expect.unreachable();
 });
 
 test("steer review must be known and cover the latest confirmed steer on either path", () => {
-  assert.deepEqual(channel.evaluateSteerConflict("direct", review, history), { ok: false, error: "stale_revision" });
-  assert.deepEqual(channel.evaluateSteerConflict("relay", review, history), { ok: true, value: "held_stale" });
-  assert.equal(channel.evaluateSteerConflict("relay", { ...review, reviewedThrough: 2 }, history).ok, false);
-  assert.equal(
-    channel.evaluateSteerConflict("direct", { baseRevision: "later", reviewedThrough: 4 }, history).ok,
-    true,
-  );
-  assert.equal(channel.evaluateSteerConflict("relay", undefined, history).ok, false);
+  expect(channel.evaluateSteerConflict("direct", review, history)).toStrictEqual({
+    ok: false,
+    error: "stale_revision",
+  });
+  expect(channel.evaluateSteerConflict("relay", review, history)).toStrictEqual({ ok: true, value: "held_stale" });
+  if (channel.evaluateSteerConflict("relay", { ...review, reviewedThrough: 2 }, history).ok !== false)
+    expect.unreachable();
+  if (channel.evaluateSteerConflict("direct", { baseRevision: "later", reviewedThrough: 4 }, history).ok !== true)
+    expect.unreachable();
+  if (channel.evaluateSteerConflict("relay", undefined, history).ok !== false) expect.unreachable();
 });
 
 test("owner confirmation requires fresh review and compliance needs independent evidence", () => {
@@ -234,20 +235,20 @@ test("owner confirmation requires fresh review and compliance needs independent 
     history,
     conflictsResolved: true,
   } as const;
-  assert.equal(channel.steerPublicationTransition(draft, event).ok, false);
+  if (channel.steerPublicationTransition(draft, event).ok !== false) expect.unreachable();
   const confirmed = channel.steerPublicationTransition(draft, {
     ...event,
     review: { baseRevision: "later", reviewedThrough: 4 },
   });
-  assert.ok(confirmed.ok);
-  assert.equal(confirmed.value.state.tag, "confirmed");
-  assert.equal(
+  if (!confirmed.ok) expect.unreachable();
+  if (confirmed.value.state.tag !== "confirmed") expect.unreachable();
+  if (
     channel.steerComplianceTransition(
       { tag: "open", steerId: "steer" },
       { type: "verified_compliant", evidenceRefs: [] },
-    ).ok,
-    false,
-  );
+    ).ok !== false
+  )
+    expect.unreachable();
 });
 
 test("checkpoint rejects foreign consumption and releases omitted deliveries without acknowledging them", () => {
@@ -275,22 +276,22 @@ test("checkpoint rejects foreign consumption and releases omitted deliveries wit
     staged: [request],
     bound: [bound],
   };
-  assert.equal(
-    channel.checkpointMutations({ ...input, command: { ...input.command, consumedDeliveryIds: ["foreign"] } }).ok,
-    false,
-  );
+  if (
+    channel.checkpointMutations({ ...input, command: { ...input.command, consumedDeliveryIds: ["foreign"] } }).ok !==
+    false
+  )
+    expect.unreachable();
   const result = channel.checkpointMutations(input);
-  assert.ok(result.ok);
-  assert.equal(result.value.deliveries[0]?.state, "pending");
-  assert.equal(result.value.deliveries[0]?.possibly_seen, true);
-  assert.equal(result.value.staged[0]?.state, "posted");
+  if (!result.ok) expect.unreachable();
+  if (result.value.deliveries[0]?.state !== "pending") expect.unreachable();
+  if (result.value.deliveries[0]?.possibly_seen !== true) expect.unreachable();
+  if (result.value.staged[0]?.state !== "posted") expect.unreachable();
 });
 
 test("spawn keys distinguish project and ladder step without using a run ID", () => {
   const identity = request.requestIdentity;
-  assert.notDeepEqual(channel.spawnKey(identity, 1), channel.spawnKey(identity, 3));
-  assert.notDeepEqual(
-    channel.spawnKey(identity, 1),
+  expect(channel.spawnKey(identity, 1)).not.toStrictEqual(channel.spawnKey(identity, 3));
+  expect(channel.spawnKey(identity, 1)).not.toStrictEqual(
     channel.spawnKey({ ...identity, logicalTurn: { ...turn, projectId: projectId("foreign") } }, 1),
   );
 });
@@ -341,15 +342,14 @@ test("publication preserves slot order and never adds newly eligible recipients"
     ],
     promoted: [identity, second],
   });
-  assert.ok(result.ok);
-  assert.equal(result.value[0]?.deliveries[0]?.resolvedRunId, run);
-  assert.deepEqual(
+  if (!result.ok) expect.unreachable();
+  if (result.value[0]?.deliveries[0]?.resolvedRunId !== run) expect.unreachable();
+  expect(
     result.value.map(({ message }) => [message.messageId, message.sequence, message.resolvedAssignmentIds]),
-    [
-      ["message", 5, [recipient]],
-      ["second", 6, [recipient]],
-    ],
-  );
+  ).toStrictEqual([
+    ["message", 5, [recipient]],
+    ["second", 6, [recipient]],
+  ]);
 });
 
 const options = ["yes", "no"];
@@ -491,7 +491,7 @@ for (const [name, publication, members, expected] of [
       roster: members,
       publications: [publication],
     };
-    assert.deepEqual(channel.publicationMutations(input), expected);
-    assert.deepEqual(channel.publicationMutations(input), expected, "retry");
+    expect(channel.publicationMutations(input)).toStrictEqual(expected);
+    expect(channel.publicationMutations(input), "retry").toStrictEqual(expected);
   });
 }

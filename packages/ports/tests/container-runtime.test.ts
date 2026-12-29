@@ -1,8 +1,7 @@
 // Black-box tests of the container-runtime port's identifier grammar and pure lifecycle machines
 // through its exported entry point.
 
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, expect, test } from "bun:test";
 import {
   type ConfirmedContainerExit,
   type ContainerEvent,
@@ -27,12 +26,12 @@ import {
 } from "@acharapakha/factory-ports/container-runtime";
 
 function succeeded<T>(result: ContainerRuntimeResult<T>): T {
-  if (!result.ok) assert.fail(`expected success, got ${JSON.stringify(result.error)}`);
+  if (!result.ok) expect.unreachable(`expected success, got ${JSON.stringify(result.error)}`);
   return result.value;
 }
 
 function failed<T>(result: ContainerRuntimeResult<T>): ContainerRuntimeError {
-  if (result.ok) assert.fail(`expected failure, got ${JSON.stringify(result.value)}`);
+  if (result.ok) expect.unreachable(`expected failure, got ${JSON.stringify(result.value)}`);
   return result.error;
 }
 
@@ -167,30 +166,27 @@ describe("transitionNetwork", () => {
         proxyContainerId: proxyTarget.containerId,
       }),
     );
-    assert.equal(creating.status, "creating");
+    expect(creating.status).toBe("creating");
 
     const active = succeeded(transitionNetwork(creating, { type: "created", handle: sandboxNetworkHandle }));
-    assert.equal(active.status, "active");
+    expect(active.status).toBe("active");
 
-    assert.equal(
-      succeeded(transitionNetwork(active, { type: "connect", target: managedSandboxTarget })).status,
+    expect(succeeded(transitionNetwork(active, { type: "connect", target: managedSandboxTarget })).status).toBe(
       "active",
     );
-    assert.equal(succeeded(transitionNetwork(active, { type: "connect", target: proxyTarget })).status, "active");
-    assert.equal(
+    expect(succeeded(transitionNetwork(active, { type: "connect", target: proxyTarget })).status).toBe("active");
+    expect(
       succeeded(transitionNetwork(active, { type: "disconnect", target: managedSandboxTarget, force: false })).status,
-      "active",
-    );
-    assert.equal(
-      succeeded(transitionNetwork(active, { type: "disconnect", target: proxyTarget, force: true })).status,
+    ).toBe("active");
+    expect(succeeded(transitionNetwork(active, { type: "disconnect", target: proxyTarget, force: true })).status).toBe(
       "active",
     );
 
     const removing = succeeded(transitionNetwork(active, { type: "remove", force: false }));
-    assert.equal(removing.status, "removing");
+    expect(removing.status).toBe("removing");
 
     const removed = succeeded(transitionNetwork(removing, { type: "removed" }));
-    assert.equal(removed.status, "removed");
+    expect(removed.status).toBe("removed");
   });
 
   // Why: a network must retain its scope and enforce full target ownership and configured sandbox proxy checks on both connect and disconnect.
@@ -220,25 +216,21 @@ describe("transitionNetwork", () => {
     };
 
     for (const forbidden of [projASandbox, projBSandbox, projBResource, proxyTarget]) {
-      assert.equal(
-        failed(transitionNetwork(resActive, { type: "connect", target: forbidden })).kind,
+      expect(failed(transitionNetwork(resActive, { type: "connect", target: forbidden })).kind).toBe(
         "policy_violation",
       );
-      assert.equal(
-        failed(transitionNetwork(resActive, { type: "disconnect", target: forbidden, force: true })).kind,
+      expect(failed(transitionNetwork(resActive, { type: "disconnect", target: forbidden, force: true })).kind).toBe(
         "policy_violation",
       );
     }
-    assert.equal(succeeded(transitionNetwork(resActive, { type: "connect", target: projAResource })).status, "active");
-    assert.equal(
+    expect(succeeded(transitionNetwork(resActive, { type: "connect", target: projAResource })).status).toBe("active");
+    expect(
       succeeded(transitionNetwork(resActive, { type: "disconnect", target: projAResource, force: false })).status,
-      "active",
-    );
+    ).toBe("active");
 
     // Sandbox network without configured proxy rejects any proxy; with configured proxy rejects a different proxy ID or mismatched run.
     const sbxNoProxy = createActiveSandboxNetwork();
-    assert.equal(
-      failed(transitionNetwork(sbxNoProxy, { type: "connect", target: proxyTarget })).kind,
+    expect(failed(transitionNetwork(sbxNoProxy, { type: "connect", target: proxyTarget })).kind).toBe(
       "policy_violation",
     );
 
@@ -249,25 +241,21 @@ describe("transitionNetwork", () => {
       containerId: "ctr-other-run",
       scope: { kind: "sandbox", projectId: "proj-1", runId: "run-2", assignmentId: "asgn-1" },
     };
-    assert.equal(
-      failed(transitionNetwork(sbxWithProxy, { type: "connect", target: wrongProxy })).kind,
+    expect(failed(transitionNetwork(sbxWithProxy, { type: "connect", target: wrongProxy })).kind).toBe(
       "policy_violation",
     );
-    assert.equal(
-      failed(transitionNetwork(sbxWithProxy, { type: "disconnect", target: wrongProxy, force: false })).kind,
+    expect(failed(transitionNetwork(sbxWithProxy, { type: "disconnect", target: wrongProxy, force: false })).kind).toBe(
       "policy_violation",
     );
-    assert.equal(
-      failed(transitionNetwork(sbxWithProxy, { type: "connect", target: otherRunSandbox })).kind,
+    expect(failed(transitionNetwork(sbxWithProxy, { type: "connect", target: otherRunSandbox })).kind).toBe(
       "policy_violation",
     );
-    assert.equal(
+    expect(
       failed(transitionNetwork(sbxWithProxy, { type: "disconnect", target: otherRunSandbox, force: false })).kind,
-      "policy_violation",
-    );
+    ).toBe("policy_violation");
 
     // Configuring a proxy on a resource network is rejected at creation.
-    assert.equal(
+    expect(
       failed(
         transitionNetwork(absentNetwork, {
           type: "create",
@@ -275,8 +263,7 @@ describe("transitionNetwork", () => {
           proxyContainerId: "ctr-proxy",
         }),
       ).kind,
-      "policy_violation",
-    );
+    ).toBe("policy_violation");
   });
 
   // Why: transport timeouts and resets must transition to uncertain (never failed), definitive errors must transition to failed, and contradictory flags must be refused.
@@ -286,51 +273,44 @@ describe("transitionNetwork", () => {
     const removing = succeeded(transitionNetwork(active, { type: "remove", force: false }));
 
     for (const inFlight of [creating, removing]) {
-      assert.equal(succeeded(transitionNetwork(inFlight, { type: "fail", error: timeoutError })).status, "uncertain");
-      assert.equal(
-        succeeded(transitionNetwork(inFlight, { type: "fail", error: resetError, uncertain: true })).status,
+      expect(succeeded(transitionNetwork(inFlight, { type: "fail", error: timeoutError })).status).toBe("uncertain");
+      expect(succeeded(transitionNetwork(inFlight, { type: "fail", error: resetError, uncertain: true })).status).toBe(
         "uncertain",
       );
-      assert.equal(succeeded(transitionNetwork(inFlight, { type: "fail", error: ioServerError })).status, "failed");
-      assert.equal(
+      expect(succeeded(transitionNetwork(inFlight, { type: "fail", error: ioServerError })).status).toBe("failed");
+      expect(
         succeeded(transitionNetwork(inFlight, { type: "fail", error: ioServerError, uncertain: false })).status,
-        "failed",
-      );
-      assert.equal(
-        failed(transitionNetwork(inFlight, { type: "fail", error: timeoutError, uncertain: false })).kind,
+      ).toBe("failed");
+      expect(failed(transitionNetwork(inFlight, { type: "fail", error: timeoutError, uncertain: false })).kind).toBe(
         "invalid_spec",
       );
-      assert.equal(
-        failed(transitionNetwork(inFlight, { type: "fail", error: resetError, uncertain: false })).kind,
+      expect(failed(transitionNetwork(inFlight, { type: "fail", error: resetError, uncertain: false })).kind).toBe(
         "invalid_spec",
       );
-      assert.equal(
-        failed(transitionNetwork(inFlight, { type: "fail", error: ioServerError, uncertain: true })).kind,
+      expect(failed(transitionNetwork(inFlight, { type: "fail", error: ioServerError, uncertain: true })).kind).toBe(
         "invalid_spec",
       );
     }
 
     const uncertain = succeeded(transitionNetwork(creating, { type: "fail", error: timeoutError }));
-    assert.equal(succeeded(transitionNetwork(uncertain, { type: "reconcile", observed: "absent" })).status, "absent");
-    assert.equal(succeeded(transitionNetwork(uncertain, { type: "reconcile", observed: "failed" })).status, "failed");
-    assert.equal(
+    expect(succeeded(transitionNetwork(uncertain, { type: "reconcile", observed: "absent" })).status).toBe("absent");
+    expect(succeeded(transitionNetwork(uncertain, { type: "reconcile", observed: "failed" })).status).toBe("failed");
+    expect(
       succeeded(transitionNetwork(uncertain, { type: "reconcile", observed: "active", handle: sandboxNetworkHandle }))
         .status,
-      "active",
-    );
-    assert.equal(
+    ).toBe("active");
+    expect(
       failed(transitionNetwork(uncertain, { type: "reconcile", observed: "active", handle: resourceNetworkHandle }))
         .kind,
-      "policy_violation",
-    );
+    ).toBe("policy_violation");
   });
 
   // Why: removing an absent or already-removed network reports not_found to cleanup callers, while every unlisted state/event pair fails closed as invalid_state.
   test("returns not_found when removing absent or removed, and invalid_state on unlisted transitions", () => {
     for (const gone of [absentNetwork, removedNetwork]) {
       const error = failed(transitionNetwork(gone, { type: "remove", force: true }));
-      assert.equal(error.kind, "not_found");
-      if (error.kind === "not_found") assert.equal(error.resource, "network");
+      expect(error.kind).toBe("not_found");
+      if (error.kind === "not_found") expect(error.resource).toBe("network");
     }
 
     const creating = succeeded(transitionNetwork(absentNetwork, { type: "create", spec: sandboxNetworkSpec }));
@@ -351,8 +331,8 @@ describe("transitionNetwork", () => {
     ];
     for (const [state, event] of unlisted) {
       const error = failed(transitionNetwork(state, event));
-      assert.equal(error.kind, "invalid_state", `${state.status} + ${event.type}`);
-      if (error.kind === "invalid_state") assert.equal(error.actual, state.status);
+      expect(error.kind, `${state.status} + ${event.type}`).toBe("invalid_state");
+      if (error.kind === "invalid_state") expect(error.actual).toBe(state.status);
     }
   });
 
@@ -360,47 +340,42 @@ describe("transitionNetwork", () => {
   test("rejects unsafe identifiers, empty IDs and malformed force values with invalid_spec", () => {
     const unsafeIds = ["", "../escape", "a/b", ".hidden", "-dash", `a\0b`, "x".repeat(129)];
     for (const bad of unsafeIds) {
-      assert.equal(SAFE_ID.test(bad), false, bad);
-      assert.equal(
+      expect(SAFE_ID.test(bad), bad).toBe(false);
+      expect(
         failed(
           transitionNetwork(absentNetwork, {
             type: "create",
             spec: { operationId: bad, scope: sandboxNetworkSpec.scope },
           }),
         ).kind,
-        "invalid_spec",
-      );
-      assert.equal(
+      ).toBe("invalid_spec");
+      expect(
         failed(
           transitionNetwork(absentNetwork, {
             type: "create",
             spec: { operationId: "op-1", scope: { kind: "resource-network", projectId: bad } },
           }),
         ).kind,
-        "invalid_spec",
-      );
-      assert.equal(
+      ).toBe("invalid_spec");
+      expect(
         failed(
           transitionNetwork(absentNetwork, {
             type: "create",
             spec: { operationId: "op-1", scope: { kind: "sandbox-network", projectId: "proj-1", runId: bad } },
           }),
         ).kind,
-        "invalid_spec",
-      );
+      ).toBe("invalid_spec");
     }
 
     const creating = succeeded(transitionNetwork(absentNetwork, { type: "create", spec: sandboxNetworkSpec }));
     const active = createActiveSandboxNetwork("ctr-proxy");
-    assert.equal(
+    expect(
       failed(transitionNetwork(creating, { type: "created", handle: { ...sandboxNetworkHandle, id: "   " } })).kind,
-      "invalid_spec",
-    );
-    assert.equal(
+    ).toBe("invalid_spec");
+    expect(
       failed(transitionNetwork(active, { type: "connect", target: { role: "proxy", containerId: "" } })).kind,
-      "invalid_spec",
-    );
-    assert.equal(
+    ).toBe("invalid_spec");
+    expect(
       failed(
         transitionNetwork(active, {
           type: "disconnect",
@@ -412,21 +387,18 @@ describe("transitionNetwork", () => {
           force: false,
         }),
       ).kind,
-      "invalid_spec",
-    );
-    assert.equal(
+    ).toBe("invalid_spec");
+    expect(
       failed(transitionNetwork(active, asRuntimeInput<NetworkEvent>({ type: "remove", force: "false" }))).kind,
-      "invalid_spec",
-    );
-    assert.equal(
+    ).toBe("invalid_spec");
+    expect(
       failed(
         transitionNetwork(
           active,
           asRuntimeInput<NetworkEvent>({ type: "disconnect", target: managedSandboxTarget, force: "false" }),
         ),
       ).kind,
-      "invalid_spec",
-    );
+    ).toBe("invalid_spec");
   });
 
   // Why: a failed network removal must never orphan an existing network; network_in_use restores active so callers can disconnect and retry, and failed/uncertain states with a handle retain ownership for retry and reconciliation.
@@ -438,46 +410,39 @@ describe("transitionNetwork", () => {
     const restored = succeeded(
       transitionNetwork(removing, { type: "fail", error: { kind: "network_in_use", id: sandboxNetworkHandle.id } }),
     );
-    assert.equal(restored.status, "active");
-    assert.equal(
+    expect(restored.status).toBe("active");
+    expect(
       succeeded(transitionNetwork(restored, { type: "disconnect", target: proxyTarget, force: false })).status,
-      "active",
-    );
-    assert.equal(succeeded(transitionNetwork(restored, { type: "remove", force: false })).status, "removing");
+    ).toBe("active");
+    expect(succeeded(transitionNetwork(restored, { type: "remove", force: false })).status).toBe("removing");
 
     // Other definitive removal failures retain handle and allow retry removal and reconciliation.
     const failedOwned = succeeded(transitionNetwork(removing, { type: "fail", error: ioServerError }));
-    assert.equal(failedOwned.status, "failed");
+    expect(failedOwned.status).toBe("failed");
     if (failedOwned.status === "failed") {
-      assert.deepEqual(failedOwned.handle, sandboxNetworkHandle);
+      expect(failedOwned.handle).toStrictEqual(sandboxNetworkHandle);
     }
-    assert.equal(succeeded(transitionNetwork(failedOwned, { type: "remove", force: true })).status, "removing");
-    assert.equal(
+    expect(succeeded(transitionNetwork(failedOwned, { type: "remove", force: true })).status).toBe("removing");
+    expect(
       succeeded(transitionNetwork(failedOwned, { type: "reconcile", observed: "active", handle: sandboxNetworkHandle }))
         .status,
-      "active",
-    );
-    assert.equal(
-      succeeded(transitionNetwork(failedOwned, { type: "reconcile", observed: "absent" })).status,
-      "removed",
-    );
+    ).toBe("active");
+    expect(succeeded(transitionNetwork(failedOwned, { type: "reconcile", observed: "absent" })).status).toBe("removed");
 
     // Removal timeout -> uncertain -> reconcile(failed) retains the verified handle for retry and reconciliation.
     const uncertainOwned = succeeded(transitionNetwork(removing, { type: "fail", error: timeoutError }));
     const reconciledFailed = succeeded(transitionNetwork(uncertainOwned, { type: "reconcile", observed: "failed" }));
-    assert.equal(reconciledFailed.status, "failed");
+    expect(reconciledFailed.status).toBe("failed");
     if (reconciledFailed.status === "failed") {
-      assert.deepEqual(reconciledFailed.handle, sandboxNetworkHandle);
+      expect(reconciledFailed.handle).toStrictEqual(sandboxNetworkHandle);
     }
-    assert.equal(succeeded(transitionNetwork(reconciledFailed, { type: "remove", force: true })).status, "removing");
-    assert.equal(
+    expect(succeeded(transitionNetwork(reconciledFailed, { type: "remove", force: true })).status).toBe("removing");
+    expect(
       succeeded(
         transitionNetwork(reconciledFailed, { type: "reconcile", observed: "active", handle: sandboxNetworkHandle }),
       ).status,
-      "active",
-    );
-    assert.equal(
-      succeeded(transitionNetwork(uncertainOwned, { type: "reconcile", observed: "absent" })).status,
+    ).toBe("active");
+    expect(succeeded(transitionNetwork(uncertainOwned, { type: "reconcile", observed: "absent" })).status).toBe(
       "removed",
     );
   });
@@ -486,40 +451,38 @@ describe("transitionNetwork", () => {
 describe("transitionContainer", () => {
   // Why: callers drive sandboxes and resources from creation through startup, exec, wait, stop and removal; idempotent stop on created/exited and wait on exited must preserve state.
   test("advances sandbox and resource lifecycles and keeps idempotent stop and wait transitions", () => {
-    assert.equal(
+    expect(
       succeeded(transitionContainer(absentContainer, { type: "create_resource", spec: baseResourceSpec })).status,
-      "creating",
-    );
+    ).toBe("creating");
 
     const creating = succeeded(transitionContainer(absentContainer, { type: "create_sandbox", spec: baseSandboxSpec }));
-    assert.equal(creating.status, "creating");
+    expect(creating.status).toBe("creating");
 
     const created = succeeded(transitionContainer(creating, { type: "created", handle: sandboxHandle }));
-    assert.equal(created.status, "created");
-    assert.equal(succeeded(transitionContainer(created, { type: "stop", timeoutMs: 5000 })).status, "created");
+    expect(created.status).toBe("created");
+    expect(succeeded(transitionContainer(created, { type: "stop", timeoutMs: 5000 })).status).toBe("created");
 
     const starting = succeeded(transitionContainer(created, { type: "start" }));
-    assert.equal(starting.status, "starting");
+    expect(starting.status).toBe("starting");
 
     const running = succeeded(transitionContainer(starting, { type: "started" }));
-    assert.equal(running.status, "running");
-    assert.equal(
-      succeeded(transitionContainer(running, { type: "exec", cmd: { argv: ["node", "--version"] } })).status,
+    expect(running.status).toBe("running");
+    expect(succeeded(transitionContainer(running, { type: "exec", cmd: { argv: ["node", "--version"] } })).status).toBe(
       "running",
     );
-    assert.equal(succeeded(transitionContainer(running, { type: "wait" })).status, "running");
+    expect(succeeded(transitionContainer(running, { type: "wait" })).status).toBe("running");
 
     const stopping = succeeded(transitionContainer(running, { type: "stop", timeoutMs: 5000 }));
-    assert.equal(stopping.status, "stopping");
+    expect(stopping.status).toBe("stopping");
 
     const exited = succeeded(transitionContainer(stopping, { type: "exited", exit: normalExit }));
-    assert.equal(exited.status, "exited");
-    assert.equal(succeeded(transitionContainer(exited, { type: "wait" })).status, "exited");
-    assert.equal(succeeded(transitionContainer(exited, { type: "stop", timeoutMs: 0 })).status, "exited");
+    expect(exited.status).toBe("exited");
+    expect(succeeded(transitionContainer(exited, { type: "wait" })).status).toBe("exited");
+    expect(succeeded(transitionContainer(exited, { type: "stop", timeoutMs: 0 })).status).toBe("exited");
 
     const removing = succeeded(transitionContainer(exited, { type: "remove", force: false }));
-    assert.equal(removing.status, "removing");
-    assert.equal(succeeded(transitionContainer(removing, { type: "removed" })).status, "removed");
+    expect(removing.status).toBe("removing");
+    expect(succeeded(transitionContainer(removing, { type: "removed" })).status).toBe("removed");
   });
 
   // Why: a process exiting before readiness, exiting spontaneously, or cancelling a sandbox exec reaches exited, whereas a cleanly exited confirm_only exec on a resource keeps the container running.
@@ -531,8 +494,8 @@ describe("transitionContainer", () => {
     const startingSbx = succeeded(transitionContainer(createdSbx, { type: "start" }));
     const runningSbx = succeeded(transitionContainer(startingSbx, { type: "started" }));
 
-    assert.equal(succeeded(transitionContainer(startingSbx, { type: "exited", exit: killedExit })).status, "exited");
-    assert.equal(succeeded(transitionContainer(runningSbx, { type: "exited", exit: killedExit })).status, "exited");
+    expect(succeeded(transitionContainer(startingSbx, { type: "exited", exit: killedExit })).status).toBe("exited");
+    expect(succeeded(transitionContainer(runningSbx, { type: "exited", exit: killedExit })).status).toBe("exited");
 
     // Sandbox cancel_exec always escalates to stopping even when confirm_only and exited_naturally are passed.
     const stoppingSbx = succeeded(
@@ -543,8 +506,8 @@ describe("transitionContainer", () => {
         outcome: "exited_naturally",
       }),
     );
-    assert.equal(stoppingSbx.status, "stopping");
-    assert.equal(succeeded(transitionContainer(stoppingSbx, { type: "exited", exit: killedExit })).status, "exited");
+    expect(stoppingSbx.status).toBe("stopping");
+    expect(succeeded(transitionContainer(stoppingSbx, { type: "exited", exit: killedExit })).status).toBe("exited");
 
     // Resource cancel_exec stays running when confirm_only exec exits naturally, allowing subsequent execs; otherwise stops.
     const runningRes = createRunningResource();
@@ -556,12 +519,11 @@ describe("transitionContainer", () => {
         outcome: "exited_naturally",
       }),
     );
-    assert.equal(stillRunning.status, "running");
-    assert.equal(
-      succeeded(transitionContainer(stillRunning, { type: "exec", cmd: { argv: ["pg_isready"] } })).status,
+    expect(stillRunning.status).toBe("running");
+    expect(succeeded(transitionContainer(stillRunning, { type: "exec", cmd: { argv: ["pg_isready"] } })).status).toBe(
       "running",
     );
-    assert.equal(
+    expect(
       succeeded(
         transitionContainer(runningRes, {
           type: "cancel_exec",
@@ -570,10 +532,8 @@ describe("transitionContainer", () => {
           outcome: "stop_container",
         }),
       ).status,
-      "stopping",
-    );
-    assert.equal(
-      succeeded(transitionContainer(runningRes, { type: "cancel_exec", execId: "exec-res-3" })).status,
+    ).toBe("stopping");
+    expect(succeeded(transitionContainer(runningRes, { type: "cancel_exec", execId: "exec-res-3" })).status).toBe(
       "stopping",
     );
   });
@@ -596,54 +556,43 @@ describe("transitionContainer", () => {
     const uncertainOwned = succeeded(transitionContainer(starting, { type: "fail", error: timeoutError }));
 
     for (const quiet of [created, exited, failedOwned]) {
-      assert.equal(
-        succeeded(transitionContainer(quiet, { type: "remove", force: false })).status,
+      expect(succeeded(transitionContainer(quiet, { type: "remove", force: false })).status, quiet.status).toBe(
         "removing",
-        quiet.status,
       );
     }
     for (const liveOrUnknown of [running, stopping, uncertainOwned]) {
-      assert.equal(
+      expect(
         failed(transitionContainer(liveOrUnknown, { type: "remove", force: false })).kind,
-        "invalid_state",
         liveOrUnknown.status,
-      );
+      ).toBe("invalid_state");
     }
     for (const forceRemovable of [running, stopping, created, exited, failedOwned, uncertainOwned]) {
-      assert.equal(
+      expect(
         succeeded(transitionContainer(forceRemovable, { type: "remove", force: true })).status,
-        "removing",
         forceRemovable.status,
-      );
+      ).toBe("removing");
     }
 
     // Create name conflict -> failed (no handle) refuses both unforced and forced removal.
     const conflictFailed = succeeded(
       transitionContainer(creating, { type: "fail", error: conflictError, uncertain: false }),
     );
-    assert.equal(conflictFailed.status, "failed");
-    assert.equal(
-      failed(transitionContainer(conflictFailed, { type: "remove", force: false })).kind,
-      "policy_violation",
-    );
-    assert.equal(failed(transitionContainer(conflictFailed, { type: "remove", force: true })).kind, "policy_violation");
+    expect(conflictFailed.status).toBe("failed");
+    expect(failed(transitionContainer(conflictFailed, { type: "remove", force: false })).kind).toBe("policy_violation");
+    expect(failed(transitionContainer(conflictFailed, { type: "remove", force: true })).kind).toBe("policy_violation");
 
     // Create timeout -> uncertain (no handle) refuses forced removal until reconcile supplies a verified owned handle.
     const createUncertain = succeeded(transitionContainer(creating, { type: "fail", error: timeoutError }));
-    assert.equal(createUncertain.status, "uncertain");
-    assert.equal(
-      failed(transitionContainer(createUncertain, { type: "remove", force: true })).kind,
-      "policy_violation",
-    );
+    expect(createUncertain.status).toBe("uncertain");
+    expect(failed(transitionContainer(createUncertain, { type: "remove", force: true })).kind).toBe("policy_violation");
     const reconciled = succeeded(
       transitionContainer(createUncertain, { type: "reconcile", observed: "created", handle: sandboxHandle }),
     );
-    assert.equal(succeeded(transitionContainer(reconciled, { type: "remove", force: false })).status, "removing");
+    expect(succeeded(transitionContainer(reconciled, { type: "remove", force: false })).status).toBe("removing");
 
     // Mismatched handle on remove is refused with policy_violation.
     const wrongHandle: ContainerHandle = { ...sandboxHandle, id: "ctr-foreign" };
-    assert.equal(
-      failed(transitionContainer(created, { type: "remove", force: false, handle: wrongHandle })).kind,
+    expect(failed(transitionContainer(created, { type: "remove", force: false, handle: wrongHandle })).kind).toBe(
       "policy_violation",
     );
   });
@@ -654,10 +603,10 @@ describe("transitionContainer", () => {
     const validating: ContainerState = {
       status: "validating",
       operationId: baseSandboxSpec.operationId,
-      context: creating.status === "creating" ? creating.context : assert.fail("expected creating"),
+      context: creating.status === "creating" ? creating.context : expect.unreachable("expected creating"),
     };
     const created = succeeded(transitionContainer(validating, { type: "created", handle: sandboxHandle }));
-    assert.equal(created.status, "created");
+    expect(created.status).toBe("created");
 
     const starting = succeeded(transitionContainer(created, { type: "start" }));
     const running = succeeded(transitionContainer(starting, { type: "started" }));
@@ -665,46 +614,39 @@ describe("transitionContainer", () => {
     const removing = succeeded(transitionContainer(created, { type: "remove", force: false }));
 
     for (const inFlight of [validating, creating, starting, stopping, removing]) {
-      assert.equal(
+      expect(
         succeeded(transitionContainer(inFlight, { type: "fail", error: timeoutError })).status,
-        "uncertain",
         inFlight.status,
-      );
-      assert.equal(
+      ).toBe("uncertain");
+      expect(
         succeeded(transitionContainer(inFlight, { type: "fail", error: resetError, uncertain: true })).status,
-        "uncertain",
         inFlight.status,
-      );
-      assert.equal(
+      ).toBe("uncertain");
+      expect(
         succeeded(transitionContainer(inFlight, { type: "fail", error: ioServerError, uncertain: false })).status,
-        "failed",
         inFlight.status,
-      );
-      assert.equal(
+      ).toBe("failed");
+      expect(
         failed(transitionContainer(inFlight, { type: "fail", error: timeoutError, uncertain: false })).kind,
-        "invalid_spec",
         inFlight.status,
-      );
-      assert.equal(
+      ).toBe("invalid_spec");
+      expect(
         failed(transitionContainer(inFlight, { type: "fail", error: resetError, uncertain: false })).kind,
-        "invalid_spec",
         inFlight.status,
-      );
-      assert.equal(
+      ).toBe("invalid_spec");
+      expect(
         failed(transitionContainer(inFlight, { type: "fail", error: conflictError, uncertain: true })).kind,
-        "invalid_spec",
         inFlight.status,
-      );
+      ).toBe("invalid_spec");
     }
 
     const uncertain = succeeded(transitionContainer(creating, { type: "fail", error: timeoutError }));
-    assert.equal(succeeded(transitionContainer(uncertain, { type: "reconcile", observed: "absent" })).status, "absent");
-    assert.equal(succeeded(transitionContainer(uncertain, { type: "reconcile", observed: "failed" })).status, "failed");
+    expect(succeeded(transitionContainer(uncertain, { type: "reconcile", observed: "absent" })).status).toBe("absent");
+    expect(succeeded(transitionContainer(uncertain, { type: "reconcile", observed: "failed" })).status).toBe("failed");
     for (const observed of ["created", "running"] as const) {
-      assert.equal(
+      expect(
         succeeded(transitionContainer(uncertain, { type: "reconcile", observed, handle: sandboxHandle })).status,
-        observed,
-      );
+      ).toBe(observed);
     }
     const reconciledExited = succeeded(
       transitionContainer(uncertain, {
@@ -714,20 +656,19 @@ describe("transitionContainer", () => {
         exit: normalExit,
       }),
     );
-    assert.equal(reconciledExited.status, "exited");
+    expect(reconciledExited.status).toBe("exited");
     if (reconciledExited.status === "exited") {
-      assert.deepEqual(reconciledExited.exit, normalExit);
+      expect(reconciledExited.exit).toStrictEqual(normalExit);
     }
-    assert.equal(
+    expect(
       failed(
         transitionContainer(
           uncertain,
           asRuntimeInput<ContainerEvent>({ type: "reconcile", observed: "exited", handle: sandboxHandle }),
         ),
       ).kind,
-      "invalid_spec",
-    );
-    assert.equal(
+    ).toBe("invalid_spec");
+    expect(
       failed(
         transitionContainer(
           uncertain,
@@ -739,36 +680,32 @@ describe("transitionContainer", () => {
           }),
         ),
       ).kind,
-      "invalid_spec",
-    );
+    ).toBe("invalid_spec");
     const uncertainStarting = succeeded(transitionContainer(starting, { type: "fail", error: timeoutError }));
-    assert.equal(
+    expect(
       failed(
         transitionContainer(
           uncertainStarting,
           asRuntimeInput<ContainerEvent>({ type: "reconcile", observed: "exited", handle: sandboxHandle }),
         ),
       ).kind,
-      "invalid_spec",
-    );
-    assert.equal(
+    ).toBe("invalid_spec");
+    expect(
       failed(
         transitionContainer(
           asRuntimeInput<ContainerState>({
             status: "exited",
             operationId: baseSandboxSpec.operationId,
-            context: creating.status === "creating" ? creating.context : assert.fail("expected creating"),
+            context: creating.status === "creating" ? creating.context : expect.unreachable("expected creating"),
             handle: sandboxHandle,
           }),
           { type: "remove", force: false },
         ),
       ).kind,
-      "invalid_spec",
-    );
-    assert.equal(
+    ).toBe("invalid_spec");
+    expect(
       failed(transitionContainer(uncertain, { type: "reconcile", observed: "created", handle: resourceHandle })).kind,
-      "policy_violation",
-    );
+    ).toBe("policy_violation");
   });
 
   // Why: out-of-order events such as exec on non-running containers, start after running, reconcile outside uncertain, or operations on removed containers must fail closed as invalid_state.
@@ -802,11 +739,10 @@ describe("transitionContainer", () => {
     ];
     for (const [state, event] of unlisted) {
       const error = failed(transitionContainer(state, event));
-      assert.equal(error.kind, "invalid_state", `${state.status} + ${event.type}`);
+      expect(error.kind, `${state.status} + ${event.type}`).toBe("invalid_state");
       if (error.kind === "invalid_state") {
-        assert.equal(error.actual, state.status);
-        assert.match(
-          error.expected,
+        expect(error.actual).toBe(state.status);
+        expect(error.expected).toMatch(
           /^(absent|validating|creating|created|starting|running|stopping|exited|removing|uncertain)/,
         );
       }
@@ -826,9 +762,9 @@ describe("transitionContainer", () => {
     ]) {
       const env = { [name]: "placeholder" };
       const create: ContainerEvent = { type: "create_sandbox", spec: { ...baseSandboxSpec, env } };
-      assert.equal(failed(transitionContainer(absentContainer, create)).kind, "policy_violation", name);
+      expect(failed(transitionContainer(absentContainer, create)).kind, name).toBe("policy_violation");
       const exec: ContainerEvent = { type: "exec", cmd: { argv: ["node", "-v"], env } };
-      assert.equal(failed(transitionContainer(runningSandbox, exec)).kind, "policy_violation", name);
+      expect(failed(transitionContainer(runningSandbox, exec)).kind, name).toBe("policy_violation");
     }
     for (const change of [
       { authMode: "native_isolated" },
@@ -838,33 +774,30 @@ describe("transitionContainer", () => {
       { profileClass: "sandbox-agy", provider: "agy" },
     ]) {
       const spec = asRuntimeInput<SandboxCreateSpec>({ ...baseSandboxSpec, ...change });
-      assert.equal(
+      expect(
         failed(transitionContainer(absentContainer, { type: "create_sandbox", spec })).kind,
-        "invalid_spec",
         JSON.stringify(change),
-      );
+      ).toBe("invalid_spec");
     }
 
-    assert.equal(
+    expect(
       failed(
         transitionContainer(absentContainer, {
           type: "create_sandbox",
           spec: { ...baseSandboxSpec, env: { NODE_EXTRA_CA_CERTS: "/etc/factory/ca/bundle.pem" } },
         }),
       ).kind,
-      "policy_violation",
-    );
+    ).toBe("policy_violation");
     // Resource exec allows non-sandbox env keys per port contract.
     const runningResource = createRunningResource();
-    assert.equal(
+    expect(
       succeeded(
         transitionContainer(runningResource, {
           type: "exec",
           cmd: { argv: ["psql"], env: { PGDATABASE: "app" } },
         }),
       ).status,
-      "running",
-    );
+    ).toBe("running");
 
     // Closed spec validation rejects structurally assignable excess fields on sandbox, resource and exec specs.
     const openSandbox = {
@@ -873,17 +806,15 @@ describe("transitionContainer", () => {
       mounts: [{ source: "/", target: "/host" }],
       labels: { "factory.secret": "leak" },
     };
-    assert.equal(
-      failed(transitionContainer(absentContainer, { type: "create_sandbox", spec: openSandbox })).kind,
+    expect(failed(transitionContainer(absentContainer, { type: "create_sandbox", spec: openSandbox })).kind).toBe(
       "invalid_spec",
     );
     const openExec = { argv: ["node", "-v"], privileged: true };
-    assert.equal(failed(transitionContainer(runningSandbox, { type: "exec", cmd: openExec })).kind, "invalid_spec");
+    expect(failed(transitionContainer(runningSandbox, { type: "exec", cmd: openExec })).kind).toBe("invalid_spec");
 
     // Unpinned tags fail closed by default and pass only under explicit local_dev image trust.
     const unpinnedSandbox: SandboxCreateSpec = { ...baseSandboxSpec, image: "img:latest" };
-    assert.equal(
-      failed(transitionContainer(absentContainer, { type: "create_sandbox", spec: unpinnedSandbox })).kind,
+    expect(failed(transitionContainer(absentContainer, { type: "create_sandbox", spec: unpinnedSandbox })).kind).toBe(
       "policy_violation",
     );
     const localDevPolicy = {
@@ -892,7 +823,7 @@ describe("transitionContainer", () => {
         "sandbox-base": { tag: "sandbox-base:dev", expectedImageId: `sha256:${SHA256_A}` },
       },
     } satisfies ImageClassPolicy;
-    assert.equal(
+    expect(
       succeeded(
         transitionContainer(absentContainer, {
           type: "create_sandbox",
@@ -900,9 +831,8 @@ describe("transitionContainer", () => {
           imagePolicy: localDevPolicy,
         }),
       ).status,
-      "creating",
-    );
-    assert.equal(
+    ).toBe("creating");
+    expect(
       failed(
         transitionContainer(absentContainer, {
           type: "create_sandbox",
@@ -910,15 +840,14 @@ describe("transitionContainer", () => {
           imagePolicy: localDevPolicy,
         }),
       ).kind,
-      "policy_violation",
-    );
+    ).toBe("policy_violation");
     const manifestPolicy = {
       mode: "manifest",
       approvedDigests: {
         "sandbox-base": [`sandbox-base@sha256:${SHA256_A}`],
       },
     } satisfies ImageClassPolicy;
-    assert.equal(
+    expect(
       succeeded(
         transitionContainer(absentContainer, {
           type: "create_sandbox",
@@ -926,9 +855,8 @@ describe("transitionContainer", () => {
           imagePolicy: manifestPolicy,
         }),
       ).status,
-      "creating",
-    );
-    assert.equal(
+    ).toBe("creating");
+    expect(
       failed(
         transitionContainer(absentContainer, {
           type: "create_sandbox",
@@ -936,8 +864,7 @@ describe("transitionContainer", () => {
           imagePolicy: manifestPolicy,
         }),
       ).kind,
-      "policy_violation",
-    );
+    ).toBe("policy_violation");
 
     // The imagePolicy refuses unknown fields and trust for any other image.
     const dirtyLocalDevPolicy = asRuntimeInput<ImageClassPolicy>({
@@ -946,7 +873,7 @@ describe("transitionContainer", () => {
         "sandbox-base": { ...localDevPolicy.localTrustedImages["sandbox-base"], privileged: true },
       },
     });
-    assert.equal(
+    expect(
       failed(
         transitionContainer(absentContainer, {
           type: "create_sandbox",
@@ -954,8 +881,7 @@ describe("transitionContainer", () => {
           imagePolicy: dirtyLocalDevPolicy,
         }),
       ).kind,
-      "invalid_spec",
-    );
+    ).toBe("invalid_spec");
     const otherClassPolicy = asRuntimeInput<ImageClassPolicy>({
       mode: "local_dev",
       localTrustedImages: {
@@ -963,7 +889,7 @@ describe("transitionContainer", () => {
         "sandbox-claude": { tag: "sandbox-claude:dev" },
       },
     });
-    assert.equal(
+    expect(
       failed(
         transitionContainer(absentContainer, {
           type: "create_sandbox",
@@ -971,8 +897,7 @@ describe("transitionContainer", () => {
           imagePolicy: otherClassPolicy,
         }),
       ).kind,
-      "invalid_spec",
-    );
+    ).toBe("invalid_spec");
     const dirtyManifestPolicy = asRuntimeInput<ImageClassPolicy>({
       mode: "manifest",
       approvedDigests: {
@@ -980,7 +905,7 @@ describe("transitionContainer", () => {
         "sandbox-codex": [{ token: "x" }],
       },
     });
-    assert.equal(
+    expect(
       failed(
         transitionContainer(absentContainer, {
           type: "create_sandbox",
@@ -988,20 +913,18 @@ describe("transitionContainer", () => {
           imagePolicy: dirtyManifestPolicy,
         }),
       ).kind,
-      "invalid_spec",
-    );
+    ).toBe("invalid_spec");
 
     // Host network mode and *.sock mounts on resource containers are policy violations.
-    assert.equal(
+    expect(
       failed(
         transitionContainer(absentContainer, {
           type: "create_resource",
           spec: { ...baseResourceSpec, networkId: "host" },
         }),
       ).kind,
-      "policy_violation",
-    );
-    assert.equal(
+    ).toBe("policy_violation");
+    expect(
       failed(
         transitionContainer(absentContainer, {
           type: "create_resource",
@@ -1011,29 +934,26 @@ describe("transitionContainer", () => {
           },
         }),
       ).kind,
-      "policy_violation",
-    );
+    ).toBe("policy_violation");
 
     // Pure invalid_spec checks across create_sandbox, create_resource, created, exec, cancel_exec, stop, remove and exited.
-    assert.equal(
+    expect(
       failed(
         transitionContainer(absentContainer, {
           type: "create_sandbox",
           spec: { ...baseSandboxSpec, operationId: "../bad" },
         }),
       ).kind,
-      "invalid_spec",
-    );
-    assert.equal(
+    ).toBe("invalid_spec");
+    expect(
       failed(
         transitionContainer(absentContainer, {
           type: "create_sandbox",
           spec: { ...baseSandboxSpec, limits: { pids: 0 } },
         }),
       ).kind,
-      "invalid_spec",
-    );
-    assert.equal(
+    ).toBe("invalid_spec");
+    expect(
       failed(
         transitionContainer(absentContainer, {
           type: "create_resource",
@@ -1043,9 +963,8 @@ describe("transitionContainer", () => {
           },
         }),
       ).kind,
-      "invalid_spec",
-    );
-    assert.equal(
+    ).toBe("invalid_spec");
+    expect(
       failed(
         transitionContainer(absentContainer, {
           type: "create_resource",
@@ -1055,34 +974,31 @@ describe("transitionContainer", () => {
           },
         }),
       ).kind,
-      "invalid_spec",
-    );
-    assert.equal(
+    ).toBe("invalid_spec");
+    expect(
       failed(
         transitionContainer(absentContainer, {
           type: "create_resource",
           spec: { ...baseResourceSpec, loopbackPorts: [{ containerPort: 70_000 }] },
         }),
       ).kind,
-      "invalid_spec",
-    );
+    ).toBe("invalid_spec");
     const creatingSbx = succeeded(
       transitionContainer(absentContainer, { type: "create_sandbox", spec: baseSandboxSpec }),
     );
-    assert.equal(
+    expect(
       failed(transitionContainer(creatingSbx, { type: "created", handle: { ...sandboxHandle, id: "" } })).kind,
-      "invalid_spec",
-    );
-    assert.equal(failed(transitionContainer(runningSandbox, { type: "exec", cmd: { argv: [] } })).kind, "invalid_spec");
-    assert.equal(failed(transitionContainer(runningSandbox, { type: "cancel_exec", execId: "" })).kind, "invalid_spec");
-    assert.equal(failed(transitionContainer(runningSandbox, { type: "stop", timeoutMs: -1 })).kind, "invalid_spec");
+    ).toBe("invalid_spec");
+    expect(failed(transitionContainer(runningSandbox, { type: "exec", cmd: { argv: [] } })).kind).toBe("invalid_spec");
+    expect(failed(transitionContainer(runningSandbox, { type: "cancel_exec", execId: "" })).kind).toBe("invalid_spec");
+    expect(failed(transitionContainer(runningSandbox, { type: "stop", timeoutMs: -1 })).kind).toBe("invalid_spec");
 
     // Non-boolean force values must fail closed as invalid_spec and never bypass removal protections.
     const stoppingNative = succeeded(transitionContainer(runningSandbox, { type: "stop", timeoutMs: 1000 }));
     const uncertainNative = succeeded(transitionContainer(stoppingNative, { type: "fail", error: timeoutError }));
     const malformedRemove = asRuntimeInput<ContainerEvent>({ type: "remove", force: "false" });
     for (const state of [runningSandbox, stoppingNative, uncertainNative]) {
-      assert.equal(failed(transitionContainer(state, malformedRemove)).kind, "invalid_spec", state.status);
+      expect(failed(transitionContainer(state, malformedRemove)).kind, state.status).toBe("invalid_spec");
     }
 
     // Unconfirmed exitCode: null or non-integer exit codes are refused on exited transitions.
@@ -1096,7 +1012,7 @@ describe("transitionContainer", () => {
       exit: { exitCode: null, oomKillSeen: false, error: null },
     });
     for (const state of [startingNative, runningSandbox, stoppingNative]) {
-      assert.equal(failed(transitionContainer(state, unconfirmedExit)).kind, "invalid_spec", state.status);
+      expect(failed(transitionContainer(state, unconfirmedExit)).kind, state.status).toBe("invalid_spec");
     }
   });
 
@@ -1123,23 +1039,21 @@ describe("transitionContainer", () => {
       [runningSandbox, asRuntimeInput<ContainerEvent>({ type: "constructor" })],
     ];
     for (const [state, event] of malformedCases) {
-      assert.equal(failed(transitionContainer(state, event)).kind, "invalid_spec");
+      expect(failed(transitionContainer(state, event)).kind).toBe("invalid_spec");
     }
 
-    assert.equal(
-      failed(transitionNetwork(asRuntimeInput<NetworkState>(null), { type: "remove", force: false })).kind,
+    expect(failed(transitionNetwork(asRuntimeInput<NetworkState>(null), { type: "remove", force: false })).kind).toBe(
       "invalid_spec",
     );
-    assert.equal(failed(transitionNetwork(absentNetwork, asRuntimeInput<NetworkEvent>(null))).kind, "invalid_spec");
-    assert.equal(
+    expect(failed(transitionNetwork(absentNetwork, asRuntimeInput<NetworkEvent>(null))).kind).toBe("invalid_spec");
+    expect(
       failed(
         transitionNetwork(
           absentNetwork,
           asRuntimeInput<NetworkEvent>({ type: "create", spec: { operationId: "op-1", scope: null } }),
         ),
       ).kind,
-      "invalid_spec",
-    );
+    ).toBe("invalid_spec");
   });
 
   // Why: callers retaining references to input handles, scopes or states must not be able to mutate verified identity after a transition, and returned states must be deeply frozen.
@@ -1167,13 +1081,13 @@ describe("transitionContainer", () => {
     mutableContainerHandle.id = "ctr-foreign";
     mutableContainerScope.runId = "run-other";
     const removingCtr = succeeded(transitionContainer(createdCtr, { type: "remove", force: false }));
-    assert.equal(removingCtr.status, "removing");
+    expect(removingCtr.status).toBe("removing");
     if (removingCtr.status === "removing") {
-      assert.equal(removingCtr.handle.id, "ctr-owned");
-      assert.equal(removingCtr.handle.scope.kind === "sandbox" ? removingCtr.handle.scope.runId : "", "run-1");
-      assert.equal(Object.isFrozen(removingCtr), true);
-      assert.equal(Object.isFrozen(removingCtr.handle), true);
-      assert.equal(Object.isFrozen(removingCtr.handle.scope), true);
+      expect(removingCtr.handle.id).toBe("ctr-owned");
+      expect(removingCtr.handle.scope.kind === "sandbox" ? removingCtr.handle.scope.runId : "").toBe("run-1");
+      expect(Object.isFrozen(removingCtr)).toBe(true);
+      expect(Object.isFrozen(removingCtr.handle)).toBe(true);
+      expect(Object.isFrozen(removingCtr.handle.scope)).toBe(true);
     }
 
     // Mutating the caller's original network handle scope must not permit another run's attachment.
@@ -1193,14 +1107,13 @@ describe("transitionContainer", () => {
       containerId: "ctr-other",
       scope: { kind: "sandbox", projectId: "proj-1", runId: "run-2", assignmentId: "asgn-1" },
     };
-    assert.equal(
-      failed(transitionNetwork(activeNet, { type: "connect", target: otherRunTarget })).kind,
+    expect(failed(transitionNetwork(activeNet, { type: "connect", target: otherRunTarget })).kind).toBe(
       "policy_violation",
     );
     const removingNet = succeeded(transitionNetwork(activeNet, { type: "remove", force: false }));
     if (removingNet.status === "removing") {
-      assert.equal(removingNet.handle.id, "net-owned");
-      assert.equal(Object.isFrozen(removingNet.handle.scope), true);
+      expect(removingNet.handle.id).toBe("net-owned");
+      expect(Object.isFrozen(removingNet.handle.scope)).toBe(true);
     }
   });
 
@@ -1209,8 +1122,7 @@ describe("transitionContainer", () => {
     // Non-enumerable privileged: true on sandbox spec must fail closed as invalid_spec.
     const hiddenPrivSpec = { ...baseSandboxSpec };
     Object.defineProperty(hiddenPrivSpec, "privileged", { value: true, enumerable: false });
-    assert.equal(
-      failed(transitionContainer(absentContainer, { type: "create_sandbox", spec: hiddenPrivSpec })).kind,
+    expect(failed(transitionContainer(absentContainer, { type: "create_sandbox", spec: hiddenPrivSpec })).kind).toBe(
       "invalid_spec",
     );
 
@@ -1222,8 +1134,7 @@ describe("transitionContainer", () => {
         throw new Error("getter exploded");
       },
     });
-    assert.equal(
-      failed(transitionContainer(absentContainer, { type: "create_sandbox", spec: throwingEnvSpec })).kind,
+    expect(failed(transitionContainer(absentContainer, { type: "create_sandbox", spec: throwingEnvSpec })).kind).toBe(
       "invalid_spec",
     );
 
@@ -1235,15 +1146,13 @@ describe("transitionContainer", () => {
         return "net-1";
       },
     });
-    assert.equal(
-      failed(transitionContainer(absentContainer, { type: "create_sandbox", spec: getterSpec })).kind,
+    expect(failed(transitionContainer(absentContainer, { type: "create_sandbox", spec: getterSpec })).kind).toBe(
       "invalid_spec",
     );
 
     // Symbol key on spec must return invalid_spec.
     const symSpec = { ...baseSandboxSpec, [Symbol("hidden")]: true };
-    assert.equal(
-      failed(transitionContainer(absentContainer, { type: "create_sandbox", spec: symSpec })).kind,
+    expect(failed(transitionContainer(absentContainer, { type: "create_sandbox", spec: symSpec })).kind).toBe(
       "invalid_spec",
     );
 
@@ -1252,15 +1161,14 @@ describe("transitionContainer", () => {
       transitionContainer(absentContainer, { type: "create_sandbox", spec: baseSandboxSpec }),
     );
     const leakyConflict = { ...conflictError, token: "secret-value" };
-    assert.equal(
+    expect(
       failed(
         transitionContainer(creatingCtr, {
           type: "fail",
           error: asRuntimeInput<ContainerRuntimeError>(leakyConflict),
         }),
       ).kind,
-      "invalid_spec",
-    );
+    ).toBe("invalid_spec");
 
     // Malformed nested fields on error variants (e.g. start_failed with extra key in exit or bad conflict resource) must return invalid_spec.
     const badStartFailed = asRuntimeInput<ContainerRuntimeError>({
@@ -1268,16 +1176,13 @@ describe("transitionContainer", () => {
       id: sandboxHandle.id,
       exit: { exitCode: -1, oomKillSeen: false, error: null },
     });
-    assert.equal(
-      failed(transitionContainer(creatingCtr, { type: "fail", error: badStartFailed })).kind,
-      "invalid_spec",
-    );
+    expect(failed(transitionContainer(creatingCtr, { type: "fail", error: badStartFailed })).kind).toBe("invalid_spec");
     const badConflict = asRuntimeInput<ContainerRuntimeError>({
       kind: "conflict",
       resource: "unknown",
       name: "sbx-1",
     });
-    assert.equal(failed(transitionContainer(creatingCtr, { type: "fail", error: badConflict })).kind, "invalid_spec");
+    expect(failed(transitionContainer(creatingCtr, { type: "fail", error: badConflict })).kind).toBe("invalid_spec");
 
     // Non-enumerable property or throwing getter on network event must also return invalid_spec.
     const throwingNetSpec = { ...sandboxNetworkSpec };
@@ -1287,8 +1192,7 @@ describe("transitionContainer", () => {
         throw new Error("net getter exploded");
       },
     });
-    assert.equal(
-      failed(transitionNetwork(absentNetwork, { type: "create", spec: throwingNetSpec })).kind,
+    expect(failed(transitionNetwork(absentNetwork, { type: "create", spec: throwingNetSpec })).kind).toBe(
       "invalid_spec",
     );
 
@@ -1301,16 +1205,15 @@ describe("transitionContainer", () => {
         },
       },
     );
-    assert.equal(
+    expect(
       failed(
         transitionContainer(absentContainer, {
           type: "create_sandbox",
           spec: asRuntimeInput<SandboxCreateSpec>(hostileProxy),
         }),
       ).kind,
-      "invalid_spec",
-    );
-    assert.equal(
+    ).toBe("invalid_spec");
+    expect(
       failed(
         transitionContainer(absentContainer, {
           type: "create_sandbox",
@@ -1320,29 +1223,26 @@ describe("transitionContainer", () => {
           }),
         }),
       ).kind,
-      "invalid_spec",
-    );
+    ).toBe("invalid_spec");
     const runningSandbox = createRunningSandbox();
-    assert.equal(
+    expect(
       failed(
         transitionContainer(
           runningSandbox,
           asRuntimeInput<ContainerEvent>({ type: "exec", cmd: { argv: ["node", "-v"], stdin: "bad" } }),
         ),
       ).kind,
-      "invalid_spec",
-    );
-    assert.equal(
+    ).toBe("invalid_spec");
+    expect(
       failed(
         transitionContainer(
           runningSandbox,
           asRuntimeInput<ContainerEvent>({ type: "exec", cmd: { argv: ["node", "-v"], signal: 123 } }),
         ),
       ).kind,
-      "invalid_spec",
-    );
+    ).toBe("invalid_spec");
     // Fake AbortSignal look-alikes (plain objects or prototype-spoofed objects) must be rejected with invalid_spec.
-    assert.equal(
+    expect(
       failed(
         transitionContainer(
           runningSandbox,
@@ -1352,32 +1252,29 @@ describe("transitionContainer", () => {
           }),
         ),
       ).kind,
-      "invalid_spec",
-    );
+    ).toBe("invalid_spec");
     const spoofedSignal = Object.defineProperty(Object.create(AbortSignal.prototype), "aborted", {
       value: false,
       enumerable: true,
     });
-    assert.equal(
+    expect(
       failed(
         transitionContainer(
           runningSandbox,
           asRuntimeInput<ContainerEvent>({ type: "exec", cmd: { argv: ["node", "-v"], signal: spoofedSignal } }),
         ),
       ).kind,
-      "invalid_spec",
-    );
+    ).toBe("invalid_spec");
     // Valid Uint8Array stdin and real AbortSignal must pass exec validation.
     const abortController = new AbortController();
-    assert.equal(
+    expect(
       succeeded(
         transitionContainer(runningSandbox, {
           type: "exec",
           cmd: { argv: ["node", "-v"], stdin: new Uint8Array([1, 2]), signal: abortController.signal },
         }),
       ).status,
-      "running",
-    );
+    ).toBe("running");
 
     // Array proxies with throwing get/descriptor traps or self-revocation during ownKeys must never throw;
     // array length is read via its own descriptor rather than triggering [[Get]].
@@ -1388,11 +1285,10 @@ describe("transitionContainer", () => {
         throw new Error("boom");
       },
     });
-    assert.equal(
+    expect(
       succeeded(transitionContainer(runningSandbox, { type: "exec", cmd: { argv: throwingGetArgv } })).status,
-      "running",
-    );
-    assert.equal(argvGetCalls, 0);
+    ).toBe("running");
+    expect(argvGetCalls).toBe(0);
 
     const revocableArgv = Proxy.revocable(["sh"], {
       ownKeys(target) {
@@ -1400,8 +1296,7 @@ describe("transitionContainer", () => {
         return Reflect.ownKeys(target);
       },
     });
-    assert.equal(
-      failed(transitionContainer(runningSandbox, { type: "exec", cmd: { argv: revocableArgv.proxy } })).kind,
+    expect(failed(transitionContainer(runningSandbox, { type: "exec", cmd: { argv: revocableArgv.proxy } })).kind).toBe(
       "invalid_spec",
     );
 
@@ -1411,10 +1306,9 @@ describe("transitionContainer", () => {
         return Reflect.getOwnPropertyDescriptor(target, prop);
       },
     });
-    assert.equal(
+    expect(
       failed(transitionContainer(runningSandbox, { type: "exec", cmd: { argv: throwingLengthDescArgv } })).kind,
-      "invalid_spec",
-    );
+    ).toBe("invalid_spec");
   });
 
   // Why: reconciling an uncertain owned container as failed without supplying a handle must preserve the existing verified handle so callers can still remove or re-reconcile it.
@@ -1425,23 +1319,20 @@ describe("transitionContainer", () => {
     const uncertainOwned = succeeded(transitionContainer(starting, { type: "fail", error: timeoutError }));
 
     const failedOwned = succeeded(transitionContainer(uncertainOwned, { type: "reconcile", observed: "failed" }));
-    assert.equal(failedOwned.status, "failed");
+    expect(failedOwned.status).toBe("failed");
     if (failedOwned.status === "failed") {
-      assert.deepEqual(failedOwned.handle, sandboxHandle);
+      expect(failedOwned.handle).toStrictEqual(sandboxHandle);
     }
-    assert.equal(succeeded(transitionContainer(failedOwned, { type: "remove", force: true })).status, "removing");
-    assert.equal(succeeded(transitionContainer(failedOwned, { type: "remove", force: false })).status, "removing");
-    assert.equal(
+    expect(succeeded(transitionContainer(failedOwned, { type: "remove", force: true })).status).toBe("removing");
+    expect(succeeded(transitionContainer(failedOwned, { type: "remove", force: false })).status).toBe("removing");
+    expect(
       succeeded(transitionContainer(failedOwned, { type: "reconcile", observed: "created", handle: sandboxHandle }))
         .status,
-      "created",
-    );
-    assert.equal(
-      succeeded(transitionContainer(failedOwned, { type: "reconcile", observed: "absent" })).status,
+    ).toBe("created");
+    expect(succeeded(transitionContainer(failedOwned, { type: "reconcile", observed: "absent" })).status).toBe(
       "removed",
     );
-    assert.equal(
-      succeeded(transitionContainer(uncertainOwned, { type: "reconcile", observed: "absent" })).status,
+    expect(succeeded(transitionContainer(uncertainOwned, { type: "reconcile", observed: "absent" })).status).toBe(
       "removed",
     );
   });
@@ -1477,35 +1368,32 @@ test("exhaustively proves ownership preservation and absence of non-final dead e
     }
 
     function checkStep(prev: S, event: E, next: S): void {
-      assert.equal(Object.isFrozen(next), true, `${opts.label}: next state must be frozen`);
+      expect(Object.isFrozen(next), `${opts.label}: next state must be frozen`).toBe(true);
       opts.checkState?.(next);
 
       const prevHandle = opts.getHandle(prev);
       const nextHandle = opts.getHandle(next);
       if (prevHandle !== undefined) {
         if (next.status === "removed") {
-          assert.equal(
+          expect(
             opts.isConfirmedRemovalEvent(event),
-            true,
             `${opts.label}: handle dropped to removed via unconfirmed event ${event.type}`,
-          );
+          ).toBe(true);
         } else {
-          assert.deepEqual(
+          expect(
             nextHandle,
-            prevHandle,
             `${opts.label}: handle lost or altered across ${prev.status} --${event.type}--> ${next.status}`,
-          );
+          ).toStrictEqual(prevHandle);
         }
       }
 
       const prevScope = opts.getScope(prev);
       const nextScope = opts.getScope(next);
       if (prevScope !== undefined && next.status !== "removed" && next.status !== "absent") {
-        assert.deepEqual(
+        expect(
           nextScope,
-          prevScope,
           `${opts.label}: scope lost or altered across ${prev.status} --${event.type}--> ${next.status}`,
-        );
+        ).toStrictEqual(prevScope);
       }
 
       const fromKey = recordState(prev);
@@ -1585,10 +1473,10 @@ test("exhaustively proves ownership preservation and absence of non-final dead e
     for (const [key, state] of statesByKey) {
       if (opts.isFinal(state)) continue;
       const outgoing = [...(edges.get(key) ?? [])].filter((targetKey) => targetKey !== key);
-      assert.ok(outgoing.length > 0, `${opts.label}: non-final state is a dead end: ${key}`);
-      assert.ok(canReachFinal.has(key), `${opts.label}: non-final state cannot reach a final state: ${key}`);
+      expect(outgoing.length > 0, `${opts.label}: non-final state is a dead end: ${key}`).toBeTruthy();
+      expect(canReachFinal.has(key), `${opts.label}: non-final state cannot reach a final state: ${key}`).toBeTruthy();
       if (opts.getHandle(state) !== undefined) {
-        assert.ok(canReachRemoved.has(key), `${opts.label}: owned state cannot reach removed: ${key}`);
+        expect(canReachRemoved.has(key), `${opts.label}: owned state cannot reach removed: ${key}`).toBeTruthy();
       }
     }
 
@@ -1638,8 +1526,7 @@ test("exhaustively proves ownership preservation and absence of non-final dead e
     isFinal: (s) => s.status === "removed" || (s.status === "failed" && s.handle === undefined),
     isConfirmedRemovalEvent: (e) => e.type === "removed" || (e.type === "reconcile" && e.observed === "absent"),
   });
-  assert.deepEqual(
-    netStats.reachedStatuses,
+  expect(netStats.reachedStatuses).toStrictEqual(
     new Set<NetworkStatus>(["absent", "creating", "active", "removing", "removed", "uncertain", "failed"]),
   );
 
@@ -1702,13 +1589,12 @@ test("exhaustively proves ownership preservation and absence of non-final dead e
     isConfirmedRemovalEvent: (e) => e.type === "removed" || (e.type === "reconcile" && e.observed === "absent"),
     checkState: (s) => {
       if (s.status === "exited") {
-        assert.equal(typeof s.exit.exitCode, "number");
-        assert.equal(Number.isSafeInteger(s.exit.exitCode), true);
+        expect(typeof s.exit.exitCode).toBe("number");
+        expect(Number.isSafeInteger(s.exit.exitCode)).toBe(true);
       }
     },
   });
-  assert.deepEqual(
-    sbxStats.reachedStatuses,
+  expect(sbxStats.reachedStatuses).toStrictEqual(
     new Set<ContainerStatus>([
       "absent",
       "validating",
@@ -1770,13 +1656,12 @@ test("exhaustively proves ownership preservation and absence of non-final dead e
     isConfirmedRemovalEvent: (e) => e.type === "removed" || (e.type === "reconcile" && e.observed === "absent"),
     checkState: (s) => {
       if (s.status === "exited") {
-        assert.equal(typeof s.exit.exitCode, "number");
-        assert.equal(Number.isSafeInteger(s.exit.exitCode), true);
+        expect(typeof s.exit.exitCode).toBe("number");
+        expect(Number.isSafeInteger(s.exit.exitCode)).toBe(true);
       }
     },
   });
-  assert.deepEqual(
-    resStats.reachedStatuses,
+  expect(resStats.reachedStatuses).toStrictEqual(
     new Set<ContainerStatus>([
       "absent",
       "creating",

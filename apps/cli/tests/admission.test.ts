@@ -1,10 +1,9 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { factoryEnvironment } from "./terminal-fixture.ts";
 
@@ -40,7 +39,7 @@ interface Faults {
 }
 
 /** A service that keeps the mode, the limit and the drain of one project, and notes each request. */
-async function factory(t: TestContext, initial: object = {}, faults: Faults = {}) {
+async function factory(initial: object = {}, faults: Faults = {}) {
   const state = { draining: false, mode: "manual", maxOpen: 7, ...initial };
   const requests: string[] = [];
   const commands: Sent[] = [];
@@ -75,13 +74,13 @@ async function factory(t: TestContext, initial: object = {}, faults: Faults = {}
     }
     return response.writeHead(404).end();
   });
-  t.after(() => {
+  onTestFinished(() => {
     server.closeAllConnections();
     server.close();
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const env = await factoryEnvironment(t, `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  const env = await factoryEnvironment(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
   return {
     state,
     requests,
@@ -98,42 +97,41 @@ async function factory(t: TestContext, initial: object = {}, faults: Faults = {}
 const sent = (commands: readonly Sent[]) => commands.map(({ schemaId, payload }) => ({ schemaId, payload }));
 const SET = "urn:factory:intake:SetAdmission:1";
 
-test("auto sends one command with the limit and shows the new state", async (t) => {
-  const { run, commands, requests } = await factory(t);
+test("auto sends one command with the limit and shows the new state", async () => {
+  const { run, commands, requests } = await factory();
   const { status, stdout, stderr } = await run("auto", "--max-open", "3", "--command-id", "cmd-auto");
-  assert.equal(status, 0, stderr);
-  assert.deepEqual(sent(commands), [{ schemaId: SET, payload: { mode: "auto", maxOpen: 3 } }]);
-  assert.equal(commands[0]?.commandId, "cmd-auto");
-  assert.equal(
-    stdout,
+  expect(status, stderr).toBe(0);
+  expect(sent(commands)).toStrictEqual([{ schemaId: SET, payload: { mode: "auto", maxOpen: 3 } }]);
+  expect(commands[0]?.commandId).toBe("cmd-auto");
+  expect(stdout).toBe(
     "Applied: cmd-auto (proj-1). This command set the mode to auto with a limit of 3. Mode: auto. Open items: 1 of 3. Admission is open.\n",
   );
-  assert.equal(requests.at(-1), `GET ${PROJECT}/admission`);
+  expect(requests.at(-1)).toBe(`GET ${PROJECT}/admission`);
 });
 
-test("auto takes the largest limit", async (t) => {
-  const { run, commands } = await factory(t);
-  assert.equal((await run("auto", "--max-open", "2147483647")).status, 0);
-  assert.equal(commands[0]?.payload.maxOpen, 2_147_483_647);
+test("auto takes the largest limit", async () => {
+  const { run, commands } = await factory();
+  expect((await run("auto", "--max-open", "2147483647")).status).toBe(0);
+  expect(commands[0]?.payload.maxOpen).toBe(2_147_483_647);
 });
 
-test("manual keeps the limit that the server has", async (t) => {
-  const { run, commands } = await factory(t, { mode: "auto", maxOpen: 5 });
+test("manual keeps the limit that the server has", async () => {
+  const { run, commands } = await factory({ mode: "auto", maxOpen: 5 });
   const { status, stdout, stderr } = await run("manual");
-  assert.equal(status, 0, stderr);
-  assert.deepEqual(sent(commands), [{ schemaId: SET, payload: { mode: "manual", maxOpen: 5 } }]);
-  assert.match(stdout, /Mode: manual\. Open items: 1 of 5\./);
+  expect(status, stderr).toBe(0);
+  expect(sent(commands)).toStrictEqual([{ schemaId: SET, payload: { mode: "manual", maxOpen: 5 } }]);
+  expect(stdout).toMatch(/Mode: manual\. Open items: 1 of 5\./);
 });
 
-test("manual can raise the limit without enabling automatic starts", async (t) => {
-  const { run, commands } = await factory(t);
+test("manual can raise the limit without enabling automatic starts", async () => {
+  const { run, commands } = await factory();
   const { status, stderr } = await run("manual", "--max-open", "2");
-  assert.equal(status, 0, stderr);
-  assert.deepEqual(sent(commands), [{ schemaId: SET, payload: { mode: "manual", maxOpen: 2 } }]);
+  expect(status, stderr).toBe(0);
+  expect(sent(commands)).toStrictEqual([{ schemaId: SET, payload: { mode: "manual", maxOpen: 2 } }]);
 });
 
-test("wrong usage sends nothing", async (t) => {
-  const { run, requests } = await factory(t);
+test("wrong usage sends nothing", async () => {
+  const { run, requests } = await factory();
   const wrong = [
     ["auto"],
     ...["0", "1.5", "1e3", "three", "-1", "2147483648"].map((limit) => ["auto", `--max-open=${limit}`]),
@@ -143,53 +141,50 @@ test("wrong usage sends nothing", async (t) => {
   ];
   for (const args of wrong) {
     const { status, stderr } = await run(...args);
-    assert.equal(status, 2, args.join(" "));
-    assert.match(stderr, /admission auto --max-open <number>/);
+    expect(status, args.join(" ")).toBe(2);
+    expect(stderr).toMatch(/admission auto --max-open <number>/);
   }
-  assert.deepEqual(requests, []);
+  expect(requests).toStrictEqual([]);
 });
 
 // Why: the command needs a limit, and a guessed one would replace the owner's.
-test("manual sends nothing when the limit can't be read", async (t) => {
-  const { run, commands } = await factory(t, {}, { unreadable: true });
+test("manual sends nothing when the limit can't be read", async () => {
+  const { run, commands } = await factory({}, { unreadable: true });
   const { status, stdout, stderr } = await run("manual");
-  assert.equal(status, 1);
-  assert.equal(stdout, "");
-  assert.match(stderr, /request_failed/);
-  assert.deepEqual(commands, []);
+  expect(status).toBe(1);
+  expect(stdout).toBe("");
+  expect(stderr).toMatch(/request_failed/);
+  expect(commands).toStrictEqual([]);
 });
 
-test("auto during a drain says that new starts are closed", async (t) => {
-  const { run } = await factory(t, { draining: true });
+test("auto during a drain says that new starts are closed", async () => {
+  const { run } = await factory({ draining: true });
   const { status, stdout } = await run("auto", "--max-open", "3");
-  assert.equal(status, 0);
-  assert.match(stdout, /New starts are closed by a drain: nothing starts until you run .* admission abort\n$/);
+  expect(status).toBe(0);
+  expect(stdout).toMatch(/New starts are closed by a drain: nothing starts until you run .* admission abort\n$/);
 });
 
-test("a refused command exits with 1 and claims no change", async (t) => {
-  const { run, state } = await factory(t, {}, { refuses: true });
+test("a refused command exits with 1 and claims no change", async () => {
+  const { run, state } = await factory({}, { refuses: true });
   for (const args of [["auto", "--max-open", "3"], ["manual"]]) {
     const { status, stdout, stderr } = await run(...args);
-    assert.equal(status, 1);
-    assert.equal(stdout, "");
-    assert.match(stderr, /refused: access_denied/);
+    expect(status).toBe(1);
+    expect(stdout).toBe("");
+    expect(stderr).toMatch(/refused: access_denied/);
   }
-  assert.deepEqual(state, { draining: false, mode: "manual", maxOpen: 7 });
+  expect(state).toStrictEqual({ draining: false, mode: "manual", maxOpen: 7 });
 });
 
-test("status, drain and abort keep their texts", async (t) => {
-  const { run } = await factory(t);
-  assert.equal((await run()).stdout, "Admission is open.\nMode: manual. Open items: 1 of 7.\nitem-1\n");
-  assert.equal(
-    (await run("drain", "--command-id", "cmd-drain")).stdout,
+test("status, drain and abort keep their texts", async () => {
+  const { run } = await factory();
+  expect((await run()).stdout).toBe("Admission is open.\nMode: manual. Open items: 1 of 7.\nitem-1\n");
+  expect((await run("drain", "--command-id", "cmd-drain")).stdout).toBe(
     "Applied: cmd-drain (proj-1). This command applied a drain. New starts are closed now.\n",
   );
-  assert.equal(
-    (await run("status")).stdout,
+  expect((await run("status")).stdout).toBe(
     "Draining. New starts are closed.\nMode: manual. Open items: 1 of 7.\nitem-1\n",
   );
-  assert.equal(
-    (await run("abort", "--command-id", "cmd-abort")).stdout,
+  expect((await run("abort", "--command-id", "cmd-abort")).stdout).toBe(
     "Applied: cmd-abort (proj-1). This command set admission to open. Admission is open now.\n",
   );
 });

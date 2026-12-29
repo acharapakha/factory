@@ -1,11 +1,10 @@
 // The runtime as a worker gets it: what it starts, and the port's own rules.
 
-import assert from "node:assert/strict";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AgyRuntime, AgyValues } from "@acharapakha/factory-connectors/runtime-agy";
 import type { AssignmentId, AttemptId, ProjectId, RunId } from "@acharapakha/factory-contracts";
@@ -92,7 +91,7 @@ async function read(turn: AsyncIterable<RuntimeEvent<AgyValues>>) {
   return events;
 }
 
-before(async () => {
+beforeAll(async () => {
   fake = install();
   await new Promise<void>((done) => servers.listen(0, "127.0.0.1", done));
   const base = `http://127.0.0.1:${(servers.address() as AddressInfo).port}`;
@@ -112,9 +111,9 @@ before(async () => {
   shared = fake.runtime();
   fake.set({ ...clear, lines: complete });
   const events = await read((await shared.start(spec)).turn(input));
-  assert.equal(events.at(-1)?.type, "turn.completed");
+  if (events.at(-1)?.type !== "turn.completed") expect.unreachable();
 });
-after(() => {
+afterAll(() => {
   servers.close();
   fake.dispose();
 });
@@ -155,8 +154,8 @@ test("a second turn continues the first conversation with its own tools and toke
     fake.set({ ...clear, lines: complete });
     const first = await read((await runtime.start(spec)).turn(input));
     const started = first.find((event) => event.type === "session.started");
-    assert.ok(started);
-    assert.equal(first.at(-1)?.type, "turn.completed");
+    if (!started) expect.unreachable();
+    if (first.at(-1)?.type !== "turn.completed") expect.unreachable();
 
     const next = {
       ...spec,
@@ -165,30 +164,26 @@ test("a second turn continues the first conversation with its own tools and toke
       tools: [TOOLS[1]],
     };
     const ref = runtime.sessionRef(started.nativeSessionId);
-    await assert.rejects(
-      runtime.resume(ref, { ...next, assignment: "assignment-2" as AssignmentId }),
+    await expect(runtime.resume(ref, { ...next, assignment: "assignment-2" as AssignmentId })).rejects.toMatchObject(
       refusal("session_changed"),
     );
     const second = await read((await runtime.resume(ref, next)).turn({ ...input, sequence: 2 }));
-    assert.partialDeepStrictEqual(second[0], { type: "session.started", nativeSessionId: started.nativeSessionId });
-    assert.equal(second.at(-1)?.type, "turn.completed");
+    expect(second[0]).toMatchObject({ type: "session.started", nativeSessionId: started.nativeSessionId });
+    if (second.at(-1)?.type !== "turn.completed") expect.unreachable();
     const [opening, resumed] = fake.turns().slice(count);
-    assert.ok(opening && resumed);
-    assert.notEqual(opening.cwd, resumed.cwd);
-    assert.equal(opening.args.includes("--conversation"), false);
+    if (!(opening && resumed)) expect.unreachable();
+    expect(opening.cwd).not.toBe(resumed.cwd);
+    expect(opening.args.includes("--conversation")).toBe(false);
     const option = resumed.args.indexOf("--conversation");
-    assert.ok(option >= 0);
-    assert.equal(resumed.args[option + 1], started.nativeSessionId);
+    if (!(option >= 0)) expect.unreachable();
+    expect(resumed.args[option + 1]).toBe(started.nativeSessionId);
     const settings = JSON.parse(resumed.args[resumed.args.indexOf("--settings") + 1] ?? "");
-    assert.deepEqual(settings.permissions.allow, ["mcp(sandbox/read_file)"]);
-    assert.deepEqual(
-      authorizations,
-      [TOKEN, TOKEN, secondToken, secondToken].map((token) => `Bearer ${token}`),
-    );
+    expect(settings.permissions.allow).toStrictEqual(["mcp(sandbox/read_file)"]);
+    expect(authorizations).toStrictEqual([TOKEN, TOKEN, secondToken, secondToken].map((token) => `Bearer ${token}`));
 
     fake.set({ ...clear, ...SCENARIOS.wrong_session });
     const wrong = await read((await runtime.resume(ref, next)).turn({ ...input, sequence: 3 }));
-    assert.partialDeepStrictEqual(wrong, [{ type: "error", detail: "session_changed" }]);
+    expect(wrong).toMatchObject([{ type: "error", detail: "session_changed" }]);
   } finally {
     servers.off("request", capture);
   }
@@ -201,7 +196,7 @@ test("another profile, other tools or no rules start nothing", async () => {
     [{ tools: [] }, "tools_mismatch"],
     [{ prompt: " " }, "prompt_missing"],
   ] as const)
-    await assert.rejects(shared.start({ ...spec, ...change }), refusal(reason));
+    await expect(shared.start({ ...spec, ...change })).rejects.toMatchObject(refusal(reason));
 });
 
 // Why: the program runs the hook in every session. A profile that is offered all the same would fail each ticket.
@@ -210,11 +205,11 @@ test("a user with a hook isn't offered the profile", async () => {
   mkdirSync(config, { recursive: true });
   writeFileSync(join(config, "hooks.json"), "{}");
   try {
-    await assert.rejects(shared.pins(), refusal("user_hooks_present"));
+    await expect(shared.pins()).rejects.toMatchObject(refusal("user_hooks_present"));
   } finally {
     rmSync(config, { recursive: true });
   }
-  assert.equal((await shared.pins()).provider, "agy");
+  if ((await shared.pins()).provider !== "agy") expect.unreachable();
 });
 
 test("a program that changes during the wait for the token isn't started", async () => {
@@ -228,8 +223,8 @@ test("a program that changes during the wait for the token isn't started", async
   fake.set({ ...clear, lines: complete });
   const events = await read((await runtime.start(spec)).turn(input));
   fake.update("first");
-  assert.partialDeepStrictEqual(events, [{ type: "error", detail: "program_changed" }]);
-  assert.equal(fake.turns().length, turns);
+  expect(events).toMatchObject([{ type: "error", detail: "program_changed" }]);
+  if (fake.turns().length !== turns) expect.unreachable();
 });
 
 // Why: this check of the host starts the program. The turn would else end while that one still runs.
@@ -250,7 +245,7 @@ test("a stop waits for the host's own check before it releases the token", async
   await begun.promise;
   await handle.interrupt("stop");
   await events;
-  assert.equal(checks, 1);
+  if (checks !== 1) expect.unreachable();
 });
 
 test("the installed program tells what is left of the plan", async () => {
@@ -261,7 +256,7 @@ test("the installed program tells what is left of the plan", async () => {
   ];
   const data = { groups: [{ name: "Gemini Models", buckets }] };
   fake.set({ ...clear, usage: { status: "SUCCESS", command: { name: "usage", data } } });
-  assert.partialDeepStrictEqual(await shared.pollQuota("account-1"), {
+  expect(await shared.pollQuota("account-1")).toMatchObject({
     provider: "agy",
     providerAccountRef: "account-1",
     variant: "observed",

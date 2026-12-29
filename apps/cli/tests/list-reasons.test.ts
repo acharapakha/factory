@@ -1,10 +1,9 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { factoryEnvironment } from "./terminal-fixture.ts";
 
@@ -16,7 +15,7 @@ const EXAMPLE = new URL("../../../packages/contracts/fixtures/valid/work/WorkLis
 type Ended = readonly [itemId: string, status: string, endReason?: string];
 
 /** A service with one page of work, a row for each ticket. Nothing in it is open, so the inbox is never read. */
-async function listOf(t: TestContext, rows: readonly Ended[]) {
+async function listOf(rows: readonly Ended[]) {
   const [row] = JSON.parse(readFileSync(EXAMPLE, "utf8")).value.items;
   const items = rows.map(([itemId, status, endReason]) => ({
     ticket: { ...row.ticket, key: itemId.toUpperCase(), title: `Title of ${itemId}` },
@@ -46,13 +45,13 @@ async function listOf(t: TestContext, rows: readonly Ended[]) {
     if (pathname === `${PROJECT}/work`) return send(page);
     return response.writeHead(404).end();
   });
-  t.after(() => {
+  onTestFinished(() => {
     server.closeAllConnections();
     server.close();
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const env = await factoryEnvironment(t, `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  const env = await factoryEnvironment(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
   const run = (...args: string[]) =>
     new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
       execFile(process.execPath, [MAIN, "list", ...args], { env, timeout: 10_000 }, (error, stdout, stderr) =>
@@ -63,9 +62,9 @@ async function listOf(t: TestContext, rows: readonly Ended[]) {
 }
 
 // Why: tickets may start by themselves, so the list is where the owner sees what went wrong.
-test("list says why a ticket failed", async (t) => {
-  const { run } = await listOf(t, [["item-1", "failed", "ci_failed"]]);
-  assert.deepEqual(await run(), {
+test("list says why a ticket failed", async () => {
+  const { run } = await listOf([["item-1", "failed", "ci_failed"]]);
+  expect(await run()).toStrictEqual({
     status: 0,
     stdout: `Ended:
   ITEM-1 "Title of item-1": Failed. Item: item-1
@@ -75,36 +74,30 @@ test("list says why a ticket failed", async (t) => {
   });
 });
 
-test("list shows a reason code of a cancelled ticket that it doesn't know", async (t) => {
-  const { run } = await listOf(t, [["item-1", "cancelled", "new_reason"]]);
-  assert.equal(
-    (await run()).stdout,
-    `Ended:
+test("list shows a reason code of a cancelled ticket that it doesn't know", async () => {
+  const { run } = await listOf([["item-1", "cancelled", "new_reason"]]);
+  expect((await run()).stdout).toBe(`Ended:
   ITEM-1 "Title of item-1": Cancelled. Item: item-1
     Reason: new_reason
-`,
-  );
+`);
 });
 
-test("list gives one line without a reason, and to a ticket that did not fail", async (t) => {
-  const { run } = await listOf(t, [
+test("list gives one line without a reason, and to a ticket that did not fail", async () => {
+  const { run } = await listOf([
     ["item-failed", "failed"],
     ["item-delivered", "delivered", "ci_failed"],
     ["item-closed", "closed", "ci_failed"],
   ]);
-  assert.equal(
-    (await run()).stdout,
-    `Ended:
+  expect((await run()).stdout).toBe(`Ended:
   ITEM-FAILED "Title of item-failed": Failed. Item: item-failed
   ITEM-DELIVERED "Title of item-delivered": Delivered. Item: item-delivered
   ITEM-CLOSED "Title of item-closed": Delivered. Item: item-closed
-`,
-  );
+`);
 });
 
-test("list --json keeps each row's own reason", async (t) => {
-  const { page, run } = await listOf(t, [["item-1", "failed", "ci_failed"]]);
+test("list --json keeps each row's own reason", async () => {
+  const { page, run } = await listOf([["item-1", "failed", "ci_failed"]]);
   const [item] = JSON.parse((await run("--json")).stdout).items;
-  assert.deepEqual(item.reason, page.items[0]?.reason);
-  assert.equal(item.now, "Failed. CI failed. Nothing was merged. (ci_failed)");
+  expect(item.reason).toStrictEqual(page.items[0]?.reason);
+  expect(item.now).toBe("Failed. CI failed. Nothing was merged. (ci_failed)");
 });

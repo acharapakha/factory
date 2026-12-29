@@ -1,10 +1,9 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
 import { validateProjectId } from "@acharapakha/factory-contracts";
 import { repositoryPath } from "@acharapakha/factory-features/projects/api";
 
@@ -32,10 +31,10 @@ const JOIN = `
 
 // Why: the reason of an ended ticket has room for a few files only, so the factory's output must have them all. And
 // what is removed is chosen by name in a folder of the owner's machine, so nothing else may ever match.
-test("the worker joins in its own folder, reports every file of a clash and removes only copies that were named", async (t) => {
-  assert.ok(validateProjectId(projectId));
+test("the worker joins in its own folder, reports every file of a clash and removes only copies that were named", async () => {
+  expect(validateProjectId(projectId)).toBeTruthy();
   const root = mkdtempSync(join(tmpdir(), "joining-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const source = join(root, "source");
   mkdirSync(source);
   const git = (cwd: string, ...args: string[]) =>
@@ -78,22 +77,18 @@ test("the worker joins in its own folder, reports every file of a clash and remo
     env: { ...process.env, GIVEN: JSON.stringify({ projectId, root, revision, ended, change }) },
     encoding: "utf8",
   });
-  assert.deepEqual(
-    JSON.parse(stdout || "null"),
-    {
-      items: [
-        ["ended.1", ended, true],
-        ["open", open, false],
-      ],
-      clash: { variant: "refused", reason: "base_clash:a.ts:b.ts", files: ["a.ts", "b.ts"] },
-      lines: ['item: main and the change clash in 2 files: "a.ts", "b.ts"'],
-      // What the branch is already joined with needs no second join.
-      again: { variant: "unmoved" },
-      gone: { variant: "refused", reason: "join_failed" },
-    },
-    stderr,
-  );
-  assert.deepEqual(readdirSync(folder).sort(), ["..x", "notes", open].sort());
+  expect(JSON.parse(stdout || "null"), stderr).toStrictEqual({
+    items: [
+      ["ended.1", ended, true],
+      ["open", open, false],
+    ],
+    clash: { variant: "refused", reason: "base_clash:a.ts:b.ts", files: ["a.ts", "b.ts"] },
+    lines: ['item: main and the change clash in 2 files: "a.ts", "b.ts"'],
+    // What the branch is already joined with needs no second join.
+    again: { variant: "unmoved" },
+    gone: { variant: "refused", reason: "join_failed" },
+  });
+  expect(readdirSync(folder).sort()).toStrictEqual(["..x", "notes", open].sort());
 });
 
 /** Asks the binding for the change that a returned stage goes on from, and whether main moved for its next pass. */
@@ -137,12 +132,10 @@ test("a returned change goes on from the agent's own commit, and its next pass b
     cwd: new URL("../", import.meta.url),
     encoding: "utf8",
   });
-  assert.deepEqual(
-    JSON.parse(stdout || "null"),
-    // Main is where the agent began, not where the last pass joined it. So there is nothing to join.
-    { start: { headRevision: "own", journalId: "journal" }, join: { variant: "unmoved" } },
-    stderr,
-  );
+  expect(JSON.parse(stdout || "null"), stderr).toStrictEqual({
+    start: { headRevision: "own", journalId: "journal" },
+    join: { variant: "unmoved" },
+  });
 });
 
 // Only the writer resumes after a push. A joined head has no writer journal, so a stored join has to name the writer's.

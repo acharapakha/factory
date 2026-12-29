@@ -1,12 +1,11 @@
 // Black-box tests for `contracts baseline` and `contracts compat` through the contracts CLI.
 // Uses real git repositories so compat always reads the trusted baseline from `--base` via git.
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { test } from "node:test";
 import type { JsonObject } from "../scripts/schemas.ts";
 import { digest } from "../src/digest.ts";
 
@@ -40,7 +39,7 @@ function compatJson(args: readonly string[]): {
 
 function git(dir: string, args: readonly string[]): void {
   const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
-  assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stderr}`);
+  expect(r.status, `git ${args.join(" ")} failed: ${r.stderr}`).toBe(0);
 }
 
 function initGitRepo(dir: string): void {
@@ -303,7 +302,7 @@ version: 1.0.0
     initGitRepo(repo);
     if (options.commitBaseline !== false) {
       const baseRes = run(["baseline", "--root", dir]);
-      assert.equal(baseRes.code, 0, `baseline failed: ${baseRes.out}\n${baseRes.err}`);
+      expect(baseRes.code, `baseline failed: ${baseRes.out}\n${baseRes.err}`).toBe(0);
     }
     commitAll(dir, "base");
 
@@ -320,9 +319,9 @@ test("monorepo compares all three documents and catches a demotion against HEAD^
       writeFileSync(p, readFileSync(p, "utf8").replace("lifecycle: published", "lifecycle: draft"));
       commitAll(dir, "demote");
       const r = compatJson(["--root", dir, "--base", "HEAD^1", "--oasdiff", stub]);
-      assert.equal(r.code, 1, r.err);
-      assert.ok(r.findings.some((f) => f.rule === "invalid-lifecycle-transition"));
-      assert.equal(readFileSync(logFile, "utf8").trim().split("\n").length, 3);
+      expect(r.code, r.err).toBe(1);
+      if (!r.findings.some((f) => f.rule === "invalid-lifecycle-transition")) expect.unreachable();
+      if (readFileSync(logFile, "utf8").trim().split("\n").length !== 3) expect.unreachable();
     },
     { monorepo: true },
   );
@@ -339,8 +338,8 @@ for (const [label, bin] of [
       ({ dir }) => {
         const probe = bin ?? writeOasdiffStub(dir, join(dir, "log"), 1);
         const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", probe]);
-        assert.equal(r.code, 1, r.err);
-        assert.ok(r.findings.some((f) => f.rule === "unavailable"));
+        expect(r.code, r.err).toBe(1);
+        if (!r.findings.some((f) => f.rule === "unavailable")) expect.unreachable();
       },
       { commitBaseline: false },
     );
@@ -351,10 +350,10 @@ test("first baseline requires complete generated output", () => {
   withMiniRepo(
     ({ dir, stub }) => {
       const check = () => compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
-      assert.equal(check().code, 1);
-      assert.equal(run(["baseline", "--root", dir]).code, 0);
+      if (check().code !== 1) expect.unreachable();
+      if (run(["baseline", "--root", dir]).code !== 0) expect.unreachable();
       writeFileSync(join(dir, "published", "compat", "v1", "openapi.compat.v1.json"), "{}");
-      assert.equal(check().code, 1);
+      if (check().code !== 1) expect.unreachable();
     },
     { commitBaseline: false },
   );
@@ -364,8 +363,8 @@ test("first baseline requires complete generated output", () => {
 test("compat reports unavailable and exits 1 when oasdiff cannot run", () => {
   withMiniRepo(({ dir }) => {
     const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", "/nonexistent/oasdiff-binary"]);
-    assert.equal(r.code, 1);
-    assert.ok(r.findings.some((f) => f.check === "compat" && f.rule === "unavailable"));
+    if (r.code !== 1) expect.unreachable();
+    if (!r.findings.some((f) => f.check === "compat" && f.rule === "unavailable")) expect.unreachable();
   });
 });
 
@@ -373,8 +372,8 @@ test("compat reports unavailable and exits 1 when oasdiff cannot run", () => {
 test("compat reports unavailable when the base ref cannot be read via git", () => {
   withMiniRepo(({ dir, stub }) => {
     const r = compatJson(["--root", dir, "--base", "refs/heads/does-not-exist", "--oasdiff", stub]);
-    assert.equal(r.code, 1);
-    assert.ok(r.findings.some((f) => f.check === "compat" && f.rule === "unavailable"));
+    if (r.code !== 1) expect.unreachable();
+    if (!r.findings.some((f) => f.check === "compat" && f.rule === "unavailable")) expect.unreachable();
   });
 });
 
@@ -384,16 +383,16 @@ test("compat reports first baseline and passes when the base ref has no baseline
   withMiniRepo(
     ({ dir, stub }) => {
       const baseRes = run(["baseline", "--root", dir]);
-      assert.equal(baseRes.code, 0, baseRes.err);
+      expect(baseRes.code, baseRes.err).toBe(0);
 
       const text = run(["compat", "--root", dir, "--base", "HEAD", "--oasdiff", stub]);
-      assert.equal(text.code, 0, text.err);
-      assert.match(text.out, /first baseline/i);
+      expect(text.code, text.err).toBe(0);
+      expect(text.out).toMatch(/first baseline/i);
 
       const json = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
-      assert.equal(json.code, 0);
-      assert.deepEqual(json.findings, []);
-      assert.match(json.err, /first baseline/i);
+      if (json.code !== 0) expect.unreachable();
+      expect(json.findings).toStrictEqual([]);
+      expect(json.err).toMatch(/first baseline/i);
     },
     { commitBaseline: false },
   );
@@ -411,18 +410,12 @@ test("compat reads baseline from git so regenerating published/ cannot hide a br
     );
     rmSync(join(dir, "published"), { recursive: true });
     const regen = run(["baseline", "--root", dir]);
-    assert.equal(regen.code, 0, regen.err);
+    expect(regen.code, regen.err).toBe(0);
 
     const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
-    assert.equal(r.code, 1);
-    assert.ok(
-      r.findings.some((f) => f.rule === "baseline-modified"),
-      JSON.stringify(r.findings),
-    );
-    assert.ok(
-      r.findings.some((f) => f.rule === "directional-old-to-new"),
-      JSON.stringify(r.findings),
-    );
+    if (r.code !== 1) expect.unreachable();
+    if (!r.findings.some((f) => f.rule === "baseline-modified")) expect.unreachable(JSON.stringify(r.findings));
+    if (!r.findings.some((f) => f.rule === "directional-old-to-new")) expect.unreachable(JSON.stringify(r.findings));
   });
 });
 
@@ -461,7 +454,7 @@ properties:
       const { findings } = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
       return [...new Set(findings.map(({ rule }) => rule))];
     };
-    const publish = () => assert.equal(run(["baseline", "--root", dir]).code, 0);
+    const publish = () => expect(run(["baseline", "--root", dir]).code).toBe(0);
     write(list, list, list);
     edit("output: urn:factory:demo:Status:1", "output: urn:factory:settings:SettingsPatch:1");
     rmSync(join(dir, "published"), { recursive: true });
@@ -470,16 +463,17 @@ properties:
 
     write(id, list, list);
     publish();
-    assert.deepEqual(rules(), ["version-bump-required"]);
+    expect(rules()).toStrictEqual(["version-bump-required"]);
     edit("version: 1.0.0", "version: 1.1.0");
-    assert.deepEqual(rules(), []);
+    expect(rules()).toStrictEqual([]);
     commitAll(dir, "open the provider");
-    assert.deepEqual(rules(), []);
+    expect(rules()).toStrictEqual([]);
 
     write(id, id, id);
     publish();
     const published = readFileSync(join(dir, "published", "compat", "v1", "openapi.compat.v1.json"), "utf8");
-    assert.equal(JSON.stringify(JSON.parse(published)).split('"enum":["claude","codex","agy"]').length - 1, 2);
+    if (JSON.stringify(JSON.parse(published)).split('"enum":["claude","codex","agy"]').length - 1 !== 2)
+      expect.unreachable();
   });
 });
 
@@ -550,7 +544,7 @@ test("compat rejects new fields in published closed objects independently of oas
       const link = variant("link");
       writeFileSync(item, original + details + text + link);
       const baseline = run(["baseline", "--root", dir]);
-      assert.equal(baseline.code, 0, baseline.err);
+      expect(baseline.code, baseline.err).toBe(0);
       commitAll(dir, "publish item details");
 
       const check = () => compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
@@ -570,9 +564,9 @@ test("compat rejects new fields in published closed objects independently of oas
       } = JSON.parse(readFileSync(document, "utf8"));
       http.components.schemas.Req_v1.properties.extra = { type: "string" };
       writeFileSync(document, JSON.stringify(http));
-      assert.deepEqual(check().findings, []);
+      expect(check().findings).toStrictEqual([]);
       if (OASDIFF_BIN)
-        assert.deepEqual(compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]).findings, []);
+        expect(compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]).findings).toStrictEqual([]);
 
       writeFileSync(
         item,
@@ -584,27 +578,22 @@ test("compat rejects new fields in published closed objects independently of oas
       http.components.schemas.DemoEventData_v1.properties.extra = { type: "string" };
       writeFileSync(document, JSON.stringify(http));
       const r = check();
-      assert.equal(r.code, 1, JSON.stringify(r.findings));
-      assert.deepEqual(
+      expect(r.code, JSON.stringify(r.findings)).toBe(1);
+      expect(
         r.findings.filter((f) => f.rule === "closed-object-field-added").map(({ file, what }) => [file, what]),
+      ).toStrictEqual([
+        ["schemas/demo/DemoEventData.schema.yaml", "urn:factory:demo:DemoEventData:1 adds /properties/extra"],
+        ["schemas/demo/Item.schema.yaml", "urn:factory:demo:Item:1 adds /properties/extra"],
         [
-          ["schemas/demo/DemoEventData.schema.yaml", "urn:factory:demo:DemoEventData:1 adds /properties/extra"],
-          ["schemas/demo/Item.schema.yaml", "urn:factory:demo:Item:1 adds /properties/extra"],
-          [
-            "schemas/demo/Item.schema.yaml",
-            "urn:factory:demo:Item:1 adds /properties/details/items/oneOf/variant=text/properties/summary",
-          ],
-          [
-            "http/operations.yaml",
-            "POST /v1/items 200 application/json #/components/schemas/Res adds /properties/extra",
-          ],
+          "schemas/demo/Item.schema.yaml",
+          "urn:factory:demo:Item:1 adds /properties/details/items/oneOf/variant=text/properties/summary",
         ],
-      );
-      assert.match(
-        r.findings.find((f) => f.rule === "closed-object-field-added")?.fix ?? "",
+        ["http/operations.yaml", "POST /v1/items 200 application/json #/components/schemas/Res adds /properties/extra"],
+      ]);
+      expect(r.findings.find((f) => f.rule === "closed-object-field-added")?.fix ?? "").toMatch(
         /old closed validators reject unknown fields.*new major version.*new contract or route/,
       );
-      assert.ok(!r.findings.some((f) => f.rule.startsWith("directional-")), JSON.stringify(r.findings));
+      if (r.findings.some((f) => f.rule.startsWith("directional-"))) expect.unreachable(JSON.stringify(r.findings));
     },
     { commitBaseline: false },
   );
@@ -629,27 +618,23 @@ for (const [label, rule, needsOasdiff, edit] of [
   ["a removed field", "breaking", true, (text: string) => text.replace(/ {2}note:.*\n/, "")],
   ["a changed type", "breaking", true, (text: string) => text.replace(/ {2}note:.*\n/, "  note: { type: boolean }\n")],
 ] as const) {
-  test(`an answer that may grow: ${label}`, { skip: needsOasdiff && SKIP_REAL_OASDIFF }, () => {
+  test.skipIf(Boolean(needsOasdiff && SKIP_REAL_OASDIFF))(`an answer that may grow: ${label}`, () => {
     withMiniRepo(
       ({ dir, stub }) => {
         const item = join(dir, "schemas", "demo", "Item.schema.yaml");
         const open = readFileSync(item, "utf8").replace("additionalProperties: false", "x-factory-open: true");
         writeFileSync(item, open);
-        assert.equal(run(["baseline", "--root", dir]).code, 0);
+        if (run(["baseline", "--root", dir]).code !== 0) expect.unreachable();
         commitAll(dir, "publish an item that may grow");
         const changed = edit(open);
-        assert.notEqual(changed, open);
+        expect(changed).not.toBe(open);
         writeFileSync(item, changed);
         const activity = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
         writeFileSync(activity, readFileSync(activity, "utf8").replace("version: 1.0.0", "version: 1.1.0"));
-        assert.equal(run(["baseline", "--root", dir]).code, 0);
+        if (run(["baseline", "--root", dir]).code !== 0) expect.unreachable();
         const { findings } = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN ?? stub]);
-        if (rule === undefined) assert.deepEqual(findings, []);
-        else
-          assert.ok(
-            findings.some((finding) => finding.rule === rule),
-            JSON.stringify(findings),
-          );
+        if (rule === undefined) expect(findings).toStrictEqual([]);
+        else if (!findings.some((finding) => finding.rule === rule)) expect.unreachable(JSON.stringify(findings));
       },
       { commitBaseline: false },
     );
@@ -667,44 +652,39 @@ for (const [label, rule, edit] of [
   ],
   ["unchanged", undefined, (text: string) => text],
 ] as const) {
-  test(`a field that a growing answer gained is then ${label}`, {
-    skip: rule === "breaking" && SKIP_REAL_OASDIFF,
-  }, () => {
-    withMiniRepo(
-      ({ dir, stub }) => {
-        const item = join(dir, "schemas", "demo", "Item.schema.yaml");
-        const activity = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
-        const judge = () => compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN ?? stub]).findings;
-        const publish = (text: string, version: string) => {
-          writeFileSync(item, text);
-          writeFileSync(activity, readFileSync(activity, "utf8").replace(/version: 1\.\d\.0/, `version: ${version}`));
-          assert.equal(run(["baseline", "--root", dir]).code, 0);
-        };
-        const open = readFileSync(item, "utf8").replace("additionalProperties: false", "x-factory-open: true");
-        publish(open, "1.0.0");
-        commitAll(dir, "publish an item that may grow");
-        const extra = "{ type: object, additionalProperties: false, properties: { a: { type: string } } }";
-        const second = `${open}  extra: ${extra}\n`;
-        writeFileSync(item, second);
-        assert.ok(
-          judge().some((finding) => finding.rule === "baseline-modified"),
-          "the new field has to be published",
-        );
-        publish(second, "1.1.0");
-        assert.deepEqual(judge(), []);
-        commitAll(dir, "publish the new field");
-        publish(edit(second), rule ? "1.2.0" : "1.1.0");
-        const findings = judge();
-        if (rule === undefined) assert.deepEqual(findings, []);
-        else
-          assert.ok(
-            findings.some((finding) => finding.rule === rule),
-            JSON.stringify(findings),
-          );
-      },
-      { commitBaseline: false },
-    );
-  });
+  test.skipIf(Boolean(rule === "breaking" && SKIP_REAL_OASDIFF))(
+    `a field that a growing answer gained is then ${label}`,
+    () => {
+      withMiniRepo(
+        ({ dir, stub }) => {
+          const item = join(dir, "schemas", "demo", "Item.schema.yaml");
+          const activity = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
+          const judge = () => compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN ?? stub]).findings;
+          const publish = (text: string, version: string) => {
+            writeFileSync(item, text);
+            writeFileSync(activity, readFileSync(activity, "utf8").replace(/version: 1\.\d\.0/, `version: ${version}`));
+            if (run(["baseline", "--root", dir]).code !== 0) expect.unreachable();
+          };
+          const open = readFileSync(item, "utf8").replace("additionalProperties: false", "x-factory-open: true");
+          publish(open, "1.0.0");
+          commitAll(dir, "publish an item that may grow");
+          const extra = "{ type: object, additionalProperties: false, properties: { a: { type: string } } }";
+          const second = `${open}  extra: ${extra}\n`;
+          writeFileSync(item, second);
+          if (!judge().some((finding) => finding.rule === "baseline-modified"))
+            expect.unreachable("the new field has to be published");
+          publish(second, "1.1.0");
+          expect(judge()).toStrictEqual([]);
+          commitAll(dir, "publish the new field");
+          publish(edit(second), rule ? "1.2.0" : "1.1.0");
+          const findings = judge();
+          if (rule === undefined) expect(findings).toStrictEqual([]);
+          else if (!findings.some((finding) => finding.rule === rule)) expect.unreachable(JSON.stringify(findings));
+        },
+        { commitBaseline: false },
+      );
+    },
+  );
 }
 
 test("compat checks the authored target when a response field switches references", () => {
@@ -715,20 +695,20 @@ test("compat checks the authored target when a response field switches reference
       const original = readFileSync(path("Item"), "utf8");
       const item = (name: string) => `${original}  child: { $ref: "urn:factory:demo:${name}:1" }\n`;
       writeFileSync(path("Item"), item("DraftNote"));
-      assert.equal(run(["baseline", "--root", dir]).code, 0);
+      if (run(["baseline", "--root", dir]).code !== 0) expect.unreachable();
       commitAll(dir, "publish item child");
       writeFileSync(path("DraftReply"), `${draft.replaceAll("DraftNote", "DraftReply")}  extra: { type: string }\n`);
       writeFileSync(path("Item"), item("DraftReply"));
       const { findings } = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
-      assert.ok(
-        findings.some(
+      if (
+        !findings.some(
           ({ rule, file, what }) =>
             rule === "closed-object-field-added" &&
             file === "schemas/demo/Item.schema.yaml" &&
             what.endsWith("/properties/child/properties/extra"),
-        ),
-        JSON.stringify(findings),
-      );
+        )
+      )
+        expect.unreachable(JSON.stringify(findings));
     },
     { commitBaseline: false },
   );
@@ -833,11 +813,11 @@ test("compat compares the schemas served by each HTTP operation", () => {
         );
       };
       write(false);
-      assert.equal(run(["baseline", "--root", dir]).code, 0);
+      if (run(["baseline", "--root", dir]).code !== 0) expect.unreachable();
       commitAll(dir, "publish HTTP operations");
       write(true);
       // Appending the new component preserves the existing published routes.
-      assert.equal(run(["baseline", "--root", dir]).code, 0);
+      if (run(["baseline", "--root", dir]).code !== 0) expect.unreachable();
       const { findings } = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
       const changes = findings.map(({ what }) => what);
       const expected = [
@@ -864,8 +844,8 @@ test("compat compares the schemas served by each HTTP operation", () => {
         ([prefix, suffix]) =>
           changes.filter((change) => change.startsWith(prefix) && change.endsWith(suffix)).length !== 1,
       );
-      assert.deepEqual(mismatches, [], JSON.stringify(findings));
-      assert.equal(findings.length, 18, JSON.stringify(findings));
+      expect(mismatches, JSON.stringify(findings)).toStrictEqual([]);
+      expect(findings.length, JSON.stringify(findings)).toBe(18);
     },
     { commitBaseline: false },
   );
@@ -875,12 +855,11 @@ test("compat reports a missing generated HTTP document", () => {
   withMiniRepo(({ dir, stub, logFile }) => {
     rmSync(join(dir, "documents", "openapi.instance.v1.json"));
     const { code, findings } = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
-    assert.equal(code, 1);
-    assert.deepEqual(
-      findings.map(({ rule, file }) => [rule, file]),
-      [["missing-document", "documents/openapi.instance.v1.json"]],
-    );
-    assert.equal(existsSync(logFile), false);
+    if (code !== 1) expect.unreachable();
+    expect(findings.map(({ rule, file }) => [rule, file])).toStrictEqual([
+      ["missing-document", "documents/openapi.instance.v1.json"],
+    ]);
+    expect(existsSync(logFile)).toBe(false);
   });
 });
 
@@ -892,15 +871,11 @@ test("compat rejects deleted working-tree baselines and tampered base digests", 
     rmSync(join(dir, "published", "baseline.json"));
 
     const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
-    assert.equal(r.code, 1);
-    assert.ok(
-      r.findings.some((f) => f.rule === "baseline-modified" && f.file.includes("openapi.public.v1.json")),
-      JSON.stringify(r.findings),
-    );
-    assert.ok(
-      r.findings.some((f) => f.rule === "baseline-modified" && f.file.includes("baseline.json")),
-      JSON.stringify(r.findings),
-    );
+    if (r.code !== 1) expect.unreachable();
+    if (!r.findings.some((f) => f.rule === "baseline-modified" && f.file.includes("openapi.public.v1.json")))
+      expect.unreachable(JSON.stringify(r.findings));
+    if (!r.findings.some((f) => f.rule === "baseline-modified" && f.file.includes("baseline.json")))
+      expect.unreachable(JSON.stringify(r.findings));
   });
 
   withMiniRepo(({ dir, stub }) => {
@@ -917,11 +892,8 @@ test("compat rejects deleted working-tree baselines and tampered base digests", 
     commitAll(dir, "tampered base");
 
     const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
-    assert.equal(r.code, 1);
-    assert.ok(
-      r.findings.some((f) => f.rule === "baseline-invalid"),
-      JSON.stringify(r.findings),
-    );
+    if (r.code !== 1) expect.unreachable();
+    if (!r.findings.some((f) => f.rule === "baseline-invalid")) expect.unreachable(JSON.stringify(r.findings));
   });
 });
 
@@ -949,7 +921,7 @@ properties:
     );
 
     const clean = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
-    assert.equal(clean.code, 0, JSON.stringify(clean.findings));
+    expect(clean.code, JSON.stringify(clean.findings)).toBe(0);
 
     const inputPath = join(dir, "schemas", "demo", "DraftInput.schema.yaml");
     writeFileSync(
@@ -958,11 +930,9 @@ properties:
     );
 
     const digestChanged = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
-    assert.equal(digestChanged.code, 1);
-    assert.ok(
-      digestChanged.findings.some((f) => f.rule === "digest-rule-changed"),
-      JSON.stringify(digestChanged.findings),
-    );
+    if (digestChanged.code !== 1) expect.unreachable();
+    if (!digestChanged.findings.some((f) => f.rule === "digest-rule-changed"))
+      expect.unreachable(JSON.stringify(digestChanged.findings));
   });
 });
 
@@ -989,18 +959,18 @@ properties:
 
     const check = () => compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN ?? stub]);
     const missing = check();
-    assert.equal(missing.code, 1, "unbaselined addition passed");
-    assert.ok(missing.findings.some((f) => f.rule === "baseline-modified"));
-    assert.equal(run(["baseline", "--root", dir]).code, 0);
+    expect(missing.code, "unbaselined addition passed").toBe(1);
+    if (!missing.findings.some((f) => f.rule === "baseline-modified")) expect.unreachable();
+    if (run(["baseline", "--root", dir]).code !== 0) expect.unreachable();
     const manifest = join(dir, "published", "baseline.json");
     const good = readFileSync(manifest, "utf8");
     writeFileSync(manifest, good.replace('"ok"', '"forged"'));
-    assert.equal(check().code, 1);
+    if (check().code !== 1) expect.unreachable();
     writeFileSync(manifest, good);
-    assert.deepEqual(check().findings, []);
+    expect(check().findings).toStrictEqual([]);
     commitAll(dir, "publish Added");
     rmSync(join(dir, "schemas", "demo", "Added.schema.yaml"));
-    assert.ok(check().findings.some((f) => f.rule === "schema-removed" && f.file.includes("Added")));
+    if (!check().findings.some((f) => f.rule === "schema-removed" && f.file.includes("Added"))) expect.unreachable();
   });
 });
 
@@ -1020,21 +990,21 @@ test("publication appends declarations, events and HTTP methods without replacin
     http.paths["/v1/items"].get = { operationId: "ListItems", responses: { "200": { description: "OK" } } };
     writeFileSync(path, JSON.stringify(http));
     const missing = check();
-    assert.ok(missing.findings.some((f) => f.file.endsWith("baseline.json")));
-    assert.ok(missing.findings.some((f) => f.file.endsWith("openapi.public.v1.json")));
-    assert.equal(run(["baseline", "--root", dir]).code, 0);
+    if (!missing.findings.some((f) => f.file.endsWith("baseline.json"))) expect.unreachable();
+    if (!missing.findings.some((f) => f.file.endsWith("openapi.public.v1.json"))) expect.unreachable();
+    if (run(["baseline", "--root", dir]).code !== 0) expect.unreachable();
     const doc: {
       families: { "demo/v1": { declarations: { "demo.getItem.v1": { lifecycle: string }; "demo.other.v1": unknown } } };
       events: Record<string, unknown>;
     } = JSON.parse(readFileSync(manifest, "utf8"));
     const declarations = doc.families["demo/v1"].declarations;
-    assert.equal(declarations["demo.getItem.v1"].lifecycle, "published");
-    assert.ok(declarations["demo.other.v1"]);
-    assert.ok(doc.events["factory.demo.item_created.v1"]);
-    assert.deepEqual(check().findings, []);
+    if (declarations["demo.getItem.v1"].lifecycle !== "published") expect.unreachable();
+    if (!declarations["demo.other.v1"]) expect.unreachable();
+    if (!doc.events["factory.demo.item_created.v1"]) expect.unreachable();
+    expect(check().findings).toStrictEqual([]);
     declarations["demo.getItem.v1"].lifecycle = "deprecated";
     writeFileSync(manifest, JSON.stringify(doc));
-    assert.ok(check().findings.some((f) => f.rule === "baseline-modified"));
+    if (!check().findings.some((f) => f.rule === "baseline-modified")) expect.unreachable();
   });
 });
 
@@ -1049,8 +1019,8 @@ test("empty or incomplete committed inventory is never a first baseline", () => 
         if (msg === "missing manifest") rmSync(manifest);
         commitAll(dir, msg);
         const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
-        assert.ok(r.findings.some((f) => f.rule === "baseline-invalid"));
-        assert.doesNotMatch(r.err, /first baseline/);
+        if (!r.findings.some((f) => f.rule === "baseline-invalid")) expect.unreachable();
+        expect(r.err).not.toMatch(/first baseline/);
       }
     },
     { monorepo: true },
@@ -1134,11 +1104,9 @@ for (const [name, expectedRule, mutate, opts] of [
     withMiniRepo(({ dir, stub }) => {
       mutate(dir);
       const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
-      assert.equal(r.code, 1, `expected failure for ${name}, got ${JSON.stringify(r.findings)}`);
-      assert.ok(
-        r.findings.some((f) => f.rule === expectedRule),
-        `expected ${expectedRule} in ${JSON.stringify(r.findings)}`,
-      );
+      expect(r.code, `expected failure for ${name}, got ${JSON.stringify(r.findings)}`).toBe(1);
+      if (!r.findings.some((f) => f.rule === expectedRule))
+        expect.unreachable(`expected ${expectedRule} in ${JSON.stringify(r.findings)}`);
     }, opts);
   });
 }
@@ -1150,18 +1118,16 @@ test("compat rejects historical_only when an affected schema lacks retained fixt
     ({ dir, stub }) => {
       rmSync(join(dir, "fixtures", "valid", "demo", "Item", "base.json"));
       const baseRes = run(["baseline", "--root", dir]);
-      assert.equal(baseRes.code, 0, baseRes.err);
+      expect(baseRes.code, baseRes.err).toBe(0);
       commitAll(dir, "base-no-item-fixture");
 
       const p = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
       writeFileSync(p, readFileSync(p, "utf8").replace("lifecycle: deprecated", "lifecycle: historical_only"));
 
       const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
-      assert.equal(r.code, 1);
-      assert.ok(
-        r.findings.some((f) => f.rule === "missing-historical-fixtures" && f.what.includes("Item:1")),
-        JSON.stringify(r.findings),
-      );
+      if (r.code !== 1) expect.unreachable();
+      if (!r.findings.some((f) => f.rule === "missing-historical-fixtures" && f.what.includes("Item:1")))
+        expect.unreachable(JSON.stringify(r.findings));
     },
     { commitBaseline: false, initialLifecycle: "deprecated" },
   );
@@ -1172,7 +1138,7 @@ test("compat accepts a legal single-step lifecycle transition", () => {
     const p = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
     writeFileSync(p, readFileSync(p, "utf8").replace("lifecycle: published", "lifecycle: deprecated"));
     const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
-    assert.equal(r.code, 0, JSON.stringify(r.findings));
+    expect(r.code, JSON.stringify(r.findings)).toBe(0);
   });
 });
 
@@ -1201,10 +1167,10 @@ test("fabricated retirement cannot excuse deletion or clearing the event manifes
         }),
       );
       const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
-      assert.equal(r.code, 1, JSON.stringify(r.findings));
-      assert.ok(r.findings.some((f) => f.rule === "declaration-removed"));
-      assert.ok(r.findings.some((f) => f.rule === "retirement-unavailable" && /trusted/.test(f.what)));
-      assert.ok(r.findings.some((f) => f.rule === "baseline-modified"));
+      expect(r.code, JSON.stringify(r.findings)).toBe(1);
+      if (!r.findings.some((f) => f.rule === "declaration-removed")) expect.unreachable();
+      if (!r.findings.some((f) => f.rule === "retirement-unavailable" && /trusted/.test(f.what))) expect.unreachable();
+      if (!r.findings.some((f) => f.rule === "baseline-modified")) expect.unreachable();
     },
     { initialLifecycle: "historical_only" },
   );
@@ -1218,9 +1184,9 @@ test("baseline leaves published/bootstrap/v1 untouched", () => {
     writeFileSync(sentinel, '{"keep":true}\n');
 
     const res = run(["baseline", "--root", dir]);
-    assert.equal(res.code, 0, res.err);
-    assert.ok(existsSync(sentinel));
-    assert.equal(readFileSync(sentinel, "utf8"), '{"keep":true}\n');
+    expect(res.code, res.err).toBe(0);
+    if (!existsSync(sentinel)) expect.unreachable();
+    expect(readFileSync(sentinel, "utf8")).toBe('{"keep":true}\n');
   });
 });
 
@@ -1231,8 +1197,8 @@ for (const [label, oldDraft, newDraft, removed, shared, expectCode] of [
   ["published operation changes shape", false, false, false, false, 1],
   ["published operation shares a changed schema with a draft", true, true, false, true, 1],
 ] as const) {
-  test(`real oasdiff: ${label}`, { skip: SKIP_REAL_OASDIFF }, () => {
-    assert.ok(OASDIFF_BIN);
+  test.skipIf(Boolean(SKIP_REAL_OASDIFF))(`real oasdiff: ${label}`, () => {
+    if (!OASDIFF_BIN) expect.unreachable();
     withMiniRepo(({ dir }) => {
       const rel = "http/v1/openapi.public.v1.json";
       const frozen = join(dir, "published", rel);
@@ -1261,25 +1227,22 @@ for (const [label, oldDraft, newDraft, removed, shared, expectCode] of [
         after.components.schemas.Res.properties.extra = { type: "string" };
       }
       writeFileSync(current, JSON.stringify(after));
-      assert.equal(run(["baseline", "--root", dir]).code, 0);
+      if (run(["baseline", "--root", dir]).code !== 0) expect.unreachable();
       if (oldDraft && !newDraft && !removed) {
-        assert.deepEqual(JSON.parse(readFileSync(frozen, "utf8")).paths[path], after.paths[path]);
+        expect(JSON.parse(readFileSync(frozen, "utf8")).paths[path]).toStrictEqual(after.paths[path]);
       }
       const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]);
-      assert.equal(r.code, expectCode, JSON.stringify(r.findings));
+      expect(r.code, JSON.stringify(r.findings)).toBe(expectCode);
       if (expectCode === 1) {
-        assert.ok(
-          r.findings.some((f) => f.rule === "breaking"),
-          JSON.stringify(r.findings),
-        );
-        assert.ok(
-          r.findings.some(
+        if (!r.findings.some((f) => f.rule === "breaking")) expect.unreachable(JSON.stringify(r.findings));
+        if (
+          !r.findings.some(
             (f) => f.what.startsWith(`POST ${shared ? sharedPath : path} 200`) && f.what.endsWith("/properties/extra"),
-          ),
-          JSON.stringify(r.findings),
-        );
+          )
+        )
+          expect.unreachable(JSON.stringify(r.findings));
       } else {
-        assert.deepEqual(r.findings, []);
+        expect(r.findings).toStrictEqual([]);
       }
     });
   });
@@ -1330,8 +1293,8 @@ for (const [label, expectCode, editPublicDoc] of [
     },
   ],
 ] as const) {
-  test(`real oasdiff: ${label}`, { skip: SKIP_REAL_OASDIFF }, () => {
-    assert.ok(OASDIFF_BIN);
+  test.skipIf(Boolean(SKIP_REAL_OASDIFF))(`real oasdiff: ${label}`, () => {
+    if (!OASDIFF_BIN) expect.unreachable();
     withMiniRepo(({ dir }) => {
       const pubPath = join(dir, "documents", "openapi.public.v1.json");
       const doc = JSON.parse(readFileSync(pubPath, "utf8"));
@@ -1339,12 +1302,9 @@ for (const [label, expectCode, editPublicDoc] of [
       writeFileSync(pubPath, JSON.stringify(doc, null, 2));
 
       const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]);
-      assert.equal(r.code, expectCode, `${label}: ${JSON.stringify(r.findings)}`);
+      expect(r.code, `${label}: ${JSON.stringify(r.findings)}`).toBe(expectCode);
       if (expectCode === 1) {
-        assert.ok(
-          r.findings.some((f) => f.rule === "breaking"),
-          JSON.stringify(r.findings),
-        );
+        if (!r.findings.some((f) => f.rule === "breaking")) expect.unreachable(JSON.stringify(r.findings));
       }
     });
   });
@@ -1352,29 +1312,24 @@ for (const [label, expectCode, editPublicDoc] of [
 
 // Why: real oasdiff must catch breaking changes on draft-commented inputs of published activities
 // (removing an enum value or tightening a pattern) even when existing valid fixtures still pass.
-test("real oasdiff: catches enum removal and pattern tightening on draft inputs of published activities", {
-  skip: SKIP_REAL_OASDIFF,
-}, () => {
-  assert.ok(OASDIFF_BIN);
-  withMiniRepo(({ dir }) => {
-    const p = join(dir, "schemas", "demo", "DraftInput.schema.yaml");
-    writeFileSync(p, readFileSync(p, "utf8").replace("[observed, reconciling]", "[observed]"));
-    const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]);
-    assert.equal(r.code, 1);
-    assert.ok(
-      r.findings.some((f) => f.rule === "breaking"),
-      JSON.stringify(r.findings),
-    );
-  });
+test.skipIf(Boolean(SKIP_REAL_OASDIFF))(
+  "real oasdiff: catches enum removal and pattern tightening on draft inputs of published activities",
+  () => {
+    if (!OASDIFF_BIN) expect.unreachable();
+    withMiniRepo(({ dir }) => {
+      const p = join(dir, "schemas", "demo", "DraftInput.schema.yaml");
+      writeFileSync(p, readFileSync(p, "utf8").replace("[observed, reconciling]", "[observed]"));
+      const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]);
+      if (r.code !== 1) expect.unreachable();
+      if (!r.findings.some((f) => f.rule === "breaking")) expect.unreachable(JSON.stringify(r.findings));
+    });
 
-  withMiniRepo(({ dir }) => {
-    const p = join(dir, "schemas", "demo", "DraftInput.schema.yaml");
-    writeFileSync(p, readFileSync(p, "utf8").replace("^[a-z][a-z0-9_-]{0,63}$", "^[a-z][a-z0-9-]{0,63}$"));
-    const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]);
-    assert.equal(r.code, 1);
-    assert.ok(
-      r.findings.some((f) => f.rule === "breaking"),
-      JSON.stringify(r.findings),
-    );
-  });
-});
+    withMiniRepo(({ dir }) => {
+      const p = join(dir, "schemas", "demo", "DraftInput.schema.yaml");
+      writeFileSync(p, readFileSync(p, "utf8").replace("^[a-z][a-z0-9_-]{0,63}$", "^[a-z][a-z0-9-]{0,63}$"));
+      const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]);
+      if (r.code !== 1) expect.unreachable();
+      if (!r.findings.some((f) => f.rule === "breaking")) expect.unreachable(JSON.stringify(r.findings));
+    });
+  },
+);

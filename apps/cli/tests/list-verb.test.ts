@@ -1,10 +1,9 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { factoryEnvironment } from "./terminal-fixture.ts";
 
@@ -59,11 +58,7 @@ function inboxPage() {
 }
 
 /** A service with one page of work, a row for each `[itemId, status]`. Its inbox drops the connection unless told. */
-async function listOf(
-  t: TestContext,
-  rows: readonly (readonly [string, string])[],
-  inbox: "lost" | "answers" = "lost",
-) {
+async function listOf(rows: readonly (readonly [string, string])[], inbox: "lost" | "answers" = "lost") {
   const page = workPage(rows);
   let inboxReads = 0;
   const cursors: (string | null)[] = [];
@@ -88,13 +83,13 @@ async function listOf(
     }
     return response.writeHead(404).end();
   });
-  t.after(() => {
+  onTestFinished(() => {
     server.closeAllConnections();
     server.close();
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const env = await factoryEnvironment(t, `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  const env = await factoryEnvironment(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
   return {
     page,
     run: (...args: string[]) =>
@@ -118,9 +113,9 @@ const ENDED = [
 const OPEN = ["item-1", "running"] as const;
 
 // Why: the inbox adds nothing to finished tickets, so a connection lost there must not take the list with it.
-test("list without an open ticket never reads the inbox", async (t) => {
-  const { page, run, inboxReads } = await listOf(t, ENDED);
-  assert.deepEqual(await run(), {
+test("list without an open ticket never reads the inbox", async () => {
+  const { page, run, inboxReads } = await listOf(ENDED);
+  expect(await run()).toStrictEqual({
     status: 0,
     stdout: `Ended:
   ITEM-DELIVERED "Title of item-delivered": Delivered. Item: item-delivered
@@ -135,44 +130,45 @@ Older items: node apps/cli/src/main.ts list --after aXRlbS0x
   // The command adds what goes on now and what comes next to each row.
   const { items, ...rest } = JSON.parse((await run("--json")).stdout);
   const rows = items.map(({ now: _, next: __, ...row }: Record<string, unknown>) => row);
-  assert.deepEqual({ ...rest, items: rows }, page);
+  expect({ ...rest, items: rows }).toStrictEqual(page);
   const again = "nothing more happens with this item. A new start of the ticket makes a new one.";
   const done = ["Delivered.", "nothing. The work on this ticket is done."];
-  assert.deepEqual(
-    items.map(({ now, next }: Record<string, unknown>) => [now, next]),
-    [done, done, ["Failed. The reason is unknown.", again], ["Cancelled. The reason is unknown.", again]],
-  );
-  assert.equal(inboxReads(), 0);
+  expect(items.map(({ now, next }: Record<string, unknown>) => [now, next])).toStrictEqual([
+    done,
+    done,
+    ["Failed. The reason is unknown.", again],
+    ["Cancelled. The reason is unknown.", again],
+  ]);
+  expect(inboxReads()).toBe(0);
 });
 
 // Why: a cursor comes from an earlier ticket, so "none was started" would be wrong behind it.
-test("an empty list says whether there are no tickets or only no older ones", async (t) => {
-  const { run, inboxReads, cursors } = await listOf(t, []);
-  assert.equal(
-    (await run()).stdout,
+test("an empty list says whether there are no tickets or only no older ones", async () => {
+  const { run, inboxReads, cursors } = await listOf([]);
+  expect((await run()).stdout).toBe(
     "No ticket of this project was started yet. Start one: node apps/cli/src/main.ts start <ticket>\n",
   );
-  assert.equal((await run("--after", "aXRlbS0x")).stdout, "There are no older items.\n");
-  assert.deepEqual(cursors, [null, "aXRlbS0x"]);
-  assert.equal(inboxReads(), 0);
+  expect((await run("--after", "aXRlbS0x")).stdout).toBe("There are no older items.\n");
+  expect(cursors).toStrictEqual([null, "aXRlbS0x"]);
+  expect(inboxReads()).toBe(0);
 });
 
-test("list with several open tickets reads the inbox once and shows its approvals", async (t) => {
-  const { run, inboxReads } = await listOf(t, [...ENDED, OPEN, ["item-2", "running"]], "answers");
+test("list with several open tickets reads the inbox once and shows its approvals", async () => {
+  const { run, inboxReads } = await listOf([...ENDED, OPEN, ["item-2", "running"]], "answers");
   const { status, stdout, stderr } = await run();
-  assert.equal(status, 0, stderr);
+  expect(status, stderr).toBe(0);
   // Each approval stands under its own ticket.
   const [, one = "", two = ""] = stdout.split(/^ITEM-[12] /m);
-  assert.match(one, /approval-of-item-1/);
-  assert.match(two, /approval-of-item-2/);
-  assert.doesNotMatch(one, /approval-of-item-2/);
-  assert.equal(inboxReads(), 1);
+  expect(one).toMatch(/approval-of-item-1/);
+  expect(two).toMatch(/approval-of-item-2/);
+  expect(one).not.toMatch(/approval-of-item-2/);
+  expect(inboxReads()).toBe(1);
 });
 
-test("a connection lost at the inbox still fails a list with an open ticket", async (t) => {
-  const { run, inboxReads } = await listOf(t, [...ENDED, OPEN]);
+test("a connection lost at the inbox still fails a list with an open ticket", async () => {
+  const { run, inboxReads } = await listOf([...ENDED, OPEN]);
   const { status, stdout, stderr } = await run("--json");
-  assert.deepEqual({ status, stdout }, { status: 1, stdout: "" });
-  assert.equal(JSON.parse(stderr).code, "request_failed");
-  assert.equal(inboxReads(), 1);
+  expect({ status, stdout }).toStrictEqual({ status: 1, stdout: "" });
+  expect(JSON.parse(stderr).code).toBe("request_failed");
+  expect(inboxReads()).toBe(1);
 });

@@ -1,12 +1,11 @@
 // Black-box tests for the negative fixture matrix: one table of compat negative cases and one
 // table of package-gate negative cases, each verified by its named check.
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { test } from "node:test";
 import { verifyStepScopeDigest } from "../src/digest.ts";
 import { checkStagedAdoption, validateApprovalStepScope, validateStagedRequest } from "../src/index.ts";
 
@@ -28,7 +27,7 @@ function run(args: readonly string[]) {
 
 function git(dir: string, args: readonly string[]): void {
   const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
-  assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stderr}`);
+  expect(r.status, `git ${args.join(" ")} failed: ${r.stderr}`).toBe(0);
 }
 
 function makePassStub(dir: string): string {
@@ -110,7 +109,7 @@ semantics: "open means active; closed means finished"
     git(dir, ["config", "user.name", "Test"]);
     git(dir, ["config", "commit.gpgsign", "false"]);
     const base = run(["baseline", "--root", dir]);
-    assert.equal(base.code, 0, base.err);
+    expect(base.code, base.err).toBe(0);
     git(dir, ["add", "-A"]);
     git(dir, ["commit", "--no-verify", "-m", "base"]);
 
@@ -179,27 +178,23 @@ for (const c of COMPAT_CASES) {
     withCompatBase((dir, stub) => {
       c.mutate(dir);
       const r = run(["compat", "--root", dir, "--base", "HEAD", "--oasdiff", stub, "--json"]);
-      assert.equal(r.code, 1, `expected ${c.name} to fail, got ${r.out} ${r.err}`);
+      expect(r.code, `expected ${c.name} to fail, got ${r.out} ${r.err}`).toBe(1);
       const parsed: { findings: CliFinding[] } = JSON.parse(r.out);
-      assert.ok(
-        parsed.findings.some((f) => f.rule === c.rule),
-        `expected ${c.rule} in ${JSON.stringify(parsed.findings)}`,
-      );
+      if (!parsed.findings.some((f) => f.rule === c.rule))
+        expect.unreachable(`expected ${c.rule} in ${JSON.stringify(parsed.findings)}`);
     });
   });
 
   if (c.oasdiffBreaks) {
-    test(`compat matrix (real oasdiff): ${c.name} fails with breaking`, { skip: SKIP_REAL_OASDIFF }, () => {
-      assert.ok(OASDIFF_BIN);
+    test.skipIf(Boolean(SKIP_REAL_OASDIFF))(`compat matrix (real oasdiff): ${c.name} fails with breaking`, () => {
+      if (!OASDIFF_BIN) expect.unreachable();
       withCompatBase((dir) => {
         c.mutate(dir);
         const r = run(["compat", "--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN, "--json"]);
-        assert.equal(r.code, 1, `expected ${c.name} to fail with real oasdiff, got ${r.out} ${r.err}`);
+        expect(r.code, `expected ${c.name} to fail with real oasdiff, got ${r.out} ${r.err}`).toBe(1);
         const parsed: { findings: CliFinding[] } = JSON.parse(r.out);
-        assert.ok(
-          parsed.findings.some((f) => f.rule === "breaking"),
-          `expected breaking in ${JSON.stringify(parsed.findings)}`,
-        );
+        if (!parsed.findings.some((f) => f.rule === "breaking"))
+          expect.unreachable(`expected breaking in ${JSON.stringify(parsed.findings)}`);
       });
     });
   }
@@ -266,12 +261,9 @@ for (const c of GATE_CASES) {
       c.mutate(dir);
 
       const alone = run(["check", "--root", dir, "--only", c.check, "--json"]);
-      assert.equal(alone.code, 1, `expected ${c.name} to fail --only ${c.check}: ${alone.err}`);
+      expect(alone.code, `expected ${c.name} to fail --only ${c.check}: ${alone.err}`).toBe(1);
       const aloneF: { findings: CliFinding[] } = JSON.parse(alone.out);
-      assert.deepEqual(
-        aloneF.findings.map(({ check, rule }) => [check, rule]),
-        [[c.check, c.rule]],
-      );
+      expect(aloneF.findings.map(({ check, rule }) => [check, rule])).toStrictEqual([[c.check, c.rule]]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -288,24 +280,23 @@ test("all family, staged-adoption and step-scope negative matrix fixtures exist 
     "fixtures/invalid/security/ReleaseReceipt/nx-unbound-release-receipt.json",
     "fixtures/invalid/security/AuthState/nx-replayed-step-approval.json",
   ]) {
-    assert.ok(existsSync(join(PACKAGE, rel)), `missing ${rel}`);
+    if (!existsSync(join(PACKAGE, rel))) expect.unreachable(`missing ${rel}`);
   }
   const fx = run(["check", "--only", "fixtures", "--json"]);
-  assert.equal(fx.code, 0, fx.out);
+  expect(fx.code, fx.out).toBe(0);
 
   const adoption: { stored: unknown; adopted: unknown; rejectedBy: string } = JSON.parse(
     readFileSync(join(PACKAGE, "fixtures", "negative", "messaging", "nx-changed-staged-digest.json"), "utf8"),
   );
-  assert.ok(validateStagedRequest(adoption.stored));
-  assert.ok(validateStagedRequest(adoption.adopted));
-  assert.deepEqual(
-    checkStagedAdoption(adoption.stored, adoption.adopted).map((v) => v.rule),
-    [adoption.rejectedBy],
-  );
+  if (!validateStagedRequest(adoption.stored)) expect.unreachable();
+  if (!validateStagedRequest(adoption.adopted)) expect.unreachable();
+  expect<unknown>(checkStagedAdoption(adoption.stored, adoption.adopted).map((v) => v.rule)).toStrictEqual([
+    adoption.rejectedBy,
+  ]);
 
   const stepScope: { value: unknown } = JSON.parse(
     readFileSync(join(PACKAGE, "fixtures", "negative", "step-scope", "nx-step-scope-digest-mismatch.json"), "utf8"),
   );
-  assert.ok(validateApprovalStepScope(stepScope.value));
-  assert.equal(verifyStepScopeDigest(stepScope.value), false);
+  if (!validateApprovalStepScope(stepScope.value)) expect.unreachable();
+  expect(verifyStepScopeDigest(stepScope.value)).toBe(false);
 });

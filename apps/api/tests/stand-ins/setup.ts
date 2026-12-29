@@ -1,9 +1,13 @@
 // Setup without a database and without GitHub. GitHub gives the answer about the branch's rules that MERGE_RULE holds.
-import { mock } from "node:test";
+import { afterEach, mock } from "bun:test";
 import * as github from "@acharapakha/factory-connectors/github";
 import * as projects from "@acharapakha/factory-features/projects/api";
 import * as db from "@acharapakha/factory-platform-db";
 import * as provision from "@acharapakha/factory-platform-db/provision";
+
+afterEach(() => {
+  mock.restore();
+});
 
 const closed = { close: async () => {} };
 

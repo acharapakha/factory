@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 function runConformance(fault: string) {
@@ -17,8 +16,11 @@ function runConformance(fault: string) {
 
 test("client auth conformance accepts a valid binding", () => {
   const child = runConformance("");
-  assert.equal(child.status, 0);
-  assert.ok(child.stdout.includes("one login expires at the boundary"), "expected the conformance suite to run");
+  expect(child.status).toBe(0);
+  expect(
+    child.stdout.includes("one login expires at the boundary"),
+    "expected the conformance suite to run",
+  ).toBeTruthy();
 });
 
 for (const [fault, ...diagnostics] of [
@@ -49,14 +51,14 @@ for (const [fault, ...diagnostics] of [
 ] as const) {
   test(`client auth conformance catches ${fault}`, () => {
     const child = runConformance(fault);
-    assert.equal(child.status, 1);
+    expect(child.status).toBe(1);
     const output = child.stdout + child.stderr;
     for (const diagnostic of diagnostics) {
-      assert.ok(
+      expect(
         typeof diagnostic === "string" ? output.includes(diagnostic) : diagnostic.test(output),
         "expected the conformance failure",
-      );
+      ).toBeTruthy();
     }
-    assert.ok(!output.includes("client-auth-conformance-canary-"), "conformance output exposed the canary");
+    expect(!output.includes("client-auth-conformance-canary-"), "conformance output exposed the canary").toBeTruthy();
   });
 }

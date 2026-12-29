@@ -1,7 +1,6 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { agyProvider } from "@acharapakha/factory-connectors/runtime-agy";
 import { providerConformance } from "@acharapakha/factory-ports/worker-runtime/conformance";
 import { install } from "./fake.ts";
@@ -19,9 +18,9 @@ const USAGE = {
   command: { name: "usage", data: { groups: [{ name: "Gemini Models", buckets }] } },
 };
 
-function installed(t: TestContext) {
+function installed() {
   const fake = install();
-  t.after(() => fake.dispose());
+  onTestFinished(() => fake.dispose());
   fake.set({
     scenario: "question",
     models: LIST,
@@ -35,62 +34,66 @@ function installed(t: TestContext) {
 providerConformance("agy", installed);
 
 // Why: the same maker's model could otherwise review its own work under another provider's name.
-test("only the program's Gemini models are named, each at the effort in its name", async (t) => {
-  const { env } = installed(t);
-  const models = await agyProvider.models(agyProvider.find(env) ?? "", t.signal);
-  assert.deepEqual(
-    models.map(({ model, effort, tier }) => [model, effort, tier]),
-    [
-      ["gemini-4-neon-high", "high", "deep"],
-      ["gemini-4-carbon-medium", "medium", "strong"],
-      ["gemini-4-hydrogen-low", "low", "fast"],
-    ],
-  );
+test("only the program's Gemini models are named, each at the effort in its name", async () => {
+  const { env } = installed();
+  const models = await agyProvider.models(agyProvider.find(env) ?? "", new AbortController().signal);
+  expect(models.map(({ model, effort, tier }) => [model, effort, tier])).toStrictEqual([
+    ["gemini-4-neon-high", "high", "deep"],
+    ["gemini-4-carbon-medium", "medium", "strong"],
+    ["gemini-4-hydrogen-low", "low", "fast"],
+  ]);
 });
 
 // Why: an old program can delete the login of the whole machine.
-test("a program that is too old is never asked with the user's login", async (t) => {
+test("a program that is too old is never asked with the user's login", async () => {
   const fake = install();
-  t.after(() => fake.dispose());
+  onTestFinished(() => fake.dispose());
   fake.set({ models: LIST, version: "1.6.0" });
-  await assert.rejects(agyProvider.models(fake.launcher, t.signal), { reason: "program_too_old" });
-  await assert.rejects(agyProvider.quota(fake.launcher, t.signal), { reason: "program_too_old" });
-  assert.ok(fake.launches().every(({ env }) => env.HOME !== fake.home));
+  await expect(agyProvider.models(fake.launcher, new AbortController().signal)).rejects.toMatchObject({
+    reason: "program_too_old",
+  });
+  await expect(agyProvider.quota(fake.launcher, new AbortController().signal)).rejects.toMatchObject({
+    reason: "program_too_old",
+  });
+  if (!fake.launches().every(({ env }) => env.HOME !== fake.home)) expect.unreachable();
 });
 
 // Why: the question contains ticket text and runs with no tools or run identity.
-test("a question sends text on stdin with the installed login and removes its conversation data", async (t) => {
-  const { fake } = installed(t);
+test("a question sends text on stdin with the installed login and removes its conversation data", async () => {
+  const { fake } = installed();
   const question = { rules: "Private rules", text: "Private ticket text" };
-  assert.equal(await agyProvider.ask?.(fake.launcher, question, 10_000, t.signal), "answer");
+  expect(await agyProvider.ask?.(fake.launcher, question, 10_000, new AbortController().signal)).toBe("answer");
   const launches = fake.launches();
   const launch = launches.at(-1);
-  assert.ok(launch);
-  assert.ok(launch.args.includes("--agent"));
-  assert.equal(launch.args[launch.args.indexOf("--model") + 1], "gemini-4-hydrogen-low");
-  assert.ok(!launch.args.some((arg) => arg.includes("Private")));
+  if (!launch) expect.unreachable();
+  if (!launch.args.includes("--agent")) expect.unreachable();
+  if (launch.args[launch.args.indexOf("--model") + 1] !== "gemini-4-hydrogen-low") expect.unreachable();
+  if (launch.args.some((arg) => arg.includes("Private"))) expect.unreachable();
   const settings = JSON.parse(launch.args[launch.args.indexOf("--settings") + 1] ?? "");
-  assert.deepEqual(settings.permissions.allow, []);
-  assert.ok(settings.permissions.deny.includes("command(*)"));
-  assert.ok(launch.args.includes("--no-server"));
-  assert.equal(launch.env.FACTORY_RUN_TOKEN, undefined);
-  assert.equal(launch.env.HOME, fake.home);
+  expect(settings.permissions.allow).toStrictEqual([]);
+  if (!settings.permissions.deny.includes("command(*)")) expect.unreachable();
+  if (!launch.args.includes("--no-server")) expect.unreachable();
+  if (launch.env.FACTORY_RUN_TOKEN !== undefined) expect.unreachable();
+  expect(launch.env.HOME).toBe(fake.home);
   const data = launch.args[launch.args.indexOf("--gemini-dir") + 1];
-  assert.equal(data, join(dirname(launch.cwd), "gemini"));
-  assert.equal(existsSync(dirname(launch.cwd)), false);
-  assert.equal(existsSync(join(fake.home, ".gemini", "antigravity-cli", "history.jsonl")), false);
-  assert.deepEqual(fake.question(), { input: question.text, rules: question.rules, servers: {} });
+  expect(data).toBe(join(dirname(launch.cwd), "gemini"));
+  expect(existsSync(dirname(launch.cwd))).toBe(false);
+  expect(existsSync(join(fake.home, ".gemini", "antigravity-cli", "history.jsonl"))).toBe(false);
+  expect(fake.question()).toStrictEqual({ input: question.text, rules: question.rules, servers: {} });
   for (const command of ["mcp", "plugin"])
-    assert.ok(launches.slice(0, -1).some(({ args, env }) => args[0] === command && env.HOME === fake.home));
+    if (!launches.slice(0, -1).some(({ args, env }) => args[0] === command && env.HOME === fake.home))
+      expect.unreachable();
 });
 
 // Why: even a closed agent could start the user's hooks.
-test("a question is refused before a model turn when user hooks are present", async (t) => {
-  const { fake } = installed(t);
-  assert.ok(agyProvider.ask);
+test("a question is refused before a model turn when user hooks are present", async () => {
+  const { fake } = installed();
+  if (!agyProvider.ask) expect.unreachable();
   const config = join(fake.home, ".gemini", "config");
   mkdirSync(config, { recursive: true });
   writeFileSync(join(config, "hooks.json"), "{}");
-  assert.equal(await agyProvider.ask(fake.launcher, { rules: "", text: "Question" }, 10_000, t.signal), undefined);
-  assert.ok(!fake.launches().some(({ args }) => args.includes("--agent")));
+  expect(
+    await agyProvider.ask(fake.launcher, { rules: "", text: "Question" }, 10_000, new AbortController().signal),
+  ).toBe(undefined);
+  if (fake.launches().some(({ args }) => args.includes("--agent"))) expect.unreachable();
 });

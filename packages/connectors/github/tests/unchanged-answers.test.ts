@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { type TestContext, test } from "node:test";
+import { expect, onTestFinished, test } from "bun:test";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
 
 const repo = { owner: "octo", name: "widget" };
@@ -16,7 +15,7 @@ const review = { id: 1, user: null, state: "PENDING", body: "first", commit_id: 
 const tagged = (body: unknown) => Response.json(body, { headers: { etag: 'W/"one"' } });
 const unchanged = (headers: Record<string, string> = {}) => new Response(null, { status: 304, headers });
 
-function replies(t: TestContext, path: string, ...answers: Response[]) {
+function replies(path: string, ...answers: Response[]) {
   const requests: Request[] = [];
   let time = 0;
   const host = githubCodeHost({
@@ -28,11 +27,11 @@ function replies(t: TestContext, path: string, ...answers: Response[]) {
       if (pathname !== path) return Response.json(repository);
       requests.push(request);
       const answer = answers.shift();
-      assert.ok(answer);
+      if (!answer) expect.unreachable();
       return answer;
     },
   });
-  t.after(() => host.dispose());
+  onTestFinished(() => host.dispose());
   const marks = () => requests.map((request) => request.headers.get("if-none-match"));
   const read = () => host.listPrReviews(repo, 1);
   const rotate = () => {
@@ -41,9 +40,8 @@ function replies(t: TestContext, path: string, ...answers: Response[]) {
   return { host, read, requests, marks, rotate };
 }
 
-test("GitHub confirms a fresh copy of the answer and can replace it on a later read", async (t) => {
+test("GitHub confirms a fresh copy of the answer and can replace it on a later read", async () => {
   const { read, requests, marks } = replies(
-    t,
     reviews,
     tagged([review]),
     unchanged(),
@@ -51,76 +49,77 @@ test("GitHub confirms a fresh copy of the answer and can replace it on a later r
     unchanged(),
   );
   const original = await read();
-  assert.ok(original.ok && original.value[0]);
+  if (!(original.ok && original.value[0])) expect.unreachable();
   const expected = structuredClone(original);
   Object.assign(original.value[0], { body: "edited by caller" });
   const confirmed = await read();
-  assert.ok(requests[1] instanceof Request);
-  assert.equal(requests[1].cache, "no-store");
-  assert.equal(requests[1].headers.get("cache-control"), null);
-  assert.equal(requests[1].headers.get("pragma"), null);
-  assert.deepEqual(marks(), [null, 'W/"one"']);
-  assert.deepEqual(confirmed, expected);
+  if (!(requests[1] instanceof Request)) expect.unreachable();
+  if (requests[1].cache !== "no-store") expect.unreachable();
+  expect(requests[1].headers.get("cache-control")).toBe(null);
+  expect(requests[1].headers.get("pragma")).toBe(null);
+  expect(marks()).toStrictEqual([null, 'W/"one"']);
+  expect(confirmed).toStrictEqual(expected);
   const changed = await read();
-  assert.ok(changed.ok);
-  assert.equal(changed.value[0]?.body, "second");
-  assert.deepEqual(await read(), changed);
-  assert.deepEqual(marks(), [null, 'W/"one"', 'W/"one"', '"two"']);
+  if (!changed.ok) expect.unreachable();
+  if (changed.value[0]?.body !== "second") expect.unreachable();
+  expect(await read()).toStrictEqual(changed);
+  expect(marks()).toStrictEqual([null, 'W/"one"', 'W/"one"', '"two"']);
 });
 
-test("a refusal drops the answer and an unsolicited 304 stays an error", async (t) => {
-  const { read, marks } = replies(t, reviews, tagged([]), new Response(null, { status: 403 }), unchanged());
-  assert.ok((await read()).ok);
+test("a refusal drops the answer and an unsolicited 304 stays an error", async () => {
+  const { read, marks } = replies(reviews, tagged([]), new Response(null, { status: 403 }), unchanged());
+  if (!(await read()).ok) expect.unreachable();
   const refused = await read();
-  assert.ok(!refused.ok && refused.error.kind === "permission_denied");
+  if (!(!refused.ok && refused.error.kind === "permission_denied")) expect.unreachable();
   const unsolicited = await read();
-  assert.ok(!unsolicited.ok && unsolicited.error.kind === "unavailable" && unsolicited.error.statusCode === 304);
-  assert.deepEqual(marks(), [null, 'W/"one"', null]);
+  if (!(!unsolicited.ok && unsolicited.error.kind === "unavailable" && unsolicited.error.statusCode === 304))
+    expect.unreachable();
+  expect(marks()).toStrictEqual([null, 'W/"one"', null]);
 });
 
-test("a new bearer cannot use the previous login's answer", async (t) => {
-  const { host, rotate, requests, marks } = replies(t, root, tagged(repository), unchanged());
-  assert.ok((await host.checkAccess(repo, "read")).ok);
+test("a new bearer cannot use the previous login's answer", async () => {
+  const { host, rotate, requests, marks } = replies(root, tagged(repository), unchanged());
+  if (!(await host.checkAccess(repo, "read")).ok) expect.unreachable();
   rotate();
-  assert.equal((await host.checkAccess(repo, "read")).ok, false);
-  assert.notEqual(requests[0]?.headers.get("authorization"), requests[1]?.headers.get("authorization"));
-  assert.deepEqual(marks(), [null, null]);
+  if ((await host.checkAccess(repo, "read")).ok !== false) expect.unreachable();
+  expect(requests[0]?.headers.get("authorization")).not.toBe(requests[1]?.headers.get("authorization"));
+  expect(marks()).toStrictEqual([null, null]);
 });
 
-test("a link or a full page prevents reuse even when GitHub supplies an ETag", async (t) => {
+test("a link or a full page prevents reuse even when GitHub supplies an ETag", async () => {
   const full = Array.from({ length: 100 }, (_, i) => ({ ...review, id: i + 1 }));
   const linked = Response.json([], { headers: { etag: '"page"', link: '<?per_page=100&page=1>; rel="last"' } });
-  const { read, marks } = replies(t, reviews, tagged([]), linked, tagged(full), tagged([]));
-  for (let i = 0; i < 4; i++) assert.ok((await read()).ok);
-  assert.deepEqual(marks(), [null, 'W/"one"', null, null]);
+  const { read, marks } = replies(reviews, tagged([]), linked, tagged(full), tagged([]));
+  for (let i = 0; i < 4; i++) if (!(await read()).ok) expect.unreachable();
+  expect(marks()).toStrictEqual([null, 'W/"one"', null, null]);
 });
 
-test("a linked or aged 304 gets one unconditional retry", async (t) => {
+test("a linked or aged 304 gets one unconditional retry", async () => {
   for (const [headers, retry] of [
     [{ link: "" }, tagged(repository)],
     [{ age: "1" }, unchanged()],
   ] as const) {
-    const { host, marks } = replies(t, root, tagged(repository), unchanged(headers), retry);
-    assert.ok((await host.checkAccess(repo, "read")).ok);
-    assert.equal((await host.checkAccess(repo, "read")).ok, retry.ok);
-    assert.deepEqual(marks(), [null, 'W/"one"', null]);
+    const { host, marks } = replies(root, tagged(repository), unchanged(headers), retry);
+    if (!(await host.checkAccess(repo, "read")).ok) expect.unreachable();
+    expect((await host.checkAccess(repo, "read")).ok).toBe(retry.ok);
+    expect(marks()).toStrictEqual([null, 'W/"one"', null]);
   }
 });
 
-test("a 304 can update the scopes used for push access or leave them as they were", async (t) => {
+test("a 304 can update the scopes used for push access or leave them as they were", async () => {
   const limited = Response.json(repository, { headers: { etag: '"repo"', "x-oauth-scopes": "read:org" } });
-  const { host, marks } = replies(t, root, limited, unchanged(), unchanged({ "x-oauth-scopes": "repo" }), unchanged());
-  assert.ok((await host.checkAccess(repo, "read")).ok);
-  assert.equal((await host.checkAccess(repo, "push")).ok, false);
-  assert.ok((await host.checkAccess(repo, "push")).ok);
-  assert.ok((await host.checkAccess(repo, "push")).ok);
-  assert.deepEqual(marks(), [null, '"repo"', '"repo"', '"repo"']);
+  const { host, marks } = replies(root, limited, unchanged(), unchanged({ "x-oauth-scopes": "repo" }), unchanged());
+  if (!(await host.checkAccess(repo, "read")).ok) expect.unreachable();
+  if ((await host.checkAccess(repo, "push")).ok !== false) expect.unreachable();
+  if (!(await host.checkAccess(repo, "push")).ok) expect.unreachable();
+  if (!(await host.checkAccess(repo, "push")).ok) expect.unreachable();
+  expect(marks()).toStrictEqual([null, '"repo"', '"repo"', '"repo"']);
 });
 
-test("scopes that a 304 took away stay away", async (t) => {
+test("scopes that a 304 took away stay away", async () => {
   const wide = Response.json(repository, { headers: { etag: '"repo"', "x-oauth-scopes": "repo" } });
-  const { host } = replies(t, root, wide, unchanged({ "x-oauth-scopes": "read:org" }), unchanged());
-  assert.ok((await host.checkAccess(repo, "push")).ok);
-  assert.equal((await host.checkAccess(repo, "push")).ok, false);
-  assert.equal((await host.checkAccess(repo, "push")).ok, false);
+  const { host } = replies(root, wide, unchanged({ "x-oauth-scopes": "read:org" }), unchanged());
+  if (!(await host.checkAccess(repo, "push")).ok) expect.unreachable();
+  if ((await host.checkAccess(repo, "push")).ok !== false) expect.unreachable();
+  if ((await host.checkAccess(repo, "push")).ok !== false) expect.unreachable();
 });

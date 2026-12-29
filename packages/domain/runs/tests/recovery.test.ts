@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   type Continuation,
   type ContinuationRefused,
@@ -85,7 +84,7 @@ test("every combination of row, run, journal, session and capability has its pla
         outcome(journals[journal], { ...runs[run], native }, rows[row], { nativeResumeAcrossRuns }),
       ),
     );
-    assert.deepEqual(actual, expected, `${row}, ${run}, ${journal}`);
+    expect(actual, `${row}, ${run}, ${journal}`).toStrictEqual(expected);
   }
 });
 
@@ -96,9 +95,9 @@ test("a journal of another turn is refused only while the row is reserved", () =
     outcome({ status: "started", turn: turn(2) }, { ...newAttempt, native: "resumable" }, row, {
       nativeResumeAcrossRuns: true,
     });
-  assert.deepEqual(plan(rows.reserved), { rejected: "journal_of_another_turn" });
-  assert.deepEqual(plan(rows.committed), committed);
-  assert.deepEqual(plan(rows.abandoned), nextTurn);
+  expect(plan(rows.reserved)).toStrictEqual({ rejected: "journal_of_another_turn" });
+  expect(plan(rows.committed)).toStrictEqual(committed);
+  expect(plan(rows.abandoned)).toStrictEqual(nextTurn);
 });
 
 /** Runs that may not take over the turn `r1` reserved in its first attempt, and why. */
@@ -124,14 +123,12 @@ const intruders: readonly [string, RecoveringRun, "not_a_new_attempt" | "not_a_s
 test("only a new attempt or the linked successor recovers the turn", () => {
   for (const [who, run, rejected] of intruders) {
     const session = { ...run, native: "resumable" } as const;
-    assert.deepEqual(
-      outcome(journals.started, session, rows.reserved, { nativeResumeAcrossRuns: true }),
-      { rejected },
-      who,
-    );
+    expect(outcome(journals.started, session, rows.reserved, { nativeResumeAcrossRuns: true }), who).toStrictEqual({
+      rejected,
+    });
     const kind = rejected === "not_a_successor" ? "transfer_to_successor_native" : "adopt_completed_journal";
     const applied = continuation(rows.reserved, { continuation: kind, run });
-    assert.deepEqual(applied, { ok: false, error: { rejected } }, who);
+    expect(applied, who).toStrictEqual({ ok: false, error: { rejected } });
   }
 });
 
@@ -197,6 +194,6 @@ const continuations: readonly [string, LogicalTurnState, Continuation, LogicalTu
 test("a continuation becomes the event of the turn's row, or is refused", () => {
   for (const [why, row, recovery, expected] of continuations) {
     const event = continuation(row, recovery);
-    assert.deepEqual(event.ok ? event.value : event.error, expected, why);
+    expect(event.ok ? event.value : event.error, why).toStrictEqual(expected);
   }
 });

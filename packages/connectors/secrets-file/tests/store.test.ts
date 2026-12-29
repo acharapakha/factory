@@ -1,7 +1,7 @@
 // Black-box tests of connector-secrets-file through its entry point, on real files in a
 // fresh temporary directory per test. No real credential store is ever touched.
 
-import assert from "node:assert/strict";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
   chmodSync,
   linkSync,
@@ -17,7 +17,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { afterEach, describe, test } from "node:test";
 import {
   type FileStatus,
   fileSecretStore,
@@ -44,12 +43,12 @@ secretStoreConformance("connector-secrets-file", async () => {
 });
 
 function failure<T>(result: SecretStoreResult<T>): SecretStoreError {
-  if (result.ok) assert.fail("expected a failure, got success");
+  if (result.ok) expect.unreachable("expected a failure, got success");
   return result.error;
 }
 
 function succeeded<T>(result: SecretStoreResult<T>): T {
-  if (!result.ok) assert.fail(`expected success, got ${JSON.stringify(result.error)}`);
+  if (!result.ok) expect.unreachable(`expected success, got ${JSON.stringify(result.error)}`);
   return result.value;
 }
 
@@ -79,9 +78,9 @@ const withUid = (stats: FileStatus, uid: number): FileStatus => ({
 
 /** Asserts every operation on the store is refused as insecure. */
 async function refusedEverywhere(store: SecretStore, name: string): Promise<void> {
-  assert.equal(failure(await store.get(name)).kind, "insecure", "get");
-  assert.equal(failure(await store.put(name, "x")).kind, "insecure", "put");
-  assert.equal(failure(await store.list()).kind, "insecure", "list");
+  expect(failure(await store.get(name)).kind, "get").toBe("insecure");
+  expect(failure(await store.put(name, "x")).kind, "put").toBe("insecure");
+  expect(failure(await store.list()).kind, "list").toBe("insecure");
 }
 
 describe("connector-secrets-file", () => {
@@ -108,10 +107,10 @@ describe("connector-secrets-file", () => {
     } finally {
       process.umask(umask);
     }
-    assert.equal(lstatSync(join(dir, "provider")).mode & 0o777, 0o700);
-    assert.equal(lstatSync(join(dir, "provider/claude")).mode & 0o777, 0o700);
-    assert.equal(lstatSync(join(dir, "provider/claude/main")).mode & 0o777, 0o600);
-    assert.deepEqual(readdirSync(join(dir, "provider/claude")), ["main"]);
+    if ((lstatSync(join(dir, "provider")).mode & 0o777) !== 0o700) expect.unreachable();
+    if ((lstatSync(join(dir, "provider/claude")).mode & 0o777) !== 0o700) expect.unreachable();
+    if ((lstatSync(join(dir, "provider/claude/main")).mode & 0o777) !== 0o600) expect.unreachable();
+    expect(readdirSync(join(dir, "provider/claude"))).toStrictEqual(["main"]);
   });
 
   // Why: two processes (each its own store) may create the same new folder at once; both puts must succeed.
@@ -138,16 +137,16 @@ describe("connector-secrets-file", () => {
     const store = fileSecretStore({ root: dir });
     succeeded(await store.put("a/b", "v"));
     chmodSync(join(dir, "a/b"), 0o644);
-    assert.deepEqual(failure(await store.get("a/b")), {
+    expect(failure(await store.get("a/b"))).toStrictEqual({
       kind: "insecure",
       path: "a/b",
       reason: "mode is 0644, not 0600",
     });
-    assert.equal(failure(await store.list()).kind, "insecure");
+    if (failure(await store.list()).kind !== "insecure") expect.unreachable();
     chmodSync(join(dir, "a/b"), 0o600);
     chmodSync(join(dir, "a"), 0o755);
-    assert.equal(failure(await store.get("a/b")).kind, "insecure");
-    assert.equal(failure(await store.put("a/c", "v")).kind, "insecure");
+    if (failure(await store.get("a/b")).kind !== "insecure") expect.unreachable();
+    if (failure(await store.put("a/c", "v")).kind !== "insecure") expect.unreachable();
   });
 
   // Why: files owned by another user may have been planted or be readable by them; only the service user's are trusted.
@@ -164,10 +163,8 @@ describe("connector-secrets-file", () => {
         },
       });
     await refusedEverywhere(fileSecretStore({ root: dir, fs: ownedBy(dir) }), "a/b");
-    assert.equal(
-      failure(await fileSecretStore({ root: dir, fs: ownedBy(join(dir, "a")) }).get("a/b")).kind,
-      "insecure",
-    );
+    if (failure(await fileSecretStore({ root: dir, fs: ownedBy(join(dir, "a")) }).get("a/b")).kind !== "insecure")
+      expect.unreachable();
     const fileOwned = seam({
       open: async (path, flags, mode) => {
         const file = await nodeFileSystem.open(path, flags, mode);
@@ -176,14 +173,15 @@ describe("connector-secrets-file", () => {
           : file;
       },
     });
-    assert.equal(failure(await fileSecretStore({ root: dir, fs: fileOwned }).get("a/b")).kind, "insecure");
+    if (failure(await fileSecretStore({ root: dir, fs: fileOwned }).get("a/b")).kind !== "insecure")
+      expect.unreachable();
   });
 
   // Why: health is the factory's pre-run check; a store it would refuse to use must not report healthy.
   test("health reports an insecure root as unavailable, naming no value", async () => {
     const dir = root();
     chmodSync(dir, 0o755);
-    assert.deepEqual(await fileSecretStore({ root: dir }).health(), {
+    expect(await fileSecretStore({ root: dir }).health()).toStrictEqual({
       status: "unavailable",
       reason: "insecure: . mode is 0755, not 0700",
     });
@@ -211,7 +209,7 @@ describe("connector-secrets-file", () => {
     } finally {
       process.umask(umask);
     }
-    assert.deepEqual(created, { a: 0o700, temporary: 0o600 });
+    expect(created).toStrictEqual({ a: 0o700, temporary: 0o600 });
   });
 
   // Why: a put acknowledged before its data, its rename or a new folder reach the disk can be lost in a crash.
@@ -247,7 +245,7 @@ describe("connector-secrets-file", () => {
       },
     });
     succeeded(await fileSecretStore({ root: dir, fs }).put("a/b/c", "v"));
-    assert.deepEqual(events, [
+    expect(events).toStrictEqual([
       "mkdir a",
       "mkdir a/b",
       "write a/b/.tmp",
@@ -261,14 +259,14 @@ describe("connector-secrets-file", () => {
     // Why: a folder whose sync failed must be synced again by the next put that relies on it, not trusted as durable.
     events.length = 0;
     failSync = ".";
-    assert.deepEqual(await fileSecretStore({ root: dir, fs }).put("x/y", "v"), {
+    expect(await fileSecretStore({ root: dir, fs }).put("x/y", "v")).toStrictEqual({
       ok: false,
       error: { kind: "io", name: "x/y", message: "EIO" },
     });
     failSync = null;
     events.length = 0;
     succeeded(await fileSecretStore({ root: dir, fs }).put("x/z", "v"));
-    assert.deepEqual(events, ["write x/.tmp", "sync x/.tmp", "rename x/.tmp x/z", "sync x", "sync ."]);
+    expect(events).toStrictEqual(["write x/.tmp", "sync x/.tmp", "rename x/.tmp x/z", "sync x", "sync ."]);
   });
 
   // Why: a failed put must not leave a copy of the value behind, and must never remove a file it did not create.
@@ -305,14 +303,14 @@ describe("connector-secrets-file", () => {
       ["rename", "EXDEV"],
       ["create", "EEXIST"],
     ] as const) {
-      assert.deepEqual(await fileSecretStore({ root: dir, fs: failing(fault) }).put("a/b", "new"), {
+      expect(await fileSecretStore({ root: dir, fs: failing(fault) }).put("a/b", "new")).toStrictEqual({
         ok: false,
         error: { kind: "io", name: "a/b", message: code },
       });
-      assert.deepEqual(readdirSync(join(dir, "a")), ["b"], fault);
+      expect(readdirSync(join(dir, "a")), fault).toStrictEqual(["b"]);
     }
-    assert.deepEqual(unlinked, ["write", "rename"]);
-    assert.equal(succeeded(await fileSecretStore({ root: dir }).get("a/b")).revealText(), "old");
+    expect(unlinked).toStrictEqual(["write", "rename"]);
+    expect(succeeded(await fileSecretStore({ root: dir }).get("a/b")).revealText()).toBe("old");
   });
 
   // Why: a folder or file swapped after its check (by a process that can write the root) must not redirect a read or a write.
@@ -344,10 +342,10 @@ describe("connector-secrets-file", () => {
     const isTemporary = (path: string): boolean => basename(path).startsWith(".tmp-");
 
     const get = await fileSecretStore({ root: dir, fs: swapOnOpen(isTarget, swapFolder) }).get("a/b");
-    assert.deepEqual(failure(get), { ...replaced, path: "a" });
+    expect<unknown>(failure(get)).toStrictEqual({ ...replaced, path: "a" });
     restore();
     const put = await fileSecretStore({ root: dir, fs: swapOnOpen(isTemporary, swapFolder) }).put("a/b", "new");
-    assert.deepEqual(failure(put), { ...replaced, path: "a" });
+    expect<unknown>(failure(put)).toStrictEqual({ ...replaced, path: "a" });
     restore();
     // The folder stays; the temporary file at the path is another one.
     const swapTemporary = (opened: string): void => {
@@ -355,7 +353,7 @@ describe("connector-secrets-file", () => {
       writeFileSync(opened, "planted", { mode: 0o600 });
     };
     const putFile = await fileSecretStore({ root: dir, fs: swapOnOpen(isTemporary, swapTemporary) }).put("a/b", "new");
-    assert.deepEqual(failure(putFile), { ...replaced, path: "a/b" });
+    expect<unknown>(failure(putFile)).toStrictEqual({ ...replaced, path: "a/b" });
     for (const entry of readdirSync(join(dir, "a"))) if (entry !== "b") rmSync(join(dir, "a", entry));
     // The folder stays; the file at the path is another one, on every attempt.
     let swaps = 0;
@@ -365,10 +363,10 @@ describe("connector-secrets-file", () => {
       writeFileSync(join(dir, "a/b"), "planted", { mode: 0o600 });
     };
     const getFile = await fileSecretStore({ root: dir, fs: swapOnOpen(isTarget, swapFile) }).get("a/b");
-    assert.deepEqual(failure(getFile), { ...replaced, path: "a/b" });
-    assert.equal(swaps, 3, "a get retries a file replaced under it, up to three times");
+    expect<unknown>(failure(getFile)).toStrictEqual({ ...replaced, path: "a/b" });
+    expect(swaps, "a get retries a file replaced under it, up to three times").toBe(3);
     renameSync(join(dir, "a/b-1"), join(dir, "a/b"));
-    assert.equal(succeeded(await fileSecretStore({ root: dir }).get("a/b")).revealText(), "real");
+    expect(succeeded(await fileSecretStore({ root: dir }).get("a/b")).revealText()).toBe("real");
   });
 
   // Why: whoever can write a folder above the root can swap the root for a link between checks; only a sticky folder is safe.
@@ -389,14 +387,14 @@ describe("connector-secrets-file", () => {
     succeeded(await store.put("real/value", "v"));
 
     symlinkSync(join(dir, "real/value"), join(dir, "file-link"));
-    assert.equal(failure(await store.get("file-link")).kind, "insecure");
-    assert.equal(failure(await store.put("file-link", "x")).kind, "insecure");
+    if (failure(await store.get("file-link")).kind !== "insecure") expect.unreachable();
+    if (failure(await store.put("file-link", "x")).kind !== "insecure") expect.unreachable();
     rmSync(join(dir, "file-link"));
 
     symlinkSync(join(dir, "real"), join(dir, "dir-link"));
-    assert.equal(failure(await store.get("dir-link/value")).kind, "insecure");
-    assert.equal(failure(await store.put("dir-link/other", "x")).kind, "insecure");
-    assert.equal(failure(await store.list()).kind, "insecure");
+    if (failure(await store.get("dir-link/value")).kind !== "insecure") expect.unreachable();
+    if (failure(await store.put("dir-link/other", "x")).kind !== "insecure") expect.unreachable();
+    if (failure(await store.list()).kind !== "insecure") expect.unreachable();
     rmSync(join(dir, "dir-link"));
 
     const linkedRoot = `${dir}-link`;

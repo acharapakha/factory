@@ -3,9 +3,8 @@
 // synthetic tracker backend; every assertion exercises the `WorkSource` port interface alone.
 // Dev-only: registers `node:test` cases, so it runs only inside a test process.
 
-import assert from "node:assert/strict";
+import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { describe, test } from "node:test";
 import { inspect } from "node:util";
 import {
   type AuthenticatedWebhookEvent,
@@ -227,16 +226,16 @@ const LEAKS = [
 
 function assertNoLeak(text: string, what: string): void {
   const leak = LEAKS.find((form) => text.includes(form));
-  assert.equal(leak, undefined, `${what} leaked a secret canary: ${text.slice(0, 200)}`);
+  expect(leak, `${what} leaked a secret canary: ${text.slice(0, 200)}`).toBe(undefined);
 }
 
 function succeeded<T>(result: WorkSourceResult<T>): T {
-  if (!result.ok) assert.fail(`expected success, got ${JSON.stringify(result.error)}`);
+  if (!result.ok) expect.unreachable(`expected success, got ${JSON.stringify(result.error)}`);
   return result.value;
 }
 
 function failed<T>(result: WorkSourceResult<T>): WorkSourceError {
-  if (result.ok) assert.fail("expected failure, got success");
+  if (result.ok) expect.unreachable("expected failure, got success");
   return result.error;
 }
 
@@ -322,28 +321,25 @@ function assertAbsenceAuthority(
   result: WorkSourceProbeResult,
   elapsedSinceDispatchMs: number | undefined,
 ): void {
-  assert.equal(result.variant, "absent", `${effectClasses.join("/")} probe must report absent`);
+  expect(result.variant, `${effectClasses.join("/")} probe must report absent`).toBe("absent");
   if (result.variant !== "absent") return;
   for (const effectClass of effectClasses) {
     const decl = harness.source.effectDeclarations().find((candidate) => candidate.effectClass === effectClass);
-    assert.ok(decl !== undefined, `missing effect declaration for ${effectClass}`);
+    if (!(decl !== undefined)) expect.unreachable(`missing effect declaration for ${effectClass}`);
     const parsed = parseAbsenceDurationMs(decl.absenceAuthoritativeAfter);
-    assert.notEqual(parsed, null, `${effectClass} declared invalid absenceAuthoritativeAfter`);
+    expect(parsed, `${effectClass} declared invalid absenceAuthoritativeAfter`).not.toBe(null);
     if (parsed === "never") {
-      assert.equal(
-        result.authoritative,
+      expect(result.authoritative, `${effectClass} with absenceAuthoritativeAfter=never must not authorize`).toBe(
         false,
-        `${effectClass} with absenceAuthoritativeAfter=never must not authorize`,
       );
     } else if (
       typeof parsed === "number" &&
       (elapsedSinceDispatchMs === undefined || elapsedSinceDispatchMs < parsed)
     ) {
-      assert.equal(
+      expect(
         result.authoritative,
-        false,
         `${effectClass} must not report authoritative absence before ${decl.absenceAuthoritativeAfter}`,
-      );
+      ).toBe(false);
     }
   }
 }
@@ -382,19 +378,18 @@ function assertAuthorshipMatches(
   },
   label: string,
 ): void {
-  assert.equal(actual.connectorInstanceId, expected.instanceId, `${label}: connectorInstanceId`);
-  assert.equal(actual.sourceObjectId, expected.sourceObjectId, `${label}: sourceObjectId`);
-  assert.equal(actual.objectKind, expected.objectKind, `${label}: objectKind`);
-  assert.equal(actual.sourceRevision, expected.sourceRevision, `${label}: sourceRevision`);
-  assert.equal(actual.verdict, expected.authorship.verdict, `${label}: verdict`);
+  expect(actual.connectorInstanceId, `${label}: connectorInstanceId`).toBe(expected.instanceId);
+  expect(actual.sourceObjectId, `${label}: sourceObjectId`).toBe(expected.sourceObjectId);
+  expect(actual.objectKind, `${label}: objectKind`).toBe(expected.objectKind);
+  expect(actual.sourceRevision, `${label}: sourceRevision`).toBe(expected.sourceRevision);
+  expect(actual.verdict, `${label}: verdict`).toBe(expected.authorship.verdict);
   if (expected.authorship.verdict === "attributed") {
-    assert.deepEqual(
-      actual.author,
-      { authorAccountId: expected.authorship.accountId, actorKind: "human" },
-      `${label}: attributed author`,
-    );
+    expect(actual.author, `${label}: attributed author`).toStrictEqual({
+      authorAccountId: expected.authorship.accountId,
+      actorKind: "human",
+    });
   } else if (expected.authorship.reason !== undefined) {
-    assert.equal(actual.unattributedReason, expected.authorship.reason, `${label}: unattributedReason`);
+    expect(actual.unattributedReason, `${label}: unattributedReason`).toBe(expected.authorship.reason);
   }
 }
 
@@ -420,19 +415,19 @@ function assertIssueMatchesSeed(
   caps: WorkSourceCapabilities,
   instanceId: string,
 ): void {
-  assert.equal(actual.id, expected.id);
-  assert.equal(actual.identifier, expected.identifier);
-  assert.equal(actual.teamId, expected.teamId);
-  assert.equal(actual.title, expected.title);
-  assert.equal(actual.description, expected.description);
-  assert.equal(actual.state.id, expected.stateId);
-  assert.deepEqual([...actual.labelIds].sort(), [...expected.labelIds].sort());
-  assert.equal(actual.priority, expected.priority);
-  assert.equal(actual.archived, expected.archived);
-  assert.equal(actual.createdAtMs, expected.createdAtMs);
-  assert.equal(actual.updatedAtMs, expected.updatedAtMs);
+  expect(actual.id).toBe(expected.id);
+  expect(actual.identifier).toBe(expected.identifier);
+  expect(actual.teamId).toBe(expected.teamId);
+  expect(actual.title).toBe(expected.title);
+  expect(actual.description).toBe(expected.description);
+  expect(actual.state.id).toBe(expected.stateId);
+  expect([...actual.labelIds].sort()).toStrictEqual([...expected.labelIds].sort());
+  expect(actual.priority).toBe(expected.priority);
+  expect(actual.archived).toBe(expected.archived);
+  expect(actual.createdAtMs).toBe(expected.createdAtMs);
+  expect(actual.updatedAtMs).toBe(expected.updatedAtMs);
   if (caps.milestones) {
-    assert.equal(actual.milestoneId, expected.milestoneId);
+    expect(actual.milestoneId).toBe(expected.milestoneId);
   }
   assertAuthorshipMatches(
     actual.authorship,
@@ -463,12 +458,12 @@ function assertCommentMatchesSeed(
   expected: SeededCommentExpectation,
   instanceId: string,
 ): void {
-  assert.equal(actual.id, expected.id);
-  assert.equal(actual.issueId, expected.issueId);
-  assert.equal(actual.body, expected.body);
-  assert.equal(actual.createdAtMs, expected.createdAtMs);
-  assert.equal(actual.updatedAtMs, expected.updatedAtMs);
-  assert.equal(actual.editedAtMs, expected.editedAtMs);
+  expect(actual.id).toBe(expected.id);
+  expect(actual.issueId).toBe(expected.issueId);
+  expect(actual.body).toBe(expected.body);
+  expect(actual.createdAtMs).toBe(expected.createdAtMs);
+  expect(actual.updatedAtMs).toBe(expected.updatedAtMs);
+  expect(actual.editedAtMs).toBe(expected.editedAtMs);
   assertAuthorshipMatches(
     actual.authorship,
     {
@@ -519,12 +514,12 @@ function assertWebhookAuthenticatedMatches(
     readonly payload: AuthenticatedWebhookPayload;
   },
 ): void {
-  assert.equal(actual.connectorInstanceId, expected.instanceId);
-  assert.equal(actual.organizationId, expected.organizationId);
-  assert.equal(actual.sourceEventId, expected.sourceEventId);
-  assert.equal(actual.action, expected.action);
-  assert.equal(actual.webhookTimestampMs, expected.timestampMs);
-  assert.deepEqual(actual.payload, expected.payload);
+  expect(actual.connectorInstanceId).toBe(expected.instanceId);
+  expect(actual.organizationId).toBe(expected.organizationId);
+  expect(actual.sourceEventId).toBe(expected.sourceEventId);
+  expect(actual.action).toBe(expected.action);
+  expect(actual.webhookTimestampMs).toBe(expected.timestampMs);
+  expect(actual.payload).toStrictEqual(expected.payload);
 }
 
 function assertWebhookScopedMatches(
@@ -533,9 +528,9 @@ function assertWebhookScopedMatches(
   expectedTeamIds: readonly string[],
   expectedIssueIds: readonly string[],
 ): void {
-  assert.deepEqual(actual.event, expectedEvent);
-  assert.deepEqual([...actual.resolvedTeamIds].sort(), [...expectedTeamIds].sort());
-  assert.deepEqual([...actual.resolvedIssueIds].sort(), [...expectedIssueIds].sort());
+  expect(actual.event).toStrictEqual(expectedEvent);
+  expect([...actual.resolvedTeamIds].sort()).toStrictEqual([...expectedTeamIds].sort());
+  expect([...actual.resolvedIssueIds].sort()).toStrictEqual([...expectedIssueIds].sort());
 }
 
 interface WriteLifecycleEntry<R> {
@@ -554,74 +549,59 @@ async function runWriteLifecycle<R>(harness: ConformanceWorkSource, entry: Write
   const before = harness.mutationDispatchCount();
   const first = succeeded(await entry.runNormal());
   const writes = harness.mutationDispatchCount() - before;
-  assert.ok(writes >= 1, `${entry.name}: normal write must dispatch`);
+  if (!(writes >= 1)) expect.unreachable(`${entry.name}: normal write must dispatch`);
   await entry.verifyNormalRemote(first);
 
   const beforeReplay = harness.mutationDispatchCount();
   const replay = await entry.runNormal();
   if (entry.replayPolicy === "idempotent_no_dispatch") {
     const replayed = succeeded(replay);
-    assert.equal(
-      harness.mutationDispatchCount(),
+    expect(harness.mutationDispatchCount(), `${entry.name}: identical replay must not dispatch a second write`).toBe(
       beforeReplay,
-      `${entry.name}: identical replay must not dispatch a second write`,
     );
     entry.assertSameReceipt(first, replayed);
   } else if (entry.replayPolicy === "idempotent_ok") {
     const replayed = succeeded(replay);
-    assert.ok(
-      harness.mutationDispatchCount() <= beforeReplay + writes,
-      `${entry.name}: identical replay must never auto-retry`,
-    );
+    if (!(harness.mutationDispatchCount() <= beforeReplay + writes))
+      expect.unreachable(`${entry.name}: identical replay must never auto-retry`);
     entry.assertSameReceipt(first, replayed);
   } else {
     if (replay.ok) {
       entry.assertSameReceipt(first, replay.value);
     } else {
-      assert.equal(replay.error.kind, "conflict", `${entry.name}: replay must return existing receipt or conflict`);
+      expect(replay.error.kind, `${entry.name}: replay must return existing receipt or conflict`).toBe("conflict");
     }
-    assert.ok(
-      harness.mutationDispatchCount() <= beforeReplay + writes,
-      `${entry.name}: identical replay must never auto-retry`,
-    );
+    if (!(harness.mutationDispatchCount() <= beforeReplay + writes))
+      expect.unreachable(`${entry.name}: identical replay must never auto-retry`);
   }
   await entry.verifyNormalRemote(first);
 
   harness.setFault("post_commit_ambiguous", writes);
   const beforeLoss = harness.mutationDispatchCount();
   const lossErr = failed(await entry.runPostCommit());
-  assert.equal(
-    lossErr.kind,
+  expect(lossErr.kind, `${entry.name}: post-commit response loss must classify as ambiguous_uncertain`).toBe(
     "ambiguous_uncertain",
-    `${entry.name}: post-commit response loss must classify as ambiguous_uncertain`,
   );
-  assert.equal(
+  expect(
     harness.mutationDispatchCount(),
-    beforeLoss + writes,
     `${entry.name}: post-commit response loss must dispatch as often as the normal write, without auto-retry`,
-  );
+  ).toBe(beforeLoss + writes);
   harness.setFault(null);
 
   const reconciled = succeeded(await entry.probePostCommit());
-  assert.equal(
-    reconciled.variant,
+  expect(reconciled.variant, `${entry.name}: probe must reconcile committed write after response loss`).toBe(
     "present_matching",
-    `${entry.name}: probe must reconcile committed write after response loss`,
   );
   await entry.verifyPostCommitRemote();
 
   harness.setFault("partial_error");
   const beforePartial = harness.mutationDispatchCount();
   const partialErr = failed(await entry.runPartialError());
-  assert.equal(
-    partialErr.kind,
+  expect(partialErr.kind, `${entry.name}: partial_error must fail closed as ambiguous_uncertain`).toBe(
     "ambiguous_uncertain",
-    `${entry.name}: partial_error must fail closed as ambiguous_uncertain`,
   );
-  assert.ok(
-    harness.mutationDispatchCount() <= beforePartial + writes,
-    `${entry.name}: partial_error must never auto-retry`,
-  );
+  if (!(harness.mutationDispatchCount() <= beforePartial + writes))
+    expect.unreachable(`${entry.name}: partial_error must never auto-retry`);
   harness.setFault(null);
 }
 
@@ -664,29 +644,29 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
       "registries and pre-flight checks inspect capabilities() and health() before admitting work; an unauthenticated connector must report unavailable without leaking credentials",
       async (harness) => {
         const caps = harness.source.capabilities();
-        assert.equal(caps.port, "work-source");
-        assert.match(caps.connector, /^[a-z][a-z0-9-]*$/);
-        assert.equal(typeof caps.webhooks, "boolean");
-        assert.equal(typeof caps.polling, "boolean");
-        assert.equal(typeof caps.clientSuppliedIds, "boolean");
-        assert.equal(typeof caps.perRevisionAuthor, "boolean");
-        assert.equal(typeof caps.blockingRelations, "boolean");
-        assert.equal(typeof caps.milestones, "boolean");
-        assert.ok(caps.webhooks || caps.polling, "connector must support webhooks or polling");
+        if (caps.port !== "work-source") expect.unreachable();
+        expect(caps.connector).toMatch(/^[a-z][a-z0-9-]*$/);
+        if (typeof caps.webhooks !== "boolean") expect.unreachable();
+        if (typeof caps.polling !== "boolean") expect.unreachable();
+        if (typeof caps.clientSuppliedIds !== "boolean") expect.unreachable();
+        if (typeof caps.perRevisionAuthor !== "boolean") expect.unreachable();
+        if (typeof caps.blockingRelations !== "boolean") expect.unreachable();
+        if (typeof caps.milestones !== "boolean") expect.unreachable();
+        if (!(caps.webhooks || caps.polling)) expect.unreachable("connector must support webhooks or polling");
 
         const healthy = await harness.source.health();
-        assert.equal(healthy.status, "ok");
+        if (healthy.status !== "ok") expect.unreachable();
         if (healthy.status === "ok") {
-          assert.equal(healthy.workspaceId, harness.organizationId);
-          assert.ok(healthy.actorId.length > 0);
-          assert.ok(healthy.actorKind === "app" || healthy.actorKind === "service");
+          expect(healthy.workspaceId).toBe(harness.organizationId);
+          if (!(healthy.actorId.length > 0)) expect.unreachable();
+          if (!(healthy.actorKind === "app" || healthy.actorKind === "service")) expect.unreachable();
         }
 
         harness.setFault("unauthenticated");
         const unhealthy = await harness.source.health();
-        assert.equal(unhealthy.status, "unavailable");
+        if (unhealthy.status !== "unavailable") expect.unreachable();
         if (unhealthy.status === "unavailable") {
-          assert.ok(unhealthy.reason.length > 0);
+          if (!(unhealthy.reason.length > 0)) expect.unreachable();
           assertNoLeak(unhealthy.reason, "health unavailable reason");
         }
       },
@@ -698,59 +678,58 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
       async (harness) => {
         const declarations = harness.source.effectDeclarations();
         const byClass = new Map(declarations.map((decl) => [decl.effectClass, decl]));
-        assert.equal(declarations.length, WORK_SOURCE_EFFECT_CLASSES.length);
+        expect(declarations.length).toBe(WORK_SOURCE_EFFECT_CLASSES.length);
         for (const effectClass of WORK_SOURCE_EFFECT_CLASSES) {
           const decl = byClass.get(effectClass);
-          assert.ok(decl !== undefined, `missing declaration for ${effectClass}`);
-          assert.equal(decl.reach_floor, "project_inert");
-          assert.equal(decl.shipping, false);
-          assert.ok(decl.live_facts.includes("audience"), `${effectClass} must declare audience`);
-          assert.ok(decl.live_facts.includes("integrations"), `${effectClass} must declare integrations`);
-          assert.ok(
-            decl.live_facts.every(
+          if (!(decl !== undefined)) expect.unreachable(`missing declaration for ${effectClass}`);
+          if (decl.reach_floor !== "project_inert") expect.unreachable();
+          if (decl.shipping !== false) expect.unreachable();
+          if (!decl.live_facts.includes("audience")) expect.unreachable(`${effectClass} must declare audience`);
+          if (!decl.live_facts.includes("integrations")) expect.unreachable(`${effectClass} must declare integrations`);
+          if (
+            !decl.live_facts.every(
               (fact) => fact === "audience" || fact === "integrations" || fact === "triggers_executor",
-            ),
-            `${effectClass} declared unrecognized live fact`,
-          );
-          assert.ok(
-            decl.triggers_executor.on_unknown === "project_active" || decl.triggers_executor.on_unknown === "outside",
-          );
-          assert.match(decl.triggers_executor.probe, /^[a-z][a-z0-9_]{0,63}$/);
-          assert.match(decl.probe, /^[a-z][a-z0-9_]{0,63}$/);
+            )
+          )
+            expect.unreachable(`${effectClass} declared unrecognized live fact`);
+          if (
+            !(decl.triggers_executor.on_unknown === "project_active" || decl.triggers_executor.on_unknown === "outside")
+          )
+            expect.unreachable();
+          expect(decl.triggers_executor.probe).toMatch(/^[a-z][a-z0-9_]{0,63}$/);
+          expect(decl.probe).toMatch(/^[a-z][a-z0-9_]{0,63}$/);
           if (harness.provenAuthoritativeAbsence === true) {
-            assert.notEqual(
+            expect(
               parseAbsenceDurationMs(decl.absenceAuthoritativeAfter),
-              null,
               `${effectClass} must declare never or a strictly positive settle duration`,
-            );
+            ).not.toBe(null);
           } else {
-            assert.equal(
+            expect(
               decl.absenceAuthoritativeAfter,
-              "never",
               `${effectClass} must declare absenceAuthoritativeAfter=never until consistency and expiry are proven`,
-            );
+            ).toBe("never");
           }
-          assert.equal(new Set(decl.caller_controlled).size, decl.caller_controlled.length);
-          assert.equal(new Set(decl.live_facts).size, decl.live_facts.length);
-          assert.equal(decl.tier, effectClass === "work_source_update_status" ? "T0" : "T1");
+          expect(new Set(decl.caller_controlled).size).toBe(decl.caller_controlled.length);
+          expect(new Set(decl.live_facts).size).toBe(decl.live_facts.length);
+          expect(decl.tier).toBe(effectClass === "work_source_update_status" ? "T0" : "T1");
         }
-        assert.deepEqual([...(byClass.get("work_source_create_issue")?.caller_controlled ?? [])].sort(), [
+        expect([...(byClass.get("work_source_create_issue")?.caller_controlled ?? [])].sort()).toStrictEqual([
           "description",
           "labels",
           "milestone",
           "priority",
           "title",
         ]);
-        assert.deepEqual([...(byClass.get("work_source_update_issue")?.caller_controlled ?? [])].sort(), [
+        expect([...(byClass.get("work_source_update_issue")?.caller_controlled ?? [])].sort()).toStrictEqual([
           "description",
           "labels",
           "milestone",
           "priority",
           "title",
         ]);
-        assert.deepEqual(byClass.get("work_source_update_status")?.caller_controlled, []);
-        assert.deepEqual(byClass.get("work_source_comment")?.caller_controlled, ["body"]);
-        assert.deepEqual(byClass.get("work_source_create_relation")?.caller_controlled, []);
+        expect(byClass.get("work_source_update_status")?.caller_controlled).toStrictEqual([]);
+        expect(byClass.get("work_source_comment")?.caller_controlled).toStrictEqual(["body"]);
+        expect(byClass.get("work_source_create_relation")?.caller_controlled).toStrictEqual([]);
       },
     ),
 
@@ -776,24 +755,24 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
 
         const first = succeeded(harness.source.render(dest, basePayload, CLEAN_LABELS));
         const second = succeeded(harness.source.render(dest, basePayload, CLEAN_LABELS));
-        assert.deepEqual(first.bytes, second.bytes);
-        assert.equal(first.format, "markdown");
-        assert.equal(first.downgradedToPlain, false);
-        assert.equal(first.renderedFields.kind, "create_issue");
+        expect(first.bytes).toStrictEqual(second.bytes);
+        if (first.format !== "markdown") expect.unreachable();
+        if (first.downgradedToPlain !== false) expect.unreachable();
+        if (first.renderedFields.kind !== "create_issue") expect.unreachable();
         if (first.renderedFields.kind === "create_issue") {
-          assert.equal(first.renderedFields.title, "Build work-source port");
-          assert.deepEqual(first.renderedFields.labelIds, ["lbl-a", "lbl-b"].map(idFor).sort());
-          assert.equal(first.renderedFields.milestoneId, "ms-1");
-          assert.equal(first.renderedFields.priority, 2);
-          assert.ok(first.renderedFields.description.includes("Line one\nLine two"));
-          assert.ok(!first.renderedFields.description.includes("\r\n"));
-          assert.ok(first.renderedFields.description.includes("<!-- factory:key=plan-1:node-1 -->"));
+          if (first.renderedFields.title !== "Build work-source port") expect.unreachable();
+          expect(first.renderedFields.labelIds).toStrictEqual(["lbl-a", "lbl-b"].map(idFor).sort());
+          if (first.renderedFields.milestoneId !== "ms-1") expect.unreachable();
+          if (first.renderedFields.priority !== 2) expect.unreachable();
+          if (!first.renderedFields.description.includes("Line one\nLine two")) expect.unreachable();
+          if (first.renderedFields.description.includes("\r\n")) expect.unreachable();
+          if (!first.renderedFields.description.includes("<!-- factory:key=plan-1:node-1 -->")) expect.unreachable();
         }
 
         const plain = succeeded(harness.source.render({ ...dest, format: "plain" }, basePayload, CLEAN_LABELS));
-        assert.equal(plain.format, "plain");
+        if (plain.format !== "plain") expect.unreachable();
         if (plain.renderedFields.kind === "create_issue") {
-          assert.ok(plain.renderedFields.description.includes("[factory:key=plan-1:node-1]"));
+          if (!plain.renderedFields.description.includes("[factory:key=plan-1:node-1]")) expect.unreachable();
         }
 
         const fieldVariants = [
@@ -805,7 +784,9 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         ] as const;
         for (const [fieldName, variant] of fieldVariants) {
           const renderedVariant = succeeded(harness.source.render(dest, variant, CLEAN_LABELS));
-          assert.notDeepEqual(first.bytes, renderedVariant.bytes, `${fieldName} must be bound into rendered bytes`);
+          expect(first.bytes, `${fieldName} must be bound into rendered bytes`).not.toStrictEqual(
+            renderedVariant.bytes,
+          );
         }
 
         const spoofed = failed(
@@ -815,12 +796,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             CLEAN_LABELS,
           ),
         );
-        assert.ok(spoofed.kind === "unsafe_content" || spoofed.kind === "invalid_input");
+        if (!(spoofed.kind === "unsafe_content" || spoofed.kind === "invalid_input")) expect.unreachable();
 
         const badMarker = failed(
           harness.source.render(dest, { ...basePayload, markerKey: "bad-->marker\n" }, CLEAN_LABELS),
         );
-        assert.equal(badMarker.kind, "invalid_input");
+        if (badMarker.kind !== "invalid_input") expect.unreachable();
 
         const mismatched = failed(
           harness.source.render(
@@ -829,7 +810,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             CLEAN_LABELS,
           ),
         );
-        assert.equal(mismatched.kind, "invalid_input");
+        if (mismatched.kind !== "invalid_input") expect.unreachable();
       },
     ),
 
@@ -856,7 +837,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             TAINTED_SENSITIVE_LABELS,
           ),
         );
-        assert.equal(rejectedAmbiguous.kind, "unsafe_content");
+        if (rejectedAmbiguous.kind !== "unsafe_content") expect.unreachable();
 
         const strictOrStripped = harness.source.render(
           dest,
@@ -870,14 +851,14 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           TAINTED_SENSITIVE_LABELS,
         );
         if (strictOrStripped.ok) {
-          assert.equal(strictOrStripped.value.renderedFields.kind, "create_issue");
+          if (strictOrStripped.value.renderedFields.kind !== "create_issue") expect.unreachable();
           if (strictOrStripped.value.renderedFields.kind === "create_issue") {
-            assert.ok(!strictOrStripped.value.renderedFields.description.includes("evil.example"));
-            assert.ok(!strictOrStripped.value.renderedFields.description.includes("!["));
-            assert.ok(strictOrStripped.value.renderedFields.description.includes("factory:key=k-plan"));
+            if (strictOrStripped.value.renderedFields.description.includes("evil.example")) expect.unreachable();
+            if (strictOrStripped.value.renderedFields.description.includes("![")) expect.unreachable();
+            if (!strictOrStripped.value.renderedFields.description.includes("factory:key=k-plan")) expect.unreachable();
           }
         } else {
-          assert.equal(strictOrStripped.error.kind, "unsafe_content");
+          if (strictOrStripped.error.kind !== "unsafe_content") expect.unreachable();
         }
 
         const downgraded = succeeded(
@@ -894,15 +875,15 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             TAINTED_SENSITIVE_LABELS,
           ),
         );
-        assert.equal(downgraded.downgradedToPlain, true);
-        assert.equal(downgraded.format, "plain");
+        if (downgraded.downgradedToPlain !== true) expect.unreachable();
+        if (downgraded.format !== "plain") expect.unreachable();
         if (downgraded.renderedFields.kind === "create_issue") {
-          assert.ok(!downgraded.renderedFields.title.includes("\n"));
-          assert.ok(!downgraded.renderedFields.title.includes("<b>"));
-          assert.ok(!downgraded.renderedFields.title.includes("http://evil.example"));
-          assert.ok(!downgraded.renderedFields.description.includes("https://evil.example"));
-          assert.ok(!downgraded.renderedFields.description.includes("<img"));
-          assert.ok(downgraded.renderedFields.description.includes("[factory:key=k-2]"));
+          if (downgraded.renderedFields.title.includes("\n")) expect.unreachable();
+          if (downgraded.renderedFields.title.includes("<b>")) expect.unreachable();
+          if (downgraded.renderedFields.title.includes("http://evil.example")) expect.unreachable();
+          if (downgraded.renderedFields.description.includes("https://evil.example")) expect.unreachable();
+          if (downgraded.renderedFields.description.includes("<img")) expect.unreachable();
+          if (!downgraded.renderedFields.description.includes("[factory:key=k-2]")) expect.unreachable();
         }
 
         const emptyAfterSanitize = failed(
@@ -917,7 +898,8 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             TAINTED_SENSITIVE_LABELS,
           ),
         );
-        assert.ok(emptyAfterSanitize.kind === "unsafe_content" || emptyAfterSanitize.kind === "invalid_input");
+        if (!(emptyAfterSanitize.kind === "unsafe_content" || emptyAfterSanitize.kind === "invalid_input"))
+          expect.unreachable();
       },
     ),
 
@@ -933,9 +915,9 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           integrations: [],
         });
         const initial = succeeded(await harness.source.liveFacts({ kind: "team", teamId: harness.inScopeTeamId }));
-        assert.equal(initial.teamVisibility, "private");
-        assert.deepEqual(initial.audience, { memberAccountIds: [idFor("acct-1")], hasGuests: false });
-        assert.deepEqual(initial.integrations, []);
+        if (initial.teamVisibility !== "private") expect.unreachable();
+        expect(initial.audience).toStrictEqual({ memberAccountIds: [idFor("acct-1")], hasGuests: false });
+        expect(initial.integrations).toStrictEqual([]);
 
         const members = ["acct-1", "guest-1"].map(idFor).sort();
         const expectedIntegrations: readonly WorkSourceIntegrationSnapshot[] = [
@@ -948,21 +930,19 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           integrations: expectedIntegrations,
         });
         const updated = succeeded(await harness.source.liveFacts({ kind: "team", teamId: harness.inScopeTeamId }));
-        assert.equal(updated.teamVisibility, "workspace");
-        assert.deepEqual(updated.audience, { memberAccountIds: members, hasGuests: true });
-        assert.deepEqual(updated.integrations, expectedIntegrations);
+        if (updated.teamVisibility !== "workspace") expect.unreachable();
+        expect(updated.audience).toStrictEqual({ memberAccountIds: members, hasGuests: true });
+        expect(updated.integrations).toStrictEqual(expectedIntegrations);
 
         for (const fault of ["unavailable", "partial_error", "truncated"] as const) {
           harness.setFault(fault);
           const degraded = await harness.source.liveFacts({ kind: "team", teamId: harness.inScopeTeamId });
           if (degraded.ok) {
-            assert.equal(degraded.value.audience, "unknown", `fault ${fault} must degrade audience to unknown`);
-            assert.equal(degraded.value.integrations, "unknown", `fault ${fault} must degrade integrations to unknown`);
+            expect(degraded.value.audience, `fault ${fault} must degrade audience to unknown`).toBe("unknown");
+            expect(degraded.value.integrations, `fault ${fault} must degrade integrations to unknown`).toBe("unknown");
             if (fault !== "truncated") {
-              assert.equal(
-                degraded.value.teamVisibility,
+              expect(degraded.value.teamVisibility, `fault ${fault} must degrade teamVisibility to unknown`).toBe(
                 "unknown",
-                `fault ${fault} must degrade teamVisibility to unknown`,
               );
             }
           }
@@ -971,11 +951,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
 
         const outOfScope = await harness.source.liveFacts({ kind: "team", teamId: harness.outOfScopeTeamId });
         if (outOfScope.ok) {
-          assert.equal(outOfScope.value.teamVisibility, "unknown");
-          assert.equal(outOfScope.value.audience, "unknown");
-          assert.equal(outOfScope.value.integrations, "unknown");
+          if (outOfScope.value.teamVisibility !== "unknown") expect.unreachable();
+          if (outOfScope.value.audience !== "unknown") expect.unreachable();
+          if (outOfScope.value.integrations !== "unknown") expect.unreachable();
         } else {
-          assert.ok(outOfScope.error.kind === "not_found" || outOfScope.error.kind === "scope_violation");
+          if (!(outOfScope.error.kind === "not_found" || outOfScope.error.kind === "scope_violation"))
+            expect.unreachable();
         }
       },
     ),
@@ -987,12 +968,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         const states = succeeded(await harness.source.listWorkflowStates(harness.inScopeTeamId));
         const categories = new Set(states.map((state) => state.category));
         for (const expected of WORKFLOW_STATE_CATEGORIES) {
-          assert.ok(categories.has(expected), `missing workflow state category ${expected}`);
+          if (!categories.has(expected)) expect.unreachable(`missing workflow state category ${expected}`);
         }
 
         await harness.seedUnknownWorkflowState(harness.inScopeTeamId, "unexpected_vendor_category");
         const broken = failed(await harness.source.listWorkflowStates(harness.inScopeTeamId));
-        assert.equal(broken.kind, "malformed_payload");
+        if (broken.kind !== "malformed_payload") expect.unreachable();
       },
     ),
 
@@ -1021,19 +1002,21 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         await harness.seedRelation({ issueId: started.id, relatedIssueId: waiting.id, type: "related" });
 
         const queue = succeeded(await harness.source.listQueue());
-        assert.equal(queue.complete, true);
-        assert.deepEqual(queue.backlog, { count: 2, complete: true });
-        assert.deepEqual(queue.tickets.map(({ key }) => key).sort(), [waiting.identifier, started.identifier].sort());
+        if (queue.complete !== true) expect.unreachable();
+        expect(queue.backlog).toStrictEqual({ count: 2, complete: true });
+        expect(queue.tickets.map(({ key }) => key).sort()).toStrictEqual(
+          [waiting.identifier, started.identifier].sort(),
+        );
         const find = (key: string) => queue.tickets.find((ticket) => ticket.key === key);
         const { url, dependsOn, sourceId, sourceRevision, ...ticket } =
-          find(waiting.identifier) ?? assert.fail("the ticket is missing");
-        assert.equal(new URL(url).protocol, "https:");
-        if (sourceId !== undefined) assert.equal(sourceId, waiting.id);
+          find(waiting.identifier) ?? expect.unreachable("the ticket is missing");
+        if (new URL(url).protocol !== "https:") expect.unreachable();
+        if (sourceId !== undefined) expect(sourceId).toBe(waiting.id);
         if (sourceRevision !== undefined) {
           const current = succeeded(await harness.source.getIssue({ kind: "id", id: waiting.id }));
-          assert.equal(sourceRevision, current.sourceRevision);
+          expect(sourceRevision).toBe(current.sourceRevision);
         }
-        assert.deepEqual(ticket, {
+        expect(ticket).toStrictEqual({
           key: waiting.identifier,
           title: "Waiting",
           category: "unstarted",
@@ -1042,8 +1025,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           ...(harness.labelName === undefined ? {} : { labels: [] }),
         });
         const byKey = (a: { readonly key: string }, b: { readonly key: string }) => (a.key < b.key ? -1 : 1);
-        assert.deepEqual(
-          dependsOn.map(({ key, state }) => ({ key, state })).toSorted(byKey),
+        expect(dependsOn.map(({ key, state }) => ({ key, state })).toSorted(byKey)).toStrictEqual(
           [
             { key: later.identifier, state: "open" },
             { key: done.identifier, state: "closed" },
@@ -1052,11 +1034,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             { key: double.identifier, state: "unknown" },
           ].toSorted(byKey),
         );
-        const { category, dependsOn: startedAfter } = find(started.identifier) ?? assert.fail("the ticket is missing");
-        assert.deepEqual(
-          [category, startedAfter.map(({ key, state }) => ({ key, state }))],
-          ["started", [{ key: waiting.identifier, state: "open" }]],
-        );
+        const { category, dependsOn: startedAfter } =
+          find(started.identifier) ?? expect.unreachable("the ticket is missing");
+        expect([category, startedAfter.map(({ key, state }) => ({ key, state }))]).toStrictEqual([
+          "started",
+          [{ key: waiting.identifier, state: "open" }],
+        ]);
 
         for (const fault of PROBE_FAULTS) {
           harness.setFault(fault);
@@ -1080,16 +1063,16 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             labelIds,
           });
           const { tickets } = succeeded(await harness.source.listQueue());
-          const ticket = tickets.find(({ key }) => key === identifier) ?? assert.fail("the ticket is missing");
+          const ticket = tickets.find(({ key }) => key === identifier) ?? expect.unreachable("the ticket is missing");
           return ticket.labels?.toSorted();
         };
         const idFor = idsOf(harness);
         const two = ["lbl-a", "lbl-b"].map(idFor);
         const many = Array.from({ length: 51 }, (_, index) => idFor(`lbl-${index}`));
-        assert.deepEqual(await read(two), labelName && two.map(labelName).toSorted());
-        assert.deepEqual(await read([]), labelName && []);
+        expect(await read(two)).toStrictEqual(labelName && two.map(labelName).toSorted());
+        expect(await read([])).toStrictEqual(labelName && []);
         const long = await read(many);
-        if (long !== undefined) assert.deepEqual(long, labelName && many.map(labelName).toSorted());
+        if (long !== undefined) expect<unknown>(long).toStrictEqual(labelName && many.map(labelName).toSorted());
       },
     ),
 
@@ -1107,19 +1090,19 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
 
         const readForeign = failed(await harness.source.getIssue({ kind: "id", id: foreign.id }));
         const readMissing = failed(await harness.source.getIssue({ kind: "id", id: MISSING_ISSUE_ID }));
-        assert.equal(readForeign.kind, "not_found");
-        assert.equal(readMissing.kind, "not_found");
+        if (readForeign.kind !== "not_found") expect.unreachable();
+        if (readMissing.kind !== "not_found") expect.unreachable();
         if (readForeign.kind === "not_found" && readMissing.kind === "not_found") {
-          assert.equal(readForeign.resource, readMissing.resource);
+          expect(readForeign.resource).toBe(readMissing.resource);
         }
 
         const probeForeign = failed(
           await harness.source.probe({ kind: "issue_state", issueId: foreign.id, expectedStateId: "st-1" }),
         );
-        assert.equal(probeForeign.kind, "not_found");
+        if (probeForeign.kind !== "not_found") expect.unreachable();
 
         const page = succeeded(await harness.source.listIssues({}));
-        assert.ok(page.issues.every((issue) => issue.id !== foreign.id));
+        if (!page.issues.every((issue) => issue.id !== foreign.id)) expect.unreachable();
 
         const renderedOut = succeeded(
           harness.source.render(
@@ -1134,7 +1117,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           ),
         );
         const createOut = failed(await harness.source.createIssue({ rendered: renderedOut }));
-        assert.equal(createOut.kind, "scope_violation");
+        if (createOut.kind !== "scope_violation") expect.unreachable();
       },
     ),
 
@@ -1268,15 +1251,15 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         );
 
         const commentById = new Map(loaded.comments.map((comment) => [comment.id, comment]));
-        assert.equal(loaded.comments.length, expectedComments.size + 1);
+        expect(loaded.comments.length).toBe(expectedComments.size + 1);
         for (const [id, expected] of expectedComments) {
           const actual = commentById.get(id);
-          assert.ok(actual !== undefined, `missing seeded comment ${id}`);
+          if (!(actual !== undefined)) expect.unreachable(`missing seeded comment ${id}`);
           assertCommentMatchesSeed(actual, expected, harness.instanceId);
         }
 
         const factoryComment = commentById.get(factoryCommentReceipt.commentId);
-        assert.ok(factoryComment !== undefined, "missing factory-created comment");
+        if (!(factoryComment !== undefined)) expect.unreachable("missing factory-created comment");
         assertAuthorshipMatches(
           factoryComment.authorship,
           {
@@ -1297,8 +1280,8 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           }),
         );
         const afterStatus = succeeded(await harness.source.getIssue({ kind: "id", id: humanIssue.id }));
-        assert.equal(afterStatus.sourceRevision, statusReceipt.sourceRevision);
-        assert.notEqual(afterStatus.sourceRevision, loaded.sourceRevision);
+        expect(afterStatus.sourceRevision).toBe(statusReceipt.sourceRevision);
+        expect(afterStatus.sourceRevision).not.toBe(loaded.sourceRevision);
         assertAuthorshipMatches(
           afterStatus.authorship,
           {
@@ -1376,17 +1359,15 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           "3f29a8d4-7c1e-1b9a-9e21-5d6f7a8b9c01",
         ]) {
           const bad = failed(await harness.source.createIssue({ rendered: renderedCreate, clientIssueId: badId }));
-          assert.ok(
-            bad.kind === "invalid_input" || (!caps.clientSuppliedIds && bad.kind === "unsupported"),
-            `unexpected error ${bad.kind} for ${badId}`,
-          );
+          if (!(bad.kind === "invalid_input" || (!caps.clientSuppliedIds && bad.kind === "unsupported")))
+            expect.unreachable(`unexpected error ${bad.kind} for ${badId}`);
         }
 
         if (!caps.clientSuppliedIds) {
           const unsupportedClientId = failed(
             await harness.source.createIssue({ rendered: renderedCreate, clientIssueId: CLIENT_ISSUE_ID }),
           );
-          assert.equal(unsupportedClientId.kind, "unsupported");
+          if (unsupportedClientId.kind !== "unsupported") expect.unreachable();
         }
 
         if (renderedCreate.renderedFields.kind === "create_issue") {
@@ -1394,7 +1375,8 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             ...renderedCreate,
             renderedFields: { ...renderedCreate.renderedFields, title: "Tampered post-approval title" },
           };
-          assert.equal(failed(await harness.source.createIssue({ rendered: tampered })).kind, "invalid_input");
+          if (failed(await harness.source.createIssue({ rendered: tampered })).kind !== "invalid_input")
+            expect.unreachable();
         }
 
         const renderedLossCreate = succeeded(
@@ -1450,28 +1432,27 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           name: "createIssue",
           replayPolicy: "idempotent_or_conflict",
           runNormal: () => harness.source.createIssue(createInput),
-          assertSameReceipt: (a, b) => assert.equal(b.issueId, a.issueId),
+          assertSameReceipt: (a, b) => expect(b.issueId).toBe(a.issueId),
           verifyNormalRemote: async (receipt) => {
             createdIssueId = receipt.issueId;
             createdIdentifier = receipt.identifier;
-            if (caps.clientSuppliedIds) assert.equal(receipt.issueId, CLIENT_ISSUE_ID);
+            if (caps.clientSuppliedIds) if (receipt.issueId !== CLIENT_ISSUE_ID) expect.unreachable();
             const byMarker = succeeded(await harness.source.listIssues({ markerPrefix: "pub-1:node-a" }));
-            assert.equal(byMarker.issues.length, 1, "createIssue must leave exactly one remote issue");
+            expect(byMarker.issues.length, "createIssue must leave exactly one remote issue").toBe(1);
             const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: receipt.issueId }));
             const byIdentifier = succeeded(
               await harness.source.getIssue({ kind: "identifier", identifier: createdIdentifier }),
             );
-            assert.equal(byIdentifier.id, receipt.issueId);
-            assert.equal(fetched.teamId, harness.inScopeTeamId);
-            assert.equal(fetched.title, "Published plan ticket");
-            assert.equal(
-              fetched.description,
+            expect(byIdentifier.id).toBe(receipt.issueId);
+            expect(fetched.teamId).toBe(harness.inScopeTeamId);
+            if (fetched.title !== "Published plan ticket") expect.unreachable();
+            expect(fetched.description).toBe(
               renderedCreate.renderedFields.kind === "create_issue" ? renderedCreate.renderedFields.description : "",
             );
-            assert.equal(fetched.state.id, harness.workflowStateIdsByCategory.unstarted);
-            assert.deepEqual([...fetched.labelIds].sort(), ["lbl-a", "lbl-b"].map(idFor).sort());
-            assert.equal(fetched.priority, 1);
-            if (caps.milestones) assert.equal(fetched.milestoneId, "ms-create-1");
+            expect(fetched.state.id).toBe(harness.workflowStateIdsByCategory.unstarted);
+            expect([...fetched.labelIds].sort()).toStrictEqual(["lbl-a", "lbl-b"].map(idFor).sort());
+            if (fetched.priority !== 1) expect.unreachable();
+            if (caps.milestones) if (fetched.milestoneId !== "ms-create-1") expect.unreachable();
           },
           runPostCommit: () => harness.source.createIssue(lossCreateInput),
           probePostCommit: () =>
@@ -1484,14 +1465,14 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             }),
           verifyPostCommitRemote: async () => {
             const listed = succeeded(await harness.source.listIssues({ markerPrefix: "ambig-1:node-1" }));
-            assert.equal(listed.issues.length, 1, "post-commit createIssue must leave exactly one remote issue");
+            expect(listed.issues.length, "post-commit createIssue must leave exactly one remote issue").toBe(1);
             const item = listed.issues[0];
-            assert.ok(item !== undefined);
-            if (caps.clientSuppliedIds) assert.equal(item.id, CLIENT_ISSUE_ID_LOSS);
-            assert.equal(item.title, "Committed before response loss");
-            assert.equal(item.priority, 3);
-            assert.deepEqual([...item.labelIds].sort(), ["lbl-a", "lbl-loss"].map(idFor).sort());
-            if (caps.milestones) assert.equal(item.milestoneId, "ms-loss-1");
+            if (!(item !== undefined)) expect.unreachable();
+            if (caps.clientSuppliedIds) if (item.id !== CLIENT_ISSUE_ID_LOSS) expect.unreachable();
+            if (item.title !== "Committed before response loss") expect.unreachable();
+            if (item.priority !== 3) expect.unreachable();
+            expect([...item.labelIds].sort()).toStrictEqual(["lbl-a", "lbl-loss"].map(idFor).sort());
+            if (caps.milestones) if (item.milestoneId !== "ms-loss-1") expect.unreachable();
           },
           runPartialError: () => harness.source.createIssue(partialCreateInput),
         });
@@ -1510,13 +1491,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             CLEAN_LABELS,
           );
           if (renderedWithMilestone.ok) {
-            assert.equal(
+            expect(
               failed(await harness.source.createIssue({ rendered: renderedWithMilestone.value })).kind,
-              "unsupported",
               "createIssue with milestoneId must return unsupported when milestones capability is false",
-            );
+            ).toBe("unsupported");
           } else {
-            assert.equal(renderedWithMilestone.error.kind, "unsupported");
+            if (renderedWithMilestone.error.kind !== "unsupported") expect.unreachable();
           }
           const renderedUpdateMilestone = harness.source.render(
             { effectClass: "work_source_update_issue", targetRef: createdIssueId },
@@ -1524,13 +1504,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             CLEAN_LABELS,
           );
           if (renderedUpdateMilestone.ok) {
-            assert.equal(
+            expect(
               failed(await harness.source.updateIssue({ rendered: renderedUpdateMilestone.value })).kind,
-              "unsupported",
               "updateIssue with milestoneId must return unsupported when milestones capability is false",
-            );
+            ).toBe("unsupported");
           } else {
-            assert.equal(renderedUpdateMilestone.error.kind, "unsupported");
+            if (renderedUpdateMilestone.error.kind !== "unsupported") expect.unreachable();
           }
         }
 
@@ -1582,15 +1561,15 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           name: "updateIssue",
           replayPolicy: "idempotent_ok",
           runNormal: () => harness.source.updateIssue({ rendered: renderedUpdate }),
-          assertSameReceipt: (a, b) => assert.equal(b.issueId, a.issueId),
+          assertSameReceipt: (a, b) => expect(b.issueId).toBe(a.issueId),
           verifyNormalRemote: async () => {
             const listed = succeeded(await harness.source.listIssues({ markerPrefix: "pub-1:node-a" }));
-            assert.equal(listed.issues.length, 1);
+            if (listed.issues.length !== 1) expect.unreachable();
             const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
-            assert.equal(fetched.title, "Published plan ticket (updated)");
-            assert.equal(fetched.priority, 2);
-            assert.deepEqual([...fetched.labelIds].sort(), ["lbl-a", "lbl-c"].map(idFor).sort());
-            if (caps.milestones) assert.equal(fetched.milestoneId, "ms-update-2");
+            if (fetched.title !== "Published plan ticket (updated)") expect.unreachable();
+            if (fetched.priority !== 2) expect.unreachable();
+            expect([...fetched.labelIds].sort()).toStrictEqual(["lbl-a", "lbl-c"].map(idFor).sort());
+            if (caps.milestones) if (fetched.milestoneId !== "ms-update-2") expect.unreachable();
           },
           runPostCommit: () => harness.source.updateIssue({ rendered: renderedLossUpdate }),
           probePostCommit: () =>
@@ -1601,10 +1580,10 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             }),
           verifyPostCommitRemote: async () => {
             const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
-            assert.equal(fetched.title, "Published plan ticket (post-commit)");
-            assert.equal(fetched.priority, 4);
-            assert.deepEqual([...fetched.labelIds].sort(), ["lbl-a", "lbl-d"].map(idFor).sort());
-            if (caps.milestones) assert.equal(fetched.milestoneId, "ms-update-3");
+            if (fetched.title !== "Published plan ticket (post-commit)") expect.unreachable();
+            if (fetched.priority !== 4) expect.unreachable();
+            expect([...fetched.labelIds].sort()).toStrictEqual(["lbl-a", "lbl-d"].map(idFor).sort());
+            if (caps.milestones) if (fetched.milestoneId !== "ms-update-3") expect.unreachable();
           },
           runPartialError: () => harness.source.updateIssue({ rendered: renderedPartialUpdate }),
         });
@@ -1619,7 +1598,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           );
           succeeded(await harness.source.updateIssue({ rendered: clearMilestone }));
           const cleared = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
-          assert.equal(cleared.milestoneId, undefined, "updateIssue with milestoneId: null must clear milestone");
+          expect(cleared.milestoneId, "updateIssue with milestoneId: null must clear milestone").toBe(undefined);
         }
 
         const statusStarted = {
@@ -1634,11 +1613,11 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           name: "updateIssueStatus",
           replayPolicy: "idempotent_ok",
           runNormal: () => harness.source.updateIssueStatus(statusStarted),
-          assertSameReceipt: (a, b) => assert.equal(b.issueId, a.issueId),
+          assertSameReceipt: (a, b) => expect(b.issueId).toBe(a.issueId),
           verifyNormalRemote: async () => {
             const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
-            assert.equal(fetched.state.id, harness.workflowStateIdsByCategory.started);
-            assert.equal(fetched.state.category, "started");
+            expect(fetched.state.id).toBe(harness.workflowStateIdsByCategory.started);
+            if (fetched.state.category !== "started") expect.unreachable();
           },
           runPostCommit: () => harness.source.updateIssueStatus(statusCompleted),
           probePostCommit: () =>
@@ -1649,8 +1628,8 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             }),
           verifyPostCommitRemote: async () => {
             const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
-            assert.equal(fetched.state.id, harness.workflowStateIdsByCategory.completed);
-            assert.equal(fetched.state.category, "completed");
+            expect(fetched.state.id).toBe(harness.workflowStateIdsByCategory.completed);
+            if (fetched.state.category !== "completed") expect.unreachable();
           },
           runPartialError: () =>
             harness.source.updateIssueStatus({
@@ -1674,7 +1653,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               CLEAN_LABELS,
             ),
           );
-          assert.equal(renderedComment.format, format);
+          if (renderedComment.format !== format) expect.unreachable();
           const renderedLossComment = succeeded(
             harness.source.render(
               { effectClass: "work_source_comment", targetRef: createdIssueId, format },
@@ -1699,20 +1678,19 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               CLEAN_LABELS,
             ),
           );
-          assert.equal(renderedLossComment.format, format);
+          if (renderedLossComment.format !== format) expect.unreachable();
 
           await runWriteLifecycle(harness, {
             name: `createComment (${format})`,
             replayPolicy: "idempotent_or_conflict",
             runNormal: () => harness.source.createComment({ rendered: renderedComment }),
-            assertSameReceipt: (a, b) => assert.equal(b.commentId, a.commentId),
+            assertSameReceipt: (a, b) => expect(b.commentId).toBe(a.commentId),
             verifyNormalRemote: async (receipt) => {
               const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
               const matching = fetched.comments.filter((comment) => comment.body.includes(normalMarkerKey));
-              assert.equal(matching.length, 1, `createComment (${format}) must leave exactly one remote comment`);
-              assert.equal(matching[0]?.id, receipt.commentId);
-              assert.equal(
-                matching[0]?.body,
+              expect(matching.length, `createComment (${format}) must leave exactly one remote comment`).toBe(1);
+              expect(matching[0]?.id).toBe(receipt.commentId);
+              expect(matching[0]?.body).toBe(
                 renderedComment.renderedFields.kind === "comment" ? renderedComment.renderedFields.body : "",
               );
             },
@@ -1727,13 +1705,11 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             verifyPostCommitRemote: async () => {
               const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
               const matching = fetched.comments.filter((comment) => comment.body.includes(lossMarkerKey));
-              assert.equal(
+              expect(
                 matching.length,
-                1,
                 `post-commit createComment (${format}) must leave exactly one remote comment`,
-              );
-              assert.equal(
-                matching[0]?.body,
+              ).toBe(1);
+              expect(matching[0]?.body).toBe(
                 renderedLossComment.renderedFields.kind === "comment" ? renderedLossComment.renderedFields.body : "",
               );
             },
@@ -1763,25 +1739,25 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         });
 
         if (!caps.blockingRelations) {
-          assert.equal(
+          if (
             failed(await harness.source.createBlockingRelation({ issueId: blocker.id, relatedIssueId: blocked.id }))
-              .kind,
-            "unsupported",
-          );
+              .kind !== "unsupported"
+          )
+            expect.unreachable();
           return;
         }
 
         if (!caps.clientSuppliedIds) {
-          assert.equal(
+          if (
             failed(
               await harness.source.createBlockingRelation({
                 issueId: blocker.id,
                 relatedIssueId: blocked.id,
                 clientRelationId: CLIENT_RELATION_ID,
               }),
-            ).kind,
-            "unsupported",
-          );
+            ).kind !== "unsupported"
+          )
+            expect.unreachable();
         }
 
         const relInput = {
@@ -1804,10 +1780,10 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           name: "createBlockingRelation",
           replayPolicy: "idempotent_no_dispatch",
           runNormal: () => harness.source.createBlockingRelation(relInput),
-          assertSameReceipt: (a, b) => assert.deepEqual(b, a),
+          assertSameReceipt: (a, b) => expect(b).toStrictEqual(a),
           verifyNormalRemote: async (receipt) => {
-            assert.equal(receipt.relationType, "blocks");
-            if (caps.clientSuppliedIds) assert.equal(receipt.relationId, CLIENT_RELATION_ID);
+            if (receipt.relationType !== "blocks") expect.unreachable();
+            if (caps.clientSuppliedIds) if (receipt.relationId !== CLIENT_RELATION_ID) expect.unreachable();
             const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: blocker.id }));
             const matching = fetched.relations.filter(
               (rel) =>
@@ -1816,8 +1792,8 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
                 rel.relatedIssueId === blocked.id &&
                 rel.type === "blocks",
             );
-            assert.equal(matching.length, 1, "createBlockingRelation must leave exactly one remote edge");
-            assert.equal(matching[0]?.id, receipt.relationId);
+            expect(matching.length, "createBlockingRelation must leave exactly one remote edge").toBe(1);
+            expect(matching[0]?.id).toBe(receipt.relationId);
           },
           runPostCommit: () => harness.source.createBlockingRelation(lossRelInput),
           probePostCommit: () =>
@@ -1835,8 +1811,8 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
                 rel.relatedIssueId === lossBlocked.id &&
                 rel.type === "blocks",
             );
-            assert.equal(matching.length, 1, "post-commit createBlockingRelation must leave exactly one remote edge");
-            if (caps.clientSuppliedIds) assert.equal(matching[0]?.id, CLIENT_RELATION_ID_LOSS);
+            expect(matching.length, "post-commit createBlockingRelation must leave exactly one remote edge").toBe(1);
+            if (caps.clientSuppliedIds) if (matching[0]?.id !== CLIENT_RELATION_ID_LOSS) expect.unreachable();
           },
           runPartialError: () => harness.source.createBlockingRelation(partialRelInput),
         });
@@ -1865,17 +1841,19 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         });
 
         if (!caps.blockingRelations) {
-          assert.equal(
-            failed(await harness.source.createBlockingRelation({ issueId: first.id, relatedIssueId: second.id })).kind,
-            "unsupported",
-          );
+          if (
+            failed(await harness.source.createBlockingRelation({ issueId: first.id, relatedIssueId: second.id }))
+              .kind !== "unsupported"
+          )
+            expect.unreachable();
           return;
         }
 
-        assert.equal(
-          failed(await harness.source.createBlockingRelation({ issueId: first.id, relatedIssueId: first.id })).kind,
-          "invalid_input",
-        );
+        if (
+          failed(await harness.source.createBlockingRelation({ issueId: first.id, relatedIssueId: first.id })).kind !==
+          "invalid_input"
+        )
+          expect.unreachable();
 
         const badUuid = failed(
           await harness.source.createBlockingRelation({
@@ -1884,7 +1862,8 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             clientRelationId: "UPPERCASE-NOT-VALID",
           }),
         );
-        assert.ok(badUuid.kind === "invalid_input" || (!caps.clientSuppliedIds && badUuid.kind === "unsupported"));
+        if (!(badUuid.kind === "invalid_input" || (!caps.clientSuppliedIds && badUuid.kind === "unsupported")))
+          expect.unreachable();
 
         succeeded(
           await harness.source.createBlockingRelation({
@@ -1894,24 +1873,26 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           }),
         );
 
-        assert.equal(
-          failed(await harness.source.createBlockingRelation({ issueId: second.id, relatedIssueId: first.id })).kind,
-          "conflict",
-        );
+        if (
+          failed(await harness.source.createBlockingRelation({ issueId: second.id, relatedIssueId: first.id })).kind !==
+          "conflict"
+        )
+          expect.unreachable();
 
         await harness.seedRelation({ issueId: first.id, relatedIssueId: third.id, type: "related" });
-        assert.equal(
-          failed(await harness.source.createBlockingRelation({ issueId: first.id, relatedIssueId: third.id })).kind,
-          "conflict",
-        );
+        if (
+          failed(await harness.source.createBlockingRelation({ issueId: first.id, relatedIssueId: third.id })).kind !==
+          "conflict"
+        )
+          expect.unreachable();
 
         const afterConflict = succeeded(await harness.source.getIssue({ kind: "id", id: first.id }));
-        assert.ok(
-          afterConflict.relations.some(
+        if (
+          !afterConflict.relations.some(
             (rel) => rel.relatedIssueId === third.id && rel.type === "related" && rel.direction === "forward",
-          ),
-          "conflicting related edge must remain untouched",
-        );
+          )
+        )
+          expect.unreachable("conflicting related edge must remain untouched");
       },
     ),
 
@@ -2052,7 +2033,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
 
         for (const row of probeRows) {
           if (!row.supported) {
-            assert.equal(failed(await harness.source.probe(row.existingQuery)).kind, "unsupported");
+            if (failed(await harness.source.probe(row.existingQuery)).kind !== "unsupported") expect.unreachable();
             continue;
           }
           for (const elapsed of ELAPSED_WINDOWS) {
@@ -2061,24 +2042,23 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               if (res.ok) {
                 assertAbsenceAuthority(harness, row.effectClasses, res.value, elapsed);
               } else {
-                assert.equal(
+                expect(
                   res.error.kind,
-                  "not_found",
                   `${row.kind} missing-target probe must return absent or not_found, got ${res.error.kind}`,
-                );
+                ).toBe("not_found");
               }
             }
           }
           for (const fault of PROBE_FAULTS) {
             harness.setFault(fault);
             const faulted = await harness.source.probe(row.existingQuery);
-            assert.equal(faulted.ok, false, `${row.kind} probe under ${fault} must return an error, never absent`);
+            expect(faulted.ok, `${row.kind} probe under ${fault} must return an error, never absent`).toBe(false);
             harness.setFault(null);
           }
         }
 
         // Exact matches and field-level conflict detection across issue, issue_state, comment and relation probes.
-        assert.equal(
+        if (
           succeeded(
             await harness.source.probe({
               kind: "issue",
@@ -2086,9 +2066,9 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               markerKey: "k10",
               expectedRendered: renderedIssue,
             }),
-          ).variant,
-          "present_matching",
-        );
+          ).variant !== "present_matching"
+        )
+          expect.unreachable();
 
         const issueDivergences = [
           ["title", { title: "Different expected title" }],
@@ -2122,9 +2102,10 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               expectedRendered: divergent,
             }),
           );
-          assert.equal(conflict.variant, "present_conflicting", `issue probe must detect ${field} conflict`);
+          expect(conflict.variant, `issue probe must detect ${field} conflict`).toBe("present_conflicting");
           if (conflict.variant === "present_conflicting" && conflict.conflict.kind === "fields") {
-            assert.ok(conflict.conflict.fields.includes(field), `issue probe conflict must name ${field}`);
+            if (!conflict.conflict.fields.includes(field))
+              expect.unreachable(`issue probe conflict must name ${field}`);
           }
         }
 
@@ -2147,10 +2128,10 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             expectedRendered: unappliedUpdate,
           }),
         );
-        assert.equal(updateConflict.variant, "present_conflicting");
+        if (updateConflict.variant !== "present_conflicting") expect.unreachable();
         if (updateConflict.variant === "present_conflicting" && updateConflict.conflict.kind === "fields") {
-          assert.ok(updateConflict.conflict.fields.includes("priority"));
-          if (caps.milestones) assert.ok(updateConflict.conflict.fields.includes("milestoneId"));
+          if (!updateConflict.conflict.fields.includes("priority")) expect.unreachable();
+          if (caps.milestones) if (!updateConflict.conflict.fields.includes("milestoneId")) expect.unreachable();
         }
 
         const matchingUpdate = succeeded(
@@ -2166,16 +2147,16 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             CLEAN_LABELS,
           ),
         );
-        assert.equal(
+        if (
           succeeded(
             await harness.source.probe({
               kind: "issue_state",
               issueId: receipt.issueId,
               expectedRendered: matchingUpdate,
             }),
-          ).variant,
-          "present_matching",
-        );
+          ).variant !== "present_matching"
+        )
+          expect.unreachable();
 
         // Rendered update_status on issue_state probe must compare stateId or reject incompatible queries, never report present_matching.
         const renderedCompletedStatus = succeeded(
@@ -2195,16 +2176,15 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           expectedRendered: renderedCompletedStatus,
         });
         if (statusRenderProbe.ok) {
-          assert.equal(
+          expect(
             statusRenderProbe.value.variant,
-            "present_conflicting",
             "unstarted issue probed with rendered completed update_status must not report present_matching",
-          );
+          ).toBe("present_conflicting");
           if (
             statusRenderProbe.value.variant === "present_conflicting" &&
             statusRenderProbe.value.conflict.kind === "fields"
           ) {
-            assert.ok(statusRenderProbe.value.conflict.fields.includes("stateId"));
+            if (!statusRenderProbe.value.conflict.fields.includes("stateId")) expect.unreachable();
           }
           const renderedMatchingStatus = succeeded(
             harness.source.render(
@@ -2217,18 +2197,18 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               CLEAN_LABELS,
             ),
           );
-          assert.equal(
+          if (
             succeeded(
               await harness.source.probe({
                 kind: "issue_state",
                 issueId: receipt.issueId,
                 expectedRendered: renderedMatchingStatus,
               }),
-            ).variant,
-            "present_matching",
-          );
+            ).variant !== "present_matching"
+          )
+            expect.unreachable();
         } else {
-          assert.equal(statusRenderProbe.error.kind, "invalid_input");
+          if (statusRenderProbe.error.kind !== "invalid_input") expect.unreachable();
         }
 
         // Passing an incompatible rendered payload kind to issue, issue_state or comment probes must fail closed.
@@ -2266,25 +2246,24 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           { kind: "comment", issueId: receipt.issueId, markerKey: "c10", expectedRendered: wrongTargetComment },
         ];
         for (const badQuery of incompatibleProbes) {
-          assert.equal(
+          expect(
             failed(await harness.source.probe(badQuery)).kind,
-            "invalid_input",
             `${badQuery.kind} probe must reject incompatible or wrong-target expectedRendered`,
-          );
+          ).toBe("invalid_input");
         }
 
-        assert.equal(
+        if (
           succeeded(
             await harness.source.probe({
               kind: "issue_state",
               issueId: receipt.issueId,
               expectedStateId: harness.workflowStateIdsByCategory.completed,
             }),
-          ).variant,
-          "present_conflicting",
-        );
+          ).variant !== "present_conflicting"
+        )
+          expect.unreachable();
 
-        assert.equal(
+        if (
           succeeded(
             await harness.source.probe({
               kind: "comment",
@@ -2292,9 +2271,9 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               markerKey: "c10",
               expectedRendered: renderedComment,
             }),
-          ).variant,
-          "present_matching",
-        );
+          ).variant !== "present_matching"
+        )
+          expect.unreachable();
         const divergentComment = succeeded(
           harness.source.render(
             { effectClass: "work_source_comment", targetRef: receipt.issueId },
@@ -2310,9 +2289,9 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             expectedRendered: divergentComment,
           }),
         );
-        assert.equal(commentConflict.variant, "present_conflicting");
+        if (commentConflict.variant !== "present_conflicting") expect.unreachable();
         if (commentConflict.variant === "present_conflicting" && commentConflict.conflict.kind === "fields") {
-          assert.ok(commentConflict.conflict.fields.includes("body"));
+          if (!commentConflict.conflict.fields.includes("body")) expect.unreachable();
         }
 
         if (caps.blockingRelations) {
@@ -2322,16 +2301,16 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               relatedIssueId: forwardTarget.id,
             }),
           );
-          assert.equal(
+          if (
             succeeded(
               await harness.source.probe({
                 kind: "blocking_relation",
                 issueId: receipt.issueId,
                 relatedIssueId: forwardTarget.id,
               }),
-            ).variant,
-            "present_matching",
-          );
+            ).variant !== "present_matching"
+          )
+            expect.unreachable();
 
           await harness.seedRelation({ issueId: peer.id, relatedIssueId: receipt.issueId, type: "blocks" });
           const reverseRelationProbe = succeeded(
@@ -2341,12 +2320,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               relatedIssueId: peer.id,
             }),
           );
-          assert.equal(reverseRelationProbe.variant, "present_conflicting");
+          if (reverseRelationProbe.variant !== "present_conflicting") expect.unreachable();
           if (reverseRelationProbe.variant === "present_conflicting") {
-            assert.equal(reverseRelationProbe.conflict.kind, "relation");
+            if (reverseRelationProbe.conflict.kind !== "relation") expect.unreachable();
             if (reverseRelationProbe.conflict.kind === "relation") {
-              assert.equal(reverseRelationProbe.conflict.direction, "inverse");
-              assert.equal(reverseRelationProbe.conflict.relationType, "blocks");
+              if (reverseRelationProbe.conflict.direction !== "inverse") expect.unreachable();
+              if (reverseRelationProbe.conflict.relationType !== "blocks") expect.unreachable();
             }
           }
         }
@@ -2360,11 +2339,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         const nowMs = 1_700_001_000_000;
 
         if (!harness.source.capabilities().webhooks) {
-          assert.equal(
-            failed(await harness.source.authenticateWebhook({ rawBody: encode("{}"), headers: {}, nowMs })).kind,
-            "unsupported",
-          );
-          assert.equal(
+          if (
+            failed(await harness.source.authenticateWebhook({ rawBody: encode("{}"), headers: {}, nowMs })).kind !==
+            "unsupported"
+          )
+            expect.unreachable();
+          if (
             failed(
               await harness.source.resolveWebhookScope({
                 connectorInstanceId: harness.instanceId,
@@ -2374,14 +2354,15 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
                 webhookTimestampMs: nowMs,
                 payload: { entityType: "Issue", id: "iss-1", teamId: harness.inScopeTeamId },
               }),
-            ).kind,
-            "unsupported",
-          );
+            ).kind !== "unsupported"
+          )
+            expect.unreachable();
           return;
         }
 
         const webhooks = harness.webhooks;
-        assert.ok(webhooks !== undefined, "connector advertising webhooks: true must supply harness.webhooks fixtures");
+        if (!(webhooks !== undefined))
+          expect.unreachable("connector advertising webhooks: true must supply harness.webhooks fixtures");
 
         const inScopeIssue = await harness.seedIssue({
           teamId: harness.inScopeTeamId,
@@ -2399,15 +2380,16 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           description: "Body",
         });
 
-        assert.equal(
+        if (
           failed(await harness.source.authenticateWebhook(webhooks.buildMalformed({ nowMs, signature: "invalid" })))
-            .kind,
-          "invalid_signature",
-        );
-        assert.equal(
-          failed(await harness.source.authenticateWebhook(webhooks.buildMalformed({ nowMs, signature: "valid" }))).kind,
-          "malformed_payload",
-        );
+            .kind !== "invalid_signature"
+        )
+          expect.unreachable();
+        if (
+          failed(await harness.source.authenticateWebhook(webhooks.buildMalformed({ nowMs, signature: "valid" })))
+            .kind !== "malformed_payload"
+        )
+          expect.unreachable();
 
         // Table: every webhook entity x action (plus unsupported entities) goes through missing signature, wrong signature, changed bytes, stale timestamp and wrong org.
         const webhookActions = ["create", "update", "remove"] as const;
@@ -2439,39 +2421,35 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         ];
 
         for (const spec of entityNegativeSpecs) {
-          assert.equal(
+          expect(
             failed(await harness.source.authenticateWebhook(webhooks.buildEvent(spec, { nowMs, signature: "missing" })))
               .kind,
-            "invalid_signature",
             `${spec.kind}:${spec.action}: missing signature must fail invalid_signature`,
-          );
-          assert.equal(
+          ).toBe("invalid_signature");
+          expect(
             failed(await harness.source.authenticateWebhook(webhooks.buildEvent(spec, { nowMs, signature: "invalid" })))
               .kind,
-            "invalid_signature",
             `${spec.kind}:${spec.action}: wrong signature must fail invalid_signature`,
-          );
+          ).toBe("invalid_signature");
           const valid = webhooks.buildEvent(spec, { nowMs, signature: "valid" });
-          assert.equal(
+          expect(
             failed(
               await harness.source.authenticateWebhook({
                 ...valid,
                 rawBody: appendSpaceByte(valid.rawBody),
               }),
             ).kind,
-            "invalid_signature",
             `${spec.kind}:${spec.action}: modified signed bytes must fail invalid_signature`,
-          );
-          assert.equal(
+          ).toBe("invalid_signature");
+          expect(
             failed(
               await harness.source.authenticateWebhook(
                 webhooks.buildEvent({ ...spec, timestampMs: nowMs - 61_000 }, { nowMs, signature: "valid" }),
               ),
             ).kind,
-            "stale_timestamp",
             `${spec.kind}:${spec.action}: stale timestamp must fail stale_timestamp`,
-          );
-          assert.equal(
+          ).toBe("stale_timestamp");
+          expect(
             failed(
               await harness.source.authenticateWebhook(
                 webhooks.buildEvent(
@@ -2480,9 +2458,8 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
                 ),
               ),
             ).kind,
-            "scope_violation",
             `${spec.kind}:${spec.action}: wrong organization must fail scope_violation`,
-          );
+          ).toBe("scope_violation");
         }
 
         const ignoredEntity = succeeded(
@@ -2493,7 +2470,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             ),
           ),
         );
-        assert.equal(ignoredEntity.kind, "ignored");
+        if (ignoredEntity.kind !== "ignored") expect.unreachable();
 
         const authAndAssert = async (
           spec: Exclude<ConformanceWebhookEventSpec, { readonly kind: "unsupported_entity" }>,
@@ -2505,8 +2482,8 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             ...(deliveryId !== undefined ? { deliveryId } : {}),
           });
           const authed = succeeded(await harness.source.authenticateWebhook(input));
-          assert.equal(authed.kind, "authenticated", `expected authenticated for ${spec.kind}:${spec.action}`);
-          if (authed.kind !== "authenticated") assert.fail("expected authenticated");
+          expect(authed.kind, `expected authenticated for ${spec.kind}:${spec.action}`).toBe("authenticated");
+          if (authed.kind !== "authenticated") expect.unreachable("expected authenticated");
           assertWebhookAuthenticatedMatches(authed.event, {
             instanceId: harness.instanceId,
             organizationId: spec.organizationId ?? harness.organizationId,
@@ -2555,7 +2532,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         for (const row of positiveTable) {
           const event = await authAndAssert(row.spec);
           const resolved = succeeded(await harness.source.resolveWebhookScope(event));
-          assert.equal(resolved.kind, "accepted", `${row.spec.kind}:${row.spec.action} must be accepted`);
+          expect(resolved.kind, `${row.spec.kind}:${row.spec.action} must be accepted`).toBe("accepted");
           if (resolved.kind === "accepted") {
             assertWebhookScopedMatches(resolved.scoped, event, row.teamIds, row.issueIds);
           }
@@ -2570,7 +2547,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           { kind: "comment", action: "update", id: "cmt-dedupe", issueId: inScopeIssue.id },
           "delivery-2-forged",
         );
-        assert.equal(firstEvent.sourceEventId, replayEvent.sourceEventId);
+        expect(firstEvent.sourceEventId).toBe(replayEvent.sourceEventId);
 
         // Cross-scope and unresolvable removal checks across entities.
         const crossScopeSpecs: readonly Exclude<
@@ -2590,7 +2567,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         ];
         for (const spec of crossScopeSpecs) {
           const event = await authAndAssert(spec);
-          assert.equal(failed(await harness.source.resolveWebhookScope(event)).kind, "scope_violation");
+          if (failed(await harness.source.resolveWebhookScope(event)).kind !== "scope_violation") expect.unreachable();
         }
 
         const unresolvableRemovals: readonly Exclude<
@@ -2610,8 +2587,8 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         for (const spec of unresolvableRemovals) {
           const event = await authAndAssert(spec);
           const resolved = succeeded(await harness.source.resolveWebhookScope(event));
-          assert.equal(resolved.kind, "ignored");
-          if (resolved.kind === "ignored") assert.equal(resolved.reason, "unresolvable_removal");
+          if (resolved.kind !== "ignored") expect.unreachable();
+          if (resolved.kind === "ignored") if (resolved.reason !== "unresolvable_removal") expect.unreachable();
         }
 
         const transientEvent = await authAndAssert({
@@ -2621,7 +2598,8 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           issueId: inScopeIssue.id,
         });
         harness.setFault("unavailable");
-        assert.equal(failed(await harness.source.resolveWebhookScope(transientEvent)).kind, "unavailable");
+        if (failed(await harness.source.resolveWebhookScope(transientEvent)).kind !== "unavailable")
+          expect.unreachable();
         harness.setFault(null);
       },
     ),
@@ -2633,7 +2611,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         const idFor = idsOf(harness);
         const caps = harness.source.capabilities();
         if (!caps.polling) {
-          assert.equal(failed(await harness.source.pollChanges({ watermarkMs: 0 })).kind, "unsupported");
+          if (failed(await harness.source.pollChanges({ watermarkMs: 0 })).kind !== "unsupported") expect.unreachable();
           return;
         }
 
@@ -2772,44 +2750,41 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             if (batch.changes.some((change) => change.kind === "comment")) commentPages += 1;
 
             for (const change of batch.changes) {
-              assert.equal(
+              expect(
                 seenEventIds.has(change.sourceEventId),
-                false,
                 `duplicate sourceEventId within one window drain: ${change.sourceEventId}`,
-              );
+              ).toBe(false);
               seenEventIds.add(change.sourceEventId);
               if (change.kind === "issue") {
-                assert.notEqual(change.issue.id, foreignIssue.id);
+                expect(change.issue.id).not.toBe(foreignIssue.id);
                 const expected = expectedIssues.get(change.issue.id);
-                assert.ok(expected !== undefined, `unexpected polled issue ${change.issue.id}`);
-                assert.equal(change.observedAtMs, expected.updatedAtMs);
-                assert.equal(change.sourceEventId, `poll:issue:${expected.id}:${expected.updatedAtMs}`);
+                if (!(expected !== undefined)) expect.unreachable(`unexpected polled issue ${change.issue.id}`);
+                expect(change.observedAtMs).toBe(expected.updatedAtMs);
+                expect(change.sourceEventId).toBe(`poll:issue:${expected.id}:${expected.updatedAtMs}`);
                 assertIssueMatchesSeed(change.issue, expected, caps, harness.instanceId);
                 issueCounts.set(change.issue.id, (issueCounts.get(change.issue.id) ?? 0) + 1);
                 issueEventIdById.set(change.issue.id, change.sourceEventId);
               } else {
-                assert.notEqual(change.comment.id, foreignComment.id);
+                expect(change.comment.id).not.toBe(foreignComment.id);
                 const expected = expectedComments.get(change.comment.id);
-                assert.ok(expected !== undefined, `unexpected polled comment ${change.comment.id}`);
-                assert.equal(change.issueId, expected.issueId);
-                assert.equal(change.teamId, expected.teamId);
-                assert.equal(change.observedAtMs, expected.updatedAtMs);
-                assert.equal(change.sourceEventId, `poll:comment:${expected.id}:${expected.updatedAtMs}`);
+                if (!(expected !== undefined)) expect.unreachable(`unexpected polled comment ${change.comment.id}`);
+                expect(change.issueId).toBe(expected.issueId);
+                expect(change.teamId).toBe(expected.teamId);
+                expect(change.observedAtMs).toBe(expected.updatedAtMs);
+                expect(change.sourceEventId).toBe(`poll:comment:${expected.id}:${expected.updatedAtMs}`);
                 assertCommentMatchesSeed(change.comment, expected, harness.instanceId);
                 commentCounts.set(change.comment.id, (commentCounts.get(change.comment.id) ?? 0) + 1);
                 commentEventIdById.set(change.comment.id, change.sourceEventId);
               }
             }
             if (!batch.windowCompleted) {
-              assert.equal(
-                batch.nextCursor.watermarkMs,
+              expect(batch.nextCursor.watermarkMs, "watermarkMs must not advance mid-window").toBe(
                 startCursor.watermarkMs,
-                "watermarkMs must not advance mid-window",
               );
-              assert.ok(batch.nextCursor.inProgress !== undefined);
+              if (!(batch.nextCursor.inProgress !== undefined)) expect.unreachable();
             } else {
-              assert.equal(batch.nextCursor.inProgress, undefined);
-              assert.ok(batch.nextCursor.watermarkMs >= startCursor.watermarkMs);
+              if (batch.nextCursor.inProgress !== undefined) expect.unreachable();
+              if (!(batch.nextCursor.watermarkMs >= startCursor.watermarkMs)) expect.unreachable();
             }
             cursor = batch.nextCursor;
             completed = batch.windowCompleted;
@@ -2828,17 +2803,17 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         };
 
         const firstDrain = await drainWindow({ watermarkMs: baseMs - 1_000 });
-        assert.equal(firstDrain.completed, true);
-        assert.ok(firstDrain.issuePages >= 2, "55 issues must span multiple bounded pages");
-        assert.ok(firstDrain.commentPages >= 2, "55 comments must span multiple bounded pages");
-        assert.ok(firstDrain.cursor.watermarkMs >= maxSeededUpdatedAtMs);
-        assert.equal(firstDrain.issueCounts.size, expectedIssues.size);
+        if (firstDrain.completed !== true) expect.unreachable();
+        if (!(firstDrain.issuePages >= 2)) expect.unreachable("55 issues must span multiple bounded pages");
+        if (!(firstDrain.commentPages >= 2)) expect.unreachable("55 comments must span multiple bounded pages");
+        if (!(firstDrain.cursor.watermarkMs >= maxSeededUpdatedAtMs)) expect.unreachable();
+        expect(firstDrain.issueCounts.size).toBe(expectedIssues.size);
         for (const id of expectedIssues.keys()) {
-          assert.equal(firstDrain.issueCounts.get(id), 1, `issue ${id} must be emitted exactly once`);
+          expect(firstDrain.issueCounts.get(id), `issue ${id} must be emitted exactly once`).toBe(1);
         }
-        assert.equal(firstDrain.commentCounts.size, expectedComments.size);
+        expect(firstDrain.commentCounts.size).toBe(expectedComments.size);
         for (const id of expectedComments.keys()) {
-          assert.equal(firstDrain.commentCounts.get(id), 1, `comment ${id} must be emitted exactly once`);
+          expect(firstDrain.commentCounts.get(id), `comment ${id} must be emitted exactly once`).toBe(1);
         }
 
         // Seed delayed changes across the five-second overlap before the watermark so shrinking the overlap loses them.
@@ -2898,7 +2873,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
 
         // Overlapping next window must include every recent and delayed issue and comment across the five-second overlap with identical sourceEventIds for prior items.
         const overlapDrain = await drainWindow(firstDrain.cursor);
-        assert.equal(overlapDrain.completed, true);
+        if (overlapDrain.completed !== true) expect.unreachable();
         const recentThresholdMs = firstDrain.cursor.watermarkMs - 5_000;
         const expectedOverlapIssueIds = [...expectedIssues.values()]
           .filter((item) => item.updatedAtMs >= recentThresholdMs)
@@ -2906,52 +2881,45 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         const expectedOverlapCommentIds = [...expectedComments.values()]
           .filter((item) => item.updatedAtMs >= recentThresholdMs)
           .map((item) => item.id);
-        assert.ok(
-          expectedOverlapIssueIds.length >= 8,
-          "five-second overlap window must contain recent and delayed issues",
-        );
-        assert.ok(
-          expectedOverlapCommentIds.length >= 8,
-          "five-second overlap window must contain recent and delayed comments",
-        );
+        if (!(expectedOverlapIssueIds.length >= 8))
+          expect.unreachable("five-second overlap window must contain recent and delayed issues");
+        if (!(expectedOverlapCommentIds.length >= 8))
+          expect.unreachable("five-second overlap window must contain recent and delayed comments");
 
         for (const id of expectedOverlapIssueIds) {
-          assert.equal(overlapDrain.issueCounts.get(id), 1, `overlapping window dropped issue ${id}`);
+          expect(overlapDrain.issueCounts.get(id), `overlapping window dropped issue ${id}`).toBe(1);
           const priorEventId = firstDrain.issueEventIdById.get(id);
           if (priorEventId !== undefined) {
-            assert.equal(
-              overlapDrain.issueEventIdById.get(id),
+            expect(overlapDrain.issueEventIdById.get(id), `overlapping replay changed event ID for issue ${id}`).toBe(
               priorEventId,
-              `overlapping replay changed event ID for issue ${id}`,
             );
           }
         }
         for (const id of expectedOverlapCommentIds) {
-          assert.equal(overlapDrain.commentCounts.get(id), 1, `overlapping window dropped comment ${id}`);
+          expect(overlapDrain.commentCounts.get(id), `overlapping window dropped comment ${id}`).toBe(1);
           const priorEventId = firstDrain.commentEventIdById.get(id);
           if (priorEventId !== undefined) {
-            assert.equal(
+            expect(
               overlapDrain.commentEventIdById.get(id),
-              priorEventId,
               `overlapping replay changed event ID for comment ${id}`,
-            );
+            ).toBe(priorEventId);
           }
         }
         for (const [id, eventId] of overlapDrain.issueEventIdById) {
           const priorEventId = firstDrain.issueEventIdById.get(id);
-          if (priorEventId !== undefined) assert.equal(eventId, priorEventId);
-          assert.equal(overlapDrain.issueCounts.get(id), 1);
+          if (priorEventId !== undefined) if (eventId !== priorEventId) expect.unreachable();
+          expect(overlapDrain.issueCounts.get(id)).toBe(1);
         }
         for (const [id, eventId] of overlapDrain.commentEventIdById) {
           const priorEventId = firstDrain.commentEventIdById.get(id);
-          if (priorEventId !== undefined) assert.equal(eventId, priorEventId);
-          assert.equal(overlapDrain.commentCounts.get(id), 1);
+          if (priorEventId !== undefined) if (eventId !== priorEventId) expect.unreachable();
+          expect(overlapDrain.commentCounts.get(id)).toBe(1);
         }
 
         // Updating an issue must emit a new sourceEventId distinct from its prior revision and unattributed authorship.
         const mutatedIssueId = seededIssueIds.find((id) => issueTeamById.get(id) === harness.inScopeTeamId) ?? "";
         const priorExpectation = expectedIssues.get(mutatedIssueId);
-        assert.ok(priorExpectation !== undefined);
+        if (!(priorExpectation !== undefined)) expect.unreachable();
         const updateReceipt = succeeded(
           await harness.source.updateIssueStatus({
             issueId: mutatedIssueId,
@@ -2965,13 +2933,11 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           authorship: { verdict: "unattributed" },
         });
         const afterUpdateDrain = await drainWindow(overlapDrain.cursor);
-        assert.equal(afterUpdateDrain.completed, true);
+        if (afterUpdateDrain.completed !== true) expect.unreachable();
         const updatedEventId = afterUpdateDrain.issueEventIdById.get(mutatedIssueId);
-        assert.ok(updatedEventId !== undefined, "updated issue must appear in subsequent poll");
-        assert.notEqual(
-          updatedEventId,
+        if (!(updatedEventId !== undefined)) expect.unreachable("updated issue must appear in subsequent poll");
+        expect(updatedEventId, "new revision must emit a distinct sourceEventId").not.toBe(
           firstDrain.issueEventIdById.get(mutatedIssueId),
-          "new revision must emit a distinct sourceEventId",
         );
       },
     ),
@@ -3006,7 +2972,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
                 { nowMs, signature: "invalid" },
               ),
             );
-            assert.equal(failed(badSigRes).kind, "invalid_signature");
+            if (failed(badSigRes).kind !== "invalid_signature") expect.unreachable();
             seen.push(badSigRes);
             seen.push(
               await harness.source.authenticateWebhook(

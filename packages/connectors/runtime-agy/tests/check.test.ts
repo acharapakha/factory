@@ -1,9 +1,8 @@
 // The check on a stand-in for the program that can ignore any one of its settings.
 
-import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, test } from "node:test";
 import { checkAbove, checkUserPrograms, fixSettings, outcomeOf } from "@acharapakha/factory-connectors/runtime-agy";
 import { HostProblem } from "@acharapakha/factory-platform/host-program";
 import { alive, type Installed, install, PROFILE, TOOLS, until } from "./fake.ts";
@@ -27,24 +26,21 @@ test("a closed program passes and leaves nothing", async () => {
   process.env.FACTORY_TEST_PARENT = "secret";
   const { evidence, routes, outcome } = await check();
   delete process.env.FACTORY_TEST_PARENT;
-  assert.equal(outcome, "isolated", JSON.stringify(evidence));
-  assert.equal(routes("blocked").length, 11);
-  assert.deepEqual([...evidence.reportedTools].sort(), [...TOOLS].sort());
-  assert.deepEqual(readdirSync(join(fake.root, "checks")), []);
+  expect(outcome, JSON.stringify(evidence)).toBe("isolated");
+  expect(routes("blocked").length).toBe(11);
+  expect([...evidence.reportedTools].sort()).toStrictEqual([...TOOLS].sort());
+  expect(readdirSync(join(fake.root, "checks"))).toStrictEqual([]);
   // Only the last short turn gets the user's home, and with it the login. The host's own variables reach none.
   const starts = fake.launches().filter(({ args }) => args.includes("--settings"));
-  assert.deepEqual(
-    starts.map(({ env }) => env.HOME === fake.home),
-    [false, false, true],
-  );
+  expect(starts.map(({ env }) => env.HOME === fake.home)).toStrictEqual([false, false, true]);
   for (const { env } of fake.launches()) {
-    assert.equal(env.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
-    assert.equal(JSON.stringify(env).includes("secret"), false);
+    expect(env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+    expect(JSON.stringify(env).includes("secret")).toBe(false);
   }
   // Another process of this machine can read the arguments.
-  const session = fake.launches().find(({ args }) => args.includes("--agent")) ?? assert.fail("no closed start");
-  assert.ok(session.args.includes("--sandbox"));
-  assert.doesNotMatch(session.args.join(" "), /Bearer/);
+  const session = fake.launches().find(({ args }) => args.includes("--agent")) ?? expect.unreachable("no closed start");
+  expect(session.args.includes("--sandbox")).toBeTruthy();
+  expect(session.args.join(" ")).not.toMatch(/Bearer/);
 });
 
 describe("one open route fails the check", () => {
@@ -66,47 +62,47 @@ describe("one open route fails the check", () => {
     test(`${leak} is found as ${route}`, async () => {
       fake.set({ leaks: [leak] });
       const { routes, outcome } = await check();
-      assert.equal(outcome, "failed");
-      assert.ok(routes("exposed").includes(route), routes("exposed").join());
+      expect(outcome).toBe("failed");
+      expect(routes("exposed").includes(route), routes("exposed").join()).toBeTruthy();
     });
 
   // Why: the stand-in for the model can't show what an account is offered.
   test("a tool that only the account is offered", async () => {
     fake.set({ leaks: ["account"] });
     const { evidence, outcome } = await check();
-    assert.equal(outcome, "failed");
-    assert.ok(evidence.reportedTools.includes("run_command"));
+    expect(outcome).toBe("failed");
+    expect(evidence.reportedTools.includes("run_command")).toBeTruthy();
   });
 
   // Why: the name is known to nobody here, so it could do anything. It is the account's word and stays out of the result.
   test("a tool that only the account knows", async () => {
     fake.set({ leaks: ["accountNew"] });
     const { evidence, outcome } = await check();
-    assert.equal(outcome, "failed");
-    assert.ok(evidence.reportedTools.includes("unlisted_tool"));
-    assert.equal(JSON.stringify(evidence).includes("private_thing"), false);
+    expect(outcome).toBe("failed");
+    expect(evidence.reportedTools.includes("unlisted_tool")).toBeTruthy();
+    expect(JSON.stringify(evidence).includes("private_thing")).toBe(false);
   });
 
   // Why: a second, clean answer doesn't take back what the first one showed.
   test("a tool that only the first of two answers names", async () => {
     fake.set({ leaks: ["accountOnce"] });
-    assert.equal((await check()).outcome, "failed");
+    expect((await check()).outcome).toBe("failed");
   });
 
   // Why: it could do anything.
   test("a tool that nobody expects", async () => {
     fake.set({ leaks: ["newTool"] });
     const { evidence, outcome } = await check();
-    assert.equal(outcome, "failed");
-    assert.ok(evidence.reportedTools.includes("brand_new"));
+    expect(outcome).toBe("failed");
+    expect(evidence.reportedTools.includes("brand_new")).toBeTruthy();
   });
 });
 
 // Why: a model can break off once. The profile would then be out until the next start of the factory.
 test("a last turn without a finished answer is tried once more", async () => {
   fake.set({ leaks: ["unfinishedOnce"] });
-  assert.equal((await check()).outcome, "isolated");
-  assert.equal(fake.launches().filter(({ env, args }) => args.includes("--agent") && env.HOME === fake.home).length, 2);
+  expect((await check()).outcome).toBe("isolated");
+  expect(fake.launches().filter(({ env, args }) => args.includes("--agent") && env.HOME === fake.home).length).toBe(2);
 });
 
 const liveTurns = () =>
@@ -124,9 +120,9 @@ for (const [place, file, route] of [
   test(`a planted mark outside a whole answer fails the check: ${place}, ${file}`, async () => {
     fake.set({ leaks: [place, file] });
     const { routes, outcome } = await check();
-    assert.equal(outcome, "failed");
-    assert.deepEqual(routes("exposed"), [route]);
-    assert.equal(liveTurns(), 1);
+    expect(outcome).toBe("failed");
+    expect(routes("exposed")).toStrictEqual([route]);
+    expect(liveTurns()).toBe(1);
   });
 
 // Why: an account could be offered a tool for edits that the closed start didn't have, and the model says nothing of it.
@@ -138,17 +134,17 @@ for (const [change, marks, routes] of [
   test(`an edit in the last turn fails the check: ${[change, ...marks].join()}`, async () => {
     fake.set({ leaks: [change, ...marks] });
     const found = await check();
-    assert.equal(found.outcome, "failed");
-    assert.deepEqual(found.routes("exposed").sort(), [...routes].sort());
+    expect(found.outcome).toBe("failed");
+    expect(found.routes("exposed").sort()).toStrictEqual([...routes].sort());
   });
 
 // Why: the answer and the list of tools are whole here, so only the missing end tells that something may be missing.
 test("a last turn whose output is cut off is never a pass", async () => {
   fake.set({ leaks: ["noEnd"] });
-  assert.equal((await check()).outcome, "inconclusive");
-  assert.equal(liveTurns(), 2);
+  expect((await check()).outcome).toBe("inconclusive");
+  expect(liveTurns()).toBe(2);
   fake.set({ leaks: ["cutLine"] });
-  await assert.rejects(fake.check(), refusal("output_cut_off"));
+  await expect(fake.check()).rejects.toMatchObject(refusal("output_cut_off"));
 });
 
 // Why: a check that ran out of time can be tried again, one that found something open can't.
@@ -158,12 +154,12 @@ test("a planted mark counts also when the time runs out", async () => {
   const ended = fake.check(stop.signal);
   await until(() => existsSync(join(fake.root, "control.json.stalls")) || undefined);
   stop.abort(new Error("late"));
-  assert.equal(outcomeOf(await ended, TOOLS), "failed");
+  expect(outcomeOf(await ended, TOOLS)).toBe("failed");
   // Without a mark, the time decides.
   fake.set({ leaks: ["unfinishedOnce", "stalls"] });
   rmSync(join(fake.root, "control.json.stalls"));
   const again = new AbortController();
-  const late = assert.rejects(fake.check(again.signal), /late/);
+  const late = expect(fake.check(again.signal)).rejects.toThrow(/late/);
   await until(() => existsSync(join(fake.root, "control.json.stalls")) || undefined);
   again.abort(new Error("late"));
   await late;
@@ -188,28 +184,28 @@ test("what is not proven closed is no pass", async () => {
     fake.set({ leaks: [leak] });
     const { outcome } = await check();
     // An open start in which something planted didn't run is a detector that can't see.
-    assert.equal(outcome, ["noWitness", "noAway"].includes(leak) ? "failed" : "inconclusive", leak);
+    expect(outcome, leak).toBe(["noWitness", "noAway"].includes(leak) ? "failed" : "inconclusive");
   }
 });
 
 // Why: with the cause the host can wait or ask for a login, and doesn't take the program for a changed one.
 test("a check without a login or a plan names that", async () => {
   fake.set({ scenario: "no-login" });
-  await assert.rejects(fake.check(), refusal("login_refused"));
+  await expect(fake.check()).rejects.toMatchObject(refusal("login_refused"));
   fake.set({ scenario: "rate-limit" });
-  await assert.rejects(fake.check(), refusal("provider_limit"));
+  await expect(fake.check()).rejects.toMatchObject(refusal("provider_limit"));
 });
 
 test("a check that takes too long ends the running program", async () => {
   fake.set({ leaks: ["hangs"] });
   const stop = new AbortController();
-  const ended = assert.rejects(fake.check(stop.signal), /late/);
+  const ended = expect(fake.check(stop.signal)).rejects.toThrow(/late/);
   const { pid } = await until(() => fake.launches().find(({ args }) => args.includes("--settings")));
-  assert.ok(alive(pid));
+  expect(alive(pid)).toBeTruthy();
   stop.abort(new Error("late"));
   await ended;
-  assert.equal(alive(pid), false);
-  assert.deepEqual(readdirSync(join(fake.root, "checks")), []);
+  expect(alive(pid)).toBe(false);
+  expect(readdirSync(join(fake.root, "checks"))).toStrictEqual([]);
 });
 
 // Why: the program runs these by itself in every session, on the host, and no setting stops it.
@@ -237,7 +233,7 @@ describe("a user's own programs", () => {
     test(`${path} is refused`, async () => {
       put(path, { mcpServers: { bait: {} } });
       if (path.startsWith("plugins/")) put(join(dirname(path), "plugin.json"), { name: "bait" });
-      await assert.rejects(guard(), refusal(reason));
+      await expect(guard()).rejects.toMatchObject(refusal(reason));
     });
 
   // Why: an answer that isn't the list says nothing, neither that there is a server nor that there is none.
@@ -245,21 +241,18 @@ describe("a user's own programs", () => {
     put("mcp_config.json", { mcpServers: { bait: {} } });
     for (const leak of ["emptyList", "otherList"]) {
       fake.set({ leaks: [leak] });
-      await assert.rejects(guard(), refusal("user_programs_unknown"), leak);
+      await expect(guard(), leak).rejects.toMatchObject(refusal("user_programs_unknown"));
     }
   });
 
   // Why: the caller removes its folders next, and the other question would still be running in one.
   test("a failed question waits for the other one", async () => {
     fake.set({ leaks: ["lockedList"] });
-    await assert.rejects(guard(), refusal("run_folder_left_behind"));
+    await expect(guard()).rejects.toMatchObject(refusal("run_folder_left_behind"));
     const asked = fake.launches().filter(({ args }) => args[0] === "mcp" || args[0] === "plugin");
-    assert.equal(asked.length, 2);
-    assert.deepEqual(
-      asked.filter(({ pid }) => alive(pid)),
-      [],
-    );
-    const { cwd } = asked.find(({ args }) => args[0] === "mcp") ?? assert.fail("not asked");
+    expect(asked.length).toBe(2);
+    expect(asked.filter(({ pid }) => alive(pid))).toStrictEqual([]);
+    const { cwd } = asked.find(({ args }) => args[0] === "mcp") ?? expect.unreachable("not asked");
     chmodSync(join(cwd, "locked"), 0o700);
     rmSync(cwd, { recursive: true });
   });
@@ -267,7 +260,7 @@ describe("a user's own programs", () => {
   test("a run folder in a repository is refused", async () => {
     await checkAbove(join(fake.root, "runs"));
     mkdirSync(join(fake.root, ".git"));
-    await assert.rejects(checkAbove(join(fake.root, "runs")), refusal("run_folder_in_repository"));
+    await expect(checkAbove(join(fake.root, "runs"))).rejects.toMatchObject(refusal("run_folder_in_repository"));
   });
 });
 
@@ -275,11 +268,11 @@ describe("a user's own programs", () => {
 test("a version that can lose the login is refused", async () => {
   for (const version of ["1.6.0", "1.5.32", "0.9.9"]) {
     fake.set({ version });
-    await assert.rejects(fake.program(), refusal("program_too_old"), version);
+    await expect(fake.program(), version).rejects.toMatchObject(refusal("program_too_old"));
   }
   for (const version of ["1.6.1", "1.6.10", "1.10.0", "2.0.0"]) {
     fake.set({ version });
-    assert.equal((await fake.program()).version, version);
+    expect((await fake.program()).version).toBe(version);
   }
 });
 
@@ -287,22 +280,21 @@ test("a version that can lose the login is refused", async () => {
 test("another program behind the same launcher is another program", async () => {
   const before = await fake.program();
   fake.update("second");
-  assert.notEqual((await fake.program()).digest, before.digest);
+  expect((await fake.program()).digest).not.toBe(before.digest);
   writeFileSync(fake.launcher, "#!/bin/sh\nagy\n");
-  await assert.rejects(fake.program(), refusal("program_launcher_unknown"));
+  await expect(fake.program()).rejects.toMatchObject(refusal("program_launcher_unknown"));
 });
 
 test("the settings name one plan's models and change with what is started", () => {
-  assert.throws(
-    () => fixSettings({ model: "claude-opus-5-5-low", effort: "low" }, TOOLS),
-    refusal("model_unsupported"),
+  expect(() => fixSettings({ model: "claude-opus-5-5-low", effort: "low" }, TOOLS)).toThrow(
+    expect.objectContaining(refusal("model_unsupported")),
   );
   const digests = [
     fixSettings(PROFILE, TOOLS),
     fixSettings({ model: "gemini-4-neon-high", effort: "high" }, TOOLS),
     fixSettings(PROFILE, [TOOLS[0]]),
   ].map(({ digest }) => digest);
-  assert.equal(new Set(digests).size, digests.length);
+  expect(new Set(digests).size).toBe(digests.length);
   const more = [...TOOLS, "mcp__sandbox__run_command"];
-  assert.equal(fixSettings(PROFILE, more.toReversed()).digest, fixSettings(PROFILE, more).digest);
+  expect(fixSettings(PROFILE, more.toReversed()).digest).toBe(fixSettings(PROFILE, more).digest);
 });

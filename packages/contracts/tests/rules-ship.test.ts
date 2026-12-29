@@ -1,10 +1,9 @@
 // Black-box tests of the ship gate and pipeline approval resolution cross-field rules through
 // checkRules in the "." entry.
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { test } from "node:test";
 import {
   type AcceptedRevision,
   checkAcceptedRevisionLabels,
@@ -124,24 +123,21 @@ test("gate-scope requires itemId and traversalId for ship gates but not deploy g
     scope: { projectId: "proj-1", itemId: "item-1", traversalId: "trav-1" },
     operationKey: "op-1",
   };
-  assert.deepEqual(checkRules(validShip), []);
+  expect(checkRules(validShip)).toStrictEqual([]);
 
   const missingTraversal = {
     gateKind: "ship",
     scope: { projectId: "proj-1", itemId: "item-1" },
     operationKey: "op-1",
   };
-  assert.deepEqual(
-    checkRules(missingTraversal).map((v) => v.rule),
-    ["gate-scope"],
-  );
+  expect(checkRules(missingTraversal).map((v) => v.rule)).toStrictEqual(["gate-scope"]);
 
   const validDeploy = {
     gateKind: "deploy",
     scope: { projectId: "proj-1" },
     operationKey: "op-1",
   };
-  assert.deepEqual(checkRules(validDeploy), []);
+  expect(checkRules(validDeploy)).toStrictEqual([]);
 });
 
 // Why: a gate verdict that asks the owner must carry a non-expiring gate ApprovalScope; without
@@ -153,7 +149,7 @@ test("gate-approval-bound rejects an action approval scope on an owner_required 
     reasons: ["policy_always_ask"],
     approvalScope: GATE_APPROVAL_SCOPE,
   };
-  assert.deepEqual(checkRules(validVerdict), []);
+  expect(checkRules(validVerdict)).toStrictEqual([]);
 
   const wrongKind = {
     variant: "owner_required",
@@ -161,16 +157,13 @@ test("gate-approval-bound rejects an action approval scope on an owner_required 
     reasons: ["policy_always_ask"],
     approvalScope: ACTION_APPROVAL_SCOPE,
   };
-  assert.deepEqual(
-    checkRules(wrongKind).map((v) => v.rule),
-    ["gate-approval-bound"],
-  );
+  expect(checkRules(wrongKind).map((v) => v.rule)).toStrictEqual(["gate-approval-bound"]);
 });
 
 // Why: each gate question has its own answer domain and not_judged may only pair with undetermined;
 // without gate-question-answer, mismatched answers or unjudged safe claims would pass validation.
 test("gate-question-answer rejects mismatched question answers and non-undetermined not_judged", () => {
-  assert.deepEqual(checkRules(baseAssessment()), []);
+  expect(checkRules(baseAssessment())).toStrictEqual([]);
 
   const wrongDomain = baseAssessment({
     questions: [
@@ -179,10 +172,7 @@ test("gate-question-answer rejects mismatched question answers and non-undetermi
       { question: "toggle", answer: "undetermined", basis: "not_judged", findingIds: [] },
     ],
   });
-  assert.deepEqual(
-    checkRules(wrongDomain).map((v) => v.rule),
-    ["gate-question-answer"],
-  );
+  expect(checkRules(wrongDomain).map((v) => v.rule)).toStrictEqual(["gate-question-answer"]);
 
   const notJudgedSafe = baseAssessment({
     questions: [
@@ -191,10 +181,7 @@ test("gate-question-answer rejects mismatched question answers and non-undetermi
       { question: "toggle", answer: "undetermined", basis: "not_judged", findingIds: [] },
     ],
   });
-  assert.deepEqual(
-    checkRules(notJudgedSafe).map((v) => v.rule),
-    ["gate-question-answer"],
-  );
+  expect(checkRules(notJudgedSafe).map((v) => v.rule)).toStrictEqual(["gate-question-answer"]);
 });
 
 // Why: a gate assessment's verdict must satisfy the verdict table across findings, CI states,
@@ -312,13 +299,13 @@ test("gate-verdict-findings enforces every combination of verdict, findings, CI,
             const violations = checkRules(assessment);
             const label = `${verdict} / findings=${f.name} / ci=${ci} / rev=${rev.name} / labels=${lbl.name}`;
             if (expectedValid) {
-              assert.deepEqual(violations, [], `expected valid: ${label}`);
+              expect(violations, `expected valid: ${label}`).toStrictEqual([]);
             } else {
-              assert.ok(violations.length > 0, `expected rejection: ${label}`);
-              assert.ok(
-                violations.every((v) => v.rule === "gate-verdict-findings"),
-                `expected only gate-verdict-findings for ${label}, got ${violations.map((v) => v.rule).join(", ")}`,
-              );
+              if (!(violations.length > 0)) expect.unreachable(`expected rejection: ${label}`);
+              if (!violations.every((v) => v.rule === "gate-verdict-findings"))
+                expect.unreachable(
+                  `expected only gate-verdict-findings for ${label}, got ${violations.map((v) => v.rule).join(", ")}`,
+                );
             }
             checked += 1;
           }
@@ -326,7 +313,7 @@ test("gate-verdict-findings enforces every combination of verdict, findings, CI,
       }
     }
   }
-  assert.equal(checked, 3 * 6 * 5 * 4 * 3);
+  expect(checked).toBe(3 * 6 * 5 * 4 * 3);
 
   // Passed gates must carry exactly one passing answer per question (two_way, low, toggled or
   // not_toggled with triviallyRevertible evidence); owner_required keeps undetermined/high/one_way
@@ -341,28 +328,26 @@ test("gate-verdict-findings enforces every combination of verdict, findings, CI,
       scopeDigest: undefined,
       ...extra,
     });
-  assert.deepEqual(checkRules(passedBase(PASSING_QUESTIONS)), []);
+  expect(checkRules(passedBase(PASSING_QUESTIONS))).toStrictEqual([]);
   const notToggledQuestions = [
     { question: "reversibility", answer: "two_way", basis: "judged", findingIds: [] },
     { question: "risk", answer: "low", basis: "judged", findingIds: [] },
     { question: "toggle", answer: "not_toggled", basis: "judged", findingIds: [] },
   ];
   // not_toggled passes only with triviallyRevertible: true (one squash commit, no one-way path).
-  assert.deepEqual(checkRules(passedBase(notToggledQuestions, { triviallyRevertible: true })), []);
+  expect(checkRules(passedBase(notToggledQuestions, { triviallyRevertible: true }))).toStrictEqual([]);
   for (const [label, extra] of [
     ["not-toggled-without-evidence", {}],
     ["not-toggled-false", { triviallyRevertible: false }],
   ] as const) {
     const v = checkRules(passedBase(notToggledQuestions, extra));
-    assert.ok(v.length > 0, `expected ${label} to fail`);
-    assert.ok(
-      v.every((x) => x.rule === "gate-verdict-findings"),
-      `expected gate-verdict-findings for ${label}, got ${v.map((x) => x.rule).join(", ")}`,
-    );
+    if (!(v.length > 0)) expect.unreachable(`expected ${label} to fail`);
+    if (!v.every((x) => x.rule === "gate-verdict-findings"))
+      expect.unreachable(`expected gate-verdict-findings for ${label}, got ${v.map((x) => x.rule).join(", ")}`);
   }
   // triviallyRevertible: true contradicts a one_way answer or one_way_door finding.
-  assert.ok(
-    checkRules(
+  if (
+    !checkRules(
       baseAssessment({
         triviallyRevertible: true,
         questions: [
@@ -371,10 +356,11 @@ test("gate-verdict-findings enforces every combination of verdict, findings, CI,
           { question: "toggle", answer: "undetermined", basis: "not_judged", findingIds: [] },
         ],
       }),
-    ).some((v) => v.rule === "gate-verdict-findings"),
-  );
-  assert.ok(
-    checkRules(
+    ).some((v) => v.rule === "gate-verdict-findings")
+  )
+    expect.unreachable();
+  if (
+    !checkRules(
       baseAssessment({
         triviallyRevertible: true,
         findings: [
@@ -389,10 +375,11 @@ test("gate-verdict-findings enforces every combination of verdict, findings, CI,
           },
         ],
       }),
-    ).some((v) => v.rule === "gate-verdict-findings"),
-  );
+    ).some((v) => v.rule === "gate-verdict-findings")
+  )
+    expect.unreachable();
   // Unsupported gateKind (deploy) must end as failed with an unsupported_gate_kind blocking finding.
-  assert.deepEqual(
+  expect(
     checkRules(
       baseAssessment({
         gateKind: "deploy",
@@ -415,8 +402,7 @@ test("gate-verdict-findings enforces every combination of verdict, findings, CI,
         scopeDigest: undefined,
       }),
     ),
-    [],
-  );
+  ).toStrictEqual([]);
   for (const badDeploy of [
     baseAssessment({ gateKind: "deploy", scope: { projectId: "proj-1" }, verdict: "owner_required" }),
     passedBase(PASSING_QUESTIONS, { gateKind: "deploy", scope: { projectId: "proj-1" } }),
@@ -429,10 +415,8 @@ test("gate-verdict-findings enforces every combination of verdict, findings, CI,
       scopeDigest: undefined,
     }),
   ]) {
-    assert.ok(
-      checkRules(badDeploy).some((v) => v.rule === "gate-verdict-findings"),
-      `deploy assessment with verdict ${String(badDeploy.verdict)} must fail gate-verdict-findings`,
-    );
+    if (!checkRules(badDeploy).some((v) => v.rule === "gate-verdict-findings"))
+      expect.unreachable(`deploy assessment with verdict ${String(badDeploy.verdict)} must fail gate-verdict-findings`);
   }
   const badPassedQuestionSets: readonly (readonly [string, unknown[]])[] = [
     ["empty", []],
@@ -471,11 +455,9 @@ test("gate-verdict-findings enforces every combination of verdict, findings, CI,
   ];
   for (const [name, questions] of badPassedQuestionSets) {
     const v = checkRules(passedBase(questions));
-    assert.ok(v.length > 0, `expected passed with ${name} questions to fail`);
-    assert.ok(
-      v.every((x) => x.rule === "gate-verdict-findings"),
-      `expected gate-verdict-findings for ${name}, got ${v.map((x) => x.rule).join(", ")}`,
-    );
+    if (!(v.length > 0)) expect.unreachable(`expected passed with ${name} questions to fail`);
+    if (!v.every((x) => x.rule === "gate-verdict-findings"))
+      expect.unreachable(`expected gate-verdict-findings for ${name}, got ${v.map((x) => x.rule).join(", ")}`);
   }
 });
 
@@ -486,27 +468,26 @@ test("approval-void-cause requires voidCause on voided pipeline resolutions only
   const releaseSchema = { schemaId: "urn:factory:releases:ApprovalResolved:1" };
   const refSchema = { schemaId: "urn:factory:human-desk:ApprovalRef:1" };
 
-  assert.deepEqual(
+  expect(
     checkRules({ approvalId: "appr-1", scopeDigest: DIGEST_D, state: "voided", voidCause: "revoked" }, pipelineSchema),
+  ).toStrictEqual([]);
+  expect(checkRules({ approvalId: "appr-1", scopeDigest: DIGEST_D, state: "approved" }, pipelineSchema)).toStrictEqual(
     [],
   );
-  assert.deepEqual(checkRules({ approvalId: "appr-1", scopeDigest: DIGEST_D, state: "approved" }, pipelineSchema), []);
 
   // Voided release resolution and human-desk ApprovalRef carry no voidCause and must pass.
-  assert.deepEqual(checkRules({ approvalId: "appr-1", scopeDigest: DIGEST_D, state: "voided" }, releaseSchema), []);
-  assert.deepEqual(checkRules({ approvalId: "appr-1", scopeDigest: DIGEST_D, state: "voided" }, refSchema), []);
-  assert.deepEqual(checkRules({ approvalId: "appr-1", scopeDigest: DIGEST_D, state: "voided" }), []);
+  expect(checkRules({ approvalId: "appr-1", scopeDigest: DIGEST_D, state: "voided" }, releaseSchema)).toStrictEqual([]);
+  expect(checkRules({ approvalId: "appr-1", scopeDigest: DIGEST_D, state: "voided" }, refSchema)).toStrictEqual([]);
+  expect(checkRules({ approvalId: "appr-1", scopeDigest: DIGEST_D, state: "voided" })).toStrictEqual([]);
 
-  assert.deepEqual(
+  expect(
     checkRules({ approvalId: "appr-1", scopeDigest: DIGEST_D, state: "voided" }, pipelineSchema).map((v) => v.rule),
-    ["approval-void-cause"],
-  );
-  assert.deepEqual(
+  ).toStrictEqual(["approval-void-cause"]);
+  expect(
     checkRules({ approvalId: "appr-1", scopeDigest: DIGEST_D, state: "approved", voidCause: "revoked" }).map(
       (v) => v.rule,
     ),
-    ["approval-void-cause"],
-  );
+  ).toStrictEqual(["approval-void-cause"]);
 });
 
 // Why: an accepted revision never clears labels; its snapshotLabels must keep every label and
@@ -542,34 +523,29 @@ test("accepted-revision-labels enforces label join with parents and change set, 
   };
 
   // Single-value: dropping changeSetLabels flag or source is rejected.
-  assert.deepEqual(
+  expect(
     checkRules(makeRevision({ changeSetLabels: untrustedChange, snapshotLabels: CLEAN_LABELS })).map((v) => v.rule),
-    ["accepted-revision-labels"],
-  );
-  assert.deepEqual(
+  ).toStrictEqual(["accepted-revision-labels"]);
+  expect(
     checkRules(
       makeRevision({
         changeSetLabels: { untrusted: true, sensitive: false, uSources: ["u-1", "u-2"], sSources: [] },
         snapshotLabels: { untrusted: true, sensitive: false, uSources: ["u-1"], sSources: [] },
       }),
     ).map((v) => v.rule),
-    ["accepted-revision-labels"],
-  );
+  ).toStrictEqual(["accepted-revision-labels"]);
 
   // Single-value: parentless (unknown ancestry) must carry both untrusted and sensitive.
-  assert.deepEqual(
-    checkRules(makeRevision({ parents: [], snapshotLabels: CLEAN_LABELS })).map((v) => v.rule),
-    ["accepted-revision-labels"],
-  );
-  assert.deepEqual(
-    checkRules(makeRevision({ parents: [], snapshotLabels: untrustedChange })).map((v) => v.rule),
-    ["accepted-revision-labels"],
-  );
-  assert.deepEqual(
+  expect(checkRules(makeRevision({ parents: [], snapshotLabels: CLEAN_LABELS })).map((v) => v.rule)).toStrictEqual([
+    "accepted-revision-labels",
+  ]);
+  expect(checkRules(makeRevision({ parents: [], snapshotLabels: untrustedChange })).map((v) => v.rule)).toStrictEqual([
+    "accepted-revision-labels",
+  ]);
+  expect(
     checkRules(makeRevision({ parents: [], snapshotLabels: sensitiveParentLabels })).map((v) => v.rule),
-    ["accepted-revision-labels"],
-  );
-  assert.deepEqual(checkRules(makeRevision({ parents: [], snapshotLabels: unknownBaselineLabels })), []);
+  ).toStrictEqual(["accepted-revision-labels"]);
+  expect(checkRules(makeRevision({ parents: [], snapshotLabels: unknownBaselineLabels }))).toStrictEqual([]);
 
   // Multi-value: checkAcceptedRevisionLabels checks parent snapshotLabels join and missing parents.
   const parent = makeRevision({
@@ -582,7 +558,7 @@ test("accepted-revision-labels enforces label join with parents and change set, 
     parents: ["rev-1"],
     snapshotLabels: joinedLabels,
   });
-  assert.deepEqual(checkAcceptedRevisionLabels(goodChild, [parent]), []);
+  expect(checkAcceptedRevisionLabels(goodChild, [parent])).toStrictEqual([]);
 
   // Child drops parent's sensitive label.
   const droppedParent = makeRevision({
@@ -590,25 +566,23 @@ test("accepted-revision-labels enforces label join with parents and change set, 
     parents: ["rev-1"],
     snapshotLabels: untrustedChange,
   });
-  assert.deepEqual(
-    checkAcceptedRevisionLabels(droppedParent, [parent]).map((v) => v.rule),
-    ["accepted-revision-labels"],
-  );
+  expect(checkAcceptedRevisionLabels(droppedParent, [parent]).map((v) => v.rule)).toStrictEqual([
+    "accepted-revision-labels",
+  ]);
 
   // Missing parent record counts as unknown ancestry -> must be untrusted and sensitive.
   const missingParentClean = makeRevision({
     parents: ["rev-missing"],
     snapshotLabels: CLEAN_LABELS,
   });
-  assert.deepEqual(
-    checkAcceptedRevisionLabels(missingParentClean, []).map((v) => v.rule),
-    ["accepted-revision-labels"],
-  );
+  expect(checkAcceptedRevisionLabels(missingParentClean, []).map((v) => v.rule)).toStrictEqual([
+    "accepted-revision-labels",
+  ]);
   const missingParentConservative = makeRevision({
     parents: ["rev-missing"],
     snapshotLabels: unknownBaselineLabels,
   });
-  assert.deepEqual(checkAcceptedRevisionLabels(missingParentConservative, []), []);
+  expect(checkAcceptedRevisionLabels(missingParentConservative, [])).toStrictEqual([]);
 
   // Conflicting parent records for the same revisionRef are refused in every order.
   const taintedParent = makeRevision({
@@ -627,10 +601,8 @@ test("accepted-revision-labels enforces label join with parents and change set, 
     [cleanParent, taintedParent],
   ] as const) {
     const violations = checkAcceptedRevisionLabels(cleanChild, order);
-    assert.ok(
-      violations.some((v) => v.rule === "accepted-revision-labels"),
-      "conflicting parent records must be refused regardless of order",
-    );
+    if (!violations.some((v) => v.rule === "accepted-revision-labels"))
+      expect.unreachable("conflicting parent records must be refused regardless of order");
   }
 
   // A parent on a different target system or object (e.g. another branch) is refused.
@@ -654,14 +626,12 @@ test("accepted-revision-labels enforces label join with parents and change set, 
     parents: ["rev-0"],
     snapshotLabels: CLEAN_LABELS,
   });
-  assert.deepEqual(
-    checkAcceptedRevisionLabels(cleanChild, [otherBranchParent]).map((v) => v.rule),
-    ["accepted-revision-labels"],
-  );
-  assert.deepEqual(
-    checkAcceptedRevisionLabels(cleanChild, [otherSystemParent]).map((v) => v.rule),
-    ["accepted-revision-labels"],
-  );
+  expect(checkAcceptedRevisionLabels(cleanChild, [otherBranchParent]).map((v) => v.rule)).toStrictEqual([
+    "accepted-revision-labels",
+  ]);
+  expect(checkAcceptedRevisionLabels(cleanChild, [otherSystemParent]).map((v) => v.rule)).toStrictEqual([
+    "accepted-revision-labels",
+  ]);
 });
 
 // Why: a green CI check observation in StepScopeFacts must carry an evidenceRef so the gate never
@@ -686,20 +656,19 @@ test("step-checks-evidence requires evidenceRef when checks.status is green", ()
     checks: { status: "green", evidenceRef: "ev-ci-1" },
     observedAt: "2026-12-22T12:00:00.000Z",
   };
-  assert.deepEqual(checkRules(baseFacts), []);
-  assert.deepEqual(
-    checkRules({ ...baseFacts, checks: { status: "green" } }).map((v) => v.rule),
-    ["step-checks-evidence"],
-  );
+  expect(checkRules(baseFacts)).toStrictEqual([]);
+  expect(checkRules({ ...baseFacts, checks: { status: "green" } }).map((v) => v.rule)).toStrictEqual([
+    "step-checks-evidence",
+  ]);
   for (const status of ["red", "running", "missing"] as const) {
-    assert.deepEqual(checkRules({ ...baseFacts, checks: { status } }), [], status);
+    expect(checkRules({ ...baseFacts, checks: { status } }), status).toStrictEqual([]);
   }
 
   // StepScopeFacts accepts optional boolean headIncludesBase (false = stale, absent = unknown).
-  assert.equal(validateStepScopeFacts(baseFacts), true);
-  assert.equal(validateStepScopeFacts({ ...baseFacts, headIncludesBase: false }), true);
-  assert.equal(validateStepScopeFacts({ ...baseFacts, headIncludesBase: true }), true);
-  assert.equal(validateStepScopeFacts({ ...baseFacts, headIncludesBase: "false" }), false);
+  expect(validateStepScopeFacts(baseFacts)).toBe(true);
+  expect(validateStepScopeFacts({ ...baseFacts, headIncludesBase: false })).toBe(true);
+  expect(validateStepScopeFacts({ ...baseFacts, headIncludesBase: true })).toBe(true);
+  expect(validateStepScopeFacts({ ...baseFacts, headIncludesBase: "false" })).toBe(false);
 });
 
 // Why: a merge step without artifactRevision, base_precondition or ci_green — or with conditions
@@ -723,8 +692,8 @@ test("merge-step-bound requires merge revisions and matching base_precondition a
     ],
     observedAt: "2026-12-22T12:00:00.000Z",
   };
-  assert.deepEqual(checkRules(validFacts), []);
-  assert.deepEqual(checkRules(GATE_APPROVAL_SCOPE), []);
+  expect(checkRules(validFacts)).toStrictEqual([]);
+  expect(checkRules(GATE_APPROVAL_SCOPE)).toStrictEqual([]);
 
   const badSteps: readonly (readonly [string, Record<string, unknown>])[] = [
     ["no-base-revision", { ...GATE_STEP, targetRef: { system: "vcs", object: "example-org/example-repo#42" } }],
@@ -766,19 +735,14 @@ test("merge-step-bound requires merge revisions and matching base_precondition a
   ];
   for (const [name, step] of badSteps) {
     const scopeViolations = checkRules({ ...GATE_APPROVAL_SCOPE, steps: [step] });
-    assert.ok(
-      scopeViolations.some((v) => v.rule === "merge-step-bound"),
-      `ApprovalScope merge step (${name}) must fail merge-step-bound`,
-    );
+    if (!scopeViolations.some((v) => v.rule === "merge-step-bound"))
+      expect.unreachable(`ApprovalScope merge step (${name}) must fail merge-step-bound`);
   }
   const factsNoBaseCond = {
     ...validFacts,
     conditions: [{ variant: "ci_green", parameters: { head: validFacts.artifactRevision } }],
   };
-  assert.deepEqual(
-    checkRules(factsNoBaseCond).map((v) => v.rule),
-    ["merge-step-bound"],
-  );
+  expect(checkRules(factsNoBaseCond).map((v) => v.rule)).toStrictEqual(["merge-step-bound"]);
 
   // A merge step is recognised by its action, whatever connector names it, never by its stepId.
   const shortMergeMissingBinding = {
@@ -789,21 +753,21 @@ test("merge-step-bound requires merge revisions and matching base_precondition a
     artifactRevision: undefined,
     conditions: [],
   };
-  assert.ok(
-    checkRules({ ...GATE_APPROVAL_SCOPE, steps: [shortMergeMissingBinding] }).some(
+  if (
+    !checkRules({ ...GATE_APPROVAL_SCOPE, steps: [shortMergeMissingBinding] }).some(
       (v) => v.rule === "merge-step-bound",
-    ),
-    "action: merge with arbitrary stepId must fail merge-step-bound when missing bindings",
-  );
-  assert.ok(
-    checkRules({
+    )
+  )
+    expect.unreachable("action: merge with arbitrary stepId must fail merge-step-bound when missing bindings");
+  if (
+    !checkRules({
       ...validFacts,
       stepId: "step-3",
       action: "merge",
       conditions: [],
-    }).some((v) => v.rule === "merge-step-bound"),
-    "StepScopeFacts with action: merge and arbitrary stepId must fail merge-step-bound",
-  );
+    }).some((v) => v.rule === "merge-step-bound")
+  )
+    expect.unreachable("StepScopeFacts with action: merge and arbitrary stepId must fail merge-step-bound");
   // A non-merge action whose stepId happens to be "merge" is NOT treated as a merge step.
   const pushNamedMerge = {
     ...GATE_STEP,
@@ -812,7 +776,7 @@ test("merge-step-bound requires merge revisions and matching base_precondition a
     targetRef: { system: "vcs", object: "example-org/example-repo:refs/heads/task-1" },
     conditions: [],
   };
-  assert.deepEqual(checkRules({ ...GATE_APPROVAL_SCOPE, steps: [pushNamedMerge] }), []);
+  expect(checkRules({ ...GATE_APPROVAL_SCOPE, steps: [pushNamedMerge] })).toStrictEqual([]);
   // An unknown connector's merge must not slip past the binding check.
   const customMergeAction = {
     ...GATE_STEP,
@@ -821,9 +785,8 @@ test("merge-step-bound requires merge revisions and matching base_precondition a
     targetRef: { system: "vcs", object: "example-org/example-repo#42" },
     conditions: [],
   };
-  assert.ok(
-    checkRules({ ...GATE_APPROVAL_SCOPE, steps: [customMergeAction] }).some((v) => v.rule === "merge-step-bound"),
-  );
+  if (!checkRules({ ...GATE_APPROVAL_SCOPE, steps: [customMergeAction] }).some((v) => v.rule === "merge-step-bound"))
+    expect.unreachable();
 
   // Every ship step in a gate ApprovalScope must carry a present, common artifactRevision.
   const pushWithSameHead = {
@@ -833,26 +796,26 @@ test("merge-step-bound requires merge revisions and matching base_precondition a
     targetRef: { system: "vcs", object: "example-org/example-repo:refs/heads/task-1" },
     conditions: [],
   };
-  assert.deepEqual(checkRules({ ...GATE_APPROVAL_SCOPE, steps: [pushWithSameHead, GATE_STEP] }), []);
+  expect(checkRules({ ...GATE_APPROVAL_SCOPE, steps: [pushWithSameHead, GATE_STEP] })).toStrictEqual([]);
 
   const pushWithoutHead = { ...pushWithSameHead, artifactRevision: undefined };
-  assert.ok(
-    checkRules({ ...GATE_APPROVAL_SCOPE, steps: [pushWithoutHead, GATE_STEP] }).some(
+  if (
+    !checkRules({ ...GATE_APPROVAL_SCOPE, steps: [pushWithoutHead, GATE_STEP] }).some(
       (v) => v.rule === "merge-step-bound",
-    ),
-    "gate ApprovalScope with a revisionless push step must fail merge-step-bound",
-  );
+    )
+  )
+    expect.unreachable("gate ApprovalScope with a revisionless push step must fail merge-step-bound");
 
   const pushDifferentHead = {
     ...pushWithSameHead,
     artifactRevision: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   };
-  assert.ok(
-    checkRules({ ...GATE_APPROVAL_SCOPE, steps: [pushDifferentHead, GATE_STEP] }).some(
+  if (
+    !checkRules({ ...GATE_APPROVAL_SCOPE, steps: [pushDifferentHead, GATE_STEP] }).some(
       (v) => v.rule === "merge-step-bound",
-    ),
-    "gate ApprovalScope whose steps name different artifactRevisions must fail merge-step-bound",
-  );
+    )
+  )
+    expect.unreachable("gate ApprovalScope whose steps name different artifactRevisions must fail merge-step-bound");
 });
 
 // Why: a gate verdict may only grant operations requested by its own input, and must never reuse
@@ -879,10 +842,10 @@ test("checkGateVerdict rejects cross-operation grants and reused previousApprova
       ? S
       : never,
   };
-  assert.deepEqual(checkGateVerdict(input, validVerdict), []);
+  expect(checkGateVerdict(input, validVerdict)).toStrictEqual([]);
 
   const [firstStep] = validVerdict.approvalScope.steps;
-  assert.ok(firstStep !== undefined);
+  if (!(firstStep !== undefined)) expect.unreachable();
   const wrongOp: GateVerdict = {
     ...validVerdict,
     approvalScope: {
@@ -890,19 +853,13 @@ test("checkGateVerdict rejects cross-operation grants and reused previousApprova
       steps: [{ ...firstStep, operationKey: "op-other" }],
     },
   };
-  assert.deepEqual(
-    checkGateVerdict(input, wrongOp).map((v) => v.rule),
-    ["gate-approval-bound"],
-  );
+  expect(checkGateVerdict(input, wrongOp).map((v) => v.rule)).toStrictEqual(["gate-approval-bound"]);
 
   const reusedPrev: GateVerdict = {
     ...validVerdict,
     approvalScope: { ...validVerdict.approvalScope, approvalId: "appr-prev" },
   };
-  assert.deepEqual(
-    checkGateVerdict(input, reusedPrev).map((v) => v.rule),
-    ["gate-approval-bound"],
-  );
+  expect(checkGateVerdict(input, reusedPrev).map((v) => v.rule)).toStrictEqual(["gate-approval-bound"]);
 
   // Unsupported gateKind (deploy) must fail with unsupported_gate_kind and never accept an approval.
   const deployInput: GateAssessmentInput = {
@@ -910,24 +867,22 @@ test("checkGateVerdict rejects cross-operation grants and reused previousApprova
     scope: { projectId: "proj-1" as unknown as never },
     operationKey: "op-1",
   };
-  assert.deepEqual(
+  expect(
     checkGateVerdict(deployInput, {
       variant: "failed",
       assessmentRef: "assess-1",
       reasonCode: "unsupported_gate_kind",
     }),
-    [],
-  );
+  ).toStrictEqual([]);
   for (const badVerdict of [
     validVerdict,
     { variant: "passed", assessmentRef: "assess-1" } as GateVerdict,
     { variant: "failed", assessmentRef: "assess-1", reasonCode: "ci_failed" } as GateVerdict,
   ]) {
-    assert.deepEqual(
+    expect(
       checkGateVerdict(deployInput, badVerdict).map((v) => v.rule),
-      ["gate-approval-bound"],
       `deploy gate must reject verdict ${badVerdict.variant}`,
-    );
+    ).toStrictEqual(["gate-approval-bound"]);
   }
 });
 
@@ -941,40 +896,41 @@ test("valid merge and accepted-revision fixtures carry real bindings and verifie
       value: StepScopeFacts;
     }
   ).value;
-  assert.ok(stepFacts.targetRef.revision !== undefined && stepFacts.targetRef.revision.length > 0);
-  assert.ok(stepFacts.artifactRevision.length > 0);
-  assert.ok(
-    stepFacts.conditions.some(
+  if (!(stepFacts.targetRef.revision !== undefined && stepFacts.targetRef.revision.length > 0)) expect.unreachable();
+  if (!(stepFacts.artifactRevision.length > 0)) expect.unreachable();
+  if (
+    !stepFacts.conditions.some(
       (c) => c.variant === "base_precondition" && c.parameters?.base === stepFacts.targetRef.revision,
-    ),
-  );
-  assert.ok(
-    stepFacts.conditions.some((c) => c.variant === "ci_green" && c.parameters?.head === stepFacts.artifactRevision),
-  );
-  assert.equal(stepFacts.checks?.status, "green");
-  assert.ok(typeof stepFacts.checks?.evidenceRef === "string" && stepFacts.checks.evidenceRef.length > 0);
+    )
+  )
+    expect.unreachable();
+  if (!stepFacts.conditions.some((c) => c.variant === "ci_green" && c.parameters?.head === stepFacts.artifactRevision))
+    expect.unreachable();
+  if (stepFacts.checks?.status !== "green") expect.unreachable();
+  if (!(typeof stepFacts.checks?.evidenceRef === "string" && stepFacts.checks.evidenceRef.length > 0))
+    expect.unreachable();
 
   const ownerVerdict = (
     JSON.parse(readFileSync(resolve(fixturesRoot, "ship", "GateVerdict", "owner.json"), "utf8")) as {
       value: GateVerdict;
     }
   ).value;
-  assert.equal(ownerVerdict.variant, "owner_required");
+  if (ownerVerdict.variant !== "owner_required") expect.unreachable();
   const mergeStep = ownerVerdict.approvalScope.steps.find(
     (s) => s.action === "merge" || s.action === "vcs.pull_request.merge",
   );
-  assert.ok(mergeStep !== undefined);
-  assert.ok(mergeStep.targetRef.revision !== undefined && mergeStep.targetRef.revision.length > 0);
-  assert.ok(mergeStep.artifactRevision !== undefined && mergeStep.artifactRevision.length > 0);
-  assert.ok(
-    mergeStep.conditions.some(
+  if (!(mergeStep !== undefined)) expect.unreachable();
+  if (!(mergeStep.targetRef.revision !== undefined && mergeStep.targetRef.revision.length > 0)) expect.unreachable();
+  if (!(mergeStep.artifactRevision !== undefined && mergeStep.artifactRevision.length > 0)) expect.unreachable();
+  if (
+    !mergeStep.conditions.some(
       (c) => c.variant === "base_precondition" && c.parameters?.base === mergeStep.targetRef.revision,
-    ),
-  );
-  assert.ok(
-    mergeStep.conditions.some((c) => c.variant === "ci_green" && c.parameters?.head === mergeStep.artifactRevision),
-  );
-  assert.equal(verifyApprovalScopeDigest(ownerVerdict.approvalScope), true);
+    )
+  )
+    expect.unreachable();
+  if (!mergeStep.conditions.some((c) => c.variant === "ci_green" && c.parameters?.head === mergeStep.artifactRevision))
+    expect.unreachable();
+  expect(verifyApprovalScopeDigest(ownerVerdict.approvalScope)).toBe(true);
 
   for (const name of ["basic.json", "unrecorded-baseline.json"]) {
     const rev = (
@@ -982,7 +938,7 @@ test("valid merge and accepted-revision fixtures carry real bindings and verifie
         value: AcceptedRevision;
       }
     ).value;
-    assert.equal(rev.revisionDigest, digest(rev.target), name);
+    expect(rev.revisionDigest, name).toBe(digest(rev.target));
   }
 });
 
@@ -991,7 +947,7 @@ test("valid merge and accepted-revision fixtures carry real bindings and verifie
 // non-empty revisions and unique ID sets).
 test("GateAssessment accepts previousApprovalId and enforces its documented wire bounds", () => {
   const withPrevious = baseAssessment({ previousApprovalId: "appr-prev-1" });
-  assert.equal(validateGateAssessment(withPrevious), true);
+  expect(validateGateAssessment(withPrevious)).toBe(true);
 
   const longRule = baseAssessment({
     findings: [
@@ -1006,5 +962,5 @@ test("GateAssessment accepts previousApprovalId and enforces its documented wire
       },
     ],
   });
-  assert.equal(validateGateAssessment(longRule), false);
+  expect(validateGateAssessment(longRule)).toBe(false);
 });

@@ -1,10 +1,9 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { factoryEnvironment } from "./terminal-fixture.ts";
 
@@ -37,7 +36,7 @@ function workPage(rows: readonly Row[], next: string | undefined) {
 }
 
 /** The server holds the pages of the list of work, newest start first. Each item is delivered but item-1. */
-async function factory(t: TestContext, pages: readonly (readonly Row[])[], withRuns = false) {
+async function factory(pages: readonly (readonly Row[])[], withRuns = false) {
   const requests: string[] = [];
   const server = createServer((request, response) => {
     const { pathname, searchParams } = new URL(request.url ?? "", "http://localhost");
@@ -71,13 +70,13 @@ async function factory(t: TestContext, pages: readonly (readonly Row[])[], withR
     if (pathname === `${PROJECT}/inbox`) return send({ ...fixture("human-desk/DeskPage/basic"), entries: [] });
     return response.writeHead(404).end();
   });
-  t.after(() => {
+  onTestFinished(() => {
     server.closeAllConnections();
     server.close();
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const env = await factoryEnvironment(t, `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  const env = await factoryEnvironment(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
   return {
     run: (...args: string[]) =>
       new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
@@ -90,8 +89,8 @@ async function factory(t: TestContext, pages: readonly (readonly Row[])[], withR
   };
 }
 
-test("status of a ticket's key is the status of its item", async (t) => {
-  const { run } = await factory(t, [
+test("status of a ticket's key is the status of its item", async () => {
+  const { run } = await factory([
     [
       ["EX-2", "item-2"],
       ["EX-1", "item-1"],
@@ -99,66 +98,66 @@ test("status of a ticket's key is the status of its item", async (t) => {
   ]);
   for (const format of [[], ["--json"]]) {
     const byKey = await run("EX-1", ...format);
-    assert.equal(byKey.status, 0, byKey.stderr);
-    assert.equal(byKey.stdout, (await run("item-1", ...format)).stdout);
+    expect(byKey.status, byKey.stderr).toBe(0);
+    expect(byKey.stdout).toBe((await run("item-1", ...format)).stdout);
   }
 });
 
-test("a ticket with two items gives the newer one", async (t) => {
-  const { run } = await factory(t, [
+test("a ticket with two items gives the newer one", async () => {
+  const { run } = await factory([
     [
       ["EX-1", "item-2"],
       ["EX-1", "item-1"],
     ],
   ]);
   const { status, stdout, stderr } = await run("EX-1", "--json");
-  assert.equal(status, 0, stderr);
-  assert.equal(JSON.parse(stdout).itemId, "item-2");
+  expect(status, stderr).toBe(0);
+  expect(JSON.parse(stdout).itemId).toBe("item-2");
 });
 
-test("status shows the program, model and part of each run", async (t) => {
-  const { run } = await factory(t, [[["EX-2", "item-2"]]], true);
+test("status shows the program, model and part of each run", async () => {
+  const { run } = await factory([[["EX-2", "item-2"]]], true);
   const output = await run("EX-2");
-  assert.equal(output.status, 0, output.stderr);
-  assert.match(output.stdout, /^Worked: Starling, starling-v2 \(run-worker\)$/m);
-  assert.match(output.stdout, /^Reviewed: Heron, unknown \(run-reviewer\)$/m);
+  expect(output.status, output.stderr).toBe(0);
+  expect(output.stdout).toMatch(/^Worked: Starling, starling-v2 \(run-worker\)$/m);
+  expect(output.stdout).toMatch(/^Reviewed: Heron, unknown \(run-reviewer\)$/m);
   const json = await run("EX-2", "--json");
-  assert.equal(json.status, 0, json.stderr);
-  assert.deepEqual(JSON.parse(json.stdout).runs, fixture("work/WorkRuns/finished").runs);
+  expect(json.status, json.stderr).toBe(0);
+  expect(JSON.parse(json.stdout).runs).toStrictEqual(fixture("work/WorkRuns/finished").runs);
 });
 
-test("a ticket on the second page of the list is found", async (t) => {
-  const { run, lists } = await factory(t, [[["EX-2", "item-2"]], [["EX-1", "item-1"]]]);
+test("a ticket on the second page of the list is found", async () => {
+  const { run, lists } = await factory([[["EX-2", "item-2"]], [["EX-1", "item-1"]]]);
   const { status, stdout, stderr } = await run("EX-1", "--json");
-  assert.equal(status, 0, stderr);
-  assert.equal(JSON.parse(stdout).itemId, "item-1");
-  assert.equal(lists(), 2);
+  expect(status, stderr).toBe(0);
+  expect(JSON.parse(stdout).itemId).toBe("item-1");
+  expect(lists()).toBe(2);
 });
 
-test("a ticket without an item is refused and no status is asked for", async (t) => {
-  const { run, lists, statuses } = await factory(t, [[["EX-2", "item-2"]], [["EX-3", "item-3"]]]);
+test("a ticket without an item is refused and no status is asked for", async () => {
+  const { run, lists, statuses } = await factory([[["EX-2", "item-2"]], [["EX-3", "item-3"]]]);
   const refused = await run("EX-1", "--wait", "60");
-  assert.deepEqual(refused, {
+  expect(refused).toStrictEqual({
     status: 1,
     stdout: "",
     stderr:
       "factory: refused: ticket_not_started. No work on this ticket was started in this project. See the tickets with: node apps/cli/src/main.ts queue\n",
   });
-  assert.equal(lists(), 2);
-  assert.equal(statuses(), 0);
+  expect(lists()).toBe(2);
+  expect(statuses()).toBe(0);
 });
 
-test("status of an item's ID doesn't read the list of work", async (t) => {
-  const { run, lists } = await factory(t, [[["EX-1", "item-1"]]]);
+test("status of an item's ID doesn't read the list of work", async () => {
+  const { run, lists } = await factory([[["EX-1", "item-1"]]]);
   const { status, stderr } = await run("item-1");
-  assert.equal(status, 0, stderr);
-  assert.equal(lists(), 0);
+  expect(status, stderr).toBe(0);
+  expect(lists()).toBe(0);
 });
 
-test("a wait on a ticket's key asks for the list only once", async (t) => {
-  const { run, lists } = await factory(t, [[["EX-1", "item-1"]]]);
+test("a wait on a ticket's key asks for the list only once", async () => {
+  const { run, lists } = await factory([[["EX-1", "item-1"]]]);
   const waited = await run("EX-1", "--wait", "60");
-  assert.equal(waited.status, 0, waited.stderr);
-  assert.match(waited.stdout, /^Failed\./);
-  assert.equal(lists(), 1);
+  expect(waited.status, waited.stderr).toBe(0);
+  expect(waited.stdout).toMatch(/^Failed\./);
+  expect(lists()).toBe(1);
 });

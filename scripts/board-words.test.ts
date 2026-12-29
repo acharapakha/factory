@@ -1,8 +1,7 @@
 // The clients may import no feature, so only here can their words meet what the factory writes.
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
 import { workText } from "../apps/cli/src/status-text.ts";
 import { filesNamed, reasonText, warningsIn } from "../packages/contracts/src/words/index.ts";
 import { NOW, statusFacts } from "./apple-words.ts";
@@ -34,7 +33,7 @@ function textsIn(code: string): string[] {
 function part(code: string, from: string, to: string): string {
   const start = code.indexOf(from);
   const end = code.indexOf(to, start);
-  assert.ok(start >= 0 && end > start, from);
+  if (!(start >= 0 && end > start)) expect.unreachable(from);
   return code.slice(start, end);
 }
 
@@ -210,15 +209,12 @@ test("the board puts every warning of an approval's card into its box, also one 
     ...textsIn(part(code("named-checks"), "export function checkLines", "\n}\n")),
   ].filter((text) => !parts.includes(text));
   // A line that is new or has changed gets its place in the list above.
-  assert.deepEqual(LINES.flatMap(([source]) => source ?? []).toSorted(), written.toSorted());
+  expect(LINES.flatMap(([source]) => source ?? []).toSorted()).toStrictEqual(written.toSorted());
 
   const card = LINES.map(([source, example]) => example || (source ?? ""));
   const places = warningsIn(card, true).map((warns, index) => [card[index], warns ? "box" : "text"]);
-  assert.deepEqual(
-    places,
-    LINES.map(([, , place], index) => [card[index], place]),
-  );
-  assert.equal(filesNamed(card), 2);
+  expect(places).toStrictEqual(LINES.map(([, , place], index) => [card[index], place]));
+  expect(filesNamed(card)).toBe(2);
 
   // Nobody has a place for these: a new line, one below a harmless one, and a card that says only why there is none.
   for (const text of [
@@ -231,11 +227,11 @@ test("the board puts every warning of an approval's card into its box, also one 
     "Do these steps, each at most once:\n  Not all of them.",
     "Approving is not possible: …",
   ])
-    assert.equal(warningsIn(text.split("\n"), true).at(-1), true, text);
+    expect(warningsIn(text.split("\n"), true).at(-1), text).toBe(true);
   // Why: a red box with nothing but good news teaches the owner to skip the one that matters.
-  assert.deepEqual(warningsIn(["Checks now: passed.", "Checks now: passed. Not all."], false), [false, true]);
+  expect(warningsIn(["Checks now: passed.", "Checks now: passed. Not all."], false)).toStrictEqual([false, true]);
   // The board doesn't call it critical itself, so the card's word for it counts.
-  assert.equal(warningsIn(["MAKE A CRITICAL CHANGE. Review each reason below."], false)[0], true);
+  if (warningsIn(["MAKE A CRITICAL CHANGE. Review each reason below."], false)[0] !== true) expect.unreachable();
 });
 
 /** The first line about an item at work that waits for this. The terminal and the released board take it from one place. */
@@ -265,10 +261,9 @@ test("the clients recognise every kind of wait that the factory gives", () => {
   // The contract's list is open, so the server can give one that the contract doesn't name.
   const named = /^\s+enum: \[(.*)\]$/m.exec(read("packages/contracts/schemas/work/WorkProgress.schema.yaml"))?.[1];
   const given = [...read("apps/api/src/bindings/work.ts").matchAll(/\bkind: "(\w+)"/g)].map(([, kind]) => kind ?? "");
-  assert.ok(named && given.length > 0);
-  for (const kind of new Set([...named.split(", "), ...given])) assert.equal(saysFor(kind), words[kind], kind);
-  assert.equal(
-    saysFor("from_a_newer_server"),
+  if (!(named && given.length > 0)) expect.unreachable();
+  for (const kind of new Set([...named.split(", "), ...given])) expect(saysFor(kind), kind).toBe(words[kind]);
+  expect(saysFor("from_a_newer_server")).toBe(
     "Waiting for something that this program doesn't know: from_a_newer_server.",
   );
 });
@@ -276,5 +271,5 @@ test("the clients recognise every kind of wait that the factory gives", () => {
 // Why: a stage's name comes from the project's own plan, and every object has something called "constructor".
 test("a stage can have any name", () => {
   const says = saysFor(undefined, "constructor");
-  assert.ok(says?.includes('the step "constructor"'), says);
+  if (!says?.includes('the step "constructor"')) expect.unreachable(says);
 });

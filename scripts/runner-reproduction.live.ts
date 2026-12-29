@@ -1,11 +1,10 @@
 // Run with node --test scripts/runner-reproduction.live.ts after building sandbox-base:local.
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { parseHostSettings, parseRunnerConfig } from "../apps/runner/src/bindings/runner.ts";
 import { openSessionHost } from "../apps/runner/src/bindings/session.ts";
 import { openTestRunner } from "../apps/runner/src/bindings/test-runner.ts";
@@ -27,7 +26,7 @@ const scanner = execFileSync(process.execPath, ["packages/platform/scan/scripts/
   encoding: "utf8",
 }).trim();
 
-async function open(t: TestContext, timeoutMs?: number) {
+async function open(timeoutMs?: number) {
   const dataRoot = realpathSync(mkdtempSync(join(tmpdir(), "reproduce-")));
   const projectId = crypto.randomUUID();
   const repository = join(dataRoot, "source");
@@ -50,7 +49,7 @@ async function open(t: TestContext, timeoutMs?: number) {
       .trim()
       .split("\n")
       .filter(Boolean);
-  t.after(() => {
+  onTestFinished(() => {
     const boxes = ids("ps", "-aq", "--no-trunc");
     const networks = ids("network", "ls", "-q", "--no-trunc");
     // A regression in restart cleanup must not leave the hung test running.
@@ -59,16 +58,16 @@ async function open(t: TestContext, timeoutMs?: number) {
       execFileSync("docker", ["rm", id]);
     }
     for (const id of networks) execFileSync("docker", ["network", "rm", id]);
-    assert.deepEqual({ boxes, networks, runs: readdirSync(runs) }, { boxes: [], networks: [], runs: [] });
+    expect({ boxes, networks, runs: readdirSync(runs) }).toStrictEqual({ boxes: [], networks: [], runs: [] });
   });
-  t.after(() => rmSync(dataRoot, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(dataRoot, { recursive: true, force: true }));
   return { runner, repository, runs, binding, ids };
 }
 
 testRunnerConformance("Docker, Node", open);
 
-async function prepared(t: TestContext, timeoutMs?: number) {
-  const fixture = await open(t, timeoutMs);
+async function prepared(timeoutMs?: number) {
+  const fixture = await open(timeoutMs);
   const { repository } = fixture;
   const git = (...args: string[]) =>
     execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], {
@@ -85,8 +84,8 @@ async function prepared(t: TestContext, timeoutMs?: number) {
 }
 
 // The runner digest includes the deadline. Compare the two configurations without sleeping.
-test("ordinary live runs get the full ten-second deadline", async (t) => {
-  const { runner, base, binding } = await prepared(t);
+test("ordinary live runs get the full ten-second deadline", async () => {
+  const { runner, base, binding } = await prepared();
   const reference = await openTestRunner({
     ...binding,
     timeoutMs: 10_000,
@@ -95,12 +94,12 @@ test("ordinary live runs get the full ten-second deadline", async (t) => {
   const bytes = Buffer.from('import { test } from "node:test"; test("sum", t => t.assert.strictEqual(1, 3));');
   const file = { path: "tests/sum.test.mjs", bytes, digest: digestBytes(bytes) };
   const red = await runner.red(base, file);
-  assert.equal(red.kind, "red");
-  assert.deepEqual(red, await reference.red(base, file));
+  if (red.kind !== "red") expect.unreachable();
+  expect<unknown>(red).toStrictEqual(await reference.red(base, file));
 });
 
-async function waitingTest(t: TestContext) {
-  const { runner, binding, runs, ids, base } = await prepared(t, 60_000);
+async function waitingTest() {
+  const { runner, binding, runs, ids, base } = await prepared(60_000);
   const text = `import {test} from "node:test";
     import {writeFileSync} from "node:fs";
     test("waiting", () => { writeFileSync("/tmp/started", ""); while (true) {} });`;
@@ -110,7 +109,7 @@ async function waitingTest(t: TestContext) {
     t.waitFor(
       () => {
         const [id] = ids("ps", "-q", "--no-trunc");
-        assert.ok(id);
+        if (!id) expect.unreachable();
         execFileSync("docker", ["exec", id, "test", "-f", "/tmp/started"], { stdio: "ignore" });
         return id;
       },
@@ -119,9 +118,9 @@ async function waitingTest(t: TestContext) {
   return { runner, binding, base, file, text, runs, started, ids };
 }
 
-test("the next host start cleans up a killed test runner without a session", async (t) => {
-  const { binding, base, file, text, started, runs } = await waitingTest(t);
-  const { env } = machine(t);
+test("the next host start cleans up a killed test runner without a session", async () => {
+  const { binding, base, file, text, started, runs } = await waitingTest();
+  const { env } = machine();
   const { dataRoot, hostId, projectId } = binding;
   mkdirSync(join(dataRoot, "artifacts"), { mode: 0o700 });
   const settings = parseHostSettings({
@@ -131,7 +130,7 @@ test("the next host start cleans up a killed test runner without a session", asy
     FACTORY_SANDBOX_IMAGE: image,
   });
   const [project] = parseRunnerConfig({ ...env, FACTORY_PROJECTS: projectId }).projectIds;
-  assert.ok(project);
+  if (!project) expect.unreachable();
   const child = spawn(
     process.execPath,
     [
@@ -148,11 +147,11 @@ test("the next host start cleans up a killed test runner without a session", asy
   const exit = once(child, "exit");
   try {
     await started();
-    assert.equal(readdirSync(runs).length, 1);
+    if (readdirSync(runs).length !== 1) expect.unreachable();
   } finally {
     child.kill("SIGKILL");
     const [, signal] = await exit;
-    assert.equal(signal, "SIGKILL");
+    if (signal !== "SIGKILL") expect.unreachable();
     await openSessionHost(settings, project, hostId, () => {});
   }
 });
@@ -160,18 +159,18 @@ test("the next host start cleans up a killed test runner without a session", asy
 for (const blockCleanup of [false, true]) {
   test(
     blockCleanup ? "failed removal takes precedence over cancellation" : "cancellation ends a running test",
-    async (t) => {
-      const { runner, base, file, started, runs, ids } = await waitingTest(t);
+    async () => {
+      const { runner, base, file, started, runs, ids } = await waitingTest();
       const cancel = new AbortController();
       const result = runner.red(base, file, cancel.signal);
       try {
         await started();
         const [run] = readdirSync(runs);
-        assert.ok(run);
+        if (!run) expect.unreachable();
         if (blockCleanup) mkdirSync(join(runs, run, "home", "other"));
         cancel.abort();
-        await t.waitFor(() => assert.deepEqual(ids("ps", "-q"), []), { timeout: 30_000, interval: 200 });
-        assert.deepEqual(await result, { kind: "refused", reason: blockCleanup ? "cleanup_failed" : "cancelled" });
+        await t.waitFor(() => expect(ids("ps", "-q")).toStrictEqual([]), { timeout: 30_000, interval: 200 });
+        expect(await result).toStrictEqual({ kind: "refused", reason: blockCleanup ? "cleanup_failed" : "cancelled" });
       } finally {
         cancel.abort();
         await result;

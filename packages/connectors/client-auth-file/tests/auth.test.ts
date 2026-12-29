@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { test } from "node:test";
 import { bindClientAuth } from "@acharapakha/factory-connectors/client-auth-file";
 import { type ClientPrincipal, validateClientPrincipal } from "@acharapakha/factory-contracts";
 import { clientAuthConformance } from "@acharapakha/factory-ports/client-auth/conformance";
@@ -51,13 +50,13 @@ clientAuthConformance<ClientPrincipal>(
 );
 
 // A deadline cannot turn a slow read into either a grant or a definitive refusal.
-test("aborting an outstanding store read reports unavailable", { timeout: 2000 }, async () => {
+test("aborting an outstanding store read reports unavailable", async () => {
   const controller = new AbortController();
   const auth = bindClientAuth(() => new Promise<never>(() => {}))("synthetic", controller.signal);
   const pending = auth.authenticate();
   controller.abort();
-  assert.deepEqual(await pending, { ok: false, error: "unavailable" });
-});
+  expect(await pending).toStrictEqual({ ok: false, error: "unavailable" });
+}, 2000);
 
 // Hex decoding alone silently discards trailing junk after a matching digest.
 test("a malformed digest makes authentication unavailable", async () => {
@@ -67,5 +66,5 @@ test("a malformed digest makes authentication unavailable", async () => {
     async () => [record],
     () => 2,
   );
-  assert.deepEqual(await auth("synthetic").authenticate(), { ok: false, error: "unavailable" });
+  expect(await auth("synthetic").authenticate()).toStrictEqual({ ok: false, error: "unavailable" });
 });

@@ -1,9 +1,8 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
 
 const root = join(import.meta.dirname, "..");
 const workflow = (name: string) => readFileSync(join(root, ".github", "workflows", `${name}.yml`), "utf8");
@@ -13,10 +12,10 @@ test("checkout Git settings apply only to checkout steps", () => {
     const blocks = workflow(name).split(/^ {6}- /m);
     for (const block of blocks) {
       if (block.startsWith("uses: actions/checkout@")) {
-        assert.match(block, /^ {10}GIT_CONFIG_KEY_0: init\.defaultBranch$/m);
-        assert.match(block, /^ {10}GIT_CONFIG_KEY_1: advice\.detachedHead$/m);
+        expect(block).toMatch(/^ {10}GIT_CONFIG_KEY_0: init\.defaultBranch$/m);
+        expect(block).toMatch(/^ {10}GIT_CONFIG_KEY_1: advice\.detachedHead$/m);
       } else {
-        assert.doesNotMatch(block, /GIT_CONFIG_(COUNT|KEY|VALUE)/, name);
+        expect(block, name).not.toMatch(/GIT_CONFIG_(COUNT|KEY|VALUE)/);
       }
     }
   }
@@ -28,12 +27,12 @@ test("the package job gives the feature test timeout time to report", () => {
   const jobMinutes = Number(
     workflow("package").match(/^ {2}test:\n(?:.+\n)*? {4}timeout-minutes: (?:\$.* \|\| )?(\d+)(?: \}\})?$/m)?.[1],
   );
-  assert.ok(jobMinutes * 60_000 > testMs);
+  expect(jobMinutes * 60_000 > testMs).toBeTruthy();
 });
 
-test("the PostgreSQL runner shows Temporal startup warnings and retains the transcript through the worker proof", (t) => {
+test("the PostgreSQL runner shows Temporal startup warnings and retains the transcript through the worker proof", () => {
   const bin = mkdtempSync(join(tmpdir(), "postgres-log-"));
-  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(bin, { recursive: true, force: true }));
   const routine = "Temporal schema is up to date.";
   const warning = `${routine} Warning: startup took longer than expected`;
   const stub = (name: string, body: string) =>
@@ -67,13 +66,13 @@ test("the PostgreSQL runner shows Temporal startup warnings and retains the tran
       },
       timeout: 10_000,
     });
-    assert.ifError(run.error);
-    assert.equal(run.status, status, run.stderr);
+    expect(run.error).toBeFalsy();
+    expect(run.status, run.stderr).toBe(status);
     const lines = run.stdout.trimEnd().split("\n");
     const proof = lines.indexOf("worker proof");
-    assert.notEqual(proof, -1);
-    assert.ok(lines.slice(0, proof).includes(warning), run.stdout);
-    assert.equal(lines.slice(proof + 1).includes(routine), status !== 0, run.stdout);
+    expect(proof).not.toBe(-1);
+    expect(lines.slice(0, proof).includes(warning), run.stdout).toBeTruthy();
+    expect(lines.slice(proof + 1).includes(routine), run.stdout).toBe(status !== 0);
   }
 });
 
@@ -82,9 +81,9 @@ for (const [file, rule, input] of [
   // biome-ignore lint/suspicious/noTemplateCurlyInString: The literal is the lint probe.
   ["packages/domain/policy/tests/critical.test.ts", "noTemplateCurlyInString", 'console.log("${unfamiliar}");\n'],
 ] as const) {
-  test(`lint still applies ${rule} outside its exceptions`, (t) => {
+  test(`lint still applies ${rule} outside its exceptions`, () => {
     const dir = mkdtempSync(join(tmpdir(), "lint-probe-"));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     for (const config of ["biome.json", "turbo.json"]) copyFileSync(join(root, config), join(dir, config));
     const generated = "packages/tooling/boundaries/generated";
     cpSync(join(root, generated), join(dir, generated), { recursive: true });
@@ -95,8 +94,8 @@ for (const [file, rule, input] of [
       ["lint", "--error-on-warnings", "--vcs-enabled=false", file],
       { cwd: dir, encoding: "utf8" },
     );
-    assert.ifError(lint.error);
-    assert.equal(lint.status, 1, lint.stderr);
-    assert.match(lint.stderr, new RegExp(`lint/suspicious/${rule}`));
+    expect(lint.error).toBeFalsy();
+    expect(lint.status, lint.stderr).toBe(1);
+    expect(lint.stderr).toMatch(new RegExp(`lint/suspicious/${rule}`));
   });
 }

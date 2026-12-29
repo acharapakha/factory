@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, onTestFinished, test } from "bun:test";
 import { Worker } from "node:worker_threads";
 import type { HostQuestions } from "@acharapakha/factory-features/session/api";
 import { KEY, PROJECT, runnerAnswers } from "./machine.ts";
@@ -13,14 +12,12 @@ const timing = { startMs: 100, endMs: 3000, toolMs: 0, callCount: 0, incomplete:
 const row = { sequence: 1, elapsedMs: 0, phase: "turn", status: "working", tool: null, call: null, callCount: 0 };
 
 // A model can be quiet for minutes. The worker must keep it visible and still report an interrupted turn.
-test("the observer posts a heartbeat in silence and sends timing separately on interruption", {
-  timeout: 10_000,
-}, async (t) => {
+test("the observer posts a heartbeat in silence and sends timing separately on interruption", async () => {
   const batches: Parameters<NonNullable<HostQuestions["activity"]>>[0][] = [];
   const quiet = Promise.withResolvers<void>();
   const done = Promise.withResolvers<void>();
   const measured = Promise.withResolvers<unknown>();
-  const url = await runnerAnswers(t, [PROJECT], assert.fail, async () => assert.fail(), {
+  const url = await runnerAnswers([PROJECT], expect.unreachable, async () => expect.unreachable(), {
     async activity(batch) {
       batches.push(batch);
       // Withhold the first reply. Only the observer deadline can release the next post.
@@ -35,7 +32,7 @@ test("the observer posts a heartbeat in silence and sends timing separately on i
     },
   });
   const worker = new Worker(new URL("../src/bindings/observer.ts", import.meta.url));
-  t.after(async () => {
+  onTestFinished(async () => {
     await worker.terminate();
   });
   worker.postMessage({ url, key: KEY, projectId: PROJECT });
@@ -44,10 +41,10 @@ test("the observer posts a heartbeat in silence and sends timing separately on i
   const end = { ...row, sequence: 2, elapsedMs: 2900, status: "interrupted" };
   worker.postMessage({ ...turn, rows: [end], timing });
   await done.promise;
-  assert.deepEqual(await measured.promise, { ...identity, ...timing });
-  assert.deepEqual(batches, [
+  expect(await measured.promise).toStrictEqual({ ...identity, ...timing });
+  expect<unknown>(batches).toStrictEqual([
     { ...turn, batch: 1, rows: [row] },
     { ...turn, batch: 2, rows: [] },
     { ...turn, batch: 3, rows: [end] },
   ]);
-});
+}, 10_000);

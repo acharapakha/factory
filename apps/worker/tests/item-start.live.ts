@@ -1,8 +1,7 @@
 // Items from their start to a cancel, through PostgreSQL, the relay and a Temporal server.
 // Run by packages/platform-db/tests/postgres.sh.
 
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, onTestFinished, test } from "bun:test";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { githubReadGuide } from "@acharapakha/factory-connectors/github";
@@ -49,14 +48,12 @@ const base = "a".repeat(40);
 // Why: every part of a start is tested alone. This shows that what intake stores is what the server and the item's
 // workflow take, that the workflow's records are what the owner reads, and that a cancel comes back applied. Only a
 // real server shows what it says of a terminated workflow, and a lost item would keep every other out for good.
-test("a stored start runs on a Temporal server, and a cancel ends it, also when its workflow was terminated", {
-  timeout: 120_000,
-}, async (t) => {
-  const { context, projectId, actor, openAsClient, asOwner } = await openProject(t);
+test("a stored start runs on a Temporal server, and a cancel ends it, also when its workflow was terminated", async () => {
+  const { context, projectId, actor, openAsClient, asOwner } = await openProject();
   const owner = await openAsClient();
   const server = await TestWorkflowEnvironment.createFromExistingServer({ address });
   let stop: (() => Promise<void>) | undefined;
-  t.after(async () => {
+  onTestFinished(async () => {
     try {
       await stop?.();
     } finally {
@@ -84,7 +81,7 @@ test("a stored start runs on a Temporal server, and a cancel ends it, also when 
             : new Response(null, { status: 404 }),
     },
   );
-  assert.ok(guide);
+  if (!guide) expect.unreachable();
   const steps = stepActivities({
     context,
     service: actor,
@@ -186,23 +183,26 @@ test("a stored start runs on a Temporal server, and a cancel ends it, also when 
 
   const both = await Promise.all([start("one"), start("two")]);
   const [itemId, other] = both.map(({ resultingRef }) => resultingRef?.id);
-  assert.ok(validateItemId(itemId));
-  assert.equal(other, itemId);
-  assert.deepEqual([await relay(), await relay()], ["delivered", undefined]);
+  if (!validateItemId(itemId)) expect.unreachable();
+  if (other !== itemId) expect.unreachable();
+  expect([await relay(), await relay()]).toStrictEqual(["delivered", undefined]);
 
   const ended = client.result(buildRoute({ kind: "work_item", projectId, itemId }));
-  await Promise.race([working.promise, ended.then(() => assert.fail(`it ended early: ${world.problems.join("; ")}`))]);
+  await Promise.race([
+    working.promise,
+    ended.then(() => expect.unreachable(`it ended early: ${world.problems.join("; ")}`)),
+  ]);
   const work = await readWork(context, itemId);
-  assert.deepEqual([work?.item?.status, work?.traversal?.stageId], ["running", "implement"]);
-  assert.equal((await readItemIntake(context, itemId))?.baseRevision, base);
+  expect([work?.item?.status, work?.traversal?.stageId]).toStrictEqual(["running", "implement"]);
+  if ((await readItemIntake(context, itemId))?.baseRevision !== base) expect.unreachable();
 
   const cancel = async (commandId: string, itemId: ItemId) => {
     await acceptCommand(owner, request(commandId, "CancelWork", itemId), (commandKey) => ({
       contract: "urn:factory:pipeline:OwnerCommand:1",
       payload: { variant: "cancel", commandKey, projectId, itemId, reasonRef: "owner_cancelled" },
     }));
-    assert.equal(await relay(), "delivered");
-    assert.equal((await readReceipt(owner, { commandId }))?.disposition, "applied");
+    expect(await relay()).toBe("delivered");
+    if ((await readReceipt(owner, { commandId }))?.disposition !== "applied") expect.unreachable();
   };
   const endOf = async (itemId: ItemId) => {
     const { item } = (await readWork(context, itemId)) ?? {};
@@ -210,25 +210,25 @@ test("a stored start runs on a Temporal server, and a cancel ends it, also when 
   };
   await cancel("cancel", itemId);
   await ended;
-  assert.deepEqual(await endOf(itemId), ["cancelled", "owner_cancelled"]);
+  expect(await endOf(itemId)).toStrictEqual(["cancelled", "owner_cancelled"]);
 
   // A new try is another item, so the server takes it though the first workflow has ended.
   const next = async (commandId: string) => {
     const ref = (await start(commandId)).resultingRef;
-    assert.ok(ref?.kind === "item" && validateItemId(ref.id));
-    assert.equal(await relay(), "delivered");
+    if (!(ref?.kind === "item" && validateItemId(ref.id))) expect.unreachable();
+    expect(await relay()).toBe("delivered");
     return ref.id;
   };
   working = Promise.withResolvers<void>();
   const lost = await next("three");
-  assert.notEqual(lost, itemId);
+  expect(lost).not.toBe(itemId);
   await working.promise;
 
   const { namespace, workflowId } = buildRoute({ kind: "work_item", projectId, itemId: lost });
   await connection.workflowService.terminateWorkflowExecution({ namespace, workflowExecution: { workflowId } });
-  assert.equal((await endOf(lost))[0], "running");
+  if ((await endOf(lost))[0] !== "running") expect.unreachable();
   await cancel("cancel-lost", lost);
-  assert.deepEqual(await endOf(lost), ["failed", "workflow_gone"]);
+  expect(await endOf(lost)).toStrictEqual(["failed", "workflow_gone"]);
   const instance = "00000000-0000-4000-8000-000000000000";
   const key = digest(["owner", projectId]).slice(7);
   await asOwner("insert into public.projects values ($1,3,2,1) on conflict do nothing", [instance]);
@@ -239,36 +239,36 @@ test("a stored start runs on a Temporal server, and a cancel ends it, also when 
   const result = (itemId: ItemId) => client.result(buildRoute({ kind: "work_item", projectId, itemId }));
 
   // No report. The child checks the private repository again and only the new fetch supplies the base.
-  assert.equal(copies, 2);
+  if (copies !== 2) expect.unreachable();
   denial = "permission_denied";
   working = Promise.withResolvers<void>();
   const held = await next("four");
   await waiting.promise;
-  assert.equal((await readItemIntake(context, held))?.record.disposition, "observed");
-  assert.deepEqual(await endOf(held), [undefined, undefined]);
+  if ((await readItemIntake(context, held))?.record.disposition !== "observed") expect.unreachable();
+  expect(await endOf(held)).toStrictEqual([undefined, undefined]);
   denial = undefined;
   readable = true;
   await working.promise;
-  assert.equal(copies, 4);
-  assert.deepEqual(await step(held), [{ state: "done", waiter: "done" }]);
-  assert.equal((await readItemIntake(context, held))?.baseRevision, base);
-  assert.equal(await relay(), "delivered"); // The closing signal cannot admit it twice.
+  expect<unknown>(copies).toBe(4);
+  expect(await step(held)).toStrictEqual([{ state: "done", waiter: "done" }]);
+  if ((await readItemIntake(context, held))?.baseRevision !== base) expect.unreachable();
+  expect(await relay()).toBe("delivered"); // The closing signal cannot admit it twice.
   await cancel("end-four", held);
   await result(held);
-  assert.equal((await readItemIntake(context, held))?.record.disposition, "admitted");
+  if ((await readItemIntake(context, held))?.record.disposition !== "admitted") expect.unreachable();
 
   denial = "auth_failed";
   const again = await next("again");
   await result(again);
-  assert.equal((await readItemIntake(context, again))?.record.rejectionRef, "access_lost_again");
-  assert.equal(copies, 6);
+  if ((await readItemIntake(context, again))?.record.rejectionRef !== "access_lost_again") expect.unreachable();
+  expect<unknown>(copies).toBe(6);
   await relay(); // Closing signal to the already finished item.
 
   broken = true;
   const failed = await next("broken");
-  await assert.rejects(result(failed));
-  assert.equal((await readItemIntake(context, failed))?.record.disposition, "dismissed");
-  assert.deepEqual(await step(failed), [{ state: "cancelled", waiter: "cancelled" }]);
+  await expect(result(failed)).rejects.toThrow();
+  if ((await readItemIntake(context, failed))?.record.disposition !== "dismissed") expect.unreachable();
+  expect(await step(failed)).toStrictEqual([{ state: "cancelled", waiter: "cancelled" }]);
 
   broken = false;
   readable = false;
@@ -277,8 +277,8 @@ test("a stored start runs on a Temporal server, and a cancel ends it, also when 
   await waiting.promise;
   await cancel("end-stopped", stopped);
   await result(stopped);
-  assert.equal((await readItemIntake(context, stopped))?.record.rejectionRef, "item_cancelled");
-  assert.deepEqual(await step(stopped), [{ state: "cancelled", waiter: "cancelled" }]);
+  if ((await readItemIntake(context, stopped))?.record.rejectionRef !== "item_cancelled") expect.unreachable();
+  expect(await step(stopped)).toStrictEqual([{ state: "cancelled", waiter: "cancelled" }]);
   waiting = Promise.withResolvers<string>();
   // Even the loss of the parent must leave neither a polling child nor an occupied project.
   const abandoned = await next("abandoned");
@@ -289,17 +289,17 @@ test("a stored start runs on a Temporal server, and a cancel ends it, also when 
   });
   const route = buildRoute({ kind: "human_step", projectId, stepId });
   for (let tries = 0; (await client.inspect(route)).state === "open"; tries++) {
-    assert.ok(tries < 200, "the admission child survived its parent");
+    if (!(tries < 200)) expect.unreachable("the admission child survived its parent");
     await setTimeout(50);
   }
   await cancel("end-abandoned", abandoned);
-  assert.equal((await readItemIntake(context, abandoned))?.record.disposition, "dismissed");
-  assert.deepEqual(await step(abandoned), [{ state: "cancelled", waiter: "cancelled" }]);
+  if ((await readItemIntake(context, abandoned))?.record.disposition !== "dismissed") expect.unreachable();
+  expect(await step(abandoned)).toStrictEqual([{ state: "cancelled", waiter: "cancelled" }]);
   denial = undefined;
   working = Promise.withResolvers<void>();
   const restarted = await next("restart");
-  assert.notEqual(restarted, abandoned);
+  expect(restarted).not.toBe(abandoned);
   await working.promise;
   await cancel("end-restart", restarted);
   await result(restarted);
-});
+}, 120_000);

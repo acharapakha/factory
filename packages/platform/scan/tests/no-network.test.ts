@@ -1,10 +1,9 @@
 // The scan needs no network: the same scan, run in an OS sandbox that denies every network
 // operation (sandbox-exec on macOS, a new network namespace on Linux), gives the same result.
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { test } from "node:test";
 import { PROVIDER_TOKENS } from "./support/fixtures.ts";
 
 const script = join(import.meta.dirname, "support", "scan-once.ts");
@@ -35,8 +34,8 @@ const run = (command: readonly string[]): unknown =>
 
 test("a scan in a sandbox without network gives the same findings", () => {
   const open = run([process.execPath, script]);
-  assert.deepEqual(run(sandboxed()), open);
-  assert.equal((open as { ok: boolean }).ok, true);
+  expect(run(sandboxed())).toStrictEqual(open);
+  expect((open as { ok: boolean }).ok).toBe(true);
 });
 
 test("the sandbox does deny network", () => {
@@ -48,6 +47,6 @@ test("the sandbox does deny network", () => {
     timeout: 30_000,
   }).trim();
   // Unsandboxed, a closed local port is ECONNREFUSED; denied, the connect fails before that.
-  assert.match(output, /^E[A-Z]+$/);
-  assert.notEqual(output, "ECONNREFUSED");
+  expect(output).toMatch(/^E[A-Z]+$/);
+  expect(output).not.toBe("ECONNREFUSED");
 });

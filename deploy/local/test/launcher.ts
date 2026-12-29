@@ -1,12 +1,11 @@
 // Projects that are asked for while the factory runs: the real launcher, queue and files, with small programs in place
 // of the real ones. The API's part is its own handlers over HTTP, with a stand-in for the database.
-import assert from "node:assert/strict";
+import { expect, onTestFinished } from "bun:test";
 import { type ChildProcess, spawn } from "node:child_process";
 import { hash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { TestContext } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import {
   type AdditionRequest,
@@ -189,20 +188,21 @@ const conditions = `
 export async function until(done: () => boolean, what: () => string, checking?: () => boolean) {
   const end = Date.now() + 20_000;
   while (!done()) {
-    if (Date.now() > end && (!checking?.() || Date.now() > end + 40_000)) assert.fail(`Waited too long.\n${what()}`);
+    if (Date.now() > end && (!checking?.() || Date.now() > end + 40_000))
+      expect.unreachable(`Waited too long.\n${what()}`);
     await pause(20);
   }
 }
 
-export async function factory(t: TestContext) {
+export async function factory() {
   const first = await freePorts(4);
   const launchers: ChildProcess[] = [];
   // Before the home, which removes its folder and with it the list of the running programs.
-  t.after(async () => {
+  onTestFinished(async () => {
     for (const child of launchers) child.kill("SIGKILL");
     await clean();
   });
-  const home = recoveryHome(t);
+  const home = recoveryHome();
   const { at, root, env, put, putJson, projectFile } = home;
   env.FACTORY_PORT = String(first);
   const logins = deviceLogins(at.logins, fileSecretStore);
@@ -210,7 +210,7 @@ export async function factory(t: TestContext) {
   const as = (token: string) => createClient({ baseUrl: `http://127.0.0.1:${first}`, token, projectId: PROJECT });
   const client = as(token);
   const instanceId = (await logins.owner())?.instanceId;
-  assert.ok(instanceId);
+  if (!instanceId) expect.unreachable();
   put("bin/ps", '#!/bin/sh\nexec /bin/ps "$@"\n');
   /** What a lookup makes of the first project's file. */
   const draft = (change = (text: string) => text) => {
@@ -293,7 +293,7 @@ done`;
       async stop() {
         child.kill("SIGINT");
         const [code] = await closed;
-        assert.equal(code, 0, text);
+        expect(code, text).toBe(0);
       },
     };
   }
@@ -308,7 +308,7 @@ done`;
           () => `${JSON.stringify(readState(file))}\n${text()}`,
         );
         const reached = readState(file);
-        assert.ok(reached);
+        if (!reached) expect.unreachable();
         return reached;
       },
     };
@@ -323,7 +323,7 @@ done`;
   async function askInChat() {
     const token = (await logins.create("chat", undefined, undefined, true))();
     const login = await logins.clientAuth(token).authenticate();
-    assert.ok(login.ok);
+    if (!login.ok) expect.unreachable();
     const requestId = randomUUID();
     await as(token).requestProject({ requestId, repository: "octo/repo2", linearTeam: "Docs", name: "docs" });
     return progress({ instanceId: instanceId ?? "", principalScopeId: login.value.principalScopeId, requestId });
@@ -346,7 +346,7 @@ done`;
   /** A change of project 2's settings, as the API stores it. */
   async function change(more: Partial<ProjectSettingsChange> = { effort: "low" }) {
     const projectId = id(2);
-    assert.ok(validateProjectId(projectId));
+    if (!validateProjectId(projectId)) expect.unreachable();
     const request: ProjectRequest = {
       instanceId: instanceId ?? "",
       principalScopeId: "owner",

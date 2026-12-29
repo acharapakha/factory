@@ -1,25 +1,28 @@
-import assert from "node:assert/strict";
+import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import { existsSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:net";
-import { type TestContext, test } from "node:test";
 import { emptyHome } from "./first-ticket-machine.ts";
+
+afterEach(() => {
+  mock.restore();
+});
 
 const { randomInt } = crypto;
 
 /** Makes the next draw of a place give this one. Later draws are real. Says whether it was drawn. */
-function drawNext(t: TestContext, place: number) {
+function drawNext(place: number) {
   let drawn = false;
-  t.mock.method(crypto, "randomInt", (from: number, to: number) => {
+  spyOn(crypto, "randomInt").mockImplementation((from: number, to: number) => {
     if (drawn) return randomInt(from, to);
     drawn = true;
     return place / 16;
   });
   syncBuiltinESMExports();
-  t.after(() => {
-    t.mock.restoreAll();
+  onTestFinished(() => {
+    mock.restore();
     syncBuiltinESMExports();
   });
   return () => drawn;
@@ -41,28 +44,28 @@ const heldFor = ({ env }: Awaited<ReturnType<typeof emptyHome>>) => Number(env.F
 
 // Why: the ports are bound minutes after they were chosen and again after each stop. Until then another live test on
 // this machine found them free, too, and the API of one of the two ended at its start.
-test("two live tests side by side never get the same ports", async (t) => {
+test("two live tests side by side never get the same ports", async () => {
   const one = heldFor(await emptyHome());
-  const drawn = drawNext(t, one);
+  const drawn = drawNext(one);
   const other = heldFor(await emptyHome());
-  assert.ok(drawn());
-  assert.ok(Math.abs(one - other) >= 16);
+  if (!drawn()) expect.unreachable();
+  if (!(Math.abs(one - other) >= 16)) expect.unreachable();
 });
 
 // Why: hooks run in the order they were added, so the stack and the programs of a live test stop after the home's own
 // hooks. Another test that got the ports before that would meet them still in use, and the programs still write to the home.
-test("the ports stay taken and the home stays there while a live test cleans up", async (t) => {
+test("the ports stay taken and the home stays there while a live test cleans up", async () => {
   let free: boolean | undefined;
   let homeIsThere: boolean | undefined;
-  await t.test("a live test", async (live) => {
+  await (async () => {
     const home = await emptyHome();
-    live.after(async () => {
+    onTestFinished(async () => {
       free = await isFree(heldFor(home));
       homeIsThere = existsSync(home.user);
     });
-  });
-  assert.equal(free, false);
-  assert.equal(homeIsThere, true);
+  })();
+  if (free !== false) expect.unreachable();
+  if (homeIsThere !== true) expect.unreachable();
 });
 
 // Why: a home holds a database's files and secrets. Left behind, each run would add another one, and no test would notice.
@@ -81,21 +84,21 @@ test("the home is gone once the process has ended", () => {
       timeout: 30_000,
     }),
   );
-  assert.equal(wasThere, true);
-  assert.equal(existsSync(user), false);
+  if (wasThere !== true) expect.unreachable();
+  expect(existsSync(user)).toBe(false);
 });
 
 // Why: a place that can't be used would be missing for the other live tests until this one ends.
-test("a place with a port in use is given back", async (t) => {
+test("a place with a port in use is given back", async () => {
   let place = 0;
   let release: Awaited<ReturnType<typeof bind>>;
   while (release === undefined) {
     place = randomInt(1_250, 2_048) * 16;
     if (await isFree(place)) release = await bind(place + 1);
   }
-  t.after(release);
-  const drawn = drawNext(t, place);
+  onTestFinished(release);
+  const drawn = drawNext(place);
   await emptyHome();
-  assert.ok(drawn());
-  assert.ok(await isFree(place));
+  if (!drawn()) expect.unreachable();
+  if (!(await isFree(place))) expect.unreachable();
 });

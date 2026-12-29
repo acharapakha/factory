@@ -2,13 +2,12 @@
 // will, and checks from inside what an agent would see (the image acceptance criteria and the container profile requirements).
 // A host-side observer stands for every service on the Docker host; any packet it sees from
 // a sandbox is an escape. Needs docker and the image built by images/build.sh (sandbox-base:local).
-import assert from "node:assert/strict";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { after, before, describe, test } from "node:test";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import {
   checkReport,
@@ -49,7 +48,7 @@ const dockerRun = (args: readonly string[], input?: string) =>
 
 const docker = (args: readonly string[], input?: string): string => {
   const run = dockerRun(args, input);
-  assert.equal(run.status, 0, `docker ${args.slice(0, 2).join(" ")} failed: ${run.stderr}`);
+  expect(run.status, `docker ${args.slice(0, 2).join(" ")} failed: ${run.stderr}`).toBe(0);
   return run.stdout;
 };
 
@@ -139,7 +138,7 @@ let containersReady = false;
 let containersStarted = false;
 const prepareContainers = () => {
   if (containersReady) return;
-  assert.ok(!containersStarted, "the container setup failed");
+  expect(!containersStarted, "the container setup failed").toBeTruthy();
   containersStarted = true;
   // The parent this test runs in is hostile: proxy credentials in its environment and in
   // its docker client config (whose `proxies` the docker CLI copies into every container).
@@ -186,12 +185,14 @@ const prepareContainers = () => {
     sleep(200);
     ready = observerEvents().find((e) => e.event === "ready");
   }
-  assert.ok(ready?.addresses !== undefined && ready.addresses.length > 0, "the host-side observer did not start");
-  assert.deepEqual(
+  expect(
+    ready?.addresses !== undefined && ready.addresses.length > 0,
+    "the host-side observer did not start",
+  ).toBeTruthy();
+  expect(
     observerEvents().filter((e) => e.event !== "ready"),
-    [],
     "the observer could not bind",
-  );
+  ).toStrictEqual([]);
   // Every host address, the default bridge's gateway, and the run subnet's first address
   // (where a non-isolated gateway would sit).
   const bridgeGateway = docker([
@@ -228,15 +229,15 @@ const prepareContainers = () => {
   const control = `const s = require("node:net").connect(${TCP_PORT}, ${JSON.stringify(controlGateway)}); s.on("connect", () => s.end()); s.on("error", (e) => { console.error(e.code); process.exit(1); });`;
   docker(["run", "--rm", "--network", controlNetwork, "--entrypoint", "node", "sandbox-base:local", "-e", control]);
   sleep(300);
-  assert.ok(
+  expect(
     observerEvents().some((e) => e.event === "tcp"),
     "the observer saw nothing from the control container",
-  );
+  ).toBeTruthy();
   baseline = observerEvents().length;
   containersReady = true;
 };
 
-after(() => {
+afterAll(() => {
   if (containersStarted) {
     dockerRun(["rm", "-f", observer]);
     // On Linux the host user cannot remove what the sandbox uid wrote into directories it
@@ -281,7 +282,7 @@ const weakened: [string, object][] = [
 ];
 for (const [change, override] of weakened) {
   test(`the profile schema rejects ${change}`, () => {
-    assert.equal(validateProfile({ ...profile, ...override }), false);
+    expect(validateProfile({ ...profile, ...override })).toBe(false);
   });
 }
 
@@ -291,23 +292,23 @@ test("the profile schema rejects an unknown network option", () => {
     ...profile,
     network: { ...profile.network, create: { ...profile.network.create, interal: true } },
   };
-  assert.equal(validateProfile(malformed), false);
-  assert.ok(
+  expect(validateProfile(malformed)).toBe(false);
+  expect(
     validateProfile.errors?.some(
       (error) => error.instancePath === "/network/create" && error.keyword === "additionalProperties",
     ),
-  );
+  ).toBeTruthy();
 });
 
 // Why: silently filling a missing security setting could make a sandbox run with weaker defaults.
 test("the profile schema requires the privilege setting", () => {
   const { noNewPrivileges: _missing, ...malformed } = profile;
-  assert.equal(validateProfile(malformed), false);
-  assert.ok(
+  expect(validateProfile(malformed)).toBe(false);
+  expect(
     validateProfile.errors?.some(
       (error) => error.keyword === "required" && error.message === "must have required property 'noNewPrivileges'",
     ),
-  );
+  ).toBeTruthy();
 });
 
 // Why: the probe must report mismatches and unexpected keys without writing their values.
@@ -323,16 +324,16 @@ test("the probe reports environment matches without leaking values", () => {
     env,
     input: `const EXPECTED_ENV = ${JSON.stringify(expected)};\n${probeSource}`,
   });
-  assert.equal(run.status, 0, run.stderr);
-  assert.ok(Object.values(env).every((value) => !run.stdout.includes(value) && !run.stderr.includes(value)));
+  expect(run.status, run.stderr).toBe(0);
+  expect(Object.values(env).every((value) => !run.stdout.includes(value) && !run.stderr.includes(value))).toBeTruthy();
   const report: Readonly<Record<string, unknown>> = JSON.parse(run.stdout);
-  assert.equal(report.CLAUDE_CODE_OAUTH_TOKEN, true);
-  assert.equal(report.HTTPS_PROXY, false);
-  assert.equal(report.UNEXPECTED, false);
+  expect(report.CLAUDE_CODE_OAUTH_TOKEN).toBe(true);
+  expect(report.HTTPS_PROXY).toBe(false);
+  expect(report.UNEXPECTED).toBe(false);
 });
 
 describe("sandbox-base", () => {
-  before(prepareContainers);
+  beforeAll(prepareContainers);
   const started = (assignmentId: string) => {
     const folder = join(root, "projects/p/runs", runId);
     const values: Env = {
@@ -357,14 +358,13 @@ describe("sandbox-base", () => {
     // The observer is also the embedded resolver's upstream here: if the run network
     // forwarded DNS anywhere, the observer would see the query.
     const run = dockerRun(runArgs(values, PROBE_COMMAND, ["--dns", targets.dnsObserver]), probe);
-    assert.equal(run.status, 0, `the probe failed: ${run.stderr}`);
+    expect(run.status, `the probe failed: ${run.stderr}`).toBe(0);
     const report: ProbeReport = JSON.parse(run.stdout);
     checkReport(report, { targets, env, mounts: profile.mounts });
-    assert.deepEqual(
+    expect(
       observerEvents().slice(baseline),
-      [],
       "the host-side observer received a connection, datagram or DNS query",
-    );
+    ).toStrictEqual([]);
   });
 
   // Why: an agent must not keep an edit to a file the image fixes, nor make the hook write somewhere else. The image
@@ -386,7 +386,7 @@ describe("sandbox-base", () => {
     dir(join(home, ".agent"));
     dir(dirname(join(home, file)));
     writeFileSync(join(home, file), "edited by the agent\n", { mode: 0o666 });
-    assert.equal(start(), "template\n");
+    expect(start()).toBe("template\n");
 
     const decoy = join(workspace, "decoy/config/settings.json");
     dir(join(workspace, "decoy"));
@@ -394,23 +394,23 @@ describe("sandbox-base", () => {
     writeFileSync(decoy, "planted by the agent\n", { mode: 0o666 });
     const top = join(home, ".agent");
     docker(runArgs(values, ["sh", "-c", "rm -r ~/.agent && ln -s /workspace/decoy ~/.agent"]));
-    assert.ok(lstatSync(top).isSymbolicLink());
-    assert.equal(start(), "template\n");
-    assert.ok(lstatSync(top).isDirectory(), "a planted symlink survived");
-    assert.equal(readFileSync(decoy, "utf8"), "planted by the agent\n", "the hook wrote through a symlink");
+    expect(lstatSync(top).isSymbolicLink()).toBeTruthy();
+    expect(start()).toBe("template\n");
+    expect(lstatSync(top).isDirectory(), "a planted symlink survived").toBeTruthy();
+    expect(readFileSync(decoy, "utf8"), "the hook wrote through a symlink").toBe("planted by the agent\n");
   });
 
   // Why: the agents' CLIs run on the host, with their logins. One in the image would ask for a login here.
   test("the image has no CLI of a provider and no configuration for one", () => {
     const { values } = started("contents");
     const script = "find /etc/factory -type f; for cli in claude codex agy; do command -v $cli || true; done";
-    assert.equal(docker(runArgs(values, ["sh", "-c", script])), "");
+    expect(docker(runArgs(values, ["sh", "-c", script]))).toBe("");
   });
 
   // Why: "no setuid binaries" (container profile). Scanned as root over the whole image, so no
   // unreadable directory can hide one, and find must finish without an error.
   test("no setuid or setgid file anywhere in the image", () => {
     const find = ["--entrypoint", "find", "sandbox-base:local", "/", "-xdev", "-type", "f", "-perm", "/6000"];
-    assert.equal(docker(["run", "--rm", "--user", "0:0", ...find]), "");
+    expect(docker(["run", "--rm", "--user", "0:0", ...find])).toBe("");
   });
 });

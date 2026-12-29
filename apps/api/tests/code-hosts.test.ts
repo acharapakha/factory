@@ -1,9 +1,8 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
 
 function answers(code: string, ...args: string[]) {
@@ -69,7 +68,7 @@ test("each entry in the list gives its repository name, its pull request link or
       ],
     }));
   `);
-  assert.deepEqual(found, {
+  expect(found).toStrictEqual({
     choices: [
       "github.com/example/shop",
       "second.example/example/shop",
@@ -83,9 +82,9 @@ test("each entry in the list gives its repository name, its pull request link or
   });
 });
 
-test("setup picks the code host whose connectorInstanceId matches the repository, for the copy and the branch rules", (t: TestContext) => {
+test("setup picks the code host whose connectorInstanceId matches the repository, for the copy and the branch rules", () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "code-hosts-")));
-  t.after(() => rmSync(root, { recursive: true }));
+  onTestFinished(() => rmSync(root, { recursive: true }));
   mkdirSync(join(root, "postgres"), { mode: 0o700 });
   for (const role of ["factory_app", "factory_migrator"])
     writeFileSync(join(root, "postgres", role), "synthetic-password", { mode: 0o600 });
@@ -169,7 +168,7 @@ test("setup picks the code host whose connectorInstanceId matches the repository
     secondFile,
     unknownFile,
   );
-  assert.deepEqual(found, {
+  expect(found).toStrictEqual({
     checked: [
       "The project file is well formed.",
       "The factory has no code host with the name connector-second.",

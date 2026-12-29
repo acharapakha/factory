@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, expect, onTestFinished, test } from "bun:test";
 import { digest as contractsDigest } from "@acharapakha/factory-contracts/digest";
 import type { CodeHostError, CodeHostLiveFacts, CodeHostResult } from "@acharapakha/factory-ports/code-host";
 import { createFactsHost, json, okValue, type RouteHandler, START } from "./facts-host.ts";
@@ -17,7 +16,7 @@ const CHECK_RUN = {
 };
 
 function errValue<T>(result: CodeHostResult<T>): CodeHostError {
-  if (result.ok) assert.fail("expected failure, got success");
+  if (result.ok) expect.unreachable("expected failure, got success");
   return result.error;
 }
 
@@ -130,9 +129,9 @@ describe("connector-github liveFacts", () => {
       { repo, effectClass: "merge" as const, branch: "feat/x", headSha: "not-a-sha" },
       { repo, effectClass: "merge" as const, branch: "feat/x", prNumber: 0 },
     ]) {
-      assert.equal(errValue(await host.liveFacts(target)).kind, "invalid_spec");
+      if (errValue(await host.liveFacts(target)).kind !== "invalid_spec") expect.unreachable();
     }
-    assert.equal(calls.length, 0);
+    if (calls.length !== 0) expect.unreachable();
   });
 
   // Why: when all org endpoints affirmatively succeed with valid data, liveFacts returns known facts with exact contracts/digest and runs uncached on every call.
@@ -150,44 +149,42 @@ describe("connector-github liveFacts", () => {
     };
 
     const facts: CodeHostLiveFacts = okValue(await host.liveFacts(target));
-    assert.equal(facts.repo_visibility.status, "known");
+    if (facts.repo_visibility.status !== "known") expect.unreachable();
     if (facts.repo_visibility.status === "known") {
-      assert.deepEqual(facts.repo_visibility, {
+      expect(facts.repo_visibility).toStrictEqual({
         status: "known",
         visibility: "private",
         ownerType: "Organization",
         defaultBranch: "main",
       });
     }
-    assert.ok(
-      !calls.some((path) => /\/(collaborators|teams|installations|hooks|git\/(commits|trees|blobs))\b/.test(path)),
-    );
-    assert.deepEqual(facts.ref_state, { status: "known", state: "present", sha: SHA_B });
-    assert.equal(facts.branch_protection.status, "known");
+    if (calls.some((path) => /\/(collaborators|teams|installations|hooks|git\/(commits|trees|blobs))\b/.test(path)))
+      expect.unreachable();
+    expect(facts.ref_state).toStrictEqual({ status: "known", state: "present", sha: SHA_B });
+    if (facts.branch_protection.status !== "known") expect.unreachable();
     if (facts.branch_protection.status === "known") {
-      assert.equal(facts.branch_protection.protected, true);
-      assert.deepEqual(facts.branch_protection.requiredStatusChecks, ["ci"]);
-      assert.equal(facts.branch_protection.strictRequiredStatusChecks, true);
-      assert.equal(facts.branch_protection.requirePullRequest, true);
-      assert.equal(facts.branch_protection.requireCodeOwnerReviews, true);
+      if (facts.branch_protection.protected !== true) expect.unreachable();
+      expect(facts.branch_protection.requiredStatusChecks).toStrictEqual(["ci"]);
+      if (facts.branch_protection.strictRequiredStatusChecks !== true) expect.unreachable();
+      if (facts.branch_protection.requirePullRequest !== true) expect.unreachable();
+      if (facts.branch_protection.requireCodeOwnerReviews !== true) expect.unreachable();
     }
-    assert.equal(facts.checks_on_head.status, "known");
+    if (facts.checks_on_head.status !== "known") expect.unreachable();
     if (facts.checks_on_head.status === "known") {
-      assert.equal(facts.checks_on_head.checks.overall, "green");
-      assert.equal(facts.checks_on_head.checks.entries.length, 2);
+      if (facts.checks_on_head.checks.overall !== "green") expect.unreachable();
+      if (facts.checks_on_head.checks.entries.length !== 2) expect.unreachable();
     }
-    assert.equal(facts.pr_state.status, "known");
+    if (facts.pr_state.status !== "known") expect.unreachable();
     if (facts.pr_state.status === "known") {
-      assert.equal(
-        facts.pr_state.pr.representationDigest,
+      expect(facts.pr_state.pr.representationDigest).toBe(
         contractsDigest({ head: "feat/x", base: "main", title: "Add feature", body: "PR body" }),
       );
     }
 
     const firstCallCount = calls.length;
     const second = okValue(await host.liveFacts(target));
-    assert.ok(second.checkedAtMs > facts.checkedAtMs);
-    assert.equal(calls.length, firstCallCount * 2, "liveFacts must re-fetch fresh state on every call");
+    if (!(second.checkedAtMs > facts.checkedAtMs)) expect.unreachable();
+    expect(calls.length, "liveFacts must re-fetch fresh state on every call").toBe(firstCallCount * 2);
   });
 
   // Why: GitHub masks inaccessible private resources as 404, so ref_state 404 may be treated as absent only with affirmative repo + default-branch proof.
@@ -206,7 +203,7 @@ describe("connector-github liveFacts", () => {
         pushedCommitTree: { commitSha: SHA_B },
       }),
     );
-    assert.deepEqual(provenFacts.ref_state, { status: "known", state: "absent" });
+    expect(provenFacts.ref_state).toStrictEqual({ status: "known", state: "absent" });
 
     const unverified = createFactsHost(
       fullOrgRoutes({
@@ -223,9 +220,9 @@ describe("connector-github liveFacts", () => {
         pushedCommitTree: { commitSha: SHA_B },
       }),
     );
-    assert.equal(unverifiedFacts.ref_state.status, "unknown");
+    if (unverifiedFacts.ref_state.status !== "unknown") expect.unreachable();
     if (unverifiedFacts.ref_state.status === "unknown") {
-      assert.equal(unverifiedFacts.ref_state.reason, "unverified_404");
+      if (unverifiedFacts.ref_state.reason !== "unverified_404") expect.unreachable();
     }
   });
 
@@ -255,9 +252,9 @@ describe("connector-github liveFacts", () => {
         pushedCommitTree: { commitSha: SHA_B },
       }),
     );
-    assert.equal(truncFacts.checks_on_head.status, "unknown");
+    if (truncFacts.checks_on_head.status !== "unknown") expect.unreachable();
     if (truncFacts.checks_on_head.status === "unknown") {
-      assert.equal(truncFacts.checks_on_head.reason, "truncated_checks");
+      if (truncFacts.checks_on_head.reason !== "truncated_checks") expect.unreachable();
     }
 
     const timedOut = createFactsHost(
@@ -281,10 +278,12 @@ describe("connector-github liveFacts", () => {
         pushedCommitTree: { commitSha: SHA_B },
       }),
     );
-    assert.equal(timeoutFacts.pr_state.status, "unknown");
-    if (timeoutFacts.pr_state.status === "unknown") assert.equal(timeoutFacts.pr_state.reason, "timeout");
-    assert.equal(timeoutFacts.checks_on_head.status, "unknown");
-    if (timeoutFacts.checks_on_head.status === "unknown") assert.equal(timeoutFacts.checks_on_head.reason, "timeout");
+    if (timeoutFacts.pr_state.status !== "unknown") expect.unreachable();
+    if (timeoutFacts.pr_state.status === "unknown")
+      if (timeoutFacts.pr_state.reason !== "timeout") expect.unreachable();
+    if (timeoutFacts.checks_on_head.status !== "unknown") expect.unreachable();
+    if (timeoutFacts.checks_on_head.status === "unknown")
+      if (timeoutFacts.checks_on_head.reason !== "timeout") expect.unreachable();
   });
 
   // A renewed token must prove both repository and default ref access for itself.
@@ -294,7 +293,7 @@ describe("connector-github liveFacts", () => {
       let renewed = false;
       const path = denied === "repository" ? "/repos/acme/widget" : "/repos/acme/widget/git/ref/heads/main";
       const proof = routes[path];
-      assert.ok(proof instanceof Response);
+      if (!(proof instanceof Response)) expect.unreachable();
       const { host, repo } = createFactsHost(
         {
           ...routes,
@@ -308,8 +307,8 @@ describe("connector-github liveFacts", () => {
         { failRenewal: denied === "mint" },
       );
       const facts = okValue(await host.liveFacts({ repo, effectClass: "git_push", branch: "feat/x" }));
-      if (denied === "neither") assert.deepEqual(facts.ref_state, { status: "known", state: "absent" });
-      else assert.equal(facts.ref_state.status, "unknown");
+      if (denied === "neither") expect(facts.ref_state).toStrictEqual({ status: "known", state: "absent" });
+      else if (facts.ref_state.status !== "unknown") expect.unreachable();
     });
   }
 
@@ -333,7 +332,7 @@ describe("connector-github liveFacts", () => {
         }),
       );
       const facts = okValue(await host.liveFacts({ repo, effectClass: "merge", branch: "feat/x", headSha: SHA_B }));
-      assert.equal(facts.checks_on_head.status, label === "distinct run" ? "known" : "unknown");
+      expect(facts.checks_on_head.status).toBe(label === "distinct run" ? "known" : "unknown");
     });
   }
 
@@ -389,7 +388,8 @@ describe("connector-github liveFacts", () => {
       const { host, repo } = createFactsHost(fullOrgRoutes(routes));
       const target = { repo, branch: "feat/x", headSha: SHA_B, prNumber: 42, effectClass: "merge" as const };
       const { checks_on_head: fact } = okValue(await host.liveFacts(target));
-      assert.equal(fact.status === "known" ? fact.checks.overall : fact.status === "unknown" && fact.reason, expected);
+      if ((fact.status === "known" ? fact.checks.overall : fact.status === "unknown" && fact.reason) !== expected)
+        expect.unreachable();
     });
   }
 
@@ -446,7 +446,7 @@ describe("connector-github liveFacts", () => {
   ] as const) {
     test(`merge rule: ${label}`, async () => {
       const { host, repo } = createFactsHost(fullOrgRoutes(routes));
-      assert.partialDeepStrictEqual(okValue(await host.mergeRule(repo, "main")), expected);
+      expect(okValue(await host.mergeRule(repo, "main"))).toMatchObject(expected);
     });
   }
 
@@ -472,7 +472,7 @@ describe("connector-github liveFacts", () => {
         const { host, repo } = createFactsHost(fullOrgRoutes({ [url]: answer }));
         const target = { repo, branch: "feat/x", headSha: SHA_B, effectClass: "git_push" as const };
         const { checks_on_head: fact } = okValue(await host.liveFacts(target));
-        assert.deepEqual(fact, { status: "unknown", reason: expected });
+        expect(fact).toStrictEqual({ status: "unknown", reason: expected });
       });
     }
   }
@@ -492,15 +492,15 @@ describe("connector-github liveFacts", () => {
       );
       const target = { repo, branch: "feat/x", headSha: SHA_B, prNumber: 42, effectClass: "merge" as const };
       const { headIncludesBase } = okValue(await host.liveFacts(target));
-      assert.deepEqual(headIncludesBase, { status: "unknown", reason: reason ?? "ancestry_unverified" });
+      expect(headIncludesBase).toStrictEqual({ status: "unknown", reason: reason ?? "ancestry_unverified" });
     }
   });
 
   test("a push without a proposed SHA leaves ancestry and checks unknown", async () => {
     const { host, repo } = createFactsHost(fullOrgRoutes());
     const facts = okValue(await host.liveFacts({ repo, effectClass: "git_push", branch: "feat/x" }));
-    assert.equal(facts.headIncludesBase.status, "unknown");
-    assert.equal(facts.checks_on_head.status, "unknown");
+    if (facts.headIncludesBase.status !== "unknown") expect.unreachable();
+    if (facts.checks_on_head.status !== "unknown") expect.unreachable();
   });
 
   test("rejects foreign repository URLs on commit statuses", async () => {
@@ -524,7 +524,7 @@ describe("connector-github liveFacts", () => {
         pushedCommitTree: { commitSha: SHA_B },
       }),
     );
-    assert.equal(facts.checks_on_head.status, "unknown");
+    if (facts.checks_on_head.status !== "unknown") expect.unreachable();
   });
 
   // Why: facts must verify the repository, ref and commit identity returned by GitHub so another repo, branch, SHA or fork PR can never satisfy a fact.
@@ -550,7 +550,7 @@ describe("connector-github liveFacts", () => {
         pushedCommitTree: { commitSha: SHA_B },
       }),
     );
-    assert.equal(wrongRepoFacts.repo_visibility.status, "unknown");
+    if (wrongRepoFacts.repo_visibility.status !== "unknown") expect.unreachable();
 
     const wrongEntities = createFactsHost(
       fullOrgRoutes({
@@ -586,9 +586,9 @@ describe("connector-github liveFacts", () => {
         pushedCommitTree: { commitSha: SHA_B },
       }),
     );
-    assert.equal(wrongEntityFacts.ref_state.status, "unknown");
-    assert.equal(wrongEntityFacts.checks_on_head.status, "unknown");
-    assert.equal(wrongEntityFacts.pr_state.status, "unknown");
+    if (wrongEntityFacts.ref_state.status !== "unknown") expect.unreachable();
+    if (wrongEntityFacts.checks_on_head.status !== "unknown") expect.unreachable();
+    if (wrongEntityFacts.pr_state.status !== "unknown") expect.unreachable();
   });
 
   // Why: total_count mismatches, paginated branch rules, and unresolved ruleset bypass actors must never yield silently truncated or bypass-blind facts.
@@ -612,7 +612,7 @@ describe("connector-github liveFacts", () => {
         pushedCommitTree: { commitSha: SHA_B },
       }),
     );
-    assert.equal(mismatchFacts.checks_on_head.status, "unknown");
+    if (mismatchFacts.checks_on_head.status !== "unknown") expect.unreachable();
 
     const paginated = createFactsHost(
       fullOrgRoutes({
@@ -660,11 +660,11 @@ describe("connector-github liveFacts", () => {
         pushedCommitTree: { commitSha: SHA_B },
       }),
     );
-    assert.equal(fullFacts.branch_protection.status, "known");
+    if (fullFacts.branch_protection.status !== "known") expect.unreachable();
     if (fullFacts.branch_protection.status === "known") {
-      assert.equal(fullFacts.branch_protection.requirePullRequest, true);
-      assert.equal(fullFacts.branch_protection.requireCodeOwnerReviews, true);
-      assert.deepEqual(fullFacts.branch_protection.bypassActorIds, ["Integration:12"]);
+      if (fullFacts.branch_protection.requirePullRequest !== true) expect.unreachable();
+      if (fullFacts.branch_protection.requireCodeOwnerReviews !== true) expect.unreachable();
+      expect(fullFacts.branch_protection.bypassActorIds).toStrictEqual(["Integration:12"]);
     }
   });
 
@@ -695,7 +695,7 @@ describe("connector-github liveFacts", () => {
         pushedCommitTree: { commitSha: SHA_B },
       }),
     );
-    assert.deepEqual(aheadFacts.headIncludesBase, {
+    expect(aheadFacts.headIncludesBase).toStrictEqual({
       status: "known",
       headSha: SHA_B,
       baseBranch: "main",
@@ -728,7 +728,7 @@ describe("connector-github liveFacts", () => {
         pushedCommitTree: { commitSha: SHA_B },
       }),
     );
-    assert.deepEqual(divergedFacts.headIncludesBase, {
+    expect(divergedFacts.headIncludesBase).toStrictEqual({
       status: "known",
       headSha: SHA_B,
       baseBranch: "main",
@@ -751,7 +751,7 @@ describe("connector-github liveFacts", () => {
         pushedCommitTree: { commitSha: SHA_B },
       }),
     );
-    assert.equal(unpushedFacts.headIncludesBase.status, "unknown");
+    if (unpushedFacts.headIncludesBase.status !== "unknown") expect.unreachable();
   });
 
   // Why: GitHub stores PR bodies with CRLF line endings, so read-back PR text must use the same normalization as render before computing representationDigest.
@@ -806,11 +806,11 @@ describe("connector-github liveFacts", () => {
         pushedCommitTree: { commitSha: SHA_B },
       }),
     );
-    assert.equal(facts.pr_state.status, "known");
+    if (facts.pr_state.status !== "known") expect.unreachable();
     if (facts.pr_state.status === "known") {
-      assert.equal(facts.pr_state.pr.representationDigest, rendered.digest);
-      assert.equal(facts.pr_state.pr.title, rendered.title);
-      assert.equal(facts.pr_state.pr.body, rendered.body);
+      expect(facts.pr_state.pr.representationDigest).toBe(rendered.digest);
+      expect(facts.pr_state.pr.title).toBe(rendered.title);
+      expect(facts.pr_state.pr.body).toBe(rendered.body);
     }
   });
 });
@@ -824,8 +824,8 @@ test("a refusal keeps the execution identifiers and original conclusion", async 
   );
   try {
     const checks = okValue(await host.getChecks(repo, SHA_B));
-    assert.equal(checks.overall, "failed");
-    assert.deepEqual(checks.entries[0], {
+    if (checks.overall !== "failed") expect.unreachable();
+    expect(checks.entries[0]).toStrictEqual({
       kind: "check_run",
       name: "ci",
       checkRunId: 1,
@@ -839,11 +839,11 @@ test("a refusal keeps the execution identifiers and original conclusion", async 
   }
 });
 
-test("only checks of the requested commit can satisfy the project", async (t) => {
+test("only checks of the requested commit can satisfy the project", async () => {
   const { host, repo } = createFactsHost(fullOrgRoutes());
-  t.after(() => host.dispose());
-  assert.equal(okValue(await host.getChecks(repo, SHA_B, ["ci", "lint"])).overall, "green");
-  assert.equal(okValue(await host.getChecks(repo, SHA_B, ["other"])).awaited, "ci_check_missing:other");
+  onTestFinished(() => host.dispose());
+  if (okValue(await host.getChecks(repo, SHA_B, ["ci", "lint"])).overall !== "green") expect.unreachable();
+  if (okValue(await host.getChecks(repo, SHA_B, ["other"])).awaited !== "ci_check_missing:other") expect.unreachable();
   const other = createFactsHost(
     fullOrgRoutes({
       [`/repos/acme/widget/commits/${SHA_B}/check-runs?per_page=100`]: json({
@@ -852,20 +852,20 @@ test("only checks of the requested commit can satisfy the project", async (t) =>
       }),
     }),
   );
-  t.after(() => other.host.dispose());
-  assert.equal(errValue(await other.host.getChecks(repo, SHA_B)).kind, "unavailable");
+  onTestFinished(() => other.host.dispose());
+  if (errValue(await other.host.getChecks(repo, SHA_B)).kind !== "unavailable") expect.unreachable();
 });
 
-test("repair ancestry compares the two commits without resolving a moving branch", async (t) => {
+test("repair ancestry compares the two commits without resolving a moving branch", async () => {
   const { host, repo, calls } = createFactsHost(fullOrgRoutes());
-  t.after(() => host.dispose());
-  assert.equal(await host.includesCommit(repo, "main", SHA_A, SHA_B), true);
-  assert.equal(await host.includesCommit(repo, "main", SHA_A, SHA_TREE), null);
-  assert.equal(calls.length, 2);
-  assert.ok(calls.every((path) => path.includes(`/compare/${SHA_A}...`)));
+  onTestFinished(() => host.dispose());
+  expect(await host.includesCommit(repo, "main", SHA_A, SHA_B)).toBe(true);
+  expect(await host.includesCommit(repo, "main", SHA_A, SHA_TREE)).toBe(null);
+  if (calls.length !== 2) expect.unreachable();
+  if (!calls.every((path) => path.includes(`/compare/${SHA_A}...`))) expect.unreachable();
 });
 
-test("one waiting look", async (t) => {
+test("one waiting look", async () => {
   const { host, calls, repo } = createFactsHost(
     fullOrgRoutes({
       [`/repos/acme/widget/commits/${SHA_B}/check-suites?per_page=100`]: suites([
@@ -873,17 +873,16 @@ test("one waiting look", async (t) => {
       ]),
     }),
   );
-  t.after(() => host.dispose());
-  assert.equal(okValue(await host.getChecks(repo, SHA_B, ["ci"])).overall, "pending");
+  onTestFinished(() => host.dispose());
+  if (okValue(await host.getChecks(repo, SHA_B, ["ci"])).overall !== "pending") expect.unreachable();
   const path = `GET /repos/acme/widget/commits/${SHA_B}/`;
-  assert.deepEqual(
-    calls,
+  expect(calls).toStrictEqual(
     ["check-suites", "check-runs", "status", "check-suites"].map((kind) => `${path}${kind}?per_page=100`),
   );
-  t.diagnostic(`One waiting look took 14 reads with liveFacts and takes ${calls.length} with getChecks.`);
+  console.info(`One waiting look took 14 reads with liveFacts and takes ${calls.length} with getChecks.`);
 });
 
-test("a second page of checks stays on the named repository and approved commit", async (t) => {
+test("a second page of checks stays on the named repository and approved commit", async () => {
   const path = `/repos/acme/widget/commits/${SHA_B}/check-suites?per_page=100`;
   const next = `<https://api.github.com/repositories/123/commits/${SHA_B}/check-suites?per_page=100&page=2>; rel="next last"`;
   const { host, repo, calls } = createFactsHost(
@@ -892,8 +891,8 @@ test("a second page of checks stays on the named repository and approved commit"
       [`${path}&page=2`]: suites([{ id: 9, status: "in_progress" }], 2),
     }),
   );
-  t.after(() => host.dispose());
-  assert.equal(okValue(await host.getChecks(repo, SHA_B)).overall, "pending");
-  assert.equal(calls.filter((call) => call === `GET ${path}&page=2`).length, 2);
-  assert.ok(calls.every((call) => call.startsWith(`GET /repos/acme/widget/commits/${SHA_B}/`)));
+  onTestFinished(() => host.dispose());
+  if (okValue(await host.getChecks(repo, SHA_B)).overall !== "pending") expect.unreachable();
+  if (calls.filter((call) => call === `GET ${path}&page=2`).length !== 2) expect.unreachable();
+  if (!calls.every((call) => call.startsWith(`GET /repos/acme/widget/commits/${SHA_B}/`))) expect.unreachable();
 });

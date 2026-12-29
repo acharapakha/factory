@@ -1,6 +1,6 @@
 // Projects that are asked for while the factory runs: the real launcher, queue and files, with small programs in place
 // of the real ones. The API's part is its own handlers over HTTP, with a stand-in for the database.
-import assert from "node:assert/strict";
+import { describe, expect, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -13,7 +13,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { suite, type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import type { ProjectSettingsChange } from "../../../apps/api/src/bindings/project-requests.ts";
 import { ApiError } from "../../../packages/contracts/src/sdk.ts";
@@ -27,50 +26,50 @@ const running = (started: readonly string[]) => {
   for (const line of started) process.kill(Number(line.split(" ")[2]), 0);
 };
 
-suite("projects that are asked for later", { concurrency: 4 }, () => {
-  test("the last project stays readable across a stop and reboot, then starts with fresh checks", async (t) => {
-    const { launch, readiness, lines, rows, read, put, putJson, control } = await factory(t);
+describe("projects that are asked for later", () => {
+  test("the last project stays readable across a stop and reboot, then starts with fresh checks", async () => {
+    const { launch, readiness, lines, rows, read, put, putJson, control } = await factory();
     const up = await launch();
     const before = lines("started");
-    assert.equal(before.length, 2);
-    assert.deepEqual(lines(`places-${PROJECT}`), ["6"]);
+    if (before.length !== 2) expect.unreachable();
+    expect(lines(`places-${PROJECT}`)).toStrictEqual(["6"]);
     put("lost-answer", "");
     await control(PROJECT, "suspend", up.text);
-    assert.equal(rows()[0]?.lifecycle, "suspended");
-    assert.deepEqual([readiness().served, readiness().ready], [[PROJECT], []]);
-    for (const program of before) assert.throws(() => running([program]), /ESRCH/);
+    if (rows()[0]?.lifecycle !== "suspended") expect.unreachable();
+    expect([readiness().served, readiness().ready]).toStrictEqual([[PROJECT], []]);
+    for (const program of before) expect(() => running([program])).toThrow(/ESRCH/);
     await up.stop();
     // An earlier version installed two. The start skips the setup, so the resume has to bring what it planned.
     putJson("rows", [{ ...rows()[0], places: 2 }]);
     const next = await launch();
-    assert.deepEqual(lines("started"), before);
-    assert.deepEqual([readiness().served, readiness().ready], [[PROJECT], []]);
-    assert.ok(read("api").FACTORY_RUNNER_PORT);
-    assert.equal(read("api").FACTORY_PROJECTS, PROJECT);
-    assert.match(next.text(), /Starting board/);
+    expect(lines("started")).toStrictEqual(before);
+    expect([readiness().served, readiness().ready]).toStrictEqual([[PROJECT], []]);
+    if (!read("api").FACTORY_RUNNER_PORT) expect.unreachable();
+    if (read("api").FACTORY_PROJECTS !== PROJECT) expect.unreachable();
+    expect(next.text()).toMatch(/Starting board/);
     await control(PROJECT, "resume", next.text);
-    assert.equal(rows()[0]?.lifecycle, "active");
-    assert.deepEqual(readiness().ready, [PROJECT], next.text());
-    assert.equal(lines("started").length, 4);
-    assert.deepEqual(lines(`places-${PROJECT}`), ["6"]);
+    if (rows()[0]?.lifecycle !== "active") expect.unreachable();
+    expect(readiness().ready, next.text()).toStrictEqual([PROJECT]);
+    if (lines("started").length !== 4) expect.unreachable();
+    expect(lines(`places-${PROJECT}`)).toStrictEqual(["6"]);
     running(lines("started").slice(2));
     await next.stop();
   });
 
   // Why: the projects share the API, the proxy and the launcher. A stop may cost only the project that it names.
-  test("another project's programs stay up while the first one is stopped and started", async (t) => {
-    const { at, launch, readiness, lines, ask, control, put, putJson, snapshot } = await factory(t);
+  test("another project's programs stay up while the first one is stopped and started", async () => {
+    const { at, launch, readiness, lines, ask, control, put, putJson, snapshot } = await factory();
     const up = await launch();
     const { projectId } = await (await ask()).to("ready", up.text);
     const [first, other] = [lines("started").slice(0, 2), lines("started").slice(2)];
     await control(PROJECT, "suspend", up.text);
-    for (const program of first) assert.throws(() => running([program]), /ESRCH/);
+    for (const program of first) expect(() => running([program])).toThrow(/ESRCH/);
     running(other);
-    assert.deepEqual([readiness().served, readiness().ready], [[PROJECT, projectId], [projectId]]);
+    expect([readiness().served, readiness().ready]).toStrictEqual([[PROJECT, projectId], [projectId]]);
     await control(PROJECT, "resume", up.text);
-    assert.deepEqual(readiness().ready.toSorted(), [PROJECT, projectId].toSorted(), up.text());
+    expect(readiness().ready.toSorted(), up.text()).toStrictEqual([PROJECT, projectId].toSorted());
     running(other);
-    assert.equal(lines("started").length, 6);
+    if (lines("started").length !== 6) expect.unreachable();
     running(lines("started").slice(4));
 
     // A resume keeps the stopped project readable, doesn't start it and doesn't call it broken.
@@ -85,29 +84,29 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     const since = new Date().toISOString();
     writePrivate(join(at.home, "project-requests/hold.json"), JSON.stringify({ kind: "update", since, projects: [] }));
     const resumed = await launch("resume");
-    assert.deepEqual(readiness().served.toSorted(), [PROJECT, projectId].toSorted(), resumed.text());
-    assert.deepEqual(readiness().ready, [projectId], resumed.text());
-    assert.match(resumed.text(), /The update is not finished/);
-    assert.doesNotMatch(resumed.text(), /Not running/);
+    expect(readiness().served.toSorted(), resumed.text()).toStrictEqual([PROJECT, projectId].toSorted());
+    expect(readiness().ready, resumed.text()).toStrictEqual([projectId]);
+    expect(resumed.text()).toMatch(/The update is not finished/);
+    expect(resumed.text()).not.toMatch(/Not running/);
     await resumed.stop();
   });
 
   // Why: the command is stored by then. Forgetting it would leave the programs running and say that all is well.
-  test("a stop whose checkout changes meanwhile asks for a restart, which follows what was stored", async (t) => {
-    const { launch, readiness, lines, put, control } = await factory(t);
+  test("a stop whose checkout changes meanwhile asks for a restart, which follows what was stored", async () => {
+    const { launch, readiness, lines, put, control } = await factory();
     const up = await launch();
     put("new-checkout", "");
     void control(PROJECT, "suspend", up.text).catch(() => {});
     await until(() => JSON.stringify(readiness().additions).includes("restart_needed"), up.text);
     await up.stop();
     const next = await launch();
-    assert.deepEqual([readiness().served, readiness().ready, lines("started").length], [[PROJECT], [], 2]);
+    expect([readiness().served, readiness().ready, lines("started").length]).toStrictEqual([[PROJECT], [], 2]);
     await next.stop();
   });
 
   // Each project has its own worker, so both reviews can approve, and the owner must hear about both.
-  test("startup names every project where a passed review approves", async (t) => {
-    const { launch, projectFile } = await factory(t);
+  test("startup names every project where a passed review approves", async () => {
+    const { launch, projectFile } = await factory();
     projectFile(2);
     const up = await launch();
     for (const project of [PROJECT, id(2)]) {
@@ -115,15 +114,15 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
         .text()
         .split("\n")
         .filter((line) => line.includes(project) && line.includes("reviewApproval: false"));
-      assert.equal(notices.length, 1, up.text());
-      assert.match(notices[0] ?? "", /passed review by another provider approves changes without you/);
+      expect(notices.length, up.text()).toBe(1);
+      expect(notices[0] ?? "").toMatch(/passed review by another provider approves changes without you/);
     }
     await up.stop();
   });
 
   // Why: the switch stands in the file of one project, and the API must learn which one, wherever it stands in the list.
-  test("one project may let a program approve beside others, and two may not", async (t) => {
-    const { root, launch, projectFile, putJson, claims, lines, readiness } = await factory(t);
+  test("one project may let a program approve beside others, and two may not", async () => {
+    const { root, launch, projectFile, putJson, claims, lines, readiness } = await factory();
     const on = (text: string) => text.replace("passthrough: false", "passthrough: true");
     projectFile(1);
     projectFile(2, on);
@@ -132,20 +131,20 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
       { projectId: id(2), lifecycle: "suspended", claims: claims(2) },
     ]);
     const up = await launch();
-    assert.deepEqual(readiness().served.toSorted(), [PROJECT, id(2)].toSorted(), up.text());
+    expect(readiness().served.toSorted(), up.text()).toStrictEqual([PROJECT, id(2)].toSorted());
     const { FACTORY_PASSTHROUGH: named } = JSON.parse(readFileSync(join(root, "api"), "utf8"));
-    assert.equal(named, id(2));
+    expect(named).toBe(id(2));
     await up.stop();
     const before = lines("started");
     projectFile(1, on);
     const refused = await launch();
-    assert.match(refused.text(), /Set passthrough: true in one project at most/);
-    assert.deepEqual(lines("started"), before);
+    expect(refused.text()).toMatch(/Set passthrough: true in one project at most/);
+    expect(lines("started")).toStrictEqual(before);
   });
 
   // Why: the first look at what was stored can fail too. By the second one the checkout may be another.
-  test("a stop that is looked at again only follows what was stored", async (t) => {
-    const { launch, readiness, put, control } = await factory(t);
+  test("a stop that is looked at again only follows what was stored", async () => {
+    const { launch, readiness, put, control } = await factory();
     const up = await launch();
     put("no-inventory", "");
     void control(PROJECT, "suspend", up.text).catch(() => {});
@@ -157,98 +156,95 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
   });
 
   // Why: its programs run by then. Without the second try nobody could start a ticket before the next full start.
-  test("a started project becomes ready once its readiness can be written again", async (t) => {
-    const { launch, readiness, lines, put, remove, control } = await factory(t);
+  test("a started project becomes ready once its readiness can be written again", async () => {
+    const { launch, readiness, lines, put, remove, control } = await factory();
     const up = await launch();
     await control(PROJECT, "suspend", up.text);
     put("disk-broken", "");
     const started = control(PROJECT, "resume", up.text);
     await until(() => up.text().includes("Will check again"), up.text);
-    assert.deepEqual(readiness().ready, []);
+    expect(readiness().ready).toStrictEqual([]);
     remove("disk-broken");
     put("a-minute-later", "");
     await started;
-    assert.deepEqual(readiness().ready, [PROJECT], up.text());
-    assert.equal(lines("started").length, 4);
+    expect(readiness().ready, up.text()).toStrictEqual([PROJECT]);
+    if (lines("started").length !== 4) expect.unreachable();
     await up.stop();
   });
 
   // Why: once the stop is stored, the API may not go on calling the project ready.
-  test("a stop is carried out although the disk is full by then", async (t) => {
-    const { launch, readiness, lines, put, remove, control } = await factory(t);
+  test("a stop is carried out although the disk is full by then", async () => {
+    const { launch, readiness, lines, put, remove, control } = await factory();
     const up = await launch();
     put("fill-disk", "");
     await control(PROJECT, "suspend", up.text);
-    assert.deepEqual([readiness().served, readiness().ready], [[PROJECT], []], up.text());
-    for (const program of lines("started")) assert.throws(() => running([program]), /ESRCH/);
+    expect([readiness().served, readiness().ready], up.text()).toStrictEqual([[PROJECT], []]);
+    for (const program of lines("started")) expect(() => running([program])).toThrow(/ESRCH/);
     remove("disk-full");
     await up.stop();
   });
 
   // Why: a resume starts what the record names. A project whose setup failed was not checked with this build.
-  test("a start whose setup fails stays out of the record", async (t) => {
-    const { at, launch, readiness, put, control } = await factory(t);
+  test("a start whose setup fails stays out of the record", async () => {
+    const { at, launch, readiness, put, control } = await factory();
     // An earlier start left it, and it isn't even readable.
     const stale = join(at.home, "project-requests", `${PROJECT}.control.json`);
     mkdirSync(dirname(stale), { mode: 0o700 });
     writePrivate(stale, "{");
     const recorded = () => JSON.parse(readFileSync(join(at.home, "installation.json"), "utf8")).projectId;
     const up = await launch();
-    assert.ok(!existsSync(stale));
+    if (existsSync(stale)) expect.unreachable();
     await control(PROJECT, "suspend", up.text);
     await up.stop();
     const next = await launch();
     put("fail-first-setup", "");
     await control(PROJECT, "resume", next.text);
-    assert.match(next.text(), /is active but down/);
-    assert.deepEqual([readiness().ready, recorded()], [[], ""]);
+    expect(next.text()).toMatch(/is active but down/);
+    expect([readiness().ready, recorded()]).toStrictEqual([[], ""]);
     await next.stop();
   });
 
   // Why: this is what the queue is for. The owner asks once, and nobody edits a file or starts anything again.
-  test("a request becomes a served project while the open one goes on, and a resume accepts both", async (t) => {
+  test("a request becomes a served project while the open one goes on, and a resume accepts both", async () => {
     const { at, put, putJson, snapshot, lines, readiness, launch, client, askInChat, ask, leave, files, read } =
-      await factory(t);
+      await factory();
     put("late-failure", "");
     const up = await launch();
     await until(() => readiness().additions.open, up.text);
-    assert.equal(read("api").FACTORY_PROJECT_REQUESTS, join(at.home, "project-requests"));
-    assert.deepEqual(readiness().names, { [PROJECT]: "factory" });
+    expect(read("api").FACTORY_PROJECT_REQUESTS).toBe(join(at.home, "project-requests"));
+    expect(readiness().names).toStrictEqual({ [PROJECT]: "factory" });
     const before = lines("started");
     const foreign = await leave({ instanceId: "local", name: "foreign" });
     const { projectId, found } = await (await askInChat()).to("ready", up.text);
-    assert.equal(found?.repository, "octo/repo2");
-    assert.deepEqual(readiness().ready, [PROJECT, projectId]);
-    assert.deepEqual(readiness().names, { [PROJECT]: "factory", [projectId]: "docs" });
+    if (found?.repository !== "octo/repo2") expect.unreachable();
+    expect(readiness().ready).toStrictEqual([PROJECT, projectId]);
+    expect(readiness().names).toStrictEqual({ [PROJECT]: "factory", [projectId]: "docs" });
     // Its runner asks the API before it is ready, so the API must serve the project by then.
     const early: Readiness = read("runner-served");
-    assert.deepEqual([early.served, early.ready], [[PROJECT, projectId], [PROJECT]]);
+    expect([early.served, early.ready]).toStrictEqual([[PROJECT, projectId], [PROJECT]]);
     const after = lines("started").map((line) => line.split(" ").slice(0, 2).join(" "));
-    assert.deepEqual(after.slice(2), [`worker ${projectId}`, `runner ${projectId}`]);
+    expect(after.slice(2)).toStrictEqual([`worker ${projectId}`, `runner ${projectId}`]);
     running(before);
-    assert.equal(foreign.read(), undefined, "a request of another installation was taken");
-    assert.deepEqual(files(), ["docs.yaml"]);
+    expect(foreign.read(), "a request of another installation was taken").toBe(undefined);
+    expect(files()).toStrictEqual(["docs.yaml"]);
     const { acceptsProjects, projects } = await client.listInstanceProjects();
-    assert.equal(acceptsProjects, true);
-    assert.deepEqual(
-      projects.map(({ name, projectId: each, state }) => [name, each, state]),
-      [
-        ["factory", PROJECT, "ready"],
-        ["docs", projectId, "ready"],
-      ],
-    );
+    if (acceptsProjects !== true) expect.unreachable();
+    expect(projects.map(({ name, projectId: each, state }) => [name, each, state])).toStrictEqual([
+      ["factory", PROJECT, "ready"],
+      ["docs", projectId, "ready"],
+    ]);
     const again = await (await ask("again")).to("refused", up.text);
-    assert.deepEqual(again.problem, {
+    expect(again.problem).toStrictEqual({
       step: "checking",
       code: "repository_in_use",
       subject: "docs",
       subjectId: projectId,
     });
-    assert.notEqual(again.projectId, projectId);
-    assert.deepEqual(readiness().ready, [PROJECT, projectId]);
+    expect(again.projectId).not.toBe(projectId);
+    expect(readiness().ready).toStrictEqual([PROJECT, projectId]);
     await up.stop();
-    assert.deepEqual(readiness().ready, []);
-    assert.deepEqual(readiness().additions, { open: false, because: "maintenance" });
+    expect(readiness().ready).toStrictEqual([]);
+    expect(readiness().additions).toStrictEqual({ open: false, because: "maintenance" });
 
     // The record names both projects now. A resume has no login for a setup, so it leaves a request alone.
     put("mounted", "");
@@ -257,13 +253,15 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
       projects: [PROJECT, projectId].flatMap((each) => snapshot({ projectId: each }).projects),
     });
     const resumed = await launch("resume");
-    assert.deepEqual(readiness().ready.toSorted(), [PROJECT, projectId].toSorted(), resumed.text());
-    assert.deepEqual(readiness().additions, { open: false, because: "restart_needed" });
-    await assert.rejects(ask("later"), (e) => e instanceof ApiError && e.problem.code === "POLICY_STORE_UNAVAILABLE");
-    assert.equal((await client.listInstanceProjects()).closedBecause, "restart_needed");
+    expect(readiness().ready.toSorted(), resumed.text()).toStrictEqual([PROJECT, projectId].toSorted());
+    expect(readiness().additions).toStrictEqual({ open: false, because: "restart_needed" });
+    await expect(ask("later")).rejects.toThrow(
+      expect.toSatisfy((e) => e instanceof ApiError && e.problem.code === "POLICY_STORE_UNAVAILABLE"),
+    );
+    if ((await client.listInstanceProjects()).closedBecause !== "restart_needed") expect.unreachable();
     const waiting = await leave({ name: "later" });
     await pause(700);
-    assert.equal(waiting.read(), undefined);
+    expect(waiting.read()).toBe(undefined);
     // It has no queue, and maintenance still waits for an answer to its own hold.
     const since = new Date().toISOString();
     const hold = join(at.home, "project-requests/hold.json");
@@ -272,15 +270,15 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     await until(() => JSON.stringify(readiness().additions) === held, resumed.text);
     rmSync(hold);
     await until(() => readiness().additions.open === false && !("holdSince" in readiness().additions), resumed.text);
-    assert.deepEqual(readiness().additions, { open: false, because: "restart_needed" });
+    expect(readiness().additions).toStrictEqual({ open: false, because: "restart_needed" });
     await resumed.stop();
-    assert.deepEqual(lines("setups"), [projectId]);
+    expect(lines("setups")).toStrictEqual([projectId]);
   });
 
   // Why: a crash can come between any two steps. The queue must finish what it began, under the ID it chose first.
   for (const effects of [["find", "checkSet", "setup", "inventory", "place"], ["worker"], ["runner"]])
-    test(`one project is left after a launcher was killed at ${effects.join(", then ")}`, async (t) => {
-      const { put, lines, readiness, clean, launch, ask, files, stored, remove } = await factory(t);
+    test(`one project is left after a launcher was killed at ${effects.join(", then ")}`, async () => {
+      const { put, lines, readiness, clean, launch, ask, files, stored, remove } = await factory();
       // A program takes the launcher away only while the queue is open, so never during the start.
       put(`crash-${effects[0]}`, "");
       let up = await launch();
@@ -288,35 +286,35 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
       let chosen: string | undefined;
       for (const [at, effect] of effects.entries()) {
         await until(up.ended, up.text);
-        assert.throws(() => remove(`crash-${effect}`), up.text());
+        expect<unknown>(() => remove(`crash-${effect}`)).toThrow(expect.objectContaining(up.text()));
         chosen ??= request.read()?.projectId;
-        assert.ok(chosen, up.text());
-        assert.equal(request.read()?.projectId, chosen);
+        if (!chosen) expect.unreachable(up.text());
+        if (request.read()?.projectId !== chosen) expect.unreachable();
         await clean();
         put("started", "");
         if (effects[at + 1]) put(`crash-${effects[at + 1]}`, "");
         up = await launch();
       }
       const { projectId } = await request.to("ready", up.text);
-      assert.equal(projectId, chosen);
-      assert.deepEqual(files(), ["docs.yaml"]);
-      assert.deepEqual(stored(), [PROJECT, projectId]);
-      assert.deepEqual(readiness().served, [PROJECT, projectId]);
-      assert.deepEqual(readiness().ready, [PROJECT, projectId]);
-      assert.equal(lines("started").filter((line) => line.startsWith(`worker ${projectId}`)).length, 1);
+      if (projectId !== chosen) expect.unreachable();
+      expect(files()).toStrictEqual(["docs.yaml"]);
+      expect(stored()).toStrictEqual([PROJECT, projectId]);
+      expect(readiness().served).toStrictEqual([PROJECT, projectId]);
+      expect(readiness().ready).toStrictEqual([PROJECT, projectId]);
+      if (lines("started").filter((line) => line.startsWith(`worker ${projectId}`)).length !== 1) expect.unreachable();
       await up.stop();
     });
 
   // Why: a refusal is an answer, not a half-made project that the next start would trip over.
-  test("a refused request leaves no project, and the next one is taken", async (t) => {
-    const { at, put, draft, lines, readiness, launch, ask, files, stored, remove, projectFile } = await factory(t);
+  test("a refused request leaves no project, and the next one is taken", async () => {
+    const { at, put, draft, lines, readiness, launch, ask, files, stored, remove, projectFile } = await factory();
     projectFile(1, (text) => text.replace("passthrough: false", "passthrough: true"));
     const up = await launch();
     const record = () => readFileSync(join(at.home, "installation.json"), "utf8");
     const before = record();
     const refused = async (code: string, more: object = {}, name?: string) => {
       const { problem } = await (await ask(name)).to("refused", up.text);
-      assert.deepEqual(problem, { step: "checking", code, ...more });
+      expect(problem).toStrictEqual({ step: "checking", code, ...more });
     };
     put("not-found", "");
     await refused("team_not_found", { matches: [{ key: "DOC", name: "Docs" }] });
@@ -332,72 +330,74 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     put("head", "b".repeat(40));
     const found = lines("finds");
     await refused("factory_outdated");
-    assert.deepEqual(lines("finds"), found, "another build looked the project up with the owner's login");
+    expect(lines("finds"), "another build looked the project up with the owner's login").toStrictEqual(found);
     put("head", "a".repeat(40));
-    assert.deepEqual(lines("setups"), [], "a refused request reached setup");
-    assert.deepEqual(stored(), [PROJECT]);
+    expect(lines("setups"), "a refused request reached setup").toStrictEqual([]);
+    expect(stored()).toStrictEqual([PROJECT]);
 
     put("fail-setup", "");
     const failed = await (await ask()).to("refused", up.text);
-    assert.deepEqual(failed.problem, { step: "repository_copy", code: "setup_failed" });
-    assert.deepEqual(files(), []);
-    assert.equal(record(), before);
-    assert.deepEqual(readiness().served, [PROJECT]);
-    assert.equal(lines("started").length, 2);
+    expect(failed.problem).toStrictEqual({ step: "repository_copy", code: "setup_failed" });
+    expect(files()).toStrictEqual([]);
+    expect(record()).toBe(before);
+    expect(readiness().served).toStrictEqual([PROJECT]);
+    if (lines("started").length !== 2) expect.unreachable();
 
     remove("fail-setup");
     const { projectId } = await (await ask()).to("ready", up.text);
     // What failed was never active and has no work. It stays behind and stands in nobody's way.
-    assert.deepEqual(stored(), [PROJECT, failed.projectId, projectId]);
+    expect(stored()).toStrictEqual([PROJECT, failed.projectId, projectId]);
     await up.stop();
   });
 
   // Why: an update or a backup looks at a set of projects and must not get another one meanwhile.
-  test("a held queue says so and takes nothing until the hold is gone", async (t) => {
-    const { at, readiness, launch, client, ask, leave } = await factory(t);
+  test("a held queue says so and takes nothing until the hold is gone", async () => {
+    const { at, readiness, launch, client, ask, leave } = await factory();
     const up = await launch();
     const since = new Date().toISOString();
     const hold = join(at.home, "project-requests/hold.json");
     writePrivate(hold, JSON.stringify({ kind: "update", since, projects: [PROJECT] }));
-    await assert.rejects(ask(), (e) => e instanceof ApiError && e.problem.code === "POLICY_STORE_UNAVAILABLE");
+    await expect(ask()).rejects.toThrow(
+      expect.toSatisfy((e) => e instanceof ApiError && e.problem.code === "POLICY_STORE_UNAVAILABLE"),
+    );
     const request = await leave();
     const held = JSON.stringify({ open: false, because: "maintenance", busy: false, holdSince: since });
     await until(() => JSON.stringify(readiness().additions) === held, up.text);
     await pause(700);
-    assert.equal(request.read(), undefined);
-    assert.equal((await client.listInstanceProjects()).closedBecause, "maintenance");
+    expect(request.read()).toBe(undefined);
+    if ((await client.listInstanceProjects()).closedBecause !== "maintenance") expect.unreachable();
     rmSync(hold);
     await request.to("ready", up.text);
     await up.stop();
   });
 
   // Why: setup can take a quarter of an hour. A stop may neither wait for it nor leave its program behind.
-  test("a stop ends a running setup and leaves its request to the next start", async (t) => {
-    const { put, lines, readiness, launch, ask, files, remove } = await factory(t);
+  test("a stop ends a running setup and leaves its request to the next start", async () => {
+    const { put, lines, readiness, launch, ask, files, remove } = await factory();
     put("slow-setup", "");
     const up = await launch();
     const request = await ask();
     await until(() => lines("setup-pid").length === 1, up.text);
-    assert.deepEqual(readiness().additions, { open: true });
+    expect(readiness().additions).toStrictEqual({ open: true });
     await up.stop();
-    assert.match(up.text(), /\nThe factory is stopped\./);
-    assert.throws(() => process.kill(Number(lines("setup-pid")[0]), 0), { code: "ESRCH" });
-    assert.deepEqual([readiness().ready, files()], [[], []]);
-    assert.equal(request.read()?.state, "setting_up");
+    expect(up.text()).toMatch(/\nThe factory is stopped\./);
+    expect(() => process.kill(Number(lines("setup-pid")[0]), 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    expect([readiness().ready, files()]).toStrictEqual([[], []]);
+    if (request.read()?.state !== "setting_up") expect.unreachable();
     remove("slow-setup");
     // The stopped setup had not claimed the project yet. The request was accepted, so it is carried out all the same.
     const { projectId } = request.read() ?? {};
     const next = await launch();
-    assert.equal((await request.to("ready", next.text)).projectId, projectId);
-    assert.equal(lines("setups").length, 2);
+    if ((await request.to("ready", next.text)).projectId !== projectId) expect.unreachable();
+    if (lines("setups").length !== 2) expect.unreachable();
     await next.stop();
   });
 
   // Why: the next start and a backup go ahead as soon as the lock is free. Nothing may still be written then.
   // The launcher still does everything else, however long a program takes to answer.
   for (const program of ["git", "docker"])
-    test(`a stop closes the factory at once and waits until the new project is recorded, with a slow ${program}`, async (t) => {
-      const { at, root, put, readiness, launch, ask, remove } = await factory(t);
+    test(`a stop closes the factory at once and waits until the new project is recorded, with a slow ${program}`, async () => {
+      const { at, root, put, readiness, launch, ask, remove } = await factory();
       put(`slow-${program}`, "");
       const up = await launch();
       await ask();
@@ -405,30 +405,30 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
       const stopped = up.stop();
       await until(() => !readiness().ready.length, up.text);
       await pause(500);
-      assert.doesNotMatch(up.text(), /Stopping|The factory is stopped/);
+      expect(up.text()).not.toMatch(/Stopping|The factory is stopped/);
       remove(`slow-${program}`);
       await stopped;
-      assert.match(readFileSync(join(at.home, "installation.json"), "utf8"), /projects\/docs\.yaml/);
+      expect(readFileSync(join(at.home, "installation.json"), "utf8")).toMatch(/projects\/docs\.yaml/);
     });
 
   // Why: a new project is the least proven one. Its end may cost its own readiness and its grants, nothing else.
   for (const full of [false, true])
-    test(`the end of a later runner withdraws its project and its grants${full ? " on a full disk" : ""}, and the factory goes on`, async (t) => {
-      const { at, put, lines, readiness, launch, ask, root, remove } = await factory(t);
+    test(`the end of a later runner withdraws its project and its grants${full ? " on a full disk" : ""}, and the factory goes on`, async () => {
+      const { at, put, lines, readiness, launch, ask, root, remove } = await factory();
       const up = await launch();
       const { projectId } = await (await ask()).to("ready", up.text);
       if (full) put("disk-full", "");
       put("end-runner", "");
       await until(() => !readiness().ready.includes(projectId), up.text);
-      assert.deepEqual([readiness().served, readiness().ready], [[PROJECT, projectId], [PROJECT]]);
+      expect([readiness().served, readiness().ready]).toStrictEqual([[PROJECT, projectId], [PROJECT]]);
       const grants = readFileSync(join(root, "runner-proxy"), "utf8");
-      assert.ok(grants.endsWith(`/${projectId}.json`));
-      if (full) assert.ok(!existsSync(grants));
-      else assert.deepEqual(JSON.parse(readFileSync(grants, "utf8")), { version: 1, runs: [] });
+      if (!grants.endsWith(`/${projectId}.json`)) expect.unreachable();
+      if (full)
+        if (existsSync(grants)) expect.unreachable();
+        else expect(JSON.parse(readFileSync(grants, "utf8"))).toStrictEqual({ version: 1, runs: [] });
       await pause(300);
-      assert.equal(up.ended(), false, up.text());
-      assert.deepEqual(
-        readdirSync(at.home, { recursive: true }).filter((name) => String(name).endsWith(".new")),
+      expect(up.ended(), up.text()).toBe(false);
+      expect(readdirSync(at.home, { recursive: true }).filter((name) => String(name).endsWith(".new"))).toStrictEqual(
         [],
       );
       running(lines("started").slice(0, 2));
@@ -437,21 +437,21 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     });
 
   // Why: with one project at the start, its end used to be the end of the factory. Now another one can depend on it.
-  test("the end of the first project leaves a later one running", async (t) => {
-    const { put, readiness, launch, ask } = await factory(t);
+  test("the end of the first project leaves a later one running", async () => {
+    const { put, readiness, launch, ask } = await factory();
     const up = await launch();
     const { projectId } = await (await ask()).to("ready", up.text);
     put("end-first", "");
     await until(() => !readiness().ready.includes(PROJECT), up.text);
     await pause(300);
-    assert.equal(up.ended(), false, up.text());
-    assert.deepEqual(readiness().ready, [projectId]);
+    expect(up.ended(), up.text()).toBe(false);
+    expect(readiness().ready).toStrictEqual([projectId]);
     await up.stop();
   });
 
   // Why: one request at a time. One that never ends would keep every later one waiting.
-  test("a projects folder that turns into a file ends the request, and the next one gets its turn", async (t) => {
-    const { at, put, lines, launch, ask, remove } = await factory(t);
+  test("a projects folder that turns into a file ends the request, and the next one gets its turn", async () => {
+    const { at, put, lines, launch, ask, remove } = await factory();
     put("slow-setup", "");
     const up = await launch();
     const request = await ask();
@@ -459,17 +459,17 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     const folder = join(at.home, "projects");
     writeFileSync(folder, "", { mode: 0o600 });
     remove("slow-setup");
-    assert.equal((await request.to("refused", up.text)).problem?.code, "project_files_invalid");
+    if ((await request.to("refused", up.text)).problem?.code !== "project_files_invalid") expect.unreachable();
     const next = await ask("other");
-    assert.equal((await next.to("refused", up.text)).problem?.code, "project_files_invalid");
-    assert.equal(readFileSync(folder, "utf8"), "");
+    if ((await next.to("refused", up.text)).problem?.code !== "project_files_invalid") expect.unreachable();
+    expect(readFileSync(folder, "utf8")).toBe("");
     await up.stop();
   });
 
   // Why: the owner's own files come first. An addition never replaces one, whenever it appeared.
   for (const mode of [0o600, 0])
-    test(`a file with mode ${mode.toString(8)} that appears during setup is kept, and the project keeps its repository`, async (t) => {
-      const { at, put, lines, readiness, launch, ask, stored, remove } = await factory(t);
+    test(`a file with mode ${mode.toString(8)} that appears during setup is kept, and the project keeps its repository`, async () => {
+      const { at, put, lines, readiness, launch, ask, stored, remove } = await factory();
       put("slow-setup", "");
       const up = await launch();
       const request = await ask();
@@ -479,22 +479,22 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
       writeFileSync(own, "mine", { mode });
       remove("slow-setup");
       const { projectId, problem } = await request.to("down", up.text);
-      assert.equal(problem?.code, "name_in_use");
+      if (problem?.code !== "name_in_use") expect.unreachable();
       chmodSync(own, 0o600);
-      assert.equal(readFileSync(own, "utf8"), "mine");
-      assert.deepEqual(readiness().served, [PROJECT]);
+      expect(readFileSync(own, "utf8")).toBe("mine");
+      expect(readiness().served).toStrictEqual([PROJECT]);
       // It is active all the same. A second project would work on the same repository and team, however one asks.
       rmSync(own);
       const again = await (await ask("again", "DOC")).to("refused", up.text);
       const inTheWay = { subject: "docs", subjectId: projectId };
-      assert.deepEqual(again.problem, { step: "checking", code: "repository_in_use", ...inTheWay });
-      assert.deepEqual(stored(), [PROJECT, projectId]);
+      expect(again.problem).toStrictEqual({ step: "checking", code: "repository_in_use", ...inTheWay });
+      expect(stored()).toStrictEqual([PROJECT, projectId]);
       await up.stop();
     });
 
   // Why: the API refuses a list of projects that don't fit together, so a wrong one would take the first one along.
-  test("a project that no longer fits after a crash stays out, and the first one is served", async (t) => {
-    const { at, put, draft, projectFile, readiness, clean, launch, ask, files, stored } = await factory(t);
+  test("a project that no longer fits after a crash stays out, and the first one is served", async () => {
+    const { at, put, draft, projectFile, readiness, clean, launch, ask, files, stored } = await factory();
     const on = (text: string) => text.replace("passthrough: false", "passthrough: true");
     draft(on);
     put("crash-inventory", "");
@@ -505,8 +505,8 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     projectFile(1, on);
     const changed = await launch();
     const { projectId, problem } = await request.to("refused", changed.text);
-    assert.deepEqual(problem, { step: "checking", code: "passthrough_on" });
-    assert.deepEqual([files(), readiness().served, readiness().ready], [[], [PROJECT], [PROJECT]]);
+    expect(problem).toStrictEqual({ step: "checking", code: "passthrough_on" });
+    expect([files(), readiness().served, readiness().ready]).toStrictEqual([[], [PROJECT], [PROJECT]]);
     await changed.stop();
     projectFile(1);
     // It belongs to the owner now. Its draft is the file that serves it.
@@ -515,28 +515,28 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     mkdirSync(join(at.home, "projects"), { mode: 0o700 });
     renameSync(join(folder, left ?? ""), join(at.home, "projects/docs.yaml"));
     const next = await launch();
-    assert.deepEqual(readiness().ready, [PROJECT, projectId], next.text());
-    assert.deepEqual(stored(), [PROJECT, projectId]);
+    expect(readiness().ready, next.text()).toStrictEqual([PROJECT, projectId]);
+    expect(stored()).toStrictEqual([PROJECT, projectId]);
     await next.stop();
   });
 
   // Why: what runs was started with the old file. The new project would be checked against settings that don't run.
-  test("a running project's file that changes during setup keeps the new project out", async (t) => {
-    const { put, lines, projectFile, readiness, launch, ask, files, remove } = await factory(t);
+  test("a running project's file that changes during setup keeps the new project out", async () => {
+    const { put, lines, projectFile, readiness, launch, ask, files, remove } = await factory();
     put("slow-setup", "");
     const up = await launch();
     const request = await ask();
     await until(() => lines("setups").length === 1, up.text);
     projectFile(1, (text) => `${text}# edited\n`);
     remove("slow-setup");
-    assert.equal((await request.to("refused", up.text)).problem?.code, "project_files_invalid");
-    assert.deepEqual([files(), readiness().served, readiness().ready], [[], [PROJECT], [PROJECT]]);
+    if ((await request.to("refused", up.text)).problem?.code !== "project_files_invalid") expect.unreachable();
+    expect([files(), readiness().served, readiness().ready]).toStrictEqual([[], [PROJECT], [PROJECT]]);
     await up.stop();
   });
 
   // Why: two projects would push to one repository or take the tickets of one team, also when one has no file now.
-  test("what any project ever worked on is refused, and what never came to life is not in the way", async (t) => {
-    const { putJson, rows, claims, launch, ask, stored } = await factory(t);
+  test("what any project ever worked on is refused, and what never came to life is not in the way", async () => {
+    const { putJson, rows, claims, launch, ask, stored } = await factory();
     const up = await launch();
     const first = rows();
     const other = id(5);
@@ -549,7 +549,7 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     ] as const) {
       putJson("rows", [...first, { projectId: other, ...row }]);
       const { problem } = await (await ask()).to("refused", up.text);
-      assert.deepEqual([problem?.code, problem?.step], [code, "checking"]);
+      expect([problem?.code, problem?.step]).toStrictEqual([code, "checking"]);
     }
     // Only the owner knows whether somebody still finishes it.
     putJson("rows", [...first, { projectId: other, lifecycle: "provisioning" }]);
@@ -562,13 +562,13 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
       { projectId: other, lifecycle: "provisioning_failed", unused: true, claims: claims(2) },
     ]);
     const { projectId } = await (await ask()).to("ready", up.text);
-    assert.deepEqual(stored(), [PROJECT, other, projectId]);
+    expect(stored()).toStrictEqual([PROJECT, other, projectId]);
     await up.stop();
   });
 
   // Why: a project in provisioning holds up every update and recovery, and nobody would ever finish this one.
-  test("an interrupted setup that can't be finished is marked as failed", async (t) => {
-    const { at, put, lines, launch, ask, rows, remove } = await factory(t);
+  test("an interrupted setup that can't be finished is marked as failed", async () => {
+    const { at, put, lines, launch, ask, rows, remove } = await factory();
     for (const name of ["slow-setup", "unfinished-setup"]) put(name, "");
     const up = await launch();
     const request = await ask();
@@ -576,39 +576,36 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     mkdirSync(join(at.home, "projects"), { mode: 0o700 });
     writeFileSync(join(at.home, "projects/docs.yaml"), "mine", { mode: 0o600 });
     remove("slow-setup");
-    assert.equal((await request.to("refused", up.text)).problem?.code, "name_in_use");
-    assert.deepEqual(
-      rows().map(({ lifecycle }) => lifecycle),
-      ["active", "provisioning_failed"],
-    );
+    if ((await request.to("refused", up.text)).problem?.code !== "name_in_use") expect.unreachable();
+    expect(rows().map(({ lifecycle }) => lifecycle)).toStrictEqual(["active", "provisioning_failed"]);
     await up.stop();
   });
 
   // Why: a setup that is repeated opens the project. Two would then work on one repository.
   for (const began of [true, false])
-    test(`a repository taken while the launcher was away is refused, ${began ? "with" : "without"} a row of its own`, async (t) => {
-      const { put, putJson, lines, rows, claims, clean, launch, ask, remove } = await factory(t);
+    test(`a repository taken while the launcher was away is refused, ${began ? "with" : "without"} a row of its own`, async () => {
+      const { put, putJson, lines, rows, claims, clean, launch, ask, remove } = await factory();
       for (const name of ["unfinished-setup", "crash-setup"]) put(name, "");
       const up = await launch();
       const request = await ask();
       await until(up.ended, up.text);
-      assert.equal(request.read()?.state, "setting_up");
+      if (request.read()?.state !== "setting_up") expect.unreachable();
       await clean();
       remove("unfinished-setup");
       const left = rows().filter(({ projectId }) => began || projectId === PROJECT);
       putJson("rows", [...left, { projectId: id(5), lifecycle: "active", claims: claims(2) }]);
       const next = await launch();
       const { problem, projectId } = await request.to("refused", next.text);
-      assert.equal(problem?.code, "repository_in_use");
-      assert.equal(lines("setups").length, 1);
+      if (problem?.code !== "repository_in_use") expect.unreachable();
+      if (lines("setups").length !== 1) expect.unreachable();
       const own = rows().find((row) => row.projectId === projectId);
-      assert.equal(own?.lifecycle, began ? "provisioning_failed" : undefined);
+      expect(own?.lifecycle).toBe(began ? "provisioning_failed" : undefined);
       await next.stop();
     });
 
   // Why: the name belongs to project.yaml. In provisioning it would hold up every update and backup, and no start could finish it.
-  test("an interrupted setup whose name was taken meanwhile is given up", async (t) => {
-    const { at, put, rows, clean, launch, ask, remove } = await factory(t);
+  test("an interrupted setup whose name was taken meanwhile is given up", async () => {
+    const { at, put, rows, clean, launch, ask, remove } = await factory();
     const own = join(at.home, "project.yaml");
     const named = join(at.home, "projects/first.yaml");
     mkdirSync(join(at.home, "projects"), { mode: 0o700 });
@@ -622,50 +619,50 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     renameSync(named, own);
     const next = await launch();
     const { problem, projectId } = await request.to("refused", next.text);
-    assert.equal(problem?.code, "name_in_use");
-    assert.equal(rows().find((row) => row.projectId === projectId)?.lifecycle, "provisioning_failed");
+    if (problem?.code !== "name_in_use") expect.unreachable();
+    if (rows().find((row) => row.projectId === projectId)?.lifecycle !== "provisioning_failed") expect.unreachable();
     await next.stop();
   });
 
   // Why: "ready" tells the owner that tickets can start, and the API takes none before the checks are confirmed.
   for (const checks of ["no-checks", "silent-checks"])
-    test(`a project with ${checks} is down, and its programs are gone`, async (t) => {
-      const { put, lines, readiness, launch, ask, stored } = await factory(t);
+    test(`a project with ${checks} is down, and its programs are gone`, async () => {
+      const { put, lines, readiness, launch, ask, stored } = await factory();
       const up = await launch();
       put(checks, "");
       await (await ask()).to("down", up.text);
-      assert.deepEqual([readiness().served, readiness().ready], [stored(), [PROJECT]]);
+      expect([readiness().served, readiness().ready]).toStrictEqual([stored(), [PROJECT]]);
       const [first, second, ...later] = lines("started");
       running([first ?? "", second ?? ""]);
-      assert.equal(later.length, 2);
-      for (const line of later) assert.throws(() => running([line]), { code: "ESRCH" });
+      if (later.length !== 2) expect.unreachable();
+      for (const line of later) expect(() => running([line])).toThrow(expect.objectContaining({ code: "ESRCH" }));
       await up.stop();
     });
 
   // Why: the next start publishes readiness before its runners have checks. The request still says ready only after them.
-  test("a project whose checks stay silent after a crash is down, and its programs are gone", async (t) => {
-    const { put, lines, readiness, clean, launch, ask } = await factory(t);
+  test("a project whose checks stay silent after a crash is down, and its programs are gone", async () => {
+    const { put, lines, readiness, clean, launch, ask } = await factory();
     put("crash-worker", "");
     const up = await launch();
     const request = await ask();
     await until(up.ended, up.text);
-    assert.equal(request.read()?.state, "starting");
+    if (request.read()?.state !== "starting") expect.unreachable();
     await clean();
     put("started", "");
     put("silent-checks", "");
     const next = await launch();
     const { projectId } = await request.to("down", next.text);
-    assert.deepEqual(readiness().ready, [PROJECT]);
+    expect(readiness().ready).toStrictEqual([PROJECT]);
     const its = lines("started").filter((line) => line.includes(projectId));
-    assert.equal(its.length, 2);
-    for (const line of its) assert.throws(() => running([line]), { code: "ESRCH" });
+    if (its.length !== 2) expect.unreachable();
+    for (const line of its) expect(() => running([line])).toThrow(expect.objectContaining({ code: "ESRCH" }));
     await next.stop();
   });
 
   // Why: the programs come from the checkout. Those of another build may not join the ones that run.
   for (const during of ["setup", "record"])
-    test(`a checkout that changes during ${during} starts no program of the new project`, async (t) => {
-      const { root, put, lines, readiness, launch, ask, remove } = await factory(t);
+    test(`a checkout that changes during ${during} starts no program of the new project`, async () => {
+      const { root, put, lines, readiness, launch, ask, remove } = await factory();
       const slow = during === "record" ? "slow-git" : "slow-setup";
       put(slow, "");
       const up = await launch();
@@ -675,7 +672,7 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
       remove(slow);
       if (during === "record") await request.to("down", up.text);
       else await until(() => JSON.stringify(readiness().additions).includes("restart_needed"), up.text);
-      assert.equal(lines("started").length, 2);
+      if (lines("started").length !== 2) expect.unreachable();
       await up.stop();
       if (during === "record") return;
       // The project is half made, so the build that began it goes on with it.
@@ -686,19 +683,16 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     });
 });
 
-suite("a change of a project's settings", { concurrency: 4 }, () => {
-  async function two(t: TestContext) {
-    const f = await factory(t);
+describe("a change of a project's settings", () => {
+  async function two() {
+    const f = await factory();
     f.projectFile(2);
     const up = await f.launch();
     await until(() => f.readiness().additions.open && f.readiness().ready.length === 2, up.text);
     const file = join(f.at.home, "projects/repo2.yaml");
     const text = () => readFileSync(file, "utf8");
     const gone = ({ versions }: Awaited<ReturnType<typeof f.change>>) =>
-      assert.deepEqual(
-        Object.values(versions).filter((path) => existsSync(path)),
-        [],
-      );
+      expect(Object.values(versions).filter((path) => existsSync(path))).toStrictEqual([]);
     /** The programs that were started since, by role and project. */
     const since = (before: number) =>
       f
@@ -710,35 +704,35 @@ suite("a change of a project's settings", { concurrency: 4 }, () => {
   const pair = [`worker ${id(2)}`, `runner ${id(2)}`];
 
   // Why: this is what the owner asks for. No file to edit, nothing to start again, and no other project notices.
-  test("takes effect without a restart, and the other project's programs stay up", async (t) => {
-    const { at, up, change, readiness, lines, rows, putJson, text, gone, since } = await two(t);
+  test("takes effect without a restart, and the other project's programs stay up", async () => {
+    const { at, up, change, readiness, lines, rows, putJson, text, gone, since } = await two();
     putJson(
       "rows",
       rows().map((row) => ({ ...row, places: 3 })),
     );
     const asked = await change();
     await asked.to("ready", up.text);
-    assert.deepEqual(lines(`places-${id(2)}`), ["3"]);
-    assert.match(text(), /p-11111111:\n +provider: claude\n.*\n +effort: low/);
-    assert.deepEqual(readiness().ready.toSorted(), [PROJECT, id(2)].toSorted());
-    assert.deepEqual(since(4), pair);
+    expect(lines(`places-${id(2)}`)).toStrictEqual(["3"]);
+    expect(text()).toMatch(/p-11111111:\n +provider: claude\n.*\n +effort: low/);
+    expect(readiness().ready.toSorted()).toStrictEqual([PROJECT, id(2)].toSorted());
+    expect(since(4)).toStrictEqual(pair);
     running(lines("started").filter((line) => line.includes(PROJECT)));
-    assert.match(readFileSync(join(at.home, "installation.json"), "utf8"), new RegExp(id(2)));
+    expect(readFileSync(join(at.home, "installation.json"), "utf8")).toMatch(new RegExp(id(2)));
     await until(() => !Object.values(asked.versions).some((path) => existsSync(path)), up.text);
     // Asking for what is there already ends nothing.
     await (await change()).to("ready", up.text);
-    assert.deepEqual(since(6), []);
+    expect(since(6)).toStrictEqual([]);
     gone(asked);
     await up.stop();
   });
 
   // Why: a ticket goes on with the settings that it began with, and the owner must know which one is in the way.
-  test("is refused before anything is touched", async (t) => {
-    const { up, change, rows, putJson, readiness, lines, text, before, gone, since, control } = await two(t);
+  test("is refused before anything is touched", async () => {
+    const { up, change, rows, putJson, readiness, lines, text, before, gone, since, control } = await two();
     const setups = lines("setups");
     const refused = async (problem: object, more?: Partial<ProjectSettingsChange>) => {
       const asked = await change(more);
-      assert.deepEqual((await asked.to("refused", up.text)).problem, { step: "checking", ...problem });
+      expect<unknown>((await asked.to("refused", up.text)).problem).toStrictEqual({ step: "checking", ...problem });
       await until(() => !Object.values(asked.versions).some((path) => existsSync(path)), up.text);
       gone(asked);
     };
@@ -751,31 +745,31 @@ suite("a change of a project's settings", { concurrency: 4 }, () => {
     await refused({ code: "ticket_open" });
     putJson("rows", quiet);
     await refused({ code: "team_not_found" }, { linearTeams: ["Nobody"] });
-    assert.deepEqual(readiness().ready.toSorted(), [PROJECT, id(2)].toSorted());
-    assert.deepEqual([since(4), lines("setups"), text()], [[], setups, before]);
+    expect(readiness().ready.toSorted()).toStrictEqual([PROJECT, id(2)].toSorted());
+    expect([since(4), lines("setups"), text()]).toStrictEqual([[], setups, before]);
     await control(id(2), "suspend", up.text);
     await refused({ code: "project_stopped" });
     await up.stop();
   });
 
   // Why: a wrong model must cost minutes, not the project.
-  test("that fails in setup leaves the earlier settings in force", async (t) => {
-    const { up, change, put, readiness, text, before, gone, since } = await two(t);
+  test("that fails in setup leaves the earlier settings in force", async () => {
+    const { up, change, put, readiness, text, before, gone, since } = await two();
     put("fail-low", "");
     const asked = await change();
     const { problem } = await asked.to("refused", up.text);
-    assert.deepEqual(problem, { step: "repository_copy", code: "setup_failed" });
-    assert.equal(text(), before);
-    assert.deepEqual(readiness().ready.toSorted(), [PROJECT, id(2)].toSorted());
-    assert.deepEqual(since(4), pair);
+    expect(problem).toStrictEqual({ step: "repository_copy", code: "setup_failed" });
+    expect(text()).toBe(before);
+    expect(readiness().ready.toSorted()).toStrictEqual([PROJECT, id(2)].toSorted());
+    expect(since(4)).toStrictEqual(pair);
     await until(() => !Object.values(asked.versions).some((path) => existsSync(path)), up.text);
     gone(asked);
     await up.stop();
   });
 
   // Why: GitHub can be away for hours. That is one project's trouble, and the owner must be told whose.
-  test("that can't be taken back yet holds up neither other projects nor a stop", async (t) => {
-    const { at, up, ask, change, put, readiness, remove, launch, text, before, gone } = await two(t);
+  test("that can't be taken back yet holds up neither other projects nor a stop", async () => {
+    const { at, up, ask, change, put, readiness, remove, launch, text, before, gone } = await two();
     const third = before.replace("octo:repo2", "octo:repo3").replace("team2", "team3");
     put("draft", third);
     put("fail-low", "");
@@ -784,24 +778,24 @@ suite("a change of a project's settings", { concurrency: 4 }, () => {
     await until(() => asked.read()?.restoring === true && up.text().includes("Will try again"), up.text);
     remove("fail-high");
     const added = await (await ask()).to("ready", up.text);
-    assert.deepEqual(readiness().ready.toSorted(), [PROJECT, added.projectId].toSorted());
-    assert.equal(asked.read()?.restoring, true);
+    expect(readiness().ready.toSorted()).toStrictEqual([PROJECT, added.projectId].toSorted());
+    if (asked.read()?.restoring !== true) expect.unreachable();
     const problem = additionProblem(at.home);
-    assert.match(problem ?? "", /^Project repo2 is going back .*setup_failed, repository_copy/);
-    assert.equal(additionProblem(at.home, true), undefined);
+    expect(problem ?? "").toMatch(/^Project repo2 is going back .*setup_failed, repository_copy/);
+    expect(additionProblem(at.home, true)).toBe(undefined);
     await up.stop();
-    assert.equal(asked.read()?.state, "setting_up");
+    if (asked.read()?.state !== "setting_up") expect.unreachable();
     const next = await launch();
     await asked.to("refused", next.text);
-    assert.equal(text(), before);
-    assert.ok(readiness().ready.includes(id(2)));
+    expect(text()).toBe(before);
+    if (!readiness().ready.includes(id(2))) expect.unreachable();
     await until(() => !Object.values(asked.versions).some((path) => existsSync(path)), next.text);
     gone(asked);
     await next.stop();
   });
 
-  test("that can't be taken back is tried again a minute later", async (t) => {
-    const { up, change, put, readiness, remove, text, before } = await two(t);
+  test("that can't be taken back is tried again a minute later", async () => {
+    const { up, change, put, readiness, remove, text, before } = await two();
     put("fail-low", "");
     put("fail-high", "");
     const asked = await change();
@@ -809,14 +803,14 @@ suite("a change of a project's settings", { concurrency: 4 }, () => {
     remove("fail-high");
     put("a-minute-later", "");
     await asked.to("refused", up.text);
-    assert.equal(text(), before);
-    assert.ok(readiness().ready.includes(id(2)));
+    expect(text()).toBe(before);
+    if (!readiness().ready.includes(id(2))) expect.unreachable();
     await up.stop();
   });
 
   // Why: nobody tries it again before the next start, so the owner must learn which file counts then.
-  test("that can't be taken back by the next start either names the file that counts", async (t) => {
-    const { up, change, put, launch, readiness, file, text, before } = await two(t);
+  test("that can't be taken back by the next start either names the file that counts", async () => {
+    const { up, change, put, launch, readiness, file, text, before } = await two();
     put("fail-low", "");
     put("fail-high", "");
     const asked = await change();
@@ -824,15 +818,15 @@ suite("a change of a project's settings", { concurrency: 4 }, () => {
     await up.stop();
     const next = await launch();
     await asked.to("refused", next.text);
-    assert.ok(next.text().includes(`Its settings are those in ${file} again`), next.text());
-    assert.match(next.text(), /The next start of the factory tries again/);
-    assert.deepEqual([readiness().ready, text()], [[PROJECT], before]);
+    if (!next.text().includes(`Its settings are those in ${file} again`)) expect.unreachable(next.text());
+    expect(next.text()).toMatch(/The next start of the factory tries again/);
+    expect([readiness().ready, text()]).toStrictEqual([[PROJECT], before]);
     await next.stop();
   });
 
   // Why: the API refuses a list that names a project twice, and then takes no ticket for any project.
-  test("that couldn't be published at once is published once", async (t) => {
-    const { up, change, put, remove, readiness, lines } = await two(t);
+  test("that couldn't be published at once is published once", async () => {
+    const { up, change, put, remove, readiness, lines } = await two();
     put("slow-setup", "");
     const count = lines("setups").length;
     const asked = await change();
@@ -840,37 +834,37 @@ suite("a change of a project's settings", { concurrency: 4 }, () => {
     put("disk-broken", "");
     remove("slow-setup");
     await until(() => up.text().includes("Will try again"), up.text);
-    assert.equal(asked.read()?.state, "starting");
+    if (asked.read()?.state !== "starting") expect.unreachable();
     remove("disk-broken");
     put("a-minute-later", "");
     await asked.to("ready", up.text);
-    assert.deepEqual(readiness().ready, [PROJECT, id(2)]);
+    expect(readiness().ready).toStrictEqual([PROJECT, id(2)]);
     await up.stop();
   });
 
   // Why: what the owner writes by hand wins, always.
-  test("never overwrites an edit that was made meanwhile", async (t) => {
-    const { up, change, put, remove, file, text, before, lines } = await two(t);
+  test("never overwrites an edit that was made meanwhile", async () => {
+    const { up, change, put, remove, file, text, before, lines } = await two();
     put("slow-setup", "");
     const count = lines("setups").length;
     const asked = await change();
     await until(() => lines("setups").length > count, up.text);
     const { earlier, draft } = asked.versions;
-    assert.equal(readFileSync(earlier, "utf8"), before);
-    for (const path of [earlier, draft]) assert.equal(statSync(path).mode & 0o7777, 0o600);
+    expect(readFileSync(earlier, "utf8")).toBe(before);
+    for (const path of [earlier, draft]) if ((statSync(path).mode & 0o7777) !== 0o600) expect.unreachable();
     const edited = `${before}\n# mine\n`;
     writeFileSync(file, edited);
     remove("slow-setup");
     const { problem } = await asked.to("refused", up.text);
-    assert.deepEqual(problem, { step: "checking", code: "project_files_invalid" });
-    assert.equal(text(), edited);
+    expect(problem).toStrictEqual({ step: "checking", code: "project_files_invalid" });
+    expect(text()).toBe(edited);
     await up.stop();
   });
 
   // Why: the same holds when the launcher was killed in between. The start has taken the edited file by then.
   for (const step of ["setup", "worker"])
-    test(`gives way to an edit that was made after the launcher was killed in ${step}`, async (t) => {
-      const { up, change, put, clean, launch, readiness, file, text, before } = await two(t);
+    test(`gives way to an edit that was made after the launcher was killed in ${step}`, async () => {
+      const { up, change, put, clean, launch, readiness, file, text, before } = await two();
       put(`crash-${step}`, "");
       const asked = await change();
       await until(up.ended, up.text);
@@ -879,9 +873,9 @@ suite("a change of a project's settings", { concurrency: 4 }, () => {
       writeFileSync(file, edited);
       const next = await launch();
       const { problem } = await asked.to("refused", next.text);
-      assert.deepEqual(problem, { step: "checking", code: "project_files_invalid" });
-      assert.equal(text(), edited);
-      assert.ok(readiness().ready.includes(id(2)), next.text());
+      expect(problem).toStrictEqual({ step: "checking", code: "project_files_invalid" });
+      expect(text()).toBe(edited);
+      if (!readiness().ready.includes(id(2))) expect.unreachable(next.text());
       await next.stop();
     });
 
@@ -891,16 +885,16 @@ suite("a change of a project's settings", { concurrency: 4 }, () => {
     ["setup", "ready"],
     ["worker", "ready"],
   ] as const)
-    test(`goes on after the launcher was killed in ${step}`, async (t) => {
-      const { up, change, put, clean, launch, readiness, text, gone } = await two(t);
+    test(`goes on after the launcher was killed in ${step}`, async () => {
+      const { up, change, put, clean, launch, readiness, text, gone } = await two();
       put(`crash-${step}`, "");
       const asked = await change();
       await until(up.ended, up.text);
       await clean();
       const next = await launch();
       await asked.to(wanted, next.text);
-      assert.match(text(), /p-11111111:\n +provider: claude\n.*\n +effort: low/);
-      assert.ok(readiness().ready.includes(id(2)), next.text());
+      expect(text()).toMatch(/p-11111111:\n +provider: claude\n.*\n +effort: low/);
+      if (!readiness().ready.includes(id(2))) expect.unreachable(next.text());
       await until(() => !Object.values(asked.versions).some((path) => existsSync(path)), next.text);
       gone(asked);
       await next.stop();

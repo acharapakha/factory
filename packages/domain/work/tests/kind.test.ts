@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import type { WorkTypePackEntry } from "@acharapakha/factory-contracts";
 import { kindOfWork } from "../src/index.ts";
 import { readPack } from "./pack.ts";
@@ -8,35 +7,33 @@ const plain = readPack("pack-ticket/work-types/ticket-first.yaml");
 const reviewed = readPack("pack-ticket/work-types/ticket-with-review.yaml");
 
 test("both shipped ticket kinds are a change, one of them with a review", () => {
-  assert.deepEqual(kindOfWork(plain), { ok: true, value: { variant: "change", reviewed: false } });
-  assert.deepEqual(kindOfWork(reviewed), { ok: true, value: { variant: "change", reviewed: true } });
+  expect(kindOfWork(plain)).toStrictEqual({ ok: true, value: { variant: "change", reviewed: false } });
+  expect(kindOfWork(reviewed)).toStrictEqual({ ok: true, value: { variant: "change", reviewed: true } });
 });
 
 test("a kind with a new name is a change", () => {
   const documentation = { ...plain, definition: { ...plain.definition, typeId: "documentation" } };
-  assert.deepEqual(kindOfWork(documentation), { ok: true, value: { variant: "change", reviewed: false } });
+  expect(kindOfWork(documentation)).toStrictEqual({ ok: true, value: { variant: "change", reviewed: false } });
 });
 
 const report = readPack("pack-ticket/work-types/retro.yaml");
 
 test("one read-only investigation is a report", () => {
-  assert.deepEqual(kindOfWork(report), { ok: true, value: { variant: "report" } });
+  expect(kindOfWork(report)).toStrictEqual({ ok: true, value: { variant: "report" } });
 });
 
 test("a report stage cannot write, need a gate, or permit effects", () => {
   const [investigate] = report.stageBindings;
-  assert.ok(investigate);
+  if (!investigate) expect.unreachable();
   const patches: Partial<Binding>[] = [
     { primaryRole: "lead" },
     { gates: ["validator"] },
     { permittedEffectClasses: ["merge"] },
   ];
   for (const patch of patches)
-    assert.equal(kindOfWork({ ...report, stageBindings: [{ ...investigate, ...patch }] }).ok, false);
-  assert.equal(
-    kindOfWork({ ...report, definition: { ...report.definition, permittedEffectClasses: ["merge"] } }).ok,
-    false,
-  );
+    if (kindOfWork({ ...report, stageBindings: [{ ...investigate, ...patch }] }).ok !== false) expect.unreachable();
+  if (kindOfWork({ ...report, definition: { ...report.definition, permittedEffectClasses: ["merge"] } }).ok !== false)
+    expect.unreachable();
 });
 
 type Binding = WorkTypePackEntry["stageBindings"][number];
@@ -52,7 +49,7 @@ const define = (patch: Partial<Definition>): WorkTypePackEntry => ({
 });
 function added(stageId: string, primaryRole: Binding["primaryRole"]): WorkTypePackEntry {
   const [first] = plain.stageBindings;
-  assert.ok(first);
+  if (!first) expect.unreachable();
   return {
     ...plain,
     definition: { ...plain.definition, stages: [...plain.definition.stages, { stageId }] },
@@ -131,5 +128,5 @@ const refusals: readonly (readonly [string, WorkTypePackEntry, string])[] = [
 ];
 
 for (const [name, entry, why] of refusals) {
-  test(`a kind with ${name} can't run`, () => assert.deepEqual(kindOfWork(entry), { ok: false, error: why }));
+  test(`a kind with ${name} can't run`, () => expect(kindOfWork(entry)).toStrictEqual({ ok: false, error: why }));
 }

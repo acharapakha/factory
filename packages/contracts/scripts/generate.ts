@@ -370,7 +370,7 @@ export function toEsm(source: string): string {
   }
   const imports = [...names].map(
     ([spec, name]) =>
-      `import * as ${name}__ns from ${JSON.stringify(spec)};\nconst ${name} = ${name}__ns.default ?? ${name}__ns;\n`,
+      `import * as ${name}__ns from ${JSON.stringify(spec)};\nconst ${name} = typeof ${name}__ns.default === "function" ? ${name}__ns : (${name}__ns.default ?? ${name}__ns);\n`,
   );
   return `${imports.join("")}${body}`;
 }

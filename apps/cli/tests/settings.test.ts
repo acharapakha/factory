@@ -1,13 +1,12 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { factoryEnvironment } from "./terminal-fixture.ts";
 
-test("settings lists origins, explains one override and gives one sentence for an unknown key", async (t) => {
+test("settings lists origins, explains one override and gives one sentence for an unknown key", async () => {
   const versions = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
   const operations = ["GetEffectiveSettings"];
   const projectId = "proj-1";
@@ -31,17 +30,15 @@ test("settings lists origins, explains one override and gives one sentence for a
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  t.after(() => server.close());
+  onTestFinished(() => server.close());
   const address = server.address();
-  assert.ok(address && typeof address !== "string");
-  const env = await factoryEnvironment(t, `http://127.0.0.1:${address.port}`);
+  if (!(address && typeof address !== "string")) expect.unreachable();
+  const env = await factoryEnvironment(`http://127.0.0.1:${address.port}`);
   const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
   const run = (...args: string[]) => promisify(execFile)(process.execPath, [main, "settings", ...args], { env });
 
-  assert.equal(
-    (await run()).stdout,
-    'item.history_soft_limit = 100 (project)\nruntime.resolve_at = "stage" (installation)\n',
-  );
-  assert.match((await run(key)).stdout, /Overrode 200 \(installation\)/);
-  assert.equal((await run("unknown.key")).stdout, 'No setting named "unknown.key".\n');
+  if ((await run()).stdout !== 'item.history_soft_limit = 100 (project)\nruntime.resolve_at = "stage" (installation)\n')
+    expect.unreachable();
+  expect((await run(key)).stdout).toMatch(/Overrode 200 \(installation\)/);
+  if ((await run("unknown.key")).stdout !== 'No setting named "unknown.key".\n') expect.unreachable();
 });

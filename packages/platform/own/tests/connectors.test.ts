@@ -1,14 +1,13 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { test } from "node:test";
 import { acceptOwn, addOwn, findOwnConnector, loadOwnConnectors } from "@acharapakha/factory-platform/own";
 
-test("loads the guide's accepted example while the own Git lock is held", async (t) => {
+test("loads the guide's accepted example while the own Git lock is held", async () => {
   const root = mkdtempSync(join(tmpdir(), "own-connectors-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const name = "connector-example";
   const guide = new URL("../../../ports/guide/work-source/", import.meta.url);
   await addOwn(root, {
@@ -21,11 +20,11 @@ test("loads the guide's accepted example while the own Git lock is held", async 
     })),
   });
   const found = await findOwnConnector(root, name);
-  assert.ok(found);
-  assert.ok(await acceptOwn(root, name, found.digest));
+  if (!found) expect.unreachable();
+  if (!(await acceptOwn(root, name, found.digest))) expect.unreachable();
 
   const lock = new DatabaseSync(join(root, ".git", "own.lock"));
-  t.after(() => lock.close());
+  onTestFinished(() => lock.close());
   lock.exec("BEGIN EXCLUSIVE");
   const { entries, problems, scanProblem } = await loadOwnConnectors(root, "work-source", new Set(), (value) => {
     if (typeof value !== "object" || value === null || !("id" in value) || typeof value.id !== "string") return;
@@ -38,7 +37,7 @@ test("loads the guide's accepted example while the own Git lock is held", async 
       return;
     return { id: value.id };
   });
-  assert.deepEqual(entries, [{ id: name }]);
-  assert.equal(problems.size, 0);
-  assert.equal(scanProblem, undefined);
+  expect(entries).toStrictEqual([{ id: name }]);
+  if (problems.size !== 0) expect.unreachable();
+  if (scanProblem !== undefined) expect.unreachable();
 });

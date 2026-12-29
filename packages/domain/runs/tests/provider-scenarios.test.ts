@@ -1,8 +1,7 @@
 // Replays the three provider and selection acceptance scenarios (`quota-failover`, `rate-limit-then-outage`,
 // `cli-update-breaks-failover` from tooling/sim/scenarios) across the typed domain machines, nextProfile and
 // classifyRuntimeError.
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import type { Clock, Instant } from "@acharapakha/factory-contracts/kernel";
 import {
   type CredentialProbeState,
@@ -63,27 +62,27 @@ test("scenario quota-failover across run, turn, fence, logical_turn and nextProf
     { tag: "executing", turn: T1, fence: F1, batchId: "b-a" },
     { type: "adapter_turn_limit" },
   ).state;
-  assert.equal(turnA.tag, "limit_hit");
+  expect(turnA.tag).toBe("limit_hit");
   turnA = accept(turnExecutionTransition, turnA, { type: "policy_failover_next_profile" }).state;
-  assert.equal(turnA.tag, "failover_handoff");
+  expect(turnA.tag).toBe("failover_handoff");
 
   let runA = accept(
     runTransition,
     { tag: "in_turn", runId: RUN, turn: T1, attachActive: false },
     { type: "turn_limit" },
   ).state;
-  assert.equal(runA.tag, "suspended");
+  expect(runA.tag).toBe("suspended");
   runA = accept(runTransition, runA, { type: "failover_decided" }).state;
-  assert.equal(runA.tag, "superseded");
+  expect(runA.tag).toBe("superseded");
 
   const fenceA = accept(runFenceTransition, { tag: "live", fence: F1 }, { type: "successor_created" }).state;
-  assert.equal(fenceA.tag, "terminal");
+  expect(fenceA.tag).toBe("terminal");
   const ltA = accept(
     logicalTurnTransition,
     { tag: "reserved", turn: T1, fence: F1 },
     { type: "failover_fresh_session" },
   ).state;
-  assert.equal(ltA.tag, "abandoned");
+  expect(ltA.tag).toBe("abandoned");
 
   const selection = nextProfile({
     binding: { chain: ["claude-deep", "codex-deep"] },
@@ -111,8 +110,7 @@ test("scenario quota-failover across run, turn, fence, logical_turn and nextProf
     },
     clock: clockAt("2026-12-22T10:05:00.000Z"),
   });
-  assert.equal(
-    selection.ok && selection.value.choice.variant === "selected" ? selection.value.choice.profileId : "",
+  expect(selection.ok && selection.value.choice.variant === "selected" ? selection.value.choice.profileId : "").toBe(
     "codex-deep",
   );
 
@@ -127,7 +125,7 @@ test("scenario quota-failover across run, turn, fence, logical_turn and nextProf
     ownerInput: false,
   }).state;
   runB = accept(runTransition, runB, { type: "turn_reserved", turn: t2 }).state;
-  assert.equal(runB.tag, "in_turn");
+  expect(runB.tag).toBe("in_turn");
 
   let turnB = accept(
     turnExecutionTransition,
@@ -137,16 +135,16 @@ test("scenario quota-failover across run, turn, fence, logical_turn and nextProf
   turnB = accept(turnExecutionTransition, turnB, { type: "adapter_turn_started" }).state;
   turnB = accept(turnExecutionTransition, turnB, { type: "adapter_turn_completed" }).state;
   turnB = accept(turnExecutionTransition, turnB, { type: "turn_committed", outcome: "continue" }).state;
-  assert.equal(turnB.tag, "idle_handoff");
+  expect(turnB.tag).toBe("idle_handoff");
 
   const ltB = accept(
     logicalTurnTransition,
     { tag: "reserved", turn: t2, fence: fB },
     { type: "commit", fence: fB, current: { tag: "live", fence: fB }, digest: digest("b") },
   ).state;
-  assert.equal(ltB.tag, "committed");
+  expect(ltB.tag).toBe("committed");
   runB = accept(runTransition, runB, { type: "turn_committed", outcome: "continue" }).state;
-  assert.equal(runB.tag, "idle");
+  expect(runB.tag).toBe("idle");
 });
 
 // Why: rate-limit-then-outage: burst -> rate_limited -> sustained_errors -> down withdraws provider A so runs fail
@@ -163,7 +161,7 @@ test("scenario rate-limit-then-outage across provider_health, run, turn_executio
     probe: "isolated",
     probeGeneration: 1,
   }).state;
-  assert.equal(ph.tag, "healthy");
+  expect(ph.tag).toBe("healthy");
 
   ph = accept(providerHealthTransition, ph, {
     type: "limit_burst",
@@ -171,9 +169,9 @@ test("scenario rate-limit-then-outage across provider_health, run, turn_executio
     windowId: "account/5h",
     windowGeneration: 1,
   }).state;
-  assert.equal(ph.tag, "rate_limited");
+  expect(ph.tag).toBe("rate_limited");
   ph = accept(providerHealthTransition, ph, { type: "sustained_errors", ...incident }).state;
-  assert.equal(ph.tag, "down");
+  expect(ph.tag).toBe("down");
 
   let run1 = accept(
     runTransition,
@@ -181,7 +179,7 @@ test("scenario rate-limit-then-outage across provider_health, run, turn_executio
     { type: "turn_limit" },
   ).state;
   run1 = accept(runTransition, run1, { type: "failover_decided" }).state;
-  assert.equal(run1.tag, "superseded");
+  expect(run1.tag).toBe("superseded");
 
   const f2 = fence("r2", "att1", 1);
   let turn2 = accept(
@@ -189,21 +187,21 @@ test("scenario rate-limit-then-outage across provider_health, run, turn_executio
     { tag: "executing", turn: turn(2), fence: f2, batchId: "b2" },
     { type: "adapter_error" },
   ).state;
-  assert.equal(turn2.tag, "recovering_handoff");
+  expect(turn2.tag).toBe("recovering_handoff");
   let run2 = accept(
     runTransition,
     { tag: "in_turn", runId: f2.runId, turn: turn(2), attachActive: false },
     { type: "turn_lost" },
   ).state;
-  assert.equal(run2.tag, "recovering");
+  expect(run2.tag).toBe("recovering");
   turn2 = accept(turnExecutionTransition, turn2, { type: "provider_down" }).state;
-  assert.equal(turn2.tag, "failover_handoff");
+  expect(turn2.tag).toBe("failover_handoff");
   run2 = accept(runTransition, run2, { type: "failover_decided" }).state;
-  assert.equal(run2.tag, "superseded");
+  expect(run2.tag).toBe("superseded");
 
   // During recovering (before ramp_passed), provider A is still excluded from ordinary selection; B is selected even when busy.
   ph = accept(providerHealthTransition, ph, { type: "probe_succeeded", ...incident, recoveryAttempt: 1 }).state;
-  assert.equal(ph.tag, "recovering");
+  expect(ph.tag).toBe("recovering");
   const duringRamp = nextProfile({
     binding: { chain: ["claude-deep", "codex-deep"] },
     profiles: PROFILES,
@@ -213,14 +211,13 @@ test("scenario rate-limit-then-outage across provider_health, run, turn_executio
     },
     clock: clockAt("2026-12-22T10:10:00.000Z"),
   });
-  assert.equal(
-    duringRamp.ok && duringRamp.value.choice.variant === "selected" ? duringRamp.value.choice.profileId : "",
+  expect(duringRamp.ok && duringRamp.value.choice.variant === "selected" ? duringRamp.value.choice.profileId : "").toBe(
     "codex-deep",
   );
 
   // After ramp_passed clears the outage, the open rate limit still holds until window_reset.
   ph = accept(providerHealthTransition, ph, { type: "ramp_passed", ...incident, recoveryAttempt: 1 }).state;
-  assert.equal(ph.tag, "rate_limited");
+  expect(ph.tag).toBe("rate_limited");
   const whileStillLimited = nextProfile({
     binding: { chain: ["claude-deep", "codex-deep"] },
     profiles: PROFILES,
@@ -230,12 +227,11 @@ test("scenario rate-limit-then-outage across provider_health, run, turn_executio
     },
     clock: clockAt("2026-12-22T10:12:00.000Z"),
   });
-  assert.equal(
+  expect(
     whileStillLimited.ok && whileStillLimited.value.choice.variant === "selected"
       ? whileStillLimited.value.choice.profileId
       : "",
-    "codex-deep",
-  );
+  ).toBe("codex-deep");
 
   // Only after window_reset clears the open limit does provider A return to healthy and become selectable again.
   ph = accept(providerHealthTransition, ph, {
@@ -244,7 +240,7 @@ test("scenario rate-limit-then-outage across provider_health, run, turn_executio
     windowId: "account/5h",
     windowGeneration: 1,
   }).state;
-  assert.equal(ph.tag, "healthy");
+  expect(ph.tag).toBe("healthy");
   const afterReset = nextProfile({
     binding: { chain: ["claude-deep", "codex-deep"] },
     profiles: PROFILES,
@@ -254,8 +250,7 @@ test("scenario rate-limit-then-outage across provider_health, run, turn_executio
     },
     clock: clockAt("2026-12-22T10:15:00.000Z"),
   });
-  assert.equal(
-    afterReset.ok && afterReset.value.choice.variant === "selected" ? afterReset.value.choice.profileId : "",
+  expect(afterReset.ok && afterReset.value.choice.variant === "selected" ? afterReset.value.choice.profileId : "").toBe(
     "claude-deep",
   );
 });
@@ -286,11 +281,11 @@ test("scenario cli-update-breaks-failover across provider_health, credential_pro
     errorClass: "adapter_incompatible",
     submissionPhase: "submitted",
   });
-  assert.equal(errReport.healthEvent, "cli_changed_self_test_failed");
-  assert.equal(errReport.failoverCause, "adapter_incompatible");
+  expect(errReport.healthEvent).toBe("cli_changed_self_test_failed");
+  expect(errReport.failoverCause).toBe("adapter_incompatible");
 
   ph = accept(providerHealthTransition, ph, { type: "cli_changed_self_test_failed", ...first, ...incident }).state;
-  assert.equal(ph.tag, "degraded_incompatible");
+  expect(ph.tag).toBe("degraded_incompatible");
 
   let turnState = accept(
     turnExecutionTransition,
@@ -298,20 +293,20 @@ test("scenario cli-update-breaks-failover across provider_health, credential_pro
     { type: errReport.turnEvents[0] },
   ).state;
   const second = errReport.turnEvents[1];
-  if (second === undefined) assert.fail("expected second executing event");
+  if (second === undefined) expect.unreachable("expected second executing event");
   turnState = accept(turnExecutionTransition, turnState, { type: second }).state;
-  assert.equal(turnState.tag, "recovering_handoff");
+  expect(turnState.tag).toBe("recovering_handoff");
 
   let runState = accept(
     runTransition,
     { tag: "in_turn", runId: RUN, turn: T1, attachActive: false },
     { type: "turn_lost" },
   ).state;
-  assert.equal(runState.tag, "recovering");
+  expect(runState.tag).toBe("recovering");
   turnState = accept(turnExecutionTransition, turnState, { type: "adapter_incompatible" }).state;
-  assert.equal(turnState.tag, "failover_handoff");
+  expect(turnState.tag).toBe("failover_handoff");
   runState = accept(runTransition, runState, { type: "failover_decided" }).state;
-  assert.equal(runState.tag, "superseded");
+  expect(runState.tag).toBe("superseded");
 
   // Promoted fix on a new tuple resets probe evidence to unprobed -> health stays unverified until probed!
   ph = accept(providerHealthTransition, ph, { type: "adapter_registered", ...secondImage, probeGeneration: 2 }).state;
@@ -321,8 +316,8 @@ test("scenario cli-update-breaks-failover across provider_health, credential_pro
     ...incident,
   }).state;
   cp = accept(credentialProbeTransition, cp, { type: "material_change", tuple: TUPLE_2 }).state;
-  assert.equal(ph.tag, "unverified");
-  assert.equal(cp.tag, "unprobed");
+  expect(ph.tag).toBe("unverified");
+  expect(cp.tag).toBe("unprobed");
 
   const whileUnprobed = nextProfile({
     binding: { chain: ["claude-deep", "codex-deep"] },
@@ -337,10 +332,9 @@ test("scenario cli-update-breaks-failover across provider_health, credential_pro
     },
     clock: clockAt("2026-12-22T11:00:00.000Z"),
   });
-  assert.equal(
+  expect(
     whileUnprobed.ok && whileUnprobed.value.choice.variant === "selected" ? whileUnprobed.value.choice.profileId : "",
-    "codex-deep",
-  );
+  ).toBe("codex-deep");
 
   // Only once the probe runs and reaches isolated for TUPLE_2 does health become healthy and claude-deep become selectable again.
   cp = accept(credentialProbeTransition, cp, { type: "probe_started", tuple: TUPLE_2 }).state;
@@ -350,14 +344,14 @@ test("scenario cli-update-breaks-failover across provider_health, credential_pro
     probeGeneration: 2,
     evidenceRef: "ev-2",
   }).state;
-  assert.equal(cp.tag, "isolated");
+  expect(cp.tag).toBe("isolated");
   ph = accept(providerHealthTransition, ph, {
     type: "cred_probe_passed",
     ...secondImage,
     probe: "isolated",
     probeGeneration: 2,
   }).state;
-  assert.equal(ph.tag, "healthy");
+  expect(ph.tag).toBe("healthy");
 
   const onceProbed = nextProfile({
     binding: { chain: ["claude-deep", "codex-deep"] },
@@ -372,8 +366,7 @@ test("scenario cli-update-breaks-failover across provider_health, credential_pro
     },
     clock: clockAt("2026-12-22T11:01:00.000Z"),
   });
-  assert.equal(
-    onceProbed.ok && onceProbed.value.choice.variant === "selected" ? onceProbed.value.choice.profileId : "",
+  expect(onceProbed.ok && onceProbed.value.choice.variant === "selected" ? onceProbed.value.choice.profileId : "").toBe(
     "claude-deep",
   );
 });

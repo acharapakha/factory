@@ -1,7 +1,7 @@
 // Runs WorkItemWorkflow on a time-skipping server with contract-checked fakes. `finish` checks and replays
 // every run of the item, so each test proves that beside its own point.
 
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
@@ -154,7 +154,7 @@ export function shippedType(file: "ticket-first" | "ticket-with-review" | "resea
   );
   const read = parse(readFileSync(url, "utf8"));
   const entry: unknown = file === "bug" ? { ...shippedType("research").entry, ...read } : read;
-  assert.ok(validateWorkTypePackEntry(entry));
+  if (!validateWorkTypePackEntry(entry)) expect.unreachable();
   const stagePlans: Record<string, StagePlan> = Object.fromEntries(
     entry.stageBindings.map(({ stageId, gates }) => [
       stageId,
@@ -329,7 +329,7 @@ export function healthy(): Fakes {
       ),
     }),
     "approval.request.v1": async (request) => {
-      assert.ok(request.variant === "open");
+      if (!(request.variant === "open")) expect.unreachable();
       const { approvalId, scopeDigest } = request.approvalScope;
       return { approvalId, scopeDigest, state: "pending" };
     },
@@ -417,7 +417,7 @@ export class Lab {
   async replayWithDefinition(item: Item, workDefinition: WorkDefinition) {
     const history = await this.env.client.workflow.getHandle(`wi/${item.itemId}`).fetchHistory();
     const input = history.events?.[0]?.workflowExecutionStartedEventAttributes?.input?.payloads?.[0];
-    assert.ok(input?.data);
+    if (!input?.data) expect.unreachable();
     const start = JSON.parse(Buffer.from(input.data).toString());
     input.data = Buffer.from(JSON.stringify({ ...start, workDefinition }));
     await Worker.runReplayHistory({ workflowBundle: this.#replayed, sinks }, history);
@@ -545,7 +545,7 @@ export class Item {
       if (this.inputs(name).length >= times) return;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    assert.fail(`the item never called ${name} ${times} times`);
+    expect.unreachable(`the item never called ${name} ${times} times`);
   }
 
   /** Waits in real time, so no timer of the workflow fires, until its state is as `ready` says. */
@@ -561,7 +561,7 @@ export class Item {
       if (state !== null && ready(state)) return state;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    assert.fail(`the item never got to: ${what}; ${JSON.stringify(await this.state())}`);
+    expect.unreachable(`the item never got to: ${what}; ${JSON.stringify(await this.state())}`);
   }
 
   signal(name: string, payload: unknown): Promise<void> {
@@ -653,7 +653,7 @@ export class Item {
       if (told && (await this.child(`hs/${stepId}`)) === "COMPLETED") return;
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    assert.fail(`the item never withdrew from ${stepId}`);
+    expect.unreachable(`the item never withdrew from ${stepId}`);
   }
 
   /** How the child ended, or "open". */

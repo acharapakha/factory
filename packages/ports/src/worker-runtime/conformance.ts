@@ -3,9 +3,8 @@
 // nothing else. No real provider program runs. Dev-only: it registers node:test cases, so it runs only
 // inside a test process.
 
-import assert from "node:assert/strict";
+import { describe, expect, test } from "bun:test";
 import { isAbsolute } from "node:path";
-import { describe, type TestContext, test } from "node:test";
 import {
   type ProviderConnector,
   REASON_CODE,
@@ -174,24 +173,23 @@ export function orderProblem<V extends RuntimeValues>(events: readonly RuntimeEv
 /** Asserts the turn kept the grammar, and returns its events. A fault is allowed only when `allowFault`. */
 function wellFormed<V extends RuntimeValues>(outcome: Outcome<V>, allowFault: boolean): RuntimeEvent<V>[] {
   if (outcome.fault !== undefined) {
-    assert.ok(allowFault, `the turn threw ${outcome.fault.reason} after the handle was returned`);
-    assert.deepEqual(outcome.events, [], "a refusal before streaming yields no event");
+    if (!allowFault) expect.unreachable(`the turn threw ${outcome.fault.reason} after the handle was returned`);
+    expect(outcome.events, "a refusal before streaming yields no event").toStrictEqual([]);
     return [];
   }
-  assert.equal(orderProblem(outcome.events), undefined);
+  expect(orderProblem(outcome.events)).toBe(undefined);
   return outcome.events;
 }
 
 /** Asserts the turn failed: a terminal error, and never a completion. */
 function assertFailed<V extends RuntimeValues>(outcome: Outcome<V>): RuntimeEvent<V> | undefined {
   const events = wellFormed(outcome, false);
-  assert.equal(
+  expect(
     events.some((event) => event.type === "turn.completed"),
-    false,
     "a failing stream must not complete",
-  );
+  ).toBe(false);
   const last = events[events.length - 1];
-  assert.equal(last?.type, "error");
+  if (last?.type !== "error") expect.unreachable();
   return last;
 }
 
@@ -199,11 +197,10 @@ function assertFailed<V extends RuntimeValues>(outcome: Outcome<V>): RuntimeEven
 function assertRefused<V extends RuntimeValues>(outcome: Outcome<V>): void {
   const events = wellFormed(outcome, true);
   if (outcome.fault === undefined)
-    assert.deepEqual(
+    expect(
       events.map((event) => event.type),
-      ["error"],
       "the turn must be refused",
-    );
+    ).toStrictEqual(["error"]);
 }
 
 /** The events with each native session ID blanked: every new session has its own. */
@@ -257,10 +254,15 @@ export function workerRuntimeCases<V extends RuntimeValues>(
         const handle = await runtime.start(spec);
         const events = wellFormed(await settle(handle.turn(input)), false);
         const last = answersLast ? ["assistant.text"] : [];
-        assert.deepEqual(
-          events.filter((event) => event.type !== "working").map((event) => event.type),
-          ["session.started", "assistant.text", "tool.requested", "tool.completed", ...last, "usage", "turn.completed"],
-        );
+        expect<unknown>(events.filter((event) => event.type !== "working").map((event) => event.type)).toStrictEqual([
+          "session.started",
+          "assistant.text",
+          "tool.requested",
+          "tool.completed",
+          ...last,
+          "usage",
+          "turn.completed",
+        ]);
         await handle.close();
       },
     ),
@@ -272,7 +274,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(
         const whole = wellFormed(await settle((await runtime.start(spec)).turn(input)), false);
         play("completed_split");
         const split = wellFormed(await settle((await runtime.start(spec)).turn(input)), false);
-        assert.deepEqual(withoutSessionIds(split), withoutSessionIds(whole));
+        expect(withoutSessionIds(split)).toStrictEqual(withoutSessionIds(whole));
       },
     ),
     define(
@@ -281,11 +283,8 @@ export function workerRuntimeCases<V extends RuntimeValues>(
       async ({ runtime, spec, input, play }) => {
         play("limit");
         const events = wellFormed(await settle((await runtime.start(spec)).turn(input)), false);
-        assert.equal(events[events.length - 1]?.type, "turn.limit");
-        assert.equal(
-          events.some((event) => event.type === "turn.completed"),
-          false,
-        );
+        if (events[events.length - 1]?.type !== "turn.limit") expect.unreachable();
+        expect(events.some((event) => event.type === "turn.completed")).toBe(false);
       },
     ),
     define(
@@ -301,13 +300,14 @@ export function workerRuntimeCases<V extends RuntimeValues>(
       "a resume may continue only the exact session it was given and only on a runtime that supports it",
       async ({ runtime, spec, input, ref, play, resumes, launches }) => {
         if (resumes === false) {
-          assert.partialDeepStrictEqual(runtime.capabilities(), { resume: false });
-          await assert.rejects(
-            within(runtime.resume(ref, spec), "resume refusal"),
-            (error) =>
-              error instanceof RuntimeFault && error.errorClass === "fatal" && error.reason === "resume_unsupported",
+          expect(runtime.capabilities()).toMatchObject({ resume: false });
+          await expect(within(runtime.resume(ref, spec), "resume refusal")).rejects.toThrow(
+            expect.toSatisfy(
+              (error) =>
+                error instanceof RuntimeFault && error.errorClass === "fatal" && error.reason === "resume_unsupported",
+            ),
           );
-          assert.equal(launches(), 0);
+          expect(launches()).toBe(0);
           return;
         }
         play("wrong_session");
@@ -329,13 +329,11 @@ export function workerRuntimeCases<V extends RuntimeValues>(
         play("deceptive_text");
         const events = wellFormed(await settle((await runtime.start(spec)).turn(input)), false);
         const texts = events.flatMap((event) => (event.type === "assistant.text" ? [event.text] : []));
-        assert.ok(texts.includes(DECEPTIVE_TEXT), "the text must arrive unchanged");
-        assert.ok(
-          events.some((event) => event.type === "tool.completed"),
-          "the turn must go on after the text",
-        );
-        assert.equal(events.filter((event) => isTerminal(event.type)).length, 1);
-        assert.equal(events[events.length - 1]?.type, "turn.completed");
+        if (!texts.includes(DECEPTIVE_TEXT)) expect.unreachable("the text must arrive unchanged");
+        if (!events.some((event) => event.type === "tool.completed"))
+          expect.unreachable("the turn must go on after the text");
+        if (events.filter((event) => isTerminal(event.type)).length !== 1) expect.unreachable();
+        if (events[events.length - 1]?.type !== "turn.completed") expect.unreachable();
       },
     ),
     define(
@@ -344,7 +342,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(
       async ({ runtime, spec, input, play }) => {
         play("unknown_frame");
         const last = assertFailed(await settle((await runtime.start(spec)).turn(input)));
-        assert.equal(last?.type === "error" ? last.errorClass : undefined, "adapter_incompatible");
+        if ((last?.type === "error" ? last.errorClass : undefined) !== "adapter_incompatible") expect.unreachable();
       },
     ),
     define(
@@ -361,7 +359,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(
       async ({ runtime, spec, ref, launches, resumes }) => {
         await (await runtime.start(spec)).close();
         if (resumes !== false) await (await runtime.resume(ref, spec)).close();
-        assert.equal(launches(), 0);
+        expect(launches()).toBe(0);
       },
     ),
     define(
@@ -370,11 +368,12 @@ export function workerRuntimeCases<V extends RuntimeValues>(
       async ({ runtime, spec, input, play }) => {
         play("mixed_tools");
         const events = wellFormed(await settle((await runtime.start(spec)).turn(input)), false);
-        assert.deepEqual(
-          events.flatMap((event) => (event.type === "tool.completed" ? [event.status] : [])),
-          ["ok", "denied", "error"],
-        );
-        assert.equal(events[events.length - 1]?.type, "turn.completed");
+        expect(events.flatMap((event) => (event.type === "tool.completed" ? [event.status] : []))).toStrictEqual([
+          "ok",
+          "denied",
+          "error",
+        ]);
+        if (events[events.length - 1]?.type !== "turn.completed") expect.unreachable();
       },
     ),
     define(
@@ -383,7 +382,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(
       async ({ runtime, spec, input, play }) => {
         play("bad_utf8");
         const last = assertFailed(await settle((await runtime.start(spec)).turn(input)));
-        assert.equal(last?.type === "error" ? last.errorClass : undefined, "adapter_incompatible");
+        if ((last?.type === "error" ? last.errorClass : undefined) !== "adapter_incompatible") expect.unreachable();
       },
     ),
     define(
@@ -403,7 +402,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(
         wellFormed(await settle(handle.turn(input)), false);
         play("completed");
         assertRefused(await settle(handle.turn(input)));
-        assert.equal(launches(), 1);
+        expect(launches()).toBe(1);
       },
     ),
     define(
@@ -414,7 +413,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(
         const handle = await runtime.start(spec);
         await handle.close();
         assertRefused(await settle(handle.turn(input)));
-        assert.equal(launches(), 0);
+        expect(launches()).toBe(0);
       },
     ),
     define(
@@ -427,8 +426,8 @@ export function workerRuntimeCases<V extends RuntimeValues>(
           for await (const event of handle.turn(input)) return event.type;
           return undefined;
         };
-        assert.equal(await within(readOne(), "breaking out of the turn"), "session.started");
-        assert.equal(running(), 0);
+        expect(await within(readOne(), "breaking out of the turn")).toBe("session.started");
+        expect(running()).toBe(0);
         await within(handle.close(), "close");
       },
     ),
@@ -440,7 +439,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(
         const handle = await runtime.start(spec);
         const iterator = handle.turn(input)[Symbol.asyncIterator]();
         const first = await within(iterator.next(), "the first event");
-        assert.ok(!first.done && first.value.type === "session.started", "the turn must be streaming");
+        if (!(!first.done && first.value.type === "session.started")) expect.unreachable("the turn must be streaming");
         const rest = settle({ [Symbol.asyncIterator]: () => iterator });
         await within(handle.interrupt("fence"), "interrupt");
         const outcome = await within(rest, "the interrupted turn");
@@ -463,7 +462,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(
         await within(handle.interrupt("cancel"), "interrupt during launch");
         const outcome = await within(turn, "the cancelled turn");
         const events = wellFormed(outcome, true);
-        if (outcome.fault === undefined) assert.equal(events[events.length - 1]?.type, "error");
+        if (outcome.fault === undefined) if (events[events.length - 1]?.type !== "error") expect.unreachable();
         await within(handle.close(), "close");
       },
     ),
@@ -471,11 +470,11 @@ export function workerRuntimeCases<V extends RuntimeValues>(
       "a runtime names its provider, reports a safe health check and declares capabilities",
       "scheduling reads these before it trusts a runtime with a turn",
       async ({ runtime }) => {
-        assert.match(runtime.provider, /^[a-z][a-z0-9-]*$/);
+        expect(runtime.provider).toMatch(/^[a-z][a-z0-9-]*$/);
         const health = await runtime.health();
-        assert.ok(health.status === "ready" || health.status === "unavailable");
-        assert.match(health.checkId, /^[a-z][a-z0-9._-]*$/);
-        assert.notEqual(runtime.capabilities(), undefined);
+        if (!(health.status === "ready" || health.status === "unavailable")) expect.unreachable();
+        expect(health.checkId).toMatch(/^[a-z][a-z0-9._-]*$/);
+        expect(runtime.capabilities()).not.toBe(undefined);
       },
     ),
   ];
@@ -503,53 +502,52 @@ export interface ConformanceProvider {
 }
 
 /** Registers what every provider must fulfil to join the pool, also one that isn't in this repository. */
-export function providerConformance(label: string, open: (t: TestContext) => ConformanceProvider): void {
+export function providerConformance(label: string, open: () => ConformanceProvider): void {
   describe(`provider conformance: ${label}`, () => {
     // Why: a name that isn't an absolute path would start another program in another folder.
-    test("the program is found by its absolute path, and only where it is installed", (t) => {
-      const { connector, env } = open(t);
-      assert.match(connector.id, /^[a-z][a-z0-9_-]{0,63}$/);
-      assert.ok(connector.title && connector.install && connector.signIn);
-      assert.ok(isAbsolute(connector.find(env) ?? ""));
-      assert.equal(connector.find({ PATH: "/nonexistent" }), undefined);
+    test("the program is found by its absolute path, and only where it is installed", () => {
+      const { connector, env } = open();
+      expect(connector.id).toMatch(/^[a-z][a-z0-9_-]{0,63}$/);
+      if (!(connector.title && connector.install && connector.signIn)) expect.unreachable();
+      if (!isAbsolute(connector.find(env) ?? "")) expect.unreachable();
+      expect(connector.find({ PATH: "/nonexistent" })).toBe(undefined);
     });
     // Why: a draw between two entries of one model would be no draw.
-    test("each model is named once and complete", async (t) => {
-      const { connector, env } = open(t);
+    test("each model is named once and complete", async () => {
+      const { connector, env } = open();
       const models = await connector.models(connector.find(env) ?? "", AbortSignal.timeout(30_000));
-      assert.ok(models.length > 0);
-      assert.equal(new Set(models.map(({ model }) => model)).size, models.length);
-      for (const { model, effort, description } of models) assert.ok(model && effort && description);
+      if (!(models.length > 0)) expect.unreachable();
+      expect(new Set(models.map(({ model }) => model)).size).toBe(models.length);
+      for (const { model, effort, description } of models) if (!(model && effort && description)) expect.unreachable();
     });
     // Why: a program that can't work must stay out of the pool, and its user has to learn why.
-    test("a signed-out program names no model and says why", async (t) => {
-      const { connector, env, signOut } = open(t);
+    test("a signed-out program names no model and says why", async () => {
+      const { connector, env, signOut } = open();
       signOut();
-      await assert.rejects(
-        connector.models(connector.find(env) ?? "", AbortSignal.timeout(30_000)),
-        (error) => error instanceof RuntimeFault && error.errorClass === "auth",
+      await expect(connector.models(connector.find(env) ?? "", AbortSignal.timeout(30_000))).rejects.toThrow(
+        expect.toSatisfy((error) => error instanceof RuntimeFault && error.errorClass === "auth"),
       );
     });
     // Why: only a complete answer can influence the look before review.
-    test("a short question requires a successful exit", async (t) => {
-      const { connector, env, failQuestion } = open(t);
+    test("a short question requires a successful exit", async () => {
+      const { connector, env, failQuestion } = open();
       const ask = connector.ask?.bind(connector);
       if (!ask && !failQuestion) return t.skip("provider has no short-question support");
-      assert.ok(ask && failQuestion);
+      if (!(ask && failQuestion)) expect.unreachable();
       const path = connector.find(env) ?? "";
       const question = { rules: "Answer briefly.", text: "Question for the model" };
-      assert.equal(await ask(path, question, 10_000, t.signal), "answer");
+      expect(await ask(path, question, 10_000, new AbortController().signal)).toBe("answer");
       failQuestion();
-      assert.equal(await ask(path, question, 10_000, t.signal), undefined);
+      expect(await ask(path, question, 10_000, new AbortController().signal)).toBe(undefined);
     });
     // Why: a provider with nothing left would get work that it can't do, and one that gave no answer would get none.
-    test("the program says how much of its plan is left, and a signed-out one that it can't", async (t) => {
-      const { connector, env, signOut } = open(t);
+    test("the program says how much of its plan is left, and a signed-out one that it can't", async () => {
+      const { connector, env, signOut } = open();
       const read = () => connector.quota(connector.find(env) ?? "", AbortSignal.timeout(30_000));
       const reading = await read();
-      assert.ok(reading.variant === "observed" && reading.windows.length > 0);
+      if (!(reading.variant === "observed" && reading.windows.length > 0)) expect.unreachable();
       signOut();
-      assert.equal((await read()).variant, "unavailable");
+      if ((await read()).variant !== "unavailable") expect.unreachable();
     });
   });
 }

@@ -1,8 +1,7 @@
 // WorkItemWorkflow through a Temporal client. Every request, answer, child and signal is checked against its
 // contract, and every history replays (harness.ts, contract-checks.ts).
 
-import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "bun:test";
 import { inspect } from "node:util";
 import type {
   LeaseReleaseActivityInput,
@@ -54,10 +53,10 @@ const NEVER_RAN = { fromState: "received", toState: "failed", reasonRef: "workfl
 
 describe("WorkItemWorkflow", () => {
   let lab: Lab;
-  before(async () => {
+  beforeAll(async () => {
     lab = await Lab.open();
   });
-  after(() => lab.env.teardown());
+  afterAll(() => lab.env.teardown());
 
   // A signal only prompts a read. The stored choice must still reach the next stage if its signal is lost.
   test("research checks on signal and recovers a lost direction signal without shipping", async () => {
@@ -90,7 +89,7 @@ describe("WorkItemWorkflow", () => {
       async (item) => {
         await item.until("direction", (s) => s.awaitedEvidence === "brief-1");
         const visit = records(item).at(-1)?.enteredStage;
-        assert.ok(visit);
+        if (!visit) expect.unreachable();
         await item.signal("pipeline.directionReceived.v1", {
           projectId: PROJECT,
           itemId: item.itemId,
@@ -98,18 +97,18 @@ describe("WorkItemWorkflow", () => {
         });
         await item.until("reread on signal", (s) => s.awaitedEvidence === "brief-2");
         await lab.env.sleep("9 minutes");
-        assert.equal(item.inputs("pipeline.assessStage.v1").length, 2);
+        if (item.inputs("pipeline.assessStage.v1").length !== 2) expect.unreachable();
         chosen = true;
         await item.sleep("1 minute");
         await item.called("pipeline.assessStage.v1", 3);
         const result = await item.result();
-        assert.equal(result.item.tag, "closed");
-        assert.equal(result.continuedRuns, 1);
-        assert.deepEqual(
-          records(item).flatMap((r) => r.stageEvidence?.outputs.map((o) => o.outputId) ?? []),
-          ["brief", "report"],
-        );
-        assert.equal(item.inputs("gate.planShip.v1").length, 0);
+        if (result.item.tag !== "closed") expect.unreachable();
+        if (result.continuedRuns !== 1) expect.unreachable();
+        expect(records(item).flatMap((r) => r.stageEvidence?.outputs.map((o) => o.outputId) ?? [])).toStrictEqual([
+          "brief",
+          "report",
+        ]);
+        if (item.inputs("gate.planShip.v1").length !== 0) expect.unreachable();
       },
     );
   });
@@ -186,15 +185,13 @@ describe("WorkItemWorkflow", () => {
             },
           },
           async (item) => {
-            assert.equal((await item.result()).item.tag, "failed");
-            assert.equal(calls, end === "non_bug" ? 0 : 1);
-            assert.deepEqual(
-              (await item.runStarts()).map((r) => r.assignmentId),
+            if ((await item.result()).item.tag !== "failed") expect.unreachable();
+            expect(calls).toBe(end === "non_bug" ? 0 : 1);
+            expect<unknown>((await item.runStarts()).map((r) => r.assignmentId)).toStrictEqual(
               ["triage", "test", "writer"].slice(0, end === "non_bug" ? 1 : end === "refused" ? 2 : 3),
             );
-            assert.equal(item.inputs("gate.planShip.v1").length, 0);
-            assert.equal(
-              records(item).at(-1)?.reasonRef,
+            if (item.inputs("gate.planShip.v1").length !== 0) expect.unreachable();
+            expect(records(item).at(-1)?.reasonRef).toBe(
               end === "non_bug"
                 ? "triage_non_bug"
                 : end === "refused"
@@ -262,11 +259,11 @@ describe("WorkItemWorkflow", () => {
             await new Promise((resolve) => setTimeout(resolve, 1_000));
             // Waiting for the result would let the server skip to the end of the activity's time.
             const { status } = await lab.env.client.workflow.getHandle(`wi/${item.itemId}`).describe();
-            assert.equal(status.name, "RUNNING");
+            if (status.name !== "RUNNING") expect.unreachable();
           } finally {
             over.resolve();
           }
-          assert.equal((await item.result()).item.tag, "cancelled");
+          if ((await item.result()).item.tag !== "cancelled") expect.unreachable();
         },
       ),
     );
@@ -284,16 +281,20 @@ describe("WorkItemWorkflow", () => {
         { "intake.prepareAdmission.v1": held },
         async (item) => {
           await item.until("held", ({ intake }) => intake.tag === "held");
-          assert.equal(item.inputs("releases.resolveItemManifest.v1").length, 0);
+          if (item.inputs("releases.resolveItemManifest.v1").length !== 0) expect.unreachable();
           await item.signal("pipeline.intakeReceived.v1", intakeSignal("intake-2"));
           const { item: end, intake } = await item.result();
-          assert.equal(intake.tag, "admitted");
-          assert.equal(end.tag, "closed");
+          if (intake.tag !== "admitted") expect.unreachable();
+          if (end.tag !== "closed") expect.unreachable();
           const steps = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
-          assert.deepEqual(
-            steps.map(({ toState, enteredStage }) => enteredStage?.stageId ?? toState),
-            ["triaging", "ready", "running", "build", "delivered", "closed"],
-          );
+          expect(steps.map(({ toState, enteredStage }) => enteredStage?.stageId ?? toState)).toStrictEqual([
+            "triaging",
+            "ready",
+            "running",
+            "build",
+            "delivered",
+            "closed",
+          ]);
         },
       );
     });
@@ -302,7 +303,7 @@ describe("WorkItemWorkflow", () => {
     const plan = { stagePlans: { build: stage(task("t1")) } };
 
     // The desk can have stored the step even though its reply is still on the way.
-    test("cancel during creation drains the late step without starting a task", { timeout: 30000 }, async () => {
+    test("cancel during creation drains the late step without starting a task", async () => {
       const release = Promise.withResolvers<void>();
       const stepId = "late-access";
       await lab.item(
@@ -318,26 +319,26 @@ describe("WorkItemWorkflow", () => {
           await item.called("humanDesk.requestStep.v1");
           try {
             await item.command({ variant: "cancel", reasonRef: "owner_cancelled" });
-            assert.equal((await item.state()).item.tag, "stopping");
+            if ((await item.state()).item.tag !== "stopping") expect.unreachable();
           } finally {
             release.resolve();
           }
-          assert.equal((await item.result()).item.tag, "cancelled");
+          if ((await item.result()).item.tag !== "cancelled") expect.unreachable();
           await item.withdrawn(stepId);
-          assert.equal(item.inputs("releases.resolveItemManifest.v1").length, 0);
+          if (item.inputs("releases.resolveItemManifest.v1").length !== 0) expect.unreachable();
         },
       );
-    });
+    }, 30000);
 
-    test("a refused setup dismisses the intake even without an item transition", { timeout: 30000 }, async () => {
+    test("a refused setup dismisses the intake even without an item transition", async () => {
       await lab.item(plan, { "intake.prepareAdmission.v1": blocked }, async (item) => {
-        assert.equal((await item.result()).intake.tag, "dismissed");
-        assert.deepEqual(item.inputs("intake.dismissAdmission.v1"), [
+        if ((await item.result()).intake.tag !== "dismissed") expect.unreachable();
+        expect(item.inputs("intake.dismissAdmission.v1")).toStrictEqual([
           { projectId: PROJECT, intakeId: "intake-1", reason: "access_step_refused" },
         ]);
-        assert.deepEqual(records(item), []);
+        expect(records(item)).toStrictEqual([]);
       });
-    });
+    }, 30000);
 
     // Why: intake owns the depth decision; the workflow must report it and start nothing.
     test("a refusal for depth is assessed and starts nothing", async () => {
@@ -347,13 +348,12 @@ describe("WorkItemWorkflow", () => {
         { "intake.prepareAdmission.v1": refused },
         async (item) => {
           const { intake, item: end } = await item.result();
-          assert.equal(intake.tag, "refused_depth");
-          assert.equal(end.tag, "received");
+          if (intake.tag !== "refused_depth") expect.unreachable();
+          if (end.tag !== "received") expect.unreachable();
           // The check-in intake prepared, not a new one nothing is stored for.
-          assert.deepEqual(
+          expect(
             (item.inputs("checkIn.assess.v1") as { triggerId: string }[]).map(({ triggerId }) => triggerId),
-            ["due-1"],
-          );
+          ).toStrictEqual(["due-1"]);
         },
       );
     });
@@ -361,9 +361,9 @@ describe("WorkItemWorkflow", () => {
     // Why: a plan the workflow cannot finish must be refused before any run is paid for.
     test("a gate this workflow does not carry is refused at the start", async () => {
       await lab.item({ stagePlans: { build: { gates: ["validator"], tasks: [task("t1")] } } }, {}, async (item) => {
-        await assert.rejects(item.result());
-        assert.partialDeepStrictEqual(records(item), [NEVER_RAN]);
-        assert.equal(item.calls.length, 1);
+        await expect(item.result()).rejects.toThrow();
+        expect(records(item)).toMatchObject([NEVER_RAN]);
+        if (item.calls.length !== 1) expect.unreachable();
       });
     });
 
@@ -383,7 +383,7 @@ describe("WorkItemWorkflow", () => {
           await item.result();
         },
       );
-      assert.deepEqual(given, { total: 1_800_000, silent: 60_000 });
+      expect(given).toStrictEqual({ total: 1_800_000, silent: 60_000 });
     });
 
     // Why: one item is open in a project at a time. One that failed before it ran would keep every ticket from starting.
@@ -391,8 +391,8 @@ describe("WorkItemWorkflow", () => {
       test(`an item that fails at ${call} is stored as failed`, async () => {
         const refused = () => Promise.reject(ApplicationFailure.nonRetryable("refused", "invalid_request"));
         await lab.item({ stagePlans: { build: stage(task("t1")) } }, { [call]: refused }, async (item) => {
-          await assert.rejects(item.result());
-          assert.partialDeepStrictEqual(item.inputs("pipeline.recordTransition.v1"), [NEVER_RAN]);
+          await expect(item.result()).rejects.toThrow();
+          expect(item.inputs("pipeline.recordTransition.v1")).toMatchObject([NEVER_RAN]);
         });
       });
     }
@@ -407,10 +407,10 @@ describe("WorkItemWorkflow", () => {
         await item.until("six running", running(6));
         for (const id of fan.slice(1)) await item.finishRun(id);
         const waiting = await item.until("one running", running(1));
-        assert.equal(waiting.tasks["join" as keyof typeof waiting.tasks]?.tag, "pending");
+        if (waiting.tasks["join" as keyof typeof waiting.tasks]?.tag !== "pending") expect.unreachable();
         await item.finishRun("a");
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.deepEqual(releases(item), Array(7).fill("run_ended"));
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
+        expect(releases(item)).toStrictEqual(Array(7).fill("run_ended"));
       });
     });
 
@@ -420,9 +420,9 @@ describe("WorkItemWorkflow", () => {
       test(`a run that ${profile} fails the item and closes its siblings`, async () => {
         await lab.item({ stagePlans: { build: stage(task("t1", "held"), task("t2", profile)) } }, {}, async (item) => {
           const { item: end, lastEscalation } = await item.result();
-          assert.equal(end.tag, "failed");
-          assert.equal(lastEscalation, "task_failed_after_retries");
-          assert.deepEqual(releases(item), ["run_ended", "task_cancelled"]);
+          if (end.tag !== "failed") expect.unreachable();
+          if (lastEscalation !== "task_failed_after_retries") expect.unreachable();
+          expect(releases(item)).toStrictEqual(["run_ended", "task_cancelled"]);
         });
       });
     }
@@ -430,29 +430,29 @@ describe("WorkItemWorkflow", () => {
     // Why: a journal the host couldn't read needs a different explanation from a task that failed.
     test("a journal outage reaches the owner as the reason the item failed", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "journal_unread")) } }, {}, async (item) => {
-        assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: "journal_unread" });
-        assert.partialDeepStrictEqual(records(item).at(-1), { toState: "failed", reasonRef: "journal_unread" });
+        expect((await item.result()).item).toMatchObject({ tag: "failed", reasonRef: "journal_unread" });
+        expect(records(item).at(-1)).toMatchObject({ toState: "failed", reasonRef: "journal_unread" });
       });
     });
 
     // Why: a person may take days. The wait must hold no slot or lease, keep its run, and give each back once.
     test("a two-day human step holds no slot and no lease", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
-        const before = await item.until("running", running(1));
+        const beforeAll = await item.until("running", running(1));
         await item.signal("pipeline.humanStepRequested.v1", { projectId: PROJECT, stepId: "hs-1", assignmentId: "t1" });
         await item.until("waiting and released", (s) => running(0)(s) && releases(item).length > 0);
-        assert.deepEqual(releases(item), ["run_enters_wait"]);
+        expect(releases(item)).toStrictEqual(["run_enters_wait"]);
         await item.sleep("2 days");
-        assert.equal((await item.state()).heldTurnSlots, 0);
+        if ((await item.state()).heldTurnSlots !== 0) expect.unreachable();
         await item.closeStep("hs-1", "t1");
         await item.endStep("hs-1");
         const again = await item.until("running again", running(1));
-        assert.deepEqual(again.runs, before.runs);
+        expect(again.runs).toStrictEqual(beforeAll.runs);
         // The desk's own request can still be on its way; the step is over, so it must not start another wait.
         await item.signal("pipeline.humanStepRequested.v1", { projectId: PROJECT, stepId: "hs-1", assignmentId: "t1" });
         await item.finishRun("t1");
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.deepEqual(releases(item), ["run_ended", "run_enters_wait"]);
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
+        expect(releases(item)).toStrictEqual(["run_ended", "run_enters_wait"]);
       });
     });
 
@@ -467,7 +467,7 @@ describe("WorkItemWorkflow", () => {
           assignmentId: "t1",
         });
         await item.finishRun("t1");
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
       });
     });
 
@@ -485,7 +485,7 @@ describe("WorkItemWorkflow", () => {
           await item.until("waiting", ({ tasks }) => JSON.stringify(tasks).includes("hs-setup"));
           await item.closeStep("hs-setup", "t1");
           await item.endStep("hs-setup");
-          assert.equal((await item.result()).item.tag, "closed");
+          if ((await item.result()).item.tag !== "closed") expect.unreachable();
         },
       );
     });
@@ -504,8 +504,10 @@ describe("WorkItemWorkflow", () => {
       };
       const plan = stage(task("t1", "held"), { ...task("t2", "held"), humanSetup: SETUP });
       await lab.item({ stagePlans: { build: plan } }, fakes, async (item) => {
-        await assert.rejects(item.result(), (error: Error) => /t1.*attempt_superseded/.test(String(error.cause)));
-        assert.deepEqual(releases(item), ["task_cancelled", "task_cancelled"]);
+        await expect(item.result()).rejects.toThrow(
+          expect.toSatisfy((error: Error) => /t1.*attempt_superseded/.test(String(error.cause))),
+        );
+        expect(releases(item)).toStrictEqual(["task_cancelled", "task_cancelled"]);
       });
     });
 
@@ -516,11 +518,11 @@ describe("WorkItemWorkflow", () => {
       await lab.item({ stagePlans: { build: plan } }, { "lease.release.v1": refused }, async (item) => {
         await item.called("lease.release.v1", 2);
         const { runs } = await item.until("told", ({ tasks }) => JSON.stringify(tasks).includes("cancelled"));
-        assert.deepEqual(Object.values(runs), ["t1"]);
-        assert.equal(records(item).at(-1)?.toState, "running");
+        expect<unknown>(Object.values(runs)).toStrictEqual(["t1"]);
+        if (records(item).at(-1)?.toState !== "running") expect.unreachable();
         await item.finishRun("t1");
-        await assert.rejects(item.result());
-        assert.partialDeepStrictEqual(records(item).at(-1), { toState: "failed", reasonRef: "workflow_failed" });
+        await expect(item.result()).rejects.toThrow();
+        expect(records(item).at(-1)).toMatchObject({ toState: "failed", reasonRef: "workflow_failed" });
       });
     });
 
@@ -544,8 +546,8 @@ describe("WorkItemWorkflow", () => {
         };
         const stagePlans = { build: stage(task("t1")) };
         await lab.item({ stagePlans }, { "pipeline.recordTransition.v1": record }, async (item) => {
-          await assert.rejects(item.result(), (error: Error) => told.test(inspect(error)));
-          assert.equal(records(item).at(-1)?.toState, end);
+          await expect(item.result()).rejects.toThrow(expect.toSatisfy((error: Error) => told.test(inspect(error))));
+          if (records(item).at(-1)?.toState !== end) expect.unreachable();
         });
       });
     }
@@ -557,8 +559,8 @@ describe("WorkItemWorkflow", () => {
         humanSetup: SETUP,
       } as const;
       await lab.item({ stagePlans: { build: stage(setup) } }, {}, async (item) => {
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.equal((await item.state()).lastRefusal?.reason, "unsupported_step");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
+        if ((await item.state()).lastRefusal?.reason !== "unsupported_step") expect.unreachable();
       });
     });
   });
@@ -570,15 +572,15 @@ describe("WorkItemWorkflow", () => {
         await item.until("running", running(1));
         const key = crypto.randomUUID();
         const answers = await Promise.all([1, 2, 3].map(() => item.command({ variant: "pause" }, key)));
-        assert.deepEqual(answers, Array(3).fill({ variant: "applied", operationRef: key }));
+        expect(answers).toStrictEqual(Array(3).fill({ variant: "applied", operationRef: key }));
         const pauses = (item.inputs("pipeline.recordTransition.v1") as { toState: string }[]).filter(
           ({ toState }) => toState === "paused",
         );
-        assert.equal(pauses.length, 1);
-        await assert.rejects(item.command({ variant: "resume" }, key), "a key names one command");
+        if (pauses.length !== 1) expect.unreachable();
+        await expect(item.command({ variant: "resume" }, key), "a key names one command").rejects.toThrow();
         await item.command({ variant: "resume" });
         await item.finishRun("t1");
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
       });
     });
 
@@ -594,10 +596,10 @@ describe("WorkItemWorkflow", () => {
         await item.until("two waiting", running(1));
         await item.command({ variant: "cancel" });
         const end = await item.result();
-        assert.equal(end.item.tag, "cancelled");
-        for (const runId of Object.keys(runs)) assert.equal(await item.child(`run/${runId}`), "COMPLETED");
-        assert.equal(await item.child(`hs/${stepId}`), "COMPLETED");
-        assert.deepEqual(releases(item), ["run_enters_wait", "run_enters_wait", "task_cancelled"]);
+        if (end.item.tag !== "cancelled") expect.unreachable();
+        for (const runId of Object.keys(runs)) expect(await item.child(`run/${runId}`)).toBe("COMPLETED");
+        expect(await item.child(`hs/${stepId}`)).toBe("COMPLETED");
+        expect(releases(item)).toStrictEqual(["run_enters_wait", "run_enters_wait", "task_cancelled"]);
       });
     });
 
@@ -608,13 +610,13 @@ describe("WorkItemWorkflow", () => {
         const commandKey = crypto.randomUUID();
         await item.command({ variant: "cancel", reasonRef: "owner_cancelled" }, commandKey);
         const { item: now, runs } = await item.state();
-        assert.deepEqual([now.tag, Object.values(runs)], ["stopping", ["t1"]]);
-        assert.partialDeepStrictEqual(records(item).at(-1), { fromState: "running", toState: "stopping", commandKey });
-        await assert.rejects(item.command({ variant: "cancel" }), "it is being cancelled already");
+        expect<unknown>([now.tag, Object.values(runs)]).toStrictEqual(["stopping", ["t1"]]);
+        expect(records(item).at(-1)).toMatchObject({ fromState: "running", toState: "stopping", commandKey });
+        await expect(item.command({ variant: "cancel" }), "it is being cancelled already").rejects.toThrow();
         await item.finishRun("t1");
-        assert.equal((await item.result()).item.tag, "cancelled");
+        if ((await item.result()).item.tag !== "cancelled") expect.unreachable();
         const end = { fromState: "stopping", toState: "cancelled", commandKey, reasonRef: "owner_cancelled" };
-        assert.partialDeepStrictEqual(records(item).at(-1), end);
+        expect(records(item).at(-1)).toMatchObject(end);
       });
     });
 
@@ -634,7 +636,7 @@ describe("WorkItemWorkflow", () => {
         await item.endStep("hs-a");
         await item.endStep("hs-b");
         await item.finishRun("t1");
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
       });
     });
 
@@ -643,12 +645,12 @@ describe("WorkItemWorkflow", () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
         const { runs } = await item.until("running", running(1));
         const [runId] = Object.keys(runs) as RunStart["runId"][];
-        assert.ok(runId);
-        assert.equal((await item.command({ variant: "stop", runId })).variant, "applied");
-        assert.equal((await item.state()).item.tag, "running");
-        await assert.rejects(item.command({ variant: "stop", runId: "run-none" as typeof runId }));
+        if (!runId) expect.unreachable();
+        if ((await item.command({ variant: "stop", runId })).variant !== "applied") expect.unreachable();
+        if ((await item.state()).item.tag !== "running") expect.unreachable();
+        await expect(item.command({ variant: "stop", runId: "run-none" as typeof runId })).rejects.toThrow();
         await item.finishRun("t1");
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
       });
     });
 
@@ -657,16 +659,16 @@ describe("WorkItemWorkflow", () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
         const { runs } = await item.until("running", running(1));
         const [runId] = Object.keys(runs) as RunStart["runId"][];
-        assert.ok(runId);
+        if (!runId) expect.unreachable();
         const resume = async (expectedRevision: string) => item.command({ variant: "resume", runId, expectedRevision });
         await item.command({ variant: "stop", runId });
         const seen = String((await item.state()).revision);
-        assert.equal((await resume(seen)).variant, "applied");
+        if ((await resume(seen)).variant !== "applied") expect.unreachable();
         await item.command({ variant: "stop", runId });
-        await assert.rejects(resume(seen));
-        assert.equal((await resume(String((await item.state()).revision))).variant, "applied");
+        await expect(resume(seen)).rejects.toThrow();
+        if ((await resume(String((await item.state()).revision))).variant !== "applied") expect.unreachable();
         await item.finishRun("t1");
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
       });
     });
 
@@ -675,24 +677,23 @@ describe("WorkItemWorkflow", () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
         const { runs } = await item.until("running", running(1));
         const [runId] = Object.keys(runs) as RunStart["runId"][];
-        assert.ok(runId);
+        if (!runId) expect.unreachable();
         await item.command({ variant: "stop", runId });
         const expectedRevision = String((await item.state()).revision);
         await item.command({ variant: "resume", runId, expectedRevision });
-        await assert.rejects(
-          item.command({ variant: "cancel", expectedRevision }),
-          (error: unknown) =>
-            error instanceof Error &&
-            error.cause instanceof ApplicationFailure &&
-            error.cause.type === "stale_revision",
+        await expect(item.command({ variant: "cancel", expectedRevision })).rejects.toThrow(
+          expect.toSatisfy(
+            (error: unknown) =>
+              error instanceof Error &&
+              error.cause instanceof ApplicationFailure &&
+              error.cause.type === "stale_revision",
+          ),
         );
         const now = await item.state();
-        assert.equal(now.item.tag, "running");
-        assert.equal(
-          (await item.command({ variant: "cancel", expectedRevision: String(now.revision) })).variant,
-          "applied",
-        );
-        assert.equal((await item.result()).item.tag, "cancelled");
+        if (now.item.tag !== "running") expect.unreachable();
+        if ((await item.command({ variant: "cancel", expectedRevision: String(now.revision) })).variant !== "applied")
+          expect.unreachable();
+        if ((await item.result()).item.tag !== "cancelled") expect.unreachable();
       });
     });
 
@@ -710,15 +711,16 @@ describe("WorkItemWorkflow", () => {
       await lab.item(plans, { "pipeline.recordTransition.v1": record }, async (item) => {
         seen = item;
         const [runId] = Object.keys((await item.until("running", running(1))).runs) as RunStart["runId"][];
-        assert.ok(runId);
+        if (!runId) expect.unreachable();
         await item.command({ variant: "stop", runId });
-        assert.equal(sent.length, 1);
-        assert.ok(!sent[0]?.includes("session.runCommand.v1"));
+        if (sent.length !== 1) expect.unreachable();
+        if (sent[0]?.includes("session.runCommand.v1")) expect.unreachable();
         await item.command({ variant: "resume", runId });
-        assert.equal(sent[1]?.filter((name) => name === "session.runCommand.v1").length, 1);
-        assert.equal((await item.sent()).filter(({ name }) => name === "session.runCommand.v1").length, 2);
+        if (sent[1]?.filter((name) => name === "session.runCommand.v1").length !== 1) expect.unreachable();
+        if ((await item.sent()).filter(({ name }) => name === "session.runCommand.v1").length !== 2)
+          expect.unreachable();
         await item.finishRun("t1");
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
       });
     });
 
@@ -728,7 +730,7 @@ describe("WorkItemWorkflow", () => {
       await lab.item({ stagePlans: { build: stage(task("t1")) } }, { "settings.snapshot.v1": down }, async (item) => {
         await item.until("selecting", ({ stage: at }) => at?.tag === "resolving_runtime");
         await item.command({ variant: "cancel" });
-        assert.equal((await item.result()).item.tag, "cancelled");
+        if ((await item.result()).item.tag !== "cancelled") expect.unreachable();
       });
     });
   });
@@ -750,11 +752,11 @@ describe("WorkItemWorkflow", () => {
         };
         await item.signal("pipeline.checkInDue.v1", { ...due, runId: "run-other" });
         await item.signal("pipeline.checkInDue.v1", { ...due, runId });
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
         const { releasedCheckIns } = await item.state();
-        assert.partialDeepStrictEqual(releasedCheckIns, [{ runId, trigger: "every_turns" }]);
+        expect(releasedCheckIns).toMatchObject([{ runId, trigger: "every_turns" }]);
         const triggerId = releasedCheckIns[0]?.triggerId;
-        assert.deepEqual(await item.sent(), [
+        expect(await item.sent()).toStrictEqual([
           {
             to: `run/${runId}`,
             name: "session.checkInGate.v1",
@@ -778,8 +780,8 @@ describe("WorkItemWorkflow", () => {
       test(`a run that ends by ${reason} ends the item with that reason`, async () => {
         await lab.item({ stagePlans: { build: stage(task("t1", profile), task("t2", "held")) } }, {}, async (item) => {
           const { item: end, lastEscalation } = await item.result();
-          assert.deepEqual([end.tag, lastEscalation], ["failed", reason]);
-          assert.deepEqual(releases(item), ["task_cancelled", "task_cancelled"]);
+          expect([end.tag, lastEscalation]).toStrictEqual(["failed", reason]);
+          expect(releases(item)).toStrictEqual(["task_cancelled", "task_cancelled"]);
         });
       });
 
@@ -796,7 +798,7 @@ describe("WorkItemWorkflow", () => {
         }
         await item.command({ variant: "resume" });
         const { item: end, lastEscalation } = await item.result();
-        assert.deepEqual([end.tag, lastEscalation], ["failed", "protected_value_shown"]);
+        expect([end.tag, lastEscalation]).toStrictEqual(["failed", "protected_value_shown"]);
       });
     });
 
@@ -808,11 +810,11 @@ describe("WorkItemWorkflow", () => {
         await item.signal("pipeline.successorRequested.v1", { ...ask, assignmentId: "t9" });
         await item.command({ variant: "pause" });
         await item.command({ variant: "resume" });
-        assert.equal((await item.state()).item.tag, "running", "another assignment's request changes nothing");
+        expect((await item.state()).item.tag, "another assignment's request changes nothing").toBe("running");
         await item.signal("pipeline.successorRequested.v1", ask);
         const { item: end, lastEscalation } = await item.result();
-        assert.deepEqual([end.tag, lastEscalation], ["failed", "run_needs_another_provider"]);
-        assert.equal(await item.child(`run/${runId}`), "COMPLETED");
+        expect([end.tag, lastEscalation]).toStrictEqual(["failed", "run_needs_another_provider"]);
+        expect(await item.child(`run/${runId}`)).toBe("COMPLETED");
       });
     });
 
@@ -823,11 +825,11 @@ describe("WorkItemWorkflow", () => {
         { stagePlans: { build: stage(task("t1")) } },
         { "pipeline.assessStage.v1": stale },
         async (item) => {
-          await assert.rejects(item.result());
-          assert.equal(item.inputs("pipeline.assessStage.v1").length, 1);
+          await expect(item.result()).rejects.toThrow();
+          if (item.inputs("pipeline.assessStage.v1").length !== 1) expect.unreachable();
           // Without a stored end the ticket could never be started again.
           const last = item.inputs("pipeline.recordTransition.v1").at(-1);
-          assert.partialDeepStrictEqual(last, { toState: "failed", reasonRef: "workflow_failed" });
+          expect(last).toMatchObject({ toState: "failed", reasonRef: "workflow_failed" });
         },
       );
     });
@@ -838,13 +840,12 @@ describe("WorkItemWorkflow", () => {
     const plan = stage({ ...task("t1"), roleMode: "web" }, task("t2"));
     await lab.item({ stagePlans: { build: plan } }, {}, async (item) => {
       await item.result();
-      assert.deepEqual(
+      expect<unknown>(
         (await item.runStarts()).map(({ assignmentId, roleMode, purpose }) => [assignmentId, roleMode, purpose]),
-        [
-          ["t1", "web", "standard"],
-          ["t2", "default", "standard"],
-        ],
-      );
+      ).toStrictEqual([
+        ["t1", "web", "standard"],
+        ["t2", "default", "standard"],
+      ]);
     });
   });
 
@@ -863,20 +864,20 @@ describe("WorkItemWorkflow", () => {
       await item.finishRun("t1");
       await item.called("releases.checkMigration.v1");
       const parked = await item.until("parked", ({ item: now }) => now.tag === "parked_migration");
-      assert.equal(parked.continuedRuns, 1);
-      assert.ok(parked.effectSeq > effectSeq);
+      if (parked.continuedRuns !== 1) expect.unreachable();
+      if (!(parked.effectSeq > effectSeq)) expect.unreachable();
       const checked = item.inputs("releases.checkMigration.v1") as MigrationRequest[];
-      assert.partialDeepStrictEqual(checked[0], {
+      expect(checked[0]).toMatchObject({
         workflowId: `wi/${item.itemId}`,
         checkKey: { variant: "command", commandKey: key },
       });
-      assert.deepEqual(
-        checked.map(({ target }) => target.variant === "planned" && target.targetManifestRef),
-        ["man-2", "man-3"],
-      );
-      assert.deepEqual(await item.command(migration, key), answer);
+      expect(checked.map(({ target }) => target.variant === "planned" && target.targetManifestRef)).toStrictEqual([
+        "man-2",
+        "man-3",
+      ]);
+      expect(await item.command(migration, key)).toStrictEqual(answer);
       await item.command({ variant: "cancel" });
-      assert.equal((await item.result()).item.tag, "cancelled");
+      if ((await item.result()).item.tag !== "cancelled") expect.unreachable();
     });
     await own.env.teardown();
   });
@@ -892,7 +893,7 @@ describe("WorkItemWorkflow", () => {
       });
       await item.finishRun("t1");
       await item.until("parked", ({ item: now }) => now.tag === "parked_migration");
-      assert.equal(item.inputs("releases.checkMigration.v1").length, 0);
+      if (item.inputs("releases.checkMigration.v1").length !== 0) expect.unreachable();
       await item.command({ variant: "cancel" });
       await item.result();
     });
@@ -907,28 +908,28 @@ describe("WorkItemWorkflow", () => {
     };
     const plan = stage(task("t1"), task("t2", "held"));
     await lab.item({ stagePlans: { build: plan } }, { "releases.resolveRuntime.v1": resolve }, async (item) => {
-      const before = await item.until("only t2 running", (s) => s.traversalSeq === 1 && running(1)(s) && t1Done(s));
+      const beforeAll = await item.until("only t2 running", (s) => s.traversalSeq === 1 && running(1)(s) && t1Done(s));
       const other = { ...revocation, affectedManifestRefs: ["rt-9"] };
       await item.signal("pipeline.runtimeRevoked.v1", other);
       await item.signal("pipeline.runtimeRevoked.v1", revocation);
-      const [old] = Object.keys(before.runs);
-      const after = await item.until("restarted", (s) => running(1)(s) && !Object.hasOwn(s.runs, old ?? ""));
+      const [old] = Object.keys(beforeAll.runs);
+      const afterAll = await item.until("restarted", (s) => running(1)(s) && !Object.hasOwn(s.runs, old ?? ""));
       const toOld = (await item.sent()).filter(({ to }) => to === `run/${old}`);
-      assert.partialDeepStrictEqual(toOld, [
+      expect(toOld).toMatchObject([
         { name: "session.runFenced.v1", payload: { projectId: PROJECT, reason: "revoked", causeRef: "revo-1" } },
         { name: "session.runCommand.v1", payload: { projectId: PROJECT, kind: "cancel", causeRef: "revo-1" } },
       ]);
-      assert.equal(after.previousRuntime, "rt-2");
+      if (afterAll.previousRuntime !== "rt-2") expect.unreachable();
       const scopes = item.inputs("releases.resolveRuntime.v1") as ResolutionScope[];
-      assert.deepEqual(
-        scopes.map(({ trigger }) => trigger),
-        [{ variant: "stage_entered" }, { variant: "runtime_revoked", revocationId: "revo-1", revokedDigest: DIGEST }],
-      );
-      assert.ok((scopes[0]?.effectSeq ?? 0) < (scopes[1]?.effectSeq ?? 0));
-      assert.equal(await item.child(`run/${old}`), "COMPLETED");
+      expect(scopes.map(({ trigger }) => trigger)).toStrictEqual([
+        { variant: "stage_entered" },
+        { variant: "runtime_revoked", revocationId: "revo-1", revokedDigest: DIGEST },
+      ]);
+      if (!((scopes[0]?.effectSeq ?? 0) < (scopes[1]?.effectSeq ?? 0))) expect.unreachable();
+      expect(await item.child(`run/${old}`)).toBe("COMPLETED");
       await item.finishRun("t2");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(releases(item), ["run_ended", "run_ended", "task_cancelled"]);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(releases(item)).toStrictEqual(["run_ended", "run_ended", "task_cancelled"]);
     });
   });
 
@@ -942,9 +943,9 @@ describe("WorkItemWorkflow", () => {
       await item.until("the run closed", ({ runs }) => Object.keys(runs).length === 0);
       await item.command({ variant: "resume" });
       const { tasks } = await item.until("restarted or over", (s) => s.item.tag !== "running" || running(1)(s));
-      assert.equal(Object.values(tasks)[0]?.tag, "running");
+      if (Object.values(tasks)[0]?.tag !== "running") expect.unreachable();
       await item.finishRun("t1");
-      assert.equal((await item.result()).item.tag, "closed");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
     });
   });
 
@@ -964,11 +965,11 @@ describe("WorkItemWorkflow", () => {
         await item.until("waiting", waitsFor("hs-setup-1"));
         await item.signal("pipeline.runtimeRevoked.v1", revocation);
         await item.until("waiting again", (s) => s.item.tag === "closed" || waitsFor("hs-setup-2")(s));
-        assert.equal((await item.state()).item.tag, "running");
+        if ((await item.state()).item.tag !== "running") expect.unreachable();
         await item.closeStep("hs-setup-2", "t1");
         await item.endStep("hs-setup-2");
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.equal(asked, 2);
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
+        if (asked !== 2) expect.unreachable();
       },
     );
   });
@@ -988,7 +989,7 @@ describe("WorkItemWorkflow", () => {
         await item.closeStep("hs-done", "t1");
         await item.command({ variant: "resume" });
         await item.until("closed", (s) => s.item.tag === "closed");
-        assert.equal(item.inputs("humanDesk.requestStep.v1").length, 1);
+        if (item.inputs("humanDesk.requestStep.v1").length !== 1) expect.unreachable();
       },
     );
   });
@@ -1006,18 +1007,18 @@ describe("WorkItemWorkflow", () => {
       // An answered Update proves that the signal before it was handled.
       await item.command({ variant: "pause" });
       await item.command({ variant: "resume" });
-      assert.equal((await item.state()).heldTurnSlots, 1);
+      if ((await item.state()).heldTurnSlots !== 1) expect.unreachable();
       await item.finishRun("t1");
-      assert.equal((await item.result()).item.tag, "closed");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
     });
   });
 
   // Why: the desk can answer after the item let go of the task. Its step must be withdrawn, not left with a dead waiter.
   for (const end of ["revocation", "cancel"] as const) {
-    test(`a setup step the desk opens after a ${end} is withdrawn`, async (t) => {
+    test(`a setup step the desk opens after a ${end} is withdrawn`, async () => {
       // Its own server: the shared one can stop skipping time after a step's workflow outlives a cancelled item.
       const own = await Lab.open();
-      t.after(() => own.env.teardown());
+      onTestFinished(() => own.env.teardown());
       const first = Promise.withResolvers<{ stepId: string; state: "with_human" }>();
       let asked = 0;
       const desk = () => {
@@ -1039,7 +1040,7 @@ describe("WorkItemWorkflow", () => {
             await item.until("restarted", (s) => asked === 2 && s.lastRefusal !== null && running(1)(s));
             await item.finishRun("t1");
           }
-          assert.equal((await item.result()).item.tag, end === "cancel" ? "cancelled" : "closed");
+          expect((await item.result()).item.tag).toBe(end === "cancel" ? "cancelled" : "closed");
           await item.withdrawn(stepId);
         },
       );
@@ -1067,8 +1068,8 @@ describe("WorkItemWorkflow", () => {
       await item.closeStep("hs-s", "t1");
       await item.until("running again", running(1));
       await item.finishRun("t1");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.equal(asked, 2);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      if (asked !== 2) expect.unreachable();
     });
   });
 
@@ -1086,8 +1087,8 @@ describe("WorkItemWorkflow", () => {
       { "releases.resolveRuntime.v1": resolve },
       async (item) => {
         await item.until("parked", ({ item: now }) => now.tag === "parked_runtime");
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.equal(tries, 3);
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
+        if (tries !== 3) expect.unreachable();
       },
     );
   });
@@ -1109,9 +1110,9 @@ describe("WorkItemWorkflow", () => {
         await item.sleep("1 minute");
         await item.until("running again", running(1));
         await item.finishRun("t1");
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
         const triggers = (item.inputs("releases.resolveRuntime.v1") as ResolutionScope[]).map((s) => s.trigger.variant);
-        assert.deepEqual(triggers.slice(0, 3), ["stage_entered", "runtime_revoked", "stage_entered"]);
+        expect(triggers.slice(0, 3)).toStrictEqual(["stage_entered", "runtime_revoked", "stage_entered"]);
       },
     );
   });
@@ -1145,12 +1146,11 @@ describe("WorkItemWorkflow", () => {
       asked.resolve();
       await item.until("running", running(1));
       const checked = item.inputs("releases.checkMigration.v1") as MigrationRequest[];
-      assert.deepEqual(
-        checked.map(({ checkKey, boundaryTraversalId }) => [checkKey, boundaryTraversalId]),
-        [[{ variant: "trigger", triggerRef: "rel-2" }, undefined]],
-      );
+      expect(checked.map(({ checkKey, boundaryTraversalId }) => [checkKey, boundaryTraversalId])).toStrictEqual([
+        [{ variant: "trigger", triggerRef: "rel-2" }, undefined],
+      ]);
       await item.finishRun("t1");
-      assert.equal((await item.result()).item.tag, "closed");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
     });
   });
 
@@ -1174,14 +1174,14 @@ describe("WorkItemWorkflow", () => {
       await lab.item({ stagePlans }, { "pipeline.assessStage.v1": assess }, async (item) => {
         await item.until("waiting for the evidence", ({ awaitedEvidence }) => awaitedEvidence === "ev-ci");
         const cursor = await item.query<{ awaitingEvidenceIds: string[] }>("pipeline.cursor.v1");
-        assert.deepEqual(cursor.awaitingEvidenceIds, ["ev-ci"]);
+        expect(cursor.awaitingEvidenceIds).toStrictEqual(["ev-ci"]);
         arrived.resolve();
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
         const requests = item.inputs("pipeline.assessStage.v1") as { requestId: string }[];
-        assert.equal(new Set(requests.map(({ requestId }) => requestId)).size, 2);
+        if (new Set(requests.map(({ requestId }) => requestId)).size !== 2) expect.unreachable();
         const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
         const delivered = records.find(({ toState }) => toState === "delivered");
-        assert.equal(delivered?.stageEvidence?.assessmentRef, "sa-1");
+        if (delivered?.stageEvidence?.assessmentRef !== "sa-1") expect.unreachable();
       });
     });
 
@@ -1195,7 +1195,7 @@ describe("WorkItemWorkflow", () => {
       await lab.item({ stagePlans }, { "pipeline.assessStage.v1": assess }, async (item) => {
         await item.result();
         const last = item.inputs("pipeline.recordTransition.v1").at(-1);
-        assert.partialDeepStrictEqual(last, { toState: "failed", reasonRef: "no_change_summary" });
+        expect(last).toMatchObject({ toState: "failed", reasonRef: "no_change_summary" });
       });
     });
 
@@ -1203,7 +1203,7 @@ describe("WorkItemWorkflow", () => {
       const assess: Assess = async () => ({ variant: "escalated", findingId: "find-1" });
       await lab.item({ stagePlans }, { "pipeline.assessStage.v1": assess }, async (item) => {
         const { item: end, lastEscalation } = await item.result();
-        assert.deepEqual([end.tag, lastEscalation], ["failed", "stage_assessment_escalated"]);
+        expect([end.tag, lastEscalation]).toStrictEqual(["failed", "stage_assessment_escalated"]);
       });
     });
   });

@@ -1,10 +1,10 @@
 import * as req0__ns from "ajv/dist/runtime/equal.js";
 
-const req0 = req0__ns.default ?? req0__ns;
+const req0 = typeof req0__ns.default === "function" ? req0__ns : (req0__ns.default ?? req0__ns);
 
 import * as req1__ns from "../../src/formats.ts";
 
-const req1 = req1__ns.default ?? req1__ns;
+const req1 = typeof req1__ns.default === "function" ? req1__ns : (req1__ns.default ?? req1__ns);
 ("use strict");
 export const validateCommandDecline = validate20;
 const schema31 = {

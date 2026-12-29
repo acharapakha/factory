@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { type PackOverrideAttempt, type PackOverrideState, packOverrideTransition } from "../src/index.ts";
 import { accept, projectId, refusal } from "./fixtures.ts";
 
@@ -33,14 +32,17 @@ test("only the current promotion attempt can report a result", () => {
     { ...next, settingsRevision: 8 },
   ] satisfies PackOverrideAttempt[]) {
     for (const event of [valid(stale), invalid(stale, ["role"])]) {
-      assert.deepEqual(refusal(packOverrideTransition, replaced, event), {
+      expect(refusal(packOverrideTransition, replaced, event)).toStrictEqual({
         rejected: "invalid_transition",
         state: replaced,
         event,
       });
     }
   }
-  assert.deepEqual(accept(packOverrideTransition, replaced, valid({ ...next })).state, { tag: "valid", attempt: next });
+  expect(accept(packOverrideTransition, replaced, valid({ ...next })).state).toStrictEqual({
+    tag: "valid",
+    attempt: next,
+  });
 });
 
 // Why: a committed edit invalidates an in-flight or successful check, but has no pending attempt on a retained pack.
@@ -48,11 +50,11 @@ test("committed edits restart pending and successful checks", () => {
   const pending = accept(packOverrideTransition, initial, ready(first)).state;
   const checked = accept(packOverrideTransition, pending, valid(first)).state;
   const edit = { type: "settings_edited", settingsRevision: newer.settingsRevision } as const;
-  assert.equal(refusal(packOverrideTransition, initial, edit)?.rejected, "invalid_transition");
+  expect(refusal(packOverrideTransition, initial, edit)?.rejected).toBe("invalid_transition");
   for (const state of [pending, checked]) {
     const result = accept(packOverrideTransition, state, edit);
-    assert.deepEqual(result.state, { tag: "revalidating", attempt: newer });
-    assert.equal(refusal(packOverrideTransition, result.state, valid(first))?.rejected, "invalid_transition");
+    expect(result.state).toStrictEqual({ tag: "revalidating", attempt: newer });
+    expect(refusal(packOverrideTransition, result.state, valid(first))?.rejected).toBe("invalid_transition");
   }
 });
 
@@ -60,25 +62,23 @@ test("committed edits restart pending and successful checks", () => {
 test("conflicts refresh on committed edits and repair requires matching successful evidence", () => {
   const pending = accept(packOverrideTransition, initial, ready(first)).state;
   const conflicted = accept(packOverrideTransition, pending, invalid(first, ["role"])).state;
-  assert.deepEqual(conflicted, { tag: "invalid_override", attempt: first, conflicts: ["role"] });
+  expect(conflicted).toStrictEqual({ tag: "invalid_override", attempt: first, conflicts: ["role"] });
   const failedEdit = { type: "settings_edited", check: invalid(newer, ["role", "stage"]) } as const;
   const stillInvalid = accept(packOverrideTransition, conflicted, failedEdit).state;
-  assert.deepEqual(stillInvalid, { tag: "invalid_override", attempt: newer, conflicts: ["role", "stage"] });
+  expect(stillInvalid).toStrictEqual({ tag: "invalid_override", attempt: newer, conflicts: ["role", "stage"] });
   const repaired = { ...first, settingsRevision: 11 };
   for (const check of [invalid(repaired, ["role"]), valid({ ...repaired, promotionId: "other" }), valid(newer)]) {
-    assert.equal(
-      refusal(packOverrideTransition, stillInvalid, { type: "owner_valid_patch", check })?.rejected,
+    expect(refusal(packOverrideTransition, stillInvalid, { type: "owner_valid_patch", check })?.rejected).toBe(
       "invalid_transition",
     );
   }
-  assert.deepEqual(
+  expect(
     accept(packOverrideTransition, stillInvalid, { type: "owner_valid_patch", check: valid(repaired) }).state,
-    {
-      tag: "valid",
-      attempt: repaired,
-    },
-  );
-  assert.deepEqual(accept(packOverrideTransition, stillInvalid, ready(next)).state, {
+  ).toStrictEqual({
+    tag: "valid",
+    attempt: repaired,
+  });
+  expect(accept(packOverrideTransition, stillInvalid, ready(next)).state).toStrictEqual({
     tag: "revalidating",
     attempt: next,
   });
@@ -102,14 +102,18 @@ for (const [name, tag, event] of [
       invalid_override: accept(packOverrideTransition, pending, invalid(newer, ["role"])).state,
     };
     const state = states[tag];
-    assert.deepEqual(refusal(packOverrideTransition, state, event), { rejected: "invalid_transition", state, event });
+    expect(refusal(packOverrideTransition, state, event)).toStrictEqual({
+      rejected: "invalid_transition",
+      state,
+      event,
+    });
   });
 }
 
 test("an invalid check must report a conflict", () => {
   const pending = accept(packOverrideTransition, initial, ready(first)).state;
   const event = invalid(first, []);
-  assert.deepEqual(refusal(packOverrideTransition, pending, event), {
+  expect(refusal(packOverrideTransition, pending, event)).toStrictEqual({
     rejected: "invalid_transition",
     state: pending,
     event,
@@ -120,7 +124,7 @@ test("a conflict refresh must report a conflict", () => {
   const pending = accept(packOverrideTransition, initial, ready(first)).state;
   const state = accept(packOverrideTransition, pending, invalid(first, ["role"])).state;
   const event = { type: "settings_edited", check: invalid(newer, []) } as const;
-  assert.deepEqual(refusal(packOverrideTransition, state, event), { rejected: "invalid_transition", state, event });
+  expect(refusal(packOverrideTransition, state, event)).toStrictEqual({ rejected: "invalid_transition", state, event });
 });
 
 // Why: only the pending promotion can be cleared, including after a successful check awaiting activation.
@@ -129,9 +133,9 @@ test("cancellation clears pending, conflicted and checked candidates", () => {
   const checked = accept(packOverrideTransition, pending, valid(first)).state;
   const conflicted = accept(packOverrideTransition, pending, invalid(first, ["role"])).state;
   for (const state of [pending, checked, conflicted]) {
-    assert.equal(refusal(packOverrideTransition, state, cancel("other"))?.rejected, "invalid_transition");
-    assert.deepEqual(accept(packOverrideTransition, state, cancel(first.promotionId)).state, initial);
+    expect(refusal(packOverrideTransition, state, cancel("other"))?.rejected).toBe("invalid_transition");
+    expect(accept(packOverrideTransition, state, cancel(first.promotionId)).state).toStrictEqual(initial);
   }
-  assert.equal(refusal(packOverrideTransition, initial, cancel(first.promotionId))?.rejected, "invalid_transition");
-  assert.equal(refusal(packOverrideTransition, initial, valid(first))?.rejected, "invalid_transition");
+  expect(refusal(packOverrideTransition, initial, cancel(first.promotionId))?.rejected).toBe("invalid_transition");
+  expect(refusal(packOverrideTransition, initial, valid(first))?.rejected).toBe("invalid_transition");
 });

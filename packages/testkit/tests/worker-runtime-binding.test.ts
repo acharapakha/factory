@@ -1,8 +1,7 @@
 // A worker runtime bound to the generated contract types. The binding compiling is the proof that the
 // port's value slots accept them; the test shows contract-valid values flow through a turn.
 
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   type AssignmentId,
   type Fence,
@@ -41,7 +40,7 @@ interface GeneratedValues extends RuntimeValues {
 // Why: a connector binds the port to generated types; a slot the types cannot fill would stop it compiling.
 test("a runtime over generated contract values takes a spec and a turn built from them", async () => {
   const labels: unknown = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
-  assert.ok(validateLabels(labels));
+  if (!validateLabels(labels)) expect.unreachable();
   const turn = aLogicalTurn();
   const fence = aFence();
   const spec: SessionSpec<GeneratedValues> = {
@@ -92,6 +91,6 @@ test("a runtime over generated contract values takes a spec and a turn built fro
   const handle = await runtime.start(spec);
   const events: RuntimeEvent<GeneratedValues>[] = [];
   for await (const event of handle.turn(input)) events.push(event);
-  assert.equal(orderProblem(events), undefined);
-  assert.deepEqual(seen, [fence]);
+  expect(orderProblem(events)).toBe(undefined);
+  expect(seen).toStrictEqual([fence]);
 });

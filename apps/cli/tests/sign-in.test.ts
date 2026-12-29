@@ -1,10 +1,9 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { factoryEnvironment } from "./terminal-fixture.ts";
 
@@ -24,7 +23,7 @@ function factory(env: NodeJS.ProcessEnv) {
 }
 
 /** An API that accepts no login. */
-async function refusingApi(t: TestContext) {
+async function refusingApi() {
   const tokens: (string | undefined)[] = [];
   const server = createServer((req, res) => {
     if (req.url === "/versions") {
@@ -45,32 +44,29 @@ async function refusingApi(t: TestContext) {
     );
   }).listen(0, "127.0.0.1");
   await once(server, "listening");
-  t.after(() => server.close());
+  onTestFinished(() => server.close());
   return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, tokens };
 }
 
-test("without a token the message says how to make a new login", async (t) => {
-  const { FACTORY_TOKEN: _, ...env } = await factoryEnvironment(t, "http://127.0.0.1:8090");
-  assert.deepEqual(await factory(env), { status: 1, stdout: "", stderr: LINE });
+test("without a token the message says how to make a new login", async () => {
+  const { FACTORY_TOKEN: _, ...env } = await factoryEnvironment("http://127.0.0.1:8090");
+  expect(await factory(env)).toStrictEqual({ status: 1, stdout: "", stderr: LINE });
 });
 
 // Why: a copied command that no longer works leaves the owner without a way in.
 test("the command in the message is the one in the local README", async () => {
   const readme = await readFile(README, "utf8");
   const section = readme.split(/^## /m).find((part) => part.startsWith("Start a ticket\n"));
-  assert.ok(section);
-  assert.deepEqual(
-    section.split("\n").filter((line) => line.startsWith("export FACTORY_TOKEN=")),
-    [COMMAND],
-  );
+  if (!section) expect.unreachable();
+  expect(section.split("\n").filter((line) => line.startsWith("export FACTORY_TOKEN="))).toStrictEqual([COMMAND]);
 });
 
-test("a refused token gets the same message and is not printed", async (t) => {
-  const api = await refusingApi(t);
-  const env = await factoryEnvironment(t, api.url);
+test("a refused token gets the same message and is not printed", async () => {
+  const api = await refusingApi();
+  const env = await factoryEnvironment(api.url);
   const marker = "token-marker-canary";
   const run = await factory({ ...env, FACTORY_TOKEN: marker });
-  assert.ok(api.tokens.includes(`Bearer ${marker}`));
-  assert.doesNotMatch(`${run.stdout}${run.stderr}`, new RegExp(marker));
-  assert.deepEqual(run, { status: 1, stdout: "", stderr: LINE });
+  if (!api.tokens.includes(`Bearer ${marker}`)) expect.unreachable();
+  expect(`${run.stdout}${run.stderr}`).not.toMatch(new RegExp(marker));
+  expect(run).toStrictEqual({ status: 1, stdout: "", stderr: LINE });
 });

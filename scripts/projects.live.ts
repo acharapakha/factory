@@ -3,14 +3,13 @@
 // request takes the real way: a chat's login, the agents' tool, the API, the queue, the lookup and the setup. Only
 // Claude, GitHub and Linear are stand-ins, where the factory calls them. PROJECTS_PART picks one of the four tests.
 
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
-import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
 import { refusalMessage } from "../apps/cli/src/refusal-message.ts";
@@ -34,7 +33,10 @@ const run = promisify(execFile);
 const parts = ["beside", "crash", "restore", "update"] as const;
 // biome-ignore lint/suspicious/noUndeclaredEnvVars: This live test starts outside Turborepo.
 const chosen = process.env.PROJECTS_PART || undefined;
-assert.ok(chosen === undefined || parts.some((part) => part === chosen), `PROJECTS_PART names no part: ${chosen}`);
+expect(
+  chosen === undefined || parts.some((part) => part === chosen),
+  `PROJECTS_PART names no part: ${chosen}`,
+).toBeTruthy();
 const only = (part: (typeof parts)[number]) => ({
   skip: chosen !== undefined && chosen !== part,
   // A CI job has 20 minutes, and some of them go to the images. The test has to end first, to say what it saw.
@@ -69,10 +71,10 @@ async function endPrograms({ at, env }: Pick<Awaited<ReturnType<typeof emptyHome
 }
 
 /** A home with one project, a repository and a ticket for a second one, and a login for a chat. */
-async function machine(t: TestContext) {
+async function machine() {
   const { user, env, outside, at } = await emptyHome();
   const stops: (() => Promise<unknown>)[] = [];
-  t.after(async () => {
+  onTestFinished(async () => {
     // The factory first: it needs its database and Temporal to end in order.
     for (const stop of stops) await stop();
     // A killed launcher leaves its programs and the proxy's container. The next start would have named them.
@@ -177,7 +179,7 @@ const isReady = (tool: Tool, { said }: Machine) =>
       (project: { name: string; linearTeam?: string }) =>
         project.name === docs.name && project.linearTeam === "Documents",
     );
-    assert.ok(!["refused", "down"].includes(row?.state), `${JSON.stringify(row)}\n${last(said)}`);
+    expect(!["refused", "down"].includes(row?.state), `${JSON.stringify(row)}\n${last(said)}`).toBeTruthy();
     return row?.state === "ready" ? String(row.projectId) : undefined;
   });
 
@@ -185,7 +187,7 @@ const isReady = (tool: Tool, { said }: Machine) =>
 async function startTicket(tool: Tool, ticket: string, project: string) {
   const { json: read } = await tool.call("ticket", { ticket, project });
   const { json } = await tool.call("start", { ticket, project, digest: read.digest });
-  assert.equal(json.status, "applied", JSON.stringify(json));
+  expect(json.status, JSON.stringify(json)).toBe("applied");
   return String(json.result.id);
 }
 
@@ -201,7 +203,6 @@ const published = (outside: string, item: string) =>
 
 /** The owner approves each ticket with a code, and it is merged. All of them wait for the owner at the same time. */
 async function deliver(
-  t: TestContext,
   { terminal: terminalOf, owner, outside, said, secret }: Machine,
   tickets: readonly { project: string; item: string }[],
   before?: (project: string, request: string) => Promise<void>,
@@ -209,9 +210,9 @@ async function deliver(
   const terminal = terminalOf(owner, "owner-terminal");
   const status = async (project: string, item: string) => {
     // When one of two waits has failed, the other must not go on.
-    t.signal.throwIfAborted();
+    new AbortController().signal.throwIfAborted();
     const { code, text } = await terminal(["--project", project, "status", item, "--json"]);
-    assert.doesNotMatch(text, /"status":"(failed|cancelled)"/, last(said));
+    expect(text, last(said)).not.toMatch(/"status":"(failed|cancelled)"/);
     return code === 0 ? text : "";
   };
   const waiting = (project: string, item: string) =>
@@ -228,7 +229,7 @@ async function deliver(
     // One code opens one approval.
     used = await until("the next code", 60_000, () => (codeOf(secret) === used ? undefined : codeOf(secret)));
     const approved = await terminal(["--project", project, "approve", request], used);
-    assert.equal(approved.code, 0, approved.text);
+    expect(approved.code, approved.text).toBe(0);
   }
   await Promise.all(
     tickets.map(({ project, item }) =>
@@ -245,22 +246,21 @@ async function deliver(
 // comes to work without an edited file or a restart, and that the project beside it doesn't notice.
 test(
   "a chat adds a project to the running factory, and tickets of both projects are delivered side by side",
-  only("beside"),
-  async (t) => {
-    const home = await machine(t);
+  async () => {
+    const home = await machine();
     const { at, outside, said, secret } = home;
     const factory = await home.start();
-    assert.ok(factory.runs, last(said));
+    expect(factory.runs, last(said)).toBeTruthy();
     const before = programs(home);
     const file = readFileSync(join(at.home, "project.yaml"), "utf8");
     const [first = ""] = /^projectId: (.*)$/m.exec(file)?.slice(1) ?? [];
     const tool = await home.tool();
-    t.after(() => tool.close());
+    onTestFinished(() => tool.close());
     await takesProjects(tool);
     let refusals = 0;
     const refused = async (request: Record<string, string>) => {
       const { isError, json } = await tool.call("project_add", request);
-      assert.equal(isError, true, JSON.stringify(json));
+      expect(isError, JSON.stringify(json)).toBe(true);
       refusals += 1;
       return json;
     };
@@ -268,21 +268,21 @@ test(
     const firstItem = await startTicket(tool, "EX-1", first);
 
     const wrongRepository = await refused({ repository: "octo/nothing", team: "Documents" });
-    assert.match(wrongRepository.message, /^GitHub shows no repository octo\/nothing to the factory's login\./);
+    expect(wrongRepository.message).toMatch(/^GitHub shows no repository octo\/nothing to the factory's login\./);
     const wrongTeam = await refused({ repository: "octo/docs", team: "ment" });
-    assert.match(wrongTeam.message, /^No Linear team .* "ment"\. Similar teams: DOC \("Documents"\)\.$/);
+    expect(wrongTeam.message).toMatch(/^No Linear team .* "ment"\. Similar teams: DOC \("Documents"\)\.$/);
 
     const asked = await tool.call("project_add", { repository: "octo/docs", team: "Documents" });
-    assert.equal(asked.isError, false, JSON.stringify(asked.json));
+    expect(asked.isError, JSON.stringify(asked.json)).toBe(false);
     const second = await isReady(tool, home);
     const secondItem = await startTicket(tool, "DOC-1", second);
 
     // No file was edited, and nothing that ran was started again.
-    assert.equal(readFileSync(join(at.home, "project.yaml"), "utf8"), file);
-    assert.deepEqual(readdirSync(join(at.home, "projects")), ["docs.yaml"]);
-    assert.equal(statSync(join(at.home, "projects/docs.yaml")).mode & 0o777, 0o600);
+    expect(readFileSync(join(at.home, "project.yaml"), "utf8")).toBe(file);
+    expect(readdirSync(join(at.home, "projects"))).toStrictEqual(["docs.yaml"]);
+    expect(statSync(join(at.home, "projects/docs.yaml")).mode & 0o777).toBe(0o600);
     const now = programs(home);
-    for (const [name, pid] of before) assert.equal(now.get(name), pid, `${name} was started again`);
+    for (const [name, pid] of before) expect(now.get(name), `${name} was started again`).toBe(pid);
     // Whatever words name the repository and the team, a request never takes over a project that exists.
     const served = readFileSync(join(at.home, "projects/docs.yaml"), "utf8");
     for (const asked of [
@@ -290,10 +290,10 @@ test(
       { repository: "Octo/Docs", team: "doc" },
     ]) {
       const again = await refused({ ...asked, name: "other" });
-      assert.match(again.message, /already belongs to the project docs\./);
+      expect(again.message).toMatch(/already belongs to the project docs\./);
     }
-    assert.deepEqual(readdirSync(join(at.home, "projects")), ["docs.yaml"]);
-    assert.equal(readFileSync(join(at.home, "projects/docs.yaml"), "utf8"), served);
+    expect(readdirSync(join(at.home, "projects"))).toStrictEqual(["docs.yaml"]);
+    expect(readFileSync(join(at.home, "projects/docs.yaml"), "utf8")).toBe(served);
 
     // A file of the owner counts from the next start. Until then the chat can't see that project, so it isn't named.
     const own = join(at.home, "projects/private-plans.yaml");
@@ -301,15 +301,15 @@ test(
     writeFileSync(own, third, { mode: 0o600 });
     const hidden = await refused({ repository: "octo/site", team: "Documents" });
     rmSync(own);
-    assert.match(hidden.message, /^The repository octo\/site already belongs to another project\.$/);
-    assert.doesNotMatch(JSON.stringify([hidden, (await tool.call("projects")).json]), /private-plans/);
+    expect(hidden.message).toMatch(/^The repository octo\/site already belongs to another project\.$/);
+    expect(JSON.stringify([hidden, (await tool.call("projects")).json])).not.toMatch(/private-plans/);
 
     const both = [
       { project: first, item: firstItem, folder: outside },
       { project: second, item: secondItem, folder: join(outside, docs.name) },
     ];
     const chat = home.terminal(home.chat, "chat-terminal");
-    await deliver(t, home, both, async (project, request) => {
+    await deliver(home, both, async (project, request) => {
       // The login that added the project decides nothing in it. The API refuses it before it reads what was sent.
       for (const step of ["challenges", "responses"]) {
         const answer = async (login: string) => {
@@ -323,111 +323,116 @@ test(
           );
           return (await response.json()).code;
         };
-        assert.equal(await answer(home.owner), "invalid_request");
-        assert.equal(await answer(home.chat), "access_denied");
+        expect(await answer(home.owner)).toBe("invalid_request");
+        expect(await answer(home.chat)).toBe("access_denied");
       }
       const refused = await chat(["--project", project, "approve", request], codeOf(secret));
-      assert.equal(refused.code, 1, refused.text);
-      assert.ok(refused.text.includes(refusalMessage("operation_unavailable")), refused.text);
+      expect(refused.code, refused.text).toBe(1);
+      expect(refused.text.includes(refusalMessage("operation_unavailable")), refused.text).toBeTruthy();
     });
     for (const { folder } of both) {
       const { stdout } = await run("git", ["-C", join(folder, "repository.git"), "show", "main:greeting.txt"]);
-      assert.equal(stdout, "Hello, world\n");
+      expect(stdout).toBe("Hello, world\n");
       const { writes } = JSON.parse(readFileSync(join(folder, "remote.json"), "utf8"));
-      assert.deepEqual(
-        writes.map((line: string) => line.split(" ")[0]),
-        ["push", "open", "merge"],
-      );
+      expect(writes.map((line: string) => line.split(" ")[0])).toStrictEqual(["push", "open", "merge"]);
     }
 
     // The next start takes both from their files.
     factory.child.kill("SIGINT");
-    assert.deepEqual(await factory.closed, [0, null], last(said));
+    expect(await factory.closed, last(said)).toStrictEqual([0, null]);
     const next = await home.start();
-    assert.ok(next.runs, last(said));
+    expect(next.runs, last(said)).toBeTruthy();
     const { json } = await tool.call("projects");
     const states = json.projects.map(({ projectId = "", state }: { projectId?: string; state: string }) =>
       `${projectId} ${state}`.trim(),
     );
     // The refused requests stay in the list with their reasons.
     const expected = [`${first} ready`, `${second} ready`, ...Array(refusals).fill("refused")];
-    assert.deepEqual(states.sort(), expected.sort());
+    expect(states.sort()).toStrictEqual(expected.sort());
     next.child.kill("SIGINT");
-    assert.deepEqual(await next.closed, [0, null], last(said));
-    assert.ok(![home.owner, home.chat].some((login) => said.join("\n").includes(login)), "a program printed a login");
+    expect(await next.closed, last(said)).toStrictEqual([0, null]);
+    expect(
+      ![home.owner, home.chat].some((login) => said.join("\n").includes(login)),
+      "a program printed a login",
+    ).toBeTruthy();
   },
+  only("beside"),
 );
 
 // Why: an addition takes minutes and passes through four programs. If the computer stops in the middle, the owner must
 // not have to find out what is half done: the same request goes on, with the same project.
-test("a request goes on after the launcher dies in each of its steps", only("crash"), async (t) => {
-  const home = await machine(t);
-  const { at, outside, said } = home;
-  const dying = join(outside, "launcher-dies");
+test(
+  "a request goes on after the launcher dies in each of its steps",
+  async () => {
+    const home = await machine();
+    const { at, outside, said } = home;
+    const dying = join(outside, "launcher-dies");
 
-  /** Does what a refused start tells the owner to do, as they would, and starts again. */
-  async function startAfterCrash() {
-    for (let tries = 0; tries < 10; tries += 1) {
-      const factory = await home.start();
-      if (factory.runs) return factory;
-      const [code] = await factory.closed;
-      const told = factory.lines().join("\n");
-      assert.equal(code, 1, last(said));
-      const processes = /Stop it with: kill ([\d ]+)/.exec(told)?.[1]?.trim().split(" ") ?? [];
-      const container = /docker rm -f (\S+)/.exec(told)?.[1];
-      assert.ok(processes.length > 0 || container || /uses port/.test(told), told);
-      for (const pid of processes) signal(Number(pid), "SIGTERM");
-      // The old proxy takes its container with it. Only one that is left alone has to be removed.
-      if (container && processes.length === 0) await run("docker", ["rm", "-f", container], { env: home.env });
-      await until(
-        "the end of the old programs",
-        60_000,
-        () => processes.every((pid) => !signal(Number(pid), 0)) || undefined,
-      );
+    /** Does what a refused start tells the owner to do, as they would, and starts again. */
+    async function startAfterCrash() {
+      for (let tries = 0; tries < 10; tries += 1) {
+        const factory = await home.start();
+        if (factory.runs) return factory;
+        const [code] = await factory.closed;
+        const told = factory.lines().join("\n");
+        expect(code, last(said)).toBe(1);
+        const processes = /Stop it with: kill ([\d ]+)/.exec(told)?.[1]?.trim().split(" ") ?? [];
+        const container = /docker rm -f (\S+)/.exec(told)?.[1];
+        expect(processes.length > 0 || container || /uses port/.test(told), told).toBeTruthy();
+        for (const pid of processes) signal(Number(pid), "SIGTERM");
+        // The old proxy takes its container with it. Only one that is left alone has to be removed.
+        if (container && processes.length === 0) await run("docker", ["rm", "-f", container], { env: home.env });
+        await until(
+          "the end of the old programs",
+          60_000,
+          () => processes.every((pid) => !signal(Number(pid), 0)) || undefined,
+        );
+      }
+      throw new Error(`The factory doesn't start again.\n${last(said)}`);
     }
-    throw new Error(`The factory doesn't start again.\n${last(said)}`);
-  }
 
-  let factory = await home.start();
-  assert.ok(factory.runs, last(said));
-  const tool = await home.tool();
-  t.after(() => tool.close());
-  await takesProjects(tool);
-  const steps = ["in the lookup of docs", "in the setup of docs", "after the setup of docs", "in the start of docs"];
-  const [firstStep = "", ...others] = steps;
-  writeFileSync(dying, firstStep);
-  // The chat may lose its answer with the factory. The request is stored before anything is done for it.
-  const asked = tool.call("project_add", { repository: "octo/docs", team: "Documents" }).catch(() => undefined);
-  const ids = new Set<string>();
-  for (const next of [...others, undefined]) {
-    const died = await Promise.race([factory.closed, setTimeout(240_000, undefined, { ref: false })]);
-    if (!died) assert.fail(`the launcher never came to its next step: ${last(said)}`);
-    const [, by] = died;
-    assert.equal(by, "SIGKILL", last(said));
-    assert.ok(!existsSync(dying), "the launcher did not die where it should");
-    for (const name of readdirSync(join(at.home, "project-requests")).filter((name) => name.endsWith(".state.json")))
-      ids.add(JSON.parse(readFileSync(join(at.home, "project-requests", name), "utf8")).projectId);
-    if (next) writeFileSync(dying, next);
-    factory = await startAfterCrash();
-  }
-  await asked;
-  const second = await isReady(tool, home);
-  assert.deepEqual([...ids], [second], "the request changed its project on the way");
-  assert.deepEqual(readdirSync(join(at.home, "projects")), ["docs.yaml"]);
-  const { json } = await tool.call("projects");
-  assert.equal(json.projects.length, 2, JSON.stringify(json.projects));
+    let factory = await home.start();
+    expect(factory.runs, last(said)).toBeTruthy();
+    const tool = await home.tool();
+    onTestFinished(() => tool.close());
+    await takesProjects(tool);
+    const steps = ["in the lookup of docs", "in the setup of docs", "after the setup of docs", "in the start of docs"];
+    const [firstStep = "", ...others] = steps;
+    writeFileSync(dying, firstStep);
+    // The chat may lose its answer with the factory. The request is stored before anything is done for it.
+    const asked = tool.call("project_add", { repository: "octo/docs", team: "Documents" }).catch(() => undefined);
+    const ids = new Set<string>();
+    for (const next of [...others, undefined]) {
+      const died = await Promise.race([factory.closed, setTimeout(240_000, undefined, { ref: false })]);
+      if (!died) expect.unreachable(`the launcher never came to its next step: ${last(said)}`);
+      const [, by] = died;
+      expect(by, last(said)).toBe("SIGKILL");
+      expect(!existsSync(dying), "the launcher did not die where it should").toBeTruthy();
+      for (const name of readdirSync(join(at.home, "project-requests")).filter((name) => name.endsWith(".state.json")))
+        ids.add(JSON.parse(readFileSync(join(at.home, "project-requests", name), "utf8")).projectId);
+      if (next) writeFileSync(dying, next);
+      factory = await startAfterCrash();
+    }
+    await asked;
+    const second = await isReady(tool, home);
+    expect([...ids], "the request changed its project on the way").toStrictEqual([second]);
+    expect(readdirSync(join(at.home, "projects"))).toStrictEqual(["docs.yaml"]);
+    const { json } = await tool.call("projects");
+    expect(json.projects.length, JSON.stringify(json.projects)).toBe(2);
 
-  // It works like any other one.
-  const item = await startTicket(tool, "DOC-1", second);
-  await until("the approval request", 400_000, async () => {
-    const seen = published(outside, item);
-    const { json: status } = await tool.call("status", { item, project: second });
-    assert.doesNotMatch(String(status.status), /failed|cancelled/, last(said));
-    return seen && status.waitingApprovals?.length ? true : undefined;
-  });
-  factory.child.kill("SIGINT");
-  assert.deepEqual(await factory.closed, [0, null], last(said));
-});
+    // It works like any other one.
+    const item = await startTicket(tool, "DOC-1", second);
+    await until("the approval request", 400_000, async () => {
+      const seen = published(outside, item);
+      const { json: status } = await tool.call("status", { item, project: second });
+      expect(String(status.status), last(said)).not.toMatch(/failed|cancelled/);
+      return seen && status.waitingApprovals?.length ? true : undefined;
+    });
+    factory.child.kill("SIGINT");
+    expect(await factory.closed, last(said)).toStrictEqual([0, null]);
+  },
+  only("crash"),
+);
 
 /** The whole installation in two files: the database's volume and the home. The factory has no command for it. */
 async function savedCopy({ user, at, env }: Machine) {
@@ -455,7 +460,7 @@ async function savedCopy({ user, at, env }: Machine) {
       rmSync(at.home, { recursive: true, force: true });
     },
     async restore() {
-      assert.ok(!existsSync(at.home));
+      expect(!existsSync(at.home)).toBeTruthy();
       await run("tar", ["-xpf", home, "-C", user]);
       const labels = [`com.docker.compose.project=${name}`, "com.docker.compose.volume=postgres-data"];
       await run("docker", ["volume", "create", ...labels.flatMap((label) => ["--label", label]), volume], { env });
@@ -465,23 +470,23 @@ async function savedCopy({ user, at, env }: Machine) {
 }
 
 /** A factory with an added project, where one ticket of each project is delivered. */
-async function withAddedProject(t: TestContext) {
-  const home = await machine(t);
+async function withAddedProject() {
+  const home = await machine();
   const { at, said, env } = home;
   const factory = await home.start();
-  assert.ok(factory.runs, last(said));
+  expect(factory.runs, last(said)).toBeTruthy();
   const [first = ""] = /^projectId: (.*)$/m.exec(readFileSync(join(at.home, "project.yaml"), "utf8"))?.slice(1) ?? [];
   const tool = await home.tool();
-  t.after(() => tool.close());
+  onTestFinished(() => tool.close());
   await takesProjects(tool);
   const asked = await tool.call("project_add", { repository: "octo/docs", team: "Documents" });
-  assert.equal(asked.isError, false, JSON.stringify(asked.json));
+  expect(asked.isError, JSON.stringify(asked.json)).toBe(false);
   const second = await isReady(tool, home);
   const tickets = [
     { project: first, item: await startTicket(tool, "EX-1", first) },
     { project: second, item: await startTicket(tool, "DOC-1", second) },
   ];
-  await deliver(t, home, tickets);
+  await deliver(home, tickets);
 
   const requests = join(at.home, "project-requests");
   const hold = join(requests, "hold.json");
@@ -494,7 +499,7 @@ async function withAddedProject(t: TestContext) {
       .map((name) => `${name} ${readFileSync(join(requests, name), "utf8")}`),
   ];
   const before = written();
-  assert.equal(before.length, 3);
+  expect(before.length).toBe(3);
   const update = (action: string) =>
     home.node(["deploy/local/update.ts", action], action === "stopped" ? {} : { FACTORY_TOKEN: home.owner });
   const stack = (action: string) =>
@@ -503,11 +508,11 @@ async function withAddedProject(t: TestContext) {
   /** From the drain to the moment when the new version would be installed. */
   async function stopForUpdate() {
     await update("drain");
-    assert.deepEqual(JSON.parse(readFileSync(hold, "utf8")).projects.toSorted(), [first, second].toSorted());
+    expect(JSON.parse(readFileSync(hold, "utf8")).projects.toSorted()).toStrictEqual([first, second].toSorted());
     const { json } = await tool.call("projects");
-    assert.equal(json.acceptsProjects, false, JSON.stringify(json));
+    expect(json.acceptsProjects, JSON.stringify(json)).toBe(false);
     factory.child.kill("SIGINT");
-    assert.deepEqual(await factory.closed, [0, null], last(said));
+    expect(await factory.closed, last(said)).toStrictEqual([0, null]);
     await stack("up");
     await update("stopped");
     await stack("down");
@@ -516,20 +521,19 @@ async function withAddedProject(t: TestContext) {
   async function bothServed() {
     const { json } = await tool.call("projects");
     const rows: { projectId: string; name: string; state: string }[] = json.projects;
-    assert.deepEqual(
-      rows.map(({ projectId, name, state }) => `${projectId} ${name} ${state}`).sort(),
+    expect(rows.map(({ projectId, name, state }) => `${projectId} ${name} ${state}`).sort()).toStrictEqual(
       [`${first} factory ready`, `${second} docs ready`].sort(),
     );
     for (const { project, item } of tickets) {
       const { json: status } = await tool.call("status", { item, project });
-      assert.equal(status.status, "closed", JSON.stringify(status));
+      expect(status.status, JSON.stringify(status)).toBe("closed");
     }
-    assert.deepEqual(written(), before);
+    expect(written()).toStrictEqual(before);
     return json;
   }
   async function open() {
-    assert.ok(!existsSync(hold), "the hold was left behind");
-    assert.equal((await bothServed()).acceptsProjects, true);
+    expect(!existsSync(hold), "the hold was left behind").toBeTruthy();
+    expect((await bothServed()).acceptsProjects).toBe(true);
   }
   return { home, tool, second, update, stopForUpdate, bothServed, open };
 }
@@ -538,56 +542,67 @@ async function withAddedProject(t: TestContext) {
 async function end(home: Awaited<ReturnType<typeof machine>>, factory: Awaited<ReturnType<typeof home.start>>) {
   const { said } = home;
   factory.child.kill("SIGINT");
-  assert.deepEqual(await factory.closed, [0, null], last(said));
-  assert.ok(![home.owner, home.chat].some((login) => said.join("\n").includes(login)), "a program printed a login");
+  expect(await factory.closed, last(said)).toStrictEqual([0, null]);
+  expect(
+    ![home.owner, home.chat].some((login) => said.join("\n").includes(login)),
+    "a program printed a login",
+  ).toBeTruthy();
 }
 
 // Why: the files of an added project and of its request were written by the factory, not by the owner. A backup, an
 // update or its end that forgets one of them loses the project, or leaves the factory closed for new ones.
-test("an added project outlives a restored backup and an ended update", only("restore"), async (t) => {
-  const { home, tool, second, update, stopForUpdate, bothServed, open } = await withAddedProject(t);
-  const { said } = home;
-  // The backup of an update is taken here, so it holds the closed admission, too.
-  await stopForUpdate();
-  const copy = await savedCopy(home);
-  await copy.lose();
-  await copy.restore();
-  const factory = await home.start();
-  assert.ok(factory.runs, last(said));
-  assert.equal((await bothServed()).acceptsProjects, false);
-  assert.match(factory.lines().join("\n"), /The update is not finished, so no project can be added\./);
-  const { json: read } = await tool.call("ticket", { ticket: "DOC-2", project: second });
-  const early = await tool.call("start", { ticket: "DOC-2", project: second, digest: read.digest });
-  assert.match(JSON.stringify(early.json), /admission_draining/);
-  assert.match(await update("abort"), /Admission is open\./);
-  await takesProjects(tool);
-  await open();
-  await end(home, factory);
-});
+test(
+  "an added project outlives a restored backup and an ended update",
+  async () => {
+    const { home, tool, second, update, stopForUpdate, bothServed, open } = await withAddedProject();
+    const { said } = home;
+    // The backup of an update is taken here, so it holds the closed admission, too.
+    await stopForUpdate();
+    const copy = await savedCopy(home);
+    await copy.lose();
+    await copy.restore();
+    const factory = await home.start();
+    expect(factory.runs, last(said)).toBeTruthy();
+    expect((await bothServed()).acceptsProjects).toBe(false);
+    expect(factory.lines().join("\n")).toMatch(/The update is not finished, so no project can be added\./);
+    const { json: read } = await tool.call("ticket", { ticket: "DOC-2", project: second });
+    const early = await tool.call("start", { ticket: "DOC-2", project: second, digest: read.digest });
+    expect(JSON.stringify(early.json)).toMatch(/admission_draining/);
+    expect(await update("abort")).toMatch(/Admission is open\./);
+    await takesProjects(tool);
+    await open();
+    await end(home, factory);
+  },
+  only("restore"),
+);
 
-test("an added project outlives an update and takes work again", only("update"), async (t) => {
-  const { home, tool, second, stopForUpdate, open } = await withAddedProject(t);
-  const { outside, said } = home;
-  await stopForUpdate();
-  const factory = await home.start("--after-update");
-  assert.ok(factory.runs, last(said));
-  assert.match(factory.lines().join("\n"), /Admission is open\./);
-  await takesProjects(tool);
-  await open();
-  const again = await tool.call("project_add", { repository: "octo/docs", team: "Documents", name: "other" });
-  assert.match(again.json.message, /already belongs to the project docs\./);
+test(
+  "an added project outlives an update and takes work again",
+  async () => {
+    const { home, tool, second, stopForUpdate, open } = await withAddedProject();
+    const { outside, said } = home;
+    await stopForUpdate();
+    const factory = await home.start("--after-update");
+    expect(factory.runs, last(said)).toBeTruthy();
+    expect(factory.lines().join("\n")).toMatch(/Admission is open\./);
+    await takesProjects(tool);
+    await open();
+    const again = await tool.call("project_add", { repository: "octo/docs", team: "Documents", name: "other" });
+    expect(again.json.message).toMatch(/already belongs to the project docs\./);
 
-  // The added project takes work again. The first change is merged, so Claude needs another one to make.
-  const control = join(home.user, "control.json");
-  const acts = JSON.parse(readFileSync(control, "utf8"));
-  acts.work = { ...acts.work, old_text: "Hello, world", new_text: "Hello, moon", message: "Say hello to the moon" };
-  writeFileSync(control, JSON.stringify(acts));
-  const item = await startTicket(tool, "DOC-2", second);
-  await until("the approval request", 400_000, async () => {
-    const seen = published(outside, item);
-    const { json: status } = await tool.call("status", { item, project: second });
-    assert.doesNotMatch(String(status.status), /failed|cancelled/, last(said));
-    return seen && status.waitingApprovals?.length ? true : undefined;
-  });
-  await end(home, factory);
-});
+    // The added project takes work again. The first change is merged, so Claude needs another one to make.
+    const control = join(home.user, "control.json");
+    const acts = JSON.parse(readFileSync(control, "utf8"));
+    acts.work = { ...acts.work, old_text: "Hello, world", new_text: "Hello, moon", message: "Say hello to the moon" };
+    writeFileSync(control, JSON.stringify(acts));
+    const item = await startTicket(tool, "DOC-2", second);
+    await until("the approval request", 400_000, async () => {
+      const seen = published(outside, item);
+      const { json: status } = await tool.call("status", { item, project: second });
+      expect(String(status.status), last(said)).not.toMatch(/failed|cancelled/);
+      return seen && status.waitingApprovals?.length ? true : undefined;
+    });
+    await end(home, factory);
+  },
+  only("update"),
+);

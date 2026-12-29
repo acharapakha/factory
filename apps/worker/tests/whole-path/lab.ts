@@ -1,7 +1,7 @@
 // One item through the real workflows: the worker's own workflow bundle, the workers and client of production, and
 // the table's activities, on Temporal's time-skipping server.
 
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
@@ -42,7 +42,7 @@ import type { Line } from "./table.ts";
 import { type ApprovalRow, type TurnRow, World } from "./world.ts";
 
 export function checked<T extends string>(id: string, valid: (value: unknown) => value is T): T {
-  assert.ok(valid(id), `${id} is not a valid ID`);
+  if (!valid(id)) expect.unreachable(`${id} is not a valid ID`);
   return id;
 }
 
@@ -53,7 +53,7 @@ const LIMIT_MS = 20_000;
 export function shippedType(name = "ticket-first"): WorkDefinition {
   const file = new URL(`../../../../packages/packs/pack-ticket/work-types/${name}.yaml`, import.meta.url);
   const entry: unknown = parse(readFileSync(file, "utf8"));
-  assert.ok(validateWorkTypePackEntry(entry));
+  if (!validateWorkTypePackEntry(entry)) expect.unreachable();
   return entry.definition;
 }
 const WORK_TYPE = shippedType();
@@ -103,11 +103,11 @@ function watched({ name, run }: ImplementedActivity, world: World): ImplementedA
 /** The table's activities, and a refusal for every declared one it does not name. */
 function bindTable(table: readonly Line[], world: World): ImplementedActivity[] {
   const named = new Map(table.map((line) => [line.name, line]));
-  assert.equal(named.size, table.length, "the table names an activity twice");
+  expect(named.size, "the table names an activity twice").toBe(table.length);
   return activityNames.map((name) => {
     const unnamed = () => implementActivity(name, async () => world.refuse(`${name} was called, but has no line`));
     const bound = named.get(name)?.bind(world) ?? unnamed();
-    assert.equal(bound.name, name, "a line binds another activity than it names");
+    expect(bound.name, "a line binds another activity than it names").toBe(name);
     return watched(bound, world);
   });
 }
@@ -225,14 +225,14 @@ export class Ticket {
     const ended = this.#client
       .result(this.#route)
       .then((result) =>
-        assert.fail(`ended as ${JSON.stringify(result)} before it asked; ${this.world.problems.join("; ")}`),
+        expect.unreachable(`ended as ${JSON.stringify(result)} before it asked; ${this.world.problems.join("; ")}`),
       );
     return this.#within(Promise.race([this.world.approvalAsked.next(), ended]));
   }
 
   #within<T>(answer: Promise<T>): Promise<T> {
     const late = once(AbortSignal.timeout(LIMIT_MS), "abort").then(() =>
-      assert.fail(`still waiting after ${LIMIT_MS} ms; last calls: ${this.world.calls.slice(-6).join(", ")}`),
+      expect.unreachable(`still waiting after ${LIMIT_MS} ms; last calls: ${this.world.calls.slice(-6).join(", ")}`),
     );
     return Promise.race([answer, late]);
   }
@@ -252,7 +252,7 @@ export class Ticket {
   /** Let the server skip waits while the test or a held turn waits for an event. */
   async skipping<T>(answer: Promise<T>): Promise<T> {
     const clock = this.#env.connection.testService;
-    assert.ok(clock);
+    if (!clock) expect.unreachable();
     await clock.unlockTimeSkipping({});
     try {
       return await answer;

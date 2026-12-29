@@ -1,8 +1,7 @@
-import assert from "node:assert/strict";
+import { afterEach, expect, jest, mock, spyOn, test } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { type TestContext, test } from "node:test";
 import { setImmediate, setTimeout } from "node:timers/promises";
 import { validateAssemblyReceipt, validateFence, validateJournalRequest } from "@acharapakha/factory-contracts";
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
@@ -28,6 +27,11 @@ import {
   turn,
 } from "./host-fixture.ts";
 
+afterEach(() => {
+  mock.restore();
+  jest.useRealTimers();
+});
+
 const firstOperation = hash(
   JSON.stringify([
     scope.projectId,
@@ -50,8 +54,8 @@ function lost(reason: string) {
     error.details[0].reason === reason;
 }
 
-async function direct(t: TestContext) {
-  const f = fixtureHost(t);
+async function direct() {
+  const f = fixtureHost();
   const create = f.options.createRuntime;
   f.options.createRuntime = (options) => {
     const { probe: _, ...runtime } = create(options);
@@ -63,42 +67,42 @@ async function direct(t: TestContext) {
   return { f, host, withdrawn };
 }
 
-test("a runtime without a probe starts work with its installed start options", async (t) => {
-  const { host } = await direct(t);
-  assert.equal((await host.ready()).credentialIsolationEvidenceRef, "claude-adapter");
-  assert.equal((await host.run(execution)).variant, "completed");
+test("a runtime without a probe starts work with its installed start options", async () => {
+  const { host } = await direct();
+  if ((await host.ready()).credentialIsolationEvidenceRef !== "claude-adapter") expect.unreachable();
+  if ((await host.run(execution)).variant !== "completed") expect.unreachable();
 });
 
 // Why: the report is what new tickets are admitted on. A program that updated itself would refuse each of them.
-test("an updated program without a probe withdraws its report", async (t) => {
-  const { f, host, withdrawn } = await direct(t);
+test("an updated program without a probe withdraws its report", async () => {
+  const { f, host, withdrawn } = await direct();
   await host.pins("profile");
-  assert.deepEqual(withdrawn, []);
+  expect(withdrawn).toStrictEqual([]);
   f.pins.cliVersion = "2.2";
-  assert.equal((await host.calls["session.provision.v1"](f.receipt)).variant, "provision_failed");
-  assert.deepEqual(withdrawn, ["profile"]);
+  if ((await host.calls["session.provision.v1"](f.receipt)).variant !== "provision_failed") expect.unreachable();
+  expect(withdrawn).toStrictEqual(["profile"]);
 });
 
 // Why: another login wouldn't help here, and trying again would only repeat the refusal.
-test("a login with an API key ends the turn for good and says so", async (t) => {
-  const { f, host } = await direct(t);
+test("a login with an API key ends the turn for good and says so", async () => {
+  const { f, host } = await direct();
   f.state.turn = async function* () {
     yield { type: "error", errorClass: "auth", detail: "account_kind_unsupported" };
   };
   await host.ready();
-  await assert.rejects(host.run(execution), lost("account_kind_unsupported"));
-  assert.match(f.advice[0] ?? "", /API key/);
+  await expect(host.run(execution)).rejects.toMatchObject(lost("account_kind_unsupported"));
+  expect(f.advice[0] ?? "").toMatch(/API key/);
 });
 
-test("a login refused during work tells the owner how to sign in", async (t) => {
-  const { f, host } = await direct(t);
+test("a login refused during work tells the owner how to sign in", async () => {
+  const { f, host } = await direct();
   f.state.turn = async function* () {
     yield { type: "error", errorClass: "auth", detail: "login_refused" };
   };
   await host.ready();
-  await assert.rejects(host.run(execution), lost("provider_unavailable"));
-  assert.deepEqual(f.errors, ["incomplete", "not_logged_in"]);
-  assert.match(f.advice[0] ?? "", /Claude.*refused.*\/login/);
+  await expect(host.run(execution)).rejects.toMatchObject(lost("provider_unavailable"));
+  expect(f.errors).toStrictEqual(["incomplete", "not_logged_in"]);
+  expect(f.advice[0] ?? "").toMatch(/Claude.*refused.*\/login/);
 });
 
 const exposed = {
@@ -137,31 +141,28 @@ const causes: readonly (readonly [
 ];
 // The owner sees only what is reported. Without the cause, a missing login looks like a broken program.
 for (const [name, state, code] of causes)
-  test(`a check that fails for ${name} reports ${code} once, with what to do`, async (t) => {
-    const f = fixtureHost(t);
+  test(`a check that fails for ${name} reports ${code} once, with what to do`, async () => {
+    const f = fixtureHost();
     const a = await f.open(false);
     const { pinsFault, ...rest } = state;
     Object.assign(f.state, rest);
     // The installed program goes away after the request was built.
     const answer = await a.check(1, "profile", () => Object.assign(f.state, { pinsFault }));
-    assert.notEqual(answer.outcome, "isolated");
-    assert.deepEqual(f.errors, [code]);
-    assert.match(f.advice[0] ?? "", /start again/i);
-    assert.equal(f.advice[0]?.includes("Code: program_changed."), name === "another code");
+    expect(answer.outcome).not.toBe("isolated");
+    expect(f.errors).toStrictEqual([code]);
+    expect(f.advice[0] ?? "").toMatch(/start again/i);
+    expect(f.advice[0]?.includes("Code: program_changed.")).toBe(name === "another code");
   });
 
 // The program compares its startup tools with discovery. A probe covers more than an ordinary writer gets.
-test("launch uses just the factory tools pinned for this run", async (t) => {
-  const f = fixtureHost(t);
+test("launch uses just the factory tools pinned for this run", async () => {
+  const f = fixtureHost();
   f.options.factoryTools = ["delegate", "record_evidence"];
   const a = await f.open();
   await a.ready();
   await a.run(execution);
-  assert.ok(f.pins.expectedTools.includes("mcp__factory__delegate"));
-  assert.deepEqual(
-    f.specs[0]?.tools,
-    f.pins.expectedTools.filter((name) => name !== "mcp__factory__delegate"),
-  );
+  if (!f.pins.expectedTools.includes("mcp__factory__delegate")) expect.unreachable();
+  expect(f.specs[0]?.tools).toStrictEqual(f.pins.expectedTools.filter((name) => name !== "mcp__factory__delegate"));
   await a.end();
 });
 
@@ -175,8 +176,8 @@ for (const [reason, said] of [
   ["curl_missing", /\/usr\/bin\/curl/],
   ["login_missing", /`agy`/],
 ] as const)
-  test(`Antigravity's ${reason} says what to do`, async (t) => {
-    const f = fixtureHost(t);
+  test(`Antigravity's ${reason} says what to do`, async () => {
+    const f = fixtureHost();
     const create = f.options.createRuntime;
     f.pins.provider = "agy";
     f.options.profiles = {
@@ -185,39 +186,39 @@ for (const [reason, said] of [
     f.options.createRuntime = (options) => ({ ...create(options), provider: "agy" });
     Object.assign(f.state, fault(reason));
     await (await f.open(false)).check();
-    assert.match(f.advice[0] ?? "", said);
-    assert.match(f.advice[0] ?? "", /start again/);
+    expect(f.advice[0] ?? "").toMatch(said);
+    expect(f.advice[0] ?? "").toMatch(/start again/);
   });
 
 // The program is read before the first check, so a missing one is met there.
-test("reading a missing program reports the cause", async (t) => {
-  const f = fixtureHost(t);
+test("reading a missing program reports the cause", async () => {
+  const f = fixtureHost();
   const a = await f.open(false);
   f.state.pinsFault = new RuntimeFault("fatal", "program_missing");
-  await assert.rejects(a.check(), { type: "program_unavailable" });
-  assert.deepEqual(f.errors, ["program_unusable"]);
-  assert.match(f.advice[0] ?? "", /claude --version/);
+  await expect(a.check()).rejects.toMatchObject({ type: "program_unavailable" });
+  expect(f.errors).toStrictEqual(["program_unusable"]);
+  expect(f.advice[0] ?? "").toMatch(/claude --version/);
 });
 
 // An error can hold the program's output, and with it the account's address.
-test("a report about a failed check holds nothing from the error", async (t) => {
-  const f = fixtureHost(t);
+test("a report about a failed check holds nothing from the error", async () => {
+  const f = fixtureHost();
   f.state.checkFault = new Error(email);
-  assert.equal((await (await f.open(false)).check()).outcome, "inconclusive");
-  assert.deepEqual(f.errors, ["check_failed"]);
-  assert.match(f.advice[0] ?? "", /report it\.$/);
+  if ((await (await f.open(false)).check()).outcome !== "inconclusive") expect.unreachable();
+  expect(f.errors).toStrictEqual(["check_failed"]);
+  expect(f.advice[0] ?? "").toMatch(/report it\.$/);
 });
 
-test("a check that passes reports nothing", async (t) => {
-  const f = fixtureHost(t);
+test("a check that passes reports nothing", async () => {
+  const f = fixtureHost();
   await f.open();
-  assert.deepEqual(f.errors, []);
+  expect(f.errors).toStrictEqual([]);
 });
 
 // A verdict must cover exactly the current executable, settings and tool set.
 for (const field of ["cliDigest", "configDigest", "cliVersion", "expectedTools"] as const)
-  test(`a change to ${field} withdraws the pass`, async (t) => {
-    const f = fixtureHost(t);
+  test(`a change to ${field} withdraws the pass`, async () => {
+    const f = fixtureHost();
     const withdrawn: string[] = [];
     f.options.onInvalidated = (id) => withdrawn.push(id);
     const a = await f.open();
@@ -225,41 +226,41 @@ for (const field of ["cliDigest", "configDigest", "cliVersion", "expectedTools"]
     else if (field === "cliVersion") f.pins.cliVersion = "2.2";
     else f.pins[field] = hash("new");
     const answer = await a.calls["session.provision.v1"](f.receipt);
-    assert.equal(answer.variant, "provision_failed");
-    assert.equal(f.sandboxes.length, 0);
-    assert.deepEqual(withdrawn, ["profile"]);
-    if (field !== "expectedTools") assert.equal((await a.check(2)).outcome, "isolated");
+    if (answer.variant !== "provision_failed") expect.unreachable();
+    if (f.sandboxes.length !== 0) expect.unreachable();
+    expect(withdrawn).toStrictEqual(["profile"]);
+    if (field !== "expectedTools") if ((await a.check(2)).outcome !== "isolated") expect.unreachable();
   });
 
 // A connector can lose its pass even when the program file hasn't changed.
-test("a host tool takes back the profile's check", async (t) => {
-  const f = fixtureHost(t);
+test("a host tool takes back the profile's check", async () => {
+  const f = fixtureHost();
   const withdrawn: string[] = [];
   f.options.onInvalidated = (id) => withdrawn.push(id);
   const create = f.options.createRuntime;
-  let answered: () => void = () => assert.fail("no runtime");
+  let answered: () => void = () => expect.unreachable("no runtime");
   f.options.createRuntime = (options) => {
     answered = options.onHostTool;
     return create(options);
   };
   const a = await f.open();
   answered();
-  assert.deepEqual(withdrawn, ["profile"]);
+  expect(withdrawn).toStrictEqual(["profile"]);
   const result = await a.calls["session.provision.v1"](f.receipt);
-  assert.equal(result.variant === "provision_failed" && result.failingCheck, "check_missing");
+  if ((result.variant === "provision_failed" && result.failingCheck) !== "check_missing") expect.unreachable();
 });
 
 // A failed or inconclusive check cannot leave a previous pass usable.
 for (const check of ["failed", "inconclusive", "timeout", "isolated"] as const)
-  test(`no evidence for ${check} blocks preparation`, async (t) => {
-    const f = fixtureHost(t);
+  test(`no evidence for ${check} blocks preparation`, async () => {
+    const f = fixtureHost();
     const withdrawn: string[] = [];
     f.options.onInvalidated = (id) => withdrawn.push(id);
     const a = await f.open();
     f.state.check = check;
-    assert.notEqual((await a.check(2)).outcome, "isolated");
-    assert.deepEqual(withdrawn, ["profile"]);
-    assert.equal((await a.calls["session.provision.v1"](f.receipt)).variant, "provision_failed");
+    expect((await a.check(2)).outcome).not.toBe("isolated");
+    expect(withdrawn).toStrictEqual(["profile"]);
+    if ((await a.calls["session.provision.v1"](f.receipt)).variant !== "provision_failed") expect.unreachable();
   });
 
 // Authentication modes are refused before any local resource is made.
@@ -268,13 +269,13 @@ for (const [kind, code] of [
   ["api_key", "api_key_unsupported"],
   ["unknown", "account_kind_unsupported"],
 ] as const)
-  test(`closed start: ${code}`, async (t) => {
-    const f = fixtureHost(t);
+  test(`closed start: ${code}`, async () => {
+    const f = fixtureHost();
     f.options.accountKind = kind;
     const a = await f.open(false);
     const result = await a.calls["session.provision.v1"](f.receipt);
-    assert.equal(result.variant === "provision_failed" && result.failingCheck, code);
-    assert.deepEqual(f.steps, []);
+    if ((result.variant === "provision_failed" && result.failingCheck) !== code) expect.unreachable();
+    expect(f.steps).toStrictEqual([]);
   });
 
 // Why: the run's outcome names only the step, so without this the owner never learns what the container runtime said.
@@ -283,47 +284,47 @@ for (const [call, code] of [
   ["createSandbox", "sandbox_failed"],
   ["start", "start_failed"],
 ] as const)
-  test(`a refused ${call} tells the owner the reason once`, async (t) => {
-    const f = fixtureHost(t);
+  test(`a refused ${call} tells the owner the reason once`, async () => {
+    const f = fixtureHost();
     f.options.containers = {
       ...f.options.containers,
       [call]: async () => err({ kind: "io", statusCode: 400, message: "no room" }),
     };
     const a = await f.open();
     const result = await a.calls["session.provision.v1"](f.receipt);
-    assert.equal(result.variant === "provision_failed" && result.failingCheck, code);
+    if ((result.variant === "provision_failed" && result.failingCheck) !== code) expect.unreachable();
     const at = f.errors.indexOf(code);
-    assert.equal(f.advice[at], "no room");
-    assert.equal(f.errors.lastIndexOf(code), at);
+    if (f.advice[at] !== "no room") expect.unreachable();
+    expect(f.errors.lastIndexOf(code)).toBe(at);
   });
 
 test("a host marker read error reaches recovery", async () => {
-  await assert.rejects(hostClean(import.meta.filename), { code: "ENOTDIR" });
+  await expect(hostClean(import.meta.filename)).rejects.toMatchObject({ code: "ENOTDIR" });
 });
 
 // A reproduction has a sandbox but no session, so its own marker has to keep the ticket's slot.
-test("a host with an unfinished reproduction is not clean", async (t) => {
-  const { root } = fixtureHost(t);
+test("a host with an unfinished reproduction is not clean", async () => {
+  const { root } = fixtureHost();
   const folder = join(root, "reproductions-mac-1");
   mkdirSync(folder, { recursive: true });
-  assert.equal(await hostClean(root), true);
+  expect(await hostClean(root)).toBe(true);
   writeFileSync(join(folder, "run-1"), "");
-  assert.equal(await hostClean(root), false);
+  expect(await hostClean(root)).toBe(false);
 });
 
 // A stop can commit while the host checks the program, before recovery can see the marker.
-test("a fenced launch cannot start a sandbox after the host was judged clean", async (t) => {
-  const f = fixtureHost(t);
+test("a fenced launch cannot start a sandbox after the host was judged clean", async () => {
+  const f = fixtureHost();
   f.options.binding = async () => (existsSync(firstMarker(f.root)) ? "attempt_superseded" : "unbound");
   const a = await f.open();
   const result = await a.calls["session.provision.v1"](f.receipt);
-  assert.equal(result.variant === "provision_failed" && result.failingCheck, "attempt_superseded");
-  assert.deepEqual(f.sandboxes, []);
+  if ((result.variant === "provision_failed" && result.failingCheck) !== "attempt_superseded") expect.unreachable();
+  expect(f.sandboxes).toStrictEqual([]);
 });
 
 // A valid check of the installed program does not authorize an assembly for another release.
-test("every program pin must match the release before a sandbox is made", async (t) => {
-  const f = fixtureHost(t);
+test("every program pin must match the release before a sandbox is made", async () => {
+  const f = fixtureHost();
   const read = f.options.readLaunch;
   let changed: Record<string, string> = {};
   f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), ...changed });
@@ -331,43 +332,43 @@ test("every program pin must match the release before a sandbox is made", async 
   for (const field of ["cliVersion", "cliDigest", "adapterVersion", "configDigest"]) {
     changed = { [field]: field.endsWith("Digest") ? hash("other") : "other" };
     const result = await a.calls["session.provision.v1"](f.receipt);
-    assert.equal(result.variant === "provision_failed" && result.failingCheck, "program_changed", field);
+    expect(result.variant === "provision_failed" && result.failingCheck, field).toBe("program_changed");
   }
-  assert.deepEqual(f.sandboxes, []);
+  expect(f.sandboxes).toStrictEqual([]);
 });
 
-test("worker status withdraws a changed check and gives no program output", async (t) => {
-  const f = fixtureHost(t);
+test("worker status withdraws a changed check and gives no program output", async () => {
+  const f = fixtureHost();
   const a = await f.open();
   const status = a.calls["session.workerStatus.v1"];
   const request = { projectId: scope.projectId, hostId: f.options.hostId };
-  await assert.rejects(status({ ...request, hostId: "other" }), /invalid_request/);
+  await expect(status({ ...request, hostId: "other" })).rejects.toThrow(/invalid_request/);
   const { expectedTools, ...pins } = f.pins;
-  assert.deepEqual(await status(request), {
+  expect(await status(request)).toStrictEqual({
     ...request,
     profiles: [{ ...pins, variant: "ready", profileId: "profile", providerAccountRef: "account", pollQuota: false }],
   });
   f.state.pinsFault = new Error(raw);
-  assert.deepEqual((await status(request)).profiles, [
+  expect((await status(request)).profiles).toStrictEqual([
     { variant: "refused", profileId: "profile", reason: "program_unavailable" },
   ]);
   delete f.state.pinsFault;
   f.pins.configDigest = hash("changed");
-  assert.deepEqual((await status(request)).profiles, [
+  expect((await status(request)).profiles).toStrictEqual([
     { variant: "refused", profileId: "profile", reason: "program_changed" },
   ]);
   f.pins.configDigest = pins.configDigest;
-  assert.deepEqual((await status(request)).profiles, [
+  expect((await status(request)).profiles).toStrictEqual([
     { variant: "refused", profileId: "profile", reason: "check_missing" },
   ]);
-  assert.deepEqual(f.sandboxes, []);
+  expect(f.sandboxes).toStrictEqual([]);
 });
 
 // Two profile pools still have just one host, and a failed check of one can't withdraw the other's pass.
 for (const provider of ["codex", "agy"])
-  test(`the assembly selects ${provider} even when Claude is unavailable`, async (t) => {
-    const f = fixtureHost(t);
-    const other = fixtureHost(t);
+  test(`the assembly selects ${provider} even when Claude is unavailable`, async () => {
+    const f = fixtureHost();
+    const other = fixtureHost();
     const profile = { model: "test-model", effort: "high" };
     const providerAccountRef = "other-login";
     f.options.profiles = { ...f.options.profiles, second: { ...profile, provider, providerAccountRef } };
@@ -389,74 +390,71 @@ for (const provider of ["codex", "agy"])
     let profileId = "second";
     f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), ...other.pins, profileId, receipt });
     const a = await f.open(false);
-    assert.equal((await a.check(1, "second")).outcome, "isolated");
+    if ((await a.check(1, "second")).outcome !== "isolated") expect.unreachable();
     f.state.check = "timeout";
-    assert.equal((await a.check()).outcome, "timeout");
+    if ((await a.check()).outcome !== "timeout") expect.unreachable();
     const poll = a.calls["session.pollQuota.v1"];
     const { profiles } = await a.calls["session.workerStatus.v1"]({
       projectId: scope.projectId,
       hostId: f.options.hostId,
     });
-    assert.equal(profiles[0]?.variant, "refused");
-    assert.ok(
-      profiles[1]?.variant === "ready" &&
+    if (profiles[0]?.variant !== "refused") expect.unreachable();
+    if (
+      !(
+        profiles[1]?.variant === "ready" &&
         profiles[1].pollQuota &&
-        profiles[1].providerAccountRef === providerAccountRef,
-    );
+        profiles[1].providerAccountRef === providerAccountRef
+      )
+    )
+      expect.unreachable();
     const query = { projectId: scope.projectId, provider, providerAccountRef };
-    assert.equal((await poll(query)).variant, "unavailable");
-    await assert.rejects(poll({ ...query, providerAccountRef: "account" }), /access_denied/);
+    if ((await poll(query)).variant !== "unavailable") expect.unreachable();
+    await expect(poll({ ...query, providerAccountRef: "account" })).rejects.toThrow(/access_denied/);
     const provision = a.calls["session.provision.v1"];
-    assert.equal((await provision({ ...f.receipt, provider: "claude" })).variant, "provision_failed");
+    if ((await provision({ ...f.receipt, provider: "claude" })).variant !== "provision_failed") expect.unreachable();
     profileId = "unknown";
-    assert.equal((await provision(f.receipt)).variant, "provision_failed");
+    if ((await provision(f.receipt)).variant !== "provision_failed") expect.unreachable();
     profileId = "second";
-    assert.equal((await a.ready()).nativeResume, false);
+    if ((await a.ready()).nativeResume !== false) expect.unreachable();
     const launch = { ...f.receipt, runId: "another", provider: "claude" };
-    assert.ok(validateAssemblyReceipt(launch));
+    if (!validateAssemblyReceipt(launch)) expect.unreachable();
     const result = await provision(launch);
-    assert.equal(result.variant === "provision_failed" && result.failingCheck, "host_busy");
-    assert.equal((await a.run(execution)).variant, "completed");
-    assert.deepEqual(
-      other.specs.map((s) => s.profile),
-      [profile],
-    );
-    assert.deepEqual(f.specs, []);
-    assert.deepEqual(
-      f.sandboxes.map((s) => s.provider),
-      [provider, provider],
-    );
+    if ((result.variant === "provision_failed" && result.failingCheck) !== "host_busy") expect.unreachable();
+    if ((await a.run(execution)).variant !== "completed") expect.unreachable();
+    expect(other.specs.map((s) => s.profile)).toStrictEqual([profile]);
+    expect(f.specs).toStrictEqual([]);
+    expect(f.sandboxes.map((s) => s.provider)).toStrictEqual([provider, provider]);
   });
 
 // Even identical configurations can have different check outcomes.
-test("a second profile on the same login cannot borrow a pass", async (t) => {
-  const f = fixtureHost(t);
+test("a second profile on the same login cannot borrow a pass", async () => {
+  const f = fixtureHost();
   const configured = f.options.profiles.profile;
-  assert.ok(configured);
+  if (!configured) expect.unreachable();
   f.options.profiles = { profile: configured, other: configured };
   const read = f.options.readLaunch;
   let profileId = "other";
   f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), profileId });
   const a = await f.open();
   f.state.check = "timeout";
-  assert.equal((await a.check(1, "other")).outcome, "timeout");
+  if ((await a.check(1, "other")).outcome !== "timeout") expect.unreachable();
   const result = await a.calls["session.provision.v1"](f.receipt);
-  assert.equal(result.variant === "provision_failed" && result.failingCheck, "check_missing");
+  if ((result.variant === "provision_failed" && result.failingCheck) !== "check_missing") expect.unreachable();
   profileId = "profile";
   await a.ready();
   await a.end();
 });
 
-test("native resume stays with the profile that started the session", async (t) => {
-  const f = fixtureHost(t);
+test("native resume stays with the profile that started the session", async () => {
+  const f = fixtureHost();
   const configured = f.options.profiles.profile;
-  assert.ok(configured);
+  if (!configured) expect.unreachable();
   f.options.profiles = { profile: configured, other: configured };
   const read = f.options.readLaunch;
   let profileId = "profile";
   f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), profileId });
   const a = await f.open();
-  assert.equal((await a.check(1, "other")).outcome, "isolated");
+  if ((await a.check(1, "other")).outcome !== "isolated") expect.unreachable();
 
   for (const [sequence, selected, resumes] of [
     [1, "profile", 0],
@@ -465,32 +463,31 @@ test("native resume stays with the profile that started the session", async (t) 
   ] as const) {
     profileId = selected;
     const fence = { ...execution.fence, attemptId: `attempt-${sequence}`, generation: sequence };
-    assert.ok(validateFence(fence));
+    if (!validateFence(fence)) expect.unreachable();
     Object.assign(f.receipt, fence);
-    assert.equal((await a.ready()).nativeResume, true);
-    assert.equal((await a.run({ ...execution, fence, logicalTurn: turn(sequence) })).variant, "completed");
+    if ((await a.ready()).nativeResume !== true) expect.unreachable();
+    if ((await a.run({ ...execution, fence, logicalTurn: turn(sequence) })).variant !== "completed")
+      expect.unreachable();
     await a.end();
-    assert.equal(f.specs.length, sequence);
-    assert.equal(f.steps.filter((step) => step === "resume").length, resumes, selected);
+    if (f.specs.length !== sequence) expect.unreachable();
+    expect(f.steps.filter((step) => step === "resume").length, selected).toBe(resumes);
   }
 });
 
 // The workflow cannot substitute any part of the authenticated receipt or its pinned content.
-test("receipt fields and launch bytes are all pinned", async (t) => {
-  const f = fixtureHost(t);
+test("receipt fields and launch bytes are all pinned", async () => {
+  const f = fixtureHost();
   const a = await f.open();
   for (const [field, value] of Object.entries(f.receipt)) {
     const changed =
       typeof value === "number" ? value + 1 : value.startsWith("sha256:") ? hash("replacement") : "changed";
-    assert.equal(
-      (await a.calls["session.provision.v1"]({ ...f.receipt, [field]: changed })).variant,
+    expect((await a.calls["session.provision.v1"]({ ...f.receipt, [field]: changed })).variant, field).toBe(
       "provision_failed",
-      field,
     );
   }
   f.launch.rules = "changed";
-  assert.equal((await a.calls["session.provision.v1"](f.receipt)).variant, "provision_failed");
-  assert.deepEqual(f.steps, []);
+  if ((await a.calls["session.provision.v1"](f.receipt)).variant !== "provision_failed") expect.unreachable();
+  expect(f.steps).toStrictEqual([]);
 });
 
 // A version process may be running before a handle exists or while the host releases the token.
@@ -499,8 +496,8 @@ for (const [stage, reason, expected] of [
   ["before start with failed cleanup", "process_left_behind", lost("process_left_behind")],
   ["at token release", "program_version_unknown", lost("program_version_unknown")],
 ] as const)
-  test(`teardown stops the version check ${stage}`, { timeout: 5_000 }, async (t) => {
-    const f = fixtureHost(t);
+  test(`teardown stops the version check ${stage}`, async () => {
+    const f = fixtureHost();
     const { createRuntime } = f.options;
     const checking = Promise.withResolvers<AbortSignal | undefined>();
     f.options.createRuntime = (options) => {
@@ -520,17 +517,20 @@ for (const [stage, reason, expected] of [
     };
     const host = await f.open();
     await host.ready();
-    const run = assert.rejects(host.run(execution), expected);
+    const run = expect(host.run(execution)).rejects.toMatchObject(expected);
     const signal = await checking.promise;
     const end = host.end();
-    await Promise.all([reason === "process_left_behind" ? assert.rejects(end, { type: "cleanup_failed" }) : end, run]);
-    assert.ok(signal?.aborted);
-    assert.equal(f.state.token, undefined);
-  });
+    await Promise.all([
+      reason === "process_left_behind" ? expect(end).rejects.toMatchObject({ type: "cleanup_failed" }) : end,
+      run,
+    ]);
+    if (!signal?.aborted) expect.unreachable();
+    if (f.state.token !== undefined) expect.unreachable();
+  }, 5_000);
 
 // A failed start gives the host no handle with which to prove that the program cleaned up.
-test("a folder left by start blocks teardown and recovery even after restart", async (t) => {
-  const f = fixtureHost(t);
+test("a folder left by start blocks teardown and recovery even after restart", async () => {
+  const f = fixtureHost();
   const create = f.options.createRuntime;
   f.options.createRuntime = (options) => ({
     ...create(options),
@@ -540,33 +540,33 @@ test("a folder left by start blocks teardown and recovery even after restart", a
   });
   const host = await f.open();
   await host.ready();
-  await assert.rejects(host.run(execution), lost("run_folder_left_behind"));
-  await assert.rejects(host.end(), { type: "cleanup_failed" });
-  await assert.rejects(f.open(), { type: "host_recovery_failed" });
-  assert.equal(f.errors.at(-1), "run_folder_left_behind");
+  await expect(host.run(execution)).rejects.toMatchObject(lost("run_folder_left_behind"));
+  await expect(host.end()).rejects.toMatchObject({ type: "cleanup_failed" });
+  await expect(f.open()).rejects.toMatchObject({ type: "host_recovery_failed" });
+  expect(f.errors.at(-1)).toBe("run_folder_left_behind");
   rmSync(firstMarker(f.root));
-  assert.equal((await host.end()).disposition, "absent");
+  if ((await host.end()).disposition !== "absent") expect.unreachable();
 });
 
 // A repeat provision runs the version command again, without a turn handle.
-test("a failed version cleanup stays pending until the owner can clear a saved marker", async (t) => {
-  const f = fixtureHost(t);
+test("a failed version cleanup stays pending until the owner can clear a saved marker", async () => {
+  const f = fixtureHost();
   const host = await f.open();
   await host.ready();
   f.state.pinsFault = new RuntimeFault("fatal", "process_left_behind");
   const marker = firstMarker(f.root);
   chmodSync(f.root, 0o500);
   try {
-    assert.equal((await host.calls["session.provision.v1"](f.receipt)).variant, "provision_failed");
-    await assert.rejects(host.end(), { type: "cleanup_failed" });
+    if ((await host.calls["session.provision.v1"](f.receipt)).variant !== "provision_failed") expect.unreachable();
+    await expect(host.end()).rejects.toMatchObject({ type: "cleanup_failed" });
   } finally {
     chmodSync(f.root, 0o700);
   }
   rmSync(marker);
-  await assert.rejects(host.end(), { type: "cleanup_failed" });
-  await assert.rejects(f.open(), { type: "host_recovery_failed" });
+  await expect(host.end()).rejects.toMatchObject({ type: "cleanup_failed" });
+  await expect(f.open()).rejects.toMatchObject({ type: "host_recovery_failed" });
   rmSync(marker);
-  assert.equal((await host.end()).disposition, "absent");
+  if ((await host.end()).disposition !== "absent") expect.unreachable();
 });
 
 // Both providers return a handle before preparing the program.
@@ -575,7 +575,11 @@ function failingTurn(
   prepare: Parameters<typeof openTurn<never, never>>[0]["prepare"],
 ) {
   const { createRuntime } = f.options;
-  const handle = openTurn<never, never>({ prepare, format: () => "", read: () => assert.fail("program started") });
+  const handle = openTurn<never, never>({
+    prepare,
+    format: () => "",
+    read: () => expect.unreachable("program started"),
+  });
   f.options.createRuntime = (options) => ({
     ...createRuntime(options),
     start: async () => faultsOf(RuntimeFault).handle(handle),
@@ -583,39 +587,39 @@ function failingTurn(
 }
 
 // A version process is outside the turn's group. Repeating close cannot check it.
-test("the owner can clear what a short command left during a turn", async (t) => {
-  const f = fixtureHost(t);
+test("the owner can clear what a short command left during a turn", async () => {
+  const f = fixtureHost();
   failingTurn(f, async () => {
     throw new HostProblem("fatal", "process_left_behind");
   });
   const host = await f.open();
   await host.ready();
-  await assert.rejects(host.run(execution), lost("process_left_behind"));
-  await assert.rejects(f.open(), { type: "host_recovery_failed" });
+  await expect(host.run(execution)).rejects.toMatchObject(lost("process_left_behind"));
+  await expect(f.open()).rejects.toMatchObject({ type: "host_recovery_failed" });
   rmSync(firstMarker(f.root));
-  assert.equal((await host.end()).disposition, "absent");
+  if ((await host.end()).disposition !== "absent") expect.unreachable();
 });
 
 // Why: a capped ticket stops at a turn whose tokens nobody knows. Only the turn's handle knows that nothing was started.
 for (const started of [false, true])
-  test(`a turn that failed ${started ? "at" : "before"} the start of its program says so in its journal`, async (t) => {
-    const f = fixtureHost(t);
+  test(`a turn that failed ${started ? "at" : "before"} the start of its program says so in its journal`, async () => {
+    const f = fixtureHost();
     failingTurn(f, async () => {
       if (!started) throw new HostProblem("transient", "tool_server_unavailable");
-      return { program: assert.fail as never, command: { path: "/nowhere", args: [], env: {}, cwd: f.root } };
+      return { program: expect.unreachable as never, command: { path: "/nowhere", args: [], env: {}, cwd: f.root } };
     });
     const host = await f.open();
     await host.ready();
-    await assert.rejects(host.run(execution), { type: "turn_lost" });
+    await expect(host.run(execution)).rejects.toMatchObject({ type: "turn_lost" });
     const journal = await host.read();
-    assert.ok(journal.variant === "found" && journal.phase === "lost");
-    assert.equal(journal.loss?.submissionPhase, started ? "unknown" : "before_input");
+    if (!(journal.variant === "found" && journal.phase === "lost")) expect.unreachable();
+    expect(journal.loss?.submissionPhase).toBe(started ? "unknown" : "before_input");
     await host.end();
   });
 
 for (const interruption of ["none", "stop", "deadline"])
-  test(`a folder left during turn preparation survives restart (${interruption})`, async (t) => {
-    const f = fixtureHost(t);
+  test(`a folder left during turn preparation survives restart (${interruption})`, async () => {
+    const f = fixtureHost();
     const parent = join(f.root, "program");
     const path = join(parent, "turn");
     mkdirSync(parent, { mode: 0o700 });
@@ -633,12 +637,12 @@ for (const interruption of ["none", "stop", "deadline"])
     const host = await f.open();
     await host.ready();
     try {
-      await assert.rejects(activity.run(host.run, execution), lost("run_folder_left_behind"));
+      await expect(activity.run(host.run, execution)).rejects.toMatchObject(lost("run_folder_left_behind"));
       const journal = await host.calls["session.readJournal.v1"](lookup);
-      assert.ok(journal.variant === "found" && journal.loss?.errorClass === "fatal");
-      assert.equal(journal.loss.reason, "run_folder_left_behind");
-      assert.ok(existsSync(path));
-      await assert.rejects(f.open(), { type: "host_recovery_failed" });
+      if (!(journal.variant === "found" && journal.loss?.errorClass === "fatal")) expect.unreachable();
+      if (journal.loss.reason !== "run_folder_left_behind") expect.unreachable();
+      if (!existsSync(path)) expect.unreachable();
+      await expect(f.open()).rejects.toMatchObject({ type: "host_recovery_failed" });
     } finally {
       chmodSync(parent, 0o700);
     }
@@ -646,24 +650,24 @@ for (const interruption of ["none", "stop", "deadline"])
       // The folder goes, but the first attempt to clear the warning cannot reach disk.
       chmodSync(f.root, 0o500);
       try {
-        await assert.rejects(host.end(), { type: "cleanup_failed" });
-        assert.ok(!existsSync(path));
+        await expect(host.end()).rejects.toMatchObject({ type: "cleanup_failed" });
+        if (existsSync(path)) expect.unreachable();
       } finally {
         chmodSync(f.root, 0o700);
       }
     }
-    assert.equal((await host.end()).disposition, "absent");
-    assert.ok(!existsSync(path));
+    if ((await host.end()).disposition !== "absent") expect.unreachable();
+    if (existsSync(path)) expect.unreachable();
     await f.open();
   });
 
 // Neither a stale attempt nor an uncommitted token may reach the program.
-test("binding, generation and presentation are checked before start", async (t) => {
+test("binding, generation and presentation are checked before start", async () => {
   for (const reason of ["token_unbound", "attempt_superseded", "turn_content_mismatch"]) {
-    const f = fixtureHost(t);
+    const f = fixtureHost();
     const a = await f.open();
     const disposition = await a.ready();
-    assert.deepEqual(await a.calls["session.provision.v1"](f.receipt), disposition);
+    expect(await a.calls["session.provision.v1"](f.receipt)).toStrictEqual(disposition);
     if (reason === "token_unbound") delete f.state.bound;
 
     const request =
@@ -672,15 +676,15 @@ test("binding, generation and presentation are checked before start", async (t) 
         : reason === "turn_content_mismatch"
           ? { ...execution, turnContentDigest: hash("foreign") }
           : execution;
-    await assert.rejects(a.run(request), lost(reason));
-    assert.equal(f.specs.length, 0);
+    await expect(a.run(request)).rejects.toMatchObject(lost(reason));
+    if (f.specs.length !== 0) expect.unreachable();
     await a.end();
   }
 });
 
 // Only a checked transcript is released. The journal and all workflow values remain content-free.
-test("fresh turn directories, native resume, sealed replay and cleanup", async (t) => {
-  const f = fixtureHost(t);
+test("fresh turn directories, native resume, sealed replay and cleanup", async () => {
+  const f = fixtureHost();
   f.options.facts = async ({ logicalTurn }) => ({
     waiting: logicalTurn.logicalTurnSeq === 1,
     stagedRequests: [],
@@ -688,37 +692,40 @@ test("fresh turn directories, native resume, sealed replay and cleanup", async (
   });
   const a = await f.open();
   const prepared = await a.ready();
-  assert.equal(prepared.nativeResume, true);
+  if (prepared.nativeResume !== true) expect.unreachable();
   const result = await a.run(execution);
-  assert.equal(result.variant, "completed");
-  assert.equal(result.turnOutcome, "waiting_for");
-  assert.deepEqual(await a.run(execution), result);
-  assert.equal(f.specs.length, 1);
-  assert.ok(
-    f.state.token &&
+  if (result.variant !== "completed") expect.unreachable();
+  if (result.turnOutcome !== "waiting_for") expect.unreachable();
+  expect(await a.run(execution)).toStrictEqual(result);
+  if (f.specs.length !== 1) expect.unreachable();
+  if (
+    !(
+      f.state.token &&
       Buffer.from(f.state.token, "base64url").length === 32 &&
-      hash(f.state.token) === prepared.tokenHash,
-  );
+      hash(f.state.token) === prepared.tokenHash
+    )
+  )
+    expect.unreachable();
   const found = await a.read();
-  assert.ok(found.variant === "found" && found.phase === "completed");
-  assert.equal(found.resumeRef, prepared.sessionId);
-  assert.deepEqual(found.result, result);
+  if (!(found.variant === "found" && found.phase === "completed")) expect.unreachable();
+  expect(found.resumeRef).toBe(prepared.sessionId);
+  expect(found.result).toStrictEqual(result);
   const next = await a.run({ ...execution, logicalTurn: turn(2) });
-  assert.equal(next.variant, "completed");
-  assert.ok(f.steps.includes("resume"));
-  assert.notEqual(f.specs[0]?.runDir, f.specs[1]?.runDir);
-  assert.deepEqual(f.released, [raw, raw]);
-  assert.deepEqual(f.sandboxes[0]?.env, {});
-  assert.deepEqual(f.steps.slice(-5), ["remove-sandbox", "empty", "remove-empty", "network", "workspace"]);
-  assert.ok(!existsSync(firstScratch(f.root)));
+  if (next.variant !== "completed") expect.unreachable();
+  if (!f.steps.includes("resume")) expect.unreachable();
+  expect(f.specs[0]?.runDir).not.toBe(f.specs[1]?.runDir);
+  expect(f.released).toStrictEqual([raw, raw]);
+  expect(f.sandboxes[0]?.env).toStrictEqual({});
+  expect(f.steps.slice(-5)).toStrictEqual(["remove-sandbox", "empty", "remove-empty", "network", "workspace"]);
+  if (existsSync(firstScratch(f.root))) expect.unreachable();
   for (const secret of [f.state.token, email, raw, f.root])
-    assert.ok(!JSON.stringify([prepared, found, next, f.errors]).includes(secret));
-  assert.equal((await a.end()).disposition, "absent");
+    if (JSON.stringify([prepared, found, next, f.errors]).includes(secret)) expect.unreachable();
+  if ((await a.end()).disposition !== "absent") expect.unreachable();
 });
 
 // Why: a commit in the sealed turn makes control refuse the question, and the run would end over the writer's order.
-test("a writer that committed before asking still waits, without the commit", async (t) => {
-  const f = fixtureHost(t);
+test("a writer that committed before asking still waits, without the commit", async () => {
+  const f = fixtureHost();
   f.options.repository = async () => ({ path: f.workspace, hosts: [] });
   f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
   f.state.head = "2".repeat(40);
@@ -726,31 +733,31 @@ test("a writer that committed before asking still waits, without the commit", as
   const a = await f.open();
   await a.ready();
   const result = await a.run(execution);
-  assert.ok(result.variant === "completed");
-  assert.equal(result.turnOutcome, "waiting_for");
-  assert.equal(result.wipCommit, undefined);
+  if (!(result.variant === "completed")) expect.unreachable();
+  if (result.turnOutcome !== "waiting_for") expect.unreachable();
+  if (result.wipCommit !== undefined) expect.unreachable();
   await a.end();
 });
 
-test("the host refuses a runtime that promises resume without a session reference", async (t) => {
-  const f = fixtureHost(t);
+test("the host refuses a runtime that promises resume without a session reference", async () => {
+  const f = fixtureHost();
   const { createRuntime } = f.options;
   f.options.createRuntime = (options) => {
     const { sessionRef: _sessionRef, ...runtime } = createRuntime(options);
     return runtime;
   };
-  await assert.rejects((await f.open(false)).check(), { type: "runtime_configuration_invalid" });
+  await expect((await f.open(false)).check()).rejects.toMatchObject({ type: "runtime_configuration_invalid" });
 });
 
-test("a fresh-only runtime starts each turn without a native reference", async (t) => {
-  const f = fixtureHost(t);
+test("a fresh-only runtime starts each turn without a native reference", async () => {
+  const f = fixtureHost();
   const { createRuntime } = f.options;
   f.options.createRuntime = (options) => {
     const { sessionRef: _sessionRef, ...runtime } = createRuntime(options);
     return {
       ...runtime,
       capabilities: () => ({ runsOn: "host", resume: false }),
-      resume: async () => assert.fail("the host must start a fresh turn"),
+      resume: async () => expect.unreachable("the host must start a fresh turn"),
     };
   };
   f.options.facts = async ({ logicalTurn }) => ({
@@ -759,81 +766,83 @@ test("a fresh-only runtime starts each turn without a native reference", async (
     failureObservations: [],
   });
   const a = await f.open();
-  assert.equal((await a.ready()).nativeResume, false);
-  assert.equal((await a.run(execution)).variant, "completed");
+  if ((await a.ready()).nativeResume !== false) expect.unreachable();
+  if ((await a.run(execution)).variant !== "completed") expect.unreachable();
   const found = await a.read();
-  assert.ok(found.variant === "found" && found.phase === "completed");
-  assert.ok(!("resumeRef" in found));
-  assert.equal((await a.run({ ...execution, logicalTurn: turn(2) })).variant, "completed");
-  assert.equal(f.specs.length, 2);
+  if (!(found.variant === "found" && found.phase === "completed")) expect.unreachable();
+  if ("resumeRef" in found) expect.unreachable();
+  if ((await a.run({ ...execution, logicalTurn: turn(2) })).variant !== "completed") expect.unreachable();
+  if (f.specs.length !== 2) expect.unreachable();
 });
 
 // Wrong provenance, changed contents and interrupted replacement cannot be mistaken for a completion.
 // A completion may be on disk before control has adopted the journal and stored its seal.
-test("recovery waits for the host and keeps a completion from an earlier attempt", async (t) => {
-  const f = fixtureHost(t);
+test("recovery waits for the host and keeps a completion from an earlier attempt", async () => {
+  const f = fixtureHost();
   const a = await f.open();
   const check = () => canAbandonTurn(f.root, execution.logicalTurn, [execution.fence, lookup.fence]);
-  assert.equal(await check(), true);
+  expect(await check()).toBe(true);
   await a.ready();
-  assert.equal(await check(), false);
-  assert.equal((await a.run(execution)).variant, "completed");
-  assert.equal(await hostClean(f.root), true);
-  assert.equal(await check(), false);
-  assert.equal(await canAbandonTurn(f.root, turn(2), [execution.fence]), true);
+  expect(await check()).toBe(false);
+  if ((await a.run(execution)).variant !== "completed") expect.unreachable();
+  expect(await hostClean(f.root)).toBe(true);
+  expect(await check()).toBe(false);
+  expect(await canAbandonTurn(f.root, turn(2), [execution.fence])).toBe(true);
 });
 
 // A corrupt journal cannot prove that the turn has no sealed result.
-test("recovery rejects a corrupt journal from an earlier attempt", async (t) => {
-  const f = fixtureHost(t);
+test("recovery rejects a corrupt journal from an earlier attempt", async () => {
+  const f = fixtureHost();
   const a = await f.open();
   await a.ready();
   await a.run(execution);
   const found = await a.read();
-  assert.ok(found.variant === "found");
+  if (!(found.variant === "found")) expect.unreachable();
   writeFileSync(join(f.root, `${found.journalId}.json`), "{");
-  await assert.rejects(canAbandonTurn(f.root, execution.logicalTurn, [execution.fence, lookup.fence]), {
+  await expect(canAbandonTurn(f.root, execution.logicalTurn, [execution.fence, lookup.fence])).rejects.toMatchObject({
     message: "journal_invalid",
   });
 });
 
-test("journal reads check the seal, ignore partial files and refuse a different attempt", async (t) => {
-  const f = fixtureHost(t);
+test("journal reads check the seal, ignore partial files and refuse a different attempt", async () => {
+  const f = fixtureHost();
   const a = await f.open();
-  assert.equal((await a.read()).variant, "missing");
+  if ((await a.read()).variant !== "missing") expect.unreachable();
   await a.ready();
   await a.run(execution);
   const found = await a.read();
-  assert.ok(found.variant === "found");
+  if (!(found.variant === "found")) expect.unreachable();
   const file = join(f.root, `${found.journalId}.json`);
   writeFileSync(`${file}.partial`, "{");
-  assert.deepEqual(await a.read(), found);
-  await assert.rejects(a.calls["session.readJournal.v1"]({ ...lookup, originalAttemptId: lookup.fence.attemptId }), {
+  expect(await a.read()).toStrictEqual(found);
+  await expect(
+    a.calls["session.readJournal.v1"]({ ...lookup, originalAttemptId: lookup.fence.attemptId }),
+  ).rejects.toMatchObject({
     type: "journal_unavailable",
   });
   writeFileSync(file, readFileSync(file, "utf8").replace('"turnOutcome":"result"', '"turnOutcome":"continue"'));
-  await assert.rejects(a.read(), { type: "journal_invalid" });
+  await expect(a.read()).rejects.toMatchObject({ type: "journal_invalid" });
   writeFileSync(file, "{");
-  await assert.rejects(a.read(), { type: "journal_invalid" });
+  await expect(a.read()).rejects.toMatchObject({ type: "journal_invalid" });
 });
 
 // Why: control can refuse the live attempt or simply be down. Only the latter should keep recovery waiting.
-test("journal reads distinguish unreachable control from a superseded attempt", async (t) => {
-  const f = fixtureHost(t);
+test("journal reads distinguish unreachable control from a superseded attempt", async () => {
+  const f = fixtureHost();
   let offline = true;
   f.options.original = async () => {
     if (offline) throw new Error("no_live_answer");
     throw new Refusal("attempt_superseded");
   };
   const a = await f.open();
-  await assert.rejects(a.read(), { type: "journal_unavailable" });
+  await expect(a.read()).rejects.toMatchObject({ type: "journal_unavailable" });
   offline = false;
-  await assert.rejects(a.read(), { type: "attempt_superseded" });
+  await expect(a.read()).rejects.toMatchObject({ type: "attempt_superseded" });
 });
 
 // Control stores neither mark of the presentation, so after a crash only the sealed file knows them.
-test("a journal is found by what control stores about its turn", async (t) => {
-  const f = fixtureHost(t);
+test("a journal is found by what control stores about its turn", async () => {
+  const f = fixtureHost();
   const a = await f.open();
   await a.ready();
   const result = await a.run({
@@ -844,13 +853,13 @@ test("a journal is found by what control stores about its turn", async (t) => {
   await a.end();
   const b = await f.open(false);
   const found = await b.read();
-  assert.ok(found.variant === "found");
-  assert.deepEqual(found.result, result);
+  if (!(found.variant === "found")) expect.unreachable();
+  expect(found.result).toStrictEqual(result);
 });
 
 // A valid seal only shows that the file is whole. It must also be the record of the turn, attempt and content asked for.
-test("a whole journal of another turn, attempt, batch or content is refused", async (t) => {
-  const f = fixtureHost(t);
+test("a whole journal of another turn, attempt, batch or content is refused", async () => {
+  const f = fixtureHost();
   const { original } = f.options;
   let answer = original;
   f.options.original = (request) => answer(request);
@@ -858,9 +867,9 @@ test("a whole journal of another turn, attempt, batch or content is refused", as
   await a.ready();
   await a.run(execution);
   const found = await a.read();
-  assert.ok(found.variant === "found");
+  if (!(found.variant === "found")) expect.unreachable();
   const refused = (request: typeof lookup, why: string, type = "journal_scope") =>
-    assert.rejects(a.calls["session.readJournal.v1"](request), { type }, why);
+    expect(a.calls["session.readJournal.v1"](request), why).rejects.toMatchObject({ type });
   for (const [why, facts] of [
     ["batch", { batchId: "other", turnContentDigest: execution.turnContentDigest }],
     ["content", { batchId: execution.batchId, turnContentDigest: hash("other") }],
@@ -881,10 +890,10 @@ test("a whole journal of another turn, attempt, batch or content is refused", as
     const name = hash(canonicalJson({ logicalTurn: { ...logicalTurn }, runId, attemptId })).slice(7);
     copyFileSync(join(f.root, `${found.journalId}.json`), join(f.root, `journal-${name}.json`));
     const request = { ...lookup, logicalTurn, runId, fence: { ...lookup.fence, runId } };
-    assert.ok(validateJournalRequest(request));
+    if (!validateJournalRequest(request)) expect.unreachable();
     await refused(request, "another turn's file", "journal_conflict");
   }
-  assert.deepEqual(await a.read(), found);
+  expect(await a.read()).toStrictEqual(found);
 });
 
 // The scanner still knows private settings and earlier bearers with no provider credentials. The agent has the value,
@@ -895,8 +904,8 @@ for (const [name, secret] of [
   ["previous bearer", "previous-bearer"],
   ["current bearer", "current"],
 ] as const)
-  test(`withhold ${name}`, async (t) => {
-    const f = fixtureHost(t);
+  test(`withhold ${name}`, async () => {
+    const f = fixtureHost();
     f.state.turn = async function* () {
       yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
       yield { type: "assistant.text", text: secret === "current" ? (f.state.token ?? "") : secret };
@@ -904,9 +913,9 @@ for (const [name, secret] of [
     };
     const a = await f.open();
     await a.ready();
-    await assert.rejects(a.run(execution), lost("protected_value_shown"));
-    assert.deepEqual(f.released, []);
-    assert.deepEqual(f.errors, ["protected_value_shown", "exact_match"]);
+    await expect(a.run(execution)).rejects.toMatchObject(lost("protected_value_shown"));
+    expect(f.released).toStrictEqual([]);
+    expect(f.errors).toStrictEqual(["protected_value_shown", "exact_match"]);
   });
 
 // Why: the login of the run's own proxy is in the container's environment, so the agent may know it. And a turn that
@@ -915,8 +924,8 @@ for (const [written, end, reason] of [
   ["the proxy's login", "completes", "output_withheld"],
   ["the account address", "fails", "protected_value_shown"],
 ] as const)
-  test(`a turn that ${end} after its text held ${written} ends with ${reason}`, async (t) => {
-    const f = fixtureHost(t);
+  test(`a turn that ${end} after its text held ${written} ends with ${reason}`, async () => {
+    const f = fixtureHost();
     f.options.proxy = { containerId: "proxy", settingsFile: join(f.root, "settings.json") };
     f.options.repository = async () => ({ path: f.workspace, hosts: ["registry.npmjs.org"] });
     f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
@@ -929,13 +938,13 @@ for (const [written, end, reason] of [
     };
     const a = await f.open();
     await a.ready();
-    await assert.rejects(a.run(execution), lost(reason));
+    await expect(a.run(execution)).rejects.toMatchObject(lost(reason));
   });
 
 // Why: control reads the journal once it has given the turn up, while the host may still wait for Docker. "Started"
 // would let the run try again before the host has found the protected value.
-test("a journal read during a turn that still ends waits for how it ends", async (t) => {
-  const f = fixtureHost(t);
+test("a journal read during a turn that still ends waits for how it ends", async () => {
+  const f = fixtureHost();
   const stopped = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const printed = Promise.withResolvers<void>();
@@ -959,21 +968,21 @@ test("a journal read during a turn that still ends waits for how it ends", async
   };
   const a = await f.open();
   await a.ready();
-  const run = assert.rejects(a.run(execution), { name: "CancelledFailure" });
+  const run = expect(a.run(execution)).rejects.toMatchObject({ name: "CancelledFailure" });
   await printed.promise;
   const ended = a.end();
   await stopped.promise;
   const reading = a.read();
   release.resolve();
   const found = await reading;
-  assert.ok(found.variant === "found");
-  assert.deepEqual([found.phase, found.loss?.reason], ["lost", "protected_value_shown"]);
+  if (!(found.variant === "found")) expect.unreachable();
+  expect([found.phase, found.loss?.reason]).toStrictEqual(["lost", "protected_value_shown"]);
   await Promise.all([run, ended]);
 });
 
 // Why: clearing a sandbox away can take longer than a run waits for the journal, and the turn has ended well before.
-test("a sealed journal is read while its turn is still cleared away", async (t) => {
-  const f = fixtureHost(t);
+test("a sealed journal is read while its turn is still cleared away", async () => {
+  const f = fixtureHost();
   const clearing = Promise.withResolvers<void>();
   const cleared = Promise.withResolvers<void>();
   const { remove } = f.options.containers;
@@ -992,16 +1001,16 @@ test("a sealed journal is read while its turn is still cleared away", async (t) 
   });
   await clearing.promise;
   const found = await a.read();
-  assert.ok(found.variant === "found");
-  assert.deepEqual([found.phase, over], ["completed", false]);
+  if (!(found.variant === "found")) expect.unreachable();
+  expect([found.phase, over]).toStrictEqual(["completed", false]);
   cleared.resolve();
   await run;
 });
 
 // Why: a stop asks while the turn still ends, so before its journal is sealed. A run that waited for the clearing would
 // give up, and miss a protected value that stands in the journal by then.
-test("a journal read before the turn ends doesn't wait until the turn is cleared away", async (t) => {
-  const f = fixtureHost(t);
+test("a journal read before the turn ends doesn't wait until the turn is cleared away", async () => {
+  const f = fixtureHost();
   const cleared = Promise.withResolvers<void>();
   const { remove } = f.options.containers;
   f.options.containers.remove = async (id, ...rest) => {
@@ -1018,12 +1027,14 @@ test("a journal read before the turn ends doesn't wait until the turn is cleared
   };
   await a.ready();
   let over = false;
-  const run = assert.rejects(a.run(execution)).finally(() => {
-    over = true;
-  });
+  const run = expect(a.run(execution))
+    .rejects.toThrow()
+    .finally(() => {
+      over = true;
+    });
   const found = await reading.promise;
-  assert.ok(found.variant === "found");
-  assert.deepEqual([found.phase, over], ["lost", false]);
+  if (!(found.variant === "found")) expect.unreachable();
+  expect([found.phase, over]).toStrictEqual(["lost", false]);
   cleared.resolve();
   await run;
 });
@@ -1031,8 +1042,8 @@ test("a journal read before the turn ends doesn't wait until the turn is cleared
 // Why: the cancel of the activity comes with a heartbeat, so many seconds late. Until then the agent would work on. A
 // recovery reads under a new attempt, and may still take over a turn that finishes.
 for (const reader of ["stop", "recovery"] as const)
-  test(`a journal read for a ${reader} ${reader === "stop" ? "ends" : "leaves"} the turn that still works`, async (t) => {
-    const f = fixtureHost(t);
+  test(`a journal read for a ${reader} ${reader === "stop" ? "ends" : "leaves"} the turn that still works`, async () => {
+    const f = fixtureHost();
     const interrupted = Promise.withResolvers<void>();
     f.state.interrupted = interrupted.resolve;
     const a = await f.open();
@@ -1048,15 +1059,15 @@ for (const reader of ["stop", "recovery"] as const)
     };
     await a.ready();
     const run = a.run(execution);
-    if (reader === "stop") await assert.rejects(run, CancelledFailure);
-    else assert.equal((await run).variant, "completed");
+    if (reader === "stop") await expect(run).rejects.toThrow(CancelledFailure);
+    else if ((await run).variant !== "completed") expect.unreachable();
     const found = await reading;
-    assert.ok(found?.variant === "found");
-    assert.equal(found.phase, reader === "stop" ? "lost" : "completed");
+    if (!(found?.variant === "found")) expect.unreachable();
+    expect(found.phase).toBe(reader === "stop" ? "lost" : "completed");
   });
 
-test("a poll uses only a checked account and discards a different account's reply", async (t) => {
-  const f = fixtureHost(t);
+test("a poll uses only a checked account and discards a different account's reply", async () => {
+  const f = fixtureHost();
   const create = f.options.createRuntime;
   const query = { projectId: scope.projectId, provider: "claude", providerAccountRef: "account" };
   const polled: string[] = [];
@@ -1079,22 +1090,22 @@ test("a poll uses only a checked account and discards a different account's repl
   });
   const a = await f.open(false);
   const poll = a.calls["session.pollQuota.v1"];
-  assert.equal((await poll(query)).variant, "unavailable");
-  assert.deepEqual(polled, []);
-  assert.equal((await a.check()).outcome, "isolated");
+  if ((await poll(query)).variant !== "unavailable") expect.unreachable();
+  expect(polled).toStrictEqual([]);
+  if ((await a.check()).outcome !== "isolated") expect.unreachable();
   const reading = await poll(query);
-  assert.ok(reading.variant === "observed" && reading.windows[0]?.remaining === 75);
-  assert.equal((await poll(query)).variant, "unavailable");
-  assert.equal((await poll(query)).variant, "unavailable");
+  if (!(reading.variant === "observed" && reading.windows[0]?.remaining === 75)) expect.unreachable();
+  if ((await poll(query)).variant !== "unavailable") expect.unreachable();
+  if ((await poll(query)).variant !== "unavailable") expect.unreachable();
   f.pins.configDigest = hash("changed");
-  assert.equal((await poll(query)).variant, "unavailable");
-  assert.deepEqual(polled, ["account", "account", "account"]);
-  assert.deepEqual(f.sandboxes, []);
+  if ((await poll(query)).variant !== "unavailable") expect.unreachable();
+  expect(polled).toStrictEqual(["account", "account", "account"]);
+  expect(f.sandboxes).toStrictEqual([]);
 });
 
 // A quota poll is independent of both a run and a login, while a provider limit is a normal result.
-test("quota unavailable never starts Claude, rate limit keeps its own disposition", async (t) => {
-  const f = fixtureHost(t);
+test("quota unavailable never starts Claude, rate limit keeps its own disposition", async () => {
+  const f = fixtureHost();
   const createRuntime = f.options.createRuntime;
   let runtimeAccount = "host-login";
   f.options.createRuntime = (options) => {
@@ -1124,21 +1135,21 @@ test("quota unavailable never starts Claude, rate limit keeps its own dispositio
     provider: "claude",
     providerAccountRef: "account",
   });
-  assert.equal(reading.variant, "unavailable");
-  assert.equal(f.specs.length, 0);
+  if (reading.variant !== "unavailable") expect.unreachable();
+  if (f.specs.length !== 0) expect.unreachable();
   await a.ready();
   const result = await a.run(execution);
-  assert.equal(result.variant, "limit_hit");
-  assert.equal(result.quotaObservation?.providerAccountRef, f.options.profiles.profile?.providerAccountRef);
-  assert.ok(!JSON.stringify(result).includes(raw));
+  if (result.variant !== "limit_hit") expect.unreachable();
+  expect(result.quotaObservation?.providerAccountRef).toBe(f.options.profiles.profile?.providerAccountRef);
+  if (JSON.stringify(result).includes(raw)) expect.unreachable();
   await a.end();
-  assert.equal(await canAbandonTurn(f.root, execution.logicalTurn, [execution.fence]), false);
+  expect(await canAbandonTurn(f.root, execution.logicalTurn, [execution.fence])).toBe(false);
 });
 
 // Cancellation and a deadline have different meanings to the workflow.
-test("stop interrupts the handle and a deadline reports timeout", async (t) => {
+test("stop interrupts the handle and a deadline reports timeout", async () => {
   for (const deadline of [false, true]) {
-    const f = fixtureHost(t);
+    const f = fixtureHost();
     // The host keeps 15 seconds of the activity's time for the clean-up.
     const activity = new MockActivityEnvironment(
       { startToCloseTimeoutMs: deadline ? 15_200 : 60_000 },
@@ -1153,14 +1164,14 @@ test("stop interrupts the handle and a deadline reports timeout", async (t) => {
     };
     const a = await f.open();
     await a.ready();
-    await assert.rejects(activity.run(a.run, execution), deadline ? lost("deadline") : CancelledFailure);
-    assert.ok(f.steps.includes("interrupt") && f.steps.includes("workspace"));
+    await expect(activity.run(a.run, execution)).rejects.toMatchObject(deadline ? lost("deadline") : CancelledFailure);
+    if (!(f.steps.includes("interrupt") && f.steps.includes("workspace"))) expect.unreachable();
   }
 });
 
 // Cleanup must keep going even after a thrown connector error and a failed Result.
-test("all failures are reported without exception details", async (t) => {
-  const f = fixtureHost(t);
+test("all failures are reported without exception details", async () => {
+  const f = fixtureHost();
   const fail = async () => {
     throw new Error(f.root + email + raw);
   };
@@ -1170,20 +1181,21 @@ test("all failures are reported without exception details", async (t) => {
   f.options.workspace.remove = async () => ({ ok: false, error: { kind: "not_emptied" } });
   const a = await f.open();
   await a.ready();
-  await assert.rejects(
-    a.end(),
-    (e: unknown) =>
-      e instanceof ApplicationFailure &&
-      e.type === "cleanup_failed" &&
-      ![f.root, email, raw].some((s) => JSON.stringify(e).includes(s)),
+  await expect(a.end()).rejects.toThrow(
+    expect.toSatisfy(
+      (e: unknown) =>
+        e instanceof ApplicationFailure &&
+        e.type === "cleanup_failed" &&
+        ![f.root, email, raw].some((s) => JSON.stringify(e).includes(s)),
+    ),
   );
-  assert.deepEqual(f.errors, ["container_remove_failed"]);
+  expect(f.errors).toStrictEqual(["container_remove_failed"]);
 });
 
 // Only the verified bytes and executable bit go into a skill mount.
-test("read-only skills in byte order, mismatches never reach Docker", async (t) => {
+test("read-only skills in byte order, mismatches never reach Docker", async () => {
   for (const changed of [true, false]) {
-    const f = fixtureHost(t);
+    const f = fixtureHost();
     f.launch.skills = [
       { skillId: "sample", digest: hash(`${hash("a").slice(7)} - SKILL.md\n${hash("b").slice(7)} x bin/go\n`) },
     ];
@@ -1193,29 +1205,29 @@ test("read-only skills in byte order, mismatches never reach Docker", async (t) 
     ];
     const a = await f.open();
     const result = await a.calls["session.provision.v1"](f.receipt);
-    assert.equal(result.variant, changed ? "provision_failed" : "ready");
-    assert.equal(f.sandboxes.length, changed ? 0 : 1);
-    if (!changed) assert.equal(statSync(join(f.root, "skills/sample/bin/go")).mode & 0o777, 0o555);
+    expect(result.variant).toBe(changed ? "provision_failed" : "ready");
+    expect(f.sandboxes.length).toBe(changed ? 0 : 1);
+    if (!changed) if ((statSync(join(f.root, "skills/sample/bin/go")).mode & 0o777) !== 0o555) expect.unreachable();
     await a.end();
   }
 });
 
 // A release built for tests has to pass the check a real one passes.
-test("a test release's skill mounts", async (t) => {
-  const f = fixtureHost(t);
+test("a test release's skill mounts", async () => {
+  const f = fixtureHost();
   const [skill] = aRelease({ skills: { sample: "text" } }).manifest.skills;
-  assert.ok(skill);
+  if (!skill) expect.unreachable();
   f.launch.skills = [{ skillId: "sample", digest: skill.digest }];
   f.options.skill = async () => [{ path: "SKILL.md", bytes: Buffer.from("text"), executable: false }];
   const a = await f.open();
-  assert.equal((await a.calls["session.provision.v1"](f.receipt)).variant, "ready");
+  if ((await a.calls["session.provision.v1"](f.receipt)).variant !== "ready") expect.unreachable();
   await a.end();
 });
 
 // The agent reads a skill only if it is told to.
-test("the prompt tells the agent to read its skills, and says nothing without one", async (t) => {
+test("the prompt tells the agent to read its skills, and says nothing without one", async () => {
   for (const skills of [["sample"], []]) {
-    const f = fixtureHost(t);
+    const f = fixtureHost();
     const { manifest } = aRelease({ skills: Object.fromEntries(skills.map((name) => [name, "text"])) });
     f.launch.skills = manifest.skills.map(({ family, digest }) => ({ skillId: family, digest }));
     f.options.skill = async () => [{ path: "SKILL.md", bytes: Buffer.from("text"), executable: false }];
@@ -1224,19 +1236,19 @@ test("the prompt tells the agent to read its skills, and says nothing without on
     await a.run(execution);
     const prompt = f.specs[0]?.prompt ?? "";
     const sentence = "Read the SKILL.md in each of these folders before you start: /etc/factory/skills/sample.";
-    assert.equal(prompt.split("\n").includes(sentence), skills.length > 0);
-    assert.equal(prompt.includes("/etc/factory/skills"), skills.length > 0);
+    expect(prompt.split("\n").includes(sentence)).toBe(skills.length > 0);
+    expect(prompt.includes("/etc/factory/skills")).toBe(skills.length > 0);
     await a.end();
   }
 });
 
 // After process loss the new worker cannot turn an old provision into a fresh dispatch.
-test("restart removes stale folders and never guesses a token", async (t) => {
-  const f = fixtureHost(t);
+test("restart removes stale folders and never guesses a token", async () => {
+  const f = fixtureHost();
   const a = await f.open();
   await a.ready();
   const spec = f.sandboxes[0];
-  assert.ok(spec);
+  if (!spec) expect.unreachable();
   const item = { operationId: spec.operationId, name: "old", projectId: scope.projectId, labels: {}, createdAtMs: 0 };
   f.options.containers.listManaged = async () => ({
     ok: true,
@@ -1247,32 +1259,32 @@ test("restart removes stale folders and never guesses a token", async (t) => {
   });
   writeFileSync(join(firstScratch(f.root), "old"), "orphan");
   const b = await f.open();
-  assert.ok(!existsSync(firstScratch(f.root)));
-  assert.ok(f.steps.includes("remove-old") && f.steps.includes("network"));
-  await assert.rejects(b.run(execution), lost("turn_lost"));
-  assert.equal((await b.calls["session.provision.v1"](f.receipt)).variant, "provision_failed");
+  if (existsSync(firstScratch(f.root))) expect.unreachable();
+  if (!(f.steps.includes("remove-old") && f.steps.includes("network"))) expect.unreachable();
+  await expect(b.run(execution)).rejects.toMatchObject(lost("turn_lost"));
+  if ((await b.calls["session.provision.v1"](f.receipt)).variant !== "provision_failed") expect.unreachable();
   await a.end();
 });
 
 // An updated executable or withdrawn binding between provisioning and dispatch must stop the turn.
 for (const reason of ["check_missing", "attempt_superseded"]) {
-  test(`dispatch rechecks ${reason}`, async (t) => {
-    const f = fixtureHost(t);
+  test(`dispatch rechecks ${reason}`, async () => {
+    const f = fixtureHost();
     if (reason === "attempt_superseded")
       f.options.binding = async () => (f.state.bound ? "attempt_superseded" : "unbound");
     const a = await f.open();
     await a.ready();
     if (reason === "check_missing") f.pins.cliDigest = hash("update");
-    await assert.rejects(a.run(execution), lost(reason));
-    assert.equal(f.specs.length, 0);
-    assert.ok(f.steps.includes("remove-sandbox"));
+    await expect(a.run(execution)).rejects.toMatchObject(lost(reason));
+    if (f.specs.length !== 0) expect.unreachable();
+    if (!f.steps.includes("remove-sandbox")) expect.unreachable();
   });
 }
 
 // A failure contains neither an arbitrary provider diagnostic nor an exception from private storage.
-test("host exceptions and provider diagnostics stay out of activity failures and journals", async (t) => {
+test("host exceptions and provider diagnostics stay out of activity failures and journals", async () => {
   for (const source of ["runtime", "storage"]) {
-    const f = fixtureHost(t);
+    const f = fixtureHost();
     const privateText = () => [f.root, email, raw, f.state.token].join("/");
     if (source === "runtime")
       f.state.turn = async function* () {
@@ -1284,24 +1296,26 @@ test("host exceptions and provider diagnostics stay out of activity failures and
       };
     const a = await f.open();
     await a.ready();
-    await assert.rejects(a.run(execution), (error: unknown) => {
-      const serialized = JSON.stringify(error);
-      return (
-        error instanceof ApplicationFailure &&
-        error.type === "turn_lost" &&
-        ![f.root, email, raw, f.state.token ?? ""].some((s) => serialized.includes(s) || error.stack?.includes(s))
-      );
-    });
+    await expect(a.run(execution)).rejects.toThrow(
+      expect.toSatisfy((error: unknown) => {
+        const serialized = JSON.stringify(error);
+        return (
+          error instanceof ApplicationFailure &&
+          error.type === "turn_lost" &&
+          ![f.root, email, raw, f.state.token ?? ""].some((s) => serialized.includes(s) || error.stack?.includes(s))
+        );
+      }),
+    );
     const journal = await a.read();
-    assert.ok(journal.variant === "found" && journal.phase === "lost");
+    if (!(journal.variant === "found" && journal.phase === "lost")) expect.unreachable();
     for (const value of [email, raw, f.root, f.state.token ?? ""])
-      assert.ok(!JSON.stringify([journal, f.errors]).includes(value));
+      if (JSON.stringify([journal, f.errors]).includes(value)) expect.unreachable();
   }
 });
 
 // The trusted check, never the assistant's text, contributes failure observations.
-test("the result carries the failures that the host observed", async (t) => {
-  const f = fixtureHost(t);
+test("the result carries the failures that the host observed", async () => {
+  const f = fixtureHost();
   const finding = {
     logicalTurn: execution.logicalTurn,
     checkId: "tests",
@@ -1313,15 +1327,15 @@ test("the result carries the failures that the host observed", async (t) => {
   const a = await f.open();
   await a.ready();
   const result = await a.run(execution);
-  assert.equal(result.variant, "completed");
-  assert.deepEqual(result.failureObservations, [finding]);
-  assert.deepEqual(await a.run(execution), result);
-  assert.equal(f.specs.length, 1);
+  if (result.variant !== "completed") expect.unreachable();
+  expect(result.failureObservations).toStrictEqual([finding]);
+  expect(await a.run(execution)).toStrictEqual(result);
+  if (f.specs.length !== 1) expect.unreachable();
 });
 
 // An unconfirmed stop from the tool server must lead to forced removal, even when the CLI ends normally.
-test("a lost tool command forces removal and reports the failed close", async (t) => {
-  const f = fixtureHost(t);
+test("a lost tool command forces removal and reports the failed close", async () => {
+  const f = fixtureHost();
   const broken = { ok: false, error: { kind: "io", statusCode: null, message: raw } } as const;
   f.options.containers.exec = async () => broken;
   f.options.containers.stop = async () => broken;
@@ -1332,9 +1346,9 @@ test("a lost tool command forces removal and reports the failed close", async (t
   };
   const a = await f.open();
   await a.ready();
-  await assert.rejects(a.run(execution), lost("tools_close_failed"));
-  assert.deepEqual(f.errors, ["tools_close_failed"]);
-  assert.deepEqual(f.steps.slice(-5), ["remove-sandbox", "empty", "remove-empty", "network", "workspace"]);
+  await expect(a.run(execution)).rejects.toMatchObject(lost("tools_close_failed"));
+  expect(f.errors).toStrictEqual(["tools_close_failed"]);
+  expect(f.steps.slice(-5)).toStrictEqual(["remove-sandbox", "empty", "remove-empty", "network", "workspace"]);
 });
 
 /** The command `print` writes this text. */
@@ -1353,8 +1367,8 @@ function printing(f: ReturnType<typeof fixtureHost>, text: () => string) {
 // Why: the program can end while the host still checks what a command wrote. A turn that is sealed then would keep
 // its result although it showed a protected value, and one that failed would be repeated.
 for (const end of ["waits", "fails"])
-  test(`a turn that ${end} during a check of an answer ends by what the check finds`, async (t) => {
-    const f = fixtureHost(t);
+  test(`a turn that ${end} during a check of an answer ends by what the check finds`, async () => {
+    const f = fixtureHost();
     printing(f, () => email);
     const checking = Promise.withResolvers<void>();
     const gone = Promise.withResolvers<void>();
@@ -1381,15 +1395,15 @@ for (const end of ["waits", "fails"])
     };
     const a = await f.open();
     await a.ready();
-    await assert.rejects(a.run(execution).finally(gone.resolve), lost("protected_value_shown"));
+    await expect(a.run(execution).finally(gone.resolve)).rejects.toMatchObject(lost("protected_value_shown"));
     const found = await a.read();
-    assert.ok(found.variant === "found" && found.loss?.reason === "protected_value_shown");
+    if (!(found.variant === "found" && found.loss?.reason === "protected_value_shown")) expect.unreachable();
     await a.end();
   });
 
 // Why: whoever printed a protected value has it in the container and could write it into a commit in another form. The
 // login of the run's own proxy is in the container's environment, so listing that must not cost the whole turn.
-test("an answer with a protected value ends the turn, and the proxy's login is only withheld", async (t) => {
+test("an answer with a protected value ends the turn, and the proxy's login is only withheld", async () => {
   for (const [printed, ends] of [
     [() => email, true],
     [() => Buffer.from(secondEmail).toString("base64"), true],
@@ -1397,7 +1411,7 @@ test("an answer with a protected value ends the turn, and the proxy's login is o
     // The middle is dropped, so the two ends are checked one by one.
     [(env: Record<string, string>) => `${JSON.stringify(env)}${"x ".repeat(500_000)}${email}`, true],
   ] as const) {
-    const f = fixtureHost(t);
+    const f = fixtureHost();
     f.options.proxy = { containerId: "proxy", settingsFile: join(f.root, "settings.json") };
     f.options.repository = async () => ({ path: f.workspace, hosts: ["registry.npmjs.org"] });
     f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
@@ -1411,12 +1425,11 @@ test("an answer with a protected value ends the turn, and the proxy's login is o
     };
     const a = await f.open();
     await a.ready();
-    if (ends) await assert.rejects(a.run(execution), lost("protected_value_shown"));
-    else assert.equal((await a.run(execution)).variant, "completed");
-    assert.match(answer, /withheld because it contains a protected value/);
-    assert.equal(f.steps.includes("interrupt"), ends);
-    assert.deepEqual(
-      f.errors.slice(0, ends ? 2 : 1).toSorted(),
+    if (ends) await expect(a.run(execution)).rejects.toMatchObject(lost("protected_value_shown"));
+    else if ((await a.run(execution)).variant !== "completed") expect.unreachable();
+    expect(answer).toMatch(/withheld because it contains a protected value/);
+    expect(f.steps.includes("interrupt")).toBe(ends);
+    expect(f.errors.slice(0, ends ? 2 : 1).toSorted()).toStrictEqual(
       ends ? ["exact_match", "protected_value_shown"] : ["exact_match"],
     );
     await a.end();
@@ -1426,8 +1439,8 @@ test("an answer with a protected value ends the turn, and the proxy's login is o
 // A new attempt on the same worker continues the session. A session the runtime no longer knows is never resumed:
 // a new one starts, and it is told that the messages may have been seen.
 for (const fault of [undefined, "session_unknown", "session_changed", "check_missing"])
-  test(`a new attempt after ${fault ?? "a known session"}`, async (t) => {
-    const f = fixtureHost(t);
+  test(`a new attempt after ${fault ?? "a known session"}`, async () => {
+    const f = fixtureHost();
     const a = await f.open();
     await a.ready();
     await a.run(execution);
@@ -1435,52 +1448,47 @@ for (const fault of [undefined, "session_unknown", "session_changed", "check_mis
     Object.assign(f.receipt, lookup.fence);
     await a.ready();
     if (fault) f.state.resumeFault = fault;
-    if (fault === "check_missing") return assert.rejects(a.run(next), lost(fault));
-    assert.equal((await a.run(next)).variant, "completed");
-    assert.equal(f.steps.includes("resume"), !fault);
-    assert.equal(f.inputs[1]?.possiblySeen, !!fault);
+    if (fault === "check_missing") return expect(a.run(next)).rejects.toMatchObject(lost(fault));
+    if ((await a.run(next)).variant !== "completed") expect.unreachable();
+    expect(f.steps.includes("resume")).toBe(!fault);
+    expect(f.inputs[1]?.possiblySeen).toBe(!!fault);
   });
 
 // The turn is sealed and the workflow can commit it. What is left behind is reported and retried, never paid for
 // with finished work.
-test("a completed turn keeps its result when the clean-up fails", async (t) => {
-  const f = fixtureHost(t);
+test("a completed turn keeps its result when the clean-up fails", async () => {
+  const f = fixtureHost();
   const { removeNetwork } = f.options.containers;
   f.options.containers.removeNetwork = async (id) => err({ kind: "network_in_use", id });
   const a = await f.open();
   await a.ready();
   const result = await a.run(execution);
-  assert.equal(result.variant, "completed");
-  assert.deepEqual(f.errors, ["network_remove_failed"]);
+  if (result.variant !== "completed") expect.unreachable();
+  expect(f.errors).toStrictEqual(["network_remove_failed"]);
   const operationId = f.sandboxes[0]?.operationId ?? "";
   const network = { id: "network", name: "network", projectId: scope.projectId, labels: {}, createdAtMs: 0 };
   f.options.containers.listManaged = async () =>
     ok({ containers: [], networks: [{ ...network, kind: "sandbox-network", operationId }] });
-  await assert.rejects(a.end(), { type: "cleanup_failed" });
+  await expect(a.end()).rejects.toMatchObject({ type: "cleanup_failed" });
   f.options.containers.removeNetwork = removeNetwork;
-  assert.equal((await a.end()).disposition, "absent");
-  assert.ok(!existsSync(firstMarker(f.root)));
+  if ((await a.end()).disposition !== "absent") expect.unreachable();
+  if (existsSync(firstMarker(f.root))) expect.unreachable();
 });
 
 // A failure after the seal must leave both the launch and the stored result intact.
-test("a cleanup exception cannot turn a sealed result into a failure before input", async (t) => {
-  const f = fixtureHost(t);
+test("a cleanup exception cannot turn a sealed result into a failure before input", async () => {
+  const f = fixtureHost();
   // Connector errors are contained. Fail the host itself as it sets the next cleanup timer.
   const { removeNetwork } = f.options.containers;
   f.options.containers.removeNetwork = async (...args) => {
-    t.mock.method(
-      globalThis,
-      "setTimeout",
-      () => {
-        throw new Error("cleanup interrupted");
-      },
-      { times: 1 },
-    );
+    spyOn(globalThis, "setTimeout").mockImplementation(() => {
+      throw new Error("cleanup interrupted");
+    });
     return removeNetwork(...args);
   };
   const host = await f.open();
   await host.ready();
-  await assert.rejects(host.run(execution), {
+  await expect(host.run(execution)).rejects.toMatchObject({
     type: "turn_lost",
     details: [
       { kind: "runtime_error", errorClass: "transient", submissionPhase: "unknown", reason: "host_failure" },
@@ -1488,14 +1496,14 @@ test("a cleanup exception cannot turn a sealed result into a failure before inpu
     ],
   });
   const journal = await host.read();
-  assert.ok(journal.variant === "found");
-  assert.equal(journal.phase, "completed");
+  if (!(journal.variant === "found")) expect.unreachable();
+  if (journal.phase !== "completed") expect.unreachable();
   await host.end();
 });
 
 // A stalled connector can hold the serial queue even after the workflow has given up.
-test("a stalled cleanup warns without letting the next session through", { timeout: 5000 }, async (t) => {
-  const f = fixtureHost(t);
+test("a stalled cleanup warns without letting the next session through", async () => {
+  const f = fixtureHost();
   const a = await f.open();
   await a.ready();
   const entered = Promise.withResolvers<void>();
@@ -1506,25 +1514,25 @@ test("a stalled cleanup warns without letting the next session through", { timeo
     await resume.promise;
     return remove(owner);
   };
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  jest.useFakeTimers();
   const ending = a.end();
   await entered.promise;
   Object.assign(f.receipt, lookup.fence);
   const next = a.ready();
-  t.mock.timers.tick(10 * 60_000);
+  jest.advanceTimersByTime(10 * 60_000);
   await setImmediate();
-  assert.deepEqual(f.errors, ["cleanup_pending"]);
-  assert.match(f.advice[0] ?? "", /workspace/);
-  assert.ok(existsSync(firstMarker(f.root)));
-  assert.equal(f.steps.filter((step) => step === "sandbox").length, 1);
+  expect(f.errors).toStrictEqual(["cleanup_pending"]);
+  expect(f.advice[0] ?? "").toMatch(/workspace/);
+  if (!existsSync(firstMarker(f.root))) expect.unreachable();
+  if (f.steps.filter((step) => step === "sandbox").length !== 1) expect.unreachable();
   resume.resolve();
   await Promise.all([ending, next]);
   await a.calls["session.teardown.v1"]({ ...teardown, fence: lookup.fence });
-});
+}, 5000);
 
 // A recovered disk plan knows nothing of live handles in the same worker.
-test("a failed program close blocks the next session until it succeeds", async (t) => {
-  const f = fixtureHost(t);
+test("a failed program close blocks the next session until it succeeds", async () => {
+  const f = fixtureHost();
   let broken = true;
   const close = async () => {
     if (broken) throw new Error("busy");
@@ -1538,28 +1546,28 @@ test("a failed program close blocks the next session until it succeeds", async (
   }
   const host = await f.open();
   await host.ready();
-  await assert.rejects(host.run(execution), { type: "turn_lost" });
-  await assert.rejects(host.end(), { type: "cleanup_failed" });
+  await expect(host.run(execution)).rejects.toMatchObject({ type: "turn_lost" });
+  await expect(host.end()).rejects.toMatchObject({ type: "cleanup_failed" });
   Object.assign(f.receipt, lookup.fence);
   const refused = await host.calls["session.provision.v1"](f.receipt);
-  assert.equal(refused.variant === "provision_failed" && refused.failingCheck, "cleanup_failed");
-  assert.ok(existsSync(firstMarker(f.root)));
+  if ((refused.variant === "provision_failed" && refused.failingCheck) !== "cleanup_failed") expect.unreachable();
+  if (!existsSync(firstMarker(f.root))) expect.unreachable();
 
   // Losing the marker cannot reopen the slot while this worker still owns a handle.
   rmSync(firstMarker(f.root));
   f.errors.length = 0;
-  await assert.rejects(host.end(), { type: "cleanup_failed" });
-  assert.deepEqual(f.errors, ["cleanup_marker_missing", "handle_close_failed"]);
+  await expect(host.end()).rejects.toMatchObject({ type: "cleanup_failed" });
+  expect(f.errors).toStrictEqual(["cleanup_marker_missing", "handle_close_failed"]);
   broken = false;
   f.errors.length = 0;
   await host.ready();
-  assert.deepEqual(f.errors, ["cleanup_marker_missing"]);
+  expect(f.errors).toStrictEqual(["cleanup_marker_missing"]);
   await host.calls["session.teardown.v1"]({ ...teardown, fence: lookup.fence });
 });
 
 // Marker removal can fail even though all handles are closed.
-test("a missing marker with no open handles confirms absence", async (t) => {
-  const f = fixtureHost(t);
+test("a missing marker with no open handles confirms absence", async () => {
+  const f = fixtureHost();
   const marker = firstMarker(f.root);
   const { listManaged, removeNetwork } = f.options.containers;
   f.options.containers.removeNetwork = async () => {
@@ -1567,7 +1575,7 @@ test("a missing marker with no open handles confirms absence", async (t) => {
   };
   const host = await f.open();
   await host.ready();
-  await assert.rejects(host.end(), { type: "cleanup_failed" });
+  await expect(host.end()).rejects.toMatchObject({ type: "cleanup_failed" });
   // The next try has no more to store before it removes the marker.
   f.options.containers.removeNetwork = removeNetwork;
   f.options.containers.listManaged = async (...args) => {
@@ -1576,26 +1584,26 @@ test("a missing marker with no open handles confirms absence", async (t) => {
     return listManaged(...args);
   };
   f.errors.length = 0;
-  await assert.rejects(host.end(), { type: "cleanup_failed" });
-  assert.deepEqual(f.errors, ["cleanup_marker_failed"]);
+  await expect(host.end()).rejects.toMatchObject({ type: "cleanup_failed" });
+  expect(f.errors).toStrictEqual(["cleanup_marker_failed"]);
   rmSync(marker, { recursive: true });
   f.options.containers.listManaged = listManaged;
-  assert.equal((await host.end()).disposition, "absent");
+  if ((await host.end()).disposition !== "absent") expect.unreachable();
 });
 
 // Teardown may reach the host before a delayed provision. Its answer must survive a restart.
-test("an absent session cannot be opened by a late provision", async (t) => {
-  const f = fixtureHost(t);
+test("an absent session cannot be opened by a late provision", async () => {
+  const f = fixtureHost();
   const a = await f.open();
-  assert.equal((await a.end()).disposition, "absent");
+  if ((await a.end()).disposition !== "absent") expect.unreachable();
   const b = await f.open();
-  assert.equal((await b.calls["session.provision.v1"](f.receipt)).variant, "provision_failed");
-  assert.deepEqual(f.sandboxes, []);
+  if ((await b.calls["session.provision.v1"](f.receipt)).variant !== "provision_failed") expect.unreachable();
+  expect(f.sandboxes).toStrictEqual([]);
 });
 
 // A killed worker leaves half a clone. Without its removal every later attempt of the run would be refused.
-test("a worker killed while it cloned leaves no folder", async (t) => {
-  const f = fixtureHost(t);
+test("a worker killed while it cloned leaves no folder", async () => {
+  const f = fixtureHost();
   const { prepare } = f.options.workspace;
   const cloning = Promise.withResolvers<void>();
   f.options.workspace.prepare = () => {
@@ -1607,13 +1615,13 @@ test("a worker killed while it cloned leaves no folder", async (t) => {
   await cloning.promise;
   f.options.workspace.prepare = prepare;
   await f.open();
-  assert.deepEqual(f.steps, ["workspace"]);
+  expect(f.steps).toStrictEqual(["workspace"]);
 });
 
 // No container used these folders. A restart during or after removal must never try to mount them.
 for (const during of [true, false])
-  test(`failed preparation recovers ${during ? "during workspace removal" : "after a later cleanup failure"}`, async (t) => {
-    const f = fixtureHost(t);
+  test(`failed preparation recovers ${during ? "during workspace removal" : "after a later cleanup failure"}`, async () => {
+    const f = fixtureHost();
     const host = await f.open();
     const turns = firstScratch(f.root);
     f.options.containers.createSandbox = async () => err({ kind: "unavailable", reason: "busy" });
@@ -1631,7 +1639,7 @@ for (const during of [true, false])
     if (!during) {
       await provisioning;
       chmodSync(turns, 0o700);
-      assert.ok(f.errors.includes("run_folder_failed"));
+      if (!f.errors.includes("run_folder_failed")) expect.unreachable();
     }
     let removals = 0;
     f.options.workspace.remove = async () => {
@@ -1639,12 +1647,12 @@ for (const during of [true, false])
       return ok(undefined);
     };
     await f.open();
-    assert.equal(removals, during ? 1 : 0);
+    expect(removals).toBe(during ? 1 : 0);
   });
 
 // Folders of a run that this worker did not make are not its own to delete.
-test("folders that were there before are refused and stay", async (t) => {
-  const f = fixtureHost(t);
+test("folders that were there before are refused and stay", async () => {
+  const f = fixtureHost();
   f.options.workspace.prepare = async () => err({ kind: "already_prepared" });
   const { removeNetwork } = f.options.containers;
   f.options.containers.removeNetwork = async (...args) => {
@@ -1653,14 +1661,14 @@ test("folders that were there before are refused and stay", async (t) => {
   };
   const a = await f.open();
   const result = await a.calls["session.provision.v1"](f.receipt);
-  assert.equal(result.variant === "provision_failed" && result.failingCheck, "already_prepared");
+  if ((result.variant === "provision_failed" && result.failingCheck) !== "already_prepared") expect.unreachable();
   await f.open();
-  assert.deepEqual(f.steps, ["network"]);
+  expect(f.steps).toStrictEqual(["network"]);
 });
 
 // The container that empties the folders has the run's one name, so a left-over one would block every retry.
-test("a worker killed while it emptied the folders can clean up again", async (t) => {
-  const f = fixtureHost(t);
+test("a worker killed while it emptied the folders can clean up again", async () => {
+  const f = fixtureHost();
   const a = await f.open();
   await a.ready();
   const item = {
@@ -1677,13 +1685,13 @@ test("a worker killed while it emptied the folders can clean up again", async (t
     });
   f.steps.length = 0;
   await f.open();
-  assert.deepEqual(f.steps, ["remove-old", "empty", "remove-empty", "network", "workspace"]);
+  expect(f.steps).toStrictEqual(["remove-old", "empty", "remove-empty", "network", "workspace"]);
   await a.end();
 });
 
 // Only the host knows that the program was started, so it must not say that nothing was sent.
-test("a turn that was started before a restart may have been seen", async (t) => {
-  const f = fixtureHost(t);
+test("a turn that was started before a restart may have been seen", async () => {
+  const f = fixtureHost();
   const started = Promise.withResolvers<void>();
   const interrupted = Promise.withResolvers<void>();
   f.state.interrupted = interrupted.resolve;
@@ -1694,49 +1702,50 @@ test("a turn that was started before a restart may have been seen", async (t) =>
   };
   const a = await f.open();
   await a.ready();
-  const running = assert.rejects(a.run(execution));
+  const running = expect(a.run(execution)).rejects.toThrow();
   await started.promise;
   const b = await f.open();
-  await assert.rejects(
-    b.run(execution),
-    (error: unknown) => lost("turn_lost")(error) && JSON.stringify(error).includes('"submissionPhase":"unknown"'),
+  await expect(b.run(execution)).rejects.toThrow(
+    expect.toSatisfy(
+      (error: unknown) => lost("turn_lost")(error) && JSON.stringify(error).includes('"submissionPhase":"unknown"'),
+    ),
   );
   await Promise.all([running, a.end()]);
 });
 
 // One host holds one run. Neither call may touch the session of the other run.
-test("another run is told that the host is busy, and its teardown finds nothing", async (t) => {
-  const f = fixtureHost(t);
+test("another run is told that the host is busy, and its teardown finds nothing", async () => {
+  const f = fixtureHost();
   const a = await f.open();
   await a.ready();
   const { runId } = { ...scope, runId: "run-2" };
   const other = { ...f.receipt, runId };
-  assert.ok(validateAssemblyReceipt(other));
+  if (!validateAssemblyReceipt(other)) expect.unreachable();
   const refused = await a.calls["session.provision.v1"](other);
-  assert.equal(refused.variant === "provision_failed" && refused.failingCheck, "host_busy");
+  if ((refused.variant === "provision_failed" && refused.failingCheck) !== "host_busy") expect.unreachable();
   const gone = await a.calls["session.teardown.v1"]({
     ...teardown,
     runId: other.runId,
     fence: { ...teardown.fence, runId: other.runId },
   });
-  assert.equal(gone.disposition, "absent");
-  assert.equal((await a.run(execution)).variant, "completed");
+  if (gone.disposition !== "absent") expect.unreachable();
+  if ((await a.run(execution)).variant !== "completed") expect.unreachable();
 });
 
 // The connector's codes are fixed words. They name what the owner has to do, so they are passed on.
-test("a fixed code of the connector is the reason of the loss", async (t) => {
-  const f = fixtureHost(t);
+test("a fixed code of the connector is the reason of the loss", async () => {
+  const f = fixtureHost();
   f.state.turn = async function* () {
     yield { type: "error", errorClass: "transient", detail: "tool_server_unavailable" };
   };
   const a = await f.open();
   await a.ready();
-  await assert.rejects(a.run(execution), lost("tool_server_unavailable"));
+  await expect(a.run(execution)).rejects.toMatchObject(lost("tool_server_unavailable"));
 });
 
 // The result goes into the workflow's history, so what the checks report is scanned too.
-test("another account address in a failure observation withholds the result", async (t) => {
-  const f = fixtureHost(t);
+test("another account address in a failure observation withholds the result", async () => {
+  const f = fixtureHost();
   const { logicalTurn } = execution;
   const targetId = secondEmail;
   f.options.facts = async () => ({
@@ -1745,13 +1754,13 @@ test("another account address in a failure observation withholds the result", as
   });
   const a = await f.open();
   await a.ready();
-  await assert.rejects(a.run(execution), lost("protected_value_shown"));
-  assert.deepEqual(f.errors, ["protected_value_shown", "exact_match"]);
+  await expect(a.run(execution)).rejects.toMatchObject(lost("protected_value_shown"));
+  expect(f.errors).toStrictEqual(["protected_value_shown", "exact_match"]);
 });
 
 // JSON writes a quote or a line end as two characters, so the exact scan needs the text itself too.
-test("a private value that JSON escapes withholds the result", async (t) => {
-  const f = fixtureHost(t);
+test("a private value that JSON escapes withholds the result", async () => {
+  const f = fixtureHost();
   const secret = 'first "part"\nsecond part';
   const { logicalTurn } = execution;
   const { output } = f.options;
@@ -1767,17 +1776,17 @@ test("a private value that JSON escapes withholds the result", async (t) => {
   });
   const a = await f.open();
   await a.ready();
-  await assert.rejects(a.run(execution), lost("protected_value_shown"));
-  assert.deepEqual(f.errors, ["protected_value_shown", "exact_match"]);
+  await expect(a.run(execution)).rejects.toMatchObject(lost("protected_value_shown"));
+  expect(f.errors).toStrictEqual(["protected_value_shown", "exact_match"]);
 });
 
 // A run folder holds the token. It goes at the start of the worker, even when no other trace of the run is left.
-test("a left-over run folder is removed before anything else", async (t) => {
-  const f = fixtureHost(t);
+test("a left-over run folder is removed before anything else", async () => {
+  const f = fixtureHost();
   mkdirSync(join(f.root, "turns", "old"), { recursive: true });
   writeFileSync(join(f.root, "turns", "old", "servers.json"), "token");
   await f.open(false);
-  assert.ok(!existsSync(join(f.root, "turns")));
+  if (existsSync(join(f.root, "turns"))) expect.unreachable();
 });
 
 /** Keeps what the engine holds, so that a second create of the same name is refused as the real one refuses it. */
@@ -1819,8 +1828,8 @@ function engine(f: ReturnType<typeof fixtureHost>) {
   return live;
 }
 
-test("losing the marker after failed removal still requires the whole inventory cleanup", async (t) => {
-  const f = proxyHost(t, "", "172.19.0.2", ["registry.npmjs.org"]);
+test("losing the marker after failed removal still requires the whole inventory cleanup", async () => {
+  const f = proxyHost("", "172.19.0.2", ["registry.npmjs.org"]);
   const file = join(f.root, "settings.json");
   f.options.proxy = { containerId: "proxy", settingsFile: file };
   const live = engine(f);
@@ -1830,24 +1839,24 @@ test("losing the marker after failed removal still requires the whole inventory 
   f.options.containers.remove = async () => err({ kind: "unavailable", reason: "busy" });
   chmodSync(f.root, 0o500);
   try {
-    await assert.rejects(host.end(), { type: "cleanup_failed" });
-    assert.ok(readFileSync(file, "utf8").includes(proxyEntry(f).tokenSha256));
+    await expect(host.end()).rejects.toMatchObject({ type: "cleanup_failed" });
+    if (!readFileSync(file, "utf8").includes(proxyEntry(f).tokenSha256)) expect.unreachable();
   } finally {
     chmodSync(f.root, 0o700);
   }
   rmSync(firstMarker(f.root));
-  await assert.rejects(host.end(), { type: "cleanup_failed" });
-  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { version: 1, runs: [] });
+  await expect(host.end()).rejects.toMatchObject({ type: "cleanup_failed" });
+  expect(JSON.parse(readFileSync(file, "utf8"))).toStrictEqual({ version: 1, runs: [] });
   f.options.containers.remove = remove;
   f.steps.length = 0;
-  assert.equal((await host.end()).disposition, "absent");
-  assert.deepEqual(f.steps, ["remove-sandbox", "empty", "remove-empty", "disconnect", "network", "workspace"]);
-  assert.deepEqual(live, { network: "", container: "" });
+  if ((await host.end()).disposition !== "absent") expect.unreachable();
+  expect(f.steps).toStrictEqual(["remove-sandbox", "empty", "remove-empty", "disconnect", "network", "workspace"]);
+  expect(live).toStrictEqual({ network: "", container: "" });
 });
 
 // Emptying needs the run's network and its folders. Without one of them, no later try could empty what is left.
-test("a failed emptying can be repeated", async (t) => {
-  const f = fixtureHost(t);
+test("a failed emptying can be repeated", async () => {
+  const f = fixtureHost();
   const live = engine(f);
   const { wait } = f.options.containers;
   let broken = true;
@@ -1856,55 +1865,55 @@ test("a failed emptying can be repeated", async (t) => {
   const a = await f.open();
   await a.ready();
   f.steps.length = 0;
-  await assert.rejects(a.end(), { type: "cleanup_failed" });
-  assert.ok(live.network);
-  assert.ok(!f.steps.includes("workspace"));
+  await expect(a.end()).rejects.toMatchObject({ type: "cleanup_failed" });
+  if (!live.network) expect.unreachable();
+  if (f.steps.includes("workspace")) expect.unreachable();
   broken = false;
   f.steps.length = 0;
-  assert.equal((await a.end()).disposition, "absent");
-  assert.deepEqual(f.steps, ["empty", "remove-empty", "network", "workspace"]);
-  assert.deepEqual(live, { network: "", container: "" });
-  assert.ok(!existsSync(firstMarker(f.root)));
+  if ((await a.end()).disposition !== "absent") expect.unreachable();
+  expect(f.steps).toStrictEqual(["empty", "remove-empty", "network", "workspace"]);
+  expect(live).toStrictEqual({ network: "", container: "" });
+  if (existsSync(firstMarker(f.root))) expect.unreachable();
 });
 
 // A worker can die while the disk still says that recovery must mount these folders.
-test("folders stay until the host can save that they are empty", async (t) => {
-  const f = fixtureHost(t);
+test("folders stay until the host can save that they are empty", async () => {
+  const f = fixtureHost();
   engine(f);
   const host = await f.open();
   await host.ready();
   chmodSync(f.root, 0o500);
   try {
-    await assert.rejects(host.end(), { type: "cleanup_failed" });
+    await expect(host.end()).rejects.toMatchObject({ type: "cleanup_failed" });
   } finally {
     chmodSync(f.root, 0o700);
   }
-  assert.ok(!f.steps.includes("workspace"));
+  if (f.steps.includes("workspace")) expect.unreachable();
   await f.open();
-  assert.equal(f.steps.at(-1), "workspace");
+  expect(f.steps.at(-1)).toBe("workspace");
 });
 
 // The run's network may well be there. A second one would be refused, and the folders are not empty yet.
-test("an inventory that can't be read changes nothing, and the next start cleans up", async (t) => {
-  const f = fixtureHost(t);
+test("an inventory that can't be read changes nothing, and the next start cleans up", async () => {
+  const f = fixtureHost();
   engine(f);
   const a = await f.open();
   await a.ready();
   const { listManaged } = f.options.containers;
   f.options.containers.listManaged = async () => err({ kind: "unavailable", reason: "busy" });
   f.steps.length = 0;
-  await assert.rejects(f.open(), { type: "host_recovery_failed" });
-  assert.deepEqual([f.steps, f.errors], [[], ["inventory_failed"]]);
+  await expect(f.open()).rejects.toMatchObject({ type: "host_recovery_failed" });
+  expect([f.steps, f.errors]).toStrictEqual([[], ["inventory_failed"]]);
   f.options.containers.listManaged = listManaged;
   await f.open();
-  assert.deepEqual(f.steps, ["remove-sandbox", "empty", "remove-empty", "network", "workspace"]);
+  expect(f.steps).toStrictEqual(["remove-sandbox", "empty", "remove-empty", "network", "workspace"]);
   await a.end();
 });
 
 // The network has no container after a crash, so a clean-up of the engine takes it. The agent's private folders are still
 // there then, and only the sandbox user can delete them.
-test("a restarted worker empties the folders without the run's container and network", async (t) => {
-  const f = fixtureHost(t);
+test("a restarted worker empties the folders without the run's container and network", async () => {
+  const f = fixtureHost();
   const live = engine(f);
   const a = await f.open();
   await a.ready();
@@ -1918,35 +1927,35 @@ test("a restarted worker empties the folders without the run's container and net
   f.steps.length = 0;
   void f.open();
   await removing.promise;
-  assert.deepEqual(f.steps, ["empty", "remove-empty", "network"]);
-  assert.deepEqual(live, { network: "", container: "" });
+  expect(f.steps).toStrictEqual(["empty", "remove-empty", "network"]);
+  expect(live).toStrictEqual({ network: "", container: "" });
 
   // Killed again while the host removed them, the next worker must not mount folders that may be gone.
   f.options.workspace.remove = remove;
   f.steps.length = 0;
   await f.open();
-  assert.deepEqual(f.steps, ["workspace"]);
-  assert.ok(!existsSync(firstMarker(f.root)));
-  assert.deepEqual(f.errors, []);
+  expect(f.steps).toStrictEqual(["workspace"]);
+  if (existsSync(firstMarker(f.root))) expect.unreachable();
+  expect(f.errors).toStrictEqual([]);
   await a.end();
 });
 
 // Without a proxy nothing could take the entry back either, and the host would refuse every later run.
-test("a repository with allowed hosts needs a proxy before anything is made", async (t) => {
-  const f = fixtureHost(t);
+test("a repository with allowed hosts needs a proxy before anything is made", async () => {
+  const f = fixtureHost();
   f.options.repository = async () => ({ path: f.workspace, hosts: ["registry.npmjs.org"] });
   f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
   const a = await f.open();
   const result = await a.calls["session.provision.v1"](f.receipt);
-  assert.equal(result.variant === "provision_failed" && result.failingCheck, "proxy_missing");
-  assert.deepEqual([f.steps, f.errors], [[], []]);
-  assert.ok(!existsSync(firstMarker(f.root)));
+  if ((result.variant === "provision_failed" && result.failingCheck) !== "proxy_missing") expect.unreachable();
+  expect([f.steps, f.errors]).toStrictEqual([[], []]);
+  if (existsSync(firstMarker(f.root))) expect.unreachable();
 });
 
 // The workflow repeats a provision that a killed worker didn't answer. Before a token exists, that is a fresh start.
 for (const point of ["clone", "container", "token"])
-  test(`provision again after a kill at the ${point}`, async (t) => {
-    const f = fixtureHost(t);
+  test(`provision again after a kill at the ${point}`, async () => {
+    const f = fixtureHost();
     const live = engine(f);
     const { createSandbox } = f.options.containers;
     const { prepare, remove } = f.options.workspace;
@@ -1984,27 +1993,21 @@ for (const point of ["clone", "container", "token"])
     f.options.output = output;
     if (point === "clone")
       f.options.workspace.prepare = async (spec) => {
-        assert.ok(!existsSync(folder));
+        if (existsSync(folder)) expect.unreachable();
         return prepare(spec);
       };
     const b = await f.open();
-    assert.ok(!existsSync(folder));
-    assert.deepEqual(live, { network: "", container: "" });
+    if (existsSync(folder)) expect.unreachable();
+    expect(live).toStrictEqual({ network: "", container: "" });
     const again = await b.calls["session.provision.v1"](f.receipt);
     await b.end();
-    assert.equal(again.variant, point === "token" ? "provision_failed" : "ready");
-    assert.deepEqual(live, { network: "", container: "" });
-    assert.ok(!existsSync(folder));
+    expect(again.variant).toBe(point === "token" ? "provision_failed" : "ready");
+    expect(live).toStrictEqual({ network: "", container: "" });
+    if (existsSync(folder)) expect.unreachable();
   });
 
-function proxyHost(
-  t: TestContext,
-  settingsFile: string,
-  proxyAddress: string,
-  hosts: readonly string[],
-  onInspect?: () => void,
-) {
-  const f = fixtureHost(t);
+function proxyHost(settingsFile: string, proxyAddress: string, hosts: readonly string[], onInspect?: () => void) {
+  const f = fixtureHost();
   f.options.proxy = { containerId: "proxy", settingsFile };
   f.options.repository = async () => ({ path: f.workspace, hosts });
   f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
@@ -2024,25 +2027,25 @@ function proxyHost(
 
 function proxyEntry(f: ReturnType<typeof fixtureHost>, index = 0) {
   const proxy = f.sandboxes[index]?.env?.HTTPS_PROXY;
-  assert.ok(proxy);
+  if (!proxy) expect.unreachable();
   const url = new URL(proxy);
   return { tokenSha256: hash(url.username).slice(7), proxyAddress: url.hostname };
 }
 
 // Pause one replacement. From inspection to calling publish there is only promise work, so by the next
 // event loop turn a second writer without the lock would already have called readFile.
-function settingsWrites(t: TestContext, file: string) {
-  const reads = t.mock.method(fs, "readFile");
+function settingsWrites(file: string) {
+  const reads = spyOn(fs, "readFile");
   const { rename } = fs;
   let hold: (() => Promise<void>) | undefined;
-  t.mock.method(fs, "rename", async (...args: Parameters<typeof rename>) => {
+  spyOn(fs, "rename").mockImplementation(async (...args: Parameters<typeof rename>) => {
     if (hold && resolve(String(args[1])) === file) await hold();
     return rename(...args);
   });
   return () => {
     const entered = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();
-    reads.mock.resetCalls();
+    reads.mockClear();
     hold = () => {
       hold = undefined;
       entered.resolve();
@@ -2054,7 +2057,7 @@ function settingsWrites(t: TestContext, file: string) {
         await inspected;
         await setImmediate();
         const calls = reads.mock.calls.filter(({ arguments: [path] }) => resolve(String(path)) === file);
-        assert.equal(calls.length, 1, "the second writer read before the first finished");
+        expect(calls.length, "the second writer read before the first finished").toBe(1);
       },
       release: gate.resolve,
       fail: () => gate.reject(new Error("disk")),
@@ -2064,25 +2067,25 @@ function settingsWrites(t: TestContext, file: string) {
 
 // Why: several project hosts in one runner share the proxy settings file. Without serialization, two concurrent
 // attaches read the same version and the second rename drops the first run's token, address and host list.
-test("concurrent proxy attaches serialize and preserve separate tokens, addresses and host lists", async (t) => {
-  const first = proxyHost(t, "", "172.19.0.2", ["registry.npmjs.org"]);
+test("concurrent proxy attaches serialize and preserve separate tokens, addresses and host lists", async () => {
+  const first = proxyHost("", "172.19.0.2", ["registry.npmjs.org"]);
   const file = join(first.root, "settings.json");
   first.options.proxy = { containerId: "proxy", settingsFile: file };
   const secondAtAttach = Promise.withResolvers<void>();
-  const second = proxyHost(t, `${first.root}/./settings.json`, "172.19.0.3", ["api.github.com"], () =>
+  const second = proxyHost(`${first.root}/./settings.json`, "172.19.0.3", ["api.github.com"], () =>
     secondAtAttach.resolve(),
   );
   const [a, b] = await Promise.all([first.open(), second.open()]);
 
-  const write = settingsWrites(t, file)();
+  const write = settingsWrites(file)();
   const one = a.calls["session.provision.v1"](first.receipt);
   await write.entered;
   const two = b.calls["session.provision.v1"](second.receipt);
   await write.queued(secondAtAttach.promise);
   write.release();
   const [r1, r2] = await Promise.all([one, two]);
-  assert.equal(r1.variant, "ready");
-  assert.equal(r2.variant, "ready");
+  if (r1.variant !== "ready") expect.unreachable();
+  if (r2.variant !== "ready") expect.unreachable();
 
   const stored = JSON.parse(readFileSync(file, "utf8")) as {
     version: number;
@@ -2090,8 +2093,8 @@ test("concurrent proxy attaches serialize and preserve separate tokens, addresse
   };
   const e1 = proxyEntry(first);
   const e2 = proxyEntry(second);
-  assert.notEqual(e1.tokenSha256, e2.tokenSha256);
-  assert.deepEqual(stored, {
+  expect(e1.tokenSha256).not.toBe(e2.tokenSha256);
+  expect(stored).toStrictEqual({
     version: 1,
     runs: [
       { ...e1, hosts: ["registry.npmjs.org"] },
@@ -2099,23 +2102,23 @@ test("concurrent proxy attaches serialize and preserve separate tokens, addresse
     ],
   });
   await Promise.all([a.end(), b.end()]);
-  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { version: 1, runs: [] });
+  expect(JSON.parse(readFileSync(file, "utf8"))).toStrictEqual({ version: 1, runs: [] });
 });
 
 // Why: teardown and crash recovery revoke from the same settings file as live attaches. Interleaving them either
 // resurrects a revoked token or drops the new run's entry.
-test("proxy revoke during teardown and crash recovery serializes with concurrent attach", async (t) => {
-  const first = proxyHost(t, "", "172.19.0.2", ["registry.npmjs.org"]);
+test("proxy revoke during teardown and crash recovery serializes with concurrent attach", async () => {
+  const first = proxyHost("", "172.19.0.2", ["registry.npmjs.org"]);
   const file = join(first.root, "settings.json");
   first.options.proxy = { containerId: "proxy", settingsFile: file };
   const secondAtAttach = Promise.withResolvers<void>();
   const thirdAtAttach = Promise.withResolvers<void>();
-  const second = proxyHost(t, file, "172.19.0.3", ["api.github.com"], () => secondAtAttach.resolve());
-  const third = proxyHost(t, file, "172.19.0.4", ["pypi.org"], () => thirdAtAttach.resolve());
+  const second = proxyHost(file, "172.19.0.3", ["api.github.com"], () => secondAtAttach.resolve());
+  const third = proxyHost(file, "172.19.0.4", ["pypi.org"], () => thirdAtAttach.resolve());
   const [a, b, c] = await Promise.all([first.open(), second.open(), third.open()]);
   await a.ready();
 
-  const pause = settingsWrites(t, file);
+  const pause = settingsWrites(file);
   const write = pause();
   const revoking = a.end();
   await write.entered;
@@ -2123,8 +2126,8 @@ test("proxy revoke during teardown and crash recovery serializes with concurrent
   await write.queued(secondAtAttach.promise);
   write.release();
   const [, r2] = await Promise.all([revoking, attaching]);
-  assert.equal(r2.variant, "ready");
-  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
+  if (r2.variant !== "ready") expect.unreachable();
+  expect(JSON.parse(readFileSync(file, "utf8"))).toStrictEqual({
     version: 1,
     runs: [{ ...proxyEntry(second), hosts: ["api.github.com"] }],
   });
@@ -2137,8 +2140,8 @@ test("proxy revoke during teardown and crash recovery serializes with concurrent
   await recovery.queued(thirdAtAttach.promise);
   recovery.release();
   const [, r3] = await Promise.all([recovering, attachingThird]);
-  assert.equal(r3.variant, "ready");
-  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
+  if (r3.variant !== "ready") expect.unreachable();
+  expect(JSON.parse(readFileSync(file, "utf8"))).toStrictEqual({
     version: 1,
     runs: [{ ...proxyEntry(third), hosts: ["pypi.org"] }],
   });
@@ -2146,30 +2149,30 @@ test("proxy revoke during teardown and crash recovery serializes with concurrent
 });
 
 // Why: a failed replacement must release the per-file queue, or cleanup, other projects and retries hang or keep failing.
-test("a failed proxy settings replace releases the queue for cleanup, concurrent hosts and retry", async (t) => {
-  const first = proxyHost(t, "", "172.19.0.2", ["registry.npmjs.org"]);
+test("a failed proxy settings replace releases the queue for cleanup, concurrent hosts and retry", async () => {
+  const first = proxyHost("", "172.19.0.2", ["registry.npmjs.org"]);
   const file = join(first.root, "settings.json");
   first.options.proxy = { containerId: "proxy", settingsFile: file };
   const kept = { tokenSha256: "1".repeat(64), proxyAddress: "172.20.0.2", hosts: ["example.org"] };
   writeFileSync(file, JSON.stringify({ version: 1, runs: [kept] }));
   const secondAtAttach = Promise.withResolvers<void>();
-  const second = proxyHost(t, file, "172.19.0.3", ["api.github.com"], () => secondAtAttach.resolve());
+  const second = proxyHost(file, "172.19.0.3", ["api.github.com"], () => secondAtAttach.resolve());
   const [a, b] = await Promise.all([first.open(), second.open()]);
 
-  const write = settingsWrites(t, file)();
+  const write = settingsWrites(file)();
   const failed = a.calls["session.provision.v1"](first.receipt);
   await write.entered;
   const other = b.calls["session.provision.v1"](second.receipt);
   await write.queued(secondAtAttach.promise);
   write.fail();
   const [r1, r2] = await Promise.all([failed, other]);
-  assert.equal(r1.variant, "provision_failed");
-  assert.equal(r2.variant, "ready");
-  assert.ok(!first.errors.includes("proxy_revoke_failed"));
+  if (r1.variant !== "provision_failed") expect.unreachable();
+  if (r2.variant !== "ready") expect.unreachable();
+  if (first.errors.includes("proxy_revoke_failed")) expect.unreachable();
 
   const retried = await a.calls["session.provision.v1"](first.receipt);
-  assert.equal(retried.variant, "ready");
-  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
+  if (retried.variant !== "ready") expect.unreachable();
+  expect(JSON.parse(readFileSync(file, "utf8"))).toStrictEqual({
     version: 1,
     runs: [
       kept,
@@ -2178,57 +2181,57 @@ test("a failed proxy settings replace releases the queue for cleanup, concurrent
     ],
   });
   await Promise.all([a.end(), b.end()]);
-  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { version: 1, runs: [kept] });
+  expect(JSON.parse(readFileSync(file, "utf8"))).toStrictEqual({ version: 1, runs: [kept] });
 });
 
 // Why: an earlier credential must not survive the next successful attach, even if its owner never runs again.
-test("a queued proxy attach retries the failed removal of a published credential", async (t) => {
-  const first = proxyHost(t, "", "172.19.0.2", ["registry.npmjs.org"]);
+test("a queued proxy attach retries the failed removal of a published credential", async () => {
+  const first = proxyHost("", "172.19.0.2", ["registry.npmjs.org"]);
   const file = join(first.root, "settings.json");
   first.options.proxy = { containerId: "proxy", settingsFile: file };
   const inspected = Promise.withResolvers<void>();
-  const second = proxyHost(t, file, "172.19.0.3", ["api.github.com"], inspected.resolve);
+  const second = proxyHost(file, "172.19.0.3", ["api.github.com"], inspected.resolve);
   const [a, b] = await Promise.all([first.open(), second.open()]);
   await a.ready();
-  assert.ok(readFileSync(file, "utf8").includes(proxyEntry(first).tokenSha256));
-  const write = settingsWrites(t, file)();
-  const failed = assert.rejects(a.end(), /cleanup_failed/);
+  if (!readFileSync(file, "utf8").includes(proxyEntry(first).tokenSha256)) expect.unreachable();
+  const write = settingsWrites(file)();
+  const failed = expect(a.end()).rejects.toThrow(/cleanup_failed/);
   await write.entered;
   const attaching = b.ready();
   await write.queued(inspected.promise);
   write.fail();
   await Promise.all([failed, attaching]);
-  assert.ok(first.errors.includes("proxy_revoke_failed"));
+  if (!first.errors.includes("proxy_revoke_failed")) expect.unreachable();
   const stored = JSON.parse(readFileSync(file, "utf8"));
   await b.end();
-  assert.deepEqual(stored, { version: 1, runs: [{ ...proxyEntry(second), hosts: ["api.github.com"] }] });
+  expect(stored).toStrictEqual({ version: 1, runs: [{ ...proxyEntry(second), hosts: ["api.github.com"] }] });
 });
 
 // Why: a rename already in the kernel cannot be cancelled. No newer settings may be written under it.
-test("a stalled proxy rename stops queued and later writes until runner recovery", { timeout: 5000 }, async (t) => {
-  const first = proxyHost(t, "", "172.19.0.2", ["registry.npmjs.org"]);
+test("a stalled proxy rename stops queued and later writes until runner recovery", async () => {
+  const first = proxyHost("", "172.19.0.2", ["registry.npmjs.org"]);
   const file = join(first.root, "settings.json");
   first.options.proxy = { containerId: "proxy", settingsFile: file };
   const inspected = Promise.withResolvers<void>();
-  const second = proxyHost(t, file, "172.19.0.3", ["api.github.com"], inspected.resolve);
+  const second = proxyHost(file, "172.19.0.3", ["api.github.com"], inspected.resolve);
   const [a, b] = await Promise.all([first.open(), second.open()]);
   await a.ready();
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const write = settingsWrites(t, file)();
-  const failed = assert.rejects(a.end(), /cleanup_failed/);
+  jest.useFakeTimers();
+  const write = settingsWrites(file)();
+  const failed = expect(a.end()).rejects.toThrow(/cleanup_failed/);
   await write.entered;
   const attaching = b.calls["session.provision.v1"](second.receipt);
   await write.queued(inspected.promise);
-  t.mock.timers.tick(30_000);
+  jest.advanceTimersByTime(30_000);
   await failed;
-  assert.ok(first.errors.includes("proxy_writer_stopped"));
+  if (!first.errors.includes("proxy_writer_stopped")) expect.unreachable();
   const result = await attaching;
-  assert.ok(result.variant === "provision_failed" && result.failingCheck === "proxy_writer_stopped");
+  if (!(result.variant === "provision_failed" && result.failingCheck === "proxy_writer_stopped")) expect.unreachable();
   write.release();
-  await assert.rejects(first.open(), /host_recovery_failed/);
+  await expect(first.open()).rejects.toThrow(/host_recovery_failed/);
   for (const host of [second, first]) {
     const messages = host.advice.filter((_, i) => host.errors[i] === "proxy_writer_stopped");
-    assert.equal(messages.length, 2);
-    for (const message of messages) assert.match(message ?? "", /stop the factory and start it again/i);
+    if (messages.length !== 2) expect.unreachable();
+    for (const message of messages) expect(message ?? "").toMatch(/stop the factory and start it again/i);
   }
-});
+}, 5000);

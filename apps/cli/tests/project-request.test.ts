@@ -1,5 +1,5 @@
 // The agents' tool against the API's own login, HTTP and project requests. The tickets and the launcher are stand-ins.
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -15,7 +15,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -53,9 +52,9 @@ const SERVICE = `
   process.send("http://127.0.0.1:" + server.address().port);
 `;
 
-async function factory(t: TestContext) {
+async function factory() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-project-request-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const folder = join(root, "requests");
   const loginRoot = join(root, "logins");
   for (const path of [folder, loginRoot]) mkdirSync(path, { mode: 0o700 });
@@ -87,12 +86,12 @@ async function factory(t: TestContext) {
     stdio: ["ignore", "ignore", "inherit", "ipc"],
   });
   const closed = once(child, "close");
-  t.after(async () => {
+  onTestFinished(async () => {
     child.kill();
     await closed;
   });
   const [baseUrl]: unknown[] = await Promise.race([once(child, "message"), closed]);
-  assert.ok(typeof baseUrl === "string", "the service did not start");
+  if (!(typeof baseUrl === "string")) expect.unreachable("the service did not start");
   return {
     owner,
     login,
@@ -115,21 +114,21 @@ async function factory(t: TestContext) {
         }
         await pause(50);
       }
-      return assert.fail("no request arrived");
+      return expect.unreachable("no request arrived");
     },
   };
 }
 
 // Why: the tool, the login and the API are built apart. Only together do they show that a chat can do all of it.
-test("a chat asks for a project, follows it and starts a ticket in it", async (t) => {
-  const { owner, login, publish, as, progress } = await factory(t);
+test("a chat asks for a project, follows it and starts a ticket in it", async () => {
+  const { owner, login, publish, as, progress } = await factory();
   const chat = await toolClient(as("chat", login(["create", "chats", "--chats"], owner)));
-  t.after(() => chat.close());
+  onTestFinished(() => chat.close());
   const before = (await chat.call("projects")).json;
-  assert.deepEqual([before.acceptsProjects, before.projects.length], [true, 1]);
+  expect([before.acceptsProjects, before.projects.length]).toStrictEqual([true, 1]);
 
   const adding = chat.call("project_add", { repository: "octo/docs", team: "Docs" });
-  assert.partialDeepStrictEqual(await progress("setting_up"), {
+  expect(await progress("setting_up")).toMatchObject({
     repository: "octo/docs",
     linearTeam: "Docs",
     name: "docs",
@@ -137,10 +136,10 @@ test("a chat asks for a project, follows it and starts a ticket in it", async (t
   publish([first, second], [first, second]);
   await progress("ready");
   const { isError, json } = await adding;
-  assert.equal(isError, false, JSON.stringify(json));
-  assert.partialDeepStrictEqual(json, { settled: true, project: { name: "docs", projectId: second, state: "ready" } });
+  expect(isError, JSON.stringify(json)).toBe(false);
+  expect(json).toMatchObject({ settled: true, project: { name: "docs", projectId: second, state: "ready" } });
   const { projects } = (await chat.call("projects")).json;
-  assert.partialDeepStrictEqual(projects, [
+  expect(projects).toMatchObject([
     { name: "factory", projectId: first, state: "ready" },
     { name: "docs", projectId: second, state: "ready" },
   ]);
@@ -148,24 +147,24 @@ test("a chat asks for a project, follows it and starts a ticket in it", async (t
   const inDocs = { ticket: "EX-1", project: second };
   const { digest } = (await chat.call("ticket", inDocs)).json;
   const started = (await chat.call("start", { ...inDocs, digest })).json;
-  assert.partialDeepStrictEqual(started, { status: "applied", project: second, result: { id: "item-1" } });
+  expect(started).toMatchObject({ status: "applied", project: second, result: { id: "item-1" } });
 
   // Why: a chat passes on what it reads. What the owner sees in the terminal stays as it is.
   const leak = await chat.call("ticket", { ticket: "EX-LEAK", project: second });
-  assert.deepEqual([leak.isError, leak.json.code], [true, "quarantined"]);
-  assert.match(leak.json.message, /ticket or a comment.*looks like a login/);
+  expect([leak.isError, leak.json.code]).toStrictEqual([true, "quarantined"]);
+  expect(leak.json.message).toMatch(/ticket or a comment.*looks like a login/);
   const own = [main, "ticket", "EX-LEAK", "--project", second];
-  assert.match((await promisify(execFile)(process.execPath, own, { env: as("owner", owner) })).stdout, /"PASTED"/);
+  expect((await promisify(execFile)(process.execPath, own, { env: as("owner", owner) })).stdout).toMatch(/"PASTED"/);
 
   login(["revoke", "chats"], owner);
   const late = await chat.call("project_add", { repository: "octo/site", team: "Site" });
-  assert.deepEqual([late.isError, late.json.code], [true, "unauthenticated"]);
+  expect([late.isError, late.json.code]).toStrictEqual([true, "unauthenticated"]);
 });
 
 // Why: the API offers the installation's list to every program, and then refuses it to all but the owner and their chats.
-test("a program's login still lists the projects it opens", async (t) => {
-  const { login, as } = await factory(t);
+test("a program's login still lists the projects it opens", async () => {
+  const { login, as } = await factory();
   const env = as("program", login(["create", "helper", "--via", "helper"]));
   const { stdout } = await promisify(execFile)(process.execPath, [main, "project", "list", "--json"], { env });
-  assert.deepEqual(JSON.parse(stdout), { projects: [{ projectId: first, name: `project-${first}` }] });
+  expect(JSON.parse(stdout)).toStrictEqual({ projects: [{ projectId: first, name: `project-${first}` }] });
 });

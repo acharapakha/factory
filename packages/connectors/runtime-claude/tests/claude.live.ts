@@ -1,7 +1,7 @@
 // The real program with the login of this machine: a turn, its resume, and both with a wrong token.
 // Short turns of the smallest model. Run it by hand with `pnpm run live-claude`; it is never part of `test` or of CI.
 
-import assert from "node:assert/strict";
+import { afterAll, expect, onTestFinished, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
@@ -9,7 +9,6 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { after, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { type ClaudeValues, claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import type { AssignmentId, AttemptId, ProjectId, RunId } from "@acharapakha/factory-contracts";
@@ -19,7 +18,7 @@ import { checkStreamQuota } from "./stream-quota.ts";
 const TOKEN = randomBytes(32).toString("base64url");
 const profile = { model: "claude-haiku-5-5", effort: "low" };
 const root = realpathSync(mkdtempSync(join(tmpdir(), "claude-live-")));
-after(() => rmSync(root, { recursive: true, force: true }));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 /** The two tool servers of a run. `read_file` gives a word that only the tool knows. */
 const calls: string[] = [];
@@ -70,9 +69,9 @@ const server = createServer(async (request, response) => {
 const hash = (path: string) =>
   existsSync(path) ? createHash("sha256").update(readFileSync(path)).digest("hex") : "none";
 
-test("the installed program works through a tool server, resumes and refuses a wrong token", async (t) => {
+test("the installed program works through a tool server, resumes and refuses a wrong token", async () => {
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  t.after(() => server.close());
+  onTestFinished(() => server.close());
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   mkdirSync(join(root, "runs"), { mode: 0o700 });
   const settings = join(homedir(), ".claude", "settings.json");
@@ -99,7 +98,7 @@ test("the installed program works through a tool server, resumes and refuses a w
     ceiling: "ceiling-1",
   };
   const run = (handle: SessionHandle<ClaudeValues>, text: string) =>
-    checkStreamQuota(t, async () => {
+    checkStreamQuota(async () => {
       const events: RuntimeEvent<ClaudeValues>[] = [];
       const given: TurnInput<ClaudeValues> = {
         sequence: 1,
@@ -109,45 +108,45 @@ test("the installed program works through a tool server, resumes and refuses a w
         possiblySeen: false,
       };
       for await (const event of handle.turn(given)) events.push(event);
-      assert.equal(existsSync(spec.runDir), false);
+      expect(existsSync(spec.runDir)).toBe(false);
       return events;
     });
   const said = (events: readonly RuntimeEvent<ClaudeValues>[]) =>
     events.flatMap((event) => (event.type === "assistant.text" ? [event.text] : [])).join(" ");
 
   const first = await run(await runtime.start(spec), "Call read_file once. Answer with the word it gives.");
-  assert.equal(first.at(-1)?.type, "turn.completed", JSON.stringify(first.at(-1)));
-  assert.match(said(first), /heron/i);
-  assert.deepEqual(calls, ["read_file"]);
-  assert.deepEqual(shows, { program: true, token: false });
+  expect(first.at(-1)?.type, JSON.stringify(first.at(-1))).toBe("turn.completed");
+  expect(said(first)).toMatch(/heron/i);
+  expect(calls).toStrictEqual(["read_file"]);
+  expect(shows).toStrictEqual({ program: true, token: false });
   const started = first[0];
-  assert.ok(started?.type === "session.started");
+  if (!(started?.type === "session.started")) expect.unreachable();
 
   const ref = runtime.sessionRef(started.nativeSessionId);
   const second = await run(
     await runtime.resume(ref, spec),
     "Call record_evidence once. Then answer with the word from before.",
   );
-  assert.equal(second.at(-1)?.type, "turn.completed", JSON.stringify(second.at(-1)));
-  assert.match(said(second), /heron/i);
+  expect(second.at(-1)?.type, JSON.stringify(second.at(-1))).toBe("turn.completed");
+  expect(said(second)).toMatch(/heron/i);
 
-  assert.deepEqual(calls, ["read_file", "record_evidence"]);
+  expect(calls).toStrictEqual(["read_file", "record_evidence"]);
 
   token = randomBytes(32).toString("base64url");
   for (const handle of [await runtime.start(spec), await runtime.resume(ref, spec)]) {
     const before = refused;
     const events = await run(handle, "Answer with ok.");
-    assert.deepEqual(events, [{ type: "error", errorClass: "transient", detail: "tool_server_unavailable" }]);
-    assert.ok(refused > before);
+    expect(events).toStrictEqual([{ type: "error", errorClass: "transient", detail: "tool_server_unavailable" }]);
+    if (!(refused > before)) expect.unreachable();
   }
-  assert.equal(calls.length, 2);
+  if (calls.length !== 2) expect.unreachable();
 
-  assert.equal(hash(settings), settingsBefore);
+  expect(hash(settings)).toBe(settingsBefore);
   // The program keeps a record of each session in its own folder. The token must not be in it.
   const records = join(homedir(), ".claude", "projects");
   const own = readdirSync(records).filter((name) => name.includes(basename(root)));
   const files = own.flatMap((name) => readdirSync(join(records, name)).map((file) => join(records, name, file)));
   const texts = files.filter((file) => file.endsWith(".jsonl")).map((file) => readFileSync(file, "utf8"));
-  assert.ok(texts.length > 0);
-  assert.ok(texts.every((text) => !text.includes(TOKEN)));
+  if (!(texts.length > 0)) expect.unreachable();
+  if (!texts.every((text) => !text.includes(TOKEN))) expect.unreachable();
 });

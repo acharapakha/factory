@@ -1,7 +1,6 @@
 // What the owner says about a change whose target branch moves or whose runtime is revoked. In a process of its own for
 // the reason that ship-stage.test.ts gives.
-import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ReleaseRevoked } from "@acharapakha/factory-contracts";
 import { approvalPending, approve, codeHost, restless, sendBack } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -17,15 +16,15 @@ const revocation: ReleaseRevoked = {
 
 describe("the owner's no beside a join and a revoked runtime", () => {
   let lab: Lab;
-  before(async () => {
+  beforeAll(async () => {
     lab = await Lab.open();
   });
-  after(() => lab.env.teardown());
+  afterAll(() => lab.env.teardown());
 
   const { entry, stagePlans } = shippedType("ticket-first");
   const given = { stagePlans, workDefinition: entry.definition };
   const endsWith = async (item: Item, reason: string) =>
-    assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: reason });
+    expect((await item.result()).item).toMatchObject({ tag: "failed", reasonRef: reason });
   const joins = (item: Item) => (item.inputs("gate.joinBase.v1") as { number: number }[]).map(({ number }) => number);
 
   // Why: the agent's next commit doesn't hold what main got meanwhile. Shipped without another join it would be refused,
@@ -35,16 +34,18 @@ describe("the owner's no beside a join and a revoked runtime", () => {
     await lab.item(given, back.fakes, async (item) => {
       await sendBack(item, back, "appr-1.2", 1);
       await approve(item, "appr-1.2-next");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(joins(item), [1, 2]);
-      assert.deepEqual(back.host.sent, ["op-key-2.2 push", "op-key-2.2 pr", "op-key-2.2 merge"]);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(joins(item)).toStrictEqual([1, 2]);
+      expect(back.host.sent).toStrictEqual(["op-key-2.2 push", "op-key-2.2 pr", "op-key-2.2 merge"]);
       const asked = item.inputs("gate.assess.v1") as { previousApprovalId?: string }[];
       // The gate hears of the no in the pass after it, for the agent's own commit and for the joined one.
-      assert.deepEqual(
-        asked.map(({ previousApprovalId }) => previousApprovalId),
-        [undefined, undefined, "appr-1.2", "appr-1.2"],
-      );
-      assert.equal((await item.runStarts()).length, 2);
+      expect(asked.map(({ previousApprovalId }) => previousApprovalId)).toStrictEqual([
+        undefined,
+        undefined,
+        "appr-1.2",
+        "appr-1.2",
+      ]);
+      if ((await item.runStarts()).length !== 2) expect.unreachable();
     });
   });
 
@@ -55,9 +56,9 @@ describe("the owner's no beside a join and a revoked runtime", () => {
       await sendBack(item, both, "appr-1.3", 2);
       await sendBack(item, both, "appr-1.3-next", 2);
       await approve(item, "appr-1.3-next-next");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(joins(item), [1, 2, 3, 4, 5, 6]);
-      assert.equal((await item.runStarts()).length, 3);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(joins(item)).toStrictEqual([1, 2, 3, 4, 5, 6]);
+      if ((await item.runStarts()).length !== 3) expect.unreachable();
     });
   });
 
@@ -68,7 +69,7 @@ describe("the owner's no beside a join and a revoked runtime", () => {
       const { host, fakes } = codeHost(["green"]);
       const selected = Promise.withResolvers<void>();
       const { "releases.resolveRuntime.v1": select } = ANOTHER_RUNTIME;
-      assert.ok(select);
+      if (!select) expect.unreachable();
       let revoked = false;
       let selecting = false;
       const slow: Fakes = {
@@ -89,14 +90,14 @@ describe("the owner's no beside a join and a revoked runtime", () => {
         selected.resolve();
         if (sentBack) {
           await approve(item, "appr-1-next");
-          assert.equal((await item.result()).item.tag, "closed");
-          assert.deepEqual(host.sent, ["op-key-2 push", "op-key-2 pr", "op-key-2 merge"]);
-          assert.equal((await item.runStarts()).length, 2);
+          if ((await item.result()).item.tag !== "closed") expect.unreachable();
+          expect(host.sent).toStrictEqual(["op-key-2 push", "op-key-2 pr", "op-key-2 merge"]);
+          if ((await item.runStarts()).length !== 2) expect.unreachable();
         } else {
           await endsWith(item, "rejected");
-          assert.deepEqual(host.sent, []);
+          expect(host.sent).toStrictEqual([]);
         }
-        assert.equal(item.inputs("approval.request.v1").length, sentBack ? 2 : 1);
+        expect(item.inputs("approval.request.v1").length).toBe(sentBack ? 2 : 1);
       });
     });
 });

@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import test from "node:test";
+import { expect, test } from "bun:test";
 import { queueText } from "../apps/cli/src/queue.ts";
 import {
   type ReadyTicketQuery,
@@ -39,7 +38,7 @@ test("the terminal and automatic choice agree on order, circles and renamed loca
       },
     }),
     async getIssueFacts(ids) {
-      assert.equal(ids.length, 1, "no blocked ticket should reach the final read");
+      expect(ids.length, "no blocked ticket should reach the final read").toBe(1);
       return {
         ok: true,
         value: ids.map((id) => ({
@@ -55,7 +54,7 @@ test("the terminal and automatic choice agree on order, circles and renamed loca
     },
   };
   const raw = await readQueue(reader);
-  assert(raw.ok);
+  if (!raw.ok) expect.unreachable();
   const working = new Map([
     ["issue-5", "OLD-5"],
     ["issue-9", "OLD-9"],
@@ -72,21 +71,24 @@ test("the terminal and automatic choice agree on order, circles and renamed loca
     undefined,
     undefined,
   );
-  assert.match(cli, /Already in progress, in the tracker or this factory: 1 \(EX-5\)/);
-  assert.match(cli, /Waiting for other tickets: 4\n {2}EX-1:/);
-  assert.deepEqual(
-    [...cli.matchAll(/^ {2}(EX-\d+):/gm)].map((match) => match[1]),
-    [...ready, "EX-1", "EX-2", "EX-3", "EX-4"],
-  );
+  expect(cli).toMatch(/Already in progress, in the tracker or this factory: 1 \(EX-5\)/);
+  expect(cli).toMatch(/Waiting for other tickets: 4\n {2}EX-1:/);
+  expect([...cli.matchAll(/^ {2}(EX-\d+):/gm)].map((match) => match[1])).toStrictEqual([
+    ...ready,
+    "EX-1",
+    "EX-2",
+    "EX-3",
+    "EX-4",
+  ]);
 
   const local = new Map([...working.keys()].map((id) => [id, "working"] as const));
   for (const key of ready) {
     const choice = await selectReadyTicket({ reader, project, workType: entry, local });
-    assert(choice.ok && choice.value.variant === "ready");
-    assert.equal(choice.value.key, key);
+    if (!(choice.ok && choice.value.variant === "ready")) expect.unreachable();
+    if (choice.value.key !== key) expect.unreachable();
     local.set(choice.value.ticket.id, "working");
   }
-  assert.deepEqual(await selectReadyTicket({ reader, project, workType: entry, local }), {
+  expect(await selectReadyTicket({ reader, project, workType: entry, local })).toStrictEqual({
     ok: true,
     value: { variant: "none", reason: "no_eligible_candidate" },
   });

@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { githubEntry } from "@acharapakha/factory-connectors/github";
 
 // Why: without the logs a failed check gives the writer nothing to work with, and no other host has such logs.
@@ -11,7 +10,7 @@ test("the entry reads check logs on github.com only", async () => {
       codeHostInstanceId: `github:gh:${hostname}:octo`,
       externalRepoId: "example:shop",
     });
-    assert(place);
+    if (!place) expect.unreachable();
     const host = githubEntry.open(place, checkLogs);
     // A repository outside the allowlist ends the read before any login or request.
     const repo = { owner: "example", name: "other" };
@@ -20,6 +19,6 @@ test("the entry reads check logs on github.com only", async () => {
     await host.dispose();
     return read;
   };
-  assert.deepEqual(await answer("github.com"), { kind: "unavailable", reason: "identity_unknown" });
-  assert.deepEqual(await answer("github.example"), { kind: "unavailable", reason: "log_withheld" });
+  expect(await answer("github.com")).toStrictEqual({ kind: "unavailable", reason: "identity_unknown" });
+  expect(await answer("github.example")).toStrictEqual({ kind: "unavailable", reason: "log_withheld" });
 });

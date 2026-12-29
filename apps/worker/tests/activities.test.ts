@@ -1,7 +1,6 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { test } from "node:test";
 import { type ActivityName, activities } from "@acharapakha/factory-contracts/temporal";
 import { parse } from "yaml";
 
@@ -26,7 +25,7 @@ test("the worker's list holds exactly what the features' workflows call", () => 
     cwd: new URL("../", import.meta.url),
     encoding: "utf8",
   });
-  assert.deepEqual(stdout.trim().split(","), declared(), stderr);
+  expect(stdout.trim().split(","), stderr).toStrictEqual(declared());
 });
 
 test("a settings snapshot supplies step reminders without an owner settings layer", () => {
@@ -42,5 +41,5 @@ test("a settings snapshot supplies step reminders without an owner settings laye
     cwd: new URL("../", import.meta.url),
     encoding: "utf8",
   });
-  assert.equal(stdout.trim(), '["1h"]', stderr);
+  expect(stdout.trim(), stderr).toBe('["1h"]');
 });

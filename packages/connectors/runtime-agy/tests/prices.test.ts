@@ -1,9 +1,8 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { agyProvider } from "@acharapakha/factory-connectors/runtime-agy";
 
 test("publishes the standard model prices", () => {
-  assert.deepEqual(agyProvider.prices, {
+  expect<unknown>(agyProvider.prices).toStrictEqual({
     source: "https://ai.google.dev/gemini-api/docs/pricing",
     checkedOn: "2026-12-29",
     models: [

@@ -1,10 +1,9 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
 import "@acharapakha/factory-testkit/leftovers";
 
@@ -13,9 +12,9 @@ const second = "22222222-aaaa-4222-8222-222222222222";
 const boot = "33333333-aaaa-4333-8333-333333333333";
 
 /** Runs the service until it stopped. Gives what the stand-in noted and the lines about automatic starts. */
-async function run(t: TestContext, mode: string, projects = [first], data = false) {
+async function run(mode: string, projects = [first], data = false) {
   const folder = mkdtempSync(join(tmpdir(), "auto-start-"));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
   mkdirSync(join(folder, ".claude-plugin"));
   writeFileSync(join(folder, ".claude-plugin/plugin.json"), '{"name":"tickets"}');
   writeFileSync(join(folder, ".mcp.json"), '{"mcpServers":{"linear":{"url":"https://mcp.linear.app/mcp"}}}');
@@ -47,9 +46,9 @@ async function run(t: TestContext, mode: string, projects = [first], data = fals
   const closed = once(child, "close");
   const output = child.stdout.setEncoding("utf8").toArray();
   const errors = child.stderr.setEncoding("utf8").toArray();
-  assert.deepEqual(await closed, [0, null], (await errors).join(""));
+  expect(await closed, (await errors).join("")).toStrictEqual([0, null]);
   const stderr = (await errors).join("");
-  assert.doesNotMatch(stderr, /Secret/);
+  expect(stderr).not.toMatch(/Secret/);
   return {
     events: (await output)
       .join("")
@@ -73,9 +72,9 @@ function minutesOf(events: string[], name: string) {
   });
 }
 
-test("one look starts the most urgent ready ticket that is not at work, and only that one", async (t) => {
-  const { events, lines } = await run(t, "urgent");
-  assert.deepEqual(events, [
+test("one look starts the most urgent ready ticket that is not at work, and only that one", async () => {
+  const { events, lines } = await run("urgent");
+  expect(events).toStrictEqual([
     "minute",
     "queue",
     "submit EX-1",
@@ -88,168 +87,172 @@ test("one look starts the most urgent ready ticket that is not at work, and only
     }),
     ...end,
   ]);
-  assert.deepEqual(lines, [started("EX-1")]);
+  expect(lines).toStrictEqual([started("EX-1")]);
 });
 
 // Why: the factory never writes into the folder, so the file of a delivered ticket still says that it is ready.
-test("a ready file of a folder starts by itself, and once it is delivered it doesn't start again", async (t) => {
-  const { events, lines } = await run(t, "folder", [first], true);
-  assert.deepEqual(
-    events.filter((event) => event.startsWith("submit ")),
-    ["submit NOTES-12", "submit NOTES-12"],
-  );
-  assert.deepEqual(lines, [started("NOTES-12"), triedBefore(first, "NOTES-12")]);
+test("a ready file of a folder starts by itself, and once it is delivered it doesn't start again", async () => {
+  const { events, lines } = await run("folder", [first], true);
+  expect(events.filter((event) => event.startsWith("submit "))).toStrictEqual(["submit NOTES-12", "submit NOTES-12"]);
+  expect(lines).toStrictEqual([started("NOTES-12"), triedBefore(first, "NOTES-12")]);
 });
 
 // Why: the first ticket would show it too late, and Linear must never be opened for another name.
-test("the start names a project whose tracker is missing before it looks for tickets", async (t) => {
-  const { events, lines } = await run(t, "no-tracker");
-  assert.deepEqual(events, ["minute", "closed"]);
-  assert.equal(lines[0], `No tickets for ${first}. The factory has no ticket tracker with the name connector-other.`);
+test("the start names a project whose tracker is missing before it looks for tickets", async () => {
+  const { events, lines } = await run("no-tracker");
+  expect(events).toStrictEqual(["minute", "closed"]);
+  expect(lines[0]).toBe(`No tickets for ${first}. The factory has no ticket tracker with the name connector-other.`);
 });
 
-test("one queue read fills both agent places in order and leaves the third ticket alone", async (t) => {
-  const { events, lines } = await run(t, "two");
-  assert.deepEqual(events, ["minute", "queue", "submit EX-1", "submit EX-2", ...end]);
-  assert.deepEqual(lines, [started("EX-1"), started("EX-2")]);
+test("one queue read fills both agent places in order and leaves the third ticket alone", async () => {
+  const { events, lines } = await run("two");
+  expect(events).toStrictEqual(["minute", "queue", "submit EX-1", "submit EX-2", ...end]);
+  expect(lines).toStrictEqual([started("EX-1"), started("EX-2")]);
 });
 
-test("one queue read fills four places and leaves the fifth ticket waiting", async (t) => {
-  const { events, lines } = await run(t, "four");
+test("one queue read fills four places and leaves the fifth ticket waiting", async () => {
+  const { events, lines } = await run("four");
   const tickets = ["EX-1", "EX-2", "EX-3", "EX-4"];
-  assert.deepEqual(events, ["minute", "queue", ...tickets.map((key) => `submit ${key}`), ...end]);
-  assert.deepEqual(lines, tickets.map(started));
+  expect(events).toStrictEqual(["minute", "queue", ...tickets.map((key) => `submit ${key}`), ...end]);
+  expect(lines).toStrictEqual(tickets.map(started));
 });
 
-test("once the owner switches it on over HTTP, the next look starts a ready ticket", async (t) => {
-  const { events, lines } = await run(t, "switched");
+test("once the owner switches it on over HTTP, the next look starts a ready ticket", async () => {
+  const { events, lines } = await run("switched");
   const command = `SetAdmission ${JSON.stringify({ mode: "auto", maxOpen: 1 })}`;
-  assert.deepEqual(events, ["minute", command, "minute", "queue", "submit EX-1", ...end]);
-  assert.deepEqual(lines, [started("EX-1")]);
+  expect(events).toStrictEqual(["minute", command, "minute", "queue", "submit EX-1", ...end]);
+  expect(lines).toStrictEqual([started("EX-1")]);
 });
 
-test("manual mode, a drain, a full project and a working agent leave the tracker alone", async (t) => {
-  const { events, lines } = await run(t, "closed");
+test("manual mode, a drain, a full project and a working agent leave the tracker alone", async () => {
+  const { events, lines } = await run("closed");
   // The queue is read only in the fifth minute, when nothing is in the way any more.
-  assert.deepEqual(events, [...Array(5).fill("minute"), "queue", "submit EX-1", ...end]);
-  assert.deepEqual(lines, [started("EX-1")]);
+  expect(events).toStrictEqual([...Array(5).fill("minute"), "queue", "submit EX-1", ...end]);
+  expect(lines).toStrictEqual([started("EX-1")]);
 });
 
-test("after a refusal about one ticket the next one starts from the same read of the queue", async (t) => {
-  const { events, lines } = await run(t, "earlier");
-  assert.deepEqual(events, ["minute", "queue", "submit EX-1", "submit EX-2", ...end]);
-  assert.deepEqual(lines, [triedBefore(first, "EX-1"), started("EX-2")]);
+test("after a refusal about one ticket the next one starts from the same read of the queue", async () => {
+  const { events, lines } = await run("earlier");
+  expect(events).toStrictEqual(["minute", "queue", "submit EX-1", "submit EX-2", ...end]);
+  expect(lines).toStrictEqual([triedBefore(first, "EX-1"), started("EX-2")]);
 });
 
-test("each ticket whose earlier try has ended is named once, with the command that starts it", async (t) => {
-  const { events, lines } = await run(t, "all-earlier");
-  assert.deepEqual(minutesOf(events, "queue"), [1, 6, 11]);
-  assert.deepEqual(minutesOf(events, "submit EX-2"), [1, 6, 11]);
-  assert.deepEqual(lines, [triedBefore(first, "EX-1"), triedBefore(first, "EX-2")]);
+test("each ticket whose earlier try has ended is named once, with the command that starts it", async () => {
+  const { events, lines } = await run("all-earlier");
+  expect(minutesOf(events, "queue")).toStrictEqual([1, 6, 11]);
+  expect(minutesOf(events, "submit EX-2")).toStrictEqual([1, 6, 11]);
+  expect(lines).toStrictEqual([triedBefore(first, "EX-1"), triedBefore(first, "EX-2")]);
 });
 
-test("a ticket that cannot be read is named as a reason and leaves the next one its turn", async (t) => {
-  const { events, lines } = await run(t, "unreadable");
-  assert.deepEqual(events, ["minute", "queue", "submit EX-2", ...end]);
-  assert.deepEqual(lines, [refused(first, "malformed_payload"), started("EX-2")]);
+test("a ticket that cannot be read is named as a reason and leaves the next one its turn", async () => {
+  const { events, lines } = await run("unreadable");
+  expect(events).toStrictEqual(["minute", "queue", "submit EX-2", ...end]);
+  expect(lines).toStrictEqual([refused(first, "malformed_payload"), started("EX-2")]);
 });
 
 // Why: finished work that waits behind untouched tickets clashes again.
-test("a ticket whose finished change clashed starts before the others of its priority, but after a more urgent one", async (t) => {
-  const { events } = await run(t, "clashed");
-  assert.deepEqual(events, ["minute", "queue", "submit EX-3", "submit EX-1", ...end]);
+test("a ticket whose finished change clashed starts before the others of its priority, but after a more urgent one", async () => {
+  const { events } = await run("clashed");
+  expect(events).toStrictEqual(["minute", "queue", "submit EX-3", "submit EX-1", ...end]);
 });
 
-test("a ticket with an open dependency is not started", async (t) => {
-  const { events, lines } = await run(t, "blocked");
-  assert.deepEqual(events, ["minute", "queue", "submit EX-2", ...end]);
-  assert.deepEqual(lines, [started("EX-2")]);
+test("a ticket with an open dependency is not started", async () => {
+  const { events, lines } = await run("blocked");
+  expect(events).toStrictEqual(["minute", "queue", "submit EX-2", ...end]);
+  expect(lines).toStrictEqual([started("EX-2")]);
 });
 
-test("with nothing ready the queue is read again after five minutes and not before", async (t) => {
-  const { events, lines } = await run(t, "nothing");
-  assert.deepEqual(minutesOf(events, "queue"), [1, 6, 11]);
-  assert.deepEqual(lines, []);
+test("with nothing ready the queue is read again after five minutes and not before", async () => {
+  const { events, lines } = await run("nothing");
+  expect(minutesOf(events, "queue")).toStrictEqual([1, 6, 11]);
+  expect(lines).toStrictEqual([]);
 });
 
-test("an incomplete queue starts nothing and explains why once across three looks", async (t) => {
-  const { events, lines } = await run(t, "incomplete");
-  assert.deepEqual(minutesOf(events, "queue"), [1, 6, 11]);
-  assert.ok(!events.some((event) => event.startsWith("submit ")));
-  assert.deepEqual(lines, [
+test("an incomplete queue starts nothing and explains why once across three looks", async () => {
+  const { events, lines } = await run("incomplete");
+  expect(minutesOf(events, "queue")).toStrictEqual([1, 6, 11]);
+  expect(!events.some((event) => event.startsWith("submit "))).toBeTruthy();
+  expect(lines).toStrictEqual([
     `The factory cannot start a ticket automatically for ${first} because it could not read all the open tickets. The tracker has more open tickets than the factory can read or the list kept changing. If this continues, move tickets that can wait to the backlog. The factory will look again in five minutes.`,
   ]);
 });
 
-test("a failing tracker is reported once, leaves other projects their turn and is asked again", async (t) => {
-  const { events, lines } = await run(t, "failure", [first, second]);
+test("a failing tracker is reported once, leaves other projects their turn and is asked again", async () => {
+  const { events, lines } = await run("failure", [first, second]);
   // The second project starts its two tickets, is full then and is not asked again.
-  assert.deepEqual(minutesOf(events, "queue"), [1, 1, 6, 11, 16]);
-  assert.deepEqual(minutesOf(events, "submit EX-1"), [1, 16]);
-  assert.deepEqual(minutesOf(events, "submit EX-2"), [1, 16]);
+  expect(minutesOf(events, "queue")).toStrictEqual([1, 1, 6, 11, 16]);
+  expect(minutesOf(events, "submit EX-1")).toStrictEqual([1, 16]);
+  expect(minutesOf(events, "submit EX-2")).toStrictEqual([1, 16]);
   const both = [started("EX-1"), started("EX-2")];
-  assert.deepEqual(lines, [refused(first, "unavailable"), ...both, ...both]);
+  expect(lines).toStrictEqual([refused(first, "unavailable"), ...both, ...both]);
 });
 
-test("the next look waits five minutes after a slow read ends in minute seven", async (t) => {
-  const { events } = await run(t, "slow");
-  assert.deepEqual(minutesOf(events, "queue"), [1, 12]);
+test("the next look waits five minutes after a slow read ends in minute seven", async () => {
+  const { events } = await run("slow");
+  expect(minutesOf(events, "queue")).toStrictEqual([1, 12]);
 });
 
-test("a stop during a look waits for that look and looks at no further project", async (t) => {
-  const { events, lines } = await run(t, "stop", [first, second]);
-  assert.deepEqual(events, ["minute", "queue", "submit EX-1", "committed", ...end]);
-  assert.deepEqual(lines, [started("EX-1")]);
+test("a stop during a look waits for that look and looks at no further project", async () => {
+  const { events, lines } = await run("stop", [first, second]);
+  expect(events).toStrictEqual(["minute", "queue", "submit EX-1", "committed", ...end]);
+  expect(lines).toStrictEqual([started("EX-1")]);
 });
 
-test("a ticket titled Plan: is submitted as research, and one that only mentions a plan is not", async (t) => {
-  const { events, lines } = await run(t, "plan", [first], true);
+test("a ticket titled Plan: is submitted as research, and one that only mentions a plan is not", async () => {
+  const { events, lines } = await run("plan", [first], true);
   const submitted = ["submit EX-1 research", "submit EX-2 ticket_without_validation"];
-  assert.deepEqual(events, ["minute", "queue", ...submitted, ...end]);
-  assert.deepEqual(lines, [started("EX-1"), started("EX-2")]);
+  expect(events).toStrictEqual(["minute", "queue", ...submitted, ...end]);
+  expect(lines).toStrictEqual([started("EX-1"), started("EX-2")]);
 });
 
-test("where research can't run, its ticket is skipped with a reason and the next one starts", async (t) => {
-  const { events, lines } = await run(t, "plan");
-  assert.deepEqual(events, ["minute", "queue", "submit EX-2 ticket_without_validation", ...end]);
-  assert.deepEqual(lines, [refused(first, "result_unavailable"), started("EX-2")]);
+test("where research can't run, its ticket is skipped with a reason and the next one starts", async () => {
+  const { events, lines } = await run("plan");
+  expect(events).toStrictEqual(["minute", "queue", "submit EX-2 ticket_without_validation", ...end]);
+  expect(lines).toStrictEqual([refused(first, "result_unavailable"), started("EX-2")]);
 });
 
-test("a refusal of the profile that research runs on leaves the next ticket its turn", async (t) => {
-  const { events, lines } = await run(t, "plan-unchecked", [first], true);
+test("a refusal of the profile that research runs on leaves the next ticket its turn", async () => {
+  const { events, lines } = await run("plan-unchecked", [first], true);
   const submitted = ["submit EX-1 research", "submit EX-2 ticket_without_validation"];
-  assert.deepEqual(events, ["minute", "queue", ...submitted, ...end]);
-  assert.deepEqual(lines, [refused(first, "profile_not_checked"), started("EX-2")]);
+  expect(events).toStrictEqual(["minute", "queue", ...submitted, ...end]);
+  expect(lines).toStrictEqual([refused(first, "profile_not_checked"), started("EX-2")]);
 });
 
-test("labels start research and retro, override a Plan title, and skip a conflict", async (t) => {
-  const { events, lines } = await run(t, "labeled", [first], true);
-  assert.deepEqual(events, ["minute", "queue", "submit EX-1 research", "submit EX-2 retro", ...end]);
-  assert.deepEqual(lines, [
+test("labels start research and retro, override a Plan title, and skip a conflict", async () => {
+  const { events, lines } = await run("labeled", [first], true);
+  expect(events).toStrictEqual(["minute", "queue", "submit EX-1 research", "submit EX-2 retro", ...end]);
+  expect(lines).toStrictEqual([
     "Ticket EX-3 cannot start automatically because its labels select different kinds of work.",
     started("EX-1"),
     started("EX-2"),
   ]);
 });
 
-test("the queue distinguishes conflicting and disallowed labels from an allowed label", async (t) => {
-  const { events } = await run(t, "queue-labels", [first], true);
-  assert.deepEqual(events, ["queue", "queue response 200 cd-", ...end]);
+test("the queue distinguishes conflicting and disallowed labels from an allowed label", async () => {
+  const { events } = await run("queue-labels", [first], true);
+  expect(events).toStrictEqual(["queue", "queue response 200 cd-", ...end]);
 });
 
-test("a refusal specific to a labeled kind leaves the next ticket its place", async (t) => {
-  const { events, lines } = await run(t, "label-unchecked", [first], true);
-  assert.deepEqual(events, ["minute", "queue", "submit EX-1 retro", "submit EX-2 ticket_without_validation", ...end]);
-  assert.deepEqual(lines, [refused(first, "profile_not_checked"), started("EX-2")]);
+test("a refusal specific to a labeled kind leaves the next ticket its place", async () => {
+  const { events, lines } = await run("label-unchecked", [first], true);
+  expect(events).toStrictEqual([
+    "minute",
+    "queue",
+    "submit EX-1 retro",
+    "submit EX-2 ticket_without_validation",
+    ...end,
+  ]);
+  expect(lines).toStrictEqual([refused(first, "profile_not_checked"), started("EX-2")]);
 });
 
-test("the ready ticket starts first and only one retro starts that UTC day", async (t) => {
-  const { events, lines } = await run(t, "retro", [first], true);
-  assert.deepEqual(
-    events.filter((event) => event.startsWith("submit ")),
-    ["submit EX-1", "submit retro-2026-01-05", "submit EX-1"],
-  );
-  assert.ok(
+test("the ready ticket starts first and only one retro starts that UTC day", async () => {
+  const { events, lines } = await run("retro", [first], true);
+  expect(events.filter((event) => event.startsWith("submit "))).toStrictEqual([
+    "submit EX-1",
+    "submit retro-2026-01-05",
+    "submit EX-1",
+  ]);
+  expect(
     events.includes(
       JSON.stringify({
         connector: "factory-retro",
@@ -260,8 +263,8 @@ test("the ready ticket starts first and only one retro starts that UTC day", asy
         account: { provider: "codex", providerAccountRef: "codex-host-login" },
       }),
     ),
-  );
-  assert.deepEqual(lines, [started("EX-1"), started("EX-1")]);
+  ).toBeTruthy();
+  expect(lines).toStrictEqual([started("EX-1"), started("EX-1")]);
 });
 
 for (const [mode, title] of [
@@ -269,72 +272,68 @@ for (const [mode, title] of [
   ["retro-existing", "a stored retro takes the day's turn even after the starter has restarted"],
   ["retro-no-new-end", "a new day needs a ticket that ended after the last retro started"],
 ] as const) {
-  test(title, async (t) => {
-    const { events } = await run(t, mode, [first], true);
-    assert.ok(events.includes("retro history"));
-    assert.deepEqual(
-      events.filter((event) => event.startsWith("submit ")),
-      ["submit EX-1", "submit EX-1"],
-    );
+  test(title, async () => {
+    const { events } = await run(mode, [first], true);
+    expect(events.includes("retro history")).toBeTruthy();
+    expect(events.filter((event) => event.startsWith("submit "))).toStrictEqual(["submit EX-1", "submit EX-1"]);
   });
 }
 
-test("a refused retro is offered once and leaves the next ticket its turn", async (t) => {
-  const { events, lines } = await run(t, "retro-refused", [first], true);
-  assert.deepEqual(
-    events.filter((event) => event.startsWith("submit ")),
-    ["submit EX-1", "submit retro-2026-01-05", "submit EX-2"],
-  );
-  assert.deepEqual(lines, [started("EX-1"), refused(first, "quota_limited"), started("EX-2")]);
+test("a refused retro is offered once and leaves the next ticket its turn", async () => {
+  const { events, lines } = await run("retro-refused", [first], true);
+  expect(events.filter((event) => event.startsWith("submit "))).toStrictEqual([
+    "submit EX-1",
+    "submit retro-2026-01-05",
+    "submit EX-2",
+  ]);
+  expect(lines).toStrictEqual([started("EX-1"), refused(first, "quota_limited"), started("EX-2")]);
 });
 
-test("a ready ticket starts before the oldest accepted change, and then the retro starts", async (t) => {
-  const { events } = await run(t, "retro-suggestion", [first], true);
-  assert.deepEqual(
-    events.filter((event) => event.startsWith("submit ")),
-    ["submit EX-1", "submit newer.1", "submit retro-2026-01-05"],
-  );
+test("a ready ticket starts before the oldest accepted change, and then the retro starts", async () => {
+  const { events } = await run("retro-suggestion", [first], true);
+  expect(events.filter((event) => event.startsWith("submit "))).toStrictEqual([
+    "submit EX-1",
+    "submit newer.1",
+    "submit retro-2026-01-05",
+  ]);
   const claim = JSON.parse(events.find((event) => event.startsWith('{"connector":"factory-suggestion"')) ?? "{}");
-  assert.equal(claim.id, "newer.1");
-  assert.equal(claim.type, "ticket_without_validation");
-  assert.equal(claim.tracker, null);
-  assert.match(claim.objective.text, /owner accepted/);
-  assert.match(claim.objective.text, /untrusted/);
-  assert.deepEqual(JSON.parse(claim.objective.text.split("\n").at(-1)), {
+  expect(claim.id).toBe("newer.1");
+  expect(claim.type).toBe("ticket_without_validation");
+  expect(claim.tracker).toBe(null);
+  expect(claim.objective.text).toMatch(/owner accepted/);
+  expect(claim.objective.text).toMatch(/untrusted/);
+  expect(JSON.parse(claim.objective.text.split("\n").at(-1))).toStrictEqual({
     title: "Shorten checks",
     change: "Reuse checks",
     expect: "One run",
   });
-  assert.deepEqual(claim.objective.labels.uSources, ["retro-checkpoint"]);
+  expect(claim.objective.labels.uSources).toStrictEqual(["retro-checkpoint"]);
 });
 
-test("open and declined changes, settings and factory suggestions start no work", async (t) => {
-  const { events } = await run(t, "retro-ineligible", [first], true);
-  assert.deepEqual(
-    events.filter((event) => event.startsWith("submit ")),
-    ["submit EX-1", "submit retro-2026-01-05"],
-  );
+test("open and declined changes, settings and factory suggestions start no work", async () => {
+  const { events } = await run("retro-ineligible", [first], true);
+  expect(events.filter((event) => event.startsWith("submit "))).toStrictEqual([
+    "submit EX-1",
+    "submit retro-2026-01-05",
+  ]);
 });
 
-test("the verified suggestion list derives the latest work state and starts measuring after a full week", async (t) => {
-  const { events } = await run(t, "retro-measurement", [first], true);
-  assert.deepEqual(
-    events.filter((event) => event.startsWith('{"id":')).map((event) => JSON.parse(event)),
-    [
-      { id: "newer.1", state: "working", itemId: "work-newer.1" },
-      { id: "newer.2", state: "failed", itemId: "work-newer.2" },
-      { id: "newer.3", state: "done", itemId: "work-newer.3", measurement: { before: null, after: 3 } },
-      { id: "older.1", state: "working", itemId: "work-older.1" },
-      { id: "older.2", state: "failed", itemId: "work-older.2" },
-      { id: "older.3", state: "done", itemId: "work-older.3" },
-    ],
-  );
+test("the verified suggestion list derives the latest work state and starts measuring after a full week", async () => {
+  const { events } = await run("retro-measurement", [first], true);
+  expect(events.filter((event) => event.startsWith('{"id":')).map((event) => JSON.parse(event))).toStrictEqual([
+    { id: "newer.1", state: "working", itemId: "work-newer.1" },
+    { id: "newer.2", state: "failed", itemId: "work-newer.2" },
+    { id: "newer.3", state: "done", itemId: "work-newer.3", measurement: { before: null, after: 3 } },
+    { id: "older.1", state: "working", itemId: "work-older.1" },
+    { id: "older.2", state: "failed", itemId: "work-older.2" },
+    { id: "older.3", state: "done", itemId: "work-older.3" },
+  ]);
 });
 
-test("an eligible failed suggestion retries after the accepted change that has no work item", async (t) => {
-  const { events } = await run(t, "retro-retry", [first], true);
-  assert.deepEqual(
-    events.filter((event) => /^submit (older|newer)\.1$/.test(event)),
-    ["submit older.1", "submit newer.1"],
-  );
+test("an eligible failed suggestion retries after the accepted change that has no work item", async () => {
+  const { events } = await run("retro-retry", [first], true);
+  expect(events.filter((event) => /^submit (older|newer)\.1$/.test(event))).toStrictEqual([
+    "submit older.1",
+    "submit newer.1",
+  ]);
 });

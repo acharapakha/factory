@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { inspect } from "node:util";
 import type { ProjectId } from "@acharapakha/factory-contracts";
 import { parseCreds } from "@nats-io/jwt";
@@ -12,7 +11,7 @@ test("printing a provisioning result never shows a seed", async () => {
   const issued = await issueCredentials(keys, "api", ["lease.granted"]);
   for (const value of [keys, rotateAccount(keys.account), issued]) {
     for (const text of [JSON.stringify(value), inspect(value, { depth: null, showHidden: true })]) {
-      assert.doesNotMatch(text, /\bS[AU][A-Z2-7]{40}/);
+      expect(text).not.toMatch(/\bS[AU][A-Z2-7]{40}/);
     }
   }
 });
@@ -22,15 +21,15 @@ test("signs an explicit system denial into both identities", async () => {
   for (const service of ["api", "worker"] as const) {
     const { credentials } = await issueCredentials(keys, service, ["lease.granted"]);
     const { uc } = await parseCreds(new TextEncoder().encode(credentials.revealText()));
-    assert.ok(uc.nats.pub?.deny?.includes("$SYS.>"));
-    assert.ok(uc.nats.sub?.deny?.includes("$SYS.>"));
+    expect(uc.nats.pub?.deny?.includes("$SYS.>")).toBeTruthy();
+    expect(uc.nats.sub?.deny?.includes("$SYS.>")).toBeTruthy();
   }
 });
 
 // The server reads an empty allow list as permission for every subject.
 test("refuses to sign empty or wildcard topics", async () => {
   for (const topics of [[], ["lease.*"], ["lease.>"], ["lease.granted", ">"]]) {
-    await assert.rejects(issueCredentials(keys, "worker", topics), /Invalid wake topics/);
+    await expect(issueCredentials(keys, "worker", topics)).rejects.toThrow(/Invalid wake topics/);
   }
 });
 
@@ -39,6 +38,6 @@ test("refuses an invalid revision before connecting", async () => {
   const unused = { revealText: () => "" };
   const admin = { servers: "127.0.0.1:1", systemCredentials: unused, operatorSigningSeed: unused };
   for (const revision of [0, Number.NaN, 1.5]) {
-    await assert.rejects(pushAccount(admin, { ...keys.account, revision }), /Invalid account revision/);
+    await expect(pushAccount(admin, { ...keys.account, revision })).rejects.toThrow(/Invalid account revision/);
   }
 });

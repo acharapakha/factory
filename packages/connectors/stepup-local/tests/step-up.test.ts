@@ -1,7 +1,6 @@
 // Through the package entry only. The seed and answers are public RFC 6238 test data.
-import assert from "node:assert/strict";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { test } from "node:test";
 import { inspect } from "node:util";
 import {
   localConfirmation,
@@ -11,6 +10,10 @@ import {
 } from "@acharapakha/factory-connectors/stepup-local";
 import type { StepUp, StepUpResult } from "@acharapakha/factory-ports/step-up";
 import { stepUpConformance } from "@acharapakha/factory-ports/step-up/conformance";
+
+afterEach(() => {
+  mock.restore();
+});
 
 const seed = Buffer.from("12345678901234567890");
 const digest = "sha256:approval-1";
@@ -26,7 +29,7 @@ stepUpConformance("connector-stepup-local", async (now) => localStepUp({ ...opti
 });
 
 function value<T>(result: StepUpResult<T>): T {
-  if (!result.ok) assert.fail("expected success");
+  if (!result.ok) expect.unreachable("expected success");
   return result.value;
 }
 
@@ -45,8 +48,8 @@ test("verifies all six RFC 6238 SHA-1 vectors", async () => {
   ] as const) {
     const port = localStepUp({ ...options(), now: () => seconds * 1000 });
     const proof = value(await port.verify(await issue(port), answer.slice(-6), digest));
-    assert.equal(proof.method, "totp");
-    assert.equal(proof.timeStep, Math.floor(seconds / 30));
+    if (proof.method !== "totp") expect.unreachable();
+    expect(proof.timeStep).toBe(Math.floor(seconds / 30));
   }
 });
 
@@ -60,10 +63,10 @@ test("accepts exactly the previous, current and next 30-second steps", async () 
     [90_000, false],
   ] as const) {
     const port = localStepUp({ ...options(), now: () => now });
-    assert.equal((await port.verify(await issue(port), "287082", digest)).ok, accepted);
+    if ((await port.verify(await issue(port), "287082", digest)).ok !== accepted) expect.unreachable();
   }
   const port = localStepUp({ ...options(), now: () => 1_111_111_049_999 });
-  assert.equal((await port.verify(await issue(port), "081804", digest)).ok, false);
+  if ((await port.verify(await issue(port), "081804", digest)).ok !== false) expect.unreachable();
 });
 
 // Why: remembering the host's current step instead of the matched step would allow reuse after clock drift.
@@ -73,7 +76,7 @@ test("a second connector sharing the store rejects a previously accepted future 
   value(await first.verify(await issue(first), "287082", digest));
   const next = localStepUp(config);
   const id = await issue(next);
-  assert.equal((await next.verify(id, "287082", digest)).ok, false);
+  if ((await next.verify(id, "287082", digest)).ok !== false) expect.unreachable();
   value(await next.verify(id, "755224", digest));
 });
 
@@ -84,11 +87,11 @@ test("a session has one open challenge for an approval", async () => {
   const older = await ask("ap-1", "one");
   const kept = [await ask("ap-1", "two"), await ask("ap-2", "one"), await ask("ap-1")];
   const newer = await ask("ap-1", "one");
-  assert.deepEqual(await port.verify(older, recovery, digest), { ok: false, error: { kind: "challenge_closed" } });
+  expect(await port.verify(older, recovery, digest)).toStrictEqual({ ok: false, error: { kind: "challenge_closed" } });
   // A wrong answer counts only against an open challenge.
   for (const id of [...kept, newer]) {
     const result = await port.verify(id, "wrong", digest);
-    assert.equal(!result.ok && result.error.kind, "invalid_code");
+    if ((!result.ok && result.error.kind) !== "invalid_code") expect.unreachable();
   }
 });
 
@@ -97,7 +100,7 @@ test("accepts only six ASCII digits as a TOTP", async () => {
   const port = localStepUp(options());
   const id = await issue(port);
   for (const answer of [" 287082", "287082\n", "94287082", "28708"]) {
-    assert.equal((await port.verify(id, answer, digest)).ok, false);
+    if ((await port.verify(id, answer, digest)).ok !== false) expect.unreachable();
   }
   value(await port.verify(id, "287082", digest));
 });
@@ -108,14 +111,14 @@ test("only a matching recovery hash can be spent and only once", async () => {
   const port = localStepUp(config);
   const other = localStepUp(config);
   const id = await issue(port);
-  assert.equal((await port.verify(id, recovery, "changed")).ok, false);
-  assert.equal((await port.verify(id, hash(recovery), digest)).ok, false);
+  if ((await port.verify(id, recovery, "changed")).ok !== false) expect.unreachable();
+  if ((await port.verify(id, hash(recovery), digest)).ok !== false) expect.unreachable();
   const second = await issue(other);
   const results = await Promise.all([port.verify(id, recovery, digest), other.verify(second, recovery, digest)]);
-  assert.equal(results.filter((result) => result.ok && result.value.method === "recovery").length, 1);
-  assert.equal(results.filter((result) => !result.ok && result.error.kind === "invalid_code").length, 1);
+  if (results.filter((result) => result.ok && result.value.method === "recovery").length !== 1) expect.unreachable();
+  if (results.filter((result) => !result.ok && result.error.kind === "invalid_code").length !== 1) expect.unreachable();
   // The replay in the other binding spent the first attempt after success.
-  assert.deepEqual(await port.verify(await issue(port), recovery, digest), {
+  expect(await port.verify(await issue(port), recovery, digest)).toStrictEqual({
     ok: false,
     error: { kind: "invalid_code", attemptsLeft: 3 },
   });
@@ -130,10 +133,12 @@ test("rejects malformed credentials without disclosing them", () => {
     { recoveryHashes: [recovery] },
     { recoveryHashes: new Array<string>(1) },
   ]) {
-    assert.throws(() => localStepUp({ ...options(), ...invalid }), {
-      name: "RangeError",
-      message: "invalid step-up credentials",
-    });
+    expect(() => localStepUp({ ...options(), ...invalid })).toThrow(
+      expect.objectContaining({
+        name: "RangeError",
+        message: "invalid step-up credentials",
+      }),
+    );
   }
 });
 
@@ -143,12 +148,12 @@ test("fails closed on invalid times and a clock before issue", async () => {
   const port = localStepUp({ ...options(), now: () => now });
   const id = await issue(port);
   for (now of [Number.NaN, -1, 59_000.1, Number.MAX_SAFE_INTEGER]) {
-    assert.deepEqual(await port.challenge("ap-1", digest), { ok: false, error: { kind: "invalid_input" } });
+    expect(await port.challenge("ap-1", digest)).toStrictEqual({ ok: false, error: { kind: "invalid_input" } });
   }
   now = 58_999;
-  assert.equal((await port.verify(id, recovery, digest)).ok, false);
+  if ((await port.verify(id, recovery, digest)).ok !== false) expect.unreachable();
   now = 59_000;
-  assert.deepEqual(await port.verify(id, recovery, digest), closed);
+  expect<unknown>(await port.verify(id, recovery, digest)).toStrictEqual(closed);
 });
 
 // Why: neither a failed commit nor an exception containing a secret may reach callers as proof or diagnostic text.
@@ -161,17 +166,17 @@ test("storage failure makes health and both operations unavailable", async () =>
       },
     },
   });
-  assert.equal((await port.health()).status, "unavailable");
+  if ((await port.health()).status !== "unavailable") expect.unreachable();
   const unavailable = { ok: false, error: { kind: "unavailable" } };
-  assert.deepEqual(await port.challenge("ap-1", digest), unavailable);
-  assert.deepEqual(await port.verify("id", recovery, digest), unavailable);
+  expect<unknown>(await port.challenge("ap-1", digest)).toStrictEqual(unavailable);
+  expect<unknown>(await port.verify("id", recovery, digest)).toStrictEqual(unavailable);
 });
 
 // Why: results and diagnostics may be inspected or serialized across a trust boundary.
-test("no seed, answer or recovery hash appears in output or return values", async (t) => {
+test("no seed, answer or recovery hash appears in output or return values", async () => {
   const writes = [
-    t.mock.method(process.stdout, "write", () => true),
-    t.mock.method(process.stderr, "write", () => true),
+    spyOn(process.stdout, "write").mockImplementation(() => true),
+    spyOn(process.stderr, "write").mockImplementation(() => true),
   ];
   const config = options();
   const port = localStepUp(config);
@@ -186,16 +191,16 @@ test("no seed, answer or recovery hash appears in output or return values", asyn
     await port.verify(id, recovery, digest),
     await port.verify(await issue(port), "287082", digest),
   ];
-  for (const write of writes) write.mock.restore();
+  for (const write of writes) write.mockRestore();
   // Random IDs can contain a six-digit substring by chance.
   const text = (JSON.stringify(results) + inspect(results, { depth: null, showHidden: true })).replace(
     /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g,
     "",
   );
   for (const secret of [seed.toString(), seed.toString("hex"), recovery, hash(recovery), "287082"]) {
-    assert.equal(text.includes(secret), false);
+    expect(text.includes(secret)).toBe(false);
   }
-  for (const write of writes) assert.equal(write.mock.callCount(), 0);
+  for (const write of writes) expect(write.mock.calls.length).toBe(0);
 });
 
 const closed = { ok: false, error: { kind: "challenge_closed" } };
@@ -207,9 +212,9 @@ function controlled() {
 
 async function lock(port: StepUp) {
   const id = await issue(port);
-  for (let count = 0; count < 4; count++) assert.equal((await port.verify(id, "", digest)).ok, false);
+  for (let count = 0; count < 4; count++) if ((await port.verify(id, "", digest)).ok !== false) expect.unreachable();
   const last = await port.verify(id, "", digest);
-  assert.ok(!last.ok && last.error.kind === "locked" && last.error.notifyOwner);
+  if (!(!last.ok && last.error.kind === "locked" && last.error.notifyOwner)) expect.unreachable();
 }
 
 for (const jump of [1, 300_000_000_000]) {
@@ -223,13 +228,13 @@ for (const jump of [1, 300_000_000_000]) {
     await port.verify(id, "", digest);
     clock.wall -= jump;
     const fresh = await issue(other);
-    assert.deepEqual(await port.verify(id, recovery, digest), closed);
-    assert.deepEqual(await port.verify(fresh, "", digest), {
+    expect<unknown>(await port.verify(id, recovery, digest)).toStrictEqual(closed);
+    expect(await port.verify(fresh, "", digest)).toStrictEqual({
       ok: false,
       error: { kind: "invalid_code", attemptsLeft: 3 },
     });
     clock.wall += jump;
-    assert.deepEqual(await port.verify(second, recovery, digest), closed);
+    expect<unknown>(await port.verify(second, recovery, digest)).toStrictEqual(closed);
   });
 
   // Why: neither direction can alter the time remaining, even if the fifth failure used a false wall time.
@@ -239,10 +244,10 @@ for (const jump of [1, 300_000_000_000]) {
     clock.wall -= jump;
     const deadline = clock.wall + 900_000;
     const blocked = { ok: false, error: { kind: "locked", lockedUntil: deadline, notifyOwner: false } };
-    assert.deepEqual(await other.challenge("ap", digest), blocked);
+    expect<unknown>(await other.challenge("ap", digest)).toStrictEqual(blocked);
     clock.elapsed = 899_999;
     clock.wall += 899_999;
-    assert.deepEqual(await port.challenge("ap", digest), blocked);
+    expect<unknown>(await port.challenge("ap", digest)).toStrictEqual(blocked);
     clock.elapsed++;
     clock.wall++;
     await issue(other);
@@ -257,9 +262,9 @@ test("verification closes every challenge on a small rollback and permits fresh 
   clock.elapsed += 1000;
   const second = await issue(port);
   clock.wall--;
-  assert.deepEqual(await other.verify(id, recovery, digest), closed);
+  expect<unknown>(await other.verify(id, recovery, digest)).toStrictEqual(closed);
   clock.wall++;
-  assert.deepEqual(await port.verify(second, recovery, digest), closed);
+  expect<unknown>(await port.verify(second, recovery, digest)).toStrictEqual(closed);
   value(await port.verify(await issue(port), recovery, digest));
 });
 
@@ -268,9 +273,9 @@ test("a forward spike cannot end a lock early", async () => {
   const { clock, port } = controlled();
   await lock(port);
   clock.wall += 300_000_000_000;
-  assert.equal((await port.challenge("ap", digest)).ok, false);
+  if ((await port.challenge("ap", digest)).ok !== false) expect.unreachable();
   clock.wall -= 300_000_000_000;
-  assert.equal((await port.challenge("ap", digest)).ok, false);
+  if ((await port.challenge("ap", digest)).ok !== false) expect.unreachable();
   clock.elapsed += 900_000;
   await issue(port);
 });
@@ -280,7 +285,7 @@ test("elapsed time expires a challenge even when wall time stalls", async () => 
   const { clock, port } = controlled();
   const id = await issue(port);
   clock.elapsed += 300_000;
-  assert.deepEqual(await port.verify(id, recovery, digest), { ok: false, error: { kind: "challenge_expired" } });
+  expect(await port.verify(id, recovery, digest)).toStrictEqual({ ok: false, error: { kind: "challenge_expired" } });
 });
 
 // Why: probing readiness is never allowed to expire a lock or advance either clock in storage.
@@ -290,13 +295,13 @@ test("health leaves expired and active lock state untouched", async () => {
   const snapshot = () => store.transact((state) => structuredClone(state));
   const before = await snapshot();
   clock.wall += 900_000;
-  assert.deepEqual(await port.health(), { status: "ok" });
-  assert.deepEqual(await snapshot(), before);
+  expect(await port.health()).toStrictEqual({ status: "ok" });
+  expect(await snapshot()).toStrictEqual(before);
   clock.wall -= 900_000;
-  assert.equal((await port.challenge("ap", digest)).ok, false);
+  if ((await port.challenge("ap", digest)).ok !== false) expect.unreachable();
   clock.elapsed += 900_000;
-  assert.deepEqual(await port.health(), { status: "ok" });
-  assert.deepEqual(await snapshot(), before);
+  expect(await port.health()).toStrictEqual({ status: "ok" });
+  expect(await snapshot()).toStrictEqual(before);
 });
 
 // Why: a failed commit must leave the challenge, credential and attempt count available for retry.
@@ -320,10 +325,13 @@ test("a failed commit discards changes made by verification", async () => {
   const id = await issue(port);
   await port.verify(id, "", digest);
   abort = true;
-  assert.deepEqual(await port.verify(id, recovery, digest), { ok: false, error: { kind: "unavailable" } });
-  assert.ok(changed);
+  expect(await port.verify(id, recovery, digest)).toStrictEqual({ ok: false, error: { kind: "unavailable" } });
+  if (!changed) expect.unreachable();
   abort = false;
-  assert.deepEqual(await port.verify(id, "", digest), { ok: false, error: { kind: "invalid_code", attemptsLeft: 3 } });
+  expect(await port.verify(id, "", digest)).toStrictEqual({
+    ok: false,
+    error: { kind: "invalid_code", attemptsLeft: 3 },
+  });
   value(await port.verify(id, recovery, digest));
 });
 
@@ -346,21 +354,21 @@ test("a yes answers its own open challenge once, whatever happened to the codes 
     ["081804", digest],
   ] as const)
     for (let round = 0; round < 6; round++)
-      assert.deepEqual(await port.verify(id, answer, shown), { ok: false, error: { kind: "invalid_input" } });
-  assert.deepEqual(value(await port.verify(id, "yes", digest)), {
+      expect(await port.verify(id, answer, shown)).toStrictEqual({ ok: false, error: { kind: "invalid_input" } });
+  expect(value(await port.verify(id, "yes", digest))).toStrictEqual({
     challengeId: id,
     approvalId: "ap-1",
     aggregateDigest: digest,
     method: "yes",
   });
-  assert.deepEqual(await port.verify(id, "yes", digest), { ok: false, error: { kind: "challenge_closed" } });
+  expect(await port.verify(id, "yes", digest)).toStrictEqual({ ok: false, error: { kind: "challenge_closed" } });
 
   const old = await issue(port);
   at += 5 * 60_000;
-  assert.deepEqual(await port.verify(old, "yes", digest), { ok: false, error: { kind: "challenge_expired" } });
+  expect(await port.verify(old, "yes", digest)).toStrictEqual({ ok: false, error: { kind: "challenge_expired" } });
   // A yes doesn't reopen the codes, and where a code is needed a yes is just a wrong one.
-  assert.equal((await codes.challenge("ap-1", digest)).ok, false);
+  if ((await codes.challenge("ap-1", digest)).ok !== false) expect.unreachable();
   at += 15 * 60_000;
   const refused = await codes.verify(await issue(codes), "yes", digest);
-  assert.equal(!refused.ok && refused.error.kind, "invalid_code");
+  if ((!refused.ok && refused.error.kind) !== "invalid_code") expect.unreachable();
 });

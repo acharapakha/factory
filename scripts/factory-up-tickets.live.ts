@@ -2,18 +2,15 @@
 // Run with node --test scripts/factory-up-tickets.live.ts after building sandbox-base:local. It needs Docker. Claude,
 // GitHub and Linear are stand-ins.
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
 import { factoryHome, run } from "./factory-up-home.ts";
 import { isPublished, ownersTerminal, repository, until } from "./first-ticket-machine.ts";
 
 // Why: a ticket can wait for its owner for days. What is updated and restarted meanwhile must neither lose it nor let
 // an agent go on with a program that nobody has checked.
-test("open tickets stay through restarts and updates, and a changed program ends its ticket instead of starting", {
-  timeout: 1_500_000,
-}, async (t) => {
+test("open tickets stay through restarts and updates, and a changed program ends its ticket instead of starting", async () => {
   const {
     user,
     env,
@@ -29,7 +26,7 @@ test("open tickets stay through restarts and updates, and a changed program ends
     said,
     started,
     assertNoSecrets,
-  } = await factoryHome(t);
+  } = await factoryHome();
   await secrets();
   linearPlugin();
   steps.account();
@@ -49,7 +46,7 @@ test("open tickets stay through restarts and updates, and a changed program ends
   writeFileSync(turns, "no turn waits here\n");
   const stopWaiting = await started();
   const intake = await factory(["start", "EX-1", "--json"]);
-  const itemId = /item-[0-9a-f]{64}/.exec(intake.text)?.[0] ?? assert.fail(intake.text);
+  const itemId = /item-[0-9a-f]{64}/.exec(intake.text)?.[0] ?? expect.unreachable(intake.text);
   const status = async (is: RegExp) => {
     const { code, text } = await factory(["status", itemId, "--json"]);
     return code === 0 && is.test(text) ? true : undefined;
@@ -61,13 +58,13 @@ test("open tickets stay through restarts and updates, and a changed program ends
   update("2.1.357");
   const mark = said.length;
   const stopUpdated = await started();
-  assert.match(said.slice(mark).join("\n"), /Claude is version 2\.1\.357, and they started with 2\.1\.356/);
-  assert.ok(await status(waits), "the ticket is gone");
+  expect(said.slice(mark).join("\n")).toMatch(/Claude is version 2\.1\.357, and they started with 2\.1\.356/);
+  expect(await status(waits), "the ticket is gone").toBeTruthy();
   await stopUpdated();
 
   const stopOther = await started("another-build");
-  assert.match(said.join("\n"), /The factory runs without its worker/);
-  assert.ok(await status(waits), "the ticket can't be seen without the worker");
+  expect(said.join("\n")).toMatch(/The factory runs without its worker/);
+  expect(await status(waits), "the ticket can't be seen without the worker").toBeTruthy();
   await factory(["cancel", itemId]);
   await stopOther();
 
@@ -76,11 +73,11 @@ test("open tickets stay through restarts and updates, and a changed program ends
   await stopEnded();
   const last = said.length;
   const stopLast = await started();
-  assert.doesNotMatch(said.slice(last).join("\n"), /Open tickets keep/);
+  expect(said.slice(last).join("\n")).not.toMatch(/Open tickets keep/);
   // The stand-in's first turn after this never ends by itself, so the stop leaves a turn that has to be tried again.
   rmSync(turns);
   const again = await factory(["start", "EX-2", "--json"]);
-  const pending = /item-[0-9a-f]{64}/.exec(again.text)?.[0] ?? assert.fail(again.text);
+  const pending = /item-[0-9a-f]{64}/.exec(again.text)?.[0] ?? expect.unreachable(again.text);
   await until("the turn", 120_000, () => (existsSync(turns) ? true : undefined));
   await stopLast();
 
@@ -91,9 +88,9 @@ test("open tickets stay through restarts and updates, and a changed program ends
     const { code, text } = await factory(["status", pending, "--json"]);
     return code === 0 && /"status":"failed"/.test(text) ? true : undefined;
   });
-  assert.equal(readFileSync(turns, "utf8"), "turn\n", "the changed program was started");
+  expect(readFileSync(turns, "utf8"), "the changed program was started").toBe("turn\n");
   await stopChanged();
 
   assertNoSecrets();
-  assert.ok(existsSync(join(at.data, "sources")));
-});
+  expect(existsSync(join(at.data, "sources"))).toBeTruthy();
+}, 1_500_000);

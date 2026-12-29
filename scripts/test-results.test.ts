@@ -1,15 +1,14 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import type { Result } from "./test-results.ts";
 
-test("each test's file, groups and result are kept, and the log and the tests' own environment stay as they were", (t) => {
+test("each test's file, groups and result are kept, and the log and the tests' own environment stay as they were", () => {
   const folder = mkdtempSync(join(tmpdir(), "test-results-"));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
   const no = '() => { throw new Error("no"); }';
   writeFileSync(
     join(folder, "one.test.mjs"),
@@ -60,7 +59,7 @@ test("each test's file, groups and result are kept, and the log and the tests' o
     const { file, source, path, passed }: Result = JSON.parse(line);
     return `${basename(file)}${source ? ` (${basename(source)})` : ""}: ${path.join(" > ")} ${passed ?? "undecided"}`;
   });
-  assert.deepEqual(found.sort(), [
+  expect(found.sort()).toStrictEqual([
     "one.test.mjs: environment true",
     "one.test.mjs: group > outer > inner false",
     "one.test.mjs: group > outer undecided",
@@ -72,12 +71,12 @@ test("each test's file, groups and result are kept, and the log and the tests' o
     "one.test.mjs: to do undecided",
     "two.test.mjs (shared.mjs): same false",
   ]);
-  assert.equal(status, 1);
-  assert.match(stdout, /✔ environment/);
+  expect(status).toBe(1);
+  expect(stdout).toMatch(/✔ environment/);
 
   // A file is no folder. The test passes all the same.
   writeFileSync(join(folder, "three.test.mjs"), `import { test } from "node:test"; test("good", () => {});`);
   const unkept = run(join(folder, "one.test.mjs"), "three.test.mjs");
-  assert.equal(unkept.status, 0, unkept.stderr.replaceAll(folder, ""));
-  assert.match(unkept.stderr, /can't be kept/);
+  expect(unkept.status, unkept.stderr.replaceAll(folder, "")).toBe(0);
+  expect(unkept.stderr).toMatch(/can't be kept/);
 });

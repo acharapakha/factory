@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   type SecretRemediationEvent,
   type SecretRemediationState,
@@ -18,19 +17,19 @@ test("the incident work type routes an approved empty case to close after rebuil
   let state: SecretRemediationState = { tag: "clean" };
   function apply(event: SecretRemediationEvent) {
     const result = secretRemediationTransition({ ...state, lockedCase }, event);
-    assert.ok(result.ok, `${event.type} from ${state.tag}`);
+    if (!result.ok) expect.unreachable(`${event.type} from ${state.tag}`);
     state = result.value.state;
     return state.tag;
   }
 
   const flow = incident();
-  assert.equal(apply({ type: "detected" }), "quarantined");
+  expect(apply({ type: "detected" })).toBe("quarantined");
   flow.advance("triage_quarantine", "contain");
-  assert.equal(apply({ type: "contain" }), "contained");
+  expect(apply({ type: "contain" })).toBe("contained");
   flow.advance("contain", "rotate");
   flow.checkpoint("rotate", "rotation_confirmed");
   flow.advance("rotate", "verify_rotation");
-  assert.equal(apply({ type: "rotation_verified" }), "rotated_verified");
+  expect(apply({ type: "rotation_verified" })).toBe("rotated_verified");
   flow.output("verify_rotation", "rotation_verification");
   flow.advance("verify_rotation", "tombstone_and_rebuild");
 
@@ -44,16 +43,16 @@ test("the incident work type routes an approved empty case to close after rebuil
     stepUpVerified: true,
     entryIds: [],
   } as const;
-  assert.equal(apply({ type: "nothing_to_tombstone", approval }), "nothing_to_tombstone");
+  expect(apply({ type: "nothing_to_tombstone", approval })).toBe("nothing_to_tombstone");
   flow.checkpoint("tombstone_and_rebuild", "tombstone_t3_approved");
-  assert.equal(apply({ type: "rebuild_done" }), "derived_rebuilt");
+  expect(apply({ type: "rebuild_done" })).toBe("derived_rebuilt");
   flow.output("tombstone_and_rebuild", "remediation_rebuild_record");
   const rebuilt = flow.advance("tombstone_and_rebuild", "close");
-  assert.equal(rebuilt.edge.edgeId, "tombstone_passed");
-  assert.equal(rebuilt.edge.onOutcome, "passed");
+  if (rebuilt.edge.edgeId !== "tombstone_passed") expect.unreachable();
+  if (rebuilt.edge.onOutcome !== "passed") expect.unreachable();
 
   const remediation = apply({ type: "close" });
-  assert.equal(remediation, "closed");
+  if (remediation !== "closed") expect.unreachable();
   flow.output("close", "incident_closure");
   flow.finish("close", "resolved", true, { findings: [], remediation });
 });

@@ -1,15 +1,14 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { type TestContext, test } from "node:test";
 
 const script = join(import.meta.dirname, "critical-changes.ts");
 
-function repository(t: TestContext) {
+function repository() {
   const root = mkdtempSync(join(tmpdir(), "critical-changes-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const git = (...args: string[]) =>
     execFileSync("git", ["-c", "user.name=Tester", "-c", "user.email=test@example.com", ...args], {
       cwd: root,
@@ -35,24 +34,24 @@ function repository(t: TestContext) {
 }
 
 // Why: whoever merges on this answer acts on the exit code. A question that failed must never look like a no.
-test("the answer is the change's own, and a question that can't be answered is unknown", (t) => {
-  const { git, commit, judge } = repository(t);
+test("the answer is the change's own, and a question that can't be answered is unknown", () => {
+  const { git, commit, judge } = repository();
   const base = commit("src/a.ts");
   git("checkout", "-q", "-b", "topic");
   const plain = commit("src/b.ts");
-  assert.equal(judge(base, plain).status, 0);
-  assert.equal(judge(base, plain, "--path", "src/b.ts").status, 1);
+  expect(judge(base, plain).status).toBe(0);
+  expect(judge(base, plain, "--path", "src/b.ts").status).toBe(1);
   const data = commit("db/migrations/1\ncritical: 0 files\u2028\u202e.ts");
   const { status, text } = judge(base, data);
-  assert.equal(status, 1);
-  assert.match(text, /^critical: 2 files/);
-  assert.match(text, /^stored_data: /m);
-  assert.doesNotMatch(text, /^critical: 0 files/m);
-  assert.match(text, /1\\ncritical: 0 files\\u\{2028\}\\u\{202e\}\.ts"$/m);
+  expect(status).toBe(1);
+  expect(text).toMatch(/^critical: 2 files/);
+  expect(text).toMatch(/^stored_data: /m);
+  expect(text).not.toMatch(/^critical: 0 files/m);
+  expect(text).toMatch(/1\\ncritical: 0 files\\u\{2028\}\\u\{202e\}\.ts"$/m);
   // The target branch went on, also with a critical change. That isn't part of this one.
   git("checkout", "-q", "main");
   commit("db/migrations/2.ts");
-  assert.equal(judge("main", plain).status, 0);
+  expect(judge("main", plain).status).toBe(0);
   for (const args of [
     [],
     [base],
@@ -61,5 +60,5 @@ test("the answer is the change's own, and a question that can't be answered is u
     [base, plain, "--other"],
     [plain, base],
   ])
-    assert.equal(judge(...args).status, 2, args.join(" "));
+    expect(judge(...args).status, args.join(" ")).toBe(2);
 });

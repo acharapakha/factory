@@ -1,14 +1,17 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { afterEach, expect, jest, onTestFinished, test } from "bun:test";
 import { setImmediate } from "node:timers/promises";
 import { keepReady } from "@acharapakha/factory-platform-db";
+
+afterEach(() => {
+  jest.useRealTimers();
+});
 
 const login = { host: "", port: 1, database: "", password: { revealText: () => "" } };
 
 // Why: a service that waits for ever without its database looks alive and does nothing. One that stops at the first
 // dropped connection would not outlive a restart of the database.
-test("a short loss is repaired, and a loss of a minute is reported once", async (t) => {
-  t.mock.timers.enable({ apis: ["setInterval", "Date"] });
+test("a short loss is repaired, and a loss of a minute is reported once", async () => {
+  jest.useFakeTimers();
   let back = true;
   let lost = 0;
   const ready = {
@@ -19,16 +22,16 @@ test("a short loss is repaired, and a loss of a minute is reported once", async 
     },
   };
   const stop = keepReady(ready, login, () => lost++);
-  t.after(stop);
+  onTestFinished(stop);
   ready.open = false;
-  t.mock.timers.tick(5_000);
-  assert.equal(ready.open, true);
+  jest.advanceTimersByTime(5_000);
+  expect(ready.open).toBe(true);
   await setImmediate();
 
   back = false;
   ready.open = false;
-  t.mock.timers.tick(60_000);
-  assert.equal(lost, 0);
-  t.mock.timers.tick(120_000);
-  assert.equal(lost, 1);
+  jest.advanceTimersByTime(60_000);
+  expect(lost).toBe(0);
+  jest.advanceTimersByTime(120_000);
+  expect(lost).toBe(1);
 });

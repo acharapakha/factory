@@ -1,15 +1,19 @@
 // Stand in for Temporal, and script API answers for the runner startup and shutdown cases.
-import assert from "node:assert/strict";
+import { afterEach, expect, jest, mock, spyOn } from "bun:test";
 import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { mock } from "node:test";
 import { setImmediate as flush } from "node:timers/promises";
 import type { Worker } from "node:worker_threads";
 import { type ActivityHandler, registerActivities } from "@acharapakha/factory-contracts";
 import * as host from "@acharapakha/factory-features/session/activities/host";
 import type { HostQuestions } from "@acharapakha/factory-features/session/api";
 import * as temporal from "@acharapakha/factory-platform/temporal";
+
+afterEach(() => {
+  mock.restore();
+  jest.useRealTimers();
+});
 
 type CheckReport = Parameters<NonNullable<HostQuestions["checked"]>>[0];
 const read = (request: RequestInit): CheckReport => JSON.parse(String(request.body));
@@ -25,12 +29,12 @@ const reports: number[] = [];
 const observers: Worker[] = [];
 process.on("worker", (worker) => observers.push(worker));
 if (scenario === "initial-withdrawal") {
-  mock.method(globalThis, "fetch", async (url: string, request: RequestInit) => {
+  spyOn(globalThis, "fetch").mockImplementation(async (url: string, request: RequestInit) => {
     if (!url.endsWith("/checked")) return Response.json({ answer: [] });
     const { sequence, passed } = read(request);
     reports.push(passed.length);
     if (sequence === 1) {
-      assert.ok(request.signal);
+      if (!request.signal) expect.unreachable();
       const limit = new AbortController();
       const timer = setTimeout(() => limit.abort(), 2_000);
       try {
@@ -46,12 +50,12 @@ if (scenario === "initial-withdrawal") {
 }
 const runWorkers: typeof temporal.runWorkers = async (_, { registrations }, connected) => {
   const [first, second] = registrations;
-  assert.ok(first && connected);
+  if (!(first && connected)) expect.unreachable();
   if (scenario === "initial-withdrawal") {
-    assert.equal(reports[0], 0);
-    assert.ok(reports.every((count) => count === 0));
+    if (reports[0] !== 0) expect.unreachable();
+    if (!reports.every((count) => count === 0)) expect.unreachable();
     void connected();
-    assert.equal(reports.at(-1), 1);
+    expect<unknown>(reports.at(-1)).toBe(1);
     return;
   }
   if (scenario === "SIGINT" || scenario === "SIGTERM") {
@@ -60,9 +64,9 @@ const runWorkers: typeof temporal.runWorkers = async (_, { registrations }, conn
     return;
   }
   if (scenario === "retry") {
-    assert.ok(second);
-    mock.timers.enable({ apis: ["setTimeout"] });
-    mock.method(AbortSignal, "timeout", (ms: number) => {
+    if (!second) expect.unreachable();
+    jest.useFakeTimers();
+    spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
       const timeout = new AbortController();
       setTimeout(() => timeout.abort(), ms);
       return timeout.signal;
@@ -70,7 +74,7 @@ const runWorkers: typeof temporal.runWorkers = async (_, { registrations }, conn
     let available = false;
     let attempts = 0;
     const stored = new Set<string>();
-    mock.method(globalThis, "fetch", async (_url: string, request: RequestInit) => {
+    spyOn(globalThis, "fetch").mockImplementation(async (_url: string, request: RequestInit) => {
       const { projectId, passed } = read(request);
       if (projectId === second.projectId && !available && passed.length) {
         attempts++;
@@ -87,36 +91,36 @@ const runWorkers: typeof temporal.runWorkers = async (_, { registrations }, conn
     void connected();
     console.log("Workers connected");
     await flush();
-    mock.timers.tick(1_200);
+    jest.advanceTimersByTime(1_200);
     await flush();
-    assert.deepEqual(stored, new Set([first.projectId]));
+    expect(stored).toStrictEqual(new Set([first.projectId]));
     const status = registerActivities(second.activities)[
       "session.workerStatus.v1"
     ] as ActivityHandler<"session.workerStatus.v1">;
-    assert.ok(second.role === "host");
+    if (!(second.role === "host")) expect.unreachable();
     const { profiles } = await status({ projectId: second.projectId, hostId: second.hostId });
-    assert.equal(profiles[0]?.variant, "ready");
+    if (profiles[0]?.variant !== "ready") expect.unreachable();
     for (let attempt = 1; attempt <= 8; attempt++) {
-      mock.timers.tick(5_000);
+      jest.advanceTimersByTime(5_000);
       await flush();
     }
-    assert.equal(attempts, 9);
+    if (attempts !== 9) expect.unreachable();
     available = true;
-    mock.timers.tick(5_000);
+    jest.advanceTimersByTime(5_000);
     await flush();
     const both = new Set([first.projectId, second.projectId]);
-    assert.deepEqual(stored, both);
+    expect(stored).toStrictEqual(both);
     stored.clear();
-    mock.timers.tick(60_000);
+    jest.advanceTimersByTime(60_000);
     await flush();
-    assert.deepEqual(stored, both);
+    expect(stored).toStrictEqual(both);
     return;
   }
   if (scenario === "stop") {
     const reports: number[] = [];
     let active: AbortSignal | undefined;
-    mock.timers.enable({ apis: ["setTimeout"] });
-    mock.method(globalThis, "fetch", async (_url: string, request: RequestInit) => {
+    jest.useFakeTimers();
+    spyOn(globalThis, "fetch").mockImplementation(async (_url: string, request: RequestInit) => {
       const { passed, sequence } = read(request);
       reports.push(sequence);
       if (passed.length && request.signal) {
@@ -127,30 +131,30 @@ const runWorkers: typeof temporal.runWorkers = async (_, { registrations }, conn
       return Response.json({ answer: true });
     });
     void connected();
-    assert.equal(active?.aborted, false);
+    if (active?.aborted !== false) expect.unreachable();
     process.emit("SIGTERM", "SIGTERM");
-    assert.equal(active?.aborted, true);
+    expect<unknown>(active?.aborted).toBe(true);
     await flush();
-    mock.timers.tick(60_000);
-    assert.deepEqual(reports, [2, 3]);
+    jest.advanceTimersByTime(60_000);
+    expect(reports).toStrictEqual([2, 3]);
     return;
   }
   if (scenario === "skipped") {
     // The host that could not recover must not leave its observer behind. The other one ends with the runner.
     const [skipped, serving] = observers;
-    assert.equal(skipped?.threadId, -1);
-    assert.ok(serving && serving.threadId !== -1);
-    process.once("exit", () => assert.equal(serving.threadId, -1));
+    expect(skipped?.threadId).toBe(-1);
+    if (!(serving && serving.threadId !== -1)) expect.unreachable();
+    process.once("exit", () => expect(serving.threadId).toBe(-1));
   }
   void connected();
   if (scenario === "poll") {
     for (const { activities, projectId } of registrations) {
       const poll = registerActivities(activities)["session.pollQuota.v1"] as ActivityHandler<"session.pollQuota.v1">;
       const request = { projectId, provider: "claude" as const, providerAccountRef: "host-login" };
-      assert.equal((await poll(request)).variant, "unavailable");
+      if ((await poll(request)).variant !== "unavailable") expect.unreachable();
       const other = registrations.find((worker) => worker.projectId !== projectId);
-      assert.ok(other);
-      await assert.rejects(poll({ ...request, projectId: other.projectId }), /access_denied/);
+      if (!other) expect.unreachable();
+      await expect(poll({ ...request, projectId: other.projectId })).rejects.toThrow(/access_denied/);
     }
   }
 };

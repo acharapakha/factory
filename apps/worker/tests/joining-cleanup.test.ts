@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { test } from "node:test";
 
 /** Runs passes of the binding, which only the worker's own programs may import, on plain folders. */
 const PROGRAM = `
@@ -81,5 +80,5 @@ test("a pass removes the copies of ended items only, and retries a failed remova
     cwd: new URL("../", import.meta.url),
     encoding: "utf8",
   });
-  assert.equal(status, 0, stderr);
+  expect(status, stderr).toBe(0);
 });

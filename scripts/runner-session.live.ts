@@ -1,11 +1,10 @@
 // Run with node --test scripts/runner-session.live.ts after building sandbox-base:local. It needs Docker.
+import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
 import "./runner-reproduction.live.ts";
-import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { parseHostSettings, parseRunnerConfig } from "../apps/runner/src/bindings/runner.ts";
 import { openSessionHost } from "../apps/runner/src/bindings/session.ts";
 import { ACCOUNT, KEY, machine } from "../apps/runner/tests/machine.ts";
@@ -28,6 +27,10 @@ import { WORKSPACE_TOOL_NAMES } from "../packages/features/session/src/activitie
 import { type HostQuestions, serveHostQuestions } from "../packages/features/session/src/api/index.ts";
 import { StorageRefusal } from "../packages/platform-db/src/index.ts";
 
+afterEach(() => {
+  mock.restore();
+});
+
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 const socket =
   // biome-ignore lint/suspicious/noUndeclaredEnvVars: This live proof uses the Docker endpoint of its caller.
@@ -38,7 +41,6 @@ const json = (value: object): JsonValue => JSON.parse(JSON.stringify(value));
 
 /** One run with stored content and an API that says the run is live, on real containers. */
 async function run(
-  t: TestContext,
   says: string,
   {
     release,
@@ -59,8 +61,8 @@ async function run(
 ) {
   // Hooks run in the order they are added. The teardown writes to the folder that machine() removes, so it goes first.
   let teardown = async () => {};
-  t.after(() => teardown());
-  const { env, data, home } = machine(t, { says, research, ...(programVersion && { version: programVersion }) });
+  onTestFinished(() => teardown());
+  const { env, data, home } = machine({ says, research, ...(programVersion && { version: programVersion }) });
   writeFileSync(join(home, "account"), `claude: ${ACCOUNT}\ncodex: ${secondAccount}\n`);
   const program = env.FACTORY_CLAUDE_PROGRAM ?? "";
   // An image can have another ID than the digest it is named by.
@@ -88,12 +90,12 @@ async function run(
 
   const fence = { runId: "run-1", attemptId: "attempt-1", generation: 1 };
   const itemId = "item";
-  assert.ok(validateFence(fence) && validateItemId(itemId) && validateDigest(image));
+  if (!(validateFence(fence) && validateItemId(itemId) && validateDigest(image))) expect.unreachable();
   const { projectIds, hostId } = parseRunnerConfig({ ...env, FACTORY_HOST_ID: `live-${crypto.randomUUID()}` });
   const [projectId] = projectIds;
-  assert.ok(projectId);
+  if (!projectId) expect.unreachable();
   const logicalTurn = { projectId, assignmentId: "assignment", logicalTurnSeq: 1 };
-  assert.ok(validateLogicalTurn(logicalTurn));
+  if (!validateLogicalTurn(logicalTurn)) expect.unreachable();
   const { assignmentId } = logicalTurn;
   const launch: LaunchContent = {
     model: "claude-haiku-5-5",
@@ -117,7 +119,7 @@ async function run(
       ...SERVED_TOOLS.map((name) => `mcp__factory__${name}`),
       ...WORKSPACE_TOOL_NAMES.map((name) => `mcp__sandbox__${name}`),
     ],
-    runToken: async () => assert.fail("only reading the release"),
+    runToken: async () => expect.unreachable("only reading the release"),
   }).pins();
   const releaseDigest = release ? digestBytes(Buffer.from(release)) : cliDigest;
   const component = (kind: string, version: string, digest: SessionAssembly["cliDigest"]) => ({
@@ -161,7 +163,7 @@ async function run(
   const put = async (value: object) => {
     const bytes = Buffer.from(canonicalJson(json(value)));
     const kept = await files.put(projectId, bytes, digestBytes(bytes));
-    assert.ok(kept.ok);
+    if (!kept.ok) expect.unreachable();
     return digestBytes(bytes);
   };
   const receipt = {
@@ -186,7 +188,7 @@ async function run(
     const own = { assignmentId: `assignment-${n}`, sessionId: `session-${n}`, runId: `run-${n}` };
     const other = { runId: own.runId, attemptId: `attempt-${n}`, generation: 1 };
     const turn = { ...logicalTurn, assignmentId: own.assignmentId };
-    assert.ok(validateFence(other) && validateLogicalTurn(turn));
+    if (!(validateFence(other) && validateLogicalTurn(turn))) expect.unreachable();
     const work: TurnExecution = { ...execution, logicalTurn: turn, fence: other };
     others.set(other.runId, work);
     const pinned = await put({ ...assembly, ...own, attemptId: other.attemptId });
@@ -213,7 +215,7 @@ async function run(
     ...change,
   };
   const api = await serveHostQuestions(new Map([[projectId, questions]]), KEY);
-  t.after(() => api.close());
+  onTestFinished(() => api.close());
   const reports: string[] = [];
   const settings = parseHostSettings({
     ...env,
@@ -227,7 +229,7 @@ async function run(
   let newest = calls;
   const launches = () => (existsSync(join(home, "launches")) ? readFileSync(join(home, "launches"), "utf8") : "");
   const ready = await calls["session.provision.v1"](receipt);
-  if (!release && version === undefined) assert.equal(ready.variant, "ready", JSON.stringify(ready));
+  if (!release && version === undefined) expect(ready.variant, JSON.stringify(ready)).toBe("ready");
   teardown = async () => {
     const { runId } = fence;
     // The one that "crashed" lives on in this process. It only has to close its server.
@@ -236,7 +238,7 @@ async function run(
         () => {},
       );
     await newest["session.teardown.v1"]({ projectId, assignmentId, runId, sessionId: "session", fence });
-    assert.equal(docker("ps", "-aq", "--filter", `label=factory.instance=factory-${hostId}`), "");
+    expect(docker("ps", "-aq", "--filter", `label=factory.instance=factory-${hostId}`)).toBe("");
   };
   const host = join(data, projectId, "host");
   const list = (folder: string) => (existsSync(join(host, folder)) ? readdirSync(join(host, folder)) : []);
@@ -263,38 +265,37 @@ async function run(
 }
 
 // Why: even a program that calls unlisted tools directly must be unable to write or run a command.
-test("a research sandbox reads the pinned source on an internal network and seals only the brief", async (t) => {
+test("a research sandbox reads the pinned source on an internal network and seals only the brief", async () => {
   const body = { summary: "Read notes", questions: ["What comes next?"], directions: ["Trace reads", "Trace writes"] };
-  const { calls, execution, files, host, hostId, projectId } = await run(t, JSON.stringify(JSON.stringify(body)), {
+  const { calls, execution, files, host, hostId, projectId } = await run(JSON.stringify(JSON.stringify(body)), {
     research: true,
   });
   const id = docker("ps", "-q", "--filter", `label=factory.instance=factory-${hostId}`);
-  assert.equal(
+  expect(
     docker("inspect", id, "--format", '{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.RW}}{{end}}{{end}}'),
-    "false",
-  );
+  ).toBe("false");
   const network = docker("inspect", id, "--format", "{{.HostConfig.NetworkMode}}");
-  assert.equal(docker("network", "inspect", network, "--format", "{{.Internal}} {{len .Containers}}"), "true 1");
+  expect(docker("network", "inspect", network, "--format", "{{.Internal}} {{len .Containers}}")).toBe("true 1");
   const turn = await calls["session.runTurn.v1"](execution);
-  assert.equal(turn.variant, "completed");
+  if (turn.variant !== "completed") expect.unreachable();
   const journal = JSON.parse(readFileSync(join(host, `${turn.journalRef}.json`), "utf8"));
-  assert.equal(journal.answerDigest, undefined);
+  if (journal.answerDigest !== undefined) expect.unreachable();
   const kept = await files.get(projectId, journal.resultDigest);
-  assert.ok(kept.ok);
-  assert.deepEqual(JSON.parse(Buffer.from(kept.value).toString()).body, body);
+  if (!kept.ok) expect.unreachable();
+  expect(JSON.parse(Buffer.from(kept.value).toString()).body).toStrictEqual(body);
 });
 
 // The host must run the sealed bytes on the original commit after releasing the read-only agent.
-test("a sealed test yields an untrusted failure report only for its own traversal", async (t) => {
+test("a sealed test yields an untrusted failure report only for its own traversal", async () => {
   const path = "tests/sum.test.mjs";
   const source =
     'import { test } from "node:test"; import { total } from "./sum.mjs";\ntest("sum", t => t.assert.strictEqual(total([1, 2]), 3));';
-  const { calls, execution, host, hostId, projectId } = await run(t, JSON.stringify(JSON.stringify({ path, source })), {
+  const { calls, execution, host, hostId, projectId } = await run(JSON.stringify(JSON.stringify({ path, source })), {
     research: true,
     reproduce: true,
   });
   const result = await calls["session.runTurn.v1"](execution);
-  assert.equal(result.variant, "completed");
+  if (result.variant !== "completed") expect.unreachable();
   const { resultDigest } = JSON.parse(readFileSync(join(host, `${result.journalRef}.json`), "utf8"));
   const {
     fence,
@@ -302,10 +303,10 @@ test("a sealed test yields an untrusted failure report only for its own traversa
   } = execution;
   await calls["session.teardown.v1"]({ projectId, assignmentId, runId: fence.runId, sessionId: "session", fence });
   const itemId = "item";
-  assert.ok(validateItemId(itemId) && validateDigest(resultDigest));
+  if (!(validateItemId(itemId) && validateDigest(resultDigest))) expect.unreachable();
   const request = { projectId, itemId, hostId, repository: "sample", traversalId: "traversal", resultDigest };
   const reproduce = calls["session.reproduce.v1"];
-  assert.deepEqual((await reproduce({ ...request, traversalId: "old" })).outcome, {
+  expect((await reproduce({ ...request, traversalId: "old" })).outcome).toStrictEqual({
     variant: "refused",
     reason: "invalid_test",
   });
@@ -313,21 +314,23 @@ test("a sealed test yields an untrusted failure report only for its own traversa
   const failRead = async () => {
     throw new Error("temporary");
   };
-  const outage = t.mock.method(nodeArtifactFileSystem, "open", failRead);
-  assert.deepEqual((await reproduce(request)).outcome, { variant: "refused", reason: "unavailable" });
-  outage.mock.restore();
-  t.mock.method(nodeArtifactFileSystem, "open", failRead, { times: 1 });
+  const outage = spyOn(nodeArtifactFileSystem, "open").mockImplementation(failRead);
+  expect((await reproduce(request)).outcome).toStrictEqual({ variant: "refused", reason: "unavailable" });
+  outage.mockRestore();
+  spyOn(nodeArtifactFileSystem, "open").mockImplementation(failRead);
   const { outcome } = await reproduce(request);
-  assert.equal(outcome.variant, "red");
-  assert.deepEqual(
-    [outcome.path, outcome.name, outcome.line, outcome.testDigest],
-    [path, "sum", 2, digestBytes(Buffer.from(source))],
-  );
+  if (outcome.variant !== "red") expect.unreachable();
+  expect([outcome.path, outcome.name, outcome.line, outcome.testDigest]).toStrictEqual([
+    path,
+    "sum",
+    2,
+    digestBytes(Buffer.from(source)),
+  ]);
 });
 
 // The line must exist in the pinned file. A final newline does not add another line.
 for (const line of [1, 2])
-  test(`research report citing notes line ${line}`, async (t) => {
+  test(`research report citing notes line ${line}`, async () => {
     const body = {
       findings: "Sample",
       references: [{ path: "notes", line }],
@@ -335,87 +338,80 @@ for (const line of [1, 2])
       recommendations: "Read notes",
       followUps: "None",
     };
-    const { calls, execution, files, host, projectId } = await run(t, JSON.stringify(JSON.stringify(body)), {
+    const { calls, execution, files, host, projectId } = await run(JSON.stringify(JSON.stringify(body)), {
       research: true,
       report: true,
     });
     const turn = calls["session.runTurn.v1"](execution);
     if (line === 2) {
-      await assert.rejects(turn, { type: "turn_lost" });
-      assert.match(
+      await expect(turn).rejects.toMatchObject({ type: "turn_lost" });
+      expect(
         JSON.stringify(
           readdirSync(host)
             .filter((n) => n.endsWith(".json"))
             .map((n) => readFileSync(join(host, n), "utf8")),
         ),
-        /invalid_report/,
-      );
+      ).toMatch(/invalid_report/);
       return;
     }
     const done = await turn;
-    assert.equal(done.variant, "completed");
+    if (done.variant !== "completed") expect.unreachable();
     const journal = JSON.parse(readFileSync(join(host, `${done.journalRef}.json`), "utf8"));
     const file = await files.get(projectId, journal.resultDigest);
-    assert.ok(file.ok);
-    assert.deepEqual(JSON.parse(Buffer.from(file.value).toString()).body, body);
+    if (!file.ok) expect.unreachable();
+    expect(JSON.parse(Buffer.from(file.value).toString()).body).toStrictEqual(body);
   });
 
 // Why: the worker reads the change from the file store and the commit from the mirror, and nothing else tells it.
-test("a finished turn leaves its commit, its summary and its diff where the worker reads them", async (t) => {
-  const { calls, execution, files, host, list, projectId, reports } = await run(t, '"finished"');
+test("a finished turn leaves its commit, its summary and its diff where the worker reads them", async () => {
+  const { calls, execution, files, host, list, projectId, reports } = await run('"finished"');
   const result = await calls["session.runTurn.v1"](execution);
-  assert.ok(result.variant === "completed" && result.wipCommit);
+  if (!(result.variant === "completed" && result.wipCommit)) expect.unreachable();
   const { summaryDigest } = JSON.parse(readFileSync(join(host, `${result.journalRef}.json`), "utf8"));
   const summary = await files.get(projectId, summaryDigest);
-  assert.ok(summary.ok);
+  if (!summary.ok) expect.unreachable();
   const { diffDigest, headRevision } = JSON.parse(Buffer.from(summary.value).toString());
-  assert.equal(headRevision, result.wipCommit);
+  expect(headRevision).toBe(result.wipCommit);
   const diff = await files.get(projectId, diffDigest);
-  assert.ok(diff.ok && Buffer.from(diff.value).includes("done.txt"));
+  if (!(diff.ok && Buffer.from(diff.value).includes("done.txt"))) expect.unreachable();
   const mirror = join(host, `${result.journalRef}.git`);
-  assert.equal(execFileSync("git", ["-C", mirror, "cat-file", "-t", result.wipCommit]).toString().trim(), "commit");
+  expect(execFileSync("git", ["-C", mirror, "cat-file", "-t", result.wipCommit]).toString().trim()).toBe("commit");
   // The count was sent, so no copy of it waits here.
   const waiting = readdirSync(join(host, "usage"), { recursive: true, withFileTypes: true });
-  assert.deepEqual(
-    waiting.filter((entry) => entry.isFile()),
-    [],
-  );
-  assert.deepEqual(list("quarantine"), []);
-  assert.deepEqual(reports, []);
+  expect(waiting.filter((entry) => entry.isFile())).toStrictEqual([]);
+  expect(list("quarantine")).toStrictEqual([]);
+  expect(reports).toStrictEqual([]);
 });
 
 // Why: two agents of a project share the host, its proxy and its login. Neither may see, stop or remove the other.
-test("two agents work in their own sandboxes at the same time, and the end of one leaves the other", async (t) => {
-  const { beside, calls, execution, hostId, list, reports } = await run(t, '"finished"');
+test("two agents work in their own sandboxes at the same time, and the end of one leaves the other", async () => {
+  const { beside, calls, execution, hostId, list, reports } = await run('"finished"');
   const boxes = () => docker("ps", "-q", "--filter", `label=factory.instance=factory-${hostId}`).split("\n");
   const start = async (n: number) => {
     const next = await beside(n);
     const ready = await calls["session.provision.v1"](next.receipt);
-    assert.equal(ready.variant, "ready", JSON.stringify(ready));
+    expect(ready.variant, JSON.stringify(ready)).toBe("ready");
     const both = boxes();
-    assert.equal(both.length, 2);
+    if (both.length !== 2) expect.unreachable();
     for (const what of [
       "{{.HostConfig.NetworkMode}}",
       '{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.Source}}{{end}}{{end}}',
     ])
-      assert.equal(new Set(both.map((id) => docker("inspect", id, "--format", what))).size, 2, what);
+      expect(new Set(both.map((id) => docker("inspect", id, "--format", what))).size, what).toBe(2);
     return next;
   };
   const first = boxes();
   await calls["session.teardown.v1"]((await start(2)).scope);
-  assert.deepEqual(boxes(), first);
+  expect(boxes()).toStrictEqual(first);
   const third = await start(3);
   const results = await Promise.all([execution, third.execution].map((each) => calls["session.runTurn.v1"](each)));
-  assert.deepEqual(
-    results.map((result) => [result.variant, result.fence.runId]),
-    [
-      ["completed", "run-1"],
-      ["completed", "run-3"],
-    ],
-  );
-  assert.deepEqual(boxes(), [""]);
-  assert.deepEqual(list("quarantine"), []);
-  assert.deepEqual(reports, []);
+  expect<unknown>(results.map((result) => [result.variant, result.fence.runId])).toStrictEqual([
+    ["completed", "run-1"],
+    ["completed", "run-3"],
+  ]);
+  expect(boxes()).toStrictEqual([""]);
+  expect(list("quarantine")).toStrictEqual([]);
+  expect(reports).toStrictEqual([]);
 });
 
 // Why: the runner has no secret store, so these are all the values it can look for. One that is not looked for leaves.
@@ -426,16 +422,16 @@ for (const [name, says] of [
   ["the account's address", JSON.stringify(ACCOUNT)],
   ["the other provider's address", JSON.stringify(secondAccount.toUpperCase())],
 ] as const)
-  test(`an answer with ${name} is withheld`, async (t) => {
+  test(`an answer with ${name} is withheld`, async () => {
     const canary = "withheld-transcript";
-    const { calls, execution, host, list, reports } = await run(t, `"${canary} " + ${says}`);
-    await assert.rejects(calls["session.runTurn.v1"](execution), { type: "turn_lost" });
+    const { calls, execution, host, list, reports } = await run(`"${canary} " + ${says}`);
+    await expect(calls["session.runTurn.v1"](execution)).rejects.toMatchObject({ type: "turn_lost" });
     for (const file of readdirSync(host, { recursive: true, withFileTypes: true })) {
-      if (file.isFile()) assert.ok(!readFileSync(join(file.parentPath, file.name)).includes(canary));
+      if (file.isFile()) if (readFileSync(join(file.parentPath, file.name)).includes(canary)) expect.unreachable();
     }
-    assert.deepEqual(list("quarantine"), []);
-    assert.deepEqual(list("outputs"), []);
-    assert.deepEqual(reports, [
+    expect(list("quarantine")).toStrictEqual([]);
+    expect(list("outputs")).toStrictEqual([]);
+    expect(reports).toStrictEqual([
       "Session host: protected_value_shown. The agent had a value that no output may contain. The turn failed",
       "Output of run run-1 was withheld: exact_match",
     ]);
@@ -445,7 +441,7 @@ const lost = { type: "turn_lost" };
 
 // Why: a turn that another attempt took over, or a request with another batch or content than the reserved one, would
 // run work that nobody asked this attempt to do.
-test("only the turn that is stored for this attempt starts", async (t) => {
+test("only the turn that is stored for this attempt starts", async () => {
   const over = async () => {
     throw new StorageRefusal("attempt_superseded");
   };
@@ -454,46 +450,46 @@ test("only the turn that is stored for this attempt starts", async (t) => {
     { turn: async (asked: TurnExecution) => ({ ...asked, batchId: "reserved" }) },
     { turn: async (asked: TurnExecution) => ({ ...asked, objectiveRef: "reserved" }) },
   ]) {
-    const { calls, execution, launches } = await run(t, '"finished"', change);
-    await assert.rejects(calls["session.runTurn.v1"](execution), lost);
-    assert.equal(launches(), "");
+    const { calls, execution, launches } = await run('"finished"', change);
+    await expect(calls["session.runTurn.v1"](execution)).rejects.toMatchObject(lost);
+    expect(launches()).toBe("");
   }
 });
 
 // Why: a host that can't ask whether its run is the live one must not start the agent.
-test("no turn starts while the API does not answer", async (t) => {
-  const { api, calls, execution, launches } = await run(t, '"finished"');
+test("no turn starts while the API does not answer", async () => {
+  const { api, calls, execution, launches } = await run('"finished"');
   await api.close();
-  await assert.rejects(calls["session.runTurn.v1"](execution), lost);
-  assert.equal(launches(), "");
+  await expect(calls["session.runTurn.v1"](execution)).rejects.toMatchObject(lost);
+  expect(launches()).toBe("");
 });
 
 // Why: the program updates itself, and only the version that was released is known to be closed.
-test("a program that changed since the release does not start, and the owner is told what to do", async (t) => {
-  const updated = await run(t, '"finished"');
+test("a program that changed since the release does not start, and the owner is told what to do", async () => {
+  const updated = await run('"finished"');
   appendFileSync(updated.program, "// newer\n");
-  await assert.rejects(updated.calls["session.runTurn.v1"](updated.execution), lost);
+  await expect(updated.calls["session.runTurn.v1"](updated.execution)).rejects.toMatchObject(lost);
   // A small program that starts the real one stays the same file when the real one is updated.
-  const behind = await run(t, '"finished"', { programVersion: "2.1.355" });
+  const behind = await run('"finished"', { programVersion: "2.1.355" });
   writeFileSync(join(dirname(behind.program), "control.json"), JSON.stringify({ version: "2.1.357", leaks: [] }));
-  await assert.rejects(behind.calls["session.runTurn.v1"](behind.execution), lost);
-  const released = await run(t, '"finished"', { release: "another version" });
-  const older = await run(t, '"finished"', { version: "2.1.355" });
+  await expect(behind.calls["session.runTurn.v1"](behind.execution)).rejects.toMatchObject(lost);
+  const released = await run('"finished"', { release: "another version" });
+  const older = await run('"finished"', { version: "2.1.355" });
   for (const { ready } of [released, older])
-    assert.ok(ready.variant === "provision_failed" && ready.failingCheck === "program_changed");
+    if (!(ready.variant === "provision_failed" && ready.failingCheck === "program_changed")) expect.unreachable();
   for (const { launches, reports } of [updated, behind, released, older]) {
-    assert.equal(launches(), "");
-    assert.match(reports.join(), /Start the factory again/);
+    expect(launches()).toBe("");
+    expect(reports.join()).toMatch(/Start the factory again/);
   }
 });
 
 // Why: Docker lets the runner use one image. A crash before an update of the image would end every later start.
-test("what a crash left is removed also after the sandbox image was updated", async (t) => {
-  const { again, host } = await run(t, '"finished"');
-  const left = join(host, readdirSync(host).find((name) => name.startsWith("active-")) ?? assert.fail());
+test("what a crash left is removed also after the sandbox image was updated", async () => {
+  const { again, host } = await run('"finished"');
+  const left = join(host, readdirSync(host).find((name) => name.startsWith("active-")) ?? expect.unreachable());
   const marker = JSON.parse(readFileSync(left, "utf8"));
-  assert.equal(marker.folders, "made");
+  if (marker.folders !== "made") expect.unreachable();
   writeFileSync(left, JSON.stringify({ ...marker, image: `sandbox-base@sha256:${"0".repeat(64)}` }));
   await again();
-  assert.ok(!existsSync(left));
+  if (existsSync(left)) expect.unreachable();
 });

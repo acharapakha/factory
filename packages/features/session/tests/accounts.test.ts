@@ -1,24 +1,23 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import { readAccountEmails } from "../src/activities/host/index.ts";
 
 // Why: an address protects only if the scan gets it exactly, and a line that gives none must not cost the others.
-test("the usable addresses count, and everything else is left out", async (t) => {
+test("the usable addresses count, and everything else is left out", async () => {
   const root = mkdtempSync(join(tmpdir(), "accounts-"));
-  t.after(() => rmSync(root, { recursive: true }));
+  onTestFinished(() => rmSync(root, { recursive: true }));
   const file = join(root, "account");
   const read = (text: string) => {
     writeFileSync(file, text);
     return readAccountEmails(file);
   };
-  assert.deepEqual(await readAccountEmails(file), []);
-  await assert.rejects(readAccountEmails(root));
+  expect(await readAccountEmails(file)).toStrictEqual([]);
+  await expect(readAccountEmails(root)).rejects.toThrow();
   // The two forms of a file that was written when an address was still required.
-  assert.deepEqual(await read("one@example.com\n"), ["one@example.com"]);
-  assert.deepEqual(await read("claude: one@example.com\r\ncodex: two@example.com\n"), [
+  expect(await read("one@example.com\n")).toStrictEqual(["one@example.com"]);
+  expect(await read("claude: one@example.com\r\ncodex: two@example.com\n")).toStrictEqual([
     "one@example.com",
     "two@example.com",
   ]);
@@ -34,11 +33,11 @@ test("the usable addresses count, and everything else is left out", async (t) =>
     "",
     "agy: six@example.com\n",
   ];
-  assert.deepEqual(await read(mixed.join("\n")), [
+  expect(await read(mixed.join("\n"))).toStrictEqual([
     "one@example.com",
     "two@example.com",
     "five@example.com",
     "six@example.com",
   ]);
-  assert.deepEqual(await read(`claude: one@example.com\n${"x".repeat(4096)}`), ["one@example.com"]);
+  expect(await read(`claude: one@example.com\n${"x".repeat(4096)}`)).toStrictEqual(["one@example.com"]);
 });

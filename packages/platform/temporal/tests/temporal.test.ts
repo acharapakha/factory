@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
-import { describe, test } from "node:test";
 import { type ActivityHandler, implementActivity, type ProjectId } from "@acharapakha/factory-contracts";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
 import { ApplicationFailure, Connection, NamespaceNotFoundError, WorkflowUpdateFailedError } from "@temporalio/client";
@@ -30,6 +29,10 @@ import {
 } from "../src/index.ts";
 import { intake } from "./relay-fixture.ts";
 
+afterEach(() => {
+  mock.restore();
+});
+
 const P1 = "11111111-aaaa-4111-8111-111111111111" as ProjectId;
 const P2 = "22222222-bbbb-4222-8222-222222222222" as ProjectId;
 const itemRoute = buildRoute({ kind: "work_item", projectId: P1, itemId: "i1" });
@@ -38,25 +41,31 @@ const stepRoute = buildRoute({ kind: "human_step", projectId: P1, stepId: "s1" }
 describe("routes", () => {
   // Why: shared mode is deferred; starting with it must fail closed with a clear message.
   test("refuses shared and unknown namespace modes", () => {
-    assert.equal(assertNamespaceMode("per_project"), "per_project");
-    assert.throws(() => assertNamespaceMode("shared"), /shared.*not supported/i);
-    assert.throws(() => assertNamespaceMode("other"), /namespace_mode/i);
+    expect(assertNamespaceMode("per_project")).toBe("per_project");
+    expect(() => assertNamespaceMode("shared")).toThrow(/shared.*not supported/i);
+    expect(() => assertNamespaceMode("other")).toThrow(/namespace_mode/i);
   });
 
   // Why: stored routes and running workflows depend on these exact names.
   test("derives namespace, workflow ID and queue from the target", () => {
     const base = { mode: "per_project", projectId: P1, namespace: `proj-${P1}`, taskQueue: "control" };
-    assert.deepEqual(itemRoute, { ...base, workflowId: "wi/i1" });
-    assert.deepEqual(stepRoute, { ...base, workflowId: "hs/s1" });
-    assert.deepEqual(buildRoute({ kind: "run", projectId: P1, runId: "r1" }), { ...base, workflowId: "run/r1" });
-    assert.deepEqual(buildRoute({ kind: "reconciler", projectId: P1 }), { ...base, workflowId: `reconciler/${P1}` });
-    assert.throws(() => buildRoute({ kind: "work_item", projectId: "bad/id" as ProjectId, itemId: "i1" }));
-    assert.throws(() => buildRoute({ kind: "work_item", projectId: P1, itemId: "../escape" }), RouteMismatchError);
+    expect<unknown>(itemRoute).toStrictEqual({ ...base, workflowId: "wi/i1" });
+    expect<unknown>(stepRoute).toStrictEqual({ ...base, workflowId: "hs/s1" });
+    expect<unknown>(buildRoute({ kind: "run", projectId: P1, runId: "r1" })).toStrictEqual({
+      ...base,
+      workflowId: "run/r1",
+    });
+    expect<unknown>(buildRoute({ kind: "reconciler", projectId: P1 })).toStrictEqual({
+      ...base,
+      workflowId: `reconciler/${P1}`,
+    });
+    expect(() => buildRoute({ kind: "work_item", projectId: "bad/id" as ProjectId, itemId: "i1" })).toThrow();
+    expect(() => buildRoute({ kind: "work_item", projectId: P1, itemId: "../escape" })).toThrow(RouteMismatchError);
   });
 
   // Why: a stored route is data. Any field that its project and target don't derive must be refused.
   test("refuses a stored route with a foreign namespace, queue or workflow ID", () => {
-    assert.deepEqual(verifyRoute(itemRoute), { kind: "work_item", id: "i1" });
+    expect(verifyRoute(itemRoute)).toStrictEqual({ kind: "work_item", id: "i1" });
     for (const wrong of [
       { namespace: "default" },
       { namespace: `proj-${P2}` },
@@ -70,10 +79,10 @@ describe("routes", () => {
         { [key]: 7 },
       ]),
     ]) {
-      assert.throws(() => verifyRoute({ ...itemRoute, ...wrong }), RouteMismatchError, JSON.stringify(wrong));
+      expect(() => verifyRoute({ ...itemRoute, ...wrong }), JSON.stringify(wrong)).toThrow(RouteMismatchError);
     }
     for (const route of [null, undefined, "wi/i1"]) {
-      assert.throws(() => verifyRoute(route as unknown as typeof itemRoute), RouteMismatchError);
+      expect(() => verifyRoute(route as unknown as typeof itemRoute)).toThrow(RouteMismatchError);
     }
   });
 });
@@ -121,7 +130,7 @@ function identityPaths(id: string): Map<string, Identity> {
       const [target = "", fragment = ""] = schema.$ref.split("#");
       const next = target === "" ? root : schemas.get(target);
       // The settings enums are generated from another source and hold only strings.
-      if (next === undefined) assert.match(target, /^urn:factory:settings:Settings(Key|ApplyPoint):1$/);
+      if (next === undefined) expect(target).toMatch(/^urn:factory:settings:Settings(Key|ApplyPoint):1$/);
       else {
         const inner = fragment
           .split("/")
@@ -141,7 +150,7 @@ function identityPaths(id: string): Map<string, Identity> {
     }
     for (const key of ["then", "else"]) visit(schema[key], root, path, "", open);
   };
-  const schema = schemas.get(id) ?? assert.fail(`no schema ${id}`);
+  const schema = schemas.get(id) ?? expect.unreachable(`no schema ${id}`);
   visit(schema, schema, "", "", []);
   return found;
 }
@@ -180,7 +189,7 @@ test("the places table names every identity that the contract schemas declare", 
     const table: ContractKind = kind === "child" ? "start" : kind;
     const places = contractPlaces(table, id);
     const declared = kind === "activity" ? callers : kind === "child" ? [id.replace(/\.v1$/, "")] : receivers;
-    assert.deepEqual([...places.workflows].sort(), declared.map((name) => kinds[name]).sort(), id);
+    expect<unknown>([...places.workflows].sort(), id).toStrictEqual(declared.map((name) => kinds[name]).sort());
     if (places.workflows.every((workflow) => workflow === "promotion")) continue;
 
     const compared: Readonly<Record<Identity, boolean>> = {
@@ -195,14 +204,14 @@ test("the places table names every identity that the contract schemas declare", 
       .filter((identity) => compared[identity])
       .flatMap((identity) => places[identity] ?? []);
     const inTable = listed.map((place) => place.replace(/\?$/, ""));
-    assert.deepEqual([...inTable, ...(OTHERS[id] ?? [])].sort(), inSchema.sort(), id);
+    expect([...inTable, ...(OTHERS[id] ?? [])].sort(), id).toStrictEqual(inSchema.sort());
 
     const [family, name] = input.split(":").slice(2);
     const folder = new URL(`fixtures/valid/${family}/${name}/`, CONTRACTS);
     for (const file of readdirSync(folder)) {
       const { value }: { value: unknown } = JSON.parse(readFileSync(new URL(file, folder), "utf8"));
       for (const place of listed.filter((entry) => !entry.endsWith("?"))) {
-        assert.equal(typeof valueAt(value, place), "string", `${id}: ${file} has no ${place}`);
+        expect(typeof valueAt(value, place), `${id}: ${file} has no ${place}`).toBe("string");
       }
     }
   }
@@ -276,15 +285,11 @@ describe("clientFor and dispatchSink", () => {
       const route = buildRoute({ kind: "human_step", projectId, stepId: "s1" });
       await clientFor(connection, projectId).signal(route, "humanDesk.stepCancelled.v1", cancelled(projectId, "s1"));
     }
-    assert.deepEqual(
-      calls.map(({ request }) => request.namespace),
-      [`proj-${P1}`, `proj-${P2}`],
-    );
-    await assert.rejects(
+    expect(calls.map(({ request }) => request.namespace)).toStrictEqual([`proj-${P1}`, `proj-${P2}`]);
+    await expect(
       clientFor(connection, P2).signal(stepRoute, "humanDesk.stepCancelled.v1", cancelled(P1, "s1")),
-      RouteMismatchError,
-    );
-    assert.equal(calls.length, 2);
+    ).rejects.toThrow(RouteMismatchError);
+    if (calls.length !== 2) expect.unreachable();
   });
 
   // Why: each of these is a valid contract sent to the wrong place. None may reach Temporal.
@@ -312,16 +317,13 @@ describe("clientFor and dispatchSink", () => {
       },
     };
     for (const [label, intent] of Object.entries(wrong)) {
-      await assert.rejects(sink.dispatch(intent), RouteMismatchError, label);
+      await expect(sink.dispatch(intent), label).rejects.toThrow(RouteMismatchError);
     }
-    assert.deepEqual(calls, []);
+    expect(calls).toStrictEqual([]);
 
     await sink.dispatch({ ...start, route: stepRoute, input: { stepId: "s1", scope: { projectId: P1 } } });
     await sink.dispatch({ ...cancel, route: stepRoute, payload: cancelled(P1, "s1") });
-    assert.deepEqual(
-      calls.map(({ method }) => method),
-      ["startWorkflowExecution", "signalWorkflowExecution"],
-    );
+    expect(calls.map(({ method }) => method)).toStrictEqual(["startWorkflowExecution", "signalWorkflowExecution"]);
   });
 
   // Why: the SDK reads the input again after our checks. A caller that reuses its object would send unchecked IDs.
@@ -352,9 +354,9 @@ describe("clientFor and dispatchSink", () => {
     const sent = JSON.stringify(calls, (_key, value: unknown) =>
       value instanceof Uint8Array ? Buffer.from(value).toString() : value,
     );
-    assert.equal(calls.length, 5);
-    assert.ok(sent.includes(`\\"projectId\\":\\"${P1}`), sent);
-    assert.ok(!sent.includes(P2), sent);
+    if (calls.length !== 5) expect.unreachable();
+    if (!sent.includes(`\\"projectId\\":\\"${P1}`)) expect.unreachable(sent);
+    if (sent.includes(P2)) expect.unreachable(sent);
   });
 
   // Why: a run started with another project's stage runtime would work with that project's settings.
@@ -367,8 +369,8 @@ describe("clientFor and dispatchSink", () => {
         runId: "r1",
         stageRuntime: { projectId },
       });
-    await assert.rejects(start(P2), RouteMismatchError);
-    assert.equal(calls.length, 0);
+    await expect(start(P2)).rejects.toThrow(RouteMismatchError);
+    if (calls.length !== 0) expect.unreachable();
     await start(P1);
   });
 
@@ -386,9 +388,11 @@ describe("clientFor and dispatchSink", () => {
       { kind: "query", route: stepRoute, payload },
     ];
     for (const intent of wrong) {
-      await assert.rejects(sink.dispatch(intent as unknown as DispatchIntent), DispatchContractError, intent.kind);
+      await expect(sink.dispatch(intent as unknown as DispatchIntent), intent.kind).rejects.toThrow(
+        DispatchContractError,
+      );
     }
-    assert.deepEqual(calls, []);
+    expect(calls).toStrictEqual([]);
   });
 
   // Why: Temporal applies one Update ID once, so a replayed owner command must carry the same ID.
@@ -402,24 +406,24 @@ describe("clientFor and dispatchSink", () => {
     const intent = { kind: "update", route: itemRoute, update: "pipeline.ownerCommand.v1", payload: COMMAND } as const;
     for (let attempt = 0; attempt < 2; attempt++) {
       const result = await sinkOn(connection).dispatch(intent);
-      assert.deepEqual(result, { kind: "update", outcome: { state: "completed", result: undefined } });
+      expect(result).toStrictEqual({ kind: "update", outcome: { state: "completed", result: undefined } });
     }
-    assert.deepEqual(
-      calls.map(({ request }) => valueAt(request, "request.meta.updateId")),
-      [COMMAND.commandKey, COMMAND.commandKey],
-    );
+    expect(calls.map(({ request }) => valueAt(request, "request.meta.updateId"))).toStrictEqual([
+      COMMAND.commandKey,
+      COMMAND.commandKey,
+    ]);
   });
 
   // Why: an accepted Update that never completes must not hold the dispatcher forever.
-  test("an Update without a result before the deadline is uncertain, with its ID", { timeout: 5_000 }, async () => {
+  test("an Update without a result before the deadline is uncertain, with its ID", async () => {
     const { connection } = recordingConnection(() => undefined);
     const outcome = await clientFor(connection, P1, { updateTimeoutMs: 20 }).update(
       itemRoute,
       "pipeline.ownerCommand.v1",
       COMMAND,
     );
-    assert.deepEqual(outcome, { state: "uncertain", updateId: COMMAND.commandKey });
-  });
+    expect(outcome).toStrictEqual({ state: "uncertain", updateId: COMMAND.commandKey });
+  }, 5_000);
 });
 
 function activity<N extends ActivityName>(name: N) {
@@ -463,32 +467,30 @@ describe("workers", () => {
       "invalid hostId": [{ ...host, hostId: "../h1" }],
     };
     for (const [message, registrations] of Object.entries(wrong)) {
-      await assert.rejects(createWorkers({ registrations, workerFactory }), new RegExp(message), message);
+      await expect(createWorkers({ registrations, workerFactory }), message).rejects.toThrow(new RegExp(message));
     }
-    await assert.rejects(
-      createWorkers({ namespaceMode: "shared", registrations: [host], workerFactory }),
+    await expect(createWorkers({ namespaceMode: "shared", registrations: [host], workerFactory })).rejects.toThrow(
       /shared.*not supported/i,
     );
-    assert.deepEqual(created, []);
+    expect(created).toStrictEqual([]);
 
     await createWorkers({ registrations: [{ ...control, buildId: "build-1" }, host], workerFactory });
-    assert.deepEqual(
+    expect(
       created.map(({ namespace, taskQueue, buildId, activities }) => [
         namespace,
         taskQueue,
         buildId,
         Object.keys(activities),
       ]),
-      [
-        [`proj-${P1}`, "control", "build-1", ["pipeline.recordTransition.v1"]],
-        [`proj-${P1}`, "run.h1", undefined, ["session.teardown.v1"]],
-      ],
-    );
+    ).toStrictEqual([
+      [`proj-${P1}`, "control", "build-1", ["pipeline.recordTransition.v1"]],
+      [`proj-${P1}`, "run.h1", undefined, ["session.teardown.v1"]],
+    ]);
   });
 
   // Why: Temporal waits for returned promises and logs failed calls with the workflow's private details.
-  test("control sinks run immediately, return nothing and report only a fixed failure code", async (t) => {
-    const errors = t.mock.method(console, "error", () => {});
+  test("control sinks run immediately, return nothing and report only a fixed failure code", async () => {
+    const errors = spyOn(console, "error").mockImplementation(() => {});
     const seen: unknown[] = [];
     const sinks: WorkerSinks = {
       observations: {
@@ -512,30 +514,23 @@ describe("workers", () => {
       },
     });
     const record = created[0]?.sinks?.observations?.record;
-    assert.ok(record?.callDuringReplay);
-    assert.deepEqual(
-      created.slice(1).map((worker) => worker.sinks),
-      [undefined, undefined],
-    );
+    if (!record?.callDuringReplay) expect.unreachable();
+    expect(created.slice(1).map((worker) => worker.sinks)).toStrictEqual([undefined, undefined]);
     const info = { workflowId: "private workflow" } as WorkflowInfo;
     for (const step of ["pending", "throw", "reject"]) {
-      assert.equal(record.fn(info, step), undefined);
-      assert.deepEqual(seen.pop(), [info.workflowId, step]);
+      expect(record.fn(info, step)).toBe(undefined);
+      expect(seen.pop()).toStrictEqual([info.workflowId, step]);
     }
     await Promise.resolve();
-    assert.deepEqual(
-      errors.mock.calls.map((call) => call.arguments),
-      [["workflow_sink_failed"], ["workflow_sink_failed"]],
-    );
+    expect(errors.mock.calls.map((call) => call)).toStrictEqual([["workflow_sink_failed"], ["workflow_sink_failed"]]);
   });
 
   // Why: a worker process without registrations must say so at once, not wait for a server.
-  test("runWorkers checks the registrations before it connects", { timeout: 5_000 }, async () => {
-    await assert.rejects(
-      runWorkers("127.0.0.1:1", { registrations: [{ ...host, activities: [] }] }),
+  test("runWorkers checks the registrations before it connects", async () => {
+    await expect(runWorkers("127.0.0.1:1", { registrations: [{ ...host, activities: [] }] })).rejects.toThrow(
       /no host activities are registered/,
     );
-  });
+  }, 5_000);
 
   /** Fakes with the SDK's life cycle: `shutdown` throws unless the worker runs. */
   function fakeWorker(failure?: Error): ManagedWorker & { state: string } {
@@ -557,22 +552,19 @@ describe("workers", () => {
   }
 
   // Why: a sibling left polling keeps the shared connection in use, and closing it then hides the first error.
-  test("one failed worker stops the others, and the first error is reported", { timeout: 5_000 }, async () => {
+  test("one failed worker stops the others, and the first error is reported", async () => {
     const workers = [fakeWorker(), fakeWorker(new Error("poll failed")), fakeWorker()];
     const queue = [...workers];
     const group = await createWorkers({
       registrations: [control, host, { ...host, hostId: "h2" }],
-      workerFactory: async () => queue.shift() ?? assert.fail("too many workers"),
+      workerFactory: async () => queue.shift() ?? expect.unreachable("too many workers"),
     });
-    await assert.rejects(group.run(), /poll failed/);
-    assert.deepEqual(
-      workers.map(({ state }) => state),
-      ["stopped", "stopped", "stopped"],
-    );
-  });
+    await expect(group.run()).rejects.toThrow(/poll failed/);
+    expect(workers.map(({ state }) => state)).toStrictEqual(["stopped", "stopped", "stopped"]);
+  }, 5_000);
 
   // Why: a worker that was created holds the connection until it stops, so a failed start must stop it.
-  test("a worker that can't be created stops the ones before it", { timeout: 5_000 }, async () => {
+  test("a worker that can't be created stops the ones before it", async () => {
     const first = fakeWorker();
     const queue = [first];
     const workerFactory = async () => {
@@ -580,9 +572,9 @@ describe("workers", () => {
       if (next === undefined) throw new Error("create failed");
       return next;
     };
-    await assert.rejects(createWorkers({ registrations: [control, host], workerFactory }), /create failed/);
-    assert.equal(first.state, "stopped");
-  });
+    await expect(createWorkers({ registrations: [control, host], workerFactory })).rejects.toThrow(/create failed/);
+    if (first.state !== "stopped") expect.unreachable();
+  }, 5_000);
 });
 
 describe("activity guard", () => {
@@ -617,9 +609,9 @@ describe("activity guard", () => {
       return "ran";
     };
     const runTurn = { activityType: "session.runTurn.v1" };
-    assert.equal((await guarded({}, TEARDOWN, handler)).result, "ran");
-    assert.equal((await guarded(runTurn, RUN_TURN, handler)).result, "ran");
-    assert.equal(ran, 2);
+    if ((await guarded({}, TEARDOWN, handler)).result !== "ran") expect.unreachable();
+    if ((await guarded(runTurn, RUN_TURN, handler)).result !== "ran") expect.unreachable();
+    if (ran !== 2) expect.unreachable();
 
     const wrong: Record<string, [Partial<ActivityContext["info"]>, unknown]> = {
       namespace: [{ workflowNamespace: `proj-${P2}` }, TEARDOWN],
@@ -656,9 +648,12 @@ describe("activity guard", () => {
       "nested run": [runTurn, { ...RUN_TURN, fence: { ...FENCE, runId: "r2" } }],
     };
     for (const [label, [info, payload]] of Object.entries(wrong)) {
-      await assert.rejects(guarded(info, payload, handler), { nonRetryable: true, type: "route_mismatch" }, label);
+      await expect(guarded(info, payload, handler), label).rejects.toMatchObject({
+        nonRetryable: true,
+        type: "route_mismatch",
+      });
     }
-    assert.equal(ran, 2);
+    if (ran !== 2) expect.unreachable();
   });
 
   // Why: an effect's stepId names an effect step; reading it as the human step would refuse valid work.
@@ -677,13 +672,13 @@ describe("activity guard", () => {
       }),
     );
     const payload = { scope: { projectId: P1 }, stepId: "effect-step" };
-    assert.equal(await guard.execute({ args: [payload], headers: {} }, async () => "ran"), "ran");
+    expect(await guard.execute({ args: [payload], headers: {} }, async () => "ran")).toBe("ran");
   });
 
   // Why: the SDK gives every activity a client on the worker's connection, which reaches other namespaces.
   test("takes the Temporal client away from the activity", async () => {
     const { context } = await guarded({}, TEARDOWN);
-    assert.throws(() => context.client, /no Temporal client/);
+    expect(() => context.client).toThrow(/no Temporal client/);
   });
 });
 
@@ -707,24 +702,20 @@ test("item dispatch checks both inputs before sending a single signal with start
       { intake: { ...start.intake, sourceObjectId: "" } },
     ].map((fields) => ({ preconditions: { start: { ...start, ...fields } } })),
   ])
-    assert.equal(await sink.dispatch({ ...row, ...change }), "invalid_dispatch_contract");
-  assert.equal(await sink.dispatch({ ...row, target: "other" }), "route_mismatch");
-  assert.equal(
-    await sink.dispatch({ ...row, contract: "urn:factory:session:RunCommandSignal:1" }),
+    expect(await sink.dispatch({ ...row, ...change })).toBe("invalid_dispatch_contract");
+  expect(await sink.dispatch({ ...row, target: "other" })).toBe("route_mismatch");
+  expect(await sink.dispatch({ ...row, contract: "urn:factory:session:RunCommandSignal:1" })).toBe(
     "invalid_dispatch_contract",
   );
-  assert.equal(calls.length, 0);
-  assert.equal(await sink.dispatch(row), "delivered");
-  assert.deepEqual(
-    calls.map((c) => c.method),
-    ["signalWithStartWorkflowExecution"],
-  );
+  if (calls.length !== 0) expect.unreachable();
+  expect(await sink.dispatch(row)).toBe("delivered");
+  expect(calls.map((c) => c.method)).toStrictEqual(["signalWithStartWorkflowExecution"]);
   const request = calls[0]?.request;
-  assert.equal(request?.workflowIdReusePolicy, 3);
-  assert.equal(request?.workflowId, "wi/i1");
-  assert.equal(request?.namespace, itemRoute.namespace);
-  assert.equal(request?.requestId, row.id);
-  assert.equal(request?.signalName, "pipeline.intakeReceived.v1");
+  if (request?.workflowIdReusePolicy !== 3) expect.unreachable();
+  if (request?.workflowId !== "wi/i1") expect.unreachable();
+  expect(request?.namespace).toBe(itemRoute.namespace);
+  expect(request?.requestId).toBe(row.id);
+  if (request?.signalName !== "pipeline.intakeReceived.v1") expect.unreachable();
 });
 
 // Both direct start paths must reject reuse even when a prior execution has ended.
@@ -737,10 +728,7 @@ test("every start refuses a previously completed workflow ID", async () => {
   } = intake(P1);
   await client.start(itemRoute, "WorkItemWorkflow", start);
   await client.signalWithStart(itemRoute, "WorkItemWorkflow", start, "pipeline.intakeReceived.v1", payload);
-  assert.deepEqual(
-    calls.map((c) => c.request.workflowIdReusePolicy),
-    [3, 3],
-  );
+  expect(calls.map((c) => c.request.workflowIdReusePolicy)).toStrictEqual([3, 3]);
 });
 
 // A signal retry racing its first RPC must use the same request ID, even on a fresh client.
@@ -764,15 +752,12 @@ test("reconciliation follows earlier runs and compares the signal delivery ident
       },
     };
   });
-  for (let i = 0; i < 2; i++) assert.equal(await outboxSink(clientFor(connection, P1)).dispatch(row), "delivered");
-  assert.deepEqual(
-    calls.map((c) => c.request.requestId),
-    [row.id, row.id],
-  );
+  for (let i = 0; i < 2; i++) expect(await outboxSink(clientFor(connection, P1)).dispatch(row)).toBe("delivered");
+  expect(calls.map((c) => c.request.requestId)).toStrictEqual([row.id, row.id]);
   const relay = outboxSink(clientFor(connection, P1));
-  assert.equal(await relay.check(row), "duplicate");
-  assert.equal(await relay.check({ ...row, id: "another" }), "absent");
-  assert.equal(calls.length, 6);
+  expect(await relay.check(row)).toBe("duplicate");
+  expect(await relay.check({ ...row, id: "another" })).toBe("absent");
+  if (calls.length !== 6) expect.unreachable();
 });
 
 // Retrieving an Update from its accepting run takes priority over a later close.
@@ -808,17 +793,14 @@ test("reconciliation reads the recorded Update and never interprets a lookup fai
     throw new Error("unexpected send");
   });
   const relay = outboxSink(clientFor(connection, P1));
-  assert.deepEqual(await relay.check(row), applied);
-  assert.deepEqual(
-    calls.map((c) => c.method),
-    ["getWorkflowExecutionHistory", "pollWorkflowExecutionUpdate"],
-  );
-  assert.deepEqual(await relay.check({ ...row, payload: { ...COMMAND, variant: "cancel" } }), applied);
-  assert.equal(await relay.dispatch({ ...row, dedupeKey: "other" }), "invalid_dispatch_contract");
+  expect<unknown>(await relay.check(row)).toStrictEqual(applied);
+  expect(calls.map((c) => c.method)).toStrictEqual(["getWorkflowExecutionHistory", "pollWorkflowExecutionUpdate"]);
+  expect<unknown>(await relay.check({ ...row, payload: { ...COMMAND, variant: "cancel" } })).toStrictEqual(applied);
+  expect(await relay.dispatch({ ...row, dedupeKey: "other" })).toBe("invalid_dispatch_contract");
   const failed = recordingConnection(() => {
     throw new Error("offline");
   });
-  await assert.rejects(outboxSink(clientFor(failed.connection, P1)).check(row), /offline/);
+  await expect(outboxSink(clientFor(failed.connection, P1)).check(row)).rejects.toThrow(/offline/);
 });
 
 // A missing predecessor could contain the answer. Only a complete history can prove refusal.
@@ -846,18 +828,18 @@ test("a gap leaves delivery uncertain while a confirmed closed target has no rec
     return answer;
   });
   const retry = outboxSink(clientFor(gap.connection, P1));
-  await assert.rejects(retry.check(row), /history unavailable/);
+  await expect(retry.check(row)).rejects.toThrow(/history unavailable/);
   const cancel = { ...COMMAND, variant: "cancel" };
-  await assert.rejects(retry.check({ ...row, payload: { ...cancel, runId: "run-1" } }), /history unavailable/);
+  await expect(retry.check({ ...row, payload: { ...cancel, runId: "run-1" } })).rejects.toThrow(/history unavailable/);
   // Only a whole-item cancel can be settled by a separate inspection of the item and runs.
-  assert.equal(await retry.check({ ...row, payload: cancel }), "target_not_found");
+  expect(await retry.check({ ...row, payload: cancel })).toBe("target_not_found");
   ended = false;
-  await assert.rejects(retry.check({ ...row, payload: cancel }), /history unavailable/);
+  await expect(retry.check({ ...row, payload: cancel })).rejects.toThrow(/history unavailable/);
   const complete = recordingConnection(() => closed());
   const relay = outboxSink(clientFor(complete.connection, P1));
-  assert.equal(await relay.check(row), "target_not_found");
-  assert.equal(await relay.check({ ...row, target: "wrong" }), "route_mismatch");
-  assert.equal(complete.calls.length, 1);
+  expect(await relay.check(row)).toBe("target_not_found");
+  expect(await relay.check({ ...row, target: "wrong" })).toBe("route_mismatch");
+  if (complete.calls.length !== 1) expect.unreachable();
 });
 
 // Stage gates and optional confidence belong to the workflow.
@@ -865,13 +847,12 @@ test("item delivery accepts a ship gate without a ship plan or type confidence",
   const row = intake(P1);
   const { typeConfidence: _, ...start } = row.preconditions.start;
   const sink = outboxSink(clientFor(recordingConnection().connection, P1));
-  assert.equal(
+  expect(
     await sink.dispatch({
       ...row,
       preconditions: { start: { ...start, stagePlans: { build: { gates: ["ship_gate"], tasks: [] } } } },
     }),
-    "delivered",
-  );
+  ).toBe("delivered");
 });
 
 // ALREADY_EXISTS identifies the workflow, not the signal.
@@ -891,9 +872,9 @@ test("closed intake is rejected unless this delivery is in history", async () =>
   });
   const sink = outboxSink(clientFor(connection, P1));
   const late = { ...row, id: "another" };
-  assert.equal(await sink.dispatch(late), "target_rejected");
-  assert.equal(await sink.check(late), "target_rejected");
-  assert.equal(await sink.dispatch(row), "duplicate");
+  expect(await sink.dispatch(late)).toBe("target_rejected");
+  expect(await sink.check(late)).toBe("target_rejected");
+  expect(await sink.dispatch(row)).toBe("duplicate");
 });
 
 // A missing workflow can be started, but a signal alone cannot reach it.
@@ -909,9 +890,9 @@ test("a missing receiver rejects a signal, infrastructure errors stay uncertain"
       throw Object.assign(new Error("failure"), { code });
     });
     const sink = outboxSink(clientFor(connection, P1));
-    if (code === 14) await assert.rejects(sink.dispatch(row), /failure/);
-    else assert.equal(await sink.dispatch(row), code === 5 ? "target_not_found" : "target_rejected");
-    if (code === 5) assert.equal(await sink.check(row), "absent");
+    if (code === 14) await expect(sink.dispatch(row)).rejects.toThrow(/failure/);
+    else expect(await sink.dispatch(row)).toBe(code === 5 ? "target_not_found" : "target_rejected");
+    if (code === 5) expect(await sink.check(row)).toBe("absent");
   }
 });
 
@@ -948,7 +929,7 @@ test("a command to a missing workflow has its own answer, apart from every other
     });
     answers.push(await outboxSink(clientFor(connection, P1)).dispatch(row));
   }
-  assert.deepEqual(answers, ["target_not_found", ...Array(4).fill("target_rejected")]);
+  expect(answers).toStrictEqual(["target_not_found", ...Array(4).fill("target_rejected")]);
 });
 
 // Why: a missing namespace has the same code as a missing workflow, and only its details tell them apart.
@@ -972,7 +953,7 @@ test("a signal to a missing namespace does not say that its workflow is missing"
     });
     answers.push(await outboxSink(clientFor(connection, P1)).dispatch(row));
   }
-  assert.deepEqual(answers, ["target_not_found", "target_not_found", ...Array(3).fill("target_rejected")]);
+  expect(answers).toStrictEqual(["target_not_found", "target_not_found", ...Array(3).fill("target_rejected")]);
 });
 
 const described = (status: number, length = 1) => ({
@@ -1000,25 +981,22 @@ test("inspection distinguishes missing workflows from closed workflows and faile
     ).inspect({ kind: "work_item", itemId: "i1" });
   const states = [];
   for (const status of [0, 1, 2, 3, 4, 5, 6, 7, 99]) states.push((await ask(() => described(status))).state);
-  assert.deepEqual(states, ["open", "open", "closed", "closed", "closed", "closed", "open", "closed", "open"]);
+  expect(states).toStrictEqual(["open", "open", "closed", "closed", "closed", "closed", "open", "closed", "open"]);
   const failed = (error: Error) => () => {
     throw error;
   };
-  assert.deepEqual(await ask(failed(notFound())), { state: "missing" });
+  expect(await ask(failed(notFound()))).toStrictEqual({ state: "missing" });
   for (const error of [missingNamespace(), failing(3), failing(7), failing(14), failing(16)])
-    await assert.rejects(ask(failed(error)));
+    await expect(ask(failed(error))).rejects.toThrow();
 });
 
 // Why: an open item needs no proof of closure and its history may be large or inaccessible.
 test("an open outbox inspection makes just one Describe call", async () => {
   const { connection, calls } = recordingConnection(() => described(1));
-  assert.deepEqual(await outboxSink(clientFor(connection, P1)).inspect({ kind: "work_item", itemId: "i1" }), {
+  expect(await outboxSink(clientFor(connection, P1)).inspect({ kind: "work_item", itemId: "i1" })).toStrictEqual({
     state: "open",
   });
-  assert.deepEqual(
-    calls.map((call) => call.method),
-    ["describeWorkflowExecution"],
-  );
+  expect(calls.map((call) => call.method)).toStrictEqual(["describeWorkflowExecution"]);
 });
 
 const startedChild = (workflowId: string) => ({
@@ -1042,7 +1020,7 @@ test("a closed item names every run that it started, also before it continued as
       },
     };
   });
-  assert.deepEqual(await outboxSink(clientFor(connection, P1)).inspect({ kind: "work_item", itemId: "i1" }), {
+  expect(await outboxSink(clientFor(connection, P1)).inspect({ kind: "work_item", itemId: "i1" })).toStrictEqual({
     state: "closed",
     runs: ["two", "one"],
   });
@@ -1058,7 +1036,7 @@ test("cancel sees the gap as well as the runs in the retained history", async ()
     const first = { ...startEvent("missing"), eventTime: { seconds: { toNumber: () => 1 } } };
     return { history: { events: [first, startedChild("run/known")] } };
   });
-  assert.deepEqual(await outboxSink(clientFor(connection, P1)).inspect({ kind: "work_item", itemId: "i1" }), {
+  expect(await outboxSink(clientFor(connection, P1)).inspect({ kind: "work_item", itemId: "i1" })).toStrictEqual({
     state: "incomplete",
     runs: ["known"],
   });
@@ -1075,7 +1053,9 @@ test("the outbox refuses truncated history", async () => {
       }
       return { history: { events: [startEvent("earlier"), startedChild("run/known")] } };
     });
-    await assert.rejects(outboxSink(clientFor(connection, P1)).inspect({ kind: "work_item", itemId: "i1" }), /history/);
+    await expect(outboxSink(clientFor(connection, P1)).inspect({ kind: "work_item", itemId: "i1" })).rejects.toThrow(
+      /history/,
+    );
   }
 });
 
@@ -1110,25 +1090,22 @@ test("relay deadline and cancellation reach each Temporal RPC", async () => {
     },
     limit,
   );
-  await assert.rejects(
+  await expect(
     sink.dispatch(
       { ...row, contract: "urn:factory:pipeline:OwnerCommand:1", payload: COMMAND, dedupeKey: COMMAND.commandKey },
       limit,
     ),
-  );
-  assert.deepEqual(
-    calls.map((call) => call.method),
-    [
-      "getWorkflowExecutionHistory",
-      "signalWithStartWorkflowExecution",
-      "startWorkflowExecution",
-      "signalWorkflowExecution",
-      "updateWorkflowExecution",
-    ],
-  );
+  ).rejects.toThrow();
+  expect(calls.map((call) => call.method)).toStrictEqual([
+    "getWorkflowExecutionHistory",
+    "signalWithStartWorkflowExecution",
+    "startWorkflowExecution",
+    "signalWorkflowExecution",
+    "updateWorkflowExecution",
+  ]);
   for (const call of calls) {
-    assert.equal(call.abort, limit.signal, call.method);
-    assert.equal(call.deadline, limit.deadline, call.method);
+    expect(call.abort, call.method).toBe(limit.signal);
+    expect(call.deadline, call.method).toBe(limit.deadline);
   }
 });
 
@@ -1138,15 +1115,14 @@ test("an untyped failed Update is refused without disclosing its type", async ()
   client.update = async () => {
     throw new WorkflowUpdateFailedError("failed", ApplicationFailure.nonRetryable("failed", "private"));
   };
-  assert.equal(
+  expect(
     await outboxSink(client).dispatch({
       ...intake(P1),
       contract: "urn:factory:pipeline:OwnerCommand:1",
       payload: COMMAND,
       dedupeKey: COMMAND.commandKey,
     }),
-    "target_rejected",
-  );
+  ).toBe("target_rejected");
 });
 
 describe("inspection", () => {
@@ -1161,7 +1137,7 @@ describe("inspection", () => {
   const registeredPage = (method: string) => (method === "describeNamespace" ? registered : {});
 
   // Why: a missing predecessor must remain visible alongside the children we did find.
-  test("inspection names the unavailable predecessor for open and closed workflows", async (t) => {
+  test("inspection names the unavailable predecessor for open and closed workflows", async () => {
     for (const status of [1, 5]) {
       const { connection } = recordingConnection(({ method, request }) => {
         if (method === "describeWorkflowExecution") return described(status, 2);
@@ -1169,18 +1145,18 @@ describe("inspection", () => {
         if (valueAt(request, "execution.runId") === "earlier") throw notFound();
         return { history: { events: [startEvent("earlier"), startedChild("run/known")] } };
       });
-      t.mock.method(Connection, "connect", async () => connection);
+      spyOn(Connection, "connect").mockImplementation(async () => connection);
       const [report] = await inspectTemporal("test", [request]);
-      assert.equal(report?.state, "incomplete");
+      if (report?.state !== "incomplete") expect.unreachable();
       const presence = report.workflows[0]?.presence;
-      assert.equal(presence?.state, status === 1 ? "open" : "closed");
-      assert.deepEqual(presence.started, ["run/known"]);
-      assert.equal(presence.missingPredecessor, "earlier");
+      expect(presence?.state).toBe(status === 1 ? "open" : "closed");
+      expect(presence.started).toStrictEqual(["run/known"]);
+      if (presence.missingPredecessor !== "earlier") expect.unreachable();
     }
   });
 
   // Describe can still see the previous execution while its successor starts.
-  test("inspection reads a continued workflow once more and reports the second status", async (t) => {
+  test("inspection reads a continued workflow once more and reports the second status", async () => {
     for (const [second, expected] of [
       [1, "RUNNING"],
       [6, "CONTINUED_AS_NEW"],
@@ -1191,18 +1167,18 @@ describe("inspection", () => {
         if (method === "getWorkflowExecutionHistory") return { history: { events: [startEvent()] } };
         return registeredPage(method);
       });
-      t.mock.method(Connection, "connect", async () => connection);
+      spyOn(Connection, "connect").mockImplementation(async () => connection);
       const [report] = await inspectTemporal("test", [request]);
-      assert.equal(report?.state, "registered");
+      if (report?.state !== "registered") expect.unreachable();
       const presence = report.workflows[0]?.presence;
-      assert.equal(presence?.state, "open");
-      assert.equal(presence.status, expected);
-      assert.equal(reads, 2);
+      if (presence?.state !== "open") expect.unreachable();
+      if (presence.status !== expected) expect.unreachable();
+      if (reads !== 2) expect.unreachable();
     }
   });
 
   // Why: an open workflow can grow after Describe, but no read can omit the events already counted.
-  test("inspection refuses missing, corrupt, truncated or cyclic history", async (t) => {
+  test("inspection refuses missing, corrupt, truncated or cyclic history", async () => {
     for (const fault of ["missing", "corrupt", "short", "cycle", "gap", "child"]) {
       let reads = 0;
       const { connection } = recordingConnection(({ method }) => {
@@ -1214,16 +1190,16 @@ describe("inspection", () => {
         if (fault === "corrupt") return { history: { events: [{}, {}] } };
         return { history: { events: fault === "short" ? [startEvent()] : [startEvent("last"), continued] } };
       });
-      t.mock.method(Connection, "connect", async () => connection);
+      spyOn(Connection, "connect").mockImplementation(async () => connection);
       const [report] = await inspectTemporal("test", [request]);
-      assert.equal(report?.state, "incomplete", fault);
-      assert.deepEqual(report.failed, itemRoute);
-      assert.equal(reads, 1);
+      expect(report?.state, fault).toBe("incomplete");
+      expect(report.failed).toStrictEqual(itemRoute);
+      if (reads !== 1) expect.unreachable();
     }
   });
 
   // Why: NOT_FOUND alone or a failure naming a different namespace cannot prove this one absent.
-  test("only a single typed failure for the requested namespace proves it is missing", async (t) => {
+  test("only a single typed failure for the requested namespace proves it is missing", async () => {
     const detail = missingNamespaceDetail();
     for (const error of [
       new NamespaceNotFoundError("other"),
@@ -1243,15 +1219,15 @@ describe("inspection", () => {
         if (error instanceof Error) throw error;
         return error;
       });
-      t.mock.method(Connection, "connect", async () => connection);
+      spyOn(Connection, "connect").mockImplementation(async () => connection);
       const [report] = await inspectTemporal("test", [request]);
-      assert.equal(report?.state, "incomplete");
-      assert.equal(report.failed, "namespace");
+      if (report?.state !== "incomplete") expect.unreachable();
+      if (report.failed !== "namespace") expect.unreachable();
     }
   });
 
   // Why: a later unreadable page must preserve earlier differences and the pages already seen.
-  test("inspection keeps earlier results when page two fails, repeats a token or repeats an execution", async (t) => {
+  test("inspection keeps earlier results when page two fails, repeats a token or repeats an execution", async () => {
     for (const fault of ["failure", "token", "duplicate"]) {
       let pages = 0;
       const { connection } = recordingConnection(({ method, request }) => {
@@ -1266,41 +1242,41 @@ describe("inspection", () => {
           nextPageToken: pages === 1 || (pages === 2 && fault === "token") ? new Uint8Array([9]) : undefined,
         };
       });
-      t.mock.method(Connection, "connect", async () => connection);
+      spyOn(Connection, "connect").mockImplementation(async () => connection);
       const [first, second] = await inspectTemporal("test", [request, { projectId: P2 }]);
-      assert.equal(first?.state, "registered");
-      assert.deepEqual(first.workflows[0]?.presence, { state: "missing" });
-      assert.equal(second?.state, "incomplete", fault);
-      assert.equal(second.failed, "running");
-      assert.equal(second.running[0]?.runId, "1");
-      assert.equal(pages, 2);
+      if (first?.state !== "registered") expect.unreachable();
+      expect(first.workflows[0]?.presence).toStrictEqual({ state: "missing" });
+      expect(second?.state, fault).toBe("incomplete");
+      if (second.failed !== "running") expect.unreachable();
+      if (second.running[0]?.runId !== "1") expect.unreachable();
+      if (pages !== 2) expect.unreachable();
     }
   });
 
   // Why: losing the namespace after one exact read must preserve that observation.
-  test("inspection retains exact reads when the namespace disappears", async (t) => {
+  test("inspection retains exact reads when the namespace disappears", async () => {
     const { connection } = recordingConnection(({ method, request }) => {
       if (method !== "describeWorkflowExecution") return registeredPage(method);
       if (valueAt(request, "execution.workflowId") === itemRoute.workflowId) throw notFound();
       throw missingNamespace();
     });
-    t.mock.method(Connection, "connect", async () => connection);
+    spyOn(Connection, "connect").mockImplementation(async () => connection);
     const [report] = await inspectTemporal("test", [{ projectId: P1, routes: [itemRoute, stepRoute] }]);
-    assert.equal(report?.state, "incomplete");
-    assert.deepEqual(report.failed, stepRoute);
-    assert.deepEqual(report.workflows[0]?.presence, { state: "missing" });
+    if (report?.state !== "incomplete") expect.unreachable();
+    expect(report.failed).toStrictEqual(stepRoute);
+    expect(report.workflows[0]?.presence).toStrictEqual({ state: "missing" });
   });
 
   // Why: idle maintenance checks must include every page, even for unfamiliar workflow types.
-  test("inspection reads all pages of running workflows", async (t) => {
+  test("inspection reads all pages of running workflows", async () => {
     const token1 = new Uint8Array([1, 2]);
     const token2 = new Uint8Array([3]);
     const paginated = recordingConnection(({ method, request }) => {
       if (method === "describeNamespace") return registered;
-      assert.equal(method, "listWorkflowExecutions");
-      assert.equal(request.namespace, `proj-${P1}`);
-      assert.equal(request.query, 'ExecutionStatus = "Running"');
-      assert.equal(request.pageSize, 2);
+      if (method !== "listWorkflowExecutions") expect.unreachable();
+      expect(request.namespace).toBe(`proj-${P1}`);
+      if (request.query !== 'ExecutionStatus = "Running"') expect.unreachable();
+      if (request.pageSize !== 2) expect.unreachable();
       const token =
         request.nextPageToken instanceof Uint8Array ? Buffer.from(request.nextPageToken).toString("hex") : "";
       if (token === "")
@@ -1319,23 +1295,25 @@ describe("inspection", () => {
           ],
           nextPageToken: token2,
         };
-      assert.equal(token, "03");
+      if (token !== "03") expect.unreachable();
       return {
         executions: [execution("custom-job", "exec-custom", "CustomWorkflow", "other")],
         nextPageToken: new Uint8Array(0),
       };
     });
 
-    t.mock.method(Connection, "connect", async () => paginated.connection);
+    spyOn(Connection, "connect").mockImplementation(async () => paginated.connection);
     for (const badSize of [0, -1, 1.5, Number.NaN]) {
-      await assert.rejects(inspectTemporal("test", [{ projectId: P1 }], { pageSize: badSize }), RouteMismatchError);
+      await expect(inspectTemporal("test", [{ projectId: P1 }], { pageSize: badSize })).rejects.toThrow(
+        RouteMismatchError,
+      );
     }
-    assert.equal(paginated.calls.length, 0);
+    if (paginated.calls.length !== 0) expect.unreachable();
 
     const [report] = await inspectTemporal("test", [{ projectId: P1 }], { pageSize: 2 });
-    assert.equal(report?.state, "registered");
+    if (report?.state !== "registered") expect.unreachable();
     const { running } = report;
-    assert.equal(paginated.calls.length, 4);
+    expect<unknown>(paginated.calls.length).toBe(4);
     const listed = (
       workflowId: string,
       runId: string,
@@ -1343,7 +1321,7 @@ describe("inspection", () => {
       target: { readonly kind: string; readonly id: string } | null,
       taskQueue = "control",
     ) => ({ workflowId, runId, type, taskQueue, target });
-    assert.deepEqual(running, [
+    expect<unknown>(running).toStrictEqual([
       listed("wi/i1", "exec-i1", "WorkItemWorkflow", { kind: "work_item", id: "i1" }),
       listed("run/r1", "exec-r1", "session.RunWorkflow.v1", { kind: "run", id: "r1" }),
       listed("hs/s1", "exec-s1", "humanDesk.HumanStepWorkflow.v1", { kind: "human_step", id: "s1" }),
@@ -1359,12 +1337,12 @@ describe("inspection", () => {
             nextPageToken: new Uint8Array(0),
           },
     );
-    t.mock.method(Connection, "connect", async () => incomplete.connection);
-    assert.equal((await inspectTemporal("test", [request]))[0]?.state, "incomplete");
+    spyOn(Connection, "connect").mockImplementation(async () => incomplete.connection);
+    if ((await inspectTemporal("test", [request]))[0]?.state !== "incomplete") expect.unreachable();
   });
 
   // Why: a caller can edit a stored route while inspection connects. Every RPC must still read the checked route.
-  test("inspectTemporal snapshots stored routes and uses only read RPCs under the shared limit", async (t) => {
+  test("inspectTemporal snapshots stored routes and uses only read RPCs under the shared limit", async () => {
     const limit = { signal: new AbortController().signal, deadline: Date.now() + 60_000 };
     const live = recordingConnection(({ method }) => {
       if (method === "describeWorkflowExecution") return described(1);
@@ -1372,26 +1350,27 @@ describe("inspection", () => {
         return { history: { events: [startEvent(), startedChild("run/r1")] } };
       return registeredPage(method);
     });
-    t.mock.method(Connection, "connect", async () => live.connection);
+    spyOn(Connection, "connect").mockImplementation(async () => live.connection);
     const stored = { ...itemRoute };
     const pending = inspectTemporal("test", [{ projectId: P1, routes: [stored, itemRoute] }], { limit });
     stored.workflowId = "wi/changed";
     const [report] = await pending;
-    assert.equal(report?.state, "registered");
-    assert.ok(Object.isFrozen(report.workflows[0]?.route));
-    assert.deepEqual(
-      report.workflows.map(({ route, target }) => ({ route, target })),
-      [{ route: itemRoute, target: { kind: "work_item", id: "i1" } }],
-    );
-    assert.deepEqual(
-      live.calls.map(({ method }) => method),
-      ["describeNamespace", "listWorkflowExecutions", "describeWorkflowExecution", "getWorkflowExecutionHistory"],
-    );
+    if (report?.state !== "registered") expect.unreachable();
+    if (!Object.isFrozen(report.workflows[0]?.route)) expect.unreachable();
+    expect(report.workflows.map(({ route, target }) => ({ route, target }))).toStrictEqual([
+      { route: itemRoute, target: { kind: "work_item", id: "i1" } },
+    ]);
+    expect(live.calls.map(({ method }) => method)).toStrictEqual([
+      "describeNamespace",
+      "listWorkflowExecutions",
+      "describeWorkflowExecution",
+      "getWorkflowExecutionHistory",
+    ]);
     for (const call of live.calls.slice(2))
-      assert.equal(valueAt(call.request, "execution.workflowId"), itemRoute.workflowId);
+      expect(valueAt(call.request, "execution.workflowId")).toBe(itemRoute.workflowId);
     for (const call of live.calls) {
-      assert.equal(call.abort, limit.signal, call.method);
-      assert.equal(call.deadline, limit.deadline, call.method);
+      expect(call.abort, call.method).toBe(limit.signal);
+      expect(call.deadline, call.method).toBe(limit.deadline);
     }
   });
 
@@ -1407,23 +1386,21 @@ describe("inspection", () => {
       () => inspectTemporal("127.0.0.1:1", [{ projectId: P1 }], { pageSize: -1 }),
       () => inspectTemporal("127.0.0.1:1", [{ projectId: P1 }], { timeoutMs: 0 }),
     ]) {
-      await assert.rejects(bad(), RouteMismatchError);
+      await expect(bad()).rejects.toThrow(RouteMismatchError);
     }
 
     const aborted = new AbortController();
     aborted.abort();
-    await assert.rejects(
+    await expect(
       inspectTemporal("127.0.0.1:1", [{ projectId: P1 }], {
         limit: { signal: aborted.signal, deadline: Date.now() + 5_000 },
       }),
-      { name: "AbortError" },
-    );
+    ).rejects.toMatchObject({ name: "AbortError" });
 
-    await assert.rejects(
+    await expect(
       inspectTemporal("127.0.0.1:1", [{ projectId: P1 }], {
         limit: { signal: new AbortController().signal, deadline: Date.now() - 1 },
       }),
-      /deadline exceeded before connecting/,
-    );
+    ).rejects.toThrow(/deadline exceeded before connecting/);
   });
 });

@@ -1,6 +1,10 @@
+import { afterEach, mock, spyOn } from "bun:test";
 import childProcess, { type ExecFileOptionsWithBufferEncoding } from "node:child_process";
 import fs from "node:fs/promises";
-import type { TestContext } from "node:test";
+
+afterEach(() => {
+  mock.restore();
+});
 
 const MESSAGES = {
   full: "fatal: cannot write private/path: No space left on device\n",
@@ -11,10 +15,10 @@ const MESSAGES = {
 };
 
 /** The first removals fail as on a faulty disk. Later ones run as usual. */
-export function failRemovals(t: TestContext, times: number, name = "", after = () => {}) {
+export function failRemovals(times: number, name = "", after = () => {}) {
   const { rm } = fs;
   let calls = 0;
-  t.mock.method(fs, "rm", async (...args: Parameters<typeof rm>) => {
+  spyOn(fs, "rm").mockImplementation(async (...args: Parameters<typeof rm>) => {
     if (String(args[0]).includes(name) && ++calls <= times)
       throw Object.assign(new Error(`EIO: rm '${args[0]}'`), { code: "EIO" });
     await rm(...args);
@@ -24,16 +28,13 @@ export function failRemovals(t: TestContext, times: number, name = "", after = (
 
 /** Simulate a kill or a full machine, or start a missing executable, in the temporary mirror. Other calls run as usual. */
 export function interruptGit(
-  t: TestContext,
   command: string,
   times = 1,
   cause: "killed" | "missing" | keyof typeof MESSAGES = "killed",
 ) {
   const { execFile } = childProcess;
   let calls = 0;
-  t.mock.method(
-    childProcess,
-    "execFile",
+  spyOn(childProcess, "execFile").mockImplementation(
     (
       file: string,
       args: string[],

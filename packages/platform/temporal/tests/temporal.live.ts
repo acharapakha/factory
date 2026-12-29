@@ -2,9 +2,8 @@
 //   COMPOSE_PROJECT_NAME=factory-temporal-live deploy/local/stack.sh up
 //   TEMPORAL_ADDRESS=127.0.0.1:7233 node --test packages/platform/temporal/tests/temporal.live.ts
 
-import assert from "node:assert/strict";
+import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { implementActivity, type ProjectId, validateProjectId } from "@acharapakha/factory-contracts";
 import { hostQueue } from "@acharapakha/factory-contracts/temporal";
@@ -26,6 +25,10 @@ import {
 } from "../src/index.ts";
 import { intake } from "./relay-fixture.ts";
 import type { ObservationSinks } from "./sink-workflows.ts";
+
+afterEach(() => {
+  mock.restore();
+});
 
 const address = process.env.TEMPORAL_ADDRESS ?? "127.0.0.1:7233";
 const WAIT_MS = 30_000;
@@ -50,17 +53,13 @@ const unused = implementActivity("pipeline.recordTransition.v1", async () => {
 });
 
 /** Runs the workers until the test ends, then stops them before it closes what they use. */
-async function run(
-  t: TestContext,
-  registrations: readonly WorkerRegistration[],
-  cleanup?: (connection: Connection) => Promise<void>,
-) {
+async function run(registrations: readonly WorkerRegistration[], cleanup?: (connection: Connection) => Promise<void>) {
   const client = await within("connect", Connection.connect({ address }));
   let worker: NativeConnection | undefined;
   let stopWorkers = async () => {};
   let stopping: Promise<void> | undefined;
   const stop = () => (stopping ??= within("stop workers", stopWorkers()));
-  t.after(async () => {
+  onTestFinished(async () => {
     try {
       try {
         if (cleanup) await within("clean up workflows", cleanup(client));
@@ -96,10 +95,9 @@ async function run(
 }
 
 // Why: two projects can use the same local item ID, so only the namespace keeps their workflows apart.
-test("two projects with the same item ID run in separate namespaces", { timeout: 120_000 }, async (t) => {
+test("two projects with the same item ID run in separate namespaces", async () => {
   const projects = [randomUUID() as ProjectId, randomUUID() as ProjectId];
   const { connection } = await run(
-    t,
     projects.map((projectId) => ({ role: "control", projectId, workflowBundle, activities: [unused] })),
   );
   const items = projects.map((projectId) => ({
@@ -108,8 +106,9 @@ test("two projects with the same item ID run in separate namespaces", { timeout:
     input: { projectId, itemId: "same-item", canary: `canary of ${projectId}` },
   }));
   for (const { client, route, input } of items) await within("start", client.start(route, "WorkItemWorkflow", input));
-  for (const { client, route, input } of items) assert.deepEqual(await within("result", client.result(route)), input);
-});
+  for (const { client, route, input } of items)
+    expect(await within("result", client.result(route))).toStrictEqual(input);
+}, 120_000);
 
 function runInput(projectId: ProjectId, hostId: string) {
   const request = {
@@ -123,7 +122,7 @@ function runInput(projectId: ProjectId, hostId: string) {
 }
 
 // Why: host workers are never versioned. If Temporal withheld a pinned workflow's activities from them, no run would start.
-test("an unversioned host worker runs an activity of a pinned workflow", { timeout: 120_000 }, async (t) => {
+test("an unversioned host worker runs an activity of a pinned workflow", async () => {
   const projectId = randomUUID() as ProjectId;
   const hostId = `host-${randomUUID().slice(0, 8)}`;
   const buildId = `build-${randomUUID().slice(0, 8)}`;
@@ -136,7 +135,7 @@ test("an unversioned host worker runs an activity of a pinned workflow", { timeo
     }
     return { sessionId, disposition: "removed" };
   });
-  const { connection } = await run(t, [
+  const { connection } = await run([
     { role: "control", projectId, workflowBundle, activities: [unused], buildId },
     { role: "host", projectId, hostId, activities: [teardown] },
   ]);
@@ -164,8 +163,8 @@ test("an unversioned host worker runs an activity of a pinned workflow", { timeo
   const route = buildRoute({ kind: "run", projectId, runId: "r1" });
   const input = runInput(projectId, hostId);
   await within("start", client.start(route, "session.RunWorkflow.v1", input));
-  assert.deepEqual(await within("result", client.result(route)), { sessionId: "x1", disposition: "removed" });
-  assert.equal(clientSeen, "refused");
+  expect(await within("result", client.result(route))).toStrictEqual({ sessionId: "x1", disposition: "removed" });
+  if (clientSeen !== "refused") expect.unreachable();
 
   const described = await within(
     "describe",
@@ -175,12 +174,12 @@ test("an unversioned host worker runs an activity of a pinned workflow", { timeo
     }),
   );
   const versioning = described.workflowExecutionInfo?.versioningInfo;
-  assert.equal(versioning?.behavior, 1, "the workflow is pinned");
-  assert.equal(versioning?.deploymentVersion?.buildId, buildId);
-});
+  expect(versioning?.behavior, "the workflow is pinned").toBe(1);
+  if (versioning?.deploymentVersion?.buildId !== buildId) expect.unreachable();
+}, 120_000);
 
 /** Starts a worker process's life for a new project. The test's end stops it, however the test ends. */
-async function runProcess(t: TestContext) {
+async function runProcess() {
   const projectId = randomUUID() as ProjectId;
   const connection = await within("connect", Connection.connect({ address }));
   let running = Promise.resolve();
@@ -189,7 +188,7 @@ async function runProcess(t: TestContext) {
     if (!ended) process.kill(process.pid, "SIGTERM");
     await within("stop", running);
   };
-  t.after(async () => {
+  onTestFinished(async () => {
     try {
       await stop();
     } finally {
@@ -208,37 +207,35 @@ async function runProcess(t: TestContext) {
 }
 
 // Why: this is what a worker process runs. It must serve work, stop on the signal a supervisor sends, and end.
-test("runWorkers serves its project until SIGTERM", { timeout: 120_000 }, async (t) => {
-  const { projectId, connection, stop, running } = await runProcess(t);
+test("runWorkers serves its project until SIGTERM", async () => {
+  const { projectId, connection, stop, running } = await runProcess();
   const client = clientFor(connection, projectId);
   const route = buildRoute({ kind: "work_item", projectId, itemId: "i1" });
   const input = { projectId, itemId: "i1", canary: "served" };
   await within("start", client.start(route, "WorkItemWorkflow", input));
-  assert.deepEqual(await within("result", Promise.race([client.result(route), running])), input);
+  expect(await within("result", Promise.race([client.result(route), running]))).toStrictEqual(input);
   await stop();
-});
+}, 120_000);
 
 // Why: the SDK takes over the signal before its workers run. If it dropped an early one, the process would never stop.
-test("runWorkers stops on a SIGTERM that comes while it starts", { timeout: 120_000 }, async (t) => {
-  const { stop } = await runProcess(t);
+test("runWorkers stops on a SIGTERM that comes while it starts", async () => {
+  const { stop } = await runProcess();
   await stop();
-});
+}, 120_000);
 
 // The sender died before recording success. A new client must see the intake after closure.
-test("a lost intake acknowledgement survives a client restart and neither start path reopens the item", {
-  timeout: 120_000,
-}, async (t) => {
+test("a lost intake acknowledgement survives a client restart and neither start path reopens the item", async () => {
   const projectId = randomUUID();
-  assert.ok(validateProjectId(projectId));
-  const { connection } = await run(t, [{ role: "control", projectId, workflowBundle, activities: [unused] }]);
+  if (!validateProjectId(projectId)) expect.unreachable();
+  const { connection } = await run([{ role: "control", projectId, workflowBundle, activities: [unused] }]);
   const row = intake(projectId);
   const route = buildRoute({ kind: "work_item", projectId, itemId: row.target });
   const client = clientFor(connection, projectId);
-  assert.equal(await within("missing workflow", outboxSink(client).check(row)), "absent");
-  assert.equal(await within("intake", outboxSink(client).dispatch(row)), "delivered");
+  expect(await within("missing workflow", outboxSink(client).check(row))).toBe("absent");
+  expect(await within("intake", outboxSink(client).dispatch(row))).toBe("delivered");
   const { start } = row.preconditions;
   const recovered = outboxSink(clientFor(connection, projectId));
-  assert.equal(await within("reconcile", recovered.check(row)), "duplicate");
+  expect(await within("reconcile", recovered.check(row))).toBe("duplicate");
   const commandKey = randomUUID();
   const update = {
     id: randomUUID(),
@@ -249,33 +246,31 @@ test("a lost intake acknowledgement survives a client restart and neither start 
     payload: { commandKey, projectId, itemId: row.target, variant: "pause" },
   };
   await within("update", recovered.dispatch(update));
-  assert.deepEqual(await within("completion", client.result(route)), {
+  expect(await within("completion", client.result(route))).toStrictEqual({
     input: start,
     received: [row.payload],
     updates: 1,
   });
   const afterClose = outboxSink(clientFor(connection, projectId));
-  assert.deepEqual(await within("recover completed Update", afterClose.check(update)), {
+  expect(await within("recover completed Update", afterClose.check(update))).toStrictEqual({
     variant: "applied",
     operationRef: commandKey,
   });
-  assert.equal(await within("recover closed intake", afterClose.check(row)), "duplicate");
-  await assert.rejects(client.start(route, "WorkItemWorkflow", start), WorkflowExecutionAlreadyStartedError);
+  expect(await within("recover closed intake", afterClose.check(row))).toBe("duplicate");
+  await expect(client.start(route, "WorkItemWorkflow", start)).rejects.toThrow(WorkflowExecutionAlreadyStartedError);
   const late = { ...row, id: randomUUID(), dedupeKey: "late", payload: { ...row.payload, intakeId: "late" } };
-  assert.equal(await within("late intake", afterClose.dispatch(late)), "target_rejected");
-  assert.equal(await within("check late intake", afterClose.check(late)), "target_rejected");
+  expect(await within("late intake", afterClose.dispatch(late))).toBe("target_rejected");
+  expect(await within("check late intake", afterClose.check(late))).toBe("target_rejected");
   const { history } = await connection.workflowService.getWorkflowExecutionHistory({
     namespace: client.namespace,
     execution: { workflowId: route.workflowId },
   });
-  assert.equal(history?.events?.filter((e) => e.workflowExecutionSignaledEventAttributes).length, 1);
-});
+  if (history?.events?.filter((e) => e.workflowExecutionSignaledEventAttributes).length !== 1) expect.unreachable();
+}, 120_000);
 
 // Why: recovery, backup and restore inspection rely on real Temporal visibility pagination, namespace errors and
 // continue-as-new histories for both running and closed workflows, while staying strictly read-only.
-test("inspectTemporal paginates live running workflows, reads running and closed histories across continue-as-new, and reports a missing namespace", {
-  timeout: 120_000,
-}, async (t) => {
+test("inspectTemporal paginates live running workflows, reads running and closed histories across continue-as-new, and reports a missing namespace", async () => {
   const projectId = randomUUID() as ProjectId;
   const missingProjectId = randomUUID() as ProjectId;
   const openParentRoute = buildRoute({ kind: "work_item", projectId, itemId: "open-parent" });
@@ -287,7 +282,6 @@ test("inspectTemporal paginates live running workflows, reads running and closed
   const missingNsRoute = buildRoute({ kind: "work_item", projectId: missingProjectId, itemId: "never-started" });
 
   const { connection } = await run(
-    t,
     [{ role: "control", projectId, workflowBundle, activities: [unused] }],
     async (connection) => {
       const { workflow } = new Client({ connection, namespace: openParentRoute.namespace });
@@ -295,7 +289,7 @@ test("inspectTemporal paginates live running workflows, reads running and closed
         const handle = workflow.getHandle(workflowId);
         try {
           await handle.terminate();
-          assert.equal((await handle.describe()).status.name, "TERMINATED");
+          if ((await handle.describe()).status.name !== "TERMINATED") expect.unreachable();
         } catch (error) {
           if (!(error instanceof WorkflowNotFoundError)) throw error;
         }
@@ -314,7 +308,7 @@ test("inspectTemporal paginates live running workflows, reads running and closed
       holdOpen: false,
     }),
   );
-  assert.deepEqual(await within("closed parent result", client.result(closedParentRoute)), {
+  expect(await within("closed parent result", client.result(closedParentRoute))).toStrictEqual({
     itemId: "closed-parent",
     state: "done",
   });
@@ -354,7 +348,7 @@ test("inspectTemporal paginates live running workflows, reads running and closed
       )
     )
       break;
-    assert.ok(Date.now() < deadline, "running workflows were not indexed");
+    if (!(Date.now() < deadline)) expect.unreachable("running workflows were not indexed");
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
 
@@ -372,75 +366,73 @@ test("inspectTemporal paginates live running workflows, reads running and closed
       { pageSize: 2 },
     ),
   );
-  assert.equal(registered?.state, "registered");
-  assert.equal(registered.projectId, projectId);
-  assert.equal(registered.namespace, `proj-${projectId}`);
-  assert.deepEqual(
+  if (registered?.state !== "registered") expect.unreachable();
+  if (registered.projectId !== projectId) expect.unreachable();
+  expect(registered.namespace).toBe(`proj-${projectId}`);
+  expect(
     registered.running
       .map(({ workflowId, target }) => ({ workflowId, target }))
       .sort((a, b) => a.workflowId.localeCompare(b.workflowId)),
-    [
-      { workflowId: "run/child-open", target: { kind: "run", id: "child-open" } },
-      { workflowId: "wi/open-extra", target: { kind: "work_item", id: "open-extra" } },
-      { workflowId: "wi/open-parent", target: { kind: "work_item", id: "open-parent" } },
-    ],
-  );
+  ).toStrictEqual([
+    { workflowId: "run/child-open", target: { kind: "run", id: "child-open" } },
+    { workflowId: "wi/open-extra", target: { kind: "work_item", id: "open-extra" } },
+    { workflowId: "wi/open-parent", target: { kind: "work_item", id: "open-parent" } },
+  ]);
 
   const byId = new Map(registered.workflows.map((entry) => [entry.route.workflowId, entry]));
   const openParent = byId.get("wi/open-parent")?.presence;
-  assert.equal(openParent?.state, "open");
-  assert.equal(openParent.status, "RUNNING");
-  assert.equal(openParent.type, "WorkItemWorkflow");
-  assert.equal(openParent.taskQueue, "control");
-  assert.deepEqual(openParent.started, ["run/child-open"]);
+  if (openParent?.state !== "open") expect.unreachable();
+  if (openParent.status !== "RUNNING") expect.unreachable();
+  if (openParent.type !== "WorkItemWorkflow") expect.unreachable();
+  if (openParent.taskQueue !== "control") expect.unreachable();
+  expect(openParent.started).toStrictEqual(["run/child-open"]);
 
   const openChild = byId.get("run/child-open")?.presence;
-  assert.equal(openChild?.state, "open");
-  assert.equal(openChild.status, "RUNNING");
-  assert.equal(openChild.type, "session.RunWorkflow.v1");
-  assert.deepEqual(openChild.started, []);
+  if (openChild?.state !== "open") expect.unreachable();
+  if (openChild.status !== "RUNNING") expect.unreachable();
+  if (openChild.type !== "session.RunWorkflow.v1") expect.unreachable();
+  expect(openChild.started).toStrictEqual([]);
 
   const closedParent = byId.get("wi/closed-parent")?.presence;
-  assert.equal(closedParent?.state, "closed");
-  assert.equal(closedParent.status, "COMPLETED");
-  assert.equal(closedParent.type, "WorkItemWorkflow");
-  assert.equal(closedParent.taskQueue, "control");
-  assert.deepEqual(closedParent.started, ["run/child-closed"]);
+  if (closedParent?.state !== "closed") expect.unreachable();
+  if (closedParent.status !== "COMPLETED") expect.unreachable();
+  if (closedParent.type !== "WorkItemWorkflow") expect.unreachable();
+  if (closedParent.taskQueue !== "control") expect.unreachable();
+  expect(closedParent.started).toStrictEqual(["run/child-closed"]);
 
   const closedChild = byId.get("run/child-closed")?.presence;
-  assert.equal(closedChild?.state, "closed");
-  assert.equal(closedChild.status, "COMPLETED");
-  assert.equal(closedChild.type, "session.RunWorkflow.v1");
-  assert.deepEqual(closedChild.started, []);
+  if (closedChild?.state !== "closed") expect.unreachable();
+  if (closedChild.status !== "COMPLETED") expect.unreachable();
+  if (closedChild.type !== "session.RunWorkflow.v1") expect.unreachable();
+  expect(closedChild.started).toStrictEqual([]);
 
-  assert.deepEqual(byId.get("wi/never-started")?.presence, { state: "missing" });
-  assert.deepEqual(missing, {
+  expect(byId.get("wi/never-started")?.presence).toStrictEqual({ state: "missing" });
+  expect(missing).toStrictEqual({
     projectId: missingProjectId,
     namespace: `proj-${missingProjectId}`,
     state: "missing_namespace",
   });
-});
+}, 120_000);
 
 // Why: the SDK can refuse a sink after the worker connection has opened.
-test("a failed worker start still closes its connection", async (t) => {
-  const close = t.mock.method(NativeConnection.prototype, "close");
+test("a failed worker start still closes its connection", async () => {
+  const close = spyOn(NativeConnection.prototype, "close");
   const projectId = randomUUID() as ProjectId;
   const sinks = { __temporal_reserved: { record: { fn() {} } } };
-  await assert.rejects(
-    run(t, [{ role: "control", projectId, workflowBundle, activities: [unused], sinks }]),
+  await expect(run([{ role: "control", projectId, workflowBundle, activities: [unused], sinks }])).rejects.toThrow(
     /Cannot use sink name/,
   );
-  t.after(() => assert.equal(close.mock.callCount(), 1));
+  onTestFinished(() => expect(close.mock.calls.length).toBe(1));
 });
 
 // Why: replay checks commands but does not compare the returned payload. Finish real runs after takeover.
 for (const mode of ["without sinks", "disabled", "recording", "throwing"]) {
-  test(`control takeover preserves the result (${mode})`, { timeout: 120_000 }, async (t) => {
-    const log = t.mock.method(DefaultLogger.prototype, "log");
+  test(`control takeover preserves the result (${mode})`, async () => {
+    const log = spyOn(DefaultLogger.prototype, "log");
     const projectId = randomUUID() as ProjectId;
     const hostId = "h1";
     const control = { role: "control", projectId, workflowBundle, activities: [unused] } as const;
-    const { connection, stop } = await run(t, [control]);
+    const { connection, stop } = await run([control]);
     const client = clientFor(connection, projectId);
     const route = buildRoute({ kind: "run", projectId, runId: "r1" });
     const input = runInput(projectId, hostId);
@@ -478,16 +470,13 @@ for (const mode of ["without sinks", "disabled", "recording", "throwing"]) {
       sessionId,
       disposition: "removed",
     }));
-    await run(t, [
+    await run([
       mode === "without sinks" ? control : { ...control, workflowBundle: sinkWorkflowBundle, sinks },
       { role: "host", projectId, hostId, activities: [teardown] },
     ]);
-    assert.deepEqual(await within("result", client.result(route)), { sessionId: "x1", disposition: "removed" });
+    expect(await within("result", client.result(route))).toStrictEqual({ sessionId: "x1", disposition: "removed" });
     const recording = mode === "recording" || mode === "throwing";
-    assert.deepEqual(seen, recording ? [`${client.namespace}:${route.workflowId}:after`] : []);
-    assert.deepEqual(
-      log.mock.calls.filter(({ arguments: [level] }) => level === "ERROR"),
-      [],
-    );
-  });
+    expect(seen).toStrictEqual(recording ? [`${client.namespace}:${route.workflowId}:after`] : []);
+    expect(log.mock.calls.filter(({ arguments: [level] }) => level === "ERROR")).toStrictEqual([]);
+  }, 120_000);
 }

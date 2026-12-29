@@ -2,8 +2,7 @@
 // simulator: retry-after-reauthorization, absence-after-observed and final-check-denial-reason. The test
 // plays the broker: it keeps the invocation rows, derives approvalValid and the final-check event, and
 // applies the effects the machines emit.
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import type { ApprovalScope, FinalCheck } from "@acharapakha/factory-contracts";
 import {
   type ApprovalEvent,
@@ -50,14 +49,14 @@ class Broker {
 
 function auth(state: AuthorizationState, event: AuthorizationEvent, broker: Broker): AuthorizationState {
   const r = authorize(state, event);
-  if (!r.ok) assert.fail(`${state.tag} refused ${event.type}`);
+  if (!r.ok) expect.unreachable(`${state.tag} refused ${event.type}`);
   broker.apply(r.value.effects);
   return r.value.state;
 }
 
 function apr(state: ApprovalState, event: ApprovalEvent): ApprovalState {
   const r = approval(state, event);
-  if (!r.ok) assert.fail(`${state.tag} refused ${event.type}: ${r.error.rejected}`);
+  if (!r.ok) expect.unreachable(`${state.tag} refused ${event.type}: ${r.error.rejected}`);
   return r.value.state;
 }
 
@@ -80,7 +79,7 @@ function check(
   broker: Broker,
   overrides: Partial<FinalCheck> = {},
 ) {
-  if (state.tag !== "rechecking") assert.fail(`final check outside rechecking: ${state.tag}`);
+  if (state.tag !== "rechecking") expect.unreachable(`final check outside rechecking: ${state.tag}`);
   const step = state.step;
   const base: FinalCheck = {
     ...(state.invocation === undefined ? {} : { approvalId: state.invocation.approvalId }),
@@ -145,20 +144,20 @@ test("retry-after-reauthorization: a reauthorized step keeps its consumed row; t
 
   let push = onApproved(pending(PUSH, broker), first, broker);
   push = dispatch(push, first, broker);
-  assert.equal(push.tag, "consumed");
+  if (push.tag !== "consumed") expect.unreachable();
   first = apr(first, { type: "step_consumed", rows: broker.rows });
-  assert.equal(first.tag, "approved", "open_pr is still unused");
+  expect(first.tag, "open_pr is still unused").toBe("approved");
 
   // The observed push is later found authoritatively absent: the consumed authorization is not reopened.
-  assert.ok(!authorize(push, { type: "dispatch_ended_without_effect", reserved: true }).ok);
-  assert.deepEqual(matchStepScope(first.scope, PUSH, broker.rows), { ok: false, error: "at_limit" });
+  if (authorize(push, { type: "dispatch_ended_without_effect", reserved: true }).ok) expect.unreachable();
+  expect(matchStepScope(first.scope, PUSH, broker.rows)).toStrictEqual({ ok: false, error: "at_limit" });
 
   let second = gate("apr-2", [PUSH_ENTRY]);
   const retry = dispatch(onApproved(pending(PUSH, broker), second, broker), second, broker);
-  assert.equal(retry.tag, "consumed");
+  if (retry.tag !== "consumed") expect.unreachable();
   second = apr(second, { type: "step_consumed", rows: broker.rows });
-  assert.equal(broker.state("apr-1", PUSH_ENTRY.stepScopeDigest), "consumed", "the first row stays");
-  assert.equal(broker.state("apr-2", PUSH_ENTRY.stepScopeDigest), "consumed");
+  expect(broker.state("apr-1", PUSH_ENTRY.stepScopeDigest), "the first row stays").toBe("consumed");
+  expect(broker.state("apr-2", PUSH_ENTRY.stepScopeDigest)).toBe("consumed");
 
   // A replay of push under the first approval, from an allowed authorization, is denied at its final check.
   const replay: AuthorizationState = {
@@ -169,12 +168,12 @@ test("retry-after-reauthorization: a reauthorized step keeps its consumed row; t
     invocation: { approvalId: "apr-1", stepScopeDigest: PUSH_ENTRY.stepScopeDigest },
   };
   const denied = dispatch(replay, first, broker);
-  assert.deepEqual(denied.tag === "denied" && denied.denial, { reason: "final_check_denied" });
+  expect(denied.tag === "denied" && denied.denial).toStrictEqual({ reason: "final_check_denied" });
 
   const pr = dispatch(onApproved(pending(OPEN_PR, broker), first, broker), first, broker);
-  assert.equal(pr.tag, "consumed");
+  if (pr.tag !== "consumed") expect.unreachable();
   first = apr(first, { type: "step_consumed", rows: broker.rows });
-  assert.deepEqual([first.tag, second.tag], ["consumed", "consumed"]);
+  expect([first.tag, second.tag]).toStrictEqual(["consumed", "consumed"]);
 });
 
 // Why: a dispatch that ended without an effect gives its reservation back and must pass a fresh final check;
@@ -187,11 +186,11 @@ test("absence-after-observed: a release only before observation; a consumed invo
   push = auth(push, check(push, first, broker), broker);
   broker.set("apr-1", PUSH_ENTRY.stepScopeDigest, "reserved");
   push = auth(push, { type: "dispatch_ended_without_effect", reserved: true }, broker);
-  assert.equal(push.tag, "allowed");
-  assert.equal(broker.state("apr-1", PUSH_ENTRY.stepScopeDigest), "released");
+  if (push.tag !== "allowed") expect.unreachable();
+  expect(broker.state("apr-1", PUSH_ENTRY.stepScopeDigest)).toBe("released");
   push = dispatch(push, first, broker);
-  assert.equal(push.tag, "consumed");
-  assert.equal(broker.state("apr-1", PUSH_ENTRY.stepScopeDigest), "consumed");
+  if (push.tag !== "consumed") expect.unreachable();
+  expect(broker.state("apr-1", PUSH_ENTRY.stepScopeDigest)).toBe("consumed");
   for (const type of ["dispatch_ended_without_effect", "dispatch_requested", "effect_observed"] as const) {
     const event: AuthorizationEvent =
       type === "dispatch_ended_without_effect"
@@ -199,9 +198,9 @@ test("absence-after-observed: a release only before observation; a consumed invo
         : type === "dispatch_requested"
           ? { type, evidenceRef: "unused" }
           : { type };
-    assert.ok(!authorize(push, event).ok, type);
+    if (authorize(push, event).ok) expect.unreachable(type);
   }
-  assert.equal(apr(first, { type: "step_consumed", rows: broker.rows }).tag, "consumed");
+  if (apr(first, { type: "step_consumed", rows: broker.rows }).tag !== "consumed") expect.unreachable();
 });
 
 // Why: a red CI on the merge head denies the merge as condition_unmet and keeps the approval; a revocation is
@@ -216,16 +215,16 @@ test("final-check-denial-reason: an unmet condition keeps the approval; any othe
   );
 
   const red = authorize(merge, check(merge, gateApproval, broker, { conditionsSatisfied: false }));
-  assert.ok(red.ok);
-  assert.deepEqual(red.value.state.tag === "denied" && red.value.state.denial, { reason: "condition_unmet" });
-  assert.ok(!red.value.effects.some((e) => e.kind === "void_approval"), "the approval stands");
+  if (!red.ok) expect.unreachable();
+  expect(red.value.state.tag === "denied" && red.value.state.denial).toStrictEqual({ reason: "condition_unmet" });
+  if (red.value.effects.some((e) => e.kind === "void_approval")) expect.unreachable("the approval stands");
 
   const revoked = authorize(
     merge,
     check(merge, gateApproval, broker, { conditionsSatisfied: false, revocationClear: false }),
   );
-  assert.ok(revoked.ok);
-  assert.deepEqual(revoked.value.state.tag === "denied" && revoked.value.state.denial, {
+  if (!revoked.ok) expect.unreachable();
+  expect(revoked.value.state.tag === "denied" && revoked.value.state.denial).toStrictEqual({
     reason: "final_check_denied",
   });
 
@@ -233,9 +232,9 @@ test("final-check-denial-reason: an unmet condition keeps the approval; any othe
     merge,
     check(merge, gateApproval, broker, { result: "reassessment_required", policyRevision: "policy-2" }),
   );
-  assert.ok(moved.ok);
-  assert.deepEqual(moved.value.effects, [{ kind: "void_approval", approvalId: "apr-1" }]);
+  if (!moved.ok) expect.unreachable();
+  expect(moved.value.effects).toStrictEqual([{ kind: "void_approval", approvalId: "apr-1" }]);
   gateApproval = apr(gateApproval, { type: "digest_changed" });
-  assert.equal(gateApproval.tag, "voided");
-  assert.equal(approvalValid(gateApproval, MERGE, broker.rows), false);
+  if (gateApproval.tag !== "voided") expect.unreachable();
+  expect(approvalValid(gateApproval, MERGE, broker.rows)).toBe(false);
 });

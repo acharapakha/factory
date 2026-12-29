@@ -1,16 +1,15 @@
 // Black-box tests of `scripts/check-connector.ts`, run as a user runs it.
 
-import assert from "node:assert/strict";
+import { afterAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { after, test } from "node:test";
 
 const SCRIPT = join(import.meta.dirname, "../scripts/check-connector.ts");
 const FIXTURES = join(import.meta.dirname, "fixtures");
 const temporary = mkdtempSync(join(tmpdir(), "check-connector-"));
-after(() => rmSync(temporary, { recursive: true, force: true }));
+afterAll(() => rmSync(temporary, { recursive: true, force: true }));
 
 function check(kind: string, folder: string, flags: string[] = [], variables: NodeJS.ProcessEnv = {}) {
   // Without the test runner's variable, the script's own report is plain text, as in a shell.
@@ -32,13 +31,13 @@ function connector(source?: string): string {
 
 test("a connector that passes ends with 0", () => {
   const run = check("work-source", join(FIXTURES, "connector-passing"));
-  assert.equal(run.status, 0, run.output);
+  expect(run.status, run.output).toBe(0);
 });
 
 test("a fault ends with 1 and names its case", () => {
   const run = check("work-source", join(FIXTURES, "connector-faulty"));
-  assert.equal(run.status, 1, run.output);
-  assert.match(run.output, /✖ .*listQueue gives/);
+  expect(run.status, run.output).toBe(1);
+  expect(run.output).toMatch(/✖ .*listQueue gives/);
 });
 
 test("a work-source without a plain connector export is refused before the suite", () => {
@@ -51,9 +50,8 @@ test("a work-source without a plain connector export is refused before the suite
   ]) {
     writeFileSync(join(folder, "index.ts"), entry);
     const run = check("work-source", folder);
-    assert.equal(run.status, 1, run.output);
-    assert.equal(
-      run.output,
+    expect(run.status, run.output).toBe(1);
+    expect(run.output).toBe(
       `${join(folder, "index.ts")} must export a plain object \`connector\` with id, title and open.\n`,
     );
   }
@@ -65,8 +63,8 @@ test("a work-source with a different connector id is refused before the suite", 
   const file = join(folder, "index.ts");
   writeFileSync(file, "export const connector = { id: 'another-tracker', title: 'Tracker', open() {} };");
   const run = check("work-source", folder);
-  assert.equal(run.status, 1, run.output);
-  assert.equal(run.output, `${file} must use the folder name as its connector id.\n`);
+  expect(run.status, run.output).toBe(1);
+  expect(run.output).toBe(`${file} must use the folder name as its connector id.\n`);
 });
 
 test("a worker runtime is checked against its own suite", () => {
@@ -76,27 +74,27 @@ test("a worker runtime is checked against its own suite", () => {
   );
   rmSync(join(folder, "index.ts"));
   const run = check("worker-runtime", folder);
-  assert.equal(run.status, 0, run.output);
+  expect(run.status, run.output).toBe(0);
 });
 
 test("an unknown kind is refused with the known ones", () => {
   const run = check("code-host", join(FIXTURES, "connector-passing"));
-  assert.equal(run.status, 1);
-  assert.match(run.output, /known kinds are: work-source, worker-runtime\./);
+  expect(run.status).toBe(1);
+  expect(run.output).toMatch(/known kinds are: work-source, worker-runtime\./);
 });
 
 test("a missing or unloadable conformance.ts is one sentence", () => {
   const missing = check("work-source", connector());
-  assert.equal(missing.status, 1);
-  assert.match(missing.output, /^There is no conformance\.ts in .*\.\n$/);
+  expect(missing.status).toBe(1);
+  expect(missing.output).toMatch(/^There is no conformance\.ts in .*\.\n$/);
 
   const unloadable = check("work-source", connector('import "left-pad";\n'));
-  assert.equal(unloadable.status, 1);
-  assert.match(unloadable.output, /^Could not load .*: Cannot find package 'left-pad' imported from .*\n$/);
+  expect(unloadable.status).toBe(1);
+  expect(unloadable.output).toMatch(/^Could not load .*: Cannot find package 'left-pad' imported from .*\n$/);
 
   const lines = check("work-source", connector('throw new Error("first line\\n  second line");\n'));
-  assert.equal(lines.status, 1);
-  assert.match(lines.output, /^Could not load .*: first line second line\n$/);
+  expect(lines.status).toBe(1);
+  expect(lines.output).toMatch(/^Could not load .*: first line second line\n$/);
 });
 
 test("a connector can't read another file, not even through a link", () => {
@@ -106,13 +104,13 @@ test("a connector can't read another file, not even through a link", () => {
     `import { readFileSync } from "node:fs";\nreadFileSync(${JSON.stringify(other)});\nexport const open = () => {};\n`,
   );
   const read = check("work-source", reader);
-  assert.equal(read.status, 1);
-  assert.match(read.output, /Could not load .*restricted/);
+  expect(read.status).toBe(1);
+  expect(read.output).toMatch(/Could not load .*restricted/);
 
   symlinkSync(other, join(reader, "link"));
   const linked = check("work-source", reader);
-  assert.equal(linked.status, 1);
-  assert.match(linked.output, /link is a symbolic link/);
+  expect(linked.status).toBe(1);
+  expect(linked.output).toMatch(/link is a symbolic link/);
 });
 
 test("a caller's own --permission doesn't stand in for the locked process", () => {
@@ -125,11 +123,11 @@ test("a caller's own --permission doesn't stand in for the locked process", () =
   const variable = { CALLER_VARIABLE: "not for the connector" };
 
   const run = check("work-source", reader, [...flags, "--allow-child-process"], variable);
-  assert.equal(run.status, 0, run.output);
+  expect(run.status, run.output).toBe(0);
 
   const forbidden = check("work-source", reader, flags, variable);
-  assert.equal(forbidden.status, 1, forbidden.output);
-  assert.match(forbidden.output, /^Node's permissions don't let this script start its locked process\.\n$/);
+  expect(forbidden.status, forbidden.output).toBe(1);
+  expect(forbidden.output).toMatch(/^Node's permissions don't let this script start its locked process\.\n$/);
 });
 
 test("a folder whose path holds a * is refused", () => {
@@ -138,8 +136,8 @@ test("a folder whose path holds a * is refused", () => {
   writeFileSync(join(folder, "conformance.ts"), "export const open = () => {};\n");
 
   const run = check("work-source", folder);
-  assert.equal(run.status, 1, run.output);
-  assert.match(run.output, /^.*any\* can't be locked: .*\.\n$/);
+  expect(run.status, run.output).toBe(1);
+  expect(run.output).toMatch(/^.*any\* can't be locked: .*\.\n$/);
 });
 
 test("a connector with a package in its own node_modules is refused", () => {
@@ -149,6 +147,6 @@ test("a connector with a package in its own node_modules is refused", () => {
   writeFileSync(join(installed, "index.js"), "");
 
   const run = check("work-source", folder);
-  assert.equal(run.status, 1, run.output);
-  assert.match(run.output, /^.*node_modules can't be there: .*\.\n$/);
+  expect(run.status, run.output).toBe(1);
+  expect(run.output).toMatch(/^.*node_modules can't be there: .*\.\n$/);
 });

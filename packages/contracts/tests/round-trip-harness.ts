@@ -2,7 +2,7 @@
 // Builds real OpenAPI 3.1, AsyncAPI 3.0.0, MCP catalogue and standalone validator artifacts
 // from fixtures/shared/SharedFixture.schema.yaml and serves them over HTTP, MCP (streamable HTTP) and SSE.
 
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -92,21 +92,21 @@ export async function withMcpClient<T>(url: string, name: string, fn: (client: C
 function at(root: JsonObject, ...path: readonly string[]): JsonObject {
   let cur: Json | undefined = root;
   for (const key of path) {
-    assert.ok(isObject(cur) && key in cur, `missing ${path.join(".")} at ${key}`);
+    if (!(isObject(cur) && key in cur)) expect.unreachable(`missing ${path.join(".")} at ${key}`);
     cur = cur[key];
   }
-  assert.ok(isObject(cur), `${path.join(".")} must be a JSON object`);
+  if (!isObject(cur)) expect.unreachable(`${path.join(".")} must be a JSON object`);
   return cur;
 }
 
 function refAt(root: JsonObject, ...path: readonly string[]): string {
   const node = at(root, ...path);
-  assert.ok(typeof node.$ref === "string", `missing $ref at ${path.join(".")}`);
+  if (!(typeof node.$ref === "string")) expect.unreachable(`missing $ref at ${path.join(".")}`);
   return node.$ref;
 }
 
 function resolvePointer(root: JsonObject, pointer: string): JsonObject {
-  assert.ok(pointer.startsWith("#/"), `expected local JSON pointer, got ${pointer}`);
+  if (!pointer.startsWith("#/")) expect.unreachable(`expected local JSON pointer, got ${pointer}`);
   return at(
     root,
     ...pointer
@@ -119,10 +119,10 @@ function resolvePointer(root: JsonObject, pointer: string): JsonObject {
 function standaloneMcpSchema(published: ReturnType<typeof expand>, rootId: string): JsonSchemaType {
   const bundled = bundle(closure(published, [rootId]));
   const parsed = parseId(rootId);
-  assert.ok(parsed !== undefined, `invalid schema ID ${rootId}`);
+  if (!(parsed !== undefined)) expect.unreachable(`invalid schema ID ${rootId}`);
   const rootKey = `${parsed.name}_v${parsed.major}`;
   const root = bundled[rootKey];
-  assert.ok(root !== undefined, `missing bundled root ${rootKey}`);
+  if (!(root !== undefined)) expect.unreachable(`missing bundled root ${rootKey}`);
   const rewrite = (node: JsonObject): JsonObject =>
     mapSchema(node, (n) =>
       typeof n.$ref === "string" && n.$ref.startsWith("#/components/schemas/")
@@ -243,15 +243,15 @@ export async function startRoundTripHarness(): Promise<RoundTripHarness> {
     // 2. Run standalone generator (which runs profile lint) and all three document builders.
     await writeGenerated(dir);
     const { schemas } = lintedSchemas(dir);
-    assert.ok(schemas !== undefined, "lintedSchemas must succeed");
+    if (!(schemas !== undefined)) expect.unreachable("lintedSchemas must succeed");
     const published = expand(schemas);
     const standalone = await loadEmittedValidator(dir, SHARED_ID);
 
     const buildDoc = (builder: typeof HTTP_DOCUMENTS, file: string): JsonObject => {
       const built = builder.build(dir);
-      assert.deepEqual(built.findings, [], `${file} build findings: ${JSON.stringify(built.findings)}`);
+      expect(built.findings, `${file} build findings: ${JSON.stringify(built.findings)}`).toStrictEqual([]);
       const parsed: unknown = JSON.parse(built.documents.get(file) ?? "");
-      assert.ok(isJson(parsed) && isObject(parsed), `${file} must be a JSON object`);
+      if (!(isJson(parsed) && isObject(parsed))) expect.unreachable(`${file} must be a JSON object`);
       return parsed;
     };
     const openApiDoc = buildDoc(HTTP_DOCUMENTS, "documents/openapi.public.v1.json");
@@ -272,7 +272,7 @@ export async function startRoundTripHarness(): Promise<RoundTripHarness> {
       at(openApiDoc, ...path);
       const pointer = `#/${path.map((k) => k.replaceAll("~", "~0").replaceAll("/", "~1")).join("/")}`;
       const fn = openApiAjv.getSchema(`urn:factory:doc:openapi${pointer}`);
-      assert.ok(fn !== undefined, `OpenAPI ${pointer} validator must compile`);
+      if (!(fn !== undefined)) expect.unreachable(`OpenAPI ${pointer} validator must compile`);
       return (value) => Boolean(fn(value));
     };
     const badStatus = String(HTTP_STATUS.invalid_request);
@@ -286,26 +286,27 @@ export async function startRoundTripHarness(): Promise<RoundTripHarness> {
     asyncApiAjv.addSchema({ $id: "urn:factory:doc:asyncapi", components: asyncApiDoc.components });
     const streamOp = at(asyncApiDoc, "operations", "streamProjectEvents");
     const streamChannel = resolvePointer(asyncApiDoc, refAt(streamOp, "channel"));
-    assert.ok(typeof streamChannel.address === "string", "streamProjectEvents channel must have an address");
+    if (!(typeof streamChannel.address === "string"))
+      expect.unreachable("streamProjectEvents channel must have an address");
     const ssePath = streamChannel.address.replace("{projectId}", "proj-1");
-    assert.ok(
-      ssePath.startsWith("/") && !ssePath.includes("{"),
-      `streamProjectEvents channel address must be a project path: ${streamChannel.address}`,
-    );
-    assert.ok(Array.isArray(streamOp.messages) && streamOp.messages.length > 0, "streamProjectEvents needs messages");
+    if (!(ssePath.startsWith("/") && !ssePath.includes("{")))
+      expect.unreachable(`streamProjectEvents channel address must be a project path: ${streamChannel.address}`);
+    if (!(Array.isArray(streamOp.messages) && streamOp.messages.length > 0))
+      expect.unreachable("streamProjectEvents needs messages");
     const eventMsg = streamOp.messages
       .map((entry) => {
-        assert.ok(isObject(entry) && typeof entry.$ref === "string", "operation message must be a $ref");
+        if (!(isObject(entry) && typeof entry.$ref === "string"))
+          expect.unreachable("operation message must be a $ref");
         const chanMsg = resolvePointer(asyncApiDoc, entry.$ref);
         return typeof chanMsg.$ref === "string" ? resolvePointer(asyncApiDoc, chanMsg.$ref) : chanMsg;
       })
       .find((msg) => msg.name === EVENT_TYPE);
-    assert.ok(eventMsg !== undefined, `streamProjectEvents must include ${EVENT_TYPE}`);
+    if (!(eventMsg !== undefined)) expect.unreachable(`streamProjectEvents must include ${EVENT_TYPE}`);
     const eventPayloadRef = refAt(eventMsg, "payload");
     const dataRef = refAt(resolvePointer(asyncApiDoc, eventPayloadRef), "schema", "properties", "data");
     const compileAsync = (pointer: string) => {
       const fn = asyncApiAjv.getSchema(`urn:factory:doc:asyncapi${pointer}`);
-      assert.ok(fn !== undefined, `AsyncAPI ${pointer} validator must compile`);
+      if (!(fn !== undefined)) expect.unreachable(`AsyncAPI ${pointer} validator must compile`);
       return fn;
     };
     const asyncApiEventFn = compileAsync(`${eventPayloadRef}/schema`);
@@ -314,12 +315,13 @@ export async function startRoundTripHarness(): Promise<RoundTripHarness> {
     const asyncApiDraft07: SchemaValidator = (value) => Boolean(asyncApiSharedFn(value));
 
     // 4. Verify the single MCP catalogue entry and register it directly using the loaded validator.
-    assert.ok(Array.isArray(mcpCatalogue.tools) && mcpCatalogue.tools.length === 1, "MCP catalogue must list one tool");
+    if (!(Array.isArray(mcpCatalogue.tools) && mcpCatalogue.tools.length === 1))
+      expect.unreachable("MCP catalogue must list one tool");
     const toolEntry = mcpCatalogue.tools[0];
-    assert.ok(isObject(toolEntry), "MCP catalogue entry must be an object");
-    assert.equal(toolEntry.name, "echo_shared_fixture");
-    assert.equal(toolEntry.inputSchemaId, SHARED_ID);
-    assert.equal(toolEntry.outputSchemaId, SHARED_ID);
+    if (!isObject(toolEntry)) expect.unreachable("MCP catalogue entry must be an object");
+    if (toolEntry.name !== "echo_shared_fixture") expect.unreachable();
+    if (toolEntry.inputSchemaId !== SHARED_ID) expect.unreachable();
+    if (toolEntry.outputSchemaId !== SHARED_ID) expect.unreachable();
     const mcpSchema = fromJsonSchema<Record<string, JsonValue>>(standaloneMcpSchema(published, SHARED_ID), {
       getValidator:
         <T>() =>
@@ -410,14 +412,14 @@ export async function startRoundTripHarness(): Promise<RoundTripHarness> {
     });
 
     const addr = server.address();
-    assert.ok(addr !== null && typeof addr === "object", "server must be listening on a TCP port");
+    if (!(addr !== null && typeof addr === "object")) expect.unreachable("server must be listening on a TCP port");
     baseUrl = `http://127.0.0.1:${addr.port}`;
     const mcpUrl = `${baseUrl}/mcp`;
 
     // 6. Fetch the actual MCP inputSchema over the wire via tools/list and compile it in validatorAjv.
     const mcpListed = await withMcpClient(mcpUrl, "round-trip-introspect", async (client) => {
       const tool = (await client.listTools()).tools.find((t) => t.name === "echo_shared_fixture");
-      assert.ok(tool !== undefined, "MCP tools/list must return echo_shared_fixture");
+      if (!(tool !== undefined)) expect.unreachable("MCP tools/list must return echo_shared_fixture");
       const compiled = validatorAjv([], { formats }).compile(tool.inputSchema);
       return (value: unknown) => Boolean(compiled(value));
     });

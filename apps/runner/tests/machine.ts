@@ -1,10 +1,9 @@
 // A private machine for the runner: folders, key, account address, scanner and a stand-in for the Claude program.
-import assert from "node:assert/strict";
+import { expect, onTestFinished } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { WORKSPACE_TOOL_NAMES } from "@acharapakha/factory-features/session/activities/host";
 import { type HostQuestions, serveHostQuestions } from "@acharapakha/factory-features/session/api";
@@ -75,12 +74,14 @@ if (!args.includes("--append-system-prompt-file")) {
   return path;
 }
 
-export function machine(
-  t: TestContext,
-  { says = '"finished"', leaks = [] as readonly string[], version = "2.1.356", research = false } = {},
-) {
+export function machine({
+  says = '"finished"',
+  leaks = [] as readonly string[],
+  version = "2.1.356",
+  research = false,
+} = {}) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "runner-")));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
   const data = join(home, "data");
   for (const path of [data, join(data, "artifacts"), join(data, "sources"), join(data, "sources", PROJECT)])
     mkdirSync(path, { mode: 0o700 });
@@ -113,13 +114,12 @@ export function machine(
 }
 
 export async function runnerAnswers(
-  t: TestContext,
   projects: string[],
   open: (id: string) => boolean,
   checked: NonNullable<HostQuestions["checked"]>,
   observations: Pick<HostQuestions, "activity" | "timing"> = {},
 ) {
-  const unasked = async () => assert.fail("not asked at a start");
+  const unasked = async () => expect.unreachable("not asked at a start");
   const questions: HostQuestions = {
     ...observations,
     checked,
@@ -133,6 +133,6 @@ export async function runnerAnswers(
     open: async ({ projectId }) => open(projectId),
   };
   const server = await serveHostQuestions(new Map(projects.map((id) => [id, questions])), KEY);
-  t.after(() => server.close());
+  onTestFinished(() => server.close());
   return server.url;
 }

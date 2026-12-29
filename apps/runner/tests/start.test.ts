@@ -1,9 +1,8 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -20,21 +19,21 @@ function start(env: Readonly<Record<string, string>>) {
     encoding: "utf8",
     timeout: 60_000,
   });
-  assert.deepEqual([status, stdout], [1, ""], stderr);
-  assert.ok(!stderr.includes(ACCOUNT) && !stderr.includes(KEY));
+  expect([status, stdout], stderr).toStrictEqual([1, ""]);
+  if (!(!stderr.includes(ACCOUNT) && !stderr.includes(KEY))) expect.unreachable();
   return stderr;
 }
 
-test("the runner reads the program before it connects", (t) => {
-  const { env } = machine(t);
+test("the runner reads the program before it connects", () => {
+  const { env } = machine();
   const output = start({ ...env, FACTORY_PROJECTS: `${PROJECT},${second}` });
-  assert.match(output, /Runner stopped: .*(connect|transport)/i);
+  expect(output).toMatch(/Runner stopped: .*(connect|transport)/i);
 });
 
 // A missing program must leave the other program available. Reaching the closed Temporal port proves it did.
 for (const missing of ["claude", "codex", "agy"])
-  test(`the runner still connects when only ${missing} is missing`, (t) => {
-    const { env, home } = machine(t);
+  test(`the runner still connects when only ${missing} is missing`, () => {
+    const { env, home } = machine();
     const address = "worker@example.invalid";
     writeFileSync(join(home, "account"), `claude: ${address}\ncodex: ${address}\nagy: ${address}\n`);
     const program = join(home, "codex");
@@ -63,17 +62,17 @@ for (const missing of ["claude", "codex", "agy"])
       [agy ? "FACTORY_AGY_PROGRAM" : "FACTORY_CODEX_PROGRAM"]: program,
       FACTORY_PROFILES: JSON.stringify({ ...MAIN, second: { ...other, effort: "low", modelClass: "review" } }),
     });
-    assert.match(output, /Runner stopped: .*(connect|transport)/i);
-    assert.ok(output.includes(`(${missing}) is unavailable`), output);
-    assert.ok(output.includes(`${missing} --version`), output);
+    expect(output).toMatch(/Runner stopped: .*(connect|transport)/i);
+    if (!output.includes(`(${missing}) is unavailable`)) expect.unreachable(output);
+    if (!output.includes(`${missing} --version`)) expect.unreachable(output);
   });
 
-test("the runner still connects when no connector knows one profile's provider", (t) => {
-  const { env } = machine(t);
+test("the runner still connects when no connector knows one profile's provider", () => {
+  const { env } = machine();
   const second = { provider: "other", model: "test", effort: "low", modelClass: "review" };
   const output = start({ ...env, FACTORY_PROFILES: JSON.stringify({ ...MAIN, second }) });
-  assert.match(output, /Runner stopped: .*(connect|transport)/i);
-  assert.ok(output.includes("Profile second (other) is unavailable"), output);
+  expect(output).toMatch(/Runner stopped: .*(connect|transport)/i);
+  if (!output.includes("Profile second (other) is unavailable")) expect.unreachable(output);
 });
 
 // Why: a session's own listener and a worker that can't stop outlive a failure. The start would wait for this program.
@@ -85,20 +84,19 @@ test("a runner that failed ends, though something is still open", () => {
     encoding: "utf8",
     timeout: 10_000,
   });
-  assert.equal(status, 1, stderr);
-  assert.match(stderr, /^Runner stopped: /);
+  expect(status, stderr).toBe(1);
+  expect(stderr).toMatch(/^Runner stopped: /);
 });
 
 /** An API that receives checks and knows whether work is open. The runner runs beside it, because it has to answer meanwhile. */
 async function startBeside(
-  t: TestContext,
   open: (id: string) => boolean,
   made: Parameters<typeof machine>[1],
   projects = [PROJECT],
   broken = false,
   separate = false,
 ) {
-  const { env, data } = machine(t, made);
+  const { env, data } = machine(made);
   if (broken) {
     for (const id of projects) {
       const root = join(data, id, "host");
@@ -107,7 +105,7 @@ async function startBeside(
     }
   }
   const reports: string[] = [];
-  const url = await runnerAnswers(t, projects, open, async ({ projectId, passed }) => {
+  const url = await runnerAnswers(projects, open, async ({ projectId, passed }) => {
     reports.push(`${projectId}=${passed.length}`);
     return true;
   });
@@ -129,29 +127,30 @@ async function startBeside(
 }
 
 // A restarted runner must withdraw the previous pass before checking a possibly different program.
-test("a failed connection or missing version clears all projects before and after the start", async (t) => {
-  const good = await startBeside(t, () => false, {});
-  assert.deepEqual(good.reports, [`${PROJECT}=0`, `${PROJECT}=0`]);
-  const failed = await startBeside(t, () => true, { version: "none" }, [PROJECT, second]);
-  assert.deepEqual(failed.reports.sort(), [`${PROJECT}=0`, `${PROJECT}=0`, `${second}=0`, `${second}=0`]);
+test("a failed connection or missing version clears all projects before and after the start", async () => {
+  const good = await startBeside(() => false, {});
+  expect(good.reports).toStrictEqual([`${PROJECT}=0`, `${PROJECT}=0`]);
+  const failed = await startBeside(() => true, { version: "none" }, [PROJECT, second]);
+  expect(failed.reports.sort()).toStrictEqual([`${PROJECT}=0`, `${PROJECT}=0`, `${second}=0`, `${second}=0`]);
 });
 
 // Why: Claude updates itself. If the runner then took the API down, nobody could see or cancel the
 // open ticket. Exit code 75 tells the start to go on without the runner. Without open work nothing is lost by stopping.
-test("with open work a runner without a usable program sits out and says why", async (t) => {
+test("with open work a runner without a usable program sits out and says why", async () => {
   const made = { version: "none" };
-  const { code, last } = await startBeside(t, () => true, made);
-  assert.equal(code, 75, last);
-  assert.match(last, /^Runner stopped: .*No configured profile.*No agent runs.*open ticket/);
-  assert.ok(last.includes("claude --version"), last);
+  const { code, last } = await startBeside(() => true, made);
+  expect(code, last).toBe(75);
+  expect(last).toMatch(/^Runner stopped: .*No configured profile.*No agent runs.*open ticket/);
+  if (!last.includes("claude --version")) expect.unreachable(last);
   // The last line is what the owner sees of a start that ended, so there it must say what to do, too.
-  const closed = await startBeside(t, () => false, made);
-  assert.equal(closed.code, 1, closed.last);
-  assert.ok(closed.last.includes("claude --version") && !closed.last.includes("open ticket"), closed.last);
+  const closed = await startBeside(() => false, made);
+  expect(closed.code, closed.last).toBe(1);
+  if (!(closed.last.includes("claude --version") && !closed.last.includes("open ticket")))
+    expect.unreachable(closed.last);
 });
 
 // Why: the login is shared. A ticket in either project must keep the board available.
-test("an unavailable program counts every project, including one that cannot answer", async (t) => {
+test("an unavailable program counts every project, including one that cannot answer", async () => {
   const made = { version: "none" };
   for (const projects of [
     [PROJECT, second],
@@ -159,7 +158,6 @@ test("an unavailable program counts every project, including one that cannot ans
   ]) {
     const asked = new Set<string>();
     const result = await startBeside(
-      t,
       (id) => {
         asked.add(id);
         return id === second;
@@ -167,68 +165,68 @@ test("an unavailable program counts every project, including one that cannot ans
       made,
       projects,
     );
-    assert.equal(result.code, 75, result.last);
-    assert.deepEqual(asked, new Set(projects));
-    assert.match(result.last, /cancel the open ticket/);
+    expect(result.code, result.last).toBe(75);
+    expect(asked).toStrictEqual(new Set(projects));
+    expect(result.last).toMatch(/cancel the open ticket/);
   }
-  const unknown = await startBeside(t, (id) => id === second && assert.fail("busy"), made, [PROJECT, second]);
-  assert.equal(unknown.code, 75, unknown.last);
-  assert.match(unknown.last, /could not be found out/);
-  assert.equal((await startBeside(t, () => false, made, [PROJECT, second])).code, 1);
+  const unknown = await startBeside((id) => id === second && expect.unreachable("busy"), made, [PROJECT, second]);
+  expect(unknown.code, unknown.last).toBe(75);
+  expect(unknown.last).toMatch(/could not be found out/);
+  if ((await startBeside(() => false, made, [PROJECT, second])).code !== 1) expect.unreachable();
 });
 
 // Why: an empty runner cannot take work, but the owner may still need to cancel a ticket.
-test("when no host recovers the runner stops and leaves the board up for open work", async (t) => {
+test("when no host recovers the runner stops and leaves the board up for open work", async () => {
   for (const open of [true, false]) {
-    const result = await startBeside(t, (id) => open && id === second, {}, [PROJECT, second], true);
-    assert.equal(result.code, open ? 75 : 1, result.last);
-    assert.match(result.last, /stop the factory and start it again/i);
+    const result = await startBeside((id) => open && id === second, {}, [PROJECT, second], true);
+    expect(result.code, result.last).toBe(open ? 75 : 1);
+    expect(result.last).toMatch(/stop the factory and start it again/i);
   }
 });
 
 // Why: one lost answer must not take the API away from an open ticket, and no answer is not the same as "none is open".
-test("without an answer the runner asks again, and then doesn't claim that nothing is open", async (t) => {
+test("without an answer the runner asks again, and then doesn't claim that nothing is open", async () => {
   let asked = 0;
-  const once = await startBeside(t, () => ++asked > 1 || assert.fail("busy"), { version: "none" });
-  assert.equal(once.code, 75, once.last);
-  assert.match(once.last, /cancel the open ticket/);
-  const never = await startBeside(t, () => assert.fail("busy"), { version: "none" });
-  assert.equal(never.code, 75, never.last);
-  assert.match(never.last, /No configured profile.*could not be found out whether a ticket is open/);
+  const once = await startBeside(() => ++asked > 1 || expect.unreachable("busy"), { version: "none" });
+  expect(once.code, once.last).toBe(75);
+  expect(once.last).toMatch(/cancel the open ticket/);
+  const never = await startBeside(() => expect.unreachable("busy"), { version: "none" });
+  expect(never.code, never.last).toBe(75);
+  expect(never.last).toMatch(/No configured profile.*could not be found out whether a ticket is open/);
 });
 
 // Why: without the address or the key the host could not find them in an output, or could not ask for the live run.
-test("a missing or readable key stops the start and names its place", (t) => {
-  const { env, home } = machine(t);
+test("a missing or readable key stops the start and names its place", () => {
+  const { env, home } = machine();
   const path = join(home, "key");
   writeFileSync(path, "short");
-  assert.match(start(env), /at least 8 bytes/);
+  expect(start(env)).toMatch(/at least 8 bytes/);
   chmodSync(path, 0o644);
-  assert.ok(start(env).includes(`chmod 600 '${path}'`));
+  if (!start(env).includes(`chmod 600 '${path}'`)) expect.unreachable();
   rmSync(path);
-  assert.ok(start(env).includes(`(${path})`));
+  if (!start(env).includes(`(${path})`)) expect.unreachable();
 });
 
 // Why: each forgotten setting must be named at the start, not in the middle of the first run.
-test("every setting of the host is required, and a repeated project is refused", (t) => {
-  const { env } = machine(t);
+test("every setting of the host is required, and a repeated project is refused", () => {
+  const { env } = machine();
   for (const name of Object.keys(env).filter((key) => key.startsWith("FACTORY_") && key !== "FACTORY_CLAUDE_PROGRAM")) {
     const { [name]: _, ...others } = env;
     const missing = name === "FACTORY_TEST_STAND_INS" ? "FACTORY_CLAUDE_PROGRAM" : name;
-    assert.ok(start({ ...others, PATH: "/usr/bin:/bin" }).includes(missing), name);
+    if (!start({ ...others, PATH: "/usr/bin:/bin" }).includes(missing)) expect.unreachable(name);
   }
-  assert.match(start({ ...env, FACTORY_TEST_STAND_INS: "1" }), /Unset FACTORY_CLAUDE_PROGRAM/);
-  assert.match(start({ ...env, FACTORY_ALLOWED_HOSTS: "example.invalid" }), /FACTORY_PROXY_ID_FILE/);
+  expect(start({ ...env, FACTORY_TEST_STAND_INS: "1" })).toMatch(/Unset FACTORY_CLAUDE_PROGRAM/);
+  expect(start({ ...env, FACTORY_ALLOWED_HOSTS: "example.invalid" })).toMatch(/FACTORY_PROXY_ID_FILE/);
   // A run of an earlier start may still be connected to the proxy, so the proxy counts without any host now, too.
   const proxy = { FACTORY_PROXY_ID_FILE: "/nonexistent/proxy.id", FACTORY_PROXY_SETTINGS: "/nonexistent/settings" };
-  assert.match(start({ ...env, ...proxy }), /proxy's container is not known/);
-  assert.match(start({ ...env, FACTORY_SANDBOX_IMAGE: "sandbox-base:local" }), /by digest/);
-  assert.match(start({ ...env, FACTORY_PROJECTS: `${PROJECT}, ${PROJECT}` }), /more than once/);
+  expect(start({ ...env, ...proxy })).toMatch(/proxy's container is not known/);
+  expect(start({ ...env, FACTORY_SANDBOX_IMAGE: "sandbox-base:local" })).toMatch(/by digest/);
+  expect(start({ ...env, FACTORY_PROJECTS: `${PROJECT}, ${PROJECT}` })).toMatch(/more than once/);
 });
 
 // Why: a malformed profile must stop startup without showing its contents or falling back to the primary model.
-test("the runner refuses malformed extra profiles and requires the configured program", (t) => {
-  const { env } = machine(t);
+test("the runner refuses malformed extra profiles and requires the configured program", () => {
+  const { env } = machine();
   const profile = { provider: "codex", model: "test", effort: "low", modelClass: "review" };
   for (const value of [
     "canary",
@@ -240,7 +238,7 @@ test("the runner refuses malformed extra profiles and requires the configured pr
     JSON.stringify({ second: { ...profile, model: "a b" } }),
     JSON.stringify({ second: { ...profile, token: "canary" } }),
   ]) {
-    assert.equal(start({ ...env, FACTORY_PROFILES: value }), "Runner stopped: Invalid FACTORY_PROFILES\n");
+    expect(start({ ...env, FACTORY_PROFILES: value })).toBe("Runner stopped: Invalid FACTORY_PROFILES\n");
   }
   for (const [provider, name] of [
     ["codex", "FACTORY_CODEX_PROGRAM"],
@@ -249,16 +247,16 @@ test("the runner refuses malformed extra profiles and requires the configured pr
     // Without a Claude profile the runner needs no Claude.
     const { FACTORY_CLAUDE_PROGRAM: _, FACTORY_TEST_STAND_INS: __, ...without } = env;
     const alone = { ...without, PATH: "", FACTORY_PROFILES: JSON.stringify({ first: { ...profile, provider } }) };
-    assert.match(start(alone), new RegExp(`Set ${name}`));
+    expect(start(alone)).toMatch(new RegExp(`Set ${name}`));
     const both = { ...env, FACTORY_PROFILES: JSON.stringify({ ...MAIN, second: { ...profile, provider } }) };
-    assert.match(start(both), new RegExp(`Set ${name}`));
-    assert.match(start({ ...both, [name]: "relative" }), /must be an absolute path/);
+    expect(start(both)).toMatch(new RegExp(`Set ${name}`));
+    expect(start({ ...both, [name]: "relative" })).toMatch(/must be an absolute path/);
   }
 });
 
 // The first version question precedes the connection. Even a runner that can't handle a signal must end it.
-test("killing the runner ends a stuck version question", async (t) => {
-  const { env, home } = machine(t, { leaks: ["versionHangs"] });
+test("killing the runner ends a stuck version question", async () => {
+  const { env, home } = machine({ leaks: ["versionHangs"] });
   const path = join(home, "control.json.children");
   const runner = spawn(process.execPath, ["src/main.ts"], {
     cwd: new URL("../", import.meta.url),
@@ -279,12 +277,12 @@ test("killing the runner ends a stuck version question", async (t) => {
     const start = Date.now();
     while (!pid() && runner.exitCode === null && Date.now() - start < 10_000) await delay(10);
     const id = pid();
-    assert.ok(id > 1 && alive(id));
+    if (!(id > 1 && alive(id))) expect.unreachable();
     runner.kill("SIGKILL");
-    assert.deepEqual(await exit, [null, "SIGKILL"]);
+    expect(await exit).toStrictEqual([null, "SIGKILL"]);
     const killed = Date.now();
     while (alive(id) && Date.now() - killed < 5_000) await delay(10);
-    assert.ok(!alive(id), "version question stayed");
+    if (alive(id)) expect.unreachable("version question stayed");
   } finally {
     runner.kill("SIGKILL");
     await exit;
@@ -293,8 +291,8 @@ test("killing the runner ends a stuck version question", async (t) => {
   }
 });
 
-test("the runner validates separate project hosts", (t) => {
-  const { env } = machine(t);
+test("the runner validates separate project hosts", () => {
+  const { env } = machine();
   const { FACTORY_PROFILES: _, ...common } = env;
   const host = { profiles: MAIN, allowedHosts: [] };
   const hosts = {
@@ -314,14 +312,14 @@ test("the runner validates separate project hosts", (t) => {
     { ...hosts, [second]: { ...host, program: "untrusted" } },
     { ...hosts, [second]: { ...host, allowedHosts: ["a.example,b.example"] } },
   ])
-    assert.equal(run(invalid), "Runner stopped: Invalid FACTORY_PROJECT_HOSTS\n");
-  assert.equal(run(hosts, { FACTORY_HELPERS: "on" }), "Runner stopped: Invalid FACTORY_PROJECT_HOSTS\n");
+    expect(run(invalid)).toBe("Runner stopped: Invalid FACTORY_PROJECT_HOSTS\n");
+  expect(run(hosts, { FACTORY_HELPERS: "on" })).toBe("Runner stopped: Invalid FACTORY_PROJECT_HOSTS\n");
 });
 
-test("when every project lacks an available profile the last line explains how to fix it", async (t) => {
-  const { code, last } = await startBeside(t, () => false, { version: "none" }, [PROJECT, second], false, true);
-  assert.equal(code, 1, last);
-  assert.match(last, /Runner stopped: .*claude --version/);
+test("when every project lacks an available profile the last line explains how to fix it", async () => {
+  const { code, last } = await startBeside(() => false, { version: "none" }, [PROJECT, second], false, true);
+  expect(code, last).toBe(1);
+  expect(last).toMatch(/Runner stopped: .*claude --version/);
 });
 
 // Start the real runner with a stand-in for Temporal. The API can keep answering while the child runs.
@@ -340,12 +338,12 @@ function connected(env: Record<string, string>, scenario: string) {
   );
 }
 
-test("each session host gets the installed places and a bad count stops the runner before readiness", async (t) => {
-  const { env } = machine(t);
+test("each session host gets the installed places and a bad count stops the runner before readiness", async () => {
+  const { env } = machine();
   for (const places of ["0", "1.5", ""])
-    assert.match(start({ ...env, FACTORY_AGENT_PLACES: places }), /FACTORY_AGENT_PLACES must be a whole number/);
+    expect(start({ ...env, FACTORY_AGENT_PLACES: places })).toMatch(/FACTORY_AGENT_PLACES must be a whole number/);
   const shared = await connected({ ...env, FACTORY_AGENT_PLACES: "4" }, "places");
-  assert.match(shared.stdout, new RegExp(`Places ${PROJECT} 4\nRunner ready`));
+  expect(shared.stdout).toMatch(new RegExp(`Places ${PROJECT} 4\nRunner ready`));
   const { FACTORY_PROFILES: _, ...common } = env;
   const host = { profiles: MAIN, allowedHosts: [] };
   const separate = await connected(
@@ -357,11 +355,11 @@ test("each session host gets the installed places and a bad count stops the runn
     },
     "places",
   );
-  assert.match(separate.stdout, new RegExp(`Places ${PROJECT} 3\nPlaces ${second} 3\nRunner ready`));
+  expect(separate.stdout).toMatch(new RegExp(`Places ${PROJECT} 3\nPlaces ${second} 3\nRunner ready`));
 });
 
-test("the first withdrawal can time out before reading programs and workers still connect", async (t) => {
-  const { env, home } = machine(t);
+test("the first withdrawal can time out before reading programs and workers still connect", async () => {
+  const { env, home } = machine();
   const wrapper = join(home, "claude");
   writeFileSync(
     wrapper,
@@ -373,75 +371,74 @@ exec '${env.FACTORY_CLAUDE_PROGRAM}' "$@"
   );
   env.FACTORY_CLAUDE_PROGRAM = wrapper;
   const { stdout } = await connected(env, "initial-withdrawal");
-  assert.equal(stdout, `Runner ready for ${PROJECT} on host mac-1\n`);
+  expect(stdout).toBe(`Runner ready for ${PROJECT} on host mac-1\n`);
 });
 
-test("a signal during worker startup prevents readiness and pass reports", async (t) => {
-  const { env } = machine(t);
+test("a signal during worker startup prevents readiness and pass reports", async () => {
+  const { env } = machine();
   for (const signal of ["SIGINT", "SIGTERM"]) {
     const reports: number[] = [];
-    env.FACTORY_RUNNER_URL = await runnerAnswers(t, [PROJECT], assert.fail, async ({ passed }) => {
+    env.FACTORY_RUNNER_URL = await runnerAnswers([PROJECT], expect.unreachable, async ({ passed }) => {
       reports.push(passed.length);
       return true;
     });
     const { stdout } = await connected(env, signal);
-    assert.equal(stdout, "", signal);
-    assert.deepEqual(reports, [0, 0], signal);
+    expect(stdout, signal).toBe("");
+    expect(reports, signal).toStrictEqual([0, 0]);
   }
 });
 
-test("workers serve before confirmation and each project keeps reporting independently", async (t) => {
-  const { env } = machine(t);
+test("workers serve before confirmation and each project keeps reporting independently", async () => {
+  const { env } = machine();
   env.FACTORY_PROJECTS = `${PROJECT},${second}`;
-  env.FACTORY_RUNNER_URL = await runnerAnswers(t, [PROJECT, second], assert.fail, async () => true);
+  env.FACTORY_RUNNER_URL = await runnerAnswers([PROJECT, second], expect.unreachable, async () => true);
   const { stdout, stderr } = await connected(env, "retry");
-  assert.equal(stdout, `Runner ready for ${PROJECT}, ${second} on host mac-1\nWorkers connected\n`);
-  assert.ok(stderr.includes(`confirmed program checks for ${PROJECT}`));
-  assert.ok(stderr.includes(`Waiting for the API to confirm program checks for ${second}`));
-  assert.ok(!stderr.includes(KEY));
+  expect(stdout).toBe(`Runner ready for ${PROJECT}, ${second} on host mac-1\nWorkers connected\n`);
+  if (!stderr.includes(`confirmed program checks for ${PROJECT}`)) expect.unreachable();
+  if (!stderr.includes(`Waiting for the API to confirm program checks for ${second}`)) expect.unreachable();
+  if (stderr.includes(KEY)) expect.unreachable();
 });
 
 // A stop has to interrupt the request while the workers are still draining.
-test("a stop aborts an in-flight report and withdraws immediately", async (t) => {
-  const { env } = machine(t);
-  env.FACTORY_RUNNER_URL = await runnerAnswers(t, [PROJECT], assert.fail, async () => true);
+test("a stop aborts an in-flight report and withdraws immediately", async () => {
+  const { env } = machine();
+  env.FACTORY_RUNNER_URL = await runnerAnswers([PROJECT], expect.unreachable, async () => true);
   const { stdout, stderr } = await connected(env, "stop");
-  assert.equal(stdout, `Runner ready for ${PROJECT} on host mac-1\n`);
-  assert.equal(stderr, "");
+  expect(stdout).toBe(`Runner ready for ${PROJECT} on host mac-1\n`);
+  if (stderr !== "") expect.unreachable();
 });
 
 // Both workers answer the same activity names. Only the registered host may answer for each project.
-test("each project has its own host activities", async (t) => {
-  const { env } = machine(t);
+test("each project has its own host activities", async () => {
+  const { env } = machine();
   env.FACTORY_PROJECTS = `${PROJECT},${second}`;
   const { stdout } = await connected(env, "poll");
-  assert.equal(stdout, `Runner ready for ${PROJECT}, ${second} on host mac-1\n`);
+  expect(stdout).toBe(`Runner ready for ${PROJECT}, ${second} on host mac-1\n`);
 });
 
-test("only the host that could not recover is left out of the runner", async (t) => {
-  const { env, data } = machine(t);
+test("only the host that could not recover is left out of the runner", async () => {
+  const { env, data } = machine();
   const root = join(data, PROJECT, "host");
   mkdirSync(root, { recursive: true, mode: 0o700 });
   writeFileSync(join(root, "active.json"), "{");
   env.FACTORY_PROJECTS = `${PROJECT},${second}`;
   const { stdout, stderr } = await connected(env, "skipped");
-  assert.equal(stdout, `Runner ready for ${second} on host mac-1\n`);
-  assert.match(
-    stderr.split("\n").find((line) => line.includes(`skipped project ${PROJECT}`)) ?? "",
+  expect(stdout).toBe(`Runner ready for ${second} on host mac-1\n`);
+  expect(stderr.split("\n").find((line) => line.includes(`skipped project ${PROJECT}`)) ?? "").toMatch(
     /stop the factory and start it again/i,
   );
 });
 
 // Why: another project's API can accept the same attempt numbers. Its acknowledgement would erase our checkpoint.
-test("old usage stays pending when only the other project answers for the same run", { timeout: 60_000 }, async (t) => {
-  const { env, data } = machine(t);
+test("old usage stays pending when only the other project answers for the same run", async () => {
+  const { env, data } = machine();
   const folder = join(data, PROJECT, "host", "usage", "pending", "mac-1");
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const file = join(folder, `journal-${"1".repeat(64)}.json`);
   const attempt = { runId: "shared", generation: 1, turn: 1 };
   writeFileSync(file, JSON.stringify({ ...attempt, newInputTokens: 1, cachedInputTokens: 2, outputTokens: 3 }));
   let credited = false;
-  const unasked = async () => assert.fail("not asked at a start");
+  const unasked = async () => expect.unreachable("not asked at a start");
   const other: HostQuestions = {
     binding: unasked,
     original: unasked,
@@ -451,16 +448,16 @@ test("old usage stays pending when only the other project answers for the same r
     open: unasked,
     ended: async () => [],
     used: async ({ runId, generation, turn, outputTokens }) => {
-      assert.deepEqual({ runId, generation, turn }, attempt);
+      expect<unknown>({ runId, generation, turn }).toStrictEqual(attempt);
       credited = true;
-      assert.equal(outputTokens, 3);
+      if (outputTokens !== 3) expect.unreachable();
       return true;
     },
   };
   const api = await serveHostQuestions(new Map([[second, other]]), KEY);
-  t.after(() => api.close());
+  onTestFinished(() => api.close());
   const { stderr } = await connected({ ...env, FACTORY_RUNNER_URL: api.url }, "serve");
-  assert.match(stderr, /usage_store_failed/);
-  assert.equal(credited, false);
-  assert.ok(existsSync(file));
-});
+  expect(stderr).toMatch(/usage_store_failed/);
+  if (credited !== false) expect.unreachable();
+  if (!existsSync(file)) expect.unreachable();
+}, 60_000);

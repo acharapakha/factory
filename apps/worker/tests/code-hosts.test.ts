@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { test } from "node:test";
 
 test("the project's code-host connector picks the entry that reads the repository", () => {
   const choose = `
@@ -38,18 +37,14 @@ test("the project's code-host connector picks the entry that reads the repositor
     cwd: new URL("../", import.meta.url),
     encoding: "utf8",
   });
-  assert.deepEqual(
-    JSON.parse(stdout || "null"),
-    [
-      { hostname: "github.com", account: "octo", repo: { owner: "example", name: "shop" } },
-      { repo: { owner: "second", name: "shop" } },
-      "This worker has no code host for the connector connector-other",
-      "The connector connector-github can't read the repository's IDs",
-      "This worker has no code host for the connector connector-other",
-      "The project's configuration has no code host for its repository",
-      "opened second",
-      "guide second",
-    ],
-    stderr,
-  );
+  expect(JSON.parse(stdout || "null"), stderr).toStrictEqual([
+    { hostname: "github.com", account: "octo", repo: { owner: "example", name: "shop" } },
+    { repo: { owner: "second", name: "shop" } },
+    "This worker has no code host for the connector connector-other",
+    "The connector connector-github can't read the repository's IDs",
+    "This worker has no code host for the connector connector-other",
+    "The project's configuration has no code host for its repository",
+    "opened second",
+    "guide second",
+  ]);
 });

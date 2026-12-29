@@ -1,11 +1,10 @@
 // The stand-in code host over real Git: what the broker and the gate read from it, and what a second process finds.
 
-import assert from "node:assert/strict";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, test } from "node:test";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { CodeHostResult, RenderedBody } from "@acharapakha/factory-ports/code-host";
 import { type DiskCodeHost, diskCodeHost, seedRepository } from "./code-host.ts";
@@ -26,7 +25,7 @@ const git = (cwd: string, ...args: string[]) =>
     env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
   }).trim();
 const value = <T>(result: CodeHostResult<T>): T => {
-  assert.ok(result.ok, JSON.stringify(result));
+  if (!result.ok) expect.unreachable(JSON.stringify(result));
   return result.value;
 };
 /** Another process on the same folder: it shares nothing with the first but the disk. */
@@ -86,40 +85,40 @@ afterEach(() => rmSync(folder, { recursive: true, force: true }));
 // Why: the whole path is only proved if the ticket's change really reaches the base, and only after its checks.
 test("a change is pushed, waits for its checks and is merged, once", async () => {
   const before = await facts(open());
-  assert.equal(before.ref_state.status === "known" && before.ref_state.state, "absent");
+  if ((before.ref_state.status === "known" && before.ref_state.state) !== "absent") expect.unreachable();
   // What GitHub told about a commit nobody had pushed. A stand-in that knew more hid that no proposal was possible.
   const unknown = (reason: string) => ({ status: "unknown", reason });
-  assert.deepEqual(before.checks_on_head, unknown("unverified_404"));
-  assert.deepEqual(before.branch_protection, unknown("missing_permission"));
-  assert.deepEqual(before.pr_state, { status: "not_applicable" });
-  assert.equal(before.headIncludesBase.status === "known" && before.headIncludesBase.includesBase, true);
+  expect<unknown>(before.checks_on_head).toStrictEqual(unknown("unverified_404"));
+  expect<unknown>(before.branch_protection).toStrictEqual(unknown("missing_permission"));
+  expect(before.pr_state).toStrictEqual({ status: "not_applicable" });
+  if ((before.headIncludesBase.status === "known" && before.headIncludesBase.includesBase) !== true)
+    expect.unreachable();
 
   value(await push(open()));
   value(await openPr(open()));
-  assert.equal(value(await open().getChecks(repo, head)).overall, "pending");
+  if (value(await open().getChecks(repo, head)).overall !== "pending") expect.unreachable();
   const seen: string[] = [];
   for (let reading = 0; reading < 2; reading += 1) {
     const { checks_on_head: checks } = await facts(open());
     seen.push(checks.status === "known" ? checks.checks.overall : checks.status);
   }
-  assert.deepEqual(seen, ["pending", "green"]);
+  expect(seen).toStrictEqual(["pending", "green"]);
   const more = await open().liveFacts({ repo, branch, headSha: head, effectClass: "merge", requiredChecks: ["other"] });
   const { checks_on_head: checks } = value(more);
-  assert.equal(checks.status === "known" && checks.checks.awaited, "ci_check_missing:other");
+  if ((checks.status === "known" && checks.checks.awaited) !== "ci_check_missing:other") expect.unreachable();
 
   const receipt = value(await merge(open()));
   const remote = join(folder, "repository.git");
-  assert.equal(git(remote, "rev-parse", "main"), receipt.mergeCommitSha);
-  assert.equal(value(await open().getChecks(repo, receipt.mergeCommitSha)).overall, "green");
-  assert.equal(git(remote, "rev-parse", "main^1"), base);
-  assert.equal(git(remote, "show", "main:README.md"), "Hello, reader");
-  assert.equal((await merge(open())).ok, false);
-  assert.deepEqual(
+  expect(git(remote, "rev-parse", "main")).toBe(receipt.mergeCommitSha);
+  if (value(await open().getChecks(repo, receipt.mergeCommitSha)).overall !== "green") expect.unreachable();
+  expect(git(remote, "rev-parse", "main^1")).toBe(base);
+  expect(git(remote, "show", "main:README.md")).toBe("Hello, reader");
+  if ((await merge(open())).ok !== false) expect.unreachable();
+  expect(
     open()
       .writes()
       .map((entry) => entry.split(" ")[0]),
-    ["push", "open", "merge"],
-  );
+  ).toStrictEqual(["push", "open", "merge"]);
 });
 
 // Why: after a crash the factory asks what happened, so every probe has to find what an earlier process did.
@@ -147,13 +146,13 @@ test("the probes of a later process find each step, and nothing before it", asyn
     const answers = await Promise.all([ref(), pull(), merged()]);
     return answers.map((answer) => (answer.ok ? answer.result.variant : "failed"));
   };
-  assert.deepEqual(await variants(), ["absent", "absent", "absent"]);
+  expect(await variants()).toStrictEqual(["absent", "absent", "absent"]);
   value(await push(open()));
   value(await openPr(open()));
-  assert.deepEqual(await variants(), ["present_matching", "present_matching", "absent"]);
+  expect(await variants()).toStrictEqual(["present_matching", "present_matching", "absent"]);
   for (let reading = 0; reading < 2; reading += 1) await facts(open());
   value(await merge(open()));
-  assert.deepEqual(await variants(), ["present_matching", "present_matching", "present_matching"]);
+  expect(await variants()).toStrictEqual(["present_matching", "present_matching", "present_matching"]);
 });
 
 test("a merge of another head and a push over another commit are refused", async () => {
@@ -161,12 +160,12 @@ test("a merge of another head and a push over another commit are refused", async
   value(await openPr(open()));
   for (let reading = 0; reading < 2; reading += 1) await facts(open());
   const moved = await merge(open(), base);
-  assert.equal(moved.ok ? "merged" : moved.error.kind, "precondition_failed");
+  if ((moved.ok ? "merged" : moved.error.kind) !== "precondition_failed") expect.unreachable();
   git(mirrorPath, "commit", "--quiet", "--amend", "--message", "Another");
   const other = git(mirrorPath, "rev-parse", "HEAD");
   const second = { repo, branch, headSha: other, expectedOldSha: null, mirrorPath };
-  assert.equal((await open().pushBranch(second)).ok, false);
-  assert.equal(git(join(folder, "repository.git"), "rev-parse", "main"), base);
+  if ((await open().pushBranch(second)).ok !== false) expect.unreachable();
+  expect(git(join(folder, "repository.git"), "rev-parse", "main")).toBe(base);
 });
 
 // Why: a corrected change goes to the same pull request, so its words must change there and only from the known ones.
@@ -189,8 +188,8 @@ test("a pushed correction updates its open pull request from the words that were
       expectedPreviousRepresentationDigest,
       expectedRepresentationDigest: digestNow,
     });
-  assert.equal((await update(digestNow)).ok, false);
-  assert.equal(value(await update(expectedRepresentationDigest)).representationDigest, digestNow);
+  if ((await update(digestNow)).ok !== false) expect.unreachable();
+  if (value(await update(expectedRepresentationDigest)).representationDigest !== digestNow) expect.unreachable();
   const probe = await open().probePr({
     repo,
     prNumber: 1,
@@ -199,6 +198,6 @@ test("a pushed correction updates its open pull request from the words that were
     expectedHeadSha: head,
     expectedRepresentationDigest: digestNow,
   });
-  assert.equal(probe.ok && probe.result.variant, "present_matching");
-  assert.equal(open().writes().at(-1), "update example/demo#1");
+  if ((probe.ok && probe.result.variant) !== "present_matching") expect.unreachable();
+  expect(open().writes().at(-1)).toBe("update example/demo#1");
 });

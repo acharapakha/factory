@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   assessLimit,
   decideTurnSpend,
@@ -36,37 +35,37 @@ const usd = (amount: string, currency = "USD") => ({ variant: "money", limit: { 
 const tokens = (limit: number) => ({ variant: "tokens", limit }) as const;
 
 function assertCost({ pricedUsd }: UsageTotal, billionthsOfUsd: bigint) {
-  assert.equal(pricedUsd.coefficient * 1_000_000_000n, billionthsOfUsd * pricedUsd.scale);
+  expect(pricedUsd.coefficient * 1_000_000_000n).toBe(billionthsOfUsd * pricedUsd.scale);
 }
 
 test("an attempt with no cache writes prices all three reported categories", () => {
   const usage = price(standard, counts);
   assertCost(usage, 348_000_000n);
-  assert.equal(formatUsd(usage.pricedUsd), "0.35");
-  assert.equal(usage.tokens, 65_000n);
+  expect(formatUsd(usage.pricedUsd)).toBe("0.35");
+  expect(usage.tokens).toBe(65_000n);
 });
 
 test("cache writes replace fresh input and use the higher cache write rate", () => {
   const split = { newInputTokens: 2_000, cachedInputTokens: 1_000, outputTokens: 1_000, cacheWriteTokens: 1_000 };
   const usage = price(standard, split);
   assertCost(usage, 32_200_000n);
-  assert.equal(usage.tokens, 4_000n);
-  assert.equal(usage.atMost, true);
+  expect(usage.tokens).toBe(4_000n);
+  expect(usage.atMost).toBe(true);
 });
 
 test("the higher tier applies only above the total prompt token threshold", () => {
   const boundary = { newInputTokens: 99, cachedInputTokens: 1, outputTokens: 1, cacheWriteTokens: 0 };
   const low = price(tiered, boundary);
   assertCost(low, 103_500n);
-  assert.equal(low.atMost, false);
+  expect(low.atMost).toBe(false);
 
   const extraRead = price(tiered, { ...boundary, cachedInputTokens: 2 });
   assertCost(extraRead, 507_000n);
-  assert.equal(extraRead.atMost, true);
+  expect(extraRead.atMost).toBe(true);
 
   const extraWrite = price(tiered, { ...boundary, newInputTokens: 101, cachedInputTokens: 0, cacheWriteTokens: 1 });
   assertCost(extraWrite, 515_000n);
-  assert.equal(extraWrite.atMost, true);
+  expect(extraWrite.atMost).toBe(true);
 });
 
 test("a supplied price admits another provider's model under a money cap", () => {
@@ -75,10 +74,10 @@ test("a supplied price admits another provider's model under a money cap", () =>
   const models = [{ ...priced, rates: ["2", "3", "4", "1", "5"] }] as const;
   const prior = { ...priced, counts };
   assertCost(priceAttempt(prior, models), 135_000_000n);
-  assert.equal(decideTurnSpend({ ...priced, cap: usd("1") }, [prior], models), "allow");
-  assert.equal(decideTurnSpend({ ...priced, cap: usd("0.135") }, [prior], models), "spend_limit");
-  assert.equal(decideTurnSpend({ ...unpriced, cap: usd("1") }, [], models), "spend_unknown");
-  assert.equal(decideTurnSpend({ ...unpriced, cap: tokens(1) }, [], models), "allow");
+  expect(decideTurnSpend({ ...priced, cap: usd("1") }, [prior], models)).toBe("allow");
+  expect(decideTurnSpend({ ...priced, cap: usd("0.135") }, [prior], models)).toBe("spend_limit");
+  expect(decideTurnSpend({ ...unpriced, cap: usd("1") }, [], models)).toBe("spend_unknown");
+  expect(decideTurnSpend({ ...unpriced, cap: tokens(1) }, [], models)).toBe("allow");
 });
 
 test("invalid or absent counts leave a gap while a reported zero is counted", () => {
@@ -89,13 +88,13 @@ test("invalid or absent counts leave a gap while a reported zero is counted", ()
     { ...counts, outputTokens: 0.5 },
     { ...counts, cacheWriteTokens: 10_001 },
   ]) {
-    assert.equal(price(standard, invalid).missingCounts, 1);
-    assert.equal(price(standard, invalid).unpricedAttempts, 1);
+    expect(price(standard, invalid).missingCounts).toBe(1);
+    expect(price(standard, invalid).unpricedAttempts).toBe(1);
   }
   const zero = price(standard, { newInputTokens: 0, cachedInputTokens: 0, outputTokens: 0, cacheWriteTokens: 0 });
-  assert.equal(zero.missingCounts, 0);
-  assert.equal(zero.unpricedAttempts, 0);
-  assert.equal(zero.atMost, false);
+  expect(zero.missingCounts).toBe(0);
+  expect(zero.unpricedAttempts).toBe(0);
+  expect(zero.atMost).toBe(false);
   assertCost(zero, 0n);
 });
 
@@ -105,56 +104,56 @@ test("an alias or mismatched provider is unpriced but counts toward token limits
     ["other", standard],
   ] as const) {
     const usage = priceAttempt({ provider: attemptProvider, model, counts }, modelPrices);
-    assert.equal(usage.unpricedAttempts, 1);
-    assert.equal(usage.tokens, 65_000n);
-    assert.equal(assessLimit(usage, { cap: usd("1"), warnThresholds: [] }).state, "unknown");
-    assert.equal(assessLimit(usage, { cap: tokens(65_000), warnThresholds: [] }).state, "reached");
+    expect(usage.unpricedAttempts).toBe(1);
+    expect(usage.tokens).toBe(65_000n);
+    expect(assessLimit(usage, { cap: usd("1"), warnThresholds: [] }).state).toBe("unknown");
+    expect(assessLimit(usage, { cap: tokens(65_000), warnThresholds: [] }).state).toBe("reached");
   }
 });
 
 test("without a split all new input may be cache writes, and the bound counts toward a money limit", () => {
   const usage = price(standard, { ...counts, cacheWriteTokens: null });
   assertCost(usage, 388_000_000n);
-  assert.equal(usage.atMost, true);
-  assert.equal(assessLimit(usage, { cap: usd("0.388"), warnThresholds: [] }).state, "reached");
-  assert.equal(assessLimit(usage, { cap: usd("0.39"), warnThresholds: [] }).state, "below");
-  assert.equal(price(standard, { ...counts, newInputTokens: 0, cacheWriteTokens: null }).atMost, false);
+  expect(usage.atMost).toBe(true);
+  expect(assessLimit(usage, { cap: usd("0.388"), warnThresholds: [] }).state).toBe("reached");
+  expect(assessLimit(usage, { cap: usd("0.39"), warnThresholds: [] }).state).toBe("below");
+  expect(price(standard, { ...counts, newInputTokens: 0, cacheWriteTokens: null }).atMost).toBe(false);
 });
 
 test("group sums round once and preserve gaps and upper bounds", () => {
   const splittable = { newInputTokens: 1_250, cachedInputTokens: 0, outputTokens: 0, cacheWriteTokens: 0 };
   const part = price(economy, splittable);
-  assert.equal(formatUsd(part.pricedUsd), "0.00");
+  expect(formatUsd(part.pricedUsd)).toBe("0.00");
   const exact = sumUsage([part, part]);
-  assert.equal(formatUsd(exact.pricedUsd), "0.01");
+  expect(formatUsd(exact.pricedUsd)).toBe("0.01");
   const upper = price(economy, { ...splittable, cacheWriteTokens: 1_250 });
   const subtotal = sumUsage([exact, upper]);
-  assert.equal(assessLimit(subtotal, { cap: usd("0.01"), warnThresholds: [] }).state, "reached");
+  expect(assessLimit(subtotal, { cap: usd("0.01"), warnThresholds: [] }).state).toBe("reached");
   const combined = sumUsage([subtotal, price(standard, null), price("alias", counts)]);
   assertCost(combined, 10_000_000n);
-  assert.equal(combined.tokens, 68_750n);
-  assert.equal(combined.atMost, true);
-  assert.equal(combined.missingCounts, 1);
-  assert.equal(combined.unpricedAttempts, 2);
-  assert.equal(assessLimit(combined, { cap: tokens(68_751), warnThresholds: [] }).state, "unknown");
-  assert.equal(assessLimit(combined, { cap: usd("0.02"), warnThresholds: [] }).state, "unknown");
+  expect(combined.tokens).toBe(68_750n);
+  expect(combined.atMost).toBe(true);
+  expect(combined.missingCounts).toBe(1);
+  expect(combined.unpricedAttempts).toBe(2);
+  expect(assessLimit(combined, { cap: tokens(68_751), warnThresholds: [] }).state).toBe("unknown");
+  expect(assessLimit(combined, { cap: usd("0.02"), warnThresholds: [] }).state).toBe("unknown");
 });
 
 test("money limits and warning fractions compare their decimal spellings before display rounding", () => {
   const usage = price(economy, { newInputTokens: 3_500, cachedInputTokens: 0, outputTokens: 0, cacheWriteTokens: 0 });
-  assert.deepEqual(assessLimit(usage, { cap: usd("0.0070000000000000001"), warnThresholds: [1] }), {
+  expect(assessLimit(usage, { cap: usd("0.0070000000000000001"), warnThresholds: [1] })).toStrictEqual({
     state: "below",
     crossed: [],
   });
-  assert.deepEqual(assessLimit(usage, { cap: usd("0.007"), warnThresholds: [0.5, 1, 1] }), {
+  expect(assessLimit(usage, { cap: usd("0.007"), warnThresholds: [0.5, 1, 1] })).toStrictEqual({
     state: "reached",
     crossed: [0.5, 1],
   });
-  assert.deepEqual(assessLimit(usage, { cap: usd("0.07"), warnThresholds: [0.1, 0.11] }), {
+  expect(assessLimit(usage, { cap: usd("0.07"), warnThresholds: [0.1, 0.11] })).toStrictEqual({
     state: "warning",
     crossed: [0.1],
   });
-  assert.deepEqual(assessLimit(usage, { cap: usd("70000"), warnThresholds: [1e-7, 2e-7] }), {
+  expect(assessLimit(usage, { cap: usd("70000"), warnThresholds: [1e-7, 2e-7] })).toStrictEqual({
     state: "warning",
     crossed: [1e-7],
   });
@@ -163,16 +162,16 @@ test("money limits and warning fractions compare their decimal spellings before 
 test("token totals stay exact beyond the safe integer range", () => {
   const usage = price("unlisted", { ...counts, newInputTokens: Number.MAX_SAFE_INTEGER });
   const total = sumUsage([usage, usage]);
-  assert.equal(total.tokens, 18_014_398_509_591_982n);
+  expect(total.tokens).toBe(18_014_398_509_591_982n);
 });
 
 test("cap-off uses the supplied soft token denominator and ignores zero fractions", () => {
   const cap = { variant: "off" } as const;
-  assert.deepEqual(assessLimit(sumUsage([]), { cap, softTokenBudget: 10, warnThresholds: [0, 0.5] }), {
+  expect(assessLimit(sumUsage([]), { cap, softTokenBudget: 10, warnThresholds: [0, 0.5] })).toStrictEqual({
     state: "below",
     crossed: [],
   });
-  assert.deepEqual(assessLimit(price(standard, counts), { cap, softTokenBudget: 65_000, warnThresholds: [1] }), {
+  expect(assessLimit(price(standard, counts), { cap, softTokenBudget: 65_000, warnThresholds: [1] })).toStrictEqual({
     state: "warning",
     crossed: [1],
   });
@@ -180,7 +179,7 @@ test("cap-off uses the supplied soft token denominator and ignores zero fraction
 
 test("invalid effective caps have no comparison", () => {
   for (const cap of [usd("10", "EUR"), usd("0.00"), usd("-1"), usd("1e-2"), tokens(Number.MAX_SAFE_INTEGER + 1)]) {
-    assert.deepEqual(assessLimit(price(standard, counts), { cap, warnThresholds: [1] }), {
+    expect(assessLimit(price(standard, counts), { cap, warnThresholds: [1] })).toStrictEqual({
       state: "unknown",
       crossed: [],
     });
@@ -192,24 +191,23 @@ test("a limit that the known part reaches is reached although a report is missin
   const output = { newInputTokens: 0, cachedInputTokens: 0, outputTokens: 100_000, cacheWriteTokens: 0 };
   const usage = sumUsage([price(standard, output), price(standard, null)]);
   const state = (cap: ReturnType<typeof usd>) => assessLimit(usage, { cap, warnThresholds: [] }).state;
-  assert.equal(state(usd("2")), "reached");
-  assert.equal(state(usd("2.01")), "unknown");
+  expect(state(usd("2"))).toBe("reached");
+  expect(state(usd("2.01"))).toBe("unknown");
 });
 
 test("a missing cap leaves turn admission unknown", () => {
-  assert.equal(decideTurnSpend({ provider, model: standard, cap: null }, [], modelPrices), "spend_unknown");
+  expect(decideTurnSpend({ provider, model: standard, cap: null }, [], modelPrices)).toBe("spend_unknown");
 });
 
 test("a reached money cap stops an unlisted model even with a missing report", () => {
   const prior = { provider, model: standard, counts };
   const proposal = { provider, model: "unlisted", cap: usd("0.348") };
-  assert.equal(decideTurnSpend(proposal, [prior, { ...prior, counts: null }], modelPrices), "spend_limit");
+  expect(decideTurnSpend(proposal, [prior, { ...prior, counts: null }], modelPrices)).toBe("spend_limit");
 });
 
 test("a disabled cap allows a turn despite a missing report", () => {
   const model = { provider, model: standard };
-  assert.equal(
-    decideTurnSpend({ ...model, cap: { variant: "off" } }, [{ ...model, counts: null }], modelPrices),
+  expect(decideTurnSpend({ ...model, cap: { variant: "off" } }, [{ ...model, counts: null }], modelPrices)).toBe(
     "allow",
   );
 });

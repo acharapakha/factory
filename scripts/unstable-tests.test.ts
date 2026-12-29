@@ -1,8 +1,7 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import type { Result } from "./test-results.ts";
 import { markdown, type Run, read, type Tested, unstable } from "./unstable-tests.ts";
 
@@ -22,7 +21,7 @@ const job = (...results: Result[]): Tested => ({ job: "test-0", results });
 const [good, bad, out] = [result("one", true), result("one", false), result("one", undefined)];
 const group: Result = { file: "a.test.ts", path: ["group"] };
 const names = (runs: readonly Run[], tested: Record<number, readonly Tested[]>) =>
-  unstable(runs, ({ id }) => tested[id] ?? assert.fail(`run ${id} is not needed`)).map(
+  unstable(runs, ({ id }) => tested[id] ?? expect.unreachable(`run ${id} is not needed`)).map(
     ({ path, times, runs }) => `${path.at(-1)} ${times} ${[...runs].map(({ id }) => id)}`,
   );
 
@@ -32,7 +31,7 @@ test("a test counts when it failed and passed on the same files, over runs, atte
     2: [job(good, result("two", true))],
     3: [job(bad, result("two", false)), job(bad), job(good, result("two", true))],
   });
-  assert.deepEqual(found, ["one 3 1,3", "two 1 3"]);
+  expect(found).toStrictEqual(["one 3 1,3", "two 1 3"]);
 });
 
 test("a test is not named without a pass of its own on the same files", () => {
@@ -48,9 +47,9 @@ test("a test is not named without a pass of its own on the same files", () => {
     ["in two groups of one name", job(bad, group, group), job(group, group, good)],
     ["two of one name, and one was left out", job(bad, out), job(out, good)],
   ] as const)
-    assert.deepEqual(names(two, { 1: [first], 2: [second] }), [], what);
+    expect(names(two, { 1: [first], 2: [second] }), what).toStrictEqual([]);
   // Files that nobody knows any more.
-  assert.deepEqual(
+  expect(
     names(
       [
         { ...run(1, "", "failure"), tree: null },
@@ -58,15 +57,14 @@ test("a test is not named without a pass of its own on the same files", () => {
       ],
       {},
     ),
-    [],
-  );
+  ).toStrictEqual([]);
   // Other files, or never red: nothing is even read.
-  assert.deepEqual(names([run(1, "x", "failure"), run(2, "y"), run(3, "z"), run(4, "z")], {}), []);
+  expect(names([run(1, "x", "failure"), run(2, "y"), run(3, "z"), run(4, "z")], {})).toStrictEqual([]);
 });
 
-test("the artifacts of a run are read by job and attempt", (t) => {
+test("the artifacts of a run are read by job and attempt", () => {
   const folder = mkdtempSync(join(tmpdir(), "unstable-tests-"));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
   for (const [artifact, line] of [
     ["tests-1-test-0", bad],
     ["tests-2-test-0", good],
@@ -75,20 +73,16 @@ test("the artifacts of a run are read by job and attempt", (t) => {
     writeFileSync(join(folder, artifact, "some.jsonl"), `${JSON.stringify(line)}\n`);
   }
   const tested = read(folder);
-  assert.deepEqual(
-    tested.map(({ job }) => job),
-    ["test-0", "test-0"],
-  );
-  assert.equal(unstable([run(1, "x", "success", 2)], () => tested).length, 1);
+  expect(tested.map(({ job }) => job)).toStrictEqual(["test-0", "test-0"]);
+  expect(unstable([run(1, "x", "success", 2)], () => tested).length).toBe(1);
 });
 
 // Why: the text goes into a page that people read, where a name could call people or draw a link.
 test("a test's name stays text", () => {
   const name = "a` | @somebody [x](https://example.test)";
   const tests = unstable([run(1, "x", "success", 2)], () => [job(result(name, false)), job(result(name, true))]);
-  assert.match(
-    markdown(tests, 3),
+  expect(markdown(tests, 3)).toMatch(
     /\n\| 1 \| `group` > `aˋ ¦ @somebody \[x\]\(https:\/\/example\.test\)` \| `a\.test\.ts` \| `test-0` \|/,
   );
-  assert.match(markdown([], 3), /last 3 days\n\nNone\.\n$/);
+  expect(markdown([], 3)).toMatch(/last 3 days\n\nNone\.\n$/);
 });

@@ -1,9 +1,9 @@
 // One change that goes back to its writer while the target branch moves, with the worker's own resolver and real commits.
+import { onTestFinished, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 
 /** The worker's resolver over the records of one item. The checks and the runs of the item are stood in for. */
 const ITEM = `
@@ -414,9 +414,9 @@ for (const [name, script] of [
 `,
   ],
 ] as const)
-  test(`the correction of ${name} updates its pull request and holds only the agent's work`, (t) => {
+  test(`the correction of ${name} updates its pull request and holds only the agent's work`, () => {
     const root = mkdtempSync(join(tmpdir(), "factory-rounds-"));
-    t.after(() => rmSync(root, { recursive: true, force: true }));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
     const source = join(root, "source");
     mkdirSync(source);
     const run = (input: string, ...args: string[]) =>
@@ -453,9 +453,9 @@ for (const [name, script] of [
   });
 
 // Why: the reviewer is chosen by these names, so whoever wrote a part of the change must be among them.
-test("a change that another provider corrected names both writers without helpers", (t) => {
+test("a change that another provider corrected names both writers without helpers", () => {
   const root = mkdtempSync(join(tmpdir(), "factory-writers-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const source = join(root, "source");
   mkdirSync(source);
   const script = `

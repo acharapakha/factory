@@ -2,10 +2,9 @@
 // wait-cycle denial fields, control-side hook bounds, reset/force-release generation rules,
 // queue depth, and reconciled Temporal activity and signal declarations.
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { test } from "node:test";
 import {
   ActivityContractError,
   checkRules,
@@ -170,12 +169,12 @@ test("all eight lease and resource MCP tools are served with their audiences, sc
   const byName = new Map(doc.tools.map((t) => [t.name, t]));
   for (const [name, expected] of Object.entries(EXPECTED_TOOLS)) {
     const tool = byName.get(name);
-    assert.ok(tool !== undefined, `missing served tool ${name}`);
-    assert.equal(tool.audience, expected.audience, `${name} audience`);
-    assert.equal(tool.requiredScope, expected.scope, `${name} requiredScope`);
-    assert.equal(tool.outageSafe, false, `${name} must not be outageSafe`);
+    if (!(tool !== undefined)) expect.unreachable(`missing served tool ${name}`);
+    expect(tool.audience, `${name} audience`).toBe(expected.audience);
+    expect(tool.requiredScope, `${name} requiredScope`).toBe(expected.scope);
+    expect(tool.outageSafe, `${name} must not be outageSafe`).toBe(false);
     for (const failure of expected.requiredFailures) {
-      assert.ok(tool.failures.includes(failure), `${name} missing failure ${failure}`);
+      if (!tool.failures.includes(failure)) expect.unreachable(`${name} missing failure ${failure}`);
     }
   }
 });
@@ -215,10 +214,10 @@ test("tool-privileged enforces each reserved name and each reserved scope indepe
       audience: wrongAudience,
     };
     const violations = checkRules(entry);
-    assert.ok(
-      violations.some((v) => v.rule === "tool-privileged"),
-      `reserved name ${name} must be rejected for audience ${wrongAudience} even with an unreserved scope`,
-    );
+    if (!violations.some((v) => v.rule === "tool-privileged"))
+      expect.unreachable(
+        `reserved name ${name} must be rejected for audience ${wrongAudience} even with an unreserved scope`,
+      );
   }
 
   const reservedScopes: readonly {
@@ -238,10 +237,10 @@ test("tool-privileged enforces each reserved name and each reserved scope indepe
       audience: wrongAudience,
     };
     const violations = checkRules(entry);
-    assert.ok(
-      violations.some((v) => v.rule === "tool-privileged"),
-      `reserved scope ${scope} must be rejected for audience ${wrongAudience} even with an unreserved name`,
-    );
+    if (!violations.some((v) => v.rule === "tool-privileged"))
+      expect.unreachable(
+        `reserved scope ${scope} must be rejected for audience ${wrongAudience} even with an unreserved name`,
+      );
   }
 });
 
@@ -254,7 +253,7 @@ test("wait_cycle requires itemId and denialEvidenceId in LeaseDeniedSignal and L
     runId: "run-1",
     reasonCode: "resource_retired",
   };
-  assert.equal(accepted(validateLeaseDeniedSignal, signalOther), true, "non-wait_cycle signal stays valid");
+  expect(accepted(validateLeaseDeniedSignal, signalOther), "non-wait_cycle signal stays valid").toBe(true);
 
   const signalCycleValid = {
     requestId: "req-1",
@@ -264,7 +263,7 @@ test("wait_cycle requires itemId and denialEvidenceId in LeaseDeniedSignal and L
     itemId: "item-1",
     denialEvidenceId: "ev-cycle-1",
   };
-  assert.equal(accepted(validateLeaseDeniedSignal, signalCycleValid), true, "wait_cycle signal with ids is valid");
+  expect(accepted(validateLeaseDeniedSignal, signalCycleValid), "wait_cycle signal with ids is valid").toBe(true);
 
   const signalCycleBare = {
     requestId: "req-1",
@@ -272,15 +271,14 @@ test("wait_cycle requires itemId and denialEvidenceId in LeaseDeniedSignal and L
     runId: "run-1",
     reasonCode: "wait_cycle",
   };
-  assert.equal(accepted(validateLeaseDeniedSignal, signalCycleBare), false, "bare wait_cycle signal must be rejected");
-  assert.equal(
+  expect(accepted(validateLeaseDeniedSignal, signalCycleBare), "bare wait_cycle signal must be rejected").toBe(false);
+  expect(
     accepted(validateLeaseDeniedSignal, { ...signalCycleBare, itemId: "item-1" }),
-    false,
     "wait_cycle signal missing denialEvidenceId must be rejected",
-  );
+  ).toBe(false);
 
   const dispOther = { variant: "denied", reasonCode: "resource_busy" };
-  assert.equal(accepted(validateLeaseDisposition, dispOther), true, "non-wait_cycle disposition stays valid");
+  expect(accepted(validateLeaseDisposition, dispOther), "non-wait_cycle disposition stays valid").toBe(true);
 
   const dispCycleValid = {
     variant: "denied",
@@ -288,19 +286,14 @@ test("wait_cycle requires itemId and denialEvidenceId in LeaseDeniedSignal and L
     itemId: "item-1",
     denialEvidenceId: "ev-cycle-1",
   };
-  assert.equal(accepted(validateLeaseDisposition, dispCycleValid), true, "wait_cycle disposition with ids is valid");
+  expect(accepted(validateLeaseDisposition, dispCycleValid), "wait_cycle disposition with ids is valid").toBe(true);
 
   const dispCycleBare = { variant: "denied", reasonCode: "wait_cycle" };
-  assert.equal(
-    accepted(validateLeaseDisposition, dispCycleBare),
-    false,
-    "bare wait_cycle disposition must be rejected",
-  );
-  assert.equal(
+  expect(accepted(validateLeaseDisposition, dispCycleBare), "bare wait_cycle disposition must be rejected").toBe(false);
+  expect(
     accepted(validateLeaseDisposition, { ...dispCycleBare, denialEvidenceId: "ev-cycle-1" }),
-    false,
     "wait_cycle disposition missing itemId must be rejected",
-  );
+  ).toBe(false);
 });
 
 // Why: resource registration admits only control-side registered hooks with bounded args/attributes
@@ -308,112 +301,96 @@ test("wait_cycle requires itemId and denialEvidenceId in LeaseDeniedSignal and L
 // not a wire-schema key denylist.
 test("HookSpec and ResourceRegisterInput restrict hooks to control side, exclude authority keys and bound maps", () => {
   const validHook = readValidFixture("resources", "HookSpec") as Record<string, unknown>;
-  assert.equal(validateHookSpec(validHook), true);
+  expect(validateHookSpec(validHook)).toBe(true);
 
-  assert.equal(validateHookSpec({ ...validHook, executionSite: "host" }), false, "host executionSite must be rejected");
-  assert.equal(
+  expect(validateHookSpec({ ...validHook, executionSite: "host" }), "host executionSite must be rejected").toBe(false);
+  expect(
     validateHookSpec({ ...validHook, args: { projectId: "proj-1" } }),
-    false,
     "authority key in HookSpec.args must be rejected",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     validateHookSpec({ ...validHook, args: { command: "reset-db" } }),
-    true,
     "non-authority arg names stay allowed at the wire layer; the registering side validates against the provider definition",
-  );
+  ).toBe(true);
 
   const tooManyArgs = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`arg_${i}`, "ok"]));
-  assert.equal(
-    validateHookSpec({ ...validHook, args: tooManyArgs }),
+  expect(validateHookSpec({ ...validHook, args: tooManyArgs }), "HookSpec.args entry count must be bounded").toBe(
     false,
-    "HookSpec.args entry count must be bounded",
   );
-  assert.equal(
+  expect(
     validateHookSpec({ ...validHook, args: { profile: "a".repeat(513) } }),
-    false,
     "HookSpec.args value length must be bounded",
-  );
+  ).toBe(false);
 
   const validRegister = readValidFixture("tools", "ResourceRegisterInput") as Record<string, unknown>;
-  assert.equal(validateResourceRegisterInput(validRegister), true);
+  expect(validateResourceRegisterInput(validRegister)).toBe(true);
 
   const tooManyAttrs = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`attr_${i}`, "ok"]));
-  assert.equal(
+  expect(
     validateResourceRegisterInput({ ...validRegister, attributes: tooManyAttrs }),
-    false,
     "ResourceRegisterInput.attributes entry count must be bounded",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     validateResourceRegisterInput({ ...validRegister, attributes: { tier: "x".repeat(513) } }),
-    false,
     "ResourceRegisterInput.attributes value length must be bounded",
-  );
+  ).toBe(false);
 });
 
 // Why: reset verification and force-release must prove a strictly higher generation, and reset
 // verification must also prove access was revoked.
 test("reset verification and force-release enforce strict generation advance and access revocation", () => {
   const resetBase = readValidFixture("resources", "LeaseResetVerifiedEvent") as Record<string, unknown>;
-  assert.equal(accepted(validateLeaseResetVerifiedEvent, resetBase), true);
+  expect(accepted(validateLeaseResetVerifiedEvent, resetBase)).toBe(true);
 
-  assert.equal(
+  expect(
     accepted(validateLeaseResetVerifiedEvent, { ...resetBase, leaseGeneration: 7, enforcedMinGeneration: 7 }),
-    false,
     "reset with enforcedMinGeneration equal to leaseGeneration must be rejected",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     accepted(validateLeaseResetVerifiedEvent, { ...resetBase, leaseGeneration: 7, enforcedMinGeneration: 6 }),
-    false,
     "reset with enforcedMinGeneration less than leaseGeneration (7 to 6) must be rejected",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     accepted(validateLeaseResetVerifiedEvent, { ...resetBase, accessRevoked: false }),
-    false,
     "reset with accessRevoked false must be rejected",
-  );
+  ).toBe(false);
   const { accessRevoked: _omit, ...resetWithoutRevoked } = resetBase;
-  assert.equal(
+  expect(
     accepted(validateLeaseResetVerifiedEvent, resetWithoutRevoked),
-    false,
     "reset omitting accessRevoked must be rejected",
-  );
+  ).toBe(false);
 
   const forceBase = readValidFixture("resources", "LeaseForceReleasedEvent") as Record<string, unknown>;
-  assert.equal(accepted(validateLeaseForceReleasedEvent, forceBase), true);
-  assert.equal(
+  expect(accepted(validateLeaseForceReleasedEvent, forceBase)).toBe(true);
+  expect(
     accepted(validateLeaseForceReleasedEvent, { ...forceBase, previousGeneration: 7, leaseGeneration: 7 }),
-    false,
     "force-release with leaseGeneration equal to previousGeneration must be rejected",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     accepted(validateLeaseForceReleasedEvent, { ...forceBase, previousGeneration: 7, leaseGeneration: 6 }),
-    false,
     "force-release with leaseGeneration less than previousGeneration (7 to 6) must be rejected",
-  );
+  ).toBe(false);
 });
 
 // Why: lease listings require nonnegative queue depth alongside lease state and holder metadata.
 test("LeaseStatus and LeasePage require nonnegative queueDepth and reject omission or negative values", () => {
   const statusBase = readValidFixture("tools", "LeaseStatus") as Record<string, unknown>;
-  assert.equal(validateLeaseStatus({ ...statusBase, queueDepth: 0 }), true);
-  assert.equal(validateLeaseStatus({ ...statusBase, queueDepth: 3 }), true);
-  assert.equal(validateLeaseStatus({ ...statusBase, queueDepth: -1 }), false);
+  expect(validateLeaseStatus({ ...statusBase, queueDepth: 0 })).toBe(true);
+  expect(validateLeaseStatus({ ...statusBase, queueDepth: 3 })).toBe(true);
+  expect(validateLeaseStatus({ ...statusBase, queueDepth: -1 })).toBe(false);
   const { queueDepth: _omitStatus, ...statusWithoutQueueDepth } = statusBase;
-  assert.equal(validateLeaseStatus(statusWithoutQueueDepth), false, "LeaseStatus omitting queueDepth must be rejected");
+  expect(validateLeaseStatus(statusWithoutQueueDepth), "LeaseStatus omitting queueDepth must be rejected").toBe(false);
 
   const pageBase = readValidFixture("tools", "LeasePage") as { readonly items: readonly Record<string, unknown>[] };
-  assert.equal(validateLeasePage(pageBase), true, "valid LeasePage fixture must pass");
+  expect(validateLeasePage(pageBase), "valid LeasePage fixture must pass").toBe(true);
   const [firstItem] = pageBase.items;
-  assert.ok(
-    firstItem !== undefined && Object.hasOwn(firstItem, "queueDepth"),
-    "LeasePage fixture must include queueDepth",
-  );
+  if (!(firstItem !== undefined && Object.hasOwn(firstItem, "queueDepth")))
+    expect.unreachable("LeasePage fixture must include queueDepth");
   const { queueDepth: _omitItem, ...itemWithoutQueueDepth } = firstItem;
-  assert.equal(
+  expect(
     validateLeasePage({ items: [itemWithoutQueueDepth] }),
-    false,
     "LeasePage listing item omitting queueDepth must be rejected",
-  );
+  ).toBe(false);
 });
 
 // Why: every resource and lease lifecycle transition emits a typed fact event; all 19 must be
@@ -422,17 +399,17 @@ test("all 19 resource and lease fact events are published and reject wrong value
   const doc = JSON.parse(readFileSync(join(PACKAGE, "documents", "asyncapi.v1.json"), "utf8")) as AsyncApiDoc;
   for (const type of EXPECTED_RESOURCE_EVENTS) {
     const msg = doc.components.messages[type];
-    assert.ok(msg !== undefined, `missing event ${type}`);
-    assert.equal(msg["x-factory-aggregate"], "resource", `${type} aggregate`);
-    assert.equal(msg["x-factory-producer"], "resources", `${type} producer`);
-    assert.ok(type in doc.channels.projectEvents.messages, `${type} missing from projectEvents`);
+    if (!(msg !== undefined)) expect.unreachable(`missing event ${type}`);
+    expect(msg["x-factory-aggregate"], `${type} aggregate`).toBe("resource");
+    expect(msg["x-factory-producer"], `${type} producer`).toBe("resources");
+    if (!(type in doc.channels.projectEvents.messages)) expect.unreachable(`${type} missing from projectEvents`);
   }
   for (const type of EXPECTED_LEASE_EVENTS) {
     const msg = doc.components.messages[type];
-    assert.ok(msg !== undefined, `missing event ${type}`);
-    assert.equal(msg["x-factory-aggregate"], "lease", `${type} aggregate`);
-    assert.equal(msg["x-factory-producer"], "resources", `${type} producer`);
-    assert.ok(type in doc.channels.projectEvents.messages, `${type} missing from projectEvents`);
+    if (!(msg !== undefined)) expect.unreachable(`missing event ${type}`);
+    expect(msg["x-factory-aggregate"], `${type} aggregate`).toBe("lease");
+    expect(msg["x-factory-producer"], `${type} producer`).toBe("resources");
+    if (!(type in doc.channels.projectEvents.messages)) expect.unreachable(`${type} missing from projectEvents`);
   }
 
   const eventCases: readonly {
@@ -497,14 +474,15 @@ test("all 19 resource and lease fact events are published and reject wrong value
     },
   ];
 
-  assert.equal(eventCases.length, 19);
+  if (eventCases.length !== 19) expect.unreachable();
   for (const { shape, validate, patch } of eventCases) {
     const valid = readValidFixture("resources", shape) as Record<string, unknown>;
-    assert.equal(accepted(validate, valid), true, `${shape} valid fixture must pass`);
+    expect(accepted(validate, valid), `${shape} valid fixture must pass`).toBe(true);
     for (const key of Object.keys(patch)) {
-      assert.ok(Object.hasOwn(valid, key), `${shape} valid fixture must have field ${key} before mutating it`);
+      if (!Object.hasOwn(valid, key))
+        expect.unreachable(`${shape} valid fixture must have field ${key} before mutating it`);
     }
-    assert.equal(accepted(validate, { ...valid, ...patch }), false, `${shape} invalid mutation must fail`);
+    expect(accepted(validate, { ...valid, ...patch }), `${shape} invalid mutation must fail`).toBe(false);
   }
 });
 
@@ -601,12 +579,12 @@ test("every lease and resource tool input and output rejects a wrong value", () 
   ];
 
   const coveredTools = new Set(toolCases.map((c) => c.tool));
-  assert.deepEqual([...coveredTools].sort(), Object.keys(EXPECTED_TOOLS).sort());
+  expect([...coveredTools].sort()).toStrictEqual(Object.keys(EXPECTED_TOOLS).sort());
 
   for (const { shape, fixture, validate, mutate } of toolCases) {
     const valid = readValidFixture("tools", shape, fixture) as Record<string, unknown>;
-    assert.equal(accepted(validate, valid), true, `${shape} valid fixture must pass`);
-    assert.equal(accepted(validate, mutate(valid)), false, `${shape} invalid mutation must fail`);
+    expect(accepted(validate, valid), `${shape} valid fixture must pass`).toBe(true);
+    expect(accepted(validate, mutate(valid)), `${shape} invalid mutation must fail`).toBe(false);
   }
 });
 
@@ -617,34 +595,34 @@ test("Temporal declarations reconcile lease activities and signals with WorkItem
   const byId = new Map(catalogue.declarations.map((d) => [d.id, d]));
 
   const acquire = byId.get("lease.acquire.v1");
-  assert.ok(acquire !== undefined);
-  assert.deepEqual(acquire.callers, ["pipeline.WorkItemWorkflow"]);
-  assert.equal(acquire.input, "urn:factory:tools:LeaseRequest:1");
-  assert.deepEqual(acquire.output, ["urn:factory:tools:LeaseDisposition:1"]);
+  if (!(acquire !== undefined)) expect.unreachable();
+  expect(acquire.callers).toStrictEqual(["pipeline.WorkItemWorkflow"]);
+  if (acquire.input !== "urn:factory:tools:LeaseRequest:1") expect.unreachable();
+  expect(acquire.output).toStrictEqual(["urn:factory:tools:LeaseDisposition:1"]);
 
   const release = byId.get("lease.release.v1");
-  assert.ok(release !== undefined);
-  assert.equal(release.authority, "workflowControl");
-  assert.deepEqual(release.callers, ["pipeline.WorkItemWorkflow"]);
-  assert.equal(release.input, "urn:factory:resources:LeaseReleaseActivityInput:1");
-  assert.deepEqual(release.output, ["urn:factory:resources:LeaseReleaseDisposition:1"]);
+  if (!(release !== undefined)) expect.unreachable();
+  if (release.authority !== "workflowControl") expect.unreachable();
+  expect(release.callers).toStrictEqual(["pipeline.WorkItemWorkflow"]);
+  if (release.input !== "urn:factory:resources:LeaseReleaseActivityInput:1") expect.unreachable();
+  expect(release.output).toStrictEqual(["urn:factory:resources:LeaseReleaseDisposition:1"]);
 
   const granted = byId.get("pipeline.leaseGranted.v1");
-  assert.ok(granted !== undefined, "missing pipeline.leaseGranted.v1");
-  assert.equal(granted.kind, "signal");
-  assert.deepEqual(granted.callers, ["resources.dispatcher"]);
-  assert.deepEqual(granted.receivers, ["pipeline.WorkItemWorkflow"]);
-  assert.equal(granted.input, "urn:factory:resources:LeaseGrantedSignal:1");
+  if (!(granted !== undefined)) expect.unreachable("missing pipeline.leaseGranted.v1");
+  if (granted.kind !== "signal") expect.unreachable();
+  expect(granted.callers).toStrictEqual(["resources.dispatcher"]);
+  expect(granted.receivers).toStrictEqual(["pipeline.WorkItemWorkflow"]);
+  if (granted.input !== "urn:factory:resources:LeaseGrantedSignal:1") expect.unreachable();
 
   const denied = byId.get("pipeline.leaseDenied.v1");
-  assert.ok(denied !== undefined, "missing pipeline.leaseDenied.v1");
-  assert.equal(denied.kind, "signal");
-  assert.deepEqual(denied.callers, ["resources.dispatcher"]);
-  assert.deepEqual(denied.receivers, ["pipeline.WorkItemWorkflow"]);
-  assert.equal(denied.input, "urn:factory:resources:LeaseDeniedSignal:1");
+  if (!(denied !== undefined)) expect.unreachable("missing pipeline.leaseDenied.v1");
+  if (denied.kind !== "signal") expect.unreachable();
+  expect(denied.callers).toStrictEqual(["resources.dispatcher"]);
+  expect(denied.receivers).toStrictEqual(["pipeline.WorkItemWorkflow"]);
+  if (denied.input !== "urn:factory:resources:LeaseDeniedSignal:1") expect.unreachable();
 
-  assert.ok("pipeline.leaseGranted.v1" in signals);
-  assert.ok("pipeline.leaseDenied.v1" in signals);
+  if (!("pipeline.leaseGranted.v1" in signals)) expect.unreachable();
+  if (!("pipeline.leaseDenied.v1" in signals)) expect.unreachable();
 });
 
 // Why: lease.release.v1 must name what each reason releases, pair leaseId with leaseGeneration,
@@ -683,7 +661,7 @@ test("LeaseReleaseActivityInput enforces reason-specific selectors, leaseId/leas
     ["task_cancelled by assignmentId", { assignmentId: "asgn-1", reason: "task_cancelled", stageDeclaresHold: false }],
   ];
   for (const [label, input] of validInputs) {
-    assert.equal(accepted(validateLeaseReleaseActivityInput, input), true, `${label} must be accepted`);
+    expect(accepted(validateLeaseReleaseActivityInput, input), `${label} must be accepted`).toBe(true);
   }
 
   const invalidInputs: readonly [string, Record<string, unknown>][] = [
@@ -733,7 +711,7 @@ test("LeaseReleaseActivityInput enforces reason-specific selectors, leaseId/leas
     ],
   ];
   for (const [label, input] of invalidInputs) {
-    assert.equal(accepted(validateLeaseReleaseActivityInput, input), false, `${label} must be rejected`);
+    expect(accepted(validateLeaseReleaseActivityInput, input), `${label} must be rejected`).toBe(false);
   }
 });
 
@@ -747,7 +725,7 @@ test("LeaseReleaseDisposition rejects a lease appearing in two outcome lists", (
     cancelledRequestIds: ["req-1"],
     quarantinedResourceIds: [],
   };
-  assert.equal(accepted(validateLeaseReleaseDisposition, disjoint), true, "disjoint lease outcomes must be accepted");
+  expect(accepted(validateLeaseReleaseDisposition, disjoint), "disjoint lease outcomes must be accepted").toBe(true);
 
   const overlaps: readonly [string, Record<string, unknown>][] = [
     [
@@ -764,7 +742,7 @@ test("LeaseReleaseDisposition rejects a lease appearing in two outcome lists", (
     ],
   ];
   for (const [label, disposition] of overlaps) {
-    assert.equal(accepted(validateLeaseReleaseDisposition, disposition), false, `${label} overlap must be rejected`);
+    expect(accepted(validateLeaseReleaseDisposition, disposition), `${label} overlap must be rejected`).toBe(false);
   }
 });
 
@@ -785,10 +763,10 @@ test("implementActivity enforces finalized lease.release.v1 input and dispositio
     reason: "holder_released",
     stageDeclaresHold: false,
   };
-  assert.ok(validateLeaseReleaseActivityInput(rawInput));
+  if (!validateLeaseReleaseActivityInput(rawInput)) expect.unreachable();
 
   const ok = await wrapped.run(rawInput);
-  assert.deepEqual(ok, {
+  expect(ok).toStrictEqual({
     releasedLeaseIds: ["lease-1"],
     alreadyReleasedLeaseIds: [],
     heldForVerificationLeaseIds: [],
@@ -797,17 +775,16 @@ test("implementActivity enforces finalized lease.release.v1 input and dispositio
   });
 
   const invokeRaw: (input: unknown) => Promise<unknown> = wrapped.run as (input: unknown) => Promise<unknown>;
-  await assert.rejects(
-    () => invokeRaw({ reason: "unknown_reason", stageDeclaresHold: false }),
-    (err: unknown) => err instanceof ActivityContractError && err.code === "invalid_request",
+  await expect((() => invokeRaw({ reason: "unknown_reason", stageDeclaresHold: false }))()).rejects.toThrow(
+    expect.toSatisfy((err: unknown) => err instanceof ActivityContractError && err.code === "invalid_request"),
   );
-  await assert.rejects(
-    () => invokeRaw({ reason: "verification_done", stageDeclaresHold: false }),
-    (err: unknown) => err instanceof ActivityContractError && err.code === "invalid_request",
+  await expect((() => invokeRaw({ reason: "verification_done", stageDeclaresHold: false }))()).rejects.toThrow(
+    expect.toSatisfy((err: unknown) => err instanceof ActivityContractError && err.code === "invalid_request"),
   );
-  await assert.rejects(
-    () => invokeRaw({ leaseId: "lease-1", reason: "holder_released", stageDeclaresHold: false }),
-    (err: unknown) => err instanceof ActivityContractError && err.code === "invalid_request",
+  await expect(
+    (() => invokeRaw({ leaseId: "lease-1", reason: "holder_released", stageDeclaresHold: false }))(),
+  ).rejects.toThrow(
+    expect.toSatisfy((err: unknown) => err instanceof ActivityContractError && err.code === "invalid_request"),
   );
 
   const contradictory = implementActivity("lease.release.v1", async () => ({
@@ -817,9 +794,8 @@ test("implementActivity enforces finalized lease.release.v1 input and dispositio
     cancelledRequestIds: [],
     quarantinedResourceIds: [],
   }));
-  await assert.rejects(
-    () => contradictory.run(rawInput),
-    (err: unknown) => err instanceof ActivityContractError && err.code === "contract_violation",
+  await expect((() => contradictory.run(rawInput))()).rejects.toThrow(
+    expect.toSatisfy((err: unknown) => err instanceof ActivityContractError && err.code === "contract_violation"),
   );
 });
 
@@ -836,7 +812,7 @@ test("QueuePosition enforces status-specific fields and forbids incompatible com
     ["quarantined", { ...base, status: "quarantined" }],
   ];
   for (const [label, value] of validCases) {
-    assert.equal(accepted(validateQueuePosition, value), true, `${label} must be accepted`);
+    expect(accepted(validateQueuePosition, value), `${label} must be accepted`).toBe(true);
   }
 
   const invalidCases: readonly [string, Record<string, unknown>][] = [
@@ -868,7 +844,7 @@ test("QueuePosition enforces status-specific fields and forbids incompatible com
     ["quarantined with reasonCode", { ...base, status: "quarantined", reasonCode: "reset_failed" }],
   ];
   for (const [label, value] of invalidCases) {
-    assert.equal(accepted(validateQueuePosition, value), false, `${label} must be rejected`);
+    expect(accepted(validateQueuePosition, value), `${label} must be rejected`).toBe(false);
   }
 });
 
@@ -1121,21 +1097,19 @@ test("LeaseStatus enforces state-specific holder, holderKind and accessHandleRef
     },
   ];
 
-  assert.equal(stateTable.length, 6, "table must cover all six LeaseStatus states");
+  expect(stateTable.length, "table must cover all six LeaseStatus states").toBe(6);
   for (const row of stateTable) {
-    assert.equal(accepted(validateLeaseStatus, row.valid), true, `${row.state} valid LeaseStatus must pass`);
-    assert.equal(accepted(validateLeasePage, { items: [row.valid] }), true, `${row.state} valid LeasePage must pass`);
+    expect(accepted(validateLeaseStatus, row.valid), `${row.state} valid LeaseStatus must pass`).toBe(true);
+    expect(accepted(validateLeasePage, { items: [row.valid] }), `${row.state} valid LeasePage must pass`).toBe(true);
     for (const [label, extra] of row.extraValid ?? []) {
-      assert.equal(accepted(validateLeaseStatus, extra), true, `${row.state} (${label}) valid LeaseStatus must pass`);
-      assert.equal(
-        accepted(validateLeasePage, { items: [extra] }),
+      expect(accepted(validateLeaseStatus, extra), `${row.state} (${label}) valid LeaseStatus must pass`).toBe(true);
+      expect(accepted(validateLeasePage, { items: [extra] }), `${row.state} (${label}) valid LeasePage must pass`).toBe(
         true,
-        `${row.state} (${label}) valid LeasePage must pass`,
       );
     }
     for (const [label, bad] of row.invalid) {
-      assert.equal(accepted(validateLeaseStatus, bad), false, `${row.state} (${label}) must fail LeaseStatus`);
-      assert.equal(accepted(validateLeasePage, { items: [bad] }), false, `${row.state} (${label}) must fail LeasePage`);
+      expect(accepted(validateLeaseStatus, bad), `${row.state} (${label}) must fail LeaseStatus`).toBe(false);
+      expect(accepted(validateLeasePage, { items: [bad] }), `${row.state} (${label}) must fail LeasePage`).toBe(false);
     }
   }
 });
@@ -1144,58 +1118,48 @@ test("LeaseStatus enforces state-specific holder, holderKind and accessHandleRef
 // capacity invariant (activeLeaseCount <= capacity).
 test("ResourceStatus requires zero active leases when retired and activeLeaseCount not exceeding capacity", () => {
   const base = readValidFixture("tools", "ResourceStatus") as Record<string, unknown>;
-  assert.equal(accepted(validateResourceStatus, base), true, "valid draining fixture must pass");
-  assert.equal(
+  expect(accepted(validateResourceStatus, base), "valid draining fixture must pass").toBe(true);
+  expect(
     accepted(validateResourceStatus, { ...base, status: "retired", activeLeaseCount: 0 }),
-    true,
     "retired with zero active leases must pass",
-  );
-  assert.equal(
+  ).toBe(true);
+  expect(
     accepted(validateResourceStatus, { ...base, status: "active", capacity: 2, activeLeaseCount: 2 }),
-    true,
     "active at capacity must pass",
-  );
-  assert.equal(
+  ).toBe(true);
+  expect(
     accepted(validateResourceStatus, { ...base, status: "registering", activeLeaseCount: 0 }),
-    true,
     "registering with zero active leases must pass",
-  );
-  assert.equal(
+  ).toBe(true);
+  expect(
     accepted(validateResourceStatus, { ...base, status: "registration_failed", activeLeaseCount: 0 }),
-    true,
     "registration_failed with zero active leases must pass",
-  );
+  ).toBe(true);
 
-  assert.equal(
+  expect(
     accepted(validateResourceStatus, { ...base, status: "retired", activeLeaseCount: 1 }),
-    false,
     "retired with active leases must be rejected",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     accepted(validateResourceStatus, { ...base, status: "active", capacity: 1, activeLeaseCount: 2 }),
-    false,
     "activeLeaseCount exceeding capacity must be rejected",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     accepted(validateResourceStatus, { ...base, status: "draining", capacity: 2, activeLeaseCount: 3 }),
-    false,
     "draining activeLeaseCount exceeding capacity must be rejected",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     accepted(validateResourceStatus, { ...base, status: "draining", activeLeaseCount: 0 }),
-    false,
     "draining with zero active leases must be rejected",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     accepted(validateResourceStatus, { ...base, status: "registering", activeLeaseCount: 1 }),
-    false,
     "registering with active leases must be rejected",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     accepted(validateResourceStatus, { ...base, status: "registration_failed", activeLeaseCount: 1 }),
-    false,
     "registration_failed with active leases must be rejected",
-  );
+  ).toBe(false);
 });
 
 // Why: quarantine diagnostics use closed failureReason codes on LeaseQuarantinedEvent and LeaseStatus,
@@ -1219,37 +1183,30 @@ test("quarantine diagnostics use closed failureReason codes and force-release/re
     updatedAt: "2026-12-22T10:00:00.000Z",
   };
   for (const code of quarantineCodes) {
-    assert.equal(
+    expect(
       accepted(validateLeaseQuarantinedEvent, { ...qEvent, failureReason: code }),
-      true,
       `LeaseQuarantinedEvent must accept ${code}`,
-    );
-    assert.equal(
-      accepted(validateLeaseStatus, { ...qStatus, failureReason: code }),
+    ).toBe(true);
+    expect(accepted(validateLeaseStatus, { ...qStatus, failureReason: code }), `LeaseStatus must accept ${code}`).toBe(
       true,
-      `LeaseStatus must accept ${code}`,
     );
   }
-  assert.equal(
+  expect(
     accepted(validateLeaseQuarantinedEvent, { ...qEvent, failureReason: canary }),
-    false,
     "LeaseQuarantinedEvent must reject hook stderr/token output",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     accepted(validateLeaseQuarantinedEvent, { ...qEvent, failureReason: "unknown_code" }),
-    false,
     "LeaseQuarantinedEvent must reject unknown diagnostic code",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     accepted(validateLeaseStatus, { ...qStatus, failureReason: canary }),
-    false,
     "LeaseStatus must reject hook stderr/token output",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     accepted(validateLeaseStatus, { ...qStatus, failureReason: "unknown_code" }),
-    false,
     "LeaseStatus must reject unknown diagnostic code",
-  );
+  ).toBe(false);
 
   const forceWithoutReason = {
     leaseId: "lease-1",
@@ -1258,45 +1215,39 @@ test("quarantine diagnostics use closed failureReason codes and force-release/re
     leaseGeneration: 2,
     resetAttemptId: "550e8400-e29b-41d4-a716-446655440000",
   };
-  assert.equal(
+  expect(
     accepted(validateLeaseForceReleasedEvent, forceWithoutReason),
-    true,
     "LeaseForceReleasedEvent must accept payload without reason",
-  );
-  assert.equal(
+  ).toBe(true);
+  expect(
     accepted(validateLeaseForceReleasedEvent, { ...forceWithoutReason, reason: "owner_verified_clean" }),
-    false,
     "LeaseForceReleasedEvent must reject any reason field",
-  );
+  ).toBe(false);
 
   const drainingWithoutReason = {
     resourceId: "res-1",
     activeLeaseCount: 1,
     drainedRequestCount: 2,
   };
-  assert.equal(
+  expect(
     accepted(validateResourceDrainingEvent, drainingWithoutReason),
-    true,
     "ResourceDrainingEvent must accept payload without reason",
-  );
-  assert.equal(
+  ).toBe(true);
+  expect(
     accepted(validateResourceDrainingEvent, { ...drainingWithoutReason, reason: "decommissioned" }),
-    false,
     "ResourceDrainingEvent must reject any reason field",
-  );
+  ).toBe(false);
 
   const retiredWithoutReason = {
     resourceId: "res-1",
     drainedRequestCount: 0,
   };
-  assert.equal(
+  expect(
     accepted(validateResourceRetiredEvent, retiredWithoutReason),
-    true,
     "ResourceRetiredEvent must accept payload without reason",
-  );
-  assert.equal(
+  ).toBe(true);
+  expect(
     accepted(validateResourceRetiredEvent, { ...retiredWithoutReason, reason: "decommissioned" }),
-    false,
     "ResourceRetiredEvent must reject any reason field",
-  );
+  ).toBe(false);
 });

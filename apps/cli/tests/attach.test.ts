@@ -1,9 +1,8 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, globSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { type TestContext, test } from "node:test";
 import "./ends-with-runner.ts";
 
 const fixture: Record<"gap" | "denial" | "replacement" | "overlap", object> = JSON.parse(
@@ -27,14 +26,14 @@ type Scenario =
   | "timeout"
   | (typeof signals)[number];
 
-async function attach(t: TestContext, scenario: Scenario) {
+async function attach(scenario: Scenario) {
   let activity = fixture.gap;
   let reads = 0;
   const server = createServer((req, res) => {
     res.setHeader("Content-Type", "application/json");
     res.setHeader("Cache-Control", "no-store");
     if (req.url === "/versions") return res.end(JSON.stringify(versions));
-    assert.equal(req.headers.authorization, "Bearer synthetic-viewer");
+    if (req.headers.authorization !== "Bearer synthetic-viewer") expect.unreachable();
     if (req.url === "/v1/capabilities")
       return res.end(JSON.stringify({ versions, authorizedChoices: [projectId], operations: [] }));
     if (req.url === "/v1/projects/proj-1/capabilities") {
@@ -44,7 +43,7 @@ async function attach(t: TestContext, scenario: Scenario) {
         JSON.stringify({ versions, projectId, name: "demo", operations: ["GetRunActivity"], channels: [] }),
       );
     }
-    assert.equal(req.url, "/v1/projects/proj-1/runs/run-1/activity");
+    if (req.url !== "/v1/projects/proj-1/runs/run-1/activity") expect.unreachable();
     reads++;
     if (scenario === "timeout") {
       res.writeHead(404, { "Content-Type": "application/problem+json" });
@@ -56,10 +55,10 @@ async function attach(t: TestContext, scenario: Scenario) {
     if (scenario === "race" && activity === fixture.replacement) activity = fixture.denial;
   });
   server.listen(0, "127.0.0.1");
-  t.after(() => server.close());
+  onTestFinished(() => server.close());
   await once(server, "listening");
   const address = server.address();
-  assert.ok(address && typeof address !== "string");
+  if (!(address && typeof address !== "string")) expect.unreachable();
   const child = spawn(
     "python3",
     [
@@ -96,16 +95,16 @@ async function attach(t: TestContext, scenario: Scenario) {
     const [, pid, root, cli] = output.match(viewer) ?? [];
     const tmux = (...args: string[]) => {
       const [socket] = globSync(`${root}/view-*/tmux`);
-      assert.ok(socket);
+      if (!socket) expect.unreachable();
       const done = spawnSync("tmux", ["-N", "-S", socket, ...args], { encoding: "utf8" });
-      assert.equal(done.status, 0);
+      if (done.status !== 0) expect.unreachable();
       return done.stdout;
     };
     if (scenario === "stuck") {
       const server = Number(tmux("display-message", "-p", "#{pid}"));
-      assert.ok(server > 1);
+      if (!(server > 1)) expect.unreachable();
       process.kill(server, "SIGSTOP");
-      t.after(() => process.kill(server, "SIGKILL"));
+      onTestFinished(() => process.kill(server, "SIGKILL"));
       setTimeout(() => process.kill(Number(cli), "SIGINT"), 300);
     }
     if (scenario === "death" || scenario === "stuck") {
@@ -117,63 +116,63 @@ async function attach(t: TestContext, scenario: Scenario) {
   });
   const [code] = await once(child, "close");
   const waited = performance.now() - killed;
-  assert.equal(errors, "");
+  if (errors !== "") expect.unreachable();
   // A stopped tmux can't give the terminal back.
-  if (scenario !== "stuck") assert.notEqual(code, 99, "the terminal was not released and restored");
+  if (scenario !== "stuck") expect(code, "the terminal was not released and restored").not.toBe(99);
   const root = output.match(viewer)?.[2];
-  assert.ok(root, output);
-  assert.equal(existsSync(root), false, root);
-  assert.doesNotMatch(output, /synthetic-viewer|pipeline_ask|future_role/);
+  if (!root) expect.unreachable(output);
+  expect(existsSync(root), root).toBe(false);
+  expect(output).not.toMatch(/synthetic-viewer|pipeline_ask|future_role/);
   return { code, output, reads, waited };
 }
 
-test("attach keeps the discovery binding when the environment changes", async (t) => {
-  const { code, output, reads } = await attach(t, "binding");
-  assert.equal(code, 0, output);
-  assert.equal(reads, 1);
-  assert.match(output, /View closed/);
+test("attach keeps the discovery binding when the environment changes", async () => {
+  const { code, output, reads } = await attach("binding");
+  expect(code, output).toBe(0);
+  if (reads !== 1) expect.unreachable();
+  expect(output).toMatch(/View closed/);
 });
 
-test("attach reports a slow access check before tmux gives up", async (t) => {
-  const { code, output } = await attach(t, "timeout");
-  assert.equal(code, 1, output);
-  assert.match(output, /request_failed/);
+test("attach reports a slow access check before tmux gives up", async () => {
+  const { code, output } = await attach("timeout");
+  expect(code, output).toBe(1);
+  expect(output).toMatch(/request_failed/);
 });
 
 for (const signal of signals) {
-  test(`attach closes cleanly on ${signal}`, async (t) => {
-    const { code, output } = await attach(t, signal);
-    assert.equal(code, 0, output);
-    assert.match(output, /View closed/);
-    assert.doesNotMatch(output, /Warning:|viewer_unavailable/);
+  test(`attach closes cleanly on ${signal}`, async () => {
+    const { code, output } = await attach(signal);
+    expect(code, output).toBe(0);
+    expect(output).toMatch(/View closed/);
+    expect(output).not.toMatch(/Warning:|viewer_unavailable/);
   });
 }
 
-test("attach shows a gap and the next turn, hides unfamiliar names and detaches with Ctrl-B d", async (t) => {
-  const { code, output } = await attach(t, "detach");
-  assert.equal(code, 0, output);
-  assert.match(output, /role=reviewer turn=1/);
-  assert.match(output, /status=gap after=1 before=3/);
-  assert.match(output, /tool=read_file status=finished call=1/);
-  assert.match(output, /role=unknown turn=2/);
-  assert.match(output, /Unknown tool/);
-  assert.match(output, /View closed/);
+test("attach shows a gap and the next turn, hides unfamiliar names and detaches with Ctrl-B d", async () => {
+  const { code, output } = await attach("detach");
+  expect(code, output).toBe(0);
+  expect(output).toMatch(/role=reviewer turn=1/);
+  expect(output).toMatch(/status=gap after=1 before=3/);
+  expect(output).toMatch(/tool=read_file status=finished call=1/);
+  expect(output).toMatch(/role=unknown turn=2/);
+  expect(output).toMatch(/Unknown tool/);
+  expect(output).toMatch(/View closed/);
 });
 
-test("attach refuses an unsupported terminal without showing activity", async (t) => {
-  const { code, reads, output } = await attach(t, "unsupported");
-  assert.equal(code, 1, output);
-  assert.equal(reads, 0);
-  assert.match(output, /viewer_unavailable/);
+test("attach refuses an unsupported terminal without showing activity", async () => {
+  const { code, reads, output } = await attach("unsupported");
+  expect(code, output).toBe(1);
+  if (reads !== 0) expect.unreachable();
+  expect(output).toMatch(/viewer_unavailable/);
 });
 
 // The stream has no prior snapshot during open. Renewal and display must agree on the first attempt.
-test("attach refuses a replacement between opening and the first display", async (t) => {
-  const { code, output, reads } = await attach(t, "race");
-  assert.ok(reads >= 3);
-  assert.equal(code, 1, output);
-  assert.match(output, /attempt_superseded/);
-  assert.doesNotMatch(output, /read_file|provisioning/);
+test("attach refuses a replacement between opening and the first display", async () => {
+  const { code, output, reads } = await attach("race");
+  if (!(reads >= 3)) expect.unreachable();
+  expect(code, output).toBe(1);
+  expect(output).toMatch(/attempt_superseded/);
+  expect(output).not.toMatch(/read_file|provisioning/);
 });
 
 for (const [scenario, refusal] of [
@@ -182,20 +181,20 @@ for (const [scenario, refusal] of [
   ["death", "viewer_ended"],
   ["lost", "viewer_ended"],
 ] as const) {
-  test(`attach releases the terminal on ${scenario}`, async (t) => {
-    const { code, output, waited } = await attach(t, scenario);
-    assert.equal(code, 1, output);
-    assert.match(output, /read_file/);
-    assert.ok(output.includes(refusal), output);
+  test(`attach releases the terminal on ${scenario}`, async () => {
+    const { code, output, waited } = await attach(scenario);
+    expect(code, output).toBe(1);
+    expect(output).toMatch(/read_file/);
+    if (!output.includes(refusal)) expect.unreachable(output);
     if (scenario === "death") {
-      assert.match(output, /\[\?1049l[\s\S]*viewer_ended/);
-      assert.ok(waited < 2_000, `the full limit passed: ${waited} ms`);
+      expect(output).toMatch(/\[\?1049l[\s\S]*viewer_ended/);
+      if (!(waited < 2_000)) expect.unreachable(`the full limit passed: ${waited} ms`);
     }
-    assert.doesNotMatch(output, /Unknown tool/);
+    expect(output).not.toMatch(/Unknown tool/);
   });
 }
 
-test("a signal ends the wait for a tmux that no longer answers", async (t) => {
-  const { waited } = await attach(t, "stuck");
-  assert.ok(waited < 2_000, `the full limit passed: ${waited} ms`);
+test("a signal ends the wait for a tmux that no longer answers", async () => {
+  const { waited } = await attach("stuck");
+  if (!(waited < 2_000)) expect.unreachable(`the full limit passed: ${waited} ms`);
 });

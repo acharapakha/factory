@@ -1,14 +1,17 @@
 // Board releases as GitHub publishes them, with its answers replaced.
-import assert from "node:assert/strict";
+import { afterEach, expect, mock, spyOn } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { TestContext } from "node:test";
 import { gzipSync } from "node:zlib";
 import { installBoard } from "../board.ts";
 
-export function releases(t: TestContext, home: string) {
+afterEach(() => {
+  mock.restore();
+});
+
+export function releases(home: string) {
   const web = join(home, "clients/web");
   const current = () => readlinkSync(join(web, "current"));
   const app = join(home, "app");
@@ -29,11 +32,11 @@ export function releases(t: TestContext, home: string) {
     const name = `factory-web-${version}.tgz`;
     const tag = `v${version}`;
     const asked: string[] = [];
-    t.mock.method(globalThis, "fetch", async (url: string) => {
+    spyOn(globalThis, "fetch").mockImplementation(async (url: string) => {
       asked.push(url);
       if (url === `https://api.github.com/repos/acharapakha/factory-web/releases/${release}`)
         return Response.json({ tag_name: tag, assets: [{ name, digest }] });
-      assert.equal(url, `https://github.com/acharapakha/factory-web/releases/download/${tag}/${name}`);
+      expect(url).toBe(`https://github.com/acharapakha/factory-web/releases/download/${tag}/${name}`);
       return new Response(bytes);
     });
     return asked;

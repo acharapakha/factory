@@ -1,11 +1,10 @@
 // What must hold even when the agent, Linear or the caller does something else than expected.
 
-import assert from "node:assert/strict";
+import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, test } from "node:test";
 import type {
   WorkSource,
   WorkSourceContentLabels,
@@ -48,7 +47,7 @@ const render = (
   return source.render({ effectClass: EFFECTS[payload.kind], targetRef, ...more }, payload, labels);
 };
 function value<T>(result: WorkSourceResult<T>): T {
-  assert.ok(result.ok, JSON.stringify(result));
+  if (!result.ok) expect.unreachable(JSON.stringify(result));
   return result.value;
 }
 const errorKind = (result: WorkSourceResult<unknown>) => (result.ok ? "success" : result.error.kind);
@@ -62,15 +61,15 @@ describe("the gate in front of every call", () => {
     repeated.fake.attempts = (given) => (isWrite(given.tool) ? [given, given] : [given]);
     const rendered = value(render(repeated.source, repeated.comment()));
     await repeated.source.createComment({ rendered });
-    assert.equal(repeated.issue.comments.length, 1);
+    if (repeated.issue.comments.length !== 1) expect.unreachable();
 
     const { fake, source, issue } = open();
     const other = fake.addIssue({ teamId: TEAM, title: "Other" });
     const to = `${TEAM.slice(-2)}-started`;
     const args = { issue: { id: other.id }, state: { id: to } };
     fake.attempts = (given) => (isWrite(given.tool) ? [{ tool: given.tool, args }] : [given]);
-    assert.equal(errorKind(await source.updateIssueStatus({ issueId: issue.id, stateId: to })), "ambiguous_uncertain");
-    assert.notEqual(other.stateId, to);
+    expect(errorKind(await source.updateIssueStatus({ issueId: issue.id, stateId: to }))).toBe("ambiguous_uncertain");
+    expect(other.stateId).not.toBe(to);
   });
 
   // Why: a Claude Code that ignores the hook would write without any check.
@@ -82,8 +81,8 @@ describe("the gate in front of every call", () => {
         fake.run({ ...command, args: command.args.map((arg) => (arg.includes("PreToolUse") ? "{}" : arg)) }),
     });
     const rendered = value(render(source, comment()));
-    assert.equal(errorKind(await ungated.createComment({ rendered })), "unavailable");
-    assert.equal(fake.mutations, 0);
+    expect(errorKind(await ungated.createComment({ rendered }))).toBe("unavailable");
+    if (fake.mutations !== 0) expect.unreachable();
   });
 
   // Why: a hook that is skipped just for the write must leave the agent without any permission.
@@ -99,8 +98,8 @@ describe("the gate in front of every call", () => {
       },
     });
     const rendered = value(render(source, comment()));
-    assert.equal(errorKind(await ungated.createComment({ rendered })), "ambiguous_uncertain");
-    assert.equal(issue.comments.length, 0);
+    expect(errorKind(await ungated.createComment({ rendered }))).toBe("ambiguous_uncertain");
+    if (issue.comments.length !== 0) expect.unreachable();
   });
 
   // Why: Claude Code obeys only the exit code and the decision of the real script.
@@ -108,7 +107,7 @@ describe("the gate in front of every call", () => {
     const { fake, source, issue } = open();
     value(await source.getIssue({ kind: "id", id: issue.id }));
     const [sent] = fake.commands;
-    assert.ok(sent !== undefined);
+    if (!(sent !== undefined)) expect.unreachable();
     const settings = JSON.parse(sent.args[sent.args.indexOf("--settings") + 1] ?? "");
     const { command, args } = settings.hooks.PreToolUse[0].hooks[0];
     const [script, name, digest] = args;
@@ -118,13 +117,13 @@ describe("the gate in front of every call", () => {
     const status = (input: string) => spawnSync(command, [script, name, digest, once], { input }).status;
     const call = (tool_name: string, tool_input: unknown) => JSON.stringify({ tool_name, tool_input });
     try {
-      assert.equal(status("no JSON"), 2);
-      assert.equal(status(call(`${name}s`, given)), 2);
-      assert.equal(status(call(name, { ...given, more: 1 })), 2);
-      assert.equal(status(call("ToolSearch", { query: "x" })), 0);
-      assert.equal(existsSync(once), false);
-      assert.equal(status(call(name, Object.fromEntries(Object.entries(given).toReversed()))), 0);
-      assert.equal(status(call(name, given)), 2);
+      expect(status("no JSON")).toBe(2);
+      expect(status(call(`${name}s`, given))).toBe(2);
+      expect(status(call(name, { ...given, more: 1 }))).toBe(2);
+      expect(status(call("ToolSearch", { query: "x" }))).toBe(0);
+      expect(existsSync(once)).toBe(false);
+      expect(status(call(name, Object.fromEntries(Object.entries(given).toReversed())))).toBe(0);
+      expect(status(call(name, given))).toBe(2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -139,14 +138,14 @@ describe("what a write may rely on", () => {
     const pending = source.createComment({ rendered });
     Object.assign(rendered.renderedFields, { body: "Changed\n\n<!-- factory:key=k -->" });
     value(await pending);
-    assert.equal(issue.comments[0]?.body, "Approved\n\n<!-- factory:key=k -->");
+    if (issue.comments[0]?.body !== "Approved\n\n<!-- factory:key=k -->") expect.unreachable();
   });
 
   // Why: an extra field would travel under an approval for something else, like a status change in a title edit.
   test("a field that the operation does not have is refused", () => {
     const { source, issue } = open();
     const payload = { kind: "update_issue", issueId: issue.id, title: "Next", stateId: "01-completed" } as const;
-    assert.equal(errorKind(render(source, payload)), "invalid_input");
+    expect(errorKind(render(source, payload))).toBe("invalid_input");
   });
 
   // Why: two callers that both see nothing both write.
@@ -159,24 +158,24 @@ describe("what a write may rely on", () => {
       source.createComment({ rendered: note }),
       source.createComment({ rendered: note }),
     ]);
-    assert.deepEqual(notes.map(errorKind), ["success", "success"]);
-    assert.equal(issue.comments.length, 1);
+    expect(notes.map(errorKind)).toStrictEqual(["success", "success"]);
+    if (issue.comments.length !== 1) expect.unreachable();
     const tickets = await Promise.all([
       source.createIssue({ rendered: ticket }),
       source.createIssue({ rendered: ticket }),
     ]);
-    assert.deepEqual(tickets.map(errorKind), ["success", "success"]);
-    assert.equal(fake.issues.size, 2);
+    expect(tickets.map(errorKind)).toStrictEqual(["success", "success"]);
+    if (fake.issues.size !== 2) expect.unreachable();
 
     // Opposite edges between the same tickets also exclude each other.
     const [other] = [...fake.issues.values()].slice(-1);
-    assert.ok(other !== undefined);
+    if (!(other !== undefined)) expect.unreachable();
     const edges = await Promise.all([
       source.createBlockingRelation({ issueId: issue.id, relatedIssueId: other.id }),
       source.createBlockingRelation({ issueId: other.id, relatedIssueId: issue.id }),
     ]);
-    assert.deepEqual(edges.map(errorKind), ["success", "conflict"]);
-    assert.equal(fake.relations.length, 1);
+    expect(edges.map(errorKind)).toStrictEqual(["success", "conflict"]);
+    if (fake.relations.length !== 1) expect.unreachable();
   });
 
   // Why: a second look of the same request, just after an unclear first one, would post again.
@@ -192,8 +191,8 @@ describe("what a write may rely on", () => {
     };
     const rendered = value(render(source, comment()));
     const both = await Promise.all([source.createComment({ rendered }), source.createComment({ rendered })]);
-    assert.deepEqual(both.map(errorKind), ["ambiguous_uncertain", "ambiguous_uncertain"]);
-    assert.equal(issue.comments.length, 1);
+    expect(both.map(errorKind)).toStrictEqual(["ambiguous_uncertain", "ambiguous_uncertain"]);
+    if (issue.comments.length !== 1) expect.unreachable();
   });
 
   // Why: a reply under the ID of the marked comment would take its place, and the comment would be posted again.
@@ -201,12 +200,12 @@ describe("what a write may rely on", () => {
     const { fake, source, issue, comment } = open();
     const marked = fake.addComment(issue.id, "Note\n\n<!-- factory:key=k -->");
     const [first] = issue.comments;
-    assert.ok(first !== undefined);
+    if (!(first !== undefined)) expect.unreachable();
     const { replies: _none, ...reply } = first;
     fake.addComment(issue.id, "Thread", { replies: [{ ...reply, id: marked, body: "Other" }] });
     const rendered = value(render(source, comment()));
-    assert.equal(errorKind(await source.createComment({ rendered })), "ambiguous_uncertain");
-    assert.equal(fake.mutations, 0);
+    expect(errorKind(await source.createComment({ rendered }))).toBe("ambiguous_uncertain");
+    if (fake.mutations !== 0) expect.unreachable();
   });
 
   // Why: a total that shrinks between pages can hide the ticket that was already made.
@@ -223,8 +222,8 @@ describe("what a write may rely on", () => {
     };
     const create = { kind: "create_issue", teamId: TEAM, title: "New", description: "", markerKey: "k" } as const;
     const rendered = value(render(source, create));
-    assert.equal(errorKind(await source.createIssue({ rendered })), "ambiguous_uncertain");
-    assert.equal(fake.mutations, 0);
+    expect(errorKind(await source.createIssue({ rendered }))).toBe("ambiguous_uncertain");
+    if (fake.mutations !== 0) expect.unreachable();
   });
 
   // Why: Linear may escape any sign in a key, and a search for the unescaped key misses the ticket.
@@ -233,7 +232,7 @@ describe("what a write may rely on", () => {
     const made = fake.addIssue({ teamId: TEAM, title: "New", description: "[factory:key=k\\.1\\-a]" });
     const create = { kind: "create_issue", teamId: TEAM, title: "New", description: "", markerKey: "k.1-a" } as const;
     const rendered = value(render(source, create, CLEAN, { format: "plain" }));
-    assert.equal(value(await source.createIssue({ rendered })).issueId, made.id);
+    expect(value(await source.createIssue({ rendered })).issueId).toBe(made.id);
   });
 
   // Why: an array that the caller extends later would let a write under way reach another team.
@@ -245,7 +244,7 @@ describe("what a write may rely on", () => {
     const started = `${TEAM_2.slice(-2)}-started`;
     const pending = source.updateIssueStatus({ issueId: foreign.id, stateId: started });
     allowedTeamIds.push(TEAM_2);
-    assert.equal(errorKind(await pending), "not_found");
+    expect(errorKind(await pending)).toBe("not_found");
   });
 
   // Why: a query that changes while the ticket is read would confirm another request than the one asked about.
@@ -254,7 +253,7 @@ describe("what a write may rely on", () => {
     const query = { kind: "issue_state" as const, issueId: issue.id, expectedStateId: `${TEAM.slice(-2)}-started` };
     const probed = source.probe(query);
     query.expectedStateId = issue.stateId;
-    assert.equal(value(await probed).variant, "present_conflicting");
+    if (value(await probed).variant !== "present_conflicting") expect.unreachable();
   });
 
   // Why: with one marker in the text and another in the fields, the comment is never found and is posted again.
@@ -270,7 +269,8 @@ describe("what a write may rely on", () => {
       },
     };
     const { renderedFields } = value(render(source, payload));
-    assert.ok(renderedFields.kind === "comment" && renderedFields.body.includes(`key=${renderedFields.markerKey} `));
+    if (!(renderedFields.kind === "comment" && renderedFields.body.includes(`key=${renderedFields.markerKey} `)))
+      expect.unreachable();
   });
 
   // Why: a page that leaves the marked comment out reads as "not written yet", and the write is repeated.
@@ -288,8 +288,8 @@ describe("what a write may rely on", () => {
         return { answer: copy };
       };
       const rendered = value(render(source, comment()));
-      assert.equal(errorKind(await source.createComment({ rendered })), "ambiguous_uncertain");
-      assert.equal(fake.mutations, 0);
+      expect(errorKind(await source.createComment({ rendered }))).toBe("ambiguous_uncertain");
+      if (fake.mutations !== 0) expect.unreachable();
     }
   });
 
@@ -301,16 +301,16 @@ describe("what a write may rely on", () => {
     const payload = { kind: "create_issue", teamId: TEAM, title: "New", description: "Text", markerKey: "k" } as const;
     const expectedRendered = value(render(source, payload));
     const mapped = await source.probe({ kind: "issue", mappedExternalId: foreign.id, expectedRendered });
-    assert.equal(value(mapped).variant, "present_conflicting");
+    if (value(mapped).variant !== "present_conflicting") expect.unreachable();
     // The team of the expected ticket limits the search as if it had been named.
     const own = fake.addIssue({ teamId: TEAM, title: "New", description: text });
     const probed = value(await source.probe({ kind: "issue", markerKey: "k", expectedRendered }));
-    assert.deepEqual([probed.variant, "targetId" in probed && probed.targetId], ["present_matching", own.id]);
+    expect([probed.variant, "targetId" in probed && probed.targetId]).toStrictEqual(["present_matching", own.id]);
     fake.issues.delete(own.id);
     fake.ignoreTeams = true;
     const receipt = value(await source.createIssue({ rendered: expectedRendered }));
-    assert.equal(receipt.teamId, TEAM);
-    assert.notEqual(receipt.issueId, foreign.id);
+    if (receipt.teamId !== TEAM) expect.unreachable();
+    expect(receipt.issueId).not.toBe(foreign.id);
   });
 
   // Why: Linear naming another object, or nothing readable, contradicts what the second look seems to confirm.
@@ -324,9 +324,9 @@ describe("what a write may rely on", () => {
       const { fake, source, issue, comment } = open();
       fake.tamper = ({ tool, answer }) => (isWrite(tool) ? { answer: change(answer, issue.id) } : {});
       const rendered = value(render(source, comment()));
-      assert.equal(errorKind(await source.createComment({ rendered })), "ambiguous_uncertain");
+      expect(errorKind(await source.createComment({ rendered }))).toBe("ambiguous_uncertain");
       const stateId = `${TEAM.slice(-2)}-started`;
-      assert.equal(errorKind(await source.updateIssueStatus({ issueId: issue.id, stateId })), "ambiguous_uncertain");
+      expect(errorKind(await source.updateIssueStatus({ issueId: issue.id, stateId }))).toBe("ambiguous_uncertain");
     }
   });
 
@@ -339,16 +339,16 @@ describe("what a write may rely on", () => {
       source.probe({ kind: "blocking_relation", issueId: issue.id, relatedIssueId });
     fake.relations.push({ source: issue.id, target: other.id, type: "blocks" });
     fake.relations.push({ source: issue.id, target: outside.id, type: "blocks" });
-    assert.equal(value(await probe(other.id)).variant, "present_matching");
+    if (value(await probe(other.id)).variant !== "present_matching") expect.unreachable();
     for (let i = 0; i < 51; i++) fake.addComment(issue.id, "Discussion");
     const before = fake.commands.length;
-    assert.equal(errorKind(await probe(outside.id)), "not_found");
-    assert.equal(errorKind(await probe(issue.id)), "invalid_input");
+    expect(errorKind(await probe(outside.id))).toBe("not_found");
+    expect(errorKind(await probe(issue.id))).toBe("invalid_input");
     fake.relations.push({ source: other.id, target: issue.id, type: "blocks" });
-    assert.equal(value(await probe(other.id)).variant, "present_conflicting");
-    assert.equal(fake.commands.length - before, 2);
+    if (value(await probe(other.id)).variant !== "present_conflicting") expect.unreachable();
+    if (fake.commands.length - before !== 2) expect.unreachable();
     const again = await source.createBlockingRelation({ issueId: issue.id, relatedIssueId: other.id });
-    assert.equal(errorKind(again), "conflict");
+    expect(errorKind(again)).toBe("conflict");
   });
 });
 
@@ -356,7 +356,7 @@ describe("how text is judged", () => {
   const PLAIN = { allowPlainFallback: true, allowedLinkHosts: ["ok.example"] };
   const bodyOf = (result: ReturnType<typeof render>) => {
     const { renderedFields } = value(result);
-    return renderedFields.kind === "comment" ? renderedFields.body : assert.fail();
+    return renderedFields.kind === "comment" ? renderedFields.body : expect.unreachable();
   };
 
   // Why: untrusted text beside secrets can carry them out in an address that Linear loads or a person clicks.
@@ -378,27 +378,26 @@ describe("how text is judged", () => {
       "<<img src=x",
       "a \u0000 b",
     ]) {
-      assert.equal(errorKind(render(source, comment(text), GUARDED, strict)), "unsafe_content", text);
+      expect(errorKind(render(source, comment(text), GUARDED, strict)), text).toBe("unsafe_content");
     }
     for (const url of ["https://ok.example?x=1", "https://OK.example/path", "https://ok.example:443/a"]) {
-      assert.equal(errorKind(render(source, comment(`[doc](${url}) ${url}`), GUARDED, strict)), "success", url);
+      expect(errorKind(render(source, comment(`[doc](${url}) ${url}`), GUARDED, strict)), url).toBe("success");
     }
     const fine = "# Plan\n\n- **one** [doc](https://ok.example/doc)\n- `a.b` and https://ok.example/x, 1 < 2";
-    assert.equal(bodyOf(render(source, comment(fine), GUARDED, strict)), `${fine}\n\n<!-- factory:key=k -->`);
+    expect(bodyOf(render(source, comment(fine), GUARDED, strict))).toBe(`${fine}\n\n<!-- factory:key=k -->`);
   });
 
   // Why: the plain text is still Markdown for Linear, and removing a tag can join the halves of a marker.
   test("the plain form keeps the words, and is refused if they form a marker or an address", () => {
     const { source, comment } = open();
     const plain = (text: string) => render(source, comment(text), GUARDED, PLAIN);
-    assert.equal(
+    expect(
       bodyOf(
         plain("See **this** ![i](https://out.example/p) [doc](https://ok.example/d) and [bad](https://out.example/)"),
       ),
-      "See this  doc (https://ok.example/d) and bad\n\n[factory:key=k]",
-    );
-    assert.equal(errorKind(plain("[factory:ke<b></b>y=other]")), "unsafe_content");
-    assert.equal(errorKind(plain("<b></b>irc://out.example/x")), "unsafe_content");
+    ).toBe("See this  doc (https://ok.example/d) and bad\n\n[factory:key=k]");
+    expect(errorKind(plain("[factory:ke<b></b>y=other]"))).toBe("unsafe_content");
+    expect(errorKind(plain("<b></b>irc://out.example/x"))).toBe("unsafe_content");
   });
 
   // Why: taking Linear's spelling for a change makes every write ambiguous; taking a change for spelling hides it.
@@ -407,14 +406,14 @@ describe("how text is judged", () => {
       const { fake, source, issue } = open();
       issue.description = before;
       const rendered = value(render(source, { kind: "update_issue", issueId: issue.id, description }));
-      assert.equal(errorKind(await source.updateIssue({ rendered })), "success");
+      expect(errorKind(await source.updateIssue({ rendered }))).toBe("success");
       return fake.mutations;
     };
-    assert.equal(await update("a \\[b\\]\n\n- one\n- two", "a [b]\n* one\n* two"), 0);
-    assert.equal(await update("Use `a.b`", "Use `a\\.b`"), 1);
-    assert.equal(await update("```\na\n\nb\n```", "```\na\nb\n```"), 1);
-    assert.equal(await update("[a](https://x.example/1)", "[a](https://x.example/2)"), 1);
-    assert.equal(await update("![a](https://x.example/1)", "![a](https://x.example/2)"), 1);
+    expect(await update("a \\[b\\]\n\n- one\n- two", "a [b]\n* one\n* two")).toBe(0);
+    expect(await update("Use `a.b`", "Use `a\\.b`")).toBe(1);
+    expect(await update("```\na\n\nb\n```", "```\na\nb\n```")).toBe(1);
+    expect(await update("[a](https://x.example/1)", "[a](https://x.example/2)")).toBe(1);
+    expect(await update("![a](https://x.example/1)", "![a](https://x.example/2)")).toBe(1);
   });
 
   // Why: Linear escapes signs of a visible marker, and then the parser no longer reads it as the same text.
@@ -423,7 +422,7 @@ describe("how text is judged", () => {
     fake.store = (text) => text.replace(/[[\]_]/g, "\\$&");
     const rendered = value(render(source, comment("Note", "_k_"), CLEAN, { format: "plain" }));
     const receipt = value(await source.createComment({ rendered }));
-    assert.equal(value(await source.createComment({ rendered })).commentId, receipt.commentId);
+    expect(value(await source.createComment({ rendered })).commentId).toBe(receipt.commentId);
   });
 
   // Why: an unknown name comes from outside, and errors go into logs.
@@ -431,7 +430,7 @@ describe("how text is judged", () => {
     const { fake, source, issue } = open();
     fake.tamper = ({ answer }) => ({ answer: rewrite(answer, '"trashed"', '"user@example.test":1,"trashed"') });
     const result = await source.getIssue({ kind: "id", id: issue.id });
-    assert.equal(errorKind(result), "malformed_payload");
-    assert.ok(!JSON.stringify(result).includes("example.test"));
+    expect(errorKind(result)).toBe("malformed_payload");
+    if (JSON.stringify(result).includes("example.test")) expect.unreachable();
   });
 });

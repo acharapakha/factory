@@ -1,12 +1,11 @@
 // Black-box tests of C10 (protected paths) through the `boundaries` CLI. That removing a
 // protected line from CODEOWNERS fails C10 is proved by fixture fx-protected-unowned.
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
 import { depcruiseRules, linkWorkspace } from "../src/index.ts";
 
 const PACKAGE = join(import.meta.dirname, "..");
@@ -52,8 +51,10 @@ test("C10 fails when an owner-less line follows a protected line", () => {
     const path = join(dir, ".github/CODEOWNERS");
     writeFileSync(path, `${readFileSync(path, "utf8")}/packages/\n`);
     const run = boundaries("check", "--only", "C10", "--root", dir);
-    assert.equal(run.status, 1, run.stdout);
-    assert.match(run.stdout, /^C10 protected-glob-unowned \.github\/CODEOWNERS: line \d+ "\/packages\/" has no owner/m);
+    expect(run.status, run.stdout).toBe(1);
+    expect(run.stdout).toMatch(
+      /^C10 protected-glob-unowned \.github\/CODEOWNERS: line \d+ "\/packages\/" has no owner/m,
+    );
   });
 });
 
@@ -63,9 +64,8 @@ test("C10 fails when a protected line names no owner", () => {
     const path = join(dir, ".github/CODEOWNERS");
     writeFileSync(path, readFileSync(path, "utf8").replace("/evals/** @fixture-owner", "/evals/**"));
     const run = boundaries("check", "--only", "C10", "--root", dir);
-    assert.equal(run.status, 1, run.stdout);
-    assert.match(
-      run.stdout,
+    expect(run.status, run.stdout).toBe(1);
+    expect(run.stdout).toMatch(
       /^C10 protected-glob-unowned \.github\/CODEOWNERS: line 8 "\/evals\/\*\*" names no owner/m,
     );
   });
@@ -85,7 +85,7 @@ test("C10 accepts @user, @org/team and email owners and rejects bare @ or malfor
         base.replace("/packages/packs/pack-core/** @fixture-owner", `/packages/packs/pack-core/** ${valid}`),
       );
       const run = boundaries("check", "--only", "C10", "--root", dir);
-      assert.equal(run.status, 0, `${valid}: ${run.stdout}`);
+      expect(run.status, `${valid}: ${run.stdout}`).toBe(0);
     }
 
     for (const bad of [
@@ -113,14 +113,14 @@ test("C10 accepts @user, @org/team and email owners and rejects bare @ or malfor
         base.replace("/packages/packs/pack-core/** @fixture-owner", `/packages/packs/pack-core/** ${bad}`),
       );
       const run = boundaries("check", "--only", "C10", "--root", dir);
-      assert.equal(run.status, 1, `expected C10 failure for "${bad}", got:\n${run.stdout}`);
-      assert.match(run.stdout, /^C10 protected-glob-unowned \.github\/CODEOWNERS: /m, bad);
+      expect(run.status, `expected C10 failure for "${bad}", got:\n${run.stdout}`).toBe(1);
+      expect(run.stdout, bad).toMatch(/^C10 protected-glob-unowned \.github\/CODEOWNERS: /m);
     }
 
     writeFileSync(path, `${base}/packages/ @\n`);
     const run = boundaries("check", "--only", "C10", "--root", dir);
-    assert.equal(run.status, 1, run.stdout);
-    assert.match(run.stdout, /^C10 protected-glob-unowned \.github\/CODEOWNERS: line \d+ "\/packages\/"/m);
+    expect(run.status, run.stdout).toBe(1);
+    expect(run.stdout).toMatch(/^C10 protected-glob-unowned \.github\/CODEOWNERS: line \d+ "\/packages\/"/m);
   });
 });
 
@@ -134,8 +134,8 @@ test("protected lists the changed protected paths and the generated diff, and no
     const base = git(dir, "rev-parse", "HEAD").trim();
 
     const none = boundaries("protected", "--base", base, "--root", dir);
-    assert.equal(none.status, 0, none.stderr);
-    assert.match(none.stdout, /^No protected paths changed\.$/m);
+    expect(none.status, none.stderr).toBe(0);
+    expect(none.stdout).toMatch(/^No protected paths changed\.$/m);
 
     write(dir, "packages/domain/alpha/CHARTER.md", "changed\n");
     write(dir, "packages/domain/alpha/src/index.ts", "export {};\n");
@@ -150,19 +150,19 @@ test("protected lists the changed protected paths and the generated diff, and no
     commitAll(dir, "change");
 
     const run = boundaries("protected", "--base", base, "--root", dir);
-    assert.equal(run.status, 0, run.stderr);
-    assert.match(run.stdout, /^packages\/tooling\/boundaries\/pending\.yaml$/m);
-    assert.match(run.stdout, /^packages\/domain\/alpha\/CHARTER\.md$/m);
-    assert.match(run.stdout, /^packages\/domain\/policy\/src\/index\.ts$/m);
-    assert.match(run.stdout, /^packages\/domain\/decisions\/src\/index\.ts$/m);
-    assert.match(run.stdout, /^packages\/packs\/pack-core\/pack\.yaml$/m);
-    assert.match(run.stdout, /^packages\/contracts\/src\/rules-pack\.ts$/m);
-    assert.match(run.stdout, /^packages\/tooling\/boundaries\/generated\/biome\.purity\.json$/m);
-    assert.match(run.stdout, /^\.agents\/beta\/CHARTER\.md$/m);
-    assert.doesNotMatch(run.stdout, /packages\/domain\/alpha\/src\/index\.ts/);
-    assert.match(run.stdout, /^\+\{"rules":2\}$/m);
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toMatch(/^packages\/tooling\/boundaries\/pending\.yaml$/m);
+    expect(run.stdout).toMatch(/^packages\/domain\/alpha\/CHARTER\.md$/m);
+    expect(run.stdout).toMatch(/^packages\/domain\/policy\/src\/index\.ts$/m);
+    expect(run.stdout).toMatch(/^packages\/domain\/decisions\/src\/index\.ts$/m);
+    expect(run.stdout).toMatch(/^packages\/packs\/pack-core\/pack\.yaml$/m);
+    expect(run.stdout).toMatch(/^packages\/contracts\/src\/rules-pack\.ts$/m);
+    expect(run.stdout).toMatch(/^packages\/tooling\/boundaries\/generated\/biome\.purity\.json$/m);
+    expect(run.stdout).toMatch(/^\.agents\/beta\/CHARTER\.md$/m);
+    expect(run.stdout).not.toMatch(/packages\/domain\/alpha\/src\/index\.ts/);
+    expect(run.stdout).toMatch(/^\+\{"rules":2\}$/m);
     // The diff's own ``` must not close the fence around it.
-    assert.match(run.stdout, /^````diff$/m);
+    expect(run.stdout).toMatch(/^````diff$/m);
   });
 });
 
@@ -170,8 +170,8 @@ test("protected lists the changed protected paths and the generated diff, and no
 test("protected refuses a base that looks like an option", () => {
   withClean((dir) => {
     const run = boundaries("protected", "--base=--output=x", "--root", dir);
-    assert.equal(run.status, 2);
-    assert.match(run.stderr, /--base/);
+    expect(run.status).toBe(2);
+    expect(run.stderr).toMatch(/--base/);
   });
 });
 
@@ -197,27 +197,27 @@ test("with no committed rule file, a loosened rule shows as its charter and a mi
     );
     linkWorkspace(dir);
     const code = boundaries(...charterChecks);
-    assert.equal(code.status, 1, code.stdout);
-    assert.match(code.stdout, /^C3 import-matrix packages\/features\/session\/src\/activities\/index\.ts: /m);
+    expect(code.status, code.stdout).toBe(1);
+    expect(code.stdout).toMatch(/^C3 import-matrix packages\/features\/session\/src\/activities\/index\.ts: /m);
 
     // The charter allows it: the gate passes, and the summary names the charter.
     edit("packages/features/session/CHARTER.md", (text) =>
       text.replace("imports: [kernel]", "imports: [kernel, domain-alpha]"),
     );
     const loosened = boundaries(...charterChecks);
-    assert.equal(loosened.status, 0, loosened.stdout);
+    expect(loosened.status, loosened.stdout).toBe(0);
     commitAll(dir, "loosen");
     const summary = boundaries("protected", "--base", base, "--root", dir);
-    assert.equal(summary.status, 0, summary.stderr);
-    assert.match(summary.stdout, /^packages\/features\/session\/CHARTER\.md$/m);
-    assert.match(summary.stdout, /^Import rules are not in this diff: /m);
-    assert.match(summary.stdout, /^The generated files did not change\.$/m);
+    expect(summary.status, summary.stderr).toBe(0);
+    expect(summary.stdout).toMatch(/^packages\/features\/session\/CHARTER\.md$/m);
+    expect(summary.stdout).toMatch(/^Import rules are not in this diff: /m);
+    expect(summary.stdout).toMatch(/^The generated files did not change\.$/m);
 
     rmSync(join(dir, "packages/features/session/CHARTER.md"));
     const missing = boundaries(...charterChecks);
-    assert.equal(missing.status, 1, missing.stdout);
-    assert.match(missing.stdout, /^C1 charter-missing packages\/features\/session\/CHARTER\.md: /m);
-    assert.match(missing.stdout, /^C2 unavailable: no valid charter in packages\/features\/session/m);
+    expect(missing.status, missing.stdout).toBe(1);
+    expect(missing.stdout).toMatch(/^C1 charter-missing packages\/features\/session\/CHARTER\.md: /m);
+    expect(missing.stdout).toMatch(/^C2 unavailable: no valid charter in packages\/features\/session/m);
   });
 });
 
@@ -230,8 +230,8 @@ test("a workspace that hides a unit is refused, and pnpm-workspace.yaml is a pro
     const base = git(dir, "rev-parse", "HEAD").trim();
     const refused = (reason: string): void => {
       const run = boundaries("check", "--only", "C1", "--root", dir);
-      assert.equal(run.status, 1, run.stdout);
-      assert.ok(run.stdout.startsWith(`C1 unavailable: ${reason}`), run.stdout);
+      expect(run.status, run.stdout).toBe(1);
+      expect(run.stdout.startsWith(`C1 unavailable: ${reason}`), run.stdout).toBeTruthy();
     };
 
     write(dir, "pnpm-workspace.yaml", "packages:\n  - apps/*\n");
@@ -239,7 +239,7 @@ test("a workspace that hides a unit is refused, and pnpm-workspace.yaml is a pro
     write(dir, "pnpm-workspace.yaml", "packages:\n  - packages/*\n");
     refused("pnpm-workspace.yaml has no apps/* pattern");
     commitAll(dir, "drop an area");
-    assert.match(boundaries("protected", "--base", base, "--root", dir).stdout, /^pnpm-workspace\.yaml$/m);
+    expect(boundaries("protected", "--base", base, "--root", dir).stdout).toMatch(/^pnpm-workspace\.yaml$/m);
 
     git(dir, "checkout", "-q", base, "--", "pnpm-workspace.yaml");
     rmSync(join(dir, "apps/api/package.json"));
@@ -257,10 +257,10 @@ test("a workspace that hides a unit is refused, and pnpm-workspace.yaml is a pro
 // rules; the rules for a run by hand must not be built from it.
 test("the rules for a run by hand are refused while C1 fails", () => {
   withClean((dir) => {
-    assert.ok(depcruiseRules(dir).forbidden.some((rule) => rule.name === "app-not-to-domain"));
+    expect(depcruiseRules(dir).forbidden.some((rule) => rule.name === "app-not-to-domain")).toBeTruthy();
     const charter = join(dir, "apps/api/CHARTER.md");
     writeFileSync(charter, readFileSync(charter, "utf8").replace("kind: app", "kind: tooling"));
-    assert.throws(() => depcruiseRules(dir), /apps\/api\/CHARTER\.md: declares tooling "api"/);
+    expect(() => depcruiseRules(dir)).toThrow(/apps\/api\/CHARTER\.md: declares tooling "api"/);
   });
 });
 
@@ -269,6 +269,6 @@ test("the rules for a run by hand are refused when no unit is found", () => {
   withClean((dir) => {
     rmSync(join(dir, "apps"), { recursive: true });
     rmSync(join(dir, "packages"), { recursive: true });
-    assert.throws(() => depcruiseRules(dir), /no workspace packages under /);
+    expect(() => depcruiseRules(dir)).toThrow(/no workspace packages under /);
   });
 });

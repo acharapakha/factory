@@ -1,10 +1,14 @@
 // Observe the actual exec arguments on systems where the process list is private.
+import { afterEach, mock, spyOn } from "bun:test";
 import type { ChildProcess } from "node:child_process";
 import { subscribe } from "node:diagnostics_channel";
 import fs from "node:fs";
-import { mock } from "node:test";
 
-const directories = mock.method(fs, "mkdtempDisposableSync");
+afterEach(() => {
+  mock.restore();
+});
+
+const directories = spyOn(fs, "mkdtempDisposableSync");
 process.env.FACTORY_TOKEN = "synthetic-viewer";
 if (process.env.CLEAR_LOGIN) {
   subscribe("undici:request:create", () => {

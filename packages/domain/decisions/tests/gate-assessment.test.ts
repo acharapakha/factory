@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { checkRules, validateGateAssessment } from "@acharapakha/factory-contracts";
 import * as decisions from "../src/index.ts";
 import { cleanFacts, HEAD_REV, OTHER_REV, rawFacts, toAssessmentRecord } from "./fixtures.ts";
@@ -59,35 +58,35 @@ test("inputs_unbound fails closed on malformed or unbound sources and never lead
 
   for (const [expected, facts] of cases) {
     const finding = decisions.assessGate(facts);
-    assert.equal(finding.verdict, "failed", `${expected}: assessGate verdict`);
-    assert.equal(finding.reasonCode, "inputs_unbound", `${expected}: assessGate reasonCode`);
-    assert.equal(
+    expect(finding.verdict, `${expected}: assessGate verdict`).toBe("failed");
+    expect(finding.reasonCode, `${expected}: assessGate reasonCode`).toBe("inputs_unbound");
+    expect(
       finding.findings.some((f) => f.effect === "asks_owner"),
-      false,
       `${expected}: no asks_owner`,
-    );
-    assert.ok(finding.findings[0]?.subjects.includes(expected), `${expected}: subjects`);
+    ).toBe(false);
+    if (!finding.findings[0]?.subjects.includes(expected)) expect.unreachable(`${expected}: subjects`);
 
     const step = decisions.gateAssessmentTransition(loading, {
       type: "inputs_loaded",
       binding: { bound: true, facts },
     });
-    assert.equal(step.ok, true, `${expected}: transition ok`);
+    expect(step.ok, `${expected}: transition ok`).toBe(true);
     if (!step.ok) continue;
-    assert.equal(step.value.state.tag, "failed", `${expected}: failed state`);
+    expect(step.value.state.tag, `${expected}: failed state`).toBe("failed");
     if (step.value.state.tag !== "failed") continue;
-    assert.equal(step.value.state.reasonCode, "inputs_unbound", `${expected}: machine reasonCode`);
-    assert.ok(step.value.state.unboundInputs?.includes(expected), `${expected}: unboundInputs`);
-    assert.equal(step.value.effects[0]?.kind, "record_unbound", `${expected}: record_unbound`);
-    assert.equal(decisions.gateAssessmentTransition(step.value.state, { type: "rules_applied" }).ok, false);
-    assert.equal(decisions.gateAssessmentTransition(step.value.state, reload).ok, false);
+    expect(step.value.state.reasonCode, `${expected}: machine reasonCode`).toBe("inputs_unbound");
+    if (!step.value.state.unboundInputs?.includes(expected)) expect.unreachable(`${expected}: unboundInputs`);
+    expect(step.value.effects[0]?.kind, `${expected}: record_unbound`).toBe("record_unbound");
+    if (decisions.gateAssessmentTransition(step.value.state, { type: "rules_applied" }).ok !== false)
+      expect.unreachable();
+    if (decisions.gateAssessmentTransition(step.value.state, reload).ok !== false) expect.unreachable();
   }
 
   const unbound = decisions.gateAssessmentTransition(loading, {
     type: "inputs_loaded",
     binding: { bound: false, unboundInputs: ["change_set", "step_scope_facts"] },
   });
-  assert.deepEqual(unbound, {
+  expect(unbound).toStrictEqual({
     ok: true,
     value: {
       state: { tag: "failed", reasonCode: "inputs_unbound", unboundInputs: ["change_set", "step_scope_facts"] },
@@ -97,14 +96,15 @@ test("inputs_unbound fails closed on malformed or unbound sources and never lead
     },
   });
   if (unbound.ok)
-    assert.equal(decisions.gateAssessmentTransition(unbound.value.state, { type: "rules_applied" }).ok, false);
+    if (decisions.gateAssessmentTransition(unbound.value.state, { type: "rules_applied" }).ok !== false)
+      expect.unreachable();
 
   const record = toAssessmentRecord(
     cleanFacts({ headRevision: "" }),
     decisions.assessGate(cleanFacts({ headRevision: "" })),
   );
-  assert.equal(validateGateAssessment(record), true);
-  assert.deepEqual(checkRules(record), []);
+  expect(validateGateAssessment(record)).toBe(true);
+  expect(checkRules(record)).toStrictEqual([]);
 });
 
 // Why: binding must snapshot and freeze inputs once into ruling state so post-load mutations cannot alter verdicts and nothing binds twice.
@@ -124,29 +124,30 @@ test("gateAssessmentTransition holds an independent frozen snapshot and binds on
     type: "inputs_loaded",
     binding: { bound: true, facts },
   });
-  assert.equal(loaded.ok, true);
-  assert.equal(scopeReads, 1);
+  if (loaded.ok !== true) expect.unreachable();
+  if (scopeReads !== 1) expect.unreachable();
   if (!loaded.ok || loaded.value.state.tag !== "ruling") return;
-  assert.equal(Object.isFrozen(loaded.value.state.facts), true);
-  assert.equal(Object.isFrozen(loaded.value.state.facts.contractTests), true);
-  assert.equal(Object.isFrozen(loaded.value.state.facts.labels), true);
+  expect(Object.isFrozen(loaded.value.state.facts)).toBe(true);
+  expect(Object.isFrozen(loaded.value.state.facts.contractTests)).toBe(true);
+  expect(Object.isFrozen(loaded.value.state.facts.labels)).toBe(true);
 
   contractTests.length = 0;
   const ruled = decisions.gateAssessmentTransition(loaded.value.state, { type: "rules_applied" });
-  assert.equal(scopeReads, 1);
-  assert.equal(ruled.ok, true);
+  if (scopeReads !== 1) expect.unreachable();
+  if (ruled.ok !== true) expect.unreachable();
   if (!ruled.ok) return;
-  assert.equal(ruled.value.state.tag, "failed");
-  if (ruled.value.state.tag === "failed") assert.equal(ruled.value.state.reasonCode, "contract_unamended");
+  if (ruled.value.state.tag !== "failed") expect.unreachable();
+  if (ruled.value.state.tag === "failed")
+    if (ruled.value.state.reasonCode !== "contract_unamended") expect.unreachable();
 });
 
 // Why: bound inputs advance to ruling, and rules_applied derives failed or owner_required from the bound snapshot while rejecting out-of-order and post-final events.
 test("gateAssessmentTransition moves bound inputs through ruling and rejects invalid transitions", () => {
   const loading = decisions.startGateAssessment();
-  assert.deepEqual(loading, { tag: "loading" });
+  expect(loading).toStrictEqual({ tag: "loading" });
 
   const rulesWhileLoading = { type: "rules_applied" } as const;
-  assert.deepEqual(decisions.gateAssessmentTransition(loading, rulesWhileLoading), {
+  expect(decisions.gateAssessmentTransition(loading, rulesWhileLoading)).toStrictEqual({
     ok: false,
     error: { rejected: "invalid_transition", state: loading, event: rulesWhileLoading },
   });
@@ -159,19 +160,19 @@ test("gateAssessmentTransition moves bound inputs through ruling and rejects inv
       type: "inputs_loaded",
       binding: { bound: true, facts },
     });
-    assert.equal(loaded.ok, true);
+    if (loaded.ok !== true) expect.unreachable();
     if (!loaded.ok || loaded.value.state.tag !== "ruling") continue;
-    assert.deepEqual(loaded.value.effects, [{ kind: "apply_rules", facts: loaded.value.state.facts }]);
+    expect(loaded.value.effects).toStrictEqual([{ kind: "apply_rules", facts: loaded.value.state.facts }]);
 
     const reloadWhileRuling = { type: "inputs_loaded", binding: { bound: true, facts } } as const;
-    assert.equal(decisions.gateAssessmentTransition(loaded.value.state, reloadWhileRuling).ok, false);
+    if (decisions.gateAssessmentTransition(loaded.value.state, reloadWhileRuling).ok !== false) expect.unreachable();
 
     const ruled = decisions.gateAssessmentTransition(loaded.value.state, { type: "rules_applied" });
-    assert.equal(ruled.ok, true);
+    if (ruled.ok !== true) expect.unreachable();
     if (!ruled.ok || (ruled.value.state.tag !== "failed" && ruled.value.state.tag !== "owner_required")) continue;
-    assert.equal(ruled.value.state.tag, expectedTag);
-    assert.deepEqual(ruled.value.state.finding, decisions.assessGate(facts));
-    assert.equal(decisions.gateAssessmentTransition(ruled.value.state, rulesWhileLoading).ok, false);
-    assert.equal(decisions.gateAssessmentTransition(ruled.value.state, reloadWhileRuling).ok, false);
+    if (ruled.value.state.tag !== expectedTag) expect.unreachable();
+    expect(ruled.value.state.finding).toStrictEqual(decisions.assessGate(facts));
+    if (decisions.gateAssessmentTransition(ruled.value.state, rulesWhileLoading).ok !== false) expect.unreachable();
+    if (decisions.gateAssessmentTransition(ruled.value.state, reloadWhileRuling).ok !== false) expect.unreachable();
   }
 });

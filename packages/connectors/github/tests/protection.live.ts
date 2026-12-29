@@ -2,9 +2,8 @@
 // Run it by hand with `GITHUB_REPO=owner/name pnpm --filter @acharapakha/factory-connectors run live-github-guard`;
 // it is never part of `test` or of CI.
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { type ExecFileSyncOptionsWithStringEncoding, execFileSync } from "node:child_process";
-import { type TestContext, test } from "node:test";
 import { type GhExec, githubCodeHost } from "@acharapakha/factory-connectors/github";
 import type { PocProtectionStatus } from "@acharapakha/factory-ports/code-host";
 
@@ -63,7 +62,6 @@ export function readConfig(env = process.env, run: RunCommand = execFileSync) {
 }
 
 export async function auditProtection(
-  t: Pick<TestContext, "diagnostic">,
   { hostname, account, repo, expected }: ReturnType<typeof readConfig>,
   fetchPage: (request: Request) => Promise<Response> = fetch,
   exec?: GhExec,
@@ -91,60 +89,55 @@ export async function auditProtection(
     const branchPath = defaultBranch.split("/").map(encodeURIComponent).join("/");
     const rules = `${root}/rules/branches/${branchPath}`;
     const actual = await host.verifyPocBranchProtection(repo, { defaultBranch });
-    assert.equal(actual.ok, true, JSON.stringify(actual));
-    t.diagnostic(JSON.stringify(actual.value));
-    assert.equal(actual.value.status, expected, JSON.stringify(actual.value));
+    expect(actual.ok, JSON.stringify(actual)).toBe(true);
+    console.info(JSON.stringify(actual.value));
+    expect(actual.value.status, JSON.stringify(actual.value)).toBe(expected);
     if (actual.value.status === "enforced") {
-      assert.equal(actual.value.mechanism, "required_status_check");
-      assert.equal(actual.value.checkName, "poc-merge-guard");
-      assert.match(actual.value.rulesetOrProtectionId, /^[1-9]\d*$/);
+      if (actual.value.mechanism !== "required_status_check") expect.unreachable();
+      if (actual.value.checkName !== "poc-merge-guard") expect.unreachable();
+      expect(actual.value.rulesetOrProtectionId).toMatch(/^[1-9]\d*$/);
       for (const endpoint of [
         `${root}/git/ref/heads/${branchPath}`,
         rules,
         `${root}/rulesets/${actual.value.rulesetOrProtectionId}`,
         `${root}/actions/workflows/poc-merge-guard.yml`,
       ]) {
-        assert.ok(
-          reads.some((path) => path.endsWith(endpoint)),
-          `missing audit GET ${endpoint}`,
-        );
+        if (!reads.some((path) => path.endsWith(endpoint))) expect.unreachable(`missing audit GET ${endpoint}`);
       }
-      assert.ok(
-        reads.some((path) => path.includes(`${root}/git/blobs/`)),
-        "missing audited workflow blob",
-      );
+      if (!reads.some((path) => path.includes(`${root}/git/blobs/`)))
+        expect.unreachable("missing audited workflow blob");
     } else {
-      assert.ok(actual.value.missingReasons.length > 0);
+      if (!(actual.value.missingReasons.length > 0)) expect.unreachable();
     }
 
     const wrongBranch = await host.verifyPocBranchProtection(
       { owner: repo.owner, name: repo.name },
       { defaultBranch: `${defaultBranch}-other` },
     );
-    assert.deepEqual(wrongBranch, { ok: true, value: { status: "not_enforced", missingReasons: ["default_branch"] } });
+    expect(wrongBranch).toStrictEqual({
+      ok: true,
+      value: { status: "not_enforced", missingReasons: ["default_branch"] },
+    });
 
     reads.length = 0;
     const wrongCheck = await host.verifyPocBranchProtection(repo, {
       defaultBranch,
       pocGuardCheckName: "poc-merge-guard-absent",
     });
-    assert.deepEqual(wrongCheck, {
+    expect(wrongCheck).toStrictEqual({
       ok: true,
       value: { status: "not_enforced", missingReasons: ["required_status_check"] },
     });
-    assert.ok(
-      reads.some((path) => path.endsWith(rules)),
-      "missing branch rules for the absent check",
-    );
+    if (!reads.some((path) => path.endsWith(rules))) expect.unreachable("missing branch rules for the absent check");
   } finally {
     await host.dispose();
-    assert.deepEqual(refused, [], "the audit attempted a write or ran Git");
+    expect(refused, "the audit attempted a write or ran Git").toStrictEqual([]);
   }
 }
 
 if (import.meta.main) {
   // Why: only live GitHub responses prove that the API exposes the expected evidence.
-  test("audits live GitHub repository protection with read-only GET requests", { timeout: 60_000 }, async (t) => {
-    await auditProtection(t, readConfig());
-  });
+  test("audits live GitHub repository protection with read-only GET requests", async () => {
+    await auditProtection(readConfig());
+  }, 60_000);
 }

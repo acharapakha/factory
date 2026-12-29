@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { test } from "node:test";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import { answerAutomatically } from "../src/activities/index.ts";
@@ -51,7 +50,7 @@ for (const [name, actions, rules, allowed] of [
               items: [{ ref: { kind: "critical_mark" }, digest: digest(name === "changed mark" ? "earlier" : mark) }],
             },
     } as unknown as NonNullable<Awaited<ReturnType<Reads["approval"]>>>;
-    assert.equal(await publicationApprovalHolds(read, stored), allowed);
+    expect(await publicationApprovalHolds(read, stored)).toBe(allowed);
   });
 }
 
@@ -66,9 +65,9 @@ test("a failed publication decision leaves the request pending even if reporting
   const store = async () => {
     writes++;
   };
-  assert.equal(await answerAutomatically({ report }, "gate", "publication rule", fail, store), "failed");
-  assert.equal(writes, 0);
-  assert.equal(await answerAutomatically({ report }, "gate", "publication rule", async () => true, fail), "failed");
+  expect(await answerAutomatically({ report }, "gate", "publication rule", fail, store)).toBe("failed");
+  expect(writes).toBe(0);
+  expect(await answerAutomatically({ report }, "gate", "publication rule", async () => true, fail)).toBe("failed");
 });
 
 function withPendingApproval(check: string) {

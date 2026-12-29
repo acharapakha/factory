@@ -1,5 +1,5 @@
+import { test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { test } from "node:test";
 
 // Why: compared with the wrong commit, a failure in the merge queue reads as unknown and never reaches its writer.
 test("a failed job is compared with the commit before the one that was tested", () => {

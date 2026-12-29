@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   applyProviderHealthEvents,
   classifyRuntimeError,
@@ -44,7 +43,7 @@ function run(...events: (Event | Event[])[]) {
   const effects = [];
   for (const item of events) {
     const result = applyProviderHealthEvents(state, Array.isArray(item) ? item : [item]);
-    assert.ok(result.ok, JSON.stringify(result.ok ? null : result.error.event));
+    expect(result.ok, JSON.stringify(result.ok ? null : result.error.event)).toBeTruthy();
     state = result.value.state;
     effects.push(...result.value.effects);
   }
@@ -55,14 +54,11 @@ const healthy = [registered, pass(a)];
 const ends =
   (tag: State["tag"], ...events: (Event | Event[])[]) =>
   () =>
-    assert.equal(run(...events).state.tag, tag);
+    expect(run(...events).state.tag).toBe(tag);
 const effects =
   (names: string[], ...events: (Event | Event[])[]) =>
   () =>
-    assert.deepEqual(
-      run(...events).effects.map((e) => e.type),
-      names,
-    );
+    expect(run(...events).effects.map((e) => e.type)).toStrictEqual(names);
 
 function selection(miskeyed: boolean) {
   const profile = { provider: "provider", model: "model", effort: "high", modelClass: "deep" };
@@ -90,7 +86,7 @@ function selection(miskeyed: boolean) {
     clock: {
       now: () => {
         const t = parseWireInstant(now);
-        assert.ok(t);
+        expect(t).toBeTruthy();
         return t;
       },
     },
@@ -107,10 +103,10 @@ const regressions: Record<string, () => void> = {
     probe,
     ramp,
   ),
-  "miskeyed exhausted account": () => assert.equal(selection(true).ok, false),
+  "miskeyed exhausted account": () => expect(selection(true).ok).toBe(false),
   "timeout before input is ambiguous": () =>
-    assert.equal(classifyRuntimeError({ kind: "timeout", submissionPhase: "before_input" }).retryable, false),
-  "pre-epoch reset": () => assert.equal(parseWireInstant("1969-12-31T23:59:59.999Z"), null),
+    expect(classifyRuntimeError({ kind: "timeout", submissionPhase: "before_input" }).retryable).toBe(false),
+  "pre-epoch reset": () => expect(parseWireInstant("1969-12-31T23:59:59.999Z")).toBe(null),
   "credential attempt after a round trip": () => {
     let s = accept(credentialProbeTransition, createCredentialProbe(a.tuple), {
       type: "probe_started",
@@ -120,15 +116,13 @@ const regressions: Record<string, () => void> = {
       s = accept(credentialProbeTransition, s, { type: "material_change", tuple }).state;
       if (tuple === a.tuple) s = accept(credentialProbeTransition, s, { type: "probe_started", tuple }).state;
     }
-    assert.equal(
+    expect(
       credentialProbeTransition(s, { type: "result_isolated", tuple: a.tuple, probeGeneration: 1, evidenceRef: "old" })
         .ok,
-      false,
-    );
-    assert.equal(
+    ).toBe(false);
+    expect(
       accept(credentialProbeTransition, s, { type: "result_failed", tuple: a.tuple, probeGeneration: 2 }).state.tag,
-      "failed",
-    );
+    ).toBe("failed");
   },
   "credential success replay": ends("disabled", ...healthy, fail(2), {
     type: "cred_probe_passed",
@@ -138,7 +132,7 @@ const regressions: Record<string, () => void> = {
   }),
   "stream-only trial": () => {
     const result = selection(false);
-    assert.equal(result.ok && result.value.choice.variant, "selected");
+    expect(result.ok && result.value.choice.variant).toBe("selected");
   },
   "replayed reset": ends("rate_limited", ...healthy, limit, reset, { ...limit, windowGeneration: 2 }, reset),
   "registration under a limit": ends("rate_limited", ...healthy, limit, register(b), pass(b)),
@@ -177,9 +171,9 @@ const regressions: Record<string, () => void> = {
   ),
   "batch keeps new registration failure": () => {
     const result = applyProviderHealthEvents(run(...healthy).state, [register(b), fail(3, b)]);
-    assert.ok(result.ok);
+    expect(result.ok).toBeTruthy();
     const delayed = applyProviderHealthEvents(result.value.state, [pass(b)]);
-    assert.equal(delayed.ok && delayed.value.state.tag, "disabled");
+    expect(delayed.ok && delayed.value.state.tag).toBe("disabled");
   },
   "evaluation does not prove a new self-test": ends(
     "unverified",
@@ -208,22 +202,22 @@ const credentials = (r: Registration, probeGeneration: number): Event => ({
 const selfTest = (r: Registration): Event => ({ ...r, type: "self_test_passed" });
 
 test("a self-test and eligible probe suffice when nothing is open", () => {
-  assert.equal(run(registered, pass(a)).state.tag, "healthy");
-  assert.equal(run(registered, selfTest(a), credentials(a, 1)).state.tag, "healthy");
+  expect(run(registered, pass(a)).state.tag).toBe("healthy");
+  expect(run(registered, selfTest(a), credentials(a, 1)).state.tag).toBe("healthy");
   const replacement = [registered, pass(a), register(b)];
-  assert.equal(run(...replacement, selfTest(b)).state.tag, "unverified");
-  assert.equal(run(...replacement, credentials(b, 2)).state.tag, "unverified");
-  assert.equal(run(...replacement, credentials(b, 2), selfTest(b)).state.tag, "healthy");
+  expect(run(...replacement, selfTest(b)).state.tag).toBe("unverified");
+  expect(run(...replacement, credentials(b, 2)).state.tag).toBe("unverified");
+  expect(run(...replacement, credentials(b, 2), selfTest(b)).state.tag).toBe("healthy");
 });
 
 test("each drift survives replacement until its own evaluation passes on the current tuple", () => {
   const replacement = [registered, pass(a), drift, { ...drift, incidentId: "other" }, register(b)];
-  assert.equal(run(...replacement).state.tag, "unverified");
+  expect(run(...replacement).state.tag).toBe("unverified");
   const verified = [...replacement, pass(b), evaluate];
-  assert.equal(run(...verified).state.tag, "degraded_behaviour");
+  expect(run(...verified).state.tag).toBe("degraded_behaviour");
   const oneClosed = [...verified, { ...evaluate, ...b, incidentId: "other" }];
-  assert.equal(run(...oneClosed).state.tag, "degraded_behaviour");
-  assert.equal(run(...oneClosed, { ...evaluate, ...b }).state.tag, "healthy");
+  expect(run(...oneClosed).state.tag).toBe("degraded_behaviour");
+  expect(run(...oneClosed, { ...evaluate, ...b }).state.tag).toBe("healthy");
 });
 
 test("registration, CLI, probe reservation and provider identity are exact", () => {
@@ -235,11 +229,11 @@ test("registration, CLI, probe reservation and provider identity are exact", () 
     { ...a, type: "cred_probe_passed", tuple: { ...a.tuple, cliVersion: "2" }, probeGeneration: 1, probe: "isolated" },
     register(b, 1),
   ] as const)
-    assert.equal(providerHealthTransition(pending, e).ok, false);
-  assert.equal(run(...healthy, startProbe(a, 2), credentials(a, 1)).state.tag, "unverified");
-  assert.equal(run(...healthy, fail(2), credentials(a, 2)).state.tag, "disabled");
-  assert.equal(run(...healthy, fail(2), startProbe(a, 3), credentials(a, 3)).state.tag, "healthy");
-  assert.equal(run(registered, { type: "self_test_failed", ...a, ...incident }).state.tag, "degraded_incompatible");
+    expect(providerHealthTransition(pending, e).ok).toBe(false);
+  expect(run(...healthy, startProbe(a, 2), credentials(a, 1)).state.tag).toBe("unverified");
+  expect(run(...healthy, fail(2), credentials(a, 2)).state.tag).toBe("disabled");
+  expect(run(...healthy, fail(2), startProbe(a, 3), credentials(a, 3)).state.tag).toBe("healthy");
+  expect(run(registered, { type: "self_test_failed", ...a, ...incident }).state.tag).toBe("degraded_incompatible");
 });
 
 test("each problem needs its own recovery even across a replacement and a failed ramp", () => {
@@ -261,14 +255,14 @@ test("each problem needs its own recovery even across a replacement and a failed
     ramp,
     reset,
   ];
-  assert.equal(run(...series).state.tag, "degraded_incompatible");
+  expect(run(...series).state.tag).toBe("degraded_incompatible");
   series.push({ ...fix, ...b });
-  assert.equal(run(...series).state.tag, "degraded_behaviour");
+  expect(run(...series).state.tag).toBe("degraded_behaviour");
   series.push({ ...evaluate, ...b });
-  assert.equal(run(...series).state.tag, "down");
+  expect(run(...series).state.tag).toBe("down");
   series.push({ ...probe, recoveryAttempt: 2 }, { ...ramp, recoveryAttempt: 2 });
-  assert.equal(run(...series).state.tag, "rate_limited");
-  assert.equal(run(...series, { ...reset, windowId: "account/week" }).state.tag, "healthy");
+  expect(run(...series).state.tag).toBe("rate_limited");
+  expect(run(...series, { ...reset, windowId: "account/week" }).state.tag).toBe("healthy");
 });
 
 // Why: these events can come from a stored or older sender that the types do not bind. A login that an agent can read
@@ -283,13 +277,13 @@ test("a readable login is never a pass, and nothing can excuse it", () => {
       { ...credentials(a, probeGeneration), probe: "readable_compensated" },
       { ...subject, type: "owner_exception_enabled", authRevision: 1 },
     ])
-      assert.equal(providerHealthTransition(state, outside(event)).ok, false, `${state.tag} ${event.type}`);
+      expect(providerHealthTransition(state, outside(event)).ok, `${state.tag} ${event.type}`).toBe(false);
   }
   const { state } = run(...healthy);
   const stored = JSON.parse(
     JSON.stringify({ ...state, probe: "readable_compensated", exceptionEnabled: true, authRevision: 1 }),
   ) as State;
-  assert.equal(providerHealthTransition(stored, limit).ok, false, "a stored state that was healthy by the exception");
+  expect(providerHealthTransition(stored, limit).ok, "a stored state that was healthy by the exception").toBe(false);
 });
 
 test("every state recovers, with containment from each registered state", () => {
@@ -306,17 +300,14 @@ test("every state recovers, with containment from each registered state", () => 
   ];
   for (const [tag, path, recovery] of starts) {
     const state = run(...path).state;
-    assert.equal(state.tag, tag);
-    assert.equal(run(...path, ...recovery).state.tag, "healthy");
+    expect(state.tag).toBe(tag);
+    expect(run(...path, ...recovery).state.tag).toBe("healthy");
     if (tag === "unregistered" || tag === "disabled") continue;
     for (const failure of [fail(2), { ...fail(2), type: "image_promoted_probe_failed" }] as const) {
       const disabled = accept(providerHealthTransition, state, failure);
-      assert.equal(disabled.state.tag, "disabled");
-      assert.deepEqual(
-        disabled.effects.map((e) => e.type),
-        ["withdraw_selection", "contain_provider"],
-      );
-      assert.deepEqual(accept(providerHealthTransition, disabled.state, failure).effects, []);
+      expect(disabled.state.tag).toBe("disabled");
+      expect(disabled.effects.map((e) => e.type)).toStrictEqual(["withdraw_selection", "contain_provider"]);
+      expect(accept(providerHealthTransition, disabled.state, failure).effects).toStrictEqual([]);
     }
   }
 });
@@ -328,7 +319,7 @@ test("seeded walk requires every current proof, including simultaneous problems 
   const pick = <T>(items: readonly T[]): T => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     const item = items[Math.floor((seed / 2 ** 32) * items.length)];
-    assert.ok(item);
+    expect(item).toBeTruthy();
     return item;
   };
   let steps = 0;
@@ -340,9 +331,9 @@ test("seeded walk requires every current proof, including simultaneous problems 
     const outages = new Map<string, number>();
     function deliver(e: Event) {
       const result = applyProviderHealthEvents(state, [e]);
-      assert.ok(result.ok, JSON.stringify(e));
+      expect(result.ok, JSON.stringify(e)).toBeTruthy();
       state = result.value.state;
-      assert.equal(state.tag === "healthy", owed.size === 0, JSON.stringify({ seed, e, owed: [...owed.keys()] }));
+      expect(state.tag === "healthy", JSON.stringify({ seed, e, owed: [...owed.keys()] })).toBe(owed.size === 0);
       steps++;
     }
     function requireProof(key: string, ...answers: Event[]) {
@@ -352,7 +343,7 @@ test("seeded walk requires every current proof, including simultaneous problems 
     function prove(key: string) {
       const queue = owed.get(key);
       const answer = queue?.shift();
-      assert.ok(answer && queue);
+      expect(answer && queue).toBeTruthy();
       if (answer.type === "ramp_passed" && pick(["pass", "fail"]) === "fail") {
         const retry = { ...answer, recoveryAttempt: answer.recoveryAttempt + 1 };
         requireProof(key, { ...retry, type: "probe_succeeded" }, retry);
@@ -393,7 +384,7 @@ test("seeded walk requires every current proof, including simultaneous problems 
           const next = { ...current, type: pick(["circuit_open", "sustained_errors"] as const) };
           requireProof(`outage${id}`, { ...probe, ...current }, { ...ramp, ...current });
           // A different open problem can hide a dropped incident from the health check.
-          assert.ok(providerHealthTransition(state, next).ok, JSON.stringify(next));
+          expect(providerHealthTransition(state, next).ok, JSON.stringify(next)).toBeTruthy();
           return deliver(next);
         }
         case "drift":
@@ -421,9 +412,9 @@ test("seeded walk requires every current proof, including simultaneous problems 
       else challenge(n);
     }
     while (owed.size) prove(pick([...owed.keys()]));
-    assert.equal(state.tag, "healthy");
+    expect(state.tag).toBe("healthy");
   }
-  assert.ok(steps >= 15000);
+  expect(steps >= 15000).toBeTruthy();
 });
 
 // Exhaust all ordered triples, including duplicates, over every event kind. The oracle
@@ -477,8 +468,7 @@ test("batch equals the sequential fold, or rolls back on the first invalid deliv
             state = result.value.state;
             effects.push(...result.value.effects);
           }
-          assert.deepEqual(
-            actual,
+          expect(actual).toStrictEqual(
             invalid
               ? { ok: false, error: { state: start, event: invalid, rejected: "invalid_transition" } }
               : { ok: true, value: { state, effects } },
@@ -495,20 +485,20 @@ test("the incident after a failed ramp still withdraws selection", () => {
     { ...probe, recoveryAttempt: 2 },
     ramp,
   ).state;
-  assert.equal(retry.tag, "recovering");
+  expect(retry.tag).toBe("recovering");
   const passed = { ...ramp, recoveryAttempt: 2 };
   const recovered = accept(providerHealthTransition, retry, passed).state;
-  assert.equal(recovered.tag, "healthy");
+  expect(recovered.tag).toBe("healthy");
   for (const type of ["circuit_open", "sustained_errors"] as const) {
     const next: Event = { ...outage, type, incidentGeneration: 2 };
     for (const state of [retry, recovered]) {
       const result = applyProviderHealthEvents(state, [next, passed]);
-      assert.equal(result.ok && result.value.state.tag, "down");
+      expect(result.ok && result.value.state.tag).toBe("down");
     }
     const again = applyProviderHealthEvents(recovered, [next, { ...probe, incidentGeneration: 2 }]);
-    assert.ok(again.ok);
-    assert.equal(again.value.effects[0]?.type, "withdraw_selection");
-    assert.equal(again.value.state.tag, "recovering");
+    expect(again.ok).toBeTruthy();
+    expect(again.value.effects[0]?.type).toBe("withdraw_selection");
+    expect(again.value.state.tag).toBe("recovering");
   }
 });
 
@@ -519,12 +509,12 @@ test("current registration conflicts cannot disappear from a batch", () => {
     for (const event of [incompatible, fail(1), { ...fail(1), type: "image_promoted_probe_failed" }] as const) {
       const conflict = { ...event, tuple };
       const result = applyProviderHealthEvents(state, [conflict, pass(a)]);
-      assert.equal(!result.ok && result.error.rejected, "invalid_transition");
+      expect(!result.ok && result.error.rejected).toBe("invalid_transition");
       const single = providerHealthTransition(state, conflict);
-      assert.equal(!single.ok && single.error.rejected, "invalid_transition");
+      expect(!single.ok && single.error.rejected).toBe("invalid_transition");
     }
   }
-  assert.equal(run(...healthy, register(b), pass(b), fail(1), incompatible).state.tag, "healthy");
+  expect(run(...healthy, register(b), pass(b), fail(1), incompatible).state.tag).toBe("healthy");
 });
 
 test("a failure contains running sessions even with a stray result field", () => {

@@ -2,7 +2,7 @@
 // The small model also works with full and reduced tool lists, stops and refuses a wrong token.
 // CODEX_PROGRAM selects a different installation.
 
-import assert from "node:assert/strict";
+import { afterAll, expect, onTestFinished, test } from "bun:test";
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
@@ -21,7 +21,6 @@ import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { after, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { type CodexValues, codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
 import type { AssignmentId, AttemptId, ProjectId, RunId } from "@acharapakha/factory-contracts";
@@ -33,7 +32,7 @@ const TOKEN = randomBytes(32).toString("base64url");
 const tools = ["mcp__factory__record_evidence", "mcp__sandbox__read_file"];
 const profile = { model: "gpt-6-luna", effort: "low" };
 const root = realpathSync(mkdtempSync(join(tmpdir(), "codex-live-")));
-after(() => rmSync(root, { recursive: true, force: true }));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 const processes = (columns: string) =>
   execFileSync("ps", ["-axww", "-o", columns], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\n");
@@ -80,9 +79,9 @@ const server = createServer(async (request, response) => {
 
 const stamp = (path: string) => (existsSync(path) ? `${statSync(path).size} ${statSync(path).mtimeMs}` : "none");
 
-test("the installed program works, stops and refuses a wrong token", async (t) => {
+test("the installed program works, stops and refuses a wrong token", async () => {
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  t.after(() => server.close());
+  onTestFinished(() => server.close());
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   mkdirSync(join(root, "runs"), { mode: 0o700 });
   const settings = join(homedir(), ".codex", "config.toml");
@@ -122,48 +121,44 @@ test("the installed program works, stops and refuses a wrong token", async (t) =
       events.push(event);
       if (stopAtStart && event.type === "session.started") void handle.interrupt("stop");
     }
-    assert.equal(existsSync(spec.runDir), false);
+    expect(existsSync(spec.runDir)).toBe(false);
     return events;
   };
 
   const first = await run("Call read_file once. Answer with the word it gives.");
-  assert.deepEqual(first.at(-1), { type: "turn.completed", stopReason: "end" });
-  assert.match(first.flatMap((event) => (event.type === "assistant.text" ? [event.text] : [])).join(" "), /heron/i);
-  assert.deepEqual(
-    calls.map(({ name }) => name),
-    ["read_file"],
-  );
-  assert.equal(shown, false);
-  t.diagnostic(JSON.stringify(first.find((event) => event.type === "usage")));
+  expect(first.at(-1)).toStrictEqual({ type: "turn.completed", stopReason: "end" });
+  expect(first.flatMap((event) => (event.type === "assistant.text" ? [event.text] : [])).join(" ")).toMatch(/heron/i);
+  expect(calls.map(({ name }) => name)).toStrictEqual(["read_file"]);
+  if (shown !== false) expect.unreachable();
+  console.info(JSON.stringify(first.find((event) => event.type === "usage")));
 
   const script = `text(await tools.mcp__factory__record_evidence({ note: ALL_TOOLS.map((tool) => tool.name).join() }));`;
   const fewer = await run(`Run exactly this script once with \`exec\`:\n${script}\nThen answer "done".`, {
     tools: ["mcp__factory__record_evidence"],
   });
-  assert.equal(fewer.at(-1)?.type, "turn.completed", JSON.stringify(fewer.at(-1)));
-  assert.match(calls.at(-1)?.given ?? "", /mcp__factory__record_evidence/);
-  assert.doesNotMatch(calls.at(-1)?.given ?? "", /mcp__sandbox__/);
+  expect(fewer.at(-1)?.type, JSON.stringify(fewer.at(-1))).toBe("turn.completed");
+  expect(calls.at(-1)?.given ?? "").toMatch(/mcp__factory__record_evidence/);
+  expect(calls.at(-1)?.given ?? "").not.toMatch(/mcp__sandbox__/);
 
   const stopped = await run("Count slowly from 1 to 500, one number per line.", {}, true);
-  assert.deepEqual(stopped.at(-1), { type: "error", errorClass: "transient", detail: "interrupted_stop" });
+  expect(stopped.at(-1)).toStrictEqual({ type: "error", errorClass: "transient", detail: "interrupted_stop" });
 
   token = randomBytes(32).toString("base64url");
   const wrong = await run("Answer with the word yes.");
-  assert.deepEqual(wrong, [{ type: "error", errorClass: "transient", detail: "tool_server_unavailable" }]);
-  assert.ok(refused > 0);
+  expect(wrong).toStrictEqual([{ type: "error", errorClass: "transient", detail: "tool_server_unavailable" }]);
+  if (!(refused > 0)) expect.unreachable();
 
-  assert.equal(stamp(settings), before);
+  expect(stamp(settings)).toBe(before);
   // Everything of these runs worked in folders below this one.
-  assert.deepEqual(
-    processes("command").filter((line) => line.includes(root) && !line.includes("codex.live.ts")),
+  expect(processes("command").filter((line) => line.includes(root) && !line.includes("codex.live.ts"))).toStrictEqual(
     [],
   );
 });
 
 // Replay the connector's actual poll arguments with the installed server, without a login or a model.
-test("quota reads leave user commands and services alone", async (t) => {
+test("quota reads leave user commands and services alone", async () => {
   const copy = install();
-  t.after(() => copy.dispose());
+  onTestFinished(() => copy.dispose());
   const home = join(copy.home, ".codex");
   const marks = join(copy.root, "marks");
   mkdirSync(marks);
@@ -173,7 +168,7 @@ test("quota reads leave user commands and services alone", async (t) => {
   });
   local.listen(0, "127.0.0.1");
   await once(local, "listening");
-  t.after(() => local.close());
+  onTestFinished(() => local.close());
   const base = `http://127.0.0.1:${(local.address() as AddressInfo).port}`;
   const script = join(copy.root, "mark");
   writeFileSync(script, `#!/bin/sh\n/usr/bin/touch "${marks}/$1"\n`, { mode: 0o700 });
@@ -204,7 +199,7 @@ args=["mcp"]
 
   await copy.runtime.pollQuota("account-1");
   const poll = copy.allLaunches().find(({ args }) => args[0] === "app-server");
-  assert.ok(poll);
+  if (!poll) expect.unreachable();
   const cwd = join(copy.root, "poll");
   mkdirSync(cwd);
   const args = poll.args.map((arg) => arg.replaceAll(poll.cwd, cwd));
@@ -223,25 +218,25 @@ args=["mcp"]
     for await (const line of createInterface({ input: child.stdout })) {
       const { id, result, error } = JSON.parse(line);
       if (id === 1) {
-        assert.equal(result.codexHome, home);
+        if (result.codexHome !== home) expect.unreachable();
         ask({ method: "initialized" });
         ask({ id: 2, method: "account/rateLimits/read", params: { excludeResetCreditDetails: true } });
       } else if (id === 2) {
-        assert.match(error.message, /authentication required/);
+        expect(error.message).toMatch(/authentication required/);
         // Only in this made-up home, check which settings won even before authentication.
         ask({ id: 3, method: "config/read", params: { includeLayers: false } });
       } else if (id === 3) {
-        assert.equal(result.config.model_provider, "openai");
-        assert.equal(result.config.openai_base_url, "https://chatgpt.com/backend-api/codex");
-        assert.equal(result.config.chatgpt_base_url, "https://chatgpt.com/backend-api");
-        assert.deepEqual(result.config.notify, []);
+        if (result.config.model_provider !== "openai") expect.unreachable();
+        if (result.config.openai_base_url !== "https://chatgpt.com/backend-api/codex") expect.unreachable();
+        if (result.config.chatgpt_base_url !== "https://chatgpt.com/backend-api") expect.unreachable();
+        expect(result.config.notify).toStrictEqual([]);
         checked = true;
         child.stdin.end();
       }
     }
-    assert.ok(checked);
-    assert.deepEqual(await closed, [0, null]);
-    assert.deepEqual(readdirSync(marks), []);
+    if (!checked) expect.unreachable();
+    expect(await closed).toStrictEqual([0, null]);
+    expect(readdirSync(marks)).toStrictEqual([]);
   } finally {
     child.kill("SIGKILL");
     await closed;

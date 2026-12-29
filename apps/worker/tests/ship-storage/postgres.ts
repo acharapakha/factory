@@ -1,11 +1,10 @@
 // The real broker and gate activities on PostgreSQL with a fake code host. Run by packages/platform-db/tests/postgres.sh.
-import assert from "node:assert/strict";
+import { afterEach, beforeAll, beforeEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { before, beforeEach, type TestContext, test } from "node:test";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import {
   type ActorRef,
@@ -72,6 +71,10 @@ import { startRun } from "@acharapakha/factory-platform-db/live-run";
 import { openDirectory } from "@acharapakha/factory-platform-db/provision";
 import { approvalPolicy, resolveTestSettings } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
+
+afterEach(() => {
+  mock.restore();
+});
 
 const projectId = "5a000000-0000-4000-8000-000000000001";
 const head = "1".repeat(40);
@@ -264,9 +267,9 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
       throw new Error("connection reset");
     },
     closePr: async ({ prNumber, expectedHeadSha }) => {
-      assert.equal(prNumber, 7);
-      assert.equal(ref, expectedHeadSha);
-      assert.ok(pr && !isMerged && !isClosed);
+      if (prNumber !== 7) expect.unreachable();
+      if (ref !== expectedHeadSha) expect.unreachable();
+      if (!(pr && !isMerged && !isClosed)) expect.unreachable();
       isClosed = true;
       return { ok: true, value: undefined };
     },
@@ -280,7 +283,8 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
         headSha: tip.head,
         baseBranch: "main",
       });
-      assert.ok(read.ok && read.value.pr_state.status === "known" && read.value.base_ref.status === "known");
+      if (!(read.ok && read.value.pr_state.status === "known" && read.value.base_ref.status === "known"))
+        expect.unreachable();
       const {
         pr_state: { pr },
         base_ref,
@@ -306,7 +310,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
     enqueuePr: noQueue,
     dequeuePr: noQueue,
     mergePr: async ({ expectedHeadSha }) => {
-      assert.equal(expectedHeadSha, ref);
+      if (expectedHeadSha !== ref) expect.unreachable();
       sent.push("merge");
       isMerged = true;
       if (lateMerge) throw new Error("connection reset");
@@ -421,7 +425,7 @@ beforeEach(() =>
   ]),
 );
 
-before(async () => {
+beforeAll(async () => {
   for (const table of ["items_projection", "change_summaries"])
     for (const itemId of [
       "item-program",
@@ -523,13 +527,7 @@ interface Lookup {
   look(): { source: ShipSource; input: Awaited<ReturnType<Parameters<typeof brokerStore>[1]["resolve"]>> };
 }
 
-async function factory(
-  t: TestContext,
-  itemId: string,
-  lateMerge?: string,
-  lookup?: Lookup,
-  initial = resolveTestSettings,
-) {
+async function factory(itemId: string, lateMerge?: string, lookup?: Lookup, initial = resolveTestSettings) {
   const branch = `factory/${itemId}`;
   const tip: Tip = lookup ? { ...lookup.tip } : { head, base };
   /** What a join of the change makes, and how often one was made. */
@@ -540,7 +538,7 @@ async function factory(
     outcome: (): JoinOutcome | Promise<JoinOutcome> => ({ variant: "unmoved" }),
   };
   const password = process.env.FACTORY_APP_PASSWORD;
-  assert.ok(password);
+  if (!password) expect.unreachable();
   const ready = { open: true };
   const db = openRepositories({
     host: "127.0.0.1",
@@ -550,10 +548,10 @@ async function factory(
     max: 3,
     ready,
   });
-  t.after(() => db.close());
+  onTestFinished(() => db.close());
   const scope = async (who: ActorRef | ClientPrincipal) => {
     const found = await db.resolveScope(who, projectId);
-    assert.ok(found.ok);
+    if (!found.ok) expect.unreachable();
     return found.value;
   };
   const [service, desk] = [await scope(control), await scope(owner)];
@@ -599,9 +597,9 @@ async function factory(
     },
     async facts(_input, source, read, firstFailed) {
       const settings = await read.settingsSnapshot(machineId);
-      assert.ok(settings);
+      if (!settings) expect.unreachable();
       const diffDigest = `sha256:${createHash("sha256").update("diff").digest("hex")}`;
-      assert.ok(validateDigest(diffDigest));
+      if (!validateDigest(diffDigest)) expect.unreachable();
       const ref = {
         projectId: service.projectId,
         id: "diff",
@@ -638,7 +636,7 @@ async function factory(
   const gate = shipActivities(gateStore, host, undefined, undefined, {
     system: "host",
     async getChecks(repo, sha) {
-      assert.deepEqual([repo, sha], [{ owner: "org", name: "repo" }, merged]);
+      expect([repo, sha]).toStrictEqual([{ owner: "org", name: "repo" }, merged]);
       return { ok: true, value: { headSha: sha, overall: "green", entries: [] } };
     },
   });
@@ -646,7 +644,7 @@ async function factory(
     async resolve(proposal, read) {
       // Proves that a resolver can read the item on the operation's own transaction.
       const { traversalId } = proposal.scope;
-      assert.equal((await read.item(itemId))?.route.at(-1)?.traversalId, traversalId);
+      if ((await read.item(itemId))?.route.at(-1)?.traversalId !== traversalId) expect.unreachable();
       if (lookup) return lookup.look().input;
       const { repository, textVisibility, prDigest, destinations, ...source } = sourceFor();
       return {
@@ -687,7 +685,7 @@ async function factory(
     clock: {
       now: () => {
         const time = Date.now() + after.waited;
-        assert.ok(instant(time));
+        if (!instant(time)) expect.unreachable();
         return time;
       },
     },
@@ -695,18 +693,18 @@ async function factory(
   const broker = brokerActivities(probes);
 
   const request = { projectId, itemId, traversalId: "pass", stageId: "ship", requestId: `plan-${itemId}` };
-  assert.ok(validateStageRequest(request));
+  if (!validateStageRequest(request)) expect.unreachable();
   const { proposal, mergeStepId } = await gate["gate.planShip.v1"](request);
   const { operationKey } = proposal;
   const { operationId } = await broker["effect.propose.v1"](proposal);
-  assert.ok(operationId);
+  if (!operationId) expect.unreachable();
   const assess = (previousApprovalId?: GateAssessmentInput["previousApprovalId"]) =>
     gate["gate.assess.v1"]({
       ...{ gateKind: "ship", scope: proposal.scope, operationKey },
       ...(previousApprovalId === undefined ? {} : { previousApprovalId }),
     });
   const verdict = await assess();
-  assert.ok(verdict.variant === "owner_required", JSON.stringify(verdict));
+  if (!(verdict.variant === "owner_required")) expect.unreachable(JSON.stringify(verdict));
   const asked: Asked = verdict;
   const { approvalScope: approved } = verdict;
   const { approvalId } = approved;
@@ -724,11 +722,11 @@ async function factory(
   async function approve({ approvalScope: approved, assessmentRef }: Asked = asked) {
     const assessed = await readTogether(desk, (read) => read.shipRecord("assessment", assessmentRef));
     const { bundle, bindingDigest } = Object(assessed?.body);
-    assert.ok(validateApprovalEvidenceBundle(bundle) && validateDigest(bindingDigest));
+    if (!(validateApprovalEvidenceBundle(bundle) && validateDigest(bindingDigest))) expect.unreachable();
     const { approvalId, scopeDigest: expectedDigest } = approved;
     const stepUpEvidenceRef = `challenge-${approvalId}`;
     const commandId = `approve-${approvalId}`;
-    assert.ok(validateCommandId(commandId));
+    if (!validateCommandId(commandId)) expect.unreachable();
     await atDesk(async ({ area }) => {
       await area.open({ scope: approved, bindingDigest, bundle, waiter: { kind: "item", itemId } });
       await area.issue(stepUpEvidenceRef, { variant: "approval", approvalId, expectedDigest });
@@ -746,7 +744,7 @@ async function factory(
   const dispatch = (stepId: string, { approvalScope: approved }: Asked = asked, id = operationId) => {
     const { approvalId } = approved;
     const stepScopeDigest = approved.steps.find((s) => s.stepId === stepId)?.stepScopeDigest;
-    assert.ok(stepScopeDigest);
+    if (!stepScopeDigest) expect.unreachable();
     return broker["effect.dispatch.v1"]({
       operationId: id,
       operationKey: approved.steps[0]?.operationKey ?? operationKey,
@@ -758,20 +756,20 @@ async function factory(
   };
   const probe = async (stepId: string, from: "observed" | "reconciling", id = operationId) => {
     const found = await broker["effect.probe.v1"]({ operationId: id, stepId, scope: proposal.scope, from });
-    assert.ok("variant" in found && found.variant === "present_matching");
+    if (!("variant" in found && found.variant === "present_matching")) expect.unreachable();
     return found.evidenceRef;
   };
   const operation = () =>
     readTogether(service, async (read) => {
       const effect = await read.effect(operationId);
-      assert.ok(effect);
+      if (!effect) expect.unreachable();
       return { state: effect.state, ...readShipment(effect.body) };
     });
   /** The approved pull request appears. */
   const appear = () =>
     stored.transaction(operationId, async ({ operation }) => {
       const approved = operation?.steps.find(({ facts }) => facts.stepId === "pr")?.rendered;
-      assert.ok(approved);
+      if (!approved) expect.unreachable();
       land(approved.digest);
     });
   return {
@@ -804,7 +802,7 @@ async function factory(
 const refused = (...details: string[]) => ({ code: "invalid_request", nonRetryable: true, details });
 
 async function failDelivery(service: Awaited<ReturnType<typeof factory>>["service"], item: string) {
-  assert.ok(validateItemId(item));
+  if (!validateItemId(item)) expect.unreachable();
   const pipeline = pipelineActivities({
     context: service,
     producer: control,
@@ -824,10 +822,10 @@ async function failDelivery(service: Awaited<ReturnType<typeof factory>>["servic
 }
 
 // These claims must run before the other tests leave unrelated operations in this project.
-test("the sweep frees the delivery turn after the base moved before the merge", async (t) => {
+test("the sweep frees the delivery turn after the base moved before the merge", async () => {
   const item = "base-moved";
   const next = "after-move";
-  const f = await factory(t, item);
+  const f = await factory(item);
   for (const id of [item, next])
     await asOperator(
       `insert into public.stage_turns
@@ -835,7 +833,7 @@ test("the sweep frees the delivery turn after the base moved before the merge", 
       [projectId, id],
     );
   const claim = (itemId: string) => takeStageTurn(f.service, { itemId, traversalId: "pass", claimId: "ship" });
-  assert.equal(await claim(item), "granted");
+  expect(await claim(item)).toBe("granted");
   await shipToMerge(f);
   const { liveFacts } = f.host;
   f.host.liveFacts = async (target) => {
@@ -843,52 +841,52 @@ test("the sweep frees the delivery turn after the base moved before the merge", 
     if (!read.ok) return read;
     return { ok: true, value: { ...read.value, base_ref: { status: "known", state: "present", sha: foreign } } };
   };
-  assert.equal((await f.dispatch("merge")).recoveryRef, "base_moved");
-  await assert.rejects(f.recover(), /item_not_ended/);
+  if ((await f.dispatch("merge")).recoveryRef !== "base_moved") expect.unreachable();
+  await expect(f.recover()).rejects.toThrow(/item_not_ended/);
   await failDelivery(f.service, item);
   const stored = () => readTogether(f.service, async (read) => (await read.effect(f.operationId))?.body);
-  const before = await stored();
+  const beforeAll = await stored();
   const moved = f.host.liveFacts;
   f.host.liveFacts = async () => {
     throw new Error("offline");
   };
-  assert.equal(await f.recover(), "pending");
-  assert.deepEqual(await stored(), before);
-  assert.equal(await claim(next), "waiting");
+  expect(await f.recover()).toBe("pending");
+  expect(await stored()).toStrictEqual(beforeAll);
+  expect(await claim(next)).toBe("waiting");
   f.host.liveFacts = moved;
   f.checks.at += MINUTE;
   await recoverStageTurns(f.service, {
     signal: new AbortController().signal,
     inspect: async (w) =>
       w.kind === "work_item" && w.itemId === next ? { state: "open" } : { state: "closed", runs: [] },
-    report: (line) => assert.fail(line),
-    clean: async () => assert.fail("delivery does not occupy a host"),
+    report: (line) => expect.unreachable(line),
+    clean: async () => expect.unreachable("delivery does not occupy a host"),
     probe: async (id) => {
-      assert.equal(id, f.operationId);
-      assert.equal(await f.recover(), "settled");
+      expect(id).toBe(f.operationId);
+      expect(await f.recover()).toBe("settled");
     },
   });
-  assert.equal((await f.operation()).state, "abandoned");
+  if ((await f.operation()).state !== "abandoned") expect.unreachable();
   const resolution = await f.brokerStore.transaction(f.operationId, async (tx) => tx.operation?.resolution);
-  assert.ok(resolution && !("owner" in resolution));
-  assert.partialDeepStrictEqual(resolution, {
+  if (!(resolution && !("owner" in resolution))) expect.unreachable();
+  expect(resolution).toMatchObject({
     factory: true,
     evidence: { checkedAtMs: f.checks.at, prNumber: 7, state: "open", merged: false, headSha: head },
   });
-  assert.deepEqual(f.sent, ["push", "pr"]);
-  assert.equal(await claim(next), "granted");
+  expect(f.sent).toStrictEqual(["push", "pr"]);
+  expect(await claim(next)).toBe("granted");
   await failDelivery(f.service, next);
 });
 
 // A closed pull request still proves what the factory left, unless someone merged it or changed the target.
-test("a refused merge settles only against the same unmerged pull request and branch", async (t) => {
+test("a refused merge settles only against the same unmerged pull request and branch", async () => {
   const item = "merge-refused";
-  const f = await factory(t, item);
+  const f = await factory(item);
   await shipToMerge(f);
   f.host.mergePr = async () => ({ ok: false, error: { kind: "permission_denied", reason: "refused" } });
-  assert.equal((await f.dispatch("merge")).receiptState, "denied");
+  if ((await f.dispatch("merge")).receiptState !== "denied") expect.unreachable();
   await failDelivery(f.service, item);
-  const before = await f.operation();
+  const beforeAll = await f.operation();
   const { liveFacts } = f.host;
   for (const [change, sha, outcome] of [
     [{ merged: true }, head, "needs_owner"],
@@ -905,17 +903,17 @@ test("a refused merge settles only against the same unmerged pull request and br
       const ref_state = { status: "known", state: "present", sha } as const;
       return { ok: true, value: { ...read.value, ref_state, pr_state: { status: "known", pr } } };
     };
-    assert.equal(await f.recover(), outcome);
-    if (outcome === "needs_owner") assert.deepEqual(await f.operation(), before);
+    expect(await f.recover()).toBe(outcome);
+    if (outcome === "needs_owner") expect(await f.operation()).toStrictEqual(beforeAll);
   }
-  assert.deepEqual(f.sent, ["push", "pr"]);
+  expect(f.sent).toStrictEqual(["push", "pr"]);
 });
 
 test("an abandoned merge needs matching evidence or authoritative absence", abandonedMerge);
 
-test("a failed delivery with an unused approval gives the turn back when the approval closes", async (t) => {
+test("a failed delivery with an unused approval gives the turn back when the approval closes", async () => {
   const item = "planned-only";
-  const f = await factory(t, item);
+  const f = await factory(item);
   await f.approve();
   await asOperator(
     `insert into public.stage_turns
@@ -923,56 +921,47 @@ test("a failed delivery with an unused approval gives the turn back when the app
     [projectId, item],
   );
   await failDelivery(f.service, item);
-  assert.equal(
-    (await listStageTurns(f.service, "delivery")).some((t) => t.itemId === item),
-    false,
-  );
+  expect((await listStageTurns(f.service, "delivery")).some((t) => t.itemId === item)).toBe(false);
 });
 
-test("publication pins a separate source and assessment for the same stage request", async (t) => {
-  const f = await factory(t, "item-publication");
+test("publication pins a separate source and assessment for the same stage request", async () => {
+  const f = await factory("item-publication");
   const plan = f.gate["gate.planPublication.v1"];
   const answer = await plan(f.request);
-  assert.equal(answer.variant, "planned");
+  if (answer.variant !== "planned") expect.unreachable();
   const { proposal } = answer.plan;
-  assert.notEqual(proposal.operationKey, f.proposal.operationKey);
-  assert.deepEqual((await f.gate["gate.planShip.v1"](f.request)).proposal, f.proposal);
-  assert.ok((await f.broker["effect.propose.v1"](proposal)).operationId);
+  expect(proposal.operationKey).not.toBe(f.proposal.operationKey);
+  expect((await f.gate["gate.planShip.v1"](f.request)).proposal).toStrictEqual(f.proposal);
+  if (!(await f.broker["effect.propose.v1"](proposal)).operationId) expect.unreachable();
   const again = await plan({ ...f.request, requestId: "publication-again" });
-  assert.equal(again.variant, "planned");
-  assert.deepEqual(again.plan.proposal.steps, proposal.steps);
+  if (again.variant !== "planned") expect.unreachable();
+  expect(again.plan.proposal.steps).toStrictEqual(proposal.steps);
   const result = await f.gate["gate.assess.v1"]({
     gateKind: "ship",
     scope: proposal.scope,
     operationKey: proposal.operationKey,
   });
-  assert.equal(result.variant, "owner_required");
-  assert.notEqual(result.approvalScope.approvalId, f.approvalId);
-  assert.deepEqual(
-    result.approvalScope.steps.map((step) => step.action),
-    ["git_push", "open_pr"],
-  );
-  assert.deepEqual(await f.assess(), f.verdict);
+  if (result.variant !== "owner_required") expect.unreachable();
+  expect(result.approvalScope.approvalId).not.toBe(f.approvalId);
+  expect(result.approvalScope.steps.map((step) => step.action)).toStrictEqual(["git_push", "open_pr"]);
+  expect(await f.assess()).toStrictEqual(f.verdict);
   // The full operation of this stage sent nothing, so after the publication only the merge is left to plan.
   f.after.published = true;
   const finish = await f.gate["gate.planShip.v1"]({ ...f.request, requestId: "finish" });
-  assert.deepEqual(
-    finish.proposal.steps.map((step) => step.actionContract),
-    ["merge"],
-  );
+  expect(finish.proposal.steps.map((step) => step.actionContract)).toStrictEqual(["merge"]);
   f.after.published = false;
   f.tip.head = merged;
-  assert.deepEqual(await plan(f.request), answer);
-  assert.deepEqual(await plan({ ...f.request, requestId: "no-summary" }), { variant: "not_now" });
-  await assert.rejects(plan({ ...f.request, stageId: "build" }), { code: "IDEMPOTENCY_CONFLICT" });
+  expect(await plan(f.request)).toStrictEqual(answer);
+  expect(await plan({ ...f.request, requestId: "no-summary" })).toStrictEqual({ variant: "not_now" });
+  await expect(plan({ ...f.request, stageId: "build" })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
 
   f.tip.head = head;
   const { operationId } = await f.broker["effect.propose.v1"](proposal);
-  assert.ok(operationId);
+  if (!operationId) expect.unreachable();
   await f.approve(result);
-  assert.equal((await f.dispatch("push", result, operationId)).receiptState, "observed");
+  if ((await f.dispatch("push", result, operationId)).receiptState !== "observed") expect.unreachable();
   await f.probe("push", "observed", operationId);
-  assert.equal((await f.dispatch("pr", result, operationId)).receiptState, "uncertain");
+  if ((await f.dispatch("pr", result, operationId)).receiptState !== "uncertain") expect.unreachable();
   await settle(f, "pr", operationId);
 
   const corrected = "e".repeat(40);
@@ -990,27 +979,27 @@ test("publication pins a separate source and assessment for the same stage reque
     prNumber: 7,
     effectClass: "update_pr",
   });
-  assert.ok(current.ok && current.value.pr_state.status === "known");
+  if (!(current.ok && current.value.pr_state.status === "known")) expect.unreachable();
   f.after.updatedFrom = {
     expectedOldRevision: head,
     expectedPreviousRepresentationDigest: current.value.pr_state.pr.representationDigest,
   };
   f.tip.head = corrected;
   const next = await plan({ ...f.request, requestId: "corrected-publication" });
-  assert.equal(next.variant, "planned");
+  if (next.variant !== "planned") expect.unreachable();
   const update = next.plan.proposal;
   const proposed = await f.broker["effect.propose.v1"](update);
-  assert.ok(proposed.operationId);
+  if (!proposed.operationId) expect.unreachable();
   const updated = await f.gate["gate.assess.v1"]({
     gateKind: "ship",
     scope: update.scope,
     operationKey: update.operationKey,
   });
-  assert.equal(updated.variant, "owner_required");
+  if (updated.variant !== "owner_required") expect.unreachable();
   await f.approve(updated);
-  assert.equal((await f.dispatch("push", updated, proposed.operationId)).receiptState, "observed");
+  if ((await f.dispatch("push", updated, proposed.operationId)).receiptState !== "observed") expect.unreachable();
   await f.probe("push", "observed", proposed.operationId);
-  assert.equal((await f.dispatch("pr", updated, proposed.operationId)).receiptState, "uncertain");
+  if ((await f.dispatch("pr", updated, proposed.operationId)).receiptState !== "uncertain") expect.unreachable();
   await settle(f, "pr", proposed.operationId);
 
   const { closePr, liveFacts } = f.host;
@@ -1022,7 +1011,7 @@ test("publication pins a separate source and assessment for the same stage reque
   let closes = 0;
   f.host.closePr = async (target) => {
     const reply = await closePr(target);
-    assert.equal(target.expectedHeadSha, corrected);
+    if (target.expectedHeadSha !== corrected) expect.unreachable();
     closes++;
     return reply;
   };
@@ -1031,59 +1020,61 @@ test("publication pins a separate source and assessment for the same stage reque
     recoverStageTurns(f.service, {
       signal: new AbortController().signal,
       inspect: async () => ({ state: "open" }),
-      report: (line) => assert.fail(line),
-      clean: async () => assert.fail("no turn to clean"),
+      report: (line) => expect.unreachable(line),
+      clean: async () => expect.unreachable("no turn to clean"),
       probe: async (id) => {
         if (id !== operationId) return;
         seen.push(id);
-        assert.equal(await f.recover(f.service, id), "settled");
+        expect(await f.recover(f.service, id)).toBe("settled");
       },
     });
   await sweep();
-  assert.deepEqual(seen, []);
+  expect(seen).toStrictEqual([]);
   await failDelivery(f.service, f.request.itemId);
   await sweep();
-  assert.equal(closes, 0);
+  if (closes !== 0) expect.unreachable();
   unreadable = false;
   await sweep();
-  assert.equal(closes, 1);
+  expect<unknown>(closes).toBe(1);
   await sweep();
-  assert.deepEqual(seen, [operationId, operationId]);
-  assert.equal(closes, 1);
+  expect(seen).toStrictEqual([operationId, operationId]);
+  expect<unknown>(closes).toBe(1);
 });
 
 // Each activity commits on its own, so only the stored rows carry the approval, its uses and the proof to the end.
-test("an approved change ships through the broker and the gate on PostgreSQL", async (t) => {
-  const f = await factory(t, "shipped");
+test("an approved change ships through the broker and the gate on PostgreSQL", async () => {
+  const f = await factory("shipped");
   const { proposal, operationId, approvalId, gate, broker } = f;
   // A repeated call reads its first answer. The same request ID for another stage is refused.
-  assert.deepEqual((await gate["gate.planShip.v1"](f.request)).proposal, proposal);
-  await assert.rejects(gate["gate.planShip.v1"]({ ...f.request, stageId: "build" }), { code: "IDEMPOTENCY_CONFLICT" });
-  await assert.rejects(
+  expect((await gate["gate.planShip.v1"](f.request)).proposal).toStrictEqual(proposal);
+  await expect(gate["gate.planShip.v1"]({ ...f.request, stageId: "build" })).rejects.toMatchObject({
+    code: "IDEMPOTENCY_CONFLICT",
+  });
+  await expect(
     gate["gate.planShip.v1"]({ ...f.request, requestId: "stale", traversalId: "gone" }),
-    refused("stage"),
-  );
+  ).rejects.toMatchObject(refused("stage"));
   // Neither a stopped item nor another project's name may leave a plan or an assessment in this project.
   const stopped = { ...f.request, itemId: "stopped", requestId: "stopped" };
-  assert.ok(validateStageRequest(stopped));
-  await assert.rejects(gate["gate.planShip.v1"](stopped), refused("stage"));
+  if (!validateStageRequest(stopped)) expect.unreachable();
+  await expect(gate["gate.planShip.v1"](stopped)).rejects.toMatchObject(refused("stage"));
   const elsewhere = "50000000-0000-4000-8000-000000000005";
-  assert.ok(validateProjectId(elsewhere));
+  if (!validateProjectId(elsewhere)) expect.unreachable();
   const foreign = { ...f.request, projectId: elsewhere, requestId: "foreign" };
-  await assert.rejects(gate["gate.planShip.v1"](foreign), refused("projectId"));
+  await expect(gate["gate.planShip.v1"](foreign)).rejects.toMatchObject(refused("projectId"));
   const named = { scope: { ...proposal.scope, projectId: elsewhere }, operationKey: proposal.operationKey };
-  await assert.rejects(gate["gate.assess.v1"]({ gateKind: "ship", ...named }), refused("projectId"));
-  await assert.rejects(
+  await expect(gate["gate.assess.v1"]({ gateKind: "ship", ...named })).rejects.toMatchObject(refused("projectId"));
+  await expect(
     gate["gate.recordAccepted.v1"]({ ...named, approvalId, mergeStepId: f.mergeStepId }),
-    refused("projectId"),
-  );
+  ).rejects.toMatchObject(refused("projectId"));
   // A stored record that no longer decodes stays that way, so the workflow must not retry.
   await keepShipRecord(f.service, "plan", "corrupt", async () => ({ body: {} }));
-  await assert.rejects(gate["gate.planShip.v1"]({ ...f.request, requestId: "corrupt" }), refused("stored_plan"));
+  await expect(gate["gate.planShip.v1"]({ ...f.request, requestId: "corrupt" })).rejects.toMatchObject(
+    refused("stored_plan"),
+  );
   f.after.body = {};
-  await assert.rejects(f.assess(), refused("stored_operation"));
+  await expect(f.assess()).rejects.toMatchObject(refused("stored_operation"));
   delete f.after.body;
-  assert.deepEqual(await f.assess(), f.verdict);
+  expect(await f.assess()).toStrictEqual(f.verdict);
   await f.approve();
 
   await asOperator(
@@ -1095,83 +1086,83 @@ test("an approved change ships through the broker and the gate on PostgreSQL", a
 
   // The reservation already owns the push, even while the host still shows no branch.
   const publish = (requestId: string) => gate["gate.planPublication.v1"]({ ...f.request, requestId });
-  assert.equal((await publish("before-reservation")).variant, "planned");
+  if ((await publish("before-reservation")).variant !== "planned") expect.unreachable();
   f.after.commit = async () => {
-    assert.equal((await f.operation()).state, "in_progress");
-    assert.deepEqual(await publish("during-reservation"), { variant: "not_now" });
+    if ((await f.operation()).state !== "in_progress") expect.unreachable();
+    expect(await publish("during-reservation")).toStrictEqual({ variant: "not_now" });
   };
-  assert.equal((await f.dispatch("push")).receiptState, "observed");
+  if ((await f.dispatch("push")).receiptState !== "observed") expect.unreachable();
   await f.probe("push", "observed");
-  await assert.rejects(broker["effect.propose.v1"](proposal), refused("operation_already_started"));
+  await expect(broker["effect.propose.v1"](proposal)).rejects.toMatchObject(refused("operation_already_started"));
 
   // The pull request was opened, but the answer got lost. Only the probe's stored evidence settles the use.
-  assert.equal((await f.dispatch("pr")).receiptState, "uncertain");
+  if ((await f.dispatch("pr")).receiptState !== "uncertain") expect.unreachable();
   const probeEvidenceRef = await f.probe("pr", "reconciling");
   const settle = { variant: "probe", operationId, stepId: "pr", scope: proposal.scope, reconcileAttempt: 1 } as const;
-  await assert.rejects(
-    broker["effect.reconcile.v1"]({ ...settle, probeEvidenceRef: "invented" }),
+  await expect(broker["effect.reconcile.v1"]({ ...settle, probeEvidenceRef: "invented" })).rejects.toMatchObject(
     refused("probe_evidence_mismatch"),
   );
   const settled = await broker["effect.reconcile.v1"]({ ...settle, probeEvidenceRef });
-  assert.equal(settled.receiptState, "verified");
+  if (settled.receiptState !== "verified") expect.unreachable();
 
   // The PR is now known, but this operation already owns the merge.
   f.after.published = true;
   const again = await gate["gate.planShip.v1"]({ ...f.request, requestId: "after-pr" });
-  assert.deepEqual(again.proposal, { ...proposal, commandId: again.proposal.commandId });
+  expect(again.proposal).toStrictEqual({ ...proposal, commandId: again.proposal.commandId });
   const pinned = await f.gateStore.readGate({
     gateKind: "ship",
     scope: proposal.scope,
     operationKey: proposal.operationKey,
   });
-  assert.equal(pinned?.source.openPr, null);
-  assert.deepEqual(pinned?.operation?.proposal, proposal);
+  if (pinned?.source.openPr !== null) expect.unreachable();
+  expect(pinned?.operation?.proposal).toStrictEqual(proposal);
 
-  assert.equal((await f.dispatch("merge")).receiptState, "observed");
+  if ((await f.dispatch("merge")).receiptState !== "observed") expect.unreachable();
   const { scope, operationKey } = proposal;
   const acceptance = { scope, operationKey, approvalId, mergeStepId: f.mergeStepId };
   const accept = () => gate["gate.recordAccepted.v1"](acceptance);
-  await assert.rejects(accept(), refused("operation"));
+  await expect(accept()).rejects.toMatchObject(refused("operation"));
   await f.probe("merge", "observed");
-  assert.deepEqual(f.sent, ["push", "pr", "merge"]);
-  assert.equal((await readApproval(f.service, approvalId))?.state.tag, "consumed");
-  assert.equal(await holdsTurn(), true);
+  expect(f.sent).toStrictEqual(["push", "pr", "merge"]);
+  if ((await readApproval(f.service, approvalId))?.state.tag !== "consumed") expect.unreachable();
+  expect(await holdsTurn()).toBe(true);
   const revision = await accept();
   // The next delivery doesn't wait for this one's checks on the target branch.
-  assert.equal(await holdsTurn(), false);
-  assert.equal(revision.target.revision, merged);
-  assert.equal(revision.integrityDecisionRef, approvalId);
-  assert.deepEqual(revision.approver, owner.actor);
-  assert.deepEqual(await accept(), revision);
+  expect(await holdsTurn()).toBe(false);
+  if (revision.target.revision !== merged) expect.unreachable();
+  if (revision.integrityDecisionRef !== approvalId) expect.unreachable();
+  expect(revision.approver).toStrictEqual(owner.actor);
+  expect(await accept()).toStrictEqual(revision);
 
   // The workflow knows only the reference. Another item naming it must not pass as merged.
   const { projectId, itemId, traversalId } = f.request;
   const verification = { projectId, itemId, traversalId, revisionRef: revision.revisionRef };
-  assert.deepEqual(await gate["gate.verifyMain.v1"](verification), { variant: "passed" });
+  expect(await gate["gate.verifyMain.v1"](verification)).toStrictEqual({ variant: "passed" });
   const replay = shipActivities(f.gateStore, f.host);
-  assert.deepEqual(await replay["gate.verifyMain.v1"](verification), { variant: "passed" });
+  expect(await replay["gate.verifyMain.v1"](verification)).toStrictEqual({ variant: "passed" });
   const isAccepted = acceptedLookup(f.service);
   const shipped = { ...f.request, acceptedRevisionRef: revision.revisionRef };
-  assert.equal(await isAccepted(shipped), true);
+  expect(await isAccepted(shipped)).toBe(true);
   const another = "withdrawn";
-  assert.ok(validateItemId(another));
-  await assert.rejects(replay["gate.verifyMain.v1"]({ ...verification, itemId: another }), { code: "invalid_request" });
+  if (!validateItemId(another)) expect.unreachable();
+  await expect(replay["gate.verifyMain.v1"]({ ...verification, itemId: another })).rejects.toMatchObject({
+    code: "invalid_request",
+  });
   for (const other of [
     { itemId: another },
     { traversalId: "earlier" },
     { projectId: elsewhere },
     { acceptedRevisionRef: "unknown" },
   ])
-    assert.equal(await isAccepted({ ...shipped, ...other }), false, JSON.stringify(other));
+    expect(await isAccepted({ ...shipped, ...other }), JSON.stringify(other)).toBe(false);
   // An outage says nothing about the acceptance, so the caller tries again.
   f.ready.open = false;
-  await assert.rejects(isAccepted(shipped), { code: "unavailable", final: false });
+  await expect(isAccepted(shipped)).rejects.toMatchObject({ code: "unavailable", final: false });
   f.ready.open = true;
 
   const revisionDigest = digest("corrupt");
   await keepShipRecord(f.service, "accepted", revisionDigest, async () => ({ body: {} }));
-  await assert.rejects(
-    f.gateStore.recordAccepted(acceptance, { ...revision, revisionDigest }),
+  await expect(f.gateStore.recordAccepted(acceptance, { ...revision, revisionDigest })).rejects.toMatchObject(
     refused("stored_revision"),
   );
 });
@@ -1183,7 +1174,7 @@ async function cancel(
   cause = "item_cancelled",
 ) {
   const itemId: string = item;
-  assert.ok(validateItemId(itemId));
+  if (!validateItemId(itemId)) expect.unreachable();
   let commandKey: string | undefined;
   await acceptCommand(
     desk,
@@ -1205,7 +1196,7 @@ async function cancel(
       };
     },
   );
-  assert.ok(validateId(commandKey));
+  if (!validateId(commandKey)) expect.unreachable();
   const pipeline = pipelineActivities({
     context: service,
     producer: control,
@@ -1223,7 +1214,7 @@ async function cancel(
     commandKey,
   });
   const { state } = (await readApproval(service, approvalId)) ?? {};
-  assert.ok(state?.tag === "voided" && state.cause === cause);
+  if (!(state?.tag === "voided" && state.cause === cause)) expect.unreachable();
   return { pipeline, commandKey, itemId };
 }
 
@@ -1238,13 +1229,13 @@ async function shipToMerge(f: Awaited<ReturnType<typeof factory>>) {
     f.gate["gate.recordAccepted.v1"]({ scope, operationKey, approvalId: f.approvalId, mergeStepId: f.mergeStepId });
 }
 
-test("the approved merge survives releasing questions but a different tool invalidates it", async (t) => {
+test("the approved merge survives releasing questions but a different tool invalidates it", async () => {
   // Each commit is accepted once in this database, and an earlier test accepted the usual one.
   const commit = "c".repeat(40);
   for (const item of ["questions-only", "changed-tools"]) {
     const machineId = `machine-${item}`;
     const tools = ["pipeline_ask"];
-    const f = await factory(t, item, commit, undefined, (layers) =>
+    const f = await factory(item, commit, undefined, (layers) =>
       resolveTestSettings({
         ...layers,
         project: { revision: 1, values: { "session.tools": tools, "policy.hard_deny": ["tool:pipeline_ask"] } },
@@ -1274,12 +1265,12 @@ test("the approved merge survives releasing questions but a different tool inval
     );
     const response = await f.dispatch("merge");
     if (changed) {
-      assert.equal(response.receiptState, "denied");
-      assert.equal((await readApproval(f.service, f.approvalId))?.state.tag, "voided");
+      if (response.receiptState !== "denied") expect.unreachable();
+      if ((await readApproval(f.service, f.approvalId))?.state.tag !== "voided") expect.unreachable();
     } else {
-      assert.equal(response.receiptState, "uncertain");
+      if (response.receiptState !== "uncertain") expect.unreachable();
       await settle(f, "merge");
-      assert.equal((await accept()).target.revision, commit);
+      if ((await accept()).target.revision !== commit) expect.unreachable();
     }
   }
 });
@@ -1291,19 +1282,19 @@ async function settle(f: Awaited<ReturnType<typeof factory>>, stepId: string, op
   const settled = await f.broker["effect.reconcile.v1"]({
     ...{ variant: "probe", operationId, stepId, scope: proposal.scope, reconcileAttempt: 1, probeEvidenceRef },
   });
-  assert.equal(settled.receiptState, "verified");
+  if (settled.receiptState !== "verified") expect.unreachable();
 }
 
-test("a host refusal releases the merge use without attributing it to a failed check", async (t) => {
-  const f = await factory(t, "red");
+test("a host refusal releases the merge use without attributing it to a failed check", async () => {
+  const f = await factory("red");
   await shipToMerge(f);
   f.host.mergePr = async () => ({
     ok: false,
     error: { kind: "precondition_failed", reason: "host_refused_merge", expected: "approved", actual: "refused" },
   });
   const denied = await f.dispatch("merge");
-  assert.equal(denied.receiptState, "denied");
-  assert.ok(denied.authStateRef);
+  if (denied.receiptState !== "denied") expect.unreachable();
+  if (!denied.authStateRef) expect.unreachable();
   const key = {
     ...f.request,
     operationId: f.operationId,
@@ -1312,15 +1303,15 @@ test("a host refusal releases the merge use without attributing it to a failed c
   };
   await f.brokerStore.transaction(f.operationId, async (tx) => {
     const grant = await tx.lockApproval(f.approvalId);
-    assert.deepEqual(grant?.rows.map((row) => row.state).sort(), ["consumed", "consumed", "released"]);
-    assert.equal(readFailedMerge(tx.operation, key), null);
-    assert.equal(denied.recoveryRef, "operation_refused:host_refused_merge");
+    expect(grant?.rows.map((row) => row.state).sort()).toStrictEqual(["consumed", "consumed", "released"]);
+    expect(readFailedMerge(tx.operation, key)).toBe(null);
+    if (denied.recoveryRef !== "operation_refused:host_refused_merge") expect.unreachable();
   });
 });
 
 // Why: the workflow stores the end of its wait with the item, and only the broker can hold a late ask to it.
-test("a merge is not sent after the end that is stored with its item", async (t) => {
-  const f = await factory(t, "too-late");
+test("a merge is not sent after the end that is stored with its item", async () => {
+  const f = await factory("too-late");
   await shipToMerge(f);
   const pipeline = pipelineActivities({
     context: f.service,
@@ -1342,16 +1333,16 @@ test("a merge is not sent after the end that is stored with its item", async (t)
     });
   const sent = f.sent.length;
   await wait(1, new Date(Date.now() - 1000).toISOString());
-  assert.equal((await f.dispatch("merge")).receiptState, "proposed");
-  assert.equal(f.sent.length, sent);
+  if ((await f.dispatch("merge")).receiptState !== "proposed") expect.unreachable();
+  if (f.sent.length !== sent) expect.unreachable();
   await wait(2, new Date(Date.now() + 3_600_000).toISOString());
-  assert.equal((await f.dispatch("merge")).receiptState, "observed");
+  if ((await f.dispatch("merge")).receiptState !== "observed") expect.unreachable();
 });
 
 // A worker may take over proof for an ended ticket, but it cannot decide for the owner or dispatch another merge.
-async function abandonedMerge(t: TestContext) {
+async function abandonedMerge() {
   for (const item of ["recheck-merge", "absent-merge", "early-absence", "first-owner", "recover-merge"]) {
-    const f = await factory(t, item, merged);
+    const f = await factory(item, merged);
     const queue = (id: string) =>
       asOperator(
         `insert into public.stage_turns
@@ -1360,13 +1351,13 @@ async function abandonedMerge(t: TestContext) {
       );
     const claim = (itemId: string) => takeStageTurn(f.service, { itemId, traversalId: "pass", claimId: "ship" });
     await queue(item);
-    assert.equal(await claim(item), "granted");
+    expect(await claim(item)).toBe("granted");
     await shipToMerge(f);
-    assert.equal((await f.dispatch("merge")).receiptState, "uncertain");
-    await assert.rejects(f.recover(), /item_not_ended/);
+    if ((await f.dispatch("merge")).receiptState !== "uncertain") expect.unreachable();
+    await expect(f.recover()).rejects.toThrow(/item_not_ended/);
     if (item === "recover-merge") {
       await queue("waiting-merge");
-      assert.equal(await claim("waiting-merge"), "waiting");
+      expect(await claim("waiting-merge")).toBe("waiting");
     }
     const { pipeline, commandKey, itemId } = await cancel(f, item);
     await pipeline["pipeline.recordTransition.v1"]({
@@ -1384,66 +1375,66 @@ async function abandonedMerge(t: TestContext) {
         signal: new AbortController().signal,
         inspect: async (w) =>
           w.kind === "work_item" && w.itemId === "waiting-merge" ? { state: "open" } : { state: "closed", runs: [] },
-        report: (line) => assert.fail(line),
-        clean: async () => assert.fail("delivery does not occupy a host"),
+        report: (line) => expect.unreachable(line),
+        clean: async () => expect.unreachable("delivery does not occupy a host"),
         probe: async (id) => {
           if (id === f.operationId) await f.recover();
         },
       });
     const held = async () => (await listStageTurns(f.service, "delivery")).some((t) => t.itemId === item && t.held);
-    assert.ok(await held());
+    if (!(await held())) expect.unreachable();
     const match = f.host.probeMerge;
     const absent = item !== "recover-merge" && item !== "recheck-merge";
     if (item === "early-absence" || item === "first-owner") {
       f.after.waited = 6 * MINUTE;
       if (item === "early-absence") {
         f.host.probeMerge = unmerged;
-        assert.equal(await f.recover(), "needs_owner");
+        expect(await f.recover()).toBe("needs_owner");
         // A late match contradicts the earlier absence.
         f.host.probeMerge = match;
-        assert.equal(await f.recover(f.desk), "needs_owner");
+        expect(await f.recover(f.desk)).toBe("needs_owner");
         // Also when the connector no longer takes an absence as proof.
         const { manifest } = f.host;
         f.host.manifest = () => manifest().map((effect) => ({ ...effect, absenceAuthoritativeAfter: "never" }));
-        assert.equal(await f.recover(f.desk), "needs_owner");
+        expect(await f.recover(f.desk)).toBe("needs_owner");
         f.host.manifest = manifest;
       }
       f.host.probeMerge = unmerged;
-      const spies = (["probeRef", "probePr"] as const).map((name) => t.mock.method(f.host, name));
-      assert.equal(await f.recover(f.desk), "settled");
-      for (const spy of spies) assert.equal(spy.mock.callCount(), 0);
+      const spies = (["probeRef", "probePr"] as const).map((name) => spyOn(f.host, name));
+      expect(await f.recover(f.desk)).toBe("settled");
+      for (const spy of spies) expect(spy.mock.calls.length).toBe(0);
     } else if (item !== "recover-merge") {
       f.host.probeMerge = async () => {
         throw new Error("offline");
       };
       await sweep();
-      assert.ok(await held());
+      if (!(await held())) expect.unreachable();
       f.after.waited = 2 * 60 * 60_000;
-      assert.equal(await f.recover(), "needs_owner");
-      assert.equal(await f.recover(f.desk), "needs_owner");
+      expect(await f.recover()).toBe("needs_owner");
+      expect(await f.recover(f.desk)).toBe("needs_owner");
       f.host.probeMerge = absent ? unmerged : match;
-      assert.equal(await f.recover(), "needs_owner");
-      assert.equal(await f.recover(f.desk), "settled");
+      expect(await f.recover()).toBe("needs_owner");
+      expect(await f.recover(f.desk)).toBe("settled");
     }
-    if (item === "recover-merge") assert.equal(await claim("waiting-merge"), "waiting");
+    if (item === "recover-merge") expect(await claim("waiting-merge")).toBe("waiting");
     await sweep();
-    assert.equal(await held(), false);
-    if (item === "recover-merge") assert.equal(await claim("waiting-merge"), "granted");
-    assert.equal(await f.recover(), "settled");
-    assert.equal((await f.operation()).state, absent ? "abandoned" : "complete");
+    expect(await held()).toBe(false);
+    if (item === "recover-merge") expect(await claim("waiting-merge")).toBe("granted");
+    expect(await f.recover()).toBe("settled");
+    expect((await f.operation()).state).toBe(absent ? "abandoned" : "complete");
     const uses = await asOperator(
       "select state from public.step_invocations where operation_id=$1 and step_id='merge'",
       [f.operationId],
     );
-    assert.deepEqual(uses, [{ state: absent ? "released" : "consumed" }]);
-    assert.deepEqual(f.sent, ["push", "pr", "merge"]);
+    expect(uses).toStrictEqual([{ state: absent ? "released" : "consumed" }]);
+    expect(f.sent).toStrictEqual(["push", "pr", "merge"]);
   }
 }
 
 // Why: an update of a pull request can't be proved absent. After a refusal the ended ticket would keep its turn for ever.
-test("the owner can end a ticket whose last write was refused and can't be proved absent", async (t) => {
+test("the owner can end a ticket whose last write was refused and can't be proved absent", async () => {
   const item = "refused-write";
-  const f = await factory(t, item);
+  const f = await factory(item);
   await f.approve();
   await f.dispatch("push");
   await f.probe("push", "observed");
@@ -1453,7 +1444,7 @@ test("the owner can end a ticket whose last write was refused and can't be prove
     ok: false,
     error: { kind: "precondition_failed", expected: "open", actual: "closed" },
   });
-  assert.equal((await f.dispatch("pr")).receiptState, "denied");
+  if ((await f.dispatch("pr")).receiptState !== "denied") expect.unreachable();
   const { pipeline, commandKey, itemId } = await cancel(f, item);
   await pipeline["pipeline.recordTransition.v1"]({
     projectId: f.service.projectId,
@@ -1465,14 +1456,14 @@ test("the owner can end a ticket whose last write was refused and can't be prove
     expectedRevision: 2,
     commandKey,
   });
-  assert.equal(await f.recover(), "needs_owner");
-  assert.equal(await f.recover(f.desk), "settled");
-  assert.deepEqual(f.sent, ["push"]);
+  expect(await f.recover()).toBe("needs_owner");
+  expect(await f.recover(f.desk)).toBe("settled");
+  expect(f.sent).toStrictEqual(["push"]);
 });
 
 // Why: two calls got no answer and were judged absent. The refusal of the third says nothing about them.
-test("a refused last attempt does not hide an earlier merge that landed late", async (t) => {
-  const f = await factory(t, "refused-last", merged);
+test("a refused last attempt does not hide an earlier merge that landed late", async () => {
+  const f = await factory("refused-last", merged);
   await shipToMerge(f);
   const { probeMerge, mergePr } = f.host;
   f.host.probeMerge = unmerged;
@@ -1482,7 +1473,7 @@ test("a refused last attempt does not hide an earlier merge that landed late", a
     throw new Error("connection reset");
   };
   for (const _ of [1, 2]) {
-    assert.equal((await f.dispatch("merge")).receiptState, "uncertain");
+    if ((await f.dispatch("merge")).receiptState !== "uncertain") expect.unreachable();
     f.after.waited += 6 * MINUTE;
     const { operationId, proposal } = f;
     await f.broker["effect.probe.v1"]({ operationId, stepId: "merge", scope: proposal.scope, from: "reconciling" });
@@ -1491,7 +1482,7 @@ test("a refused last attempt does not hide an earlier merge that landed late", a
     ok: false,
     error: { kind: "precondition_failed", expected: "open", actual: "closed" },
   });
-  assert.equal((await f.dispatch("merge")).receiptState, "denied");
+  if ((await f.dispatch("merge")).receiptState !== "denied") expect.unreachable();
   const { pipeline, commandKey, itemId } = await cancel(f, "refused-last");
   await pipeline["pipeline.recordTransition.v1"]({
     projectId: f.service.projectId,
@@ -1503,22 +1494,22 @@ test("a refused last attempt does not hide an earlier merge that landed late", a
     expectedRevision: 2,
     commandKey,
   });
-  assert.equal(await f.recover(), "needs_owner");
+  expect(await f.recover()).toBe("needs_owner");
   f.host.probeMerge = async () => {
     throw new Error("offline");
   };
-  assert.equal(await f.recover(f.desk), "needs_owner");
+  expect(await f.recover(f.desk)).toBe("needs_owner");
   // The first call lands now, so the owner's answer records the merge.
   const [first] = calls;
-  assert.ok(first);
-  await assert.rejects(mergePr(first), /connection reset/);
+  if (!first) expect.unreachable();
+  await expect(mergePr(first)).rejects.toThrow(/connection reset/);
   f.host.probeMerge = probeMerge;
-  assert.equal(await f.recover(f.desk), "settled");
+  expect(await f.recover(f.desk)).toBe("settled");
   const steps = await asOperator(
     "select receipt->>'tag' as tag from public.steps where operation_id=$1 and step_id='merge'",
     [f.operationId],
   );
-  assert.deepEqual(steps, [{ tag: "verified" }]);
+  expect(steps).toStrictEqual([{ tag: "verified" }]);
 });
 
 /** Cancels the item and lets its workflow end. */
@@ -1555,15 +1546,15 @@ const branchAt =
  * A push without an answer that a probe judged absent, on a ticket that was cancelled afterwards. With `revoked` the owner
  * took the approval back before that. With `denied` a rule refused the next attempt, with `forbidden` the code host did.
  */
-async function givenUp(t: TestContext, item: string, no?: "revoked" | "denied" | "forbidden") {
-  const f = await unsent(t, item, "push");
+async function givenUp(item: string, no?: "revoked" | "denied" | "forbidden") {
+  const f = await unsent(item, "push");
   f.after.waited = 6 * MINUTE;
   await f.look();
   if (no === "revoked") await f.atDesk(async ({ area }) => ({ result: await area.close(f.approvalId, "revoked") }));
   if (no === "denied") f.after.access = "acl_deny";
   if (no === "forbidden")
     f.host.pushBranch = async () => ({ ok: false, error: { kind: "permission_denied", reason: "rule" } });
-  if (no) assert.equal((await f.dispatch("push")).receiptState, "denied");
+  if (no) if ((await f.dispatch("push")).receiptState !== "denied") expect.unreachable();
   await endCancelled(f, item, no === "revoked" ? no : "item_cancelled");
   const directory = openDirectory({
     host: "127.0.0.1",
@@ -1573,7 +1564,7 @@ async function givenUp(t: TestContext, item: string, no?: "revoked" | "denied" |
     max: 1,
     ready: { open: true },
   });
-  t.after(() => directory.close());
+  onTestFinished(() => directory.close());
   // Only the owner of the installation may look at what blocks an archive.
   await asOperator(
     `insert into public.project_grants select principal_id,'00000000-0000-4000-8000-000000000000',grant_kind,state,revision
@@ -1601,110 +1592,110 @@ async function givenUp(t: TestContext, item: string, no?: "revoked" | "denied" |
 const foreign = "9".repeat(40);
 
 // Why: such a push kept its project from ever being archived, because nobody could say anything about it.
-test("the owner can accept the approved push that landed after it was given up", async (t) => {
-  const f = await givenUp(t, "found-approved");
-  assert.equal(await f.recover(f.desk), "settled");
-  assert.equal(await f.blocks(), false);
-  assert.equal(await f.answer("by-hand", head), "nothing_to_answer");
+test("the owner can accept the approved push that landed after it was given up", async () => {
+  const f = await givenUp("found-approved");
+  expect(await f.recover(f.desk)).toBe("settled");
+  expect(await f.blocks()).toBe(false);
+  expect(await f.answer("by-hand", head)).toBe("nothing_to_answer");
   f.shows(head);
-  const before = await f.observations();
-  assert.equal(await f.recover(f.desk), "needs_owner");
-  assert.equal(await f.observations(), before + 1);
-  assert.equal(await f.blocks(), true);
-  assert.deepEqual(await f.found(), {
+  const beforeAll = await f.observations();
+  expect(await f.recover(f.desk)).toBe("needs_owner");
+  expect(await f.observations()).toBe(beforeAll + 1);
+  expect(await f.blocks()).toBe(true);
+  expect(await f.found()).toStrictEqual({
     repository: "org/repo",
     branch: "factory/found-approved",
     commit: head,
     planned: head,
     acceptable: true,
   });
-  await assert.rejects(f.answer("accept", head, f.service), /owner_required/);
+  await expect(f.answer("accept", head, f.service)).rejects.toThrow(/owner_required/);
   // Finding it must not hold up the deliveries of other tickets.
-  assert.partialDeepStrictEqual(await f.step(), { tag: "proposed", answer: null });
+  expect(await f.step()).toMatchObject({ tag: "proposed", answer: null });
 
-  assert.equal(await f.answer("accept", head), "settled");
+  expect(await f.answer("accept", head)).toBe("settled");
   const stored = await f.step();
   const answer = { answer: "accept", commit: head, owner: owner.actor };
-  assert.partialDeepStrictEqual(stored, { tag: "verified", applied: "unknown", answer });
-  assert.ok(Math.abs(Date.parse(Object(stored?.answer).at) - Date.now() - f.after.waited) < MINUTE);
-  assert.equal(await f.blocks(), false);
+  expect(stored).toMatchObject({ tag: "verified", applied: "unknown", answer });
+  if (!(Math.abs(Date.parse(Object(stored?.answer).at) - Date.now() - f.after.waited) < MINUTE)) expect.unreachable();
+  expect(await f.blocks()).toBe(false);
   // A repeat changes nothing, whatever the branch shows by now.
   f.shows(foreign);
-  assert.equal(await f.answer("accept", head), "settled");
-  assert.equal(await f.answer("by-hand", head), "already_answered");
-  assert.deepEqual(await f.step(), stored);
-  assert.deepEqual(f.sent, []);
+  expect(await f.answer("accept", head)).toBe("settled");
+  expect(await f.answer("by-hand", head)).toBe("already_answered");
+  expect(await f.step()).toStrictEqual(stored);
+  expect(f.sent).toStrictEqual([]);
 });
 
-test("of two answers at once only one is stored", async (t) => {
-  const f = await givenUp(t, "found-twice");
+test("of two answers at once only one is stored", async () => {
+  const f = await givenUp("found-twice");
   f.shows(head);
   await f.recover(f.desk);
   const both = await Promise.all([f.answer("accept", head), f.answer("by-hand", head)]);
-  assert.deepEqual(both.toSorted(), ["already_answered", "settled"]);
+  expect(both.toSorted()).toStrictEqual(["already_answered", "settled"]);
   const [tag, answer] = both[0] === "settled" ? ["verified", "accept"] : ["abandoned", "by-hand"];
-  assert.partialDeepStrictEqual(await f.step(), { tag, answer: { answer } });
+  expect(await f.step()).toMatchObject({ tag, answer: { answer } });
 });
 
 // Why: here no budget is left, so the step itself waits for the owner. A plain recheck adopted such a push unasked.
-test("a recheck doesn't adopt a found push whose approval was taken back", async (t) => {
+test("a recheck doesn't adopt a found push whose approval was taken back", async () => {
   const item = "found-late";
-  const f = await unsent(t, item, "push");
+  const f = await unsent(item, "push");
   f.after.waited = 3 * 60 * MINUTE;
   await f.look();
   await f.atDesk(async ({ area }) => ({ result: await area.close(f.approvalId, "revoked") }));
   await endCancelled(f, item, "revoked");
   f.host.probeRef = branchAt(item, head);
-  assert.equal(await f.recover(f.desk), "needs_owner");
-  assert.equal(await f.answer("accept", head), "not_approved");
-  assert.equal(await f.answer("by-hand", head), "settled");
+  expect(await f.recover(f.desk)).toBe("needs_owner");
+  expect(await f.answer("accept", head)).toBe("not_approved");
+  expect(await f.answer("by-hand", head)).toBe("settled");
 });
 
 // Why: accepting must never let a commit through that nobody approved.
-test("another commit than the approved one can only be dealt with by hand", async (t) => {
-  const f = await givenUp(t, "found-other");
+test("another commit than the approved one can only be dealt with by hand", async () => {
+  const f = await givenUp("found-other");
   f.shows(foreign);
-  assert.equal(await f.recover(f.desk), "needs_owner");
-  assert.partialDeepStrictEqual(await f.found(), { commit: foreign, planned: head, acceptable: false });
-  assert.equal(await f.answer("accept", foreign), "not_approved");
-  assert.equal(await f.answer("accept", head), "changed");
+  expect(await f.recover(f.desk)).toBe("needs_owner");
+  expect(await f.found()).toMatchObject({ commit: foreign, planned: head, acceptable: false });
+  expect(await f.answer("accept", foreign)).toBe("not_approved");
+  expect(await f.answer("accept", head)).toBe("changed");
   // The branch moves between the look and the answer.
   f.shows("8".repeat(40));
-  assert.equal(await f.answer("by-hand", foreign), "changed");
+  expect(await f.answer("by-hand", foreign)).toBe("changed");
   // What was shown last counts, so the owner has to look again first.
   f.shows(foreign);
-  assert.equal(await f.answer("by-hand", foreign), "changed");
-  assert.equal(await f.recover(f.desk), "needs_owner");
-  assert.partialDeepStrictEqual(await f.step(), { tag: "proposed", answer: null });
-  assert.equal(await f.answer("by-hand", foreign), "settled");
-  assert.partialDeepStrictEqual(await f.step(), { tag: "abandoned", applied: "unknown", answer: { commit: foreign } });
-  assert.equal(await f.blocks(), false);
-  assert.equal(await f.recover(f.desk), "settled");
+  expect(await f.answer("by-hand", foreign)).toBe("changed");
+  expect(await f.recover(f.desk)).toBe("needs_owner");
+  expect(await f.step()).toMatchObject({ tag: "proposed", answer: null });
+  expect(await f.answer("by-hand", foreign)).toBe("settled");
+  expect(await f.step()).toMatchObject({ tag: "abandoned", applied: "unknown", answer: { commit: foreign } });
+  expect(await f.blocks()).toBe(false);
+  expect(await f.recover(f.desk)).toBe("settled");
 });
 
-test("a found push whose branch is gone or can't be read is never accepted", async (t) => {
-  const f = await givenUp(t, "found-gone");
+test("a found push whose branch is gone or can't be read is never accepted", async () => {
+  const f = await givenUp("found-gone");
   f.shows(head);
-  assert.equal(await f.recover(f.desk), "needs_owner");
+  expect(await f.recover(f.desk)).toBe("needs_owner");
   f.host.probeRef = async () => {
     throw new Error("offline");
   };
-  for (const word of ["accept", "by-hand"] as const) assert.equal(await f.answer(word, head), "unreadable");
-  assert.equal(await f.blocks(), true);
+  for (const word of ["accept", "by-hand"] as const) expect(await f.answer(word, head)).toBe("unreadable");
+  expect(await f.blocks()).toBe(true);
   // The answer is about the commit that was shown, so another one has to be shown first.
   f.shows(foreign);
-  assert.equal(await f.answer("by-hand", head), "changed");
+  expect(await f.answer("by-hand", head)).toBe("changed");
   f.shows(head);
-  assert.equal(await f.recover(f.desk), "needs_owner");
+  expect(await f.recover(f.desk)).toBe("needs_owner");
   f.host.probeRef = f.absent;
-  assert.equal(await f.answer("accept", head), "changed");
-  assert.partialDeepStrictEqual(await f.step(), { answer: null });
+  expect(await f.answer("accept", head)).toBe("changed");
+  expect(await f.step()).toMatchObject({ answer: null });
   f.shows(head);
-  assert.equal(await f.recover(f.desk), "needs_owner");
+  expect(await f.recover(f.desk)).toBe("needs_owner");
   f.host.probeRef = f.absent;
-  assert.equal(await f.answer("by-hand", head), "settled");
-  assert.partialDeepStrictEqual(await f.step(), { tag: "abandoned", answer: { answer: "by-hand" } });
-  assert.equal(await f.blocks(), false);
+  expect(await f.answer("by-hand", head)).toBe("settled");
+  expect(await f.step()).toMatchObject({ tag: "abandoned", answer: { answer: "by-hand" } });
+  expect(await f.blocks()).toBe(false);
 });
 
 // Why: the commit of a plan is approved only while its approval stands and no rule spoke against it.
@@ -1713,21 +1704,21 @@ for (const [no, tag] of [
   ["denied", "denied"],
   ["forbidden", "proposed"],
 ] as const)
-  test(`a found push whose approval was ${no} can only be dealt with by hand`, async (t) => {
-    const f = await givenUp(t, `found-${no}`, no);
+  test(`a found push whose approval was ${no} can only be dealt with by hand`, async () => {
+    const f = await givenUp(`found-${no}`, no);
     f.shows(head);
-    assert.equal(await f.recover(f.desk), "needs_owner");
-    assert.partialDeepStrictEqual(await f.found(), { commit: head, planned: head, acceptable: false });
-    assert.equal(await f.answer("accept", head), "not_approved");
-    assert.partialDeepStrictEqual(await f.step(), { tag, answer: null });
-    assert.equal(await f.answer("by-hand", head), "settled");
-    assert.equal(await f.blocks(), false);
+    expect(await f.recover(f.desk)).toBe("needs_owner");
+    expect(await f.found()).toMatchObject({ commit: head, planned: head, acceptable: false });
+    expect(await f.answer("accept", head)).toBe("not_approved");
+    expect(await f.step()).toMatchObject({ tag, answer: null });
+    expect(await f.answer("by-hand", head)).toBe("settled");
+    expect(await f.blocks()).toBe(false);
   });
 
 // Why: here the use is still reserved and the ticket holds its turn. Both have to come free with the answer.
-test("an answer about a push that was never given up spends its use and frees the turn", async (t) => {
+test("an answer about a push that was never given up spends its use and frees the turn", async () => {
   const item = "found-unsure";
-  const f = await unsent(t, item, "push");
+  const f = await unsent(item, "push");
   await asOperator(
     `insert into public.stage_turns
     select $1,$2,'pass','delivery',coalesce(max(sequence),0)+1,false,true,now(),'claim',now(),null from public.stage_turns`,
@@ -1742,21 +1733,21 @@ test("an answer about a push that was never given up spends its use and frees th
       // Earlier tests left turns of their own.
       inspect: async (w) =>
         w.kind === "work_item" && w.itemId === item ? { state: "closed", runs: [] } : { state: "open" },
-      report: (line) => assert.fail(line),
-      clean: async () => assert.fail("delivery does not occupy a host"),
+      report: (line) => expect.unreachable(line),
+      clean: async () => expect.unreachable("delivery does not occupy a host"),
       probe: async (id) => {
-        if (id === f.operationId) assert.equal(await f.recover(), "needs_owner");
+        if (id === f.operationId) expect(await f.recover()).toBe("needs_owner");
       },
     });
   // The worker may be stopped, so the owner's own look has to record the conflict as well.
-  assert.equal(await f.recover(f.desk), "needs_owner");
-  assert.partialDeepStrictEqual(await f.found(), { commit: foreign, acceptable: false });
+  expect(await f.recover(f.desk)).toBe("needs_owner");
+  expect(await f.found()).toMatchObject({ commit: foreign, acceptable: false });
   await sweep();
-  assert.ok(await held());
-  assert.equal(await f.answer("by-hand", foreign), "settled");
-  assert.deepEqual(await f.uses(), ["consumed"]);
+  if (!(await held())) expect.unreachable();
+  expect(await f.answer("by-hand", foreign)).toBe("settled");
+  expect(await f.uses()).toStrictEqual(["consumed"]);
   await sweep();
-  assert.equal(await held(), false);
+  expect(await held()).toBe(false);
 });
 
 // A moved base or closed pull request conflicts with the approval but proves the merge absent.
@@ -1771,13 +1762,13 @@ const unmerged = async () =>
     },
   }) as const;
 
-test("after a push, only a merge that may have landed keeps a failed ticket out of To Do", async (t) => {
-  const pushed = await factory(t, "pushed");
+test("after a push, only a merge that may have landed keeps a failed ticket out of To Do", async () => {
+  const pushed = await factory("pushed");
   await shipToMerge(pushed);
-  assert.deepEqual(pushed.sent, ["push", "pr"]);
-  const lost = await factory(t, "lost-merge", merged);
+  expect(pushed.sent).toStrictEqual(["push", "pr"]);
+  const lost = await factory("lost-merge", merged);
   await shipToMerge(lost);
-  assert.equal((await lost.dispatch("merge")).receiptState, "uncertain");
+  if ((await lost.dispatch("merge")).receiptState !== "uncertain") expect.unreachable();
   await asOperator(
     `with ended as (
        update public.items_projection set status='failed' where project_id=$1 and item_id in ('pushed','lost-merge')
@@ -1788,86 +1779,83 @@ test("after a push, only a merge that may have landed keeps a failed ticket out 
     [projectId],
   );
   const updates = await trackerUpdates(pushed.service);
-  assert.deepEqual(
-    updates.map((u) => [u.itemId, u.desired]),
-    [["pushed", "unstarted"]],
-  );
+  expect(updates.map((u) => [u.itemId, u.desired])).toStrictEqual([["pushed", "unstarted"]]);
 });
 
 // Why: the code is on the main branch. An item that ends as failed would hide that, and no later change could build on it.
-test("a merge that was sent before the cancel is accepted once it is proved", async (t) => {
+test("a merge that was sent before the cancel is accepted once it is proved", async () => {
   const commit = "4".repeat(40);
-  const f = await factory(t, "merged-late", commit);
+  const f = await factory("merged-late", commit);
   const accept = await shipToMerge(f);
   await f.dispatch("merge");
   await cancel(f, "merged-late");
-  await assert.rejects(accept(), refused("operation"));
+  await expect(accept()).rejects.toMatchObject(refused("operation"));
   await settle(f, "merge");
   const revision = await accept();
-  assert.equal(revision.target.revision, commit);
-  assert.equal(revision.integrityDecisionRef, f.approvalId);
-  assert.deepEqual(revision.approver, owner.actor);
-  assert.deepEqual(f.sent, ["push", "pr", "merge"]);
+  if (revision.target.revision !== commit) expect.unreachable();
+  expect(revision.integrityDecisionRef).toBe(f.approvalId);
+  expect(revision.approver).toStrictEqual(owner.actor);
+  expect(f.sent).toStrictEqual(["push", "pr", "merge"]);
 });
 
 // Why: the exception for a sent merge must not let one through that the owner stopped in time.
-test("a merge that was not sent before the cancel is neither sent nor accepted", async (t) => {
-  const f = await factory(t, "never-merged");
+test("a merge that was not sent before the cancel is neither sent nor accepted", async () => {
+  const f = await factory("never-merged");
   const accept = await shipToMerge(f);
   await cancel(f, "never-merged");
-  assert.equal((await f.dispatch("merge")).receiptState, "denied");
-  await assert.rejects(f.probe("merge", "reconciling"));
-  await assert.rejects(accept(), refused("operation"));
-  assert.deepEqual(f.sent, ["push", "pr"]);
+  if ((await f.dispatch("merge")).receiptState !== "denied") expect.unreachable();
+  await expect(f.probe("merge", "reconciling")).rejects.toThrow();
+  await expect(accept()).rejects.toMatchObject(refused("operation"));
+  expect(f.sent).toStrictEqual(["push", "pr"]);
 });
 
 // Why: whoever takes an approval back wants to decide again. The change must not end there, or wait for nobody.
-test("a change whose approval was taken back before its first step is asked about again and then ships", async (t) => {
-  const f = await factory(t, "asked-again");
+test("a change whose approval was taken back before its first step is asked about again and then ships", async () => {
+  const f = await factory("asked-again");
   await f.approve();
   const { scopeDigest } = f.verdict.approvalScope;
   await f.atDesk(async ({ area }) => ({ result: await area.withdraw(f.approvalId, scopeDigest) }));
   // The workflow has not heard of it yet and asks for the step.
   const { receiptState, recoveryRef } = await f.dispatch("push");
-  assert.deepEqual([receiptState, recoveryRef], ["denied", "approval_withdrawn"]);
-  assert.deepEqual(f.sent, []);
+  expect([receiptState, recoveryRef]).toStrictEqual(["denied", "approval_withdrawn"]);
+  expect(f.sent).toStrictEqual([]);
 
-  assert.deepEqual(await f.gate["gate.planPublication.v1"](f.request), { variant: "not_now" });
+  expect(await f.gate["gate.planPublication.v1"](f.request)).toStrictEqual({ variant: "not_now" });
   const planned = await f.gate["gate.planShip.v1"]({ ...f.request, requestId: "plan-asked-again-2" });
-  assert.equal(planned.proposal.operationKey, f.proposal.operationKey);
-  assert.equal((await f.broker["effect.propose.v1"](planned.proposal)).operationId, f.operationId);
+  expect(planned.proposal.operationKey).toBe(f.proposal.operationKey);
+  expect((await f.broker["effect.propose.v1"](planned.proposal)).operationId).toBe(f.operationId);
   const next = await f.assess(f.approvalId);
-  assert.ok(next.variant === "owner_required", JSON.stringify(next));
-  assert.notEqual(next.approvalScope.approvalId, f.approvalId);
+  if (!(next.variant === "owner_required")) expect.unreachable(JSON.stringify(next));
+  expect(next.approvalScope.approvalId).not.toBe(f.approvalId);
   // No program may answer this one: the owner said no to the same change before.
   const { body } = (await readTogether(f.service, (read) => read.shipRecord("assessment", next.assessmentRef))) ?? {};
-  assert.match(JSON.stringify(Object(body).mark), /"rule":"taken_back"/);
+  expect(JSON.stringify(Object(body).mark)).toMatch(/"rule":"taken_back"/);
 
   await f.approve(next);
-  assert.equal((await f.dispatch("push")).receiptState, "denied");
-  assert.deepEqual(f.sent, []);
-  assert.equal((await f.dispatch("push", next)).receiptState, "observed");
-  assert.deepEqual(f.sent, ["push"]);
+  if ((await f.dispatch("push")).receiptState !== "denied") expect.unreachable();
+  expect(f.sent).toStrictEqual([]);
+  if ((await f.dispatch("push", next)).receiptState !== "observed") expect.unreachable();
+  expect(f.sent).toStrictEqual(["push"]);
 });
 
 // Why: the owner wrote what should be different, so only they can say whether the next version does it. A pass after
 // that has no approval before it that could carry their no on.
-test("once the owner sent a change back, every later version of the ticket waits for them", async (t) => {
-  const f = await factory(t, "corrected");
+test("once the owner sent a change back, every later version of the ticket waits for them", async () => {
+  const f = await factory("corrected");
   const { scope: where, operationKey } = f.proposal;
   const asked = async () =>
     (await f.gateStore.readGate({ gateKind: "ship", scope: where, operationKey }))?.critical?.sentBack;
-  assert.equal(await asked(), false);
+  expect(await asked()).toBe(false);
   await keepShipRecord(f.service, "sent_back", "sent-back-before", async () => ({
     body: { approvalId: "sent-back-before", citationRef: "note", number: 1 },
     subjectId: "corrected",
   }));
-  assert.equal(await asked(), true);
+  expect(await asked()).toBe(true);
 });
 
 // The second failure must not hide edits made after the first. No comparison is different from an empty one.
-test("the gate requires a comparison with the first failed head across two automatic returns", async (t) => {
-  const f = await factory(t, "twice");
+test("the gate requires a comparison with the first failed head across two automatic returns", async () => {
+  const f = await factory("twice");
   const first = "4".repeat(40);
   for (const [index, headRevision] of [first, "5".repeat(40)].entries()) {
     const approvalId = `attempt-${index}`;
@@ -1877,77 +1865,80 @@ test("the gate requires a comparison with the first failed head across two autom
     }));
   }
   const result = await f.assess();
-  assert.equal(result.variant, "owner_required");
+  if (result.variant !== "owner_required") expect.unreachable();
   const stored = await readTogether(f.service, (read) => read.shipRecord("assessment", result.assessmentRef));
   const body = stored?.body;
-  assert.ok(typeof body === "object" && body && "mark" in body && validateCriticalMark(body.mark));
+  if (!(typeof body === "object" && body && "mark" in body && validateCriticalMark(body.mark))) expect.unreachable();
   const [hit] = body.mark.hits;
-  assert.equal(hit?.rule, "changed_after_red_check");
-  assert.ok(hit.reason.includes(first));
+  if (hit?.rule !== "changed_after_red_check") expect.unreachable();
+  if (!hit.reason.includes(first)) expect.unreachable();
   f.comparison.available = false;
-  assert.equal((await f.assess()).variant, "failed");
+  if ((await f.assess()).variant !== "failed") expect.unreachable();
 });
 
 // The owner withdraws after the use was reserved and before the call. Nothing may leave, and the reason stays readable.
-test("a void between the reservation and the call stops the send", async (t) => {
-  const f = await factory(t, "withdrawn");
+test("a void between the reservation and the call stops the send", async () => {
+  const f = await factory("withdrawn");
   await f.approve();
   f.after.commit = () => f.atDesk(async ({ area }) => ({ result: await area.close(f.approvalId, "revoked") }));
-  assert.equal((await f.dispatch("push")).receiptState, "denied");
-  assert.deepEqual(f.sent, []);
+  if ((await f.dispatch("push")).receiptState !== "denied") expect.unreachable();
+  expect(f.sent).toStrictEqual([]);
   const approval = await readApproval(f.service, f.approvalId);
-  assert.ok(approval?.state.tag === "voided" && approval.voidedAt !== null);
-  assert.equal(approval.state.cause, "revoked");
+  if (!(approval?.state.tag === "voided" && approval.voidedAt !== null)) expect.unreachable();
+  if (approval.state.cause !== "revoked") expect.unreachable();
   // The next assessment of the same change has to know that the owner took it back, and the first one could not.
   const { scope: where, operationKey } = f.proposal;
-  const taken = async (before?: string) => {
+  const taken = async (beforeAll) => {
     const input = { gateKind: "ship" as const, scope: where, operationKey };
-    const read = await f.gateStore.readGate(before === undefined ? input : { ...input, previousApprovalId: before });
+    const read = await f.gateStore.readGate(
+      beforeAll === undefined ? input : { ...input, previousApprovalId: beforeAll },
+    );
     return read?.critical?.takenBack;
   };
-  assert.deepEqual([await taken(), await taken(f.approvalId), await taken("approval-gone")], [false, true, "unknown"]);
-  assert.equal((await f.operation()).state, "refused");
-  assert.equal((await f.dispatch("push")).receiptState, "denied");
-  assert.deepEqual(f.sent, []);
+  expect([await taken(), await taken(f.approvalId), await taken("approval-gone")]).toStrictEqual([
+    false,
+    true,
+    "unknown",
+  ]);
+  if ((await f.operation()).state !== "refused") expect.unreachable();
+  if ((await f.dispatch("push")).receiptState !== "denied") expect.unreachable();
+  expect(f.sent).toStrictEqual([]);
 
   // The use came back unspent.
   await f.brokerStore.transaction(f.operationId, async (tx) => {
     const grant = await tx.lockApproval(f.approvalId);
-    assert.deepEqual(
-      grant?.rows.map((row) => row.state),
-      ["released"],
-    );
+    expect(grant?.rows.map((row) => row.state)).toStrictEqual(["released"]);
   });
 
   // Only storage can tell that a proposal names another project. The workflow must not retry it.
   const elsewhere = "50000000-0000-4000-8000-000000000005";
-  assert.ok(validateProjectId(elsewhere));
+  if (!validateProjectId(elsewhere)) expect.unreachable();
   const scope = { ...f.proposal.scope, projectId: elsewhere };
   const foreign = f.broker["effect.propose.v1"]({ ...f.proposal, operationKey: "another", scope });
-  await assert.rejects(foreign, refused("invalid_request"));
+  await expect(foreign).rejects.toMatchObject(refused("invalid_request"));
 });
 
 const MINUTE = 60_000;
 
 /** Ships up to the step. Its worker then dies after the use was reserved and before the call, and another one asks. */
-async function unsent(t: TestContext, itemId: string, stepId: "push" | "pr" | "merge") {
-  const f = await factory(t, itemId);
+async function unsent(itemId: string, stepId: "push" | "pr" | "merge") {
+  const f = await factory(itemId);
   const { scope } = f.proposal;
   const { operationId } = f;
   const settle = async (step: string) => {
     const probeEvidenceRef = await f.probe(step, "reconciling");
     const by = { variant: "probe", operationId, stepId: step, scope, reconcileAttempt: 1, probeEvidenceRef } as const;
-    assert.equal((await f.broker["effect.reconcile.v1"](by)).receiptState, "verified");
+    if ((await f.broker["effect.reconcile.v1"](by)).receiptState !== "verified") expect.unreachable();
   };
   await f.approve();
-  for (const before of (["push", "pr"] as const).slice(0, ["push", "pr", "merge"].indexOf(stepId))) {
-    await f.dispatch(before);
-    if (before === "push") await f.probe(before, "observed");
-    else await settle(before);
+  for (const beforeAll of (["push", "pr"] as const).slice(0, ["push", "pr", "merge"].indexOf(stepId))) {
+    await f.dispatch(beforeAll);
+    if (beforeAll === "push") await f.probe(beforeAll, "observed");
+    else await settle(beforeAll);
   }
   const sent = [...f.sent];
   f.after.commit = () => Promise.reject(new Error("killed"));
-  await assert.rejects(f.dispatch(stepId), /killed/);
+  await expect(f.dispatch(stepId)).rejects.toThrow(/killed/);
   const look = () => f.broker["effect.probe.v1"]({ operationId, stepId, scope, from: "reconciling" });
   const uses = () =>
     f.brokerStore.transaction(operationId, async (tx) =>
@@ -1959,72 +1950,72 @@ const spent = (count: number) => Array.from({ length: count }, () => "consumed")
 
 // Nothing left the worker, so the host has nothing to find. Only stored rows can tell that from a lost answer: the use
 // stays reserved until the connector's time is over, and then the step is sent once under the same approval.
-for (const [stepId, before] of [
+for (const [stepId, beforeAll] of [
   ["push", 0],
   ["pr", 1],
   ["merge", 2],
 ] as const) {
-  test(`a worker that dies before the ${stepId} call leaves a step that is sent once`, async (t) => {
-    const f = await unsent(t, `unsent-${stepId}`, stepId);
+  test(`a worker that dies before the ${stepId} call leaves a step that is sent once`, async () => {
+    const f = await unsent(`unsent-${stepId}`, stepId);
     const early = await f.look();
-    assert.ok("variant" in early && early.variant === "absent" && !early.authoritative);
-    assert.deepEqual(await f.uses(), [...spent(before), "reserved"]);
+    if (!("variant" in early && early.variant === "absent" && !early.authoritative)) expect.unreachable();
+    expect<unknown>(await f.uses()).toStrictEqual([...spent(beforeAll), "reserved"]);
     f.after.waited = 5 * MINUTE;
     const proof = await f.look();
-    assert.ok("variant" in proof && proof.variant === "absent" && proof.authoritative);
-    assert.deepEqual(await f.look(), proof);
-    assert.deepEqual(await f.uses(), [...spent(before), "released"]);
-    assert.deepEqual(f.sent, f.before);
+    if (!("variant" in proof && proof.variant === "absent" && proof.authoritative)) expect.unreachable();
+    expect(await f.look()).toStrictEqual(proof);
+    expect<unknown>(await f.uses()).toStrictEqual([...spent(beforeAll), "released"]);
+    expect(f.sent).toStrictEqual(f.before);
     await f.dispatch(stepId);
     if (stepId === "pr") await f.settle(stepId);
     else await f.probe(stepId, "observed");
-    assert.deepEqual(f.sent, [...f.before, stepId]);
-    assert.deepEqual(await f.uses(), spent(before + 1));
+    expect(f.sent).toStrictEqual([...f.before, stepId]);
+    expect<unknown>(await f.uses()).toStrictEqual(spent(beforeAll + 1));
   });
 }
 
 // Git can go on without its worker and land after the proof. The lease lets no second push through, and the approved
 // commit is then adopted under the same approval.
-test("a push that lands between the proof and the second push is adopted", async (t) => {
-  const f = await unsent(t, "push-landed", "push");
+test("a push that lands between the proof and the second push is adopted", async () => {
+  const f = await unsent("push-landed", "push");
   f.after.waited = 5 * MINUTE;
   await f.look();
-  assert.deepEqual(await f.uses(), ["released"]);
+  expect(await f.uses()).toStrictEqual(["released"]);
   f.after.commit = async () => f.landPush();
-  assert.equal((await f.dispatch("push")).receiptState, "uncertain");
+  if ((await f.dispatch("push")).receiptState !== "uncertain") expect.unreachable();
   await f.settle("push");
-  assert.deepEqual(f.sent, []);
-  assert.deepEqual(await f.uses(), ["consumed"]);
+  expect(f.sent).toStrictEqual([]);
+  expect(await f.uses()).toStrictEqual(["consumed"]);
   // Even a verified pull request cannot make the worker give up a push found late.
   await f.dispatch("pr");
   await f.settle("pr");
   await endCancelled(f, "push-landed");
-  assert.equal(await f.recover(), "needs_owner");
+  expect(await f.recover()).toBe("needs_owner");
 });
 
 // A request that lands late is the approved write. It is taken over, and a second one never goes out.
-test("a pull request that appears before the settle time is adopted", async (t) => {
-  const f = await unsent(t, "landed", "pr");
+test("a pull request that appears before the settle time is adopted", async () => {
+  const f = await unsent("landed", "pr");
   await f.look();
   f.after.waited = 4 * MINUTE;
   await f.appear();
   await f.settle("pr");
   f.after.waited = 10 * MINUTE;
-  assert.equal((await f.dispatch("pr")).receiptState, "denied");
-  assert.deepEqual(f.sent, f.before);
-  assert.deepEqual(await f.uses(), spent(2));
+  if ((await f.dispatch("pr")).receiptState !== "denied") expect.unreachable();
+  expect(f.sent).toStrictEqual(f.before);
+  expect<unknown>(await f.uses()).toStrictEqual(spent(2));
 });
 
 // The owner takes the approval back while the absence is being proved. The use is released, but nothing goes out.
-test("an approval voided during the wait stops the second attempt", async (t) => {
-  const f = await unsent(t, "revoked", "pr");
+test("an approval voided during the wait stops the second attempt", async () => {
+  const f = await unsent("revoked", "pr");
   await f.look();
   await f.atDesk(async ({ area }) => ({ result: await area.close(f.approvalId, "revoked") }));
   f.after.waited = 5 * MINUTE;
   await f.look();
-  assert.deepEqual(await f.uses(), [...spent(1), "released"]);
-  assert.equal((await f.dispatch("pr")).receiptState, "denied");
-  assert.deepEqual(f.sent, f.before);
+  expect<unknown>(await f.uses()).toStrictEqual([...spent(1), "released"]);
+  if ((await f.dispatch("pr")).receiptState !== "denied") expect.unreachable();
+  expect(f.sent).toStrictEqual(f.before);
 });
 
 /** A remark acknowledged by a finished writer. The delivery queue is now empty. */
@@ -2069,11 +2060,11 @@ async function receivedRemark({ desk, request: { itemId } }: Awaited<ReturnType<
 
 // Why: main moves after the owner took an approval back. The joined commit is another change, but their no was to the
 // same work. And a crash after the join must neither make a second one nor leave a commit without its summary.
-test("a joined change is stored once with its summary, needs a new approval and remembers the owner's no", async (t) => {
-  const f = await factory(t, "joined");
+test("a joined change is stored once with its summary, needs a new approval and remembers the owner's no", async () => {
+  const f = await factory("joined");
   const remark = await receivedRemark(f);
   const first = await f.assess();
-  assert.ok(first.variant === "owner_required" && first.reasons.includes("steer_unresolved"));
+  if (!(first.variant === "owner_required" && first.reasons.includes("steer_unresolved"))) expect.unreachable();
   await f.approve(first);
   const { approvalId, scopeDigest } = first.approvalScope;
   await f.atDesk(async ({ area }) => ({ result: await area.withdraw(approvalId, scopeDigest) }));
@@ -2081,7 +2072,7 @@ test("a joined change is stored once with its summary, needs a new approval and 
   const { itemId } = f.request;
   const [joinedHead, newBase] = ["5".repeat(40), "6".repeat(40)];
   const old = await readTogether(f.service, (read) => read.changeSummary(itemId, head));
-  assert.ok(old);
+  if (!old) expect.unreachable();
   const discarded: string[] = [];
   const joined = (headRevision: string, commitCount = 1): JoinOutcome => ({
     ...{ variant: "joined", from: head, previousBase: base, mirror: `joined.${headRevision.slice(0, 4)}` },
@@ -2095,13 +2086,15 @@ test("a joined change is stored once with its summary, needs a new approval and 
   await status("paused");
   const request = { ...f.request, requestId: "join-first", number: 1 };
   const answer = { variant: "joined", headRevision: joinedHead, baseRevision: newBase };
-  assert.deepEqual(await f.gate["gate.joinBase.v1"](request), answer);
+  expect<unknown>(await f.gate["gate.joinBase.v1"](request)).toStrictEqual(answer);
   await status("running");
   // The worker died before Temporal heard of it. The branch moved on, and still the first commit counts.
   f.joins.outcome = () => joined("7".repeat(40));
-  assert.deepEqual(await f.gate["gate.joinBase.v1"](request), answer);
-  assert.equal(f.joins.made, 1);
-  await assert.rejects(f.gate["gate.joinBase.v1"]({ ...request, stageId: "build" }), { code: "IDEMPOTENCY_CONFLICT" });
+  expect<unknown>(await f.gate["gate.joinBase.v1"](request)).toStrictEqual(answer);
+  if (f.joins.made !== 1) expect.unreachable();
+  await expect(f.gate["gate.joinBase.v1"]({ ...request, stageId: "build" })).rejects.toMatchObject({
+    code: "IDEMPOTENCY_CONFLICT",
+  });
   // Two attempts of one join end at the same time. One commit counts, and only its copy stays.
   const twice = { ...request, requestId: "join-twice", number: 2 };
   const heads = ["8".repeat(40), "9".repeat(40)];
@@ -2109,21 +2102,18 @@ test("a joined change is stored once with its summary, needs a new approval and 
   // Neither join ends before both have begun. A later one would find the first one stored and make none.
   const bothBegan = Promise.withResolvers<void>();
   f.joins.outcome = async () => {
-    const made = waiting.shift() ?? assert.fail("a third join");
+    const made = waiting.shift() ?? expect.unreachable("a third join");
     if (!waiting.length) bothBegan.resolve();
     await bothBegan.promise;
     return made;
   };
   const [one, other] = await Promise.all([twice, twice].map((each) => f.gate["gate.joinBase.v1"](each)));
-  assert.deepEqual(one, other);
-  assert.ok(one?.variant === "joined");
-  assert.deepEqual(
-    discarded,
-    heads.filter((each) => each !== one.headRevision),
-  );
+  expect(one).toStrictEqual(other);
+  if (!(one?.variant === "joined")) expect.unreachable();
+  expect(discarded).toStrictEqual(heads.filter((each) => each !== one.headRevision));
   // Nothing but the storage keeps two joins from one number.
   f.joins.outcome = () => joined("a".repeat(40));
-  await assert.rejects(f.gate["gate.joinBase.v1"]({ ...twice, requestId: "join-else" }), {
+  await expect(f.gate["gate.joinBase.v1"]({ ...twice, requestId: "join-else" })).rejects.toMatchObject({
     code: "IDEMPOTENCY_CONFLICT",
   });
   // The join failed by time and ended the ticket, but its worker went on. What it made comes too late.
@@ -2131,39 +2121,41 @@ test("a joined change is stored once with its summary, needs a new approval and 
     await status("failed");
     return joined("b".repeat(40));
   };
-  await assert.rejects(f.gate["gate.joinBase.v1"]({ ...request, requestId: "join-late", number: 4 }), refused("stage"));
+  await expect(f.gate["gate.joinBase.v1"]({ ...request, requestId: "join-late", number: 4 })).rejects.toMatchObject(
+    refused("stage"),
+  );
   await status("running");
   const summaryOf = (revision: string) => readTogether(f.service, (read) => read.changeSummary(itemId, revision));
-  assert.equal((await summaryOf(joinedHead))?.baseRevision, newBase);
+  if ((await summaryOf(joinedHead))?.baseRevision !== newBase) expect.unreachable();
 
   // Another summary of the same commit is refused, and then there is no record of that join either.
   f.joins.outcome = () => joined(joinedHead, 3);
   const second = { ...request, requestId: "join-second", number: 3 };
-  await assert.rejects(f.gate["gate.joinBase.v1"](second));
+  await expect(f.gate["gate.joinBase.v1"](second)).rejects.toThrow();
   const stored = await readTogether(f.service, async (read) => ({
     joins: (await read.shipRecords("joined", itemId)).length,
     last: await lastJoin(read, request),
   }));
-  assert.equal(stored.joins, 2);
-  assert.equal(stored.last?.headRevision, one.headRevision);
-  assert.equal(stored.last?.previousBase, base);
+  if (stored.joins !== 2) expect.unreachable();
+  expect(stored.last?.headRevision).toBe(one.headRevision);
+  if (stored.last?.previousBase !== base) expect.unreachable();
 
   Object.assign(f.tip, { head: joinedHead, base: newBase });
   const { proposal } = await f.gate["gate.planShip.v1"]({ ...f.request, requestId: "plan-joined-2" });
-  assert.notEqual(proposal.operationKey, f.proposal.operationKey);
+  expect(proposal.operationKey).not.toBe(f.proposal.operationKey);
   await f.broker["effect.propose.v1"](proposal);
   const verdict = await f.gate["gate.assess.v1"]({
     ...{ gateKind: "ship", scope: proposal.scope, operationKey: proposal.operationKey },
     previousApprovalId: approvalId,
   });
-  assert.ok(verdict.variant === "owner_required", JSON.stringify(verdict));
-  assert.notEqual(verdict.approvalScope.approvalId, approvalId);
-  assert.notEqual(verdict.approvalScope.scopeDigest, scopeDigest);
+  if (!(verdict.variant === "owner_required")) expect.unreachable(JSON.stringify(verdict));
+  expect(verdict.approvalScope.approvalId).not.toBe(approvalId);
+  expect(verdict.approvalScope.scopeDigest).not.toBe(scopeDigest);
   const { body } =
     (await readTogether(f.service, (read) => read.shipRecord("assessment", verdict.assessmentRef))) ?? {};
-  assert.match(JSON.stringify(Object(body).mark), /"rule":"taken_back"/);
-  assert.match(JSON.stringify(Object(body).mark), new RegExp(`steer_unresolved: ${remark}`));
-  assert.doesNotMatch(JSON.stringify(body), /Keep the old command/);
+  expect(JSON.stringify(Object(body).mark)).toMatch(/"rule":"taken_back"/);
+  expect(JSON.stringify(Object(body).mark)).toMatch(new RegExp(`steer_unresolved: ${remark}`));
+  expect(JSON.stringify(body)).not.toMatch(/Keep the old command/);
 });
 
 /** Asks the worker's own binding what ships, in a process of its own, because only the worker's programs may import it. */
@@ -2203,9 +2195,9 @@ const LOOKUP = `
 `;
 
 /** A change, the target branch that moved beside it, and both joined, with the copies that the worker keeps of them. */
-function repositories(t: TestContext) {
+function repositories() {
   const root = mkdtempSync(join(tmpdir(), "factory-joined-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const work = join(root, "work");
   mkdirSync(work);
   const git = (...args: string[]) =>
@@ -2273,9 +2265,9 @@ async function lookup(itemId: string, root: string, finished: Tip): Promise<Look
 }
 
 // The push survives an intervening owner return. A lost update must settle against that same numbered pull request.
-test("a fresh approval updates the returned pull request under its proved lease and text", async (t) => {
+test("a fresh approval updates the returned pull request under its proved lease and text", async () => {
   const itemId = "returned";
-  const { root, finished, corrected } = repositories(t);
+  const { root, finished, corrected } = repositories();
   const proof = {
     projectId,
     itemId,
@@ -2302,59 +2294,59 @@ test("a fresh approval updates the returned pull request under its proved lease 
     ],
   );
   const change = await lookup(itemId, root, { head: corrected, base: finished.base });
-  const f = await factory(t, itemId, undefined, { ...change, pushed: finished.head });
+  const f = await factory(itemId, undefined, { ...change, pushed: finished.head });
   const [push, pr] = f.verdict.approvalScope.steps;
-  assert.equal(push?.targetRef.revision, finished.head);
-  assert.equal(pr?.action, "update_pr");
-  assert.equal(pr.targetRef.object, "org/repo#7");
-  assert.equal(pr.artifactRevision, corrected);
+  expect(push?.targetRef.revision).toBe(finished.head);
+  if (pr?.action !== "update_pr") expect.unreachable();
+  if (pr.targetRef.object !== "org/repo#7") expect.unreachable();
+  if (pr.artifactRevision !== corrected) expect.unreachable();
   // The worker can refuse before Git starts. The refusal must leave no join record for a later pass.
   f.joins.refusal = "base_moved_after_push";
-  assert.deepEqual(await f.gate["gate.joinBase.v1"]({ ...f.request, requestId: "after-push", number: 1 }), {
+  expect(await f.gate["gate.joinBase.v1"]({ ...f.request, requestId: "after-push", number: 1 })).toStrictEqual({
     variant: "refused",
     reason: f.joins.refusal,
   });
-  assert.deepEqual(await readTogether(f.service, (read) => read.shipRecords("joined", itemId)), []);
+  expect(await readTogether(f.service, (read) => read.shipRecords("joined", itemId))).toStrictEqual([]);
   await f.approve();
   await f.dispatch("push");
   await f.probe("push", "observed");
-  assert.partialDeepStrictEqual(await f.dispatch("pr"), { receiptState: "proposed", recoveryRef: "host_unreadable" });
-  assert.deepEqual(f.sent, ["push"]);
+  expect(await f.dispatch("pr")).toMatchObject({ receiptState: "proposed", recoveryRef: "host_unreadable" });
+  expect(f.sent).toStrictEqual(["push"]);
   f.pull.head = corrected;
   await f.dispatch("pr");
   await settle(f, "pr");
-  assert.deepEqual(f.sent, ["push", "update"]);
+  expect(f.sent).toStrictEqual(["push", "update"]);
 });
 
 // Why: a worker that stopped looking for the stored join would plan the agent's own commit again, and an approval that the
 // owner gave for it would send it. The host here still takes that commit, so only the lookup can stop it.
-test("after a join only the joined commit ships, and an approval of the commit before it sends nothing", async (t) => {
+test("after a join only the joined commit ships, and an approval of the commit before it sends nothing", async () => {
   const itemId = "joined-late";
-  const { root, mirror, finished, joined } = repositories(t);
-  const f = await factory(t, itemId, undefined, await lookup(itemId, root, finished));
+  const { root, mirror, finished, joined } = repositories();
+  const f = await factory(itemId, undefined, await lookup(itemId, root, finished));
   await f.approve();
 
   const summary = await readTogether(f.service, (read) => read.changeSummary(itemId, finished.head));
-  assert.ok(summary);
+  if (!summary) expect.unreachable();
   f.joins.outcome = () => ({
     ...{ variant: "joined", from: finished.head, previousBase: finished.base, mirror },
     summary: { ...summary, headRevision: joined.head, baseRevision: joined.base },
-    discard: async () => assert.fail("the copy is in use"),
+    discard: async () => expect.unreachable("the copy is in use"),
   });
   await f.gate["gate.joinBase.v1"]({ ...f.request, requestId: "join-late", number: 1 });
 
-  assert.equal((await f.dispatch("push")).receiptState, "denied");
-  assert.deepEqual(f.sent, []);
+  if ((await f.dispatch("push")).receiptState !== "denied") expect.unreachable();
+  expect(f.sent).toStrictEqual([]);
   Object.assign(f.tip, joined);
   const { proposal } = await f.gate["gate.planShip.v1"]({ ...f.request, requestId: "plan-joined-late-2" });
-  assert.notEqual(proposal.operationKey, f.proposal.operationKey);
+  expect(proposal.operationKey).not.toBe(f.proposal.operationKey);
   await f.broker["effect.propose.v1"](proposal);
   const verdict = await f.gate["gate.assess.v1"]({
     ...{ gateKind: "ship", scope: proposal.scope, operationKey: proposal.operationKey },
     previousApprovalId: f.approvalId,
   });
-  assert.ok(verdict.variant === "owner_required", JSON.stringify(verdict));
-  assert.ok(verdict.approvalScope.steps.every((step) => step.artifactRevision === joined.head));
+  if (!(verdict.variant === "owner_required")) expect.unreachable(JSON.stringify(verdict));
+  if (!verdict.approvalScope.steps.every((step) => step.artifactRevision === joined.head)) expect.unreachable();
   // A second review drops the first ship pass from the route. The join stays with its writer, not with the next one.
   for (const writer of ["work", "correction"]) {
     await asOperator("update public.items_projection set route=$2 where item_id=$1", [
@@ -2366,7 +2358,7 @@ test("after a join only the joined commit ships, and an approval of the commit b
       ]),
     ]);
     const found = await readTogether(f.service, (read) => lastJoin(read, { itemId, traversalId: "ship-again" }));
-    assert.equal(found?.headRevision, writer === "work" ? joined.head : undefined);
+    expect(found?.headRevision).toBe(writer === "work" ? joined.head : undefined);
   }
 });
 
@@ -2377,42 +2369,42 @@ const nextPass = (itemId: string) =>
   ]);
 
 /** Joins a pushed change with a branch that moved before the merge, up to the approval of the joined commit. */
-async function joinPushed(t: TestContext, itemId: string) {
-  const { root, mirror, finished, joined } = repositories(t);
+async function joinPushed(itemId: string) {
+  const { root, mirror, finished, joined } = repositories();
   const change = await lookup(itemId, root, finished);
-  const f = await factory(t, itemId, "8".repeat(40), change);
+  const f = await factory(itemId, "8".repeat(40), change);
   const original = change.look().input;
   await shipToMerge(f);
   f.pull.base = finished.base;
   f.tip.base = joined.base;
-  assert.equal((await f.dispatch("merge")).recoveryRef, "base_moved");
+  if ((await f.dispatch("merge")).recoveryRef !== "base_moved") expect.unreachable();
   const summary = await readTogether(f.service, (read) => read.changeSummary(itemId, finished.head));
-  assert.ok(summary);
+  if (!summary) expect.unreachable();
   f.joins.outcome = async () => {
-    assert.equal((await f.operation()).state, "abandoned");
+    if ((await f.operation()).state !== "abandoned") expect.unreachable();
     return {
       variant: "joined",
       from: finished.head,
       previousBase: finished.base,
       mirror,
       summary: { ...summary, headRevision: joined.head, baseRevision: joined.base, commitCount: 2 },
-      discard: async () => assert.fail("the copy is in use"),
+      discard: async () => expect.unreachable("the copy is in use"),
     };
   };
   const pushed = { operationId: f.operationId, approvalId: f.approvalId };
   const request = { ...f.request, requestId: `join-${itemId}`, number: 1, pushed };
   const joinBase = f.gate["gate.joinBase.v1"];
-  assert.equal((await joinBase(request)).variant, "joined");
-  assert.equal((await joinBase(request)).variant, "joined");
-  assert.deepEqual(await joinBase({ ...request, number: 2, requestId: "again" }), {
+  if ((await joinBase(request)).variant !== "joined") expect.unreachable();
+  if ((await joinBase(request)).variant !== "joined") expect.unreachable();
+  expect(await joinBase({ ...request, number: 2, requestId: "again" })).toStrictEqual({
     variant: "refused",
     reason: "base_moved_after_push",
   });
-  assert.equal(f.joins.made, 1);
-  assert.equal(f.joins.closed, 1);
-  assert.equal((await f.dispatch("merge")).receiptState, "denied");
+  if (f.joins.made !== 1) expect.unreachable();
+  if (f.joins.closed !== 1) expect.unreachable();
+  if ((await f.dispatch("merge")).receiptState !== "denied") expect.unreachable();
   Object.assign(f.tip, joined);
-  assert.partialDeepStrictEqual(change.look().input, {
+  expect(change.look().input).toMatchObject({
     expectedOldRevision: finished.head,
     openPr: 7,
     previousBaseSha: finished.base,
@@ -2422,52 +2414,52 @@ async function joinPushed(t: TestContext, itemId: string) {
   const { proposal, mergeStepId } = await f.gate["gate.planShip.v1"]({ ...f.request, requestId: `next-${itemId}` });
   const { scope, operationKey } = proposal;
   const { operationId } = await f.broker["effect.propose.v1"](proposal);
-  assert.ok(operationId);
+  if (!operationId) expect.unreachable();
   const verdict = await f.gate["gate.assess.v1"]({
     gateKind: "ship",
     scope,
     operationKey,
     previousApprovalId: f.approvalId,
   });
-  assert.ok(verdict.variant === "owner_required", JSON.stringify(verdict));
+  if (!(verdict.variant === "owner_required")) expect.unreachable(JSON.stringify(verdict));
   const { approvalId } = verdict.approvalScope;
-  assert.notEqual(approvalId, f.approvalId);
+  expect(approvalId).not.toBe(f.approvalId);
   await f.approve(verdict);
   const send = (step: string) => f.dispatch(step, verdict, operationId);
   const accept = () => f.gate["gate.recordAccepted.v1"]({ scope, operationKey, approvalId, mergeStepId });
   return { f, finished, joined, operationId, approvalId, send, accept };
 }
 
-test("a pushed change joins, waits for the new pull request base and merges under a new approval", async (t) => {
-  const { f, joined, operationId, send, accept } = await joinPushed(t, "joined-push");
-  assert.equal((await send("push")).receiptState, "observed");
+test("a pushed change joins, waits for the new pull request base and merges under a new approval", async () => {
+  const { f, joined, operationId, send, accept } = await joinPushed("joined-push");
+  if ((await send("push")).receiptState !== "observed") expect.unreachable();
   await f.probe("push", "observed", operationId);
-  assert.equal((await send("pr")).receiptState, "uncertain");
+  if ((await send("pr")).receiptState !== "uncertain") expect.unreachable();
   await settle(f, "pr", operationId);
-  assert.equal((await send("merge")).recoveryRef, "host_unreadable");
+  if ((await send("merge")).recoveryRef !== "host_unreadable") expect.unreachable();
   f.pull.base = joined.base;
-  assert.equal((await send("merge")).receiptState, "uncertain");
+  if ((await send("merge")).receiptState !== "uncertain") expect.unreachable();
   await settle(f, "merge", operationId);
   await accept();
-  assert.deepEqual(f.sent, ["push", "pr", "push", "update", "merge"]);
+  expect(f.sent).toStrictEqual(["push", "pr", "push", "update", "merge"]);
 });
 
-test("a second move at merge joins from the last proved push", async (t) => {
-  const { f, finished, joined, operationId, approvalId, send } = await joinPushed(t, "joined-twice-merge");
+test("a second move at merge joins from the last proved push", async () => {
+  const { f, finished, joined, operationId, approvalId, send } = await joinPushed("joined-twice-merge");
   const { itemId } = f.request;
   const joinBase = f.gate["gate.joinBase.v1"];
   const request = { ...f.request, requestId: "again", number: 2 };
   await send("push");
   // A dispatch without a proof cannot be skipped by asking for the same join as before a send.
-  assert.deepEqual(await joinBase(request), { variant: "refused", reason: "base_moved_after_push" });
+  expect(await joinBase(request)).toStrictEqual({ variant: "refused", reason: "base_moved_after_push" });
   await f.probe("push", "observed", operationId);
   f.pull.base = joined.base;
   await send("pr");
   await settle(f, "pr", operationId);
   f.tip.base = foreign;
-  assert.equal((await send("merge")).recoveryRef, "base_moved");
+  if ((await send("merge")).recoveryRef !== "base_moved") expect.unreachable();
   const summary = await readTogether(f.service, (read) => read.changeSummary(itemId, joined.head));
-  assert.ok(summary);
+  if (!summary) expect.unreachable();
   const headRevision = "7".repeat(40);
   f.joins.outcome = () => ({
     variant: "joined",
@@ -2475,44 +2467,44 @@ test("a second move at merge joins from the last proved push", async (t) => {
     previousBase: joined.base,
     mirror: "second.copy",
     summary: { ...summary, headRevision, baseRevision: foreign },
-    discard: async () => assert.fail("the copy is in use"),
+    discard: async () => expect.unreachable("the copy is in use"),
   });
   const input = { ...request, pushed: { operationId, approvalId } };
   const answer = { variant: "joined", headRevision, baseRevision: foreign };
-  assert.deepEqual(await joinBase(input), answer);
-  assert.deepEqual(await joinBase(input), answer);
+  expect<unknown>(await joinBase(input)).toStrictEqual(answer);
+  expect<unknown>(await joinBase(input)).toStrictEqual(answer);
   const last = await readTogether(f.service, (read) => lastJoin(read, request));
-  assert.equal(last?.from, finished.head);
-  assert.partialDeepStrictEqual(last?.pushed, { headRevision: joined.head, baseSha: joined.base, prNumber: 7 });
-  assert.equal(f.joins.closed, 2);
-  assert.equal(f.joins.made, 2);
-  assert.equal((await readApproval(f.service, approvalId))?.state.tag, "voided");
+  expect(last?.from).toBe(finished.head);
+  expect(last?.pushed).toMatchObject({ headRevision: joined.head, baseSha: joined.base, prNumber: 7 });
+  if (f.joins.closed !== 2) expect.unreachable();
+  if (f.joins.made !== 2) expect.unreachable();
+  if ((await readApproval(f.service, approvalId))?.state.tag !== "voided") expect.unreachable();
   const operation = await readTogether(f.service, (read) => read.effect(operationId));
-  assert.equal(operation?.state, "abandoned");
+  if (operation?.state !== "abandoned") expect.unreachable();
 });
 
 // Why: the correction of a pushed change starts from the writer's work and cannot claim another pass's operation.
-test("a later pass joins the correction and refuses a push from the previous pass", async (t) => {
-  const { f } = await joinPushed(t, "joined-next");
+test("a later pass joins the correction and refuses a push from the previous pass", async () => {
+  const { f } = await joinPushed("joined-next");
   const joinBase = f.gate["gate.joinBase.v1"];
   await nextPass("joined-next");
   const next = { ...f.request, requestId: "later", number: 2, traversalId: "next" };
   const pushed = { operationId: f.operationId, approvalId: f.approvalId };
-  assert.deepEqual(await joinBase({ ...next, pushed }), { variant: "refused", reason: "base_moved_after_push" });
+  expect(await joinBase({ ...next, pushed })).toStrictEqual({ variant: "refused", reason: "base_moved_after_push" });
   f.joins.outcome = () => ({ variant: "unmoved" });
-  assert.deepEqual(await joinBase(next), { variant: "unmoved" });
+  expect(await joinBase(next)).toStrictEqual({ variant: "unmoved" });
 });
 
-test("a joined change refused at merge for base movement frees the place and leaves the pull request", async (t) => {
+test("a joined change refused at merge for base movement frees the place and leaves the pull request", async () => {
   const item = "joined-again-merge";
-  const { f, joined, operationId, send } = await joinPushed(t, item);
+  const { f, joined, operationId, send } = await joinPushed(item);
   await send("push");
   await f.probe("push", "observed", operationId);
   f.pull.base = joined.base;
   await send("pr");
   await settle(f, "pr", operationId);
   f.tip.base = foreign;
-  assert.partialDeepStrictEqual(await send("merge"), { receiptState: "denied", recoveryRef: "base_moved" });
+  expect(await send("merge")).toMatchObject({ receiptState: "denied", recoveryRef: "base_moved" });
   await failDelivery(f.service, item);
   // An operation that sent nothing stays planned, and holds no place.
   const states = async () => {
@@ -2520,10 +2512,10 @@ test("a joined change refused at merge for base movement frees the place and lea
     const found = new Map((await asOperator(find, [item])).map((row) => [row.operation_id, row.state]));
     return [found.size, found.get(f.operationId), found.get(operationId)];
   };
-  assert.deepEqual(await states(), [2, "abandoned", "in_progress"]);
-  assert.equal(await f.recover(f.service, operationId), "settled");
-  assert.deepEqual(await states(), [2, "abandoned", "abandoned"]);
-  assert.deepEqual(f.sent, ["push", "pr", "push", "update"]);
+  expect(await states()).toStrictEqual([2, "abandoned", "in_progress"]);
+  expect(await f.recover(f.service, operationId)).toBe("settled");
+  expect(await states()).toStrictEqual([2, "abandoned", "abandoned"]);
+  expect(f.sent).toStrictEqual(["push", "pr", "push", "update"]);
 });
 
 /** A join stores its summary with it. Here it only has to be there. */
@@ -2544,7 +2536,7 @@ function asking(f: Awaited<ReturnType<typeof factory>>) {
     clock: {
       now: () => {
         const time = Date.now();
-        assert.ok(instant(time));
+        if (!instant(time)) expect.unreachable();
         return time;
       },
     },
@@ -2555,16 +2547,16 @@ function asking(f: Awaited<ReturnType<typeof factory>>) {
     Object.assign(f.tip, tip);
     plans += 1;
     const requestId = `plan-${f.request.itemId}-${traversalId}-${plans}`;
-    assert.ok(validateId(traversalId));
-    assert.ok(previous === undefined || validateId(previous));
+    if (!validateId(traversalId)) expect.unreachable();
+    if (!(previous === undefined || validateId(previous))) expect.unreachable();
     const { proposal } = await f.gate["gate.planShip.v1"]({ ...f.request, traversalId, requestId });
     const { operationId } = await f.broker["effect.propose.v1"](proposal);
-    assert.ok(operationId);
+    if (!operationId) expect.unreachable();
     const verdict = await f.gate["gate.assess.v1"]({
       ...{ gateKind: "ship", scope: proposal.scope, operationKey: proposal.operationKey },
       ...(previous !== undefined && { previousApprovalId: previous }),
     });
-    assert.ok(verdict.variant === "owner_required", JSON.stringify(verdict));
+    if (!(verdict.variant === "owner_required")) expect.unreachable(JSON.stringify(verdict));
     const { approvalScope, assessmentRef: authorizationRef } = verdict;
     const input = { variant: "open", scope: proposal.scope, authorizationRef, proposalRef: operationId, approvalScope };
     const { body } = (await readTogether(f.service, (read) => read.shipRecord("assessment", authorizationRef))) ?? {};
@@ -2606,30 +2598,30 @@ function deskCallers(f: Awaited<ReturnType<typeof factory>>) {
 }
 
 // A program return remains a denial for its own pass. Only the matching note can be counted as ticket input.
-test("a repair after a program return can be ordinary until the owner sends it back", async (t) => {
+test("a repair after a program return can be ordinary until the owner sends it back", async () => {
   const itemId = "item-program";
-  const f = await factory(t, itemId);
+  const f = await factory(itemId);
   const { api, person, program } = deskCallers(f);
   const assess = asking(f);
   const first = await assess(f.tip);
   await first.ask();
   const back = async (id: string, caller: typeof program | typeof person) => {
     const card = await api.get(caller, id);
-    assert.ok(card.ok);
+    if (!card.ok) expect.unreachable();
     const commandId = `return-${id}`;
-    assert.ok(validateCommandId(commandId));
+    if (!validateCommandId(commandId)) expect.unreachable();
     const result = await api.sendBack(caller, id, {
       commandId,
       schemaId: "urn:factory:human-desk:SendBackApproval:1",
       payload: { expectedDigest: card.value.scope.scopeDigest, note: "Check the retry" },
     });
-    assert.ok(result.ok, JSON.stringify(result));
+    if (!result.ok) expect.unreachable(JSON.stringify(result));
   };
   await back(first.id, program);
   const corrected = { head: merged, base };
   await summaryOn(itemId, corrected);
   const [note] = await readTogether(f.service, (read) => read.sentBack(itemId));
-  assert.ok(note);
+  if (!note) expect.unreachable();
   const sources = (...extra: string[]) =>
     asOperator(
       "update public.change_summaries set body=jsonb_set(body,'{labels,uSources}',$3) where item_id=$1 and head_revision=$2",
@@ -2642,37 +2634,30 @@ test("a repair after a program return can be ordinary until the owner sends it b
       first.id,
     ]);
     const unknown = await assess(corrected, first.id);
-    assert.ok(validateCriticalMark(unknown.mark));
-    assert.deepEqual(
-      unknown.mark.hits.map(({ rule }) => rule),
-      ["sent_back", "open_finding"],
-    );
+    if (!validateCriticalMark(unknown.mark)) expect.unreachable();
+    expect(unknown.mark.hits.map(({ rule }) => rule)).toStrictEqual(["sent_back", "open_finding"]);
   }
   await asOperator(
     `update public.ship_records set body=body || '{"via":"helper"}' where kind='sent_back' and record_id=$1`,
     [first.id],
   );
   const same = await assess(corrected, first.id);
-  await assert.rejects(Promise.resolve(same.ask()), refused("late_answer"));
+  await expect(Promise.resolve(same.ask())).rejects.toMatchObject(refused("late_answer"));
   await nextPass(itemId);
   await sources("outside");
   const tainted = await assess(corrected, first.id, "next");
-  assert.ok(validateCriticalMark(tainted.mark));
-  assert.deepEqual(
-    tainted.mark.hits.map(({ rule, subjects }) => ({ rule, subjects })),
-    [{ rule: "open_finding", subjects: ["tainted_change: outside"] }],
-  );
+  if (!validateCriticalMark(tainted.mark)) expect.unreachable();
+  expect(tainted.mark.hits.map(({ rule, subjects }) => ({ rule, subjects }))).toStrictEqual([
+    { rule: "open_finding", subjects: ["tainted_change: outside"] },
+  ]);
   await sources();
   const repair = await assess(corrected, first.id, "next");
-  assert.deepEqual(repair.mark, { hits: [] });
+  expect(repair.mark).toStrictEqual({ hits: [] });
   await repair.ask();
   await back(repair.id, person);
   const mixed = await assess({ head, base }, repair.id, "next");
-  assert.ok(validateCriticalMark(mixed.mark));
-  assert.deepEqual(
-    mixed.mark.hits.map(({ rule }) => rule),
-    ["sent_back"],
-  );
+  if (!validateCriticalMark(mixed.mark)) expect.unreachable();
+  expect(mixed.mark.hits.map(({ rule }) => rule)).toStrictEqual(["sent_back"]);
 });
 
 // Why: the same decision has to reach the owner and refuse the delegated login, even on an otherwise ordinary change.
@@ -2685,9 +2670,9 @@ for (const [name, reason] of [
   ["objection", /reviewer raised an objection/],
   ["favourable", /raised no objection/],
 ] as const)
-  test(`the approval covers the review of this change: ${name}`, async (t) => {
+  test(`the approval covers the review of this change: ${name}`, async () => {
     const itemId = `item-${name}`;
-    const f = await factory(t, itemId);
+    const f = await factory(itemId);
     const diffDigest = digestBytes(Buffer.from("diff"));
     if (name !== "not-started") {
       const { runId, logicalTurn, replace } = await startRun(
@@ -2748,14 +2733,14 @@ for (const [name, reason] of [
     await approval.ask();
     const { api, person, program } = deskCallers(f);
     const card = await api.get(person, approval.id);
-    assert.ok(card.ok);
-    assert.match(card.value.consequences.approve, reason);
-    assert.equal(card.value.actions.length, 2);
+    if (!card.ok) expect.unreachable();
+    expect(card.value.consequences.approve).toMatch(reason);
+    if (card.value.actions.length !== 2) expect.unreachable();
     const delegated = await api.get(program, approval.id);
-    assert.ok(delegated.ok);
-    assert.equal(delegated.value.actions.length, 1);
+    if (!delegated.ok) expect.unreachable();
+    if (delegated.value.actions.length !== 1) expect.unreachable();
     const commandId = `decision-${name}`;
-    assert.ok(validateCommandId(commandId));
+    if (!validateCommandId(commandId)) expect.unreachable();
     const decision = {
       commandId,
       schemaId: "urn:factory:human-desk:SubmitApprovalDecision:1",
@@ -2766,7 +2751,7 @@ for (const [name, reason] of [
       for (const checked of [undefined, ["stored_data"]]) {
         const payload = { ...decision.payload, ...(checked && { checked }) };
         const answer = await api.decide(program, approval.id, { ...decision, payload });
-        assert.deepEqual(answer, { ok: false, error: "access_denied" });
+        expect(answer).toStrictEqual({ ok: false, error: "access_denied" });
       }
     // Neither a join within this pass nor a different pass can keep using the open approval.
     const joins = name === "favourable" || name === "objection" || name === "spend-limit";
@@ -2781,11 +2766,11 @@ for (const [name, reason] of [
       }));
     } else await route("another");
     if (name === "favourable")
-      assert.deepEqual(await api.decide(program, approval.id, decision), { ok: false, error: "stale_revision" });
+      expect(await api.decide(program, approval.id, decision)).toStrictEqual({ ok: false, error: "stale_revision" });
     const stale = await api.get(person, approval.id);
-    assert.ok(stale.ok);
-    assert.deepEqual(stale.value.actions, []);
-    assert.deepEqual(await api.decide(person, approval.id, decision, { challengeId: "unused", proof: "yes" }), {
+    if (!stale.ok) expect.unreachable();
+    expect(stale.value.actions).toStrictEqual([]);
+    expect(await api.decide(person, approval.id, decision, { challengeId: "unused", proof: "yes" })).toStrictEqual({
       ok: false,
       error: "stale_revision",
     });
@@ -2795,18 +2780,14 @@ for (const [name, reason] of [
       const next = await assess(tip, approval.id);
       await next.ask();
       const joined = await api.get(person, next.id);
-      assert.ok(joined.ok);
-      assert.equal(joined.value.actions.length, 2);
-      assert.equal(
-        joined.value.bundle.items.some(({ ref }) => ref.kind === "agent_review"),
-        false,
-      );
-      assert.match(
-        joined.value.consequences.approve,
+      if (!joined.ok) expect.unreachable();
+      if (joined.value.actions.length !== 2) expect.unreachable();
+      expect(joined.value.bundle.items.some(({ ref }) => ref.kind === "agent_review")).toBe(false);
+      expect(joined.value.consequences.approve).toMatch(
         name === "favourable" ? /joined with the target branch after its review/ : reason,
       );
       const payload = { ...decision.payload, expectedDigest: joined.value.scope.scopeDigest };
-      assert.deepEqual(await api.decide(program, next.id, { ...decision, payload }), {
+      expect(await api.decide(program, next.id, { ...decision, payload })).toStrictEqual({
         ok: false,
         error: "access_denied",
       });
@@ -2815,8 +2796,8 @@ for (const [name, reason] of [
 
 // Why: a revoked runtime makes the workflow forget an open approval, and main can go to another commit and back. The owner
 // must never find two questions about one ticket, and an answer to the old one must not count.
-test("an item never has two open approvals, whatever the order in which they are asked for", async (t) => {
-  const f = await factory(t, "joined-back");
+test("an item never has two open approvals, whatever the order in which they are asked for", async () => {
+  const f = await factory("joined-back");
   const assess = asking(f);
   const stateOf = async (id: string) => {
     const approval = await readApproval(f.service, id);
@@ -2840,43 +2821,43 @@ test("an item never has two open approvals, whatever the order in which they are
   const lost = await assess(there);
   const second = await assess(there, first.id);
   await second.ask();
-  assert.deepEqual(await stateOf(first.id), ["voided", "digest_changed"]);
-  assert.deepEqual(await open(), [second.id]);
+  expect(await stateOf(first.id)).toStrictEqual(["voided", "digest_changed"]);
+  expect(await open()).toStrictEqual([second.id]);
   // The request of a pass that was given up arrives late, and one that was answered is repeated. Neither opens again.
-  await assert.rejects(Promise.resolve(lost.ask()), refused("approval_conflict"));
-  assert.equal((await first.ask()).state, "voided");
-  assert.deepEqual(await open(), [second.id]);
+  await expect(Promise.resolve(lost.ask())).rejects.toMatchObject(refused("approval_conflict"));
+  if ((await first.ask()).state !== "voided") expect.unreachable();
+  expect(await open()).toStrictEqual([second.id]);
 
   // Main is back where it was. This is the first commit again, and still a new question.
   const third = await assess(here, second.id);
-  assert.notEqual(third.id, first.id);
+  expect(third.id).not.toBe(first.id);
   await third.ask();
-  assert.deepEqual(await open(), [third.id]);
-  assert.equal((await readApproval(f.service, third.id))?.previousApprovalId, second.id);
+  expect(await open()).toStrictEqual([third.id]);
+  expect((await readApproval(f.service, third.id))?.previousApprovalId).toBe(second.id);
 
   // The owner says no between the assessment and the request. This approval would not know of it, but the next one does.
   const unaware = await assess(there, third.id);
   await f.atDesk(async ({ area }) => ({ result: await area.close(third.id, "revoked") }));
-  await assert.rejects(Promise.resolve(unaware.ask()), refused("late_answer"));
-  assert.deepEqual(await open(), []);
+  await expect(Promise.resolve(unaware.ask())).rejects.toMatchObject(refused("late_answer"));
+  expect(await open()).toStrictEqual([]);
   const fourth = await assess(there, third.id);
-  assert.notEqual(fourth.id, unaware.id);
+  expect(fourth.id).not.toBe(unaware.id);
   await fourth.ask();
-  assert.deepEqual(await open(), [fourth.id]);
+  expect(await open()).toStrictEqual([fourth.id]);
 
   // A request that never arrived is still named by the next one. The one before it is closed all the same.
   const unasked = await assess(here, fourth.id);
   const fifth = await assess(there, unasked.id);
   await fifth.ask();
-  assert.deepEqual(await open(), [fifth.id]);
+  expect(await open()).toStrictEqual([fifth.id]);
   // It then arrives after all, and so does one that follows a request that never arrived. Both are older.
-  await assert.rejects(Promise.resolve(unasked.ask()), refused("approval_conflict"));
+  await expect(Promise.resolve(unasked.ask())).rejects.toMatchObject(refused("approval_conflict"));
   const missing = await assess(here, fifth.id);
   const late = await assess(there, missing.id);
   const newest = await assess(here, late.id);
   await newest.ask();
-  await assert.rejects(Promise.resolve(late.ask()), refused("approval_conflict"));
-  assert.deepEqual(await open(), [newest.id]);
+  await expect(Promise.resolve(late.ask())).rejects.toMatchObject(refused("approval_conflict"));
+  expect(await open()).toStrictEqual([newest.id]);
 
   // All of them can have opened in one millisecond. The next one still follows the last, and not one that was replaced.
   await f.atDesk(async ({ area }) => ({ result: await area.close(newest.id, "revoked") }));
@@ -2886,14 +2867,14 @@ test("an item never has two open approvals, whatever the order in which they are
   );
   const last = await assess(there, newest.id);
   await last.ask();
-  assert.deepEqual(await open(), [last.id]);
-  assert.equal((await readApproval(f.service, last.id))?.previousApprovalId, newest.id);
+  expect(await open()).toStrictEqual([last.id]);
+  expect((await readApproval(f.service, last.id))?.previousApprovalId).toBe(newest.id);
 });
 
 // Why: a revoked runtime doesn't stop a request that is already on its way. Whichever is stored first, only the newer one
 // may stay open, and it must not be refused for ever because of the older one.
-test("a request that is still on its way neither outlives the next one nor keeps it out", async (t) => {
-  const f = await factory(t, "crossed");
+test("a request that is still on its way neither outlives the next one nor keeps it out", async () => {
+  const f = await factory("crossed");
   const assess = asking(f);
   const here = { head, base };
   let previous: string | undefined;
@@ -2911,20 +2892,20 @@ test("a request that is still on its way neither outlives the next one nor keeps
         const waiting = "select count(distinct pid)::int as n from pg_locks where not granted";
         const deadline = Date.now() + 3500;
         while ((await operator.query(waiting)).rows[0]?.n !== answers.length)
-          assert.ok(Date.now() < deadline, "a request did not wait for the item");
+          if (!(Date.now() < deadline)) expect.unreachable("a request did not wait for the item");
       }
     } finally {
       await operator.query("commit");
       await operator.end();
     }
     const [first, second] = (await Promise.all(answers)).flat();
-    assert.equal(first?.status, "fulfilled");
-    assert.equal(second?.status, olderFirst ? "fulfilled" : "rejected");
+    if (first?.status !== "fulfilled") expect.unreachable();
+    expect(second?.status).toBe(olderFirst ? "fulfilled" : "rejected");
     if (second?.status === "rejected")
-      await assert.rejects(Promise.reject(second.reason), refused("approval_conflict"));
+      await expect(Promise.reject(second.reason)).rejects.toMatchObject(refused("approval_conflict"));
     const stored = await readApproval(f.service, older.id);
-    assert.equal(stored?.state.tag, olderFirst ? "voided" : undefined);
-    assert.equal((await readApproval(f.service, newer.id))?.state.tag, "pending");
+    expect(stored?.state.tag).toBe(olderFirst ? "voided" : undefined);
+    if ((await readApproval(f.service, newer.id))?.state.tag !== "pending") expect.unreachable();
     previous = newer.id;
   }
 });
@@ -2932,8 +2913,8 @@ test("a request that is still on its way neither outlives the next one nor keeps
 // Why: the owner answered while nobody listened. Asked again about the same work, they would think that it was changed.
 // And whatever comes after their no, no program may answer it, also when it is another commit.
 for (const kind of ["sent-back", "rejected"] as const)
-  test(`a change that was ${kind} is not asked about again in its pass, and its no goes on to the next one`, async (t) => {
-    const f = await factory(t, kind);
+  test(`a change that was ${kind} is not asked about again in its pass, and its no goes on to the next one`, async () => {
+    const f = await factory(kind);
     const remark = await receivedRemark(f);
     const { itemId } = f.request;
     const [here, there] = [
@@ -2945,7 +2926,7 @@ for (const kind of ["sent-back", "rejected"] as const)
     const first = await assess(here);
     await first.ask();
     const unaware = await assess(there, first.id);
-    const { scopeDigest } = (await readApproval(f.service, first.id))?.state.scope ?? assert.fail();
+    const { scopeDigest } = (await readApproval(f.service, first.id))?.state.scope ?? expect.unreachable();
     const response = {
       commandId: `no-${first.id}`,
       approvalId: first.id,
@@ -2953,16 +2934,16 @@ for (const kind of ["sent-back", "rejected"] as const)
       decision: "deny",
       citationRef: "words",
     };
-    assert.ok(validateApprovalResponse(response));
+    if (!validateApprovalResponse(response)) expect.unreachable();
     await f.atDesk(async ({ area }) => {
       if (kind === "sent-back") await area.sendBack(response, async () => true);
       else await area.decide(response, true);
       return { result: true };
     });
-    await assert.rejects(Promise.resolve(unaware.ask()), refused("late_answer"));
+    await expect(Promise.resolve(unaware.ask())).rejects.toMatchObject(refused("late_answer"));
     // This one was assessed with the answer. The pass that it belongs to is over all the same.
     const aware = await assess(there, unaware.id);
-    await assert.rejects(Promise.resolve(aware.ask()), refused("late_answer"));
+    await expect(Promise.resolve(aware.ask())).rejects.toMatchObject(refused("late_answer"));
 
     const pass = `after-${kind}`;
     await asOperator("update public.items_projection set route=$2 where item_id=$1", [
@@ -2970,21 +2951,17 @@ for (const kind of ["sent-back", "rejected"] as const)
       JSON.stringify([{ stageId: "ship", traversalId: pass }]),
     ]);
     const next = await assess(there, aware.id, pass);
-    assert.equal((await next.ask()).state, "pending");
+    if ((await next.ask()).state !== "pending") expect.unreachable();
     // The request in between was never opened, so its assessment can't tell, and the one after must not claim to know.
-    assert.match(JSON.stringify(next.mark), /"rule":"earlier_answer_unknown"/);
-    assert.doesNotMatch(JSON.stringify(next.mark), /"rule":"taken_back"/);
-    assert.match(JSON.stringify(next.mark), new RegExp(`steer_unresolved: ${remark}`));
+    expect(JSON.stringify(next.mark)).toMatch(/"rule":"earlier_answer_unknown"/);
+    expect(JSON.stringify(next.mark)).not.toMatch(/"rule":"taken_back"/);
+    expect(JSON.stringify(next.mark)).toMatch(new RegExp(`steer_unresolved: ${remark}`));
   });
 
 /** An item at its ship step whose completed review of the head gave `reasons`, or none. */
-async function reviewed(
-  t: TestContext,
-  name: string,
-  reasons: readonly { code: string; text: string; paths: string[] }[],
-) {
+async function reviewed(name: string, reasons: readonly { code: string; text: string; paths: string[] }[]) {
   const itemId = `item-${name}`;
-  const f = await factory(t, itemId);
+  const f = await factory(itemId);
   const diffDigest = digestBytes(Buffer.from("diff"));
   const { runId, logicalTurn } = await startRun(
     { projectId: f.service.projectId, context: f.service, asOwner: asOperator },
@@ -3025,10 +3002,10 @@ async function reviewed(
 
 // Why: a finished ticket ended because the reviewer's program was withdrawn while the merge waited for its checks. The
 // review that the approval is bound to still stands then. Another answer to the same change doesn't.
-test("a program's approval outlives the runtime of its review, but not another answer", async (t) => {
-  const { f, runId, review, answers, approval, api, program } = await reviewed(t, "outlives", []);
+test("a program's approval outlives the runtime of its review, but not another answer", async () => {
+  const { f, runId, review, answers, approval, api, program } = await reviewed("outlives", []);
   const { projectId } = f.service;
-  const stored = async () => (await readApproval(f.service, approval.id)) ?? assert.fail();
+  const stored = async () => (await readApproval(f.service, approval.id)) ?? expect.unreachable();
   const holds = async () => {
     const given = await stored();
     return readTogether(f.service, (read) => programApprovalHolds(read, given, []));
@@ -3037,7 +3014,7 @@ test("a program's approval outlives the runtime of its review, but not another a
     const card = await api.get(program, approval.id);
     return card.ok ? card.value.actions.length : card.error;
   };
-  assert.deepEqual([await actions(), await holds()], [1, true]);
+  expect([await actions(), await holds()]).toStrictEqual([1, true]);
   await asOperator("insert into public.runtime_releases values ($1,'outlived','outlived','{}','evidence',now())", [
     projectId,
   ]);
@@ -3047,25 +3024,25 @@ test("a program's approval outlives the runtime of its review, but not another a
   );
   await asOperator("insert into public.runtime_revocations values ($1,'outlived','unsafe',now())", [projectId]);
   // Nobody can approve by such a review any more. What was approved by it before goes on.
-  assert.deepEqual([await actions(), await holds()], [0, true]);
+  expect([await actions(), await holds()]).toStrictEqual([0, true]);
   await answers({ ...review, answer: "ask_owner", reasons: [{ code: "unsure", text: "Wrong.", paths: [] }] });
-  assert.equal(await holds(), false);
+  expect(await holds()).toBe(false);
 });
 
 // Why: an older mark says only that the reviewer objected. The owner decides about publishing private text, so the first
 // line must say so. A question asks for an answer only while it is open.
-test("the card's first line names a private objection and only an open question", async (t) => {
+test("the card's first line names a private objection and only an open question", async () => {
   const reasons = [{ code: "private_text", text: "A name.", paths: [] }];
-  const { f, itemId, runId, logicalTurnSeq, approval, api, person } = await reviewed(t, "first-line", reasons);
+  const { f, itemId, runId, logicalTurnSeq, approval, api, person } = await reviewed("first-line", reasons);
   const { projectId } = f.service;
   const text = async () => {
     const card = await api.get(person, approval.id);
-    assert.ok(card.ok);
+    if (!card.ok) expect.unreachable();
     return card.value.consequences.approve;
   };
   const line = async () => (await text()).split("\n")[0] ?? "";
   const REASONS: Record<string, string> = { open_question: "The agent is waiting for your answer." };
-  assert.match(await line(), /whether to publish private text/);
+  expect(await line()).toMatch(/whether to publish private text/);
   const mark = (...rules: string[]) => ({
     hits: rules.map((rule) => ({ rule, reason: REASONS[rule] ?? "Look.", subjects: ["one"], subjectCount: 1 })),
   });
@@ -3074,20 +3051,20 @@ test("the card's first line names a private objection and only an open question"
       approval.id,
       JSON.stringify(value),
     ]);
-    const { bundle, state } = (await readApproval(f.service, approval.id)) ?? assert.fail();
-    assert.ok(bundle);
+    const { bundle, state } = (await readApproval(f.service, approval.id)) ?? expect.unreachable();
+    if (!bundle) expect.unreachable();
     const items = bundle.items.map((item) =>
       item.ref.kind === "critical_mark" ? { ...item, digest: digest(value) } : item,
     );
     const evidence = { ...bundle, items };
     // The approval covers this evidence, as if the gate of that time had made it.
     const evidenceDigest = digest(JSON.parse(JSON.stringify(evidence)));
-    const { scopeDigest: _, ...before } = state.scope;
-    const steps = before.steps.map(({ stepScopeDigest: __, ...step }) => {
+    const { scopeDigest: _, ...beforeAll } = state.scope;
+    const steps = beforeAll.steps.map(({ stepScopeDigest: __, ...step }) => {
       const covered = { ...step, evidenceDigest };
       return { ...covered, stepScopeDigest: stepScopeDigest(covered) };
     });
-    const scope = { ...before, evidenceDigest, steps };
+    const scope = { ...beforeAll, evidenceDigest, steps };
     await asOperator("update public.approvals set bundle=$2,scope=$3 where approval_id=$1", [
       approval.id,
       JSON.stringify(evidence),
@@ -3095,10 +3072,10 @@ test("the card's first line names a private objection and only an open question"
     ]);
   };
   await older(mark("review_objection"));
-  assert.equal(await line(), "You decide whether to publish private text.");
+  expect(await line()).toBe("You decide whether to publish private text.");
   await older(mark("review_objection", "taken_back", "open_question"));
   const both = "You decide whether to reverse an earlier refusal or withdrawal and whether to publish private text.";
-  assert.equal(await line(), both);
+  expect(await line()).toBe(both);
   await asOperator(
     `insert into public.staged_messages values
     ($1,'first-line',$2,1,'pipeline_ask',$3,'{"state":"posted","dispositionRef":"checkpoint"}')`,
@@ -3115,40 +3092,40 @@ test("the card's first line names a private objection and only an open question"
     values ($1,'ask',$2,'first-line',$3,1,'{}',true,'ask','owner','v1',now(),now()+interval '1 day')`,
     [projectId, runId, logicalTurnSeq],
   );
-  assert.match(await line(), /open question in factory talk/);
-  assert.match(await text(), /owner open_question: The agent is waiting for your answer/);
+  expect(await line()).toMatch(/open question in factory talk/);
+  expect(await text()).toMatch(/owner open_question: The agent is waiting for your answer/);
   await asOperator(
     "update public.asks set open=false,cancel_reason='item_cancelled',proof_ref='cancel' where project_id=$1",
     [projectId],
   );
-  assert.equal(await line(), both);
-  assert.doesNotMatch(await text(), /waiting for your answer|factory talk/);
-  assert.match(await text(), /owner open_question: The agent had asked a question. It is closed now./);
+  expect(await line()).toBe(both);
+  expect(await text()).not.toMatch(/waiting for your answer|factory talk/);
+  expect(await text()).toMatch(/owner open_question: The agent had asked a question. It is closed now./);
   // An older mark gave an unknown answer the rule of a known no. Its words tell the two apart.
   REASONS.taken_back = "Nobody can tell whether you already said no to this change.";
   await older(mark("review_objection", "taken_back"));
-  assert.match(await line(), /cannot tell if you refused this change before/);
-  assert.doesNotMatch(await text(), /taken_back/);
+  expect(await line()).toMatch(/cannot tell if you refused this change before/);
+  expect(await text()).not.toMatch(/taken_back/);
 });
 
 /** Fail the approved head and let the broker's rerun window pass. Only the private proof reader is a stand-in. */
-async function failedMerge(t: TestContext, itemId: string) {
-  const f = await factory(t, itemId);
+async function failedMerge(itemId: string) {
+  const f = await factory(itemId);
   await shipToMerge(f);
   f.checks.failed = true;
-  assert.equal((await f.dispatch("merge")).receiptState, "proposed");
+  if ((await f.dispatch("merge")).receiptState !== "proposed") expect.unreachable();
   await asOperator("update public.items_projection set ci_wait_until=now()+interval '1 hour' where item_id=$1", [
     itemId,
   ]);
   f.after.waited += 31 * MINUTE;
   f.checks.at = Date.now() + f.after.waited;
-  assert.equal((await f.dispatch("merge")).receiptState, "denied");
-  assert.equal((await f.operation()).state, "superseded_by_route");
+  if ((await f.dispatch("merge")).receiptState !== "denied") expect.unreachable();
+  if ((await f.operation()).state !== "superseded_by_route") expect.unreachable();
   const { service, approvalId, operationId } = f;
   const request = { ...f.request, approvalId, operationId, dispatchAttemptId: `try-${itemId}-4` };
   const failed = { appId: 1, workflowId: 2, runId: 3, attempt: 1, jobId: 4, checkRunId: 5, suiteId: 6 };
   const assignmentId = `writer-${itemId}`;
-  assert.ok(validateAssignmentId(assignmentId));
+  if (!validateAssignmentId(assignmentId)) expect.unreachable();
   const provenanceId = `check-${itemId}`;
   const finding: AutomaticFinding = {
     assignmentId,
@@ -3179,7 +3156,7 @@ async function failedMerge(t: TestContext, itemId: string) {
   };
   const mergeUse = async (state: "reserved" | "released") => {
     const merge = f.verdict.approvalScope.steps.find((step) => step.action === "merge");
-    assert.ok(merge);
+    if (!merge) expect.unreachable();
     await asOperator("insert into public.step_invocations values($1,$2,$3,$4,'merge',$5,$6)", [
       projectId,
       approvalId,
@@ -3323,15 +3300,15 @@ const RETURN_REVIEW = `${RETURN_WORKER}
   await db.close();
 `;
 
-test("the worker returns only current review objections, once per pass and twice per item", async (t) => {
+test("the worker returns only current review objections, once per pass and twice per item", async () => {
   const item = "review-return";
   const itemId = `item-${item}`;
-  const f = await factory(t, itemId);
+  const f = await factory(itemId);
   const assess = asking(f);
   const assignmentId = "writer-review";
   await completedWriter(itemId, assignmentId, head);
   const root = realpathSync(mkdtempSync(join(tmpdir(), "review-return-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const diffDigest = digestBytes(Buffer.from("diff"));
   for (const [index, outcome] of ["approve", "stale", "first", "second", "third"].entries()) {
     const name = `return-${index}`;
@@ -3381,36 +3358,37 @@ test("the worker returns only current review objections, once per pass and twice
     const stored = await readTogether(f.service, (read) => read.shipRecord("review_return", ref));
     const nodes = await asOperator("select labels,provenance_id from public.content_nodes where id=$1", [ref]);
     if (outcome === "approve" || outcome === "stale" || outcome === "third") {
-      assert.deepEqual(answer, { variant: outcome === "third" ? "exhausted" : "not_needed" });
-      assert.equal(stored, null);
-      assert.deepEqual(nodes, []);
-      if (outcome !== "third") assert.equal(scans, 0);
-      else {
-        await ask();
-        const { api, person } = deskCallers(f);
-        const says = async () => {
-          const card = await api.get(person, approvalId);
-          assert.ok(card.ok);
-          assert.match(card.value.consequences.approve, /The reviewer still objects\. .* all 2 returns are used/);
-        };
-        await says();
-        // The answer about the last return was lost, so this approval was asked for under the ID in its record.
-        const moved = await asOperator(
-          `update public.ship_records set body=jsonb_set(body,'{approvalId}',to_jsonb($2::text))
+      expect(answer).toStrictEqual({ variant: outcome === "third" ? "exhausted" : "not_needed" });
+      if (stored !== null) expect.unreachable();
+      expect(nodes).toStrictEqual([]);
+      if (outcome !== "third")
+        if (scans !== 0) expect.unreachable();
+        else {
+          await ask();
+          const { api, person } = deskCallers(f);
+          const says = async () => {
+            const card = await api.get(person, approvalId);
+            if (!card.ok) expect.unreachable();
+            expect(card.value.consequences.approve).toMatch(/The reviewer still objects\. .* all 2 returns are used/);
+          };
+          await says();
+          // The answer about the last return was lost, so this approval was asked for under the ID in its record.
+          const moved = await asOperator(
+            `update public.ship_records set body=jsonb_set(body,'{approvalId}',to_jsonb($2::text))
            where kind='review_return' and subject_id=$1 and body->>'number'='2' returning record_id`,
-          [itemId, approvalId],
-        );
-        assert.equal(moved.length, 1);
-        await says();
-      }
+            [itemId, approvalId],
+          );
+          if (moved.length !== 1) expect.unreachable();
+          await says();
+        }
       continue;
     }
     const number = outcome === "first" ? 1 : 2;
-    assert.deepEqual(answer, { variant: "returned", ref, number });
-    assert.equal(scans, 1);
+    expect(answer).toStrictEqual({ variant: "returned", ref, number });
+    if (scans !== 1) expect.unreachable();
     const text = JSON.stringify({ summary: review.summary, reasons: review.reasons, omittedReasons: 0 });
     const hash = digestBytes(Buffer.from(text));
-    assert.deepEqual(stored?.body, {
+    expect(stored?.body).toStrictEqual({
       ...request,
       assignmentId,
       headRevision: head,
@@ -3420,19 +3398,19 @@ test("the worker returns only current review objections, once per pass and twice
       digest: hash,
     });
     const file = await fsArtifactStore({ root }).get(projectId, hash);
-    assert.ok(file.ok);
-    assert.equal(Buffer.from(file.value).toString(), text);
-    assert.equal(nodes.length, 1);
+    if (!file.ok) expect.unreachable();
+    expect(Buffer.from(file.value).toString()).toBe(text);
+    if (nodes.length !== 1) expect.unreachable();
     const node = nodes[0];
-    assert.ok(node && validateLabels(node.labels) && validateId(node.provenance_id));
-    assert.ok(node.labels.untrusted && node.labels.uSources.includes(node.provenance_id));
+    if (!(node && validateLabels(node.labels) && validateId(node.provenance_id))) expect.unreachable();
+    if (!(node.labels.untrusted && node.labels.uSources.includes(node.provenance_id))) expect.unreachable();
   }
-  assert.equal((await readTogether(f.service, (read) => read.returns(itemId))).length, 2);
+  if ((await readTogether(f.service, (read) => read.returns(itemId))).length !== 2) expect.unreachable();
 });
 
-async function returnCheck(t: TestContext, mode: string) {
+async function returnCheck(mode: string) {
   const itemId = `ci-${mode}`;
-  const { f, request, finding, history, approval } = await failedMerge(t, itemId);
+  const { f, request, finding, history, approval } = await failedMerge(itemId);
   const { assignmentId, passed } = finding;
   const failed = { ...finding.failed, attempt: 2 };
   const route = [
@@ -3443,7 +3421,7 @@ async function returnCheck(t: TestContext, mode: string) {
   const written = mode === "other-head" || mode === "own-join" ? "f".repeat(40) : head;
   await completedWriter(itemId, assignmentId, written);
   const root = realpathSync(mkdtempSync(join(tmpdir(), "check-log-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const extract = JSON.stringify({ job: "test", log: "private step output" });
   if (mode === "wrong") request.dispatchAttemptId = `try-${itemId}-3`;
   const output = execFileSync(process.execPath, ["--input-type=module", "--eval", RETURN_CI], {
@@ -3471,19 +3449,17 @@ async function returnCheck(t: TestContext, mode: string) {
   return { f, request, failed, passed, history, approval, root, extract, ...result };
 }
 
-test("duplicate CI deliveries return one labelled finding to the completed writer", async (t) => {
-  const { f, request, failed, passed, history, approval, root, extract, answer, reads } = await returnCheck(
-    t,
-    "duplicate",
-  );
+test("duplicate CI deliveries return one labelled finding to the completed writer", async () => {
+  const { f, request, failed, passed, history, approval, root, extract, answer, reads } =
+    await returnCheck("duplicate");
   const ref = digest(["automatic_return", request.itemId, request.traversalId]);
-  assert.deepEqual(answer, { variant: "returned", ref, number: 1 });
-  assert.equal(reads, 2);
-  assert.equal((await history()).length, 1);
-  assert.partialDeepStrictEqual((await approval())?.state, { tag: "voided", cause: "digest_changed" });
+  expect(answer).toStrictEqual({ variant: "returned", ref, number: 1 });
+  if (reads !== 2) expect.unreachable();
+  if ((await history()).length !== 1) expect.unreachable();
+  expect((await approval())?.state).toMatchObject({ tag: "voided", cause: "digest_changed" });
   const hash = digestBytes(Buffer.from(extract));
   const stored = await readTogether(f.service, (read) => read.shipRecord("automatic_return", ref));
-  assert.deepEqual(stored?.body, {
+  expect(stored?.body).toStrictEqual({
     ...request,
     assignmentId: "writer-ci-duplicate",
     number: 1,
@@ -3508,10 +3484,10 @@ test("duplicate CI deliveries return one labelled finding to the completed write
     }),
   });
   const file = await fsArtifactStore({ root }).get(projectId, hash);
-  assert.ok(file.ok);
-  assert.equal(Buffer.from(file.value).toString(), extract);
+  if (!file.ok) expect.unreachable();
+  expect(Buffer.from(file.value).toString()).toBe(extract);
   const [node] = await asOperator("select labels,provenance_id from public.content_nodes where id=$1", [ref]);
-  assert.deepEqual(node?.labels, {
+  expect(node?.labels).toStrictEqual({
     untrusted: true,
     sensitive: true,
     uSources: [node?.provenance_id],
@@ -3520,11 +3496,11 @@ test("duplicate CI deliveries return one labelled finding to the completed write
 });
 
 // Why: most commits were joined with a target branch that moved. The stored join proves whose work the failed one holds.
-test("a failed check sends a joined commit back to the writer of the change in it", async (t) => {
-  const { request, history, answer } = await returnCheck(t, "own-join");
+test("a failed check sends a joined commit back to the writer of the change in it", async () => {
+  const { request, history, answer } = await returnCheck("own-join");
   const ref = digest(["automatic_return", request.itemId, request.traversalId]);
-  assert.deepEqual(answer, { variant: "returned", ref, number: 1 });
-  assert.equal((await history()).length, 1);
+  expect(answer).toStrictEqual({ variant: "returned", ref, number: 1 });
+  if ((await history()).length !== 1) expect.unreachable();
 });
 
 for (const [mode, reason, calls] of [
@@ -3534,17 +3510,17 @@ for (const [mode, reason, calls] of [
   ["changed", "ci_joined_head_unsupported", 1],
   ["withheld", "ci_log_withheld", 2],
 ] as const) {
-  test(`CI return stays refused on replay for ${mode} evidence`, async (t) => {
-    const { answer, reads, history, approval } = await returnCheck(t, mode);
-    assert.deepEqual(answer, { variant: "ineligible", reason });
-    assert.equal(reads, calls);
-    assert.deepEqual(await history(), []);
-    assert.equal((await approval())?.state.tag, "approved");
+  test(`CI return stays refused on replay for ${mode} evidence`, async () => {
+    const { answer, reads, history, approval } = await returnCheck(mode);
+    expect(answer).toStrictEqual({ variant: "ineligible", reason });
+    if (reads !== calls) expect.unreachable();
+    expect(await history()).toStrictEqual([]);
+    if ((await approval())?.state.tag !== "approved") expect.unreachable();
   });
 }
 
-test("an invalid proof still rules out a return when the allowance is spent", async (t) => {
-  const { f, request, finding } = await failedMerge(t, "ci-full");
+test("an invalid proof still rules out a return when the allowance is spent", async () => {
+  const { f, request, finding } = await failedMerge("ci-full");
   for (const number of [1, 2]) {
     const approvalId = `earlier-${number}`;
     await keepShipRecord(f.service, "sent_back", approvalId, async () => ({
@@ -3553,102 +3529,98 @@ test("an invalid proof still rules out a return when the allowance is spent", as
     }));
   }
   const changed = { variant: "ineligible", reason: "ci_evidence_changed" };
-  assert.deepEqual(await recordAutomaticReturn(f.service, request, finding, async () => null), changed);
-  assert.deepEqual(await readAutomaticReturn(f.service, request), changed);
+  expect<unknown>(await recordAutomaticReturn(f.service, request, finding, async () => null)).toStrictEqual(changed);
+  expect<unknown>(await readAutomaticReturn(f.service, request)).toStrictEqual(changed);
 });
 
 // Why: the ticket ends there, and one that kept its place would hold up every other ticket.
-test("a correction that clashes with the target branch keeps no place", async (t) => {
-  const { f, request, write } = await failedMerge(t, "ci-clash");
-  assert.equal((await write()).variant, "returned");
+test("a correction that clashes with the target branch keeps no place", async () => {
+  const { f, request, write } = await failedMerge("ci-clash");
+  if ((await write()).variant !== "returned") expect.unreachable();
   await nextPass("ci-clash");
   const reason = "base_clash:src_a.ts";
   f.joins.outcome = () => ({ variant: "refused", reason, files: ["src/a.ts"] });
   const again = { ...f.request, traversalId: "next", requestId: "again", number: 1 };
-  assert.deepEqual(await f.gate["gate.joinBase.v1"](again), { variant: "refused", reason });
+  expect(await f.gate["gate.joinBase.v1"](again)).toStrictEqual({ variant: "refused", reason });
   await failDelivery(f.service, request.itemId);
   const find = "select state from public.operations where proposal->'scope'->>'itemId'=$1";
-  assert.deepEqual(await asOperator(find, [request.itemId]), [{ state: "superseded_by_route" }]);
+  expect(await asOperator(find, [request.itemId])).toStrictEqual([{ state: "superseded_by_route" }]);
 });
 
-test("an automatic return stores the finding even when the caller keeps only the result", async (t) => {
-  const { f, request, finding, proof } = await failedMerge(t, "ci-finding");
+test("an automatic return stores the finding even when the caller keeps only the result", async () => {
+  const { f, request, finding, proof } = await failedMerge("ci-finding");
   const ref = digest(["automatic_return", request.itemId, request.traversalId]);
   const number = await f.atDesk(async ({ area }) => {
     const { result } = await area.automaticReturn(request, ref, 2, finding, async () => proof);
     return { result };
   });
-  assert.equal(number, 1);
-  assert.deepEqual(await asOperator("select media_kind from public.artifacts where id=$1", [ref]), [
+  if (number !== 1) expect.unreachable();
+  expect(await asOperator("select media_kind from public.artifacts where id=$1", [ref])).toStrictEqual([
     { media_kind: "stage_finding" },
   ]);
 });
 
-test("opening an approval prevents locking an existing approval after the item", async (t) => {
-  const existing = await factory(t, "ci-existing");
+test("opening an approval prevents locking an existing approval after the item", async () => {
+  const existing = await factory("ci-existing");
   await existing.approve();
-  const f = await factory(t, "ci-open");
-  await assert.rejects(
+  const f = await factory("ci-open");
+  await expect(
     f.atDesk(async ({ area }) => {
       const waiter = { kind: "item", itemId: f.request.itemId } as const;
       await area.open({ scope: f.verdict.approvalScope, waiter, bindingDigest: digest("binding") });
       return { result: await area.close(existing.approvalId, "revoked") };
     }),
-    { code: "lock_order" },
-  );
+  ).rejects.toMatchObject({ code: "lock_order" });
 });
 
-test("closing an approval prevents locking the operation afterwards", async (t) => {
-  const { f, request, finding, proof } = await failedMerge(t, "ci-closed");
-  await assert.rejects(
+test("closing an approval prevents locking the operation afterwards", async () => {
+  const { f, request, finding, proof } = await failedMerge("ci-closed");
+  await expect(
     f.atDesk(async ({ area }) => {
       await area.close(request.approvalId, "digest_changed");
       return area.automaticReturn(request, "late", 2, finding, async () => proof);
     }),
-    { code: "lock_order" },
-  );
+  ).rejects.toMatchObject({ code: "lock_order" });
 });
 
 // The artifact is appended after the approval and record. A bad append must leave the entire request retryable.
-test("an automatic return rolls back with its finding and replays once after a lost reply", async (t) => {
-  const { f, request, finding, proof, mergeUse, write, history, approval } = await failedMerge(t, "ci-replay");
+test("an automatic return rolls back with its finding and replays once after a lost reply", async () => {
+  const { f, request, finding, proof, mergeUse, write, history, approval } = await failedMerge("ci-replay");
   await mergeUse("released");
   const { service } = f;
   const { itemId, traversalId } = request;
   const ref = digest(["automatic_return", itemId, traversalId]);
   const prior = () => readAutomaticReturn(service, request);
-  await assert.rejects(
-    recordAutomaticReturn(service, request, { ...finding, size: -1 }, async () => proof),
+  await expect(recordAutomaticReturn(service, request, { ...finding, size: -1 }, async () => proof)).rejects.toThrow(
     /Invalid artifact/,
   );
-  assert.equal(await prior(), null);
-  assert.deepEqual(await history(), []);
-  assert.equal((await approval())?.state.tag, "approved");
+  expect(await prior()).toBe(null);
+  expect(await history()).toStrictEqual([]);
+  if ((await approval())?.state.tag !== "approved") expect.unreachable();
   const result = { variant: "returned", ref, number: 1 };
-  assert.deepEqual(await Promise.all([write(), write()]), [result, result]);
-  assert.deepEqual(await prior(), result);
-  await assert.rejects(readAutomaticReturn(service, { ...request, dispatchAttemptId: "another" }), {
+  expect<unknown>(await Promise.all([write(), write()])).toStrictEqual([result, result]);
+  expect<unknown>(await prior()).toStrictEqual(result);
+  await expect(readAutomaticReturn(service, { ...request, dispatchAttemptId: "another" })).rejects.toMatchObject({
     code: "IDEMPOTENCY_CONFLICT",
   });
-  assert.deepEqual(await history(), [
+  expect(await history()).toStrictEqual([
     { kind: "automatic_return", recordId: ref, approvalId: request.approvalId, number: 1 },
   ]);
-  assert.partialDeepStrictEqual((await approval())?.state, { tag: "voided", cause: "digest_changed" });
+  expect((await approval())?.state).toMatchObject({ tag: "voided", cause: "digest_changed" });
   const { provenance, size, ...evidence } = finding;
   const record = await readTogether(service, (read) => read.shipRecord("automatic_return", ref));
-  assert.deepEqual(record?.body, { ...request, ...proof, ...evidence, number: 1, artifactId: ref });
-  assert.deepEqual(
+  expect(record?.body).toStrictEqual({ ...request, ...proof, ...evidence, number: 1, artifactId: ref });
+  expect(
     await asOperator(
       "select a.media_kind,n.labels,p.record from public.artifacts a join public.content_nodes n using(project_id,kind,id,version) join public.provenance_records p using(project_id,provenance_id) where a.id=$1",
       [ref],
     ),
-    [{ media_kind: "stage_finding", labels: provenance.labels, record: provenance }],
-  );
+  ).toStrictEqual([{ media_kind: "stage_finding", labels: provenance.labels, record: provenance }]);
   const uses = await f.brokerStore.transaction(
     f.operationId,
     async (tx) => (await tx.lockApproval(f.approvalId))?.rows,
   );
-  assert.deepEqual(uses?.map((row) => row.state).sort(), [...spent(2), "released"]);
+  expect<unknown>(uses?.map((row) => row.state).sort()).toStrictEqual([...spent(2), "released"]);
 });
 
 // Queue both writers before releasing the project labels. An item lock taken first would deadlock with a move.
@@ -3664,7 +3636,7 @@ async function raceReturns(itemId: string, first: () => Promise<unknown>, second
       const deadline = Date.now() + 5000;
       const waiting = "select count(distinct pid)::int as n from pg_locks where not granted";
       while ((await operator.query(waiting)).rows[0]?.n !== answers.length)
-        assert.ok(Date.now() < deadline, "the writers did not queue");
+        if (!(Date.now() < deadline)) expect.unreachable("the writers did not queue");
     }
     await operator.query("select from public.items_projection where item_id=$1 for update nowait", [itemId]);
   } finally {
@@ -3675,23 +3647,23 @@ async function raceReturns(itemId: string, first: () => Promise<unknown>, second
 }
 
 for (const automaticFirst of [true, false]) {
-  test(`a cancel ${automaticFirst ? "after" : "before"} an automatic return leaves the winner's void cause`, async (t) => {
+  test(`a cancel ${automaticFirst ? "after" : "before"} an automatic return leaves the winner's void cause`, async () => {
     const item = automaticFirst ? "ci-first" : "ci-cancel";
-    const { f, write, history } = await failedMerge(t, item);
+    const { f, write, history } = await failedMerge(item);
     const stop = () => cancel(f, item, automaticFirst ? "digest_changed" : "item_cancelled");
     await raceReturns(item, automaticFirst ? write : stop, automaticFirst ? stop : write);
-    assert.equal((await history()).length, automaticFirst ? 1 : 0);
-    assert.equal((await write()).variant, automaticFirst ? "returned" : "ineligible");
-    assert.equal((await readTogether(f.service, (read) => read.item(item)))?.status, "stopping");
+    expect((await history()).length).toBe(automaticFirst ? 1 : 0);
+    expect((await write()).variant).toBe(automaticFirst ? "returned" : "ineligible");
+    if ((await readTogether(f.service, (read) => read.item(item)))?.status !== "stopping") expect.unreachable();
   });
 
   // Normally the desk replaces the old pending approval. Even with both present the last return is spent once.
-  test(`the ${automaticFirst ? "automatic" : "owner"} return takes the last place when it locks first`, async (t) => {
+  test(`the ${automaticFirst ? "automatic" : "owner"} return takes the last place when it locks first`, async () => {
     const item = automaticFirst ? "ci-last" : "ci-owner";
-    const pending = await factory(t, automaticFirst ? "ci-old-last" : "ci-old-owner");
+    const pending = await factory(automaticFirst ? "ci-old-last" : "ci-old-owner");
     const older = await asking(pending)({ head, base });
     await older.ask();
-    const { f, write, history, approval } = await failedMerge(t, item);
+    const { f, write, history, approval } = await failedMerge(item);
     await asOperator("update public.approvals set item_id=$1 where approval_id=$2", [item, older.id]);
     await keepShipRecord(f.service, "sent_back", `before-${item}`, async () => ({
       subjectId: item,
@@ -3708,32 +3680,29 @@ for (const automaticFirst of [true, false]) {
     });
     const expectedDigest = (await readApproval(f.service, older.id))?.state.scope.scopeDigest;
     const commandId = `return-${item}`;
-    assert.ok(expectedDigest && validateCommandId(commandId));
+    if (!(expectedDigest && validateCommandId(commandId))) expect.unreachable();
     const send = async () => {
       const result = await api.sendBack({ principal: owner, projectId: f.service.projectId }, older.id, {
         commandId,
         schemaId: "urn:factory:human-desk:SendBackApproval:1",
         payload: { expectedDigest, note: "Fix this" },
       });
-      assert.equal(result.ok, !automaticFirst);
-      if (!result.ok) assert.equal(result.error, "invalid_request");
+      expect(result.ok).toBe(!automaticFirst);
+      if (!result.ok) if (result.error !== "invalid_request") expect.unreachable();
     };
     await raceReturns(item, automaticFirst ? write : send, automaticFirst ? send : write);
-    assert.equal((await write()).variant, automaticFirst ? "returned" : "exhausted");
-    assert.equal((await approval())?.state.tag, automaticFirst ? "voided" : "approved");
-    assert.deepEqual(
-      (await history()).map(({ kind, number }) => [kind, number]),
-      [
-        ["sent_back", 1],
-        [automaticFirst ? "automatic_return" : "sent_back", 2],
-      ],
-    );
+    expect((await write()).variant).toBe(automaticFirst ? "returned" : "exhausted");
+    expect((await approval())?.state.tag).toBe(automaticFirst ? "voided" : "approved");
+    expect((await history()).map(({ kind, number }) => [kind, number])).toStrictEqual([
+      ["sent_back", 1],
+      [automaticFirst ? "automatic_return" : "sent_back", 2],
+    ]);
   });
 }
 
-test("a denied merge still needs current proof, protected evidence, a free merge use and time to return", async (t) => {
+test("a denied merge still needs current proof, protected evidence, a free merge use and time to return", async () => {
   for (const item of ["ci-late", "ci-moved", "ci-reserved", "ci-proof", "ci-private"]) {
-    const { f, request, finding, mergeUse, write, history, approval } = await failedMerge(t, item);
+    const { f, request, finding, mergeUse, write, history, approval } = await failedMerge(item);
     if (item === "ci-late") {
       await asOperator("update public.items_projection set ci_wait_until=now() where item_id=$1", [item]);
       // An expired request must still get its answer when no more evidence fits.
@@ -3757,11 +3726,11 @@ test("a denied merge still needs current proof, protected evidence, a free merge
     if (item === "ci-reserved") await mergeUse("reserved");
     const result =
       item === "ci-proof" ? await recordAutomaticReturn(f.service, request, finding, async () => null) : await write();
-    assert.deepEqual(result, {
+    expect(result).toStrictEqual({
       variant: "ineligible",
       reason: item === "ci-late" ? "ci_wait_exhausted" : "ci_evidence_changed",
     });
-    assert.equal((await approval())?.state.tag, "approved");
-    assert.deepEqual(await history(), []);
+    if ((await approval())?.state.tag !== "approved") expect.unreachable();
+    expect(await history()).toStrictEqual([]);
   }
 });

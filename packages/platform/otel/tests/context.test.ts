@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, onTestFinished, test } from "bun:test";
 import { context, propagation, trace } from "@opentelemetry/api";
 import { extractTraceContext, injectTraceContext } from "../src/index.ts";
 import { start } from "./support/telemetry.ts";
@@ -18,23 +17,23 @@ test("rejects noncanonical versions, casing, zero IDs and extra bytes", () => {
     traceparent.replace(id, "0".repeat(32)),
     traceparent.replace(span, "0".repeat(16)),
   ]) {
-    assert.equal(extractTraceContext({ traceparent: bad }), undefined);
+    expect(extractTraceContext({ traceparent: bad })).toBe(undefined);
   }
 });
 
 // Only the traceparent can cross a service boundary, even via the global propagator.
-test("accepts a remote parent and strips state and baggage in both directions", async (t) => {
+test("accepts a remote parent and strips state and baggage in both directions", async () => {
   const h = start();
-  t.after(() => h.shutdown());
+  onTestFinished(() => h.shutdown());
   const ctx = extractTraceContext({ traceparent, tracestate: "x=private", baggage: "y=private" });
-  assert.ok(ctx);
-  assert.equal(trace.getSpanContext(ctx)?.isRemote, true);
-  assert.equal(trace.getSpanContext(ctx)?.traceState, undefined);
-  assert.equal(propagation.getBaggage(ctx), undefined);
+  if (!ctx) expect.unreachable();
+  if (trace.getSpanContext(ctx)?.isRemote !== true) expect.unreachable();
+  if (trace.getSpanContext(ctx)?.traceState !== undefined) expect.unreachable();
+  expect(propagation.getBaggage(ctx)).toBe(undefined);
   const rich = propagation.setBaggage(ctx, propagation.createBaggage({ extra: { value: "private" } }));
-  assert.deepEqual(context.with(rich, injectTraceContext), { traceparent });
+  expect(context.with(rich, injectTraceContext)).toStrictEqual({ traceparent });
   const carrier = {};
   propagation.inject(rich, carrier);
-  assert.deepEqual(carrier, { traceparent });
-  assert.deepEqual(injectTraceContext(), {});
+  expect(carrier).toStrictEqual({ traceparent });
+  expect(injectTraceContext()).toStrictEqual({});
 });

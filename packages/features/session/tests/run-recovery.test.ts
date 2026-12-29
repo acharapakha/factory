@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { setTimeout } from "node:timers/promises";
 import type { JournalRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
@@ -32,8 +31,8 @@ import {
   winner,
 } from "./harness.ts";
 
-before(() => lab.open());
-after(() => lab.env.teardown());
+beforeAll(() => lab.open());
+afterAll(() => lab.env.teardown());
 
 // Why: a checkpoint won by another writer carries the next objective even after empty disclosure or loss.
 for (const lost of [true, false])
@@ -44,16 +43,13 @@ for (const lost of [true, false])
       nonNative(f);
     } else denyFirst(f);
     winner(f);
-    assert.equal((await lab.run(f)).result.variant, "completed");
-    assert.deepEqual(
-      f.reports.map((r) => [r.outcome, r.logicalTurn.logicalTurnSeq]),
-      [
-        ["success", 1],
-        ["success", 2],
-      ],
-    );
-    assert.equal(f.commits[0]?.logicalTurn.logicalTurnSeq, 2);
-    if (lost) assert.equal(f.commits[0]?.fence.generation, 2);
+    if ((await lab.run(f)).result.variant !== "completed") expect.unreachable();
+    expect<unknown>(f.reports.map((r) => [r.outcome, r.logicalTurn.logicalTurnSeq])).toStrictEqual([
+      ["success", 1],
+      ["success", 2],
+    ]);
+    if (f.commits[0]?.logicalTurn.logicalTurnSeq !== 2) expect.unreachable();
+    if (lost) if (f.commits[0]?.fence.generation !== 2) expect.unreachable();
   });
 
 // Why: a sealed result is independent of native resume and future host availability.
@@ -64,21 +60,21 @@ test("commits sealed work before attempting another assembly", async () => {
   const { histories } = await lab.run(f);
   const calls =
     histories[0]?.events?.flatMap((e) => e.activityTaskScheduledEventAttributes?.activityType?.name ?? []) ?? [];
-  assert.equal(calls.filter((n) => n === "session.recordAssembly.v1").length, 1);
-  assert.equal(f.commits.length, 1);
-  assert.ok(calls.indexOf("session.commitTurn.v1") < calls.indexOf("session.teardown.v1"));
+  if (calls.filter((n) => n === "session.recordAssembly.v1").length !== 1) expect.unreachable();
+  if (f.commits.length !== 1) expect.unreachable();
+  if (!(calls.indexOf("session.commitTurn.v1") < calls.indexOf("session.teardown.v1"))) expect.unreachable();
 });
 
 // The grant survives recovery. Only the attempt that took it over can give it back.
 test("a recovered turn releases its original grant under the new fence", async () => {
   const f = fixture();
   loseTurn(f, true);
-  assert.equal((await lab.run(f)).result.variant, "completed");
+  if ((await lab.run(f)).result.variant !== "completed") expect.unreachable();
   const release = f.releases.find((r) => r.reason === "ended");
-  assert.ok(release?.reservationIds);
-  assert.equal(release.generation, 1);
-  assert.equal(release.fence.generation, 2);
-  assert.deepEqual(release.fence, f.commits[0]?.fence);
+  if (!release?.reservationIds) expect.unreachable();
+  if (release.generation !== 1) expect.unreachable();
+  if (release.fence.generation !== 2) expect.unreachable();
+  expect<unknown>(release.fence).toStrictEqual(f.commits[0]?.fence);
 });
 
 // Why: control can store the new attempt although its answer is lost. A slot that nobody gives back stays taken for good.
@@ -86,7 +82,7 @@ test("a run gives its slot back as the stored attempt whose answer it never got"
   const f = fixture();
   loseTurn(f);
   const fence = f.fakes["session.fenceAttempt.v1"];
-  assert.ok(fence);
+  if (!fence) expect.unreachable();
   let stored: Awaited<ReturnType<typeof fence>> | undefined;
   f.fakes["session.fenceAttempt.v1"] = async (i) => {
     const next = await fence(i);
@@ -98,16 +94,16 @@ test("a run gives its slot back as the stored attempt whose answer it never got"
   };
   let released: number | undefined;
   f.fakes["scheduling.release.v1"] = async (i) => {
-    assert.ok(stored);
+    if (!stored) expect.unreachable();
     if (i.fence.generation < stored.generation)
       return { variant: "stale_generation", currentGeneration: stored.generation };
-    assert.deepEqual(i.fence, stored);
+    expect(i.fence).toStrictEqual(stored);
     released = i.fence.generation;
     return { variant: "released" };
   };
-  await assert.rejects(lab.run(f));
-  assert.equal(stored?.generation, 2);
-  assert.equal(released, 2);
+  await expect(lab.run(f)).rejects.toThrow();
+  if (stored?.generation !== 2) expect.unreachable();
+  if (released !== 2) expect.unreachable();
 });
 
 // Why: a stop puts the quota write off until the attempt is fenced. The next reader would take the account for unused.
@@ -115,7 +111,7 @@ test("a finished turn is counted although a stop comes and the answer about the 
   const f = fixture();
   const fence = f.fakes["session.fenceAttempt.v1"];
   const commit = f.fakes["session.commitTurn.v1"];
-  assert.ok(fence && commit);
+  if (!(fence && commit)) expect.unreachable();
   let attempts = 0;
   f.fakes["session.fenceAttempt.v1"] = async (i) => {
     const next = await fence(i);
@@ -134,12 +130,9 @@ test("a finished turn is counted although a stop comes and the answer about the 
     turnOutcome: "continue",
     restart: true,
   });
-  await assert.rejects(lab.run(f));
-  assert.equal(attempts, 2);
-  assert.deepEqual(
-    f.reports.map((r) => r.outcome),
-    ["success"],
-  );
+  await expect(lab.run(f)).rejects.toThrow();
+  if (attempts !== 2) expect.unreachable();
+  expect(f.reports.map((r) => r.outcome)).toStrictEqual(["success"]);
 });
 
 // Why: the quota reader has no authority to host the run.
@@ -148,20 +141,18 @@ test("returns to the granted host after polling another host", async () => {
   pollable(f);
   limitTurn(f);
   const grant = f.fakes["scheduling.admit.v1"];
-  assert.ok(grant);
+  if (!grant) expect.unreachable();
   let n = 0;
   f.fakes["scheduling.admit.v1"] = async (i) =>
     ++n === 1 ? { variant: "binding_exhausted", hostId: "poll", providerAccountRef: "account" } : grant(i);
   const { histories } = await lab.run(f, undefined, "poll");
   const calls = histories[0]?.events?.flatMap((e) => e.activityTaskScheduledEventAttributes ?? []) ?? [];
-  assert.deepEqual(
+  expect(
     calls.filter((a) => a.activityType?.name === "session.pollQuota.v1").map((a) => a.taskQueue?.name),
-    ["run.poll", "run.host"],
-  );
-  assert.deepEqual(
+  ).toStrictEqual(["run.poll", "run.host"]);
+  expect(
     calls.filter((a) => a.activityType?.name === "session.provision.v1").map((a) => a.taskQueue?.name),
-    ["run.host", "run.host"],
-  );
+  ).toStrictEqual(["run.host", "run.host"]);
 });
 
 // Why: an elapsed reset is a single hint, not a permanent replacement for backoff.
@@ -170,16 +161,16 @@ test("backs off after polling a stale reset", async () => {
   pollable(f);
   limitTurn(f);
   const quota = f.fakes["usage.quotaState.v1"];
-  assert.ok(quota);
+  if (!quota) expect.unreachable();
   let polls = 0;
   const poll = f.fakes["session.pollQuota.v1"];
-  assert.ok(poll);
+  if (!poll) expect.unreachable();
   f.fakes["session.pollQuota.v1"] = async (input) => {
     polls++;
     return poll(input);
   };
   const grant = f.fakes["scheduling.admit.v1"];
-  assert.ok(grant);
+  if (!grant) expect.unreachable();
   f.fakes["scheduling.admit.v1"] = async (i) =>
     polls > 1
       ? grant(i)
@@ -194,8 +185,8 @@ test("backs off after polling a stale reset", async () => {
       ? [Number(e.eventTime?.seconds) * 1000 + Number(e.eventTime?.nanos ?? 0) / 1e6]
       : [],
   );
-  assert.ok(times && Number(times[1]) - Number(times[0]) >= 1000);
-  assert.ok(Number(times[3]) - Number(times[2]) >= 60_000);
+  if (!(times && Number(times[1]) - Number(times[0]) >= 1000)) expect.unreachable();
+  if (!(Number(times[3]) - Number(times[2]) >= 60_000)) expect.unreachable();
 });
 
 // Why: settings activations do not represent unsuccessful quota polls.
@@ -220,10 +211,7 @@ test("keeps the original poll deadline through activation", async () => {
     .flatMap((e) =>
       e.timerStartedEventAttributes ? [Number(e.timerStartedEventAttributes.startToFireTimeout?.seconds)] : [],
     );
-  assert.deepEqual(
-    waits.filter((n) => n <= 60),
-    [30],
-  );
+  expect(waits.filter((n) => n <= 60)).toStrictEqual([30]);
 });
 
 // Why: every path that prepares a replacement assembly must refresh a stale selector.
@@ -233,11 +221,11 @@ for (const quota of [false, true])
     if (quota) limitTurn(f);
     else loseTurn(f, false);
     const assembly = f.fakes["session.recordAssembly.v1"];
-    assert.ok(assembly);
+    if (!assembly) expect.unreachable();
     const attempts: string[] = [];
     // The slot released by a stale assembly need not be available immediately.
     const grant = f.fakes["scheduling.admit.v1"];
-    assert.ok(grant);
+    if (!grant) expect.unreachable();
     let withheld = false;
     f.fakes["scheduling.admit.v1"] = async (i) => {
       if (quota && !withheld && attempts.length === 2) {
@@ -252,14 +240,14 @@ for (const quota of [false, true])
       return assembly(i);
     };
     const { histories } = await lab.run(f);
-    assert.equal(new Set(attempts).size, 3);
-    assert.equal(
+    if (new Set(attempts).size !== 3) expect.unreachable();
+    if (
       histories[0]?.events?.filter(
         (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "releases.resolveRuntime.v1",
-      ).length,
-      3,
-    );
-    if (quota) assert.equal(f.releases.filter((r) => r.reason === "interrupted").length, 1);
+      ).length !== 3
+    )
+      expect.unreachable();
+    if (quota) if (f.releases.filter((r) => r.reason === "interrupted").length !== 1) expect.unreachable();
   });
 
 // Why: nothing promises that a journal gets complete, and the wait holds the slot and every command.
@@ -278,16 +266,16 @@ for (const end of ["limit", "stop", "cancel"] as const)
     const { result } = await lab.run(f);
     const { runId } = f.start;
     if (end === "limit") {
-      assert.deepEqual(result, { variant: "failed", runId, cause: "recovery_exhausted" });
-      assert.ok(reads > 30 && reads < 70);
+      expect(result).toStrictEqual({ variant: "failed", runId, cause: "recovery_exhausted" });
+      if (!(reads > 30 && reads < 70)) expect.unreachable();
     } else {
-      assert.equal(result.variant, "cancelled");
-      assert.equal(states(f).includes("stopped"), end === "stop");
-      assert.ok(reads <= 3);
-      assert.equal(f.abandonments[0]?.event, "stop_or_cancel");
+      if (result.variant !== "cancelled") expect.unreachable();
+      expect(states(f).includes("stopped")).toBe(end === "stop");
+      if (!(reads <= 3)) expect.unreachable();
+      if (f.abandonments[0]?.event !== "stop_or_cancel") expect.unreachable();
     }
-    assert.ok(f.releases.length);
-    assert.equal(f.commits.length, 0);
+    if (!f.releases.length) expect.unreachable();
+    if (f.commits.length !== 0) expect.unreachable();
   });
 
 // Why: the owner needs the error that ended the run, not one from its clean-up.
@@ -295,7 +283,7 @@ for (const broken of [false, true])
   test(`a run that ends by an error ends its fence${broken ? ", and a refusal there hides nothing" : ""}`, async () => {
     const f = fixture();
     const fence = f.fakes["session.fenceAttempt.v1"];
-    assert.ok(fence);
+    if (!fence) expect.unreachable();
     const fenced: string[] = [];
     f.fakes["session.fenceAttempt.v1"] = async (i) => {
       fenced.push(i.variant);
@@ -305,9 +293,9 @@ for (const broken of [false, true])
     f.fakes["session.prepareCommit.v1"] = async () => {
       throw ApplicationFailure.nonRetryable("no file", "journal_not_found");
     };
-    await assert.rejects(lab.run(f), endedWith("journal_not_found", /no file/));
-    assert.deepEqual(fenced, ["new_attempt", "stop"]);
-    assert.ok(f.releases.length);
+    await expect(lab.run(f)).rejects.toMatchObject(endedWith("journal_not_found", /no file/));
+    expect(fenced).toStrictEqual(["new_attempt", "stop"]);
+    if (!f.releases.length) expect.unreachable();
   });
 
 // Why: an incomplete ingestion delays the checkpoint, while foreign evidence is invalid.
@@ -322,10 +310,10 @@ for (const foreign of [false, true])
       status: ++n === 1 ? "incomplete" : "complete",
       entries: [],
     });
-    if (foreign) await assert.rejects(lab.run(f), { name: "WorkflowFailedError" });
+    if (foreign) await expect(lab.run(f)).rejects.toMatchObject({ name: "WorkflowFailedError" });
     else {
-      assert.equal((await lab.run(f)).result.variant, "completed");
-      assert.equal(n, 2);
+      if ((await lab.run(f)).result.variant !== "completed") expect.unreachable();
+      if (n !== 2) expect.unreachable();
     }
   });
 
@@ -346,7 +334,7 @@ test("ignores an early successor before provider failover", async () => {
   winner(f);
   f.fakes["scheduling.chooseProfile.v1"] = async ({ fence }) =>
     fence.generation === 1 ? { ...selected, skipped: [] } : { variant: "no_eligible_profile", skipped: [] };
-  assert.deepEqual(await unproven(f), { variant: "superseded", cause: "failover_decided", runId: f.start.runId });
+  expect(await unproven(f)).toStrictEqual({ variant: "superseded", cause: "failover_decided", runId: f.start.runId });
 });
 
 // Why: retrying withheld output would repeat the risk and hide the reason from the owner.
@@ -371,7 +359,7 @@ for (const [reason, message, told] of [
     };
     f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => {
       const [lost] = f.executions;
-      assert.ok(lost && told === "by its journal only");
+      if (!(lost && told === "by its journal only")) expect.unreachable();
       const { journalRef: journalId, journalDigest: digest } = completion(lost);
       const { fence, batchId } = lost;
       return {
@@ -379,12 +367,12 @@ for (const [reason, message, told] of [
         ...{ phase: "lost", loss },
       } as const;
     };
-    await assert.rejects(lab.run(f), endedWith(reason, message));
+    await expect(lab.run(f)).rejects.toMatchObject(endedWith(reason, message));
     await assertNoSummary(f);
-    assert.equal(f.executions.length, 1);
-    assert.equal(states(f).at(-1), "failed");
-    assert.equal(f.abandonments.length, 1);
-    assert.ok(f.releases.length);
+    if (f.executions.length !== 1) expect.unreachable();
+    expect(states(f).at(-1)).toBe("failed");
+    if (f.abandonments.length !== 1) expect.unreachable();
+    if (!f.releases.length) expect.unreachable();
   });
 
 // Why: the final fence rechecks an unread stopped turn, even after a later turn has produced a result.
@@ -392,10 +380,10 @@ test("a protected value first found during close leaves no summary", async () =>
   const f = fixture();
   const asked = cutOff(f, "shown", () => command(f, "stop"));
   const read = f.fakes["session.readJournal.v1"];
-  assert.ok(read);
+  if (!read) expect.unreachable();
   f.fakes["session.readJournal.v1"] = async (input) => {
     const [cut] = f.executions;
-    assert.ok(cut);
+    if (!cut) expect.unreachable();
     const journal = await read({ ...input, fence: cut.fence });
     return states(f).at(-1) === "completed"
       ? journal
@@ -404,9 +392,9 @@ test("a protected value first found during close leaves no summary", async () =>
   f.hooks.transition = async (i) => {
     if (i.toState === "stopped") await command(f, "resume");
   };
-  await assert.rejects(lab.run(f), endedWith("protected_value_shown", /protected value/));
-  assert.equal(asked.length, 2);
-  assert.equal(states(f).at(-1), "completed");
+  await expect(lab.run(f)).rejects.toMatchObject(endedWith("protected_value_shown", /protected value/));
+  if (asked.length !== 2) expect.unreachable();
+  expect(states(f).at(-1)).toBe("completed");
   await assertNoSummary(f);
 });
 
@@ -426,9 +414,9 @@ test("a stop overtakes a live quota write without losing its retry", async () =>
   f.hooks.transition = async ({ toState }) => {
     if (toState === "stopped") await giveUp(f);
   };
-  assert.equal((await lab.run(f)).result.variant, "cancelled");
-  assert.deepEqual(seen, [["new_attempt"], ["new_attempt", "stop"]]);
-  assert.deepEqual(f.reports[0], f.reports[1]);
+  if ((await lab.run(f)).result.variant !== "cancelled") expect.unreachable();
+  expect(seen).toStrictEqual([["new_attempt"], ["new_attempt", "stop"]]);
+  expect(f.reports[0]).toStrictEqual(f.reports[1]);
 });
 
 // The last read needs the live attempt. Its quota writes can take longer than the time left for the fence.
@@ -441,7 +429,7 @@ test("a slow quota write for an unread stopped turn cannot exhaust the closing f
     if (toState === "stopped") await command(f, "resume");
   };
   const read = f.fakes["session.readJournal.v1"];
-  assert.ok(read);
+  if (!read) expect.unreachable();
   let reads = 0;
   f.fakes["session.readJournal.v1"] = async (input) => {
     const journal = await read(input);
@@ -471,18 +459,18 @@ test("a slow quota write for an unread stopped turn cannot exhaust the closing f
     return { variant: "accepted", revision: 2 };
   };
   const { result, histories } = await lab.run({ ...f, replayEachTask: true });
-  assert.equal(result.variant, "completed");
+  if (result.variant !== "completed") expect.unreachable();
   const closed = ["new_attempt", "stop", "new_attempt", "stop"];
-  assert.deepEqual(attempts, [closed, closed]);
-  assert.equal(observations, 2);
-  assert.deepEqual(f.reports[0]?.fence, f.executions[0]?.fence);
-  assert.deepEqual(f.reports[0], f.reports[1]);
-  assert.equal(
+  expect(attempts).toStrictEqual([closed, closed]);
+  if (observations !== 2) expect.unreachable();
+  expect(f.reports[0]?.fence).toStrictEqual(f.executions[0]?.fence);
+  expect(f.reports[0]).toStrictEqual(f.reports[1]);
+  if (
     histories[0]?.events?.filter(
       (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "usage.recordQuotaTurn.v1",
-    ).length,
-    2, // The resumed turn succeeded. The stopped turn had one outage, even after replay and redelivery.
-  );
+    ).length !== 2
+  )
+    expect.unreachable();
 });
 
 for (const [kind, write] of [
@@ -502,10 +490,10 @@ for (const [kind, write] of [
       seen.push([...fences]);
       throw ApplicationFailure.nonRetryable("refused", "invalid_request");
     };
-    assert.equal((await lab.run(f)).result.variant, "cancelled");
-    assert.deepEqual(seen, [["new_attempt", "stop"]]);
-    assert.equal(f.abandonments[0]?.event, "stop_or_cancel");
-    assert.equal(states(f).includes("stopped"), kind === "stop");
+    if ((await lab.run(f)).result.variant !== "cancelled") expect.unreachable();
+    expect(seen).toStrictEqual([["new_attempt", "stop"]]);
+    if (f.abandonments[0]?.event !== "stop_or_cancel") expect.unreachable();
+    expect(states(f).includes("stopped")).toBe(kind === "stop");
   });
 
 for (const outcome of ["limit", "success"] as const)
@@ -545,12 +533,12 @@ for (const outcome of ["limit", "success"] as const)
       seen.push([...fences]);
       return { variant: "accepted", revision: f.reports.push(turn) };
     };
-    await assert.rejects(lab.run(f), endedWith("unknown_frame", /not known/));
-    assert.deepEqual(seen, [["new_attempt", "stop"]]);
-    assert.equal(f.reports[0]?.outcome, outcome);
-    assert.equal(readings, outcome === "limit" ? 1 : 0);
+    await expect(lab.run(f)).rejects.toMatchObject(endedWith("unknown_frame", /not known/));
+    expect(seen).toStrictEqual([["new_attempt", "stop"]]);
+    if (f.reports[0]?.outcome !== outcome) expect.unreachable();
+    expect(readings).toBe(outcome === "limit" ? 1 : 0);
     const { startTime, closeTime } = await lab.handle(f).describe();
-    assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 2 * 60_000);
+    if (!(closeTime && closeTime.getTime() - startTime.getTime() < 2 * 60_000)) expect.unreachable();
   });
 
 // Why: work may go on without a cancelled run. A value that its agent met would then be passed over in silence, so the
@@ -570,20 +558,21 @@ for (const [journal, safe] of [
         f.hooks.transition = async (i) => {
           if (i.toState === "stopped") await giveUp(f);
         };
-      if (safe) assert.equal((await lab.run(f)).result.variant, "cancelled");
-      else await assert.rejects(lab.run(f), endedWith("run_end_unproven", /isn't shown/));
-      assert.deepEqual(asked, ["while control answers for it"]);
-      assert.equal(fences.at(-1), "stop");
-      assert.equal(f.executions.length, 1);
+      if (safe)
+        if ((await lab.run(f)).result.variant !== "cancelled") expect.unreachable();
+        else await expect(lab.run(f)).rejects.toMatchObject(endedWith("run_end_unproven", /isn't shown/));
+      expect(asked).toStrictEqual(["while control answers for it"]);
+      expect(fences.at(-1)).toBe("stop");
+      if (f.executions.length !== 1) expect.unreachable();
     });
 
 for (const kind of ["stop", "cancel"] as const)
   test(`a ${kind} in a turn that showed a protected value ends the run with that reason`, async () => {
     const f = fixture();
     const asked = cutOff(f, "shown", () => command(f, kind));
-    await assert.rejects(lab.run(f), endedWith("protected_value_shown", /protected value/));
-    assert.equal(asked.length, 1);
-    assert.equal(f.executions.length, 1);
+    await expect(lab.run(f)).rejects.toMatchObject(endedWith("protected_value_shown", /protected value/));
+    if (asked.length !== 1) expect.unreachable();
+    if (f.executions.length !== 1) expect.unreachable();
   });
 
 // Why: the item waits for this end. A call that is tried again for ever would hold it for ever, and a run that is
@@ -601,14 +590,14 @@ for (const [name, handed] of [
       if (++calls === 1 && !handed) await giveUp(f);
       throw new Error("no connection");
     };
-    await assert.rejects(lab.run(f), endedWith("end_overdue", /didn't in time/));
+    await expect(lab.run(f)).rejects.toMatchObject(endedWith("end_overdue", /didn't in time/));
     const { startTime, closeTime } = await lab.handle(f).describe();
-    assert.ok(closeTime);
+    if (!closeTime) expect.unreachable();
     const minutes = (closeTime.getTime() - startTime.getTime()) / 60_000;
-    assert.ok(minutes >= 5 && minutes < 13, `${minutes} minutes`);
-    assert.ok(calls > 1);
-    assert.equal(fences.at(-1), "stop");
-    assert.ok(f.releases.length);
+    if (!(minutes >= 5 && minutes < 13)) expect.unreachable(`${minutes} minutes`);
+    if (!(calls > 1)) expect.unreachable();
+    expect(fences.at(-1)).toBe("stop");
+    if (!f.releases.length) expect.unreachable();
   });
 
 // Why: nobody cancelled these runs, so without a limit of their own they would hold the item and its slot for ever.
@@ -620,17 +609,17 @@ test("a run whose lost turn can never be given up ends within minutes", async ()
   f.fakes["session.abandonTurn.v1"] = async () => {
     throw new Error("no connection");
   };
-  await assert.rejects(lab.run(f), endedWith("end_overdue", /didn't in time/));
+  await expect(lab.run(f)).rejects.toMatchObject(endedWith("end_overdue", /didn't in time/));
   const { startTime, closeTime } = await lab.handle(f).describe();
-  assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 13 * 60_000);
-  assert.equal(fences.at(-1), "stop");
+  if (!(closeTime && closeTime.getTime() - startTime.getTime() < 13 * 60_000)) expect.unreachable();
+  expect(fences.at(-1)).toBe("stop");
 });
 
 // Why: while the item stays in its stage nobody else may free the slot, so its next run would wait for it for ever.
 /** Control does not take the slot of an ended run back for `ms`. */
 function holdSlot(f: ReturnType<typeof fixture>, ms: number, then?: () => Promise<unknown>) {
   const release = f.fakes["scheduling.release.v1"];
-  assert.ok(release);
+  if (!release) expect.unreachable();
   let since: number | undefined;
   f.fakes["scheduling.release.v1"] = async (input) => {
     if (input.reason === "ended") {
@@ -649,8 +638,8 @@ for (const variant of ["completed", "failed"] as const) {
     const f = fixture();
     if (variant === "failed") refuseHost(f);
     holdSlot(f, 60 * 60_000);
-    assert.equal((await lab.run(f)).result.variant, variant);
-    assert.equal(f.releases.at(-1)?.reason, "ended");
+    if ((await lab.run(f)).result.variant !== variant) expect.unreachable();
+    if (f.releases.at(-1)?.reason !== "ended") expect.unreachable();
   });
   // Why: after a cancel of this run alone, the item could start another run in the same stage, so it must not pass as
   // safe. The factory cancels when the stage or the item ends, and either frees the slot.
@@ -667,10 +656,10 @@ for (const variant of ["completed", "failed"] as const) {
           .signal("session.runCommand.v1", { kind: "cancel", projectId, causeRef: "stage_time_over" });
       });
       const outcome = by === "owner" ? await unproven(f) : (await lab.run(f)).result;
-      assert.partialDeepStrictEqual(outcome, { variant, runId: f.start.runId });
-      assert.equal(asked, 1);
+      expect(outcome).toMatchObject({ variant, runId: f.start.runId });
+      if (asked !== 1) expect.unreachable();
       const { startTime, closeTime } = await lab.handle(f).describe();
-      assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 2 * 60_000);
+      if (!(closeTime && closeTime.getTime() - startTime.getTime() < 2 * 60_000)) expect.unreachable();
     });
 }
 
@@ -678,7 +667,7 @@ test("a stopped run whose slot can never be given back still answers the owner",
   const f = fixture();
   cutOff(f, "lost", () => command(f, "stop"));
   const release = f.fakes["scheduling.release.v1"];
-  assert.ok(release);
+  if (!release) expect.unreachable();
   let refused = 0;
   f.fakes["scheduling.release.v1"] = async (i) => {
     if (i.reason !== "interrupted") return release(i);
@@ -688,10 +677,10 @@ test("a stopped run whose slot can never be given back still answers the owner",
   f.hooks.transition = async (i) => {
     if (i.toState === "stopped") await command(f, "cancel");
   };
-  assert.deepEqual(await unproven(f), { variant: "cancelled", runId: f.start.runId });
+  expect(await unproven(f)).toStrictEqual({ variant: "cancelled", runId: f.start.runId });
   const { startTime, closeTime } = await lab.handle(f).describe();
-  assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 10 * 60_000);
-  assert.ok(refused > 1);
+  if (!(closeTime && closeTime.getTime() - startTime.getTime() < 10 * 60_000)) expect.unreachable();
+  if (!(refused > 1)) expect.unreachable();
 });
 
 // Why: the host told of the value only once. If the run forgets it when storage fails, the owner never learns of it.
@@ -712,13 +701,13 @@ test("a shown value stays the reason when its turn can't be recorded and its jou
   f.hooks.transition = async (i) => {
     if (i.toState === "recovering") throw ApplicationFailure.nonRetryable("refused", "invalid_request");
   };
-  await assert.rejects(lab.run(f), endedWith("protected_value_shown", /protected value/));
+  await expect(lab.run(f)).rejects.toMatchObject(endedWith("protected_value_shown", /protected value/));
 });
 
 // Why: a run goes on in a new history after some turns, and must not forget there that one of them left no journal.
 for (const known of [true, false])
-  test(`a run cancelled in a later history ${known ? "returns its outcome" : "still knows of a turn without a journal"}`, async (t) => {
-    const lab = await ownLab(t);
+  test(`a run cancelled in a later history ${known ? "returns its outcome" : "still knows of a turn without a journal"}`, async () => {
+    const lab = await ownLab();
     const f = fixture();
     f.snapshot.values["run.turns_per_history"] = 1;
     keepWorking(f);
@@ -738,7 +727,7 @@ for (const known of [true, false])
     };
     f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => {
       const cut = f.executions.at(-1);
-      assert.ok(cut);
+      if (!cut) expect.unreachable();
       if (f.executions.length !== last) return { variant: "missing", projectId, runId, logicalTurn };
       asked.resolve();
       const { journalRef: journalId, journalDigest: digest } = completion(cut);
@@ -751,24 +740,25 @@ for (const known of [true, false])
       const turn = { projectId, runId, logicalTurn, fence: cut.fence, batchId: cut.batchId };
       return { variant: "found", ...turn, journalId, digest, phase: "lost", loss };
     };
-    if (known) assert.equal((await lab.run(f)).result.variant, "cancelled");
-    else await assert.rejects(lab.run(f), endedWith("run_end_unproven", /isn't shown/));
-    assert.equal(f.executions.length, last);
+    if (known)
+      if ((await lab.run(f)).result.variant !== "cancelled") expect.unreachable();
+      else await expect(lab.run(f)).rejects.toMatchObject(endedWith("run_end_unproven", /isn't shown/));
+    if (f.executions.length !== last) expect.unreachable();
   });
 
 // Why: the run that completes knows what an earlier history met only from what that one handed on. A turn that was lost
 // with its host is recovered in the same way as ever. One that was stopped may have shown a value that nobody told of.
 for (const first of ["was lost", "was stopped"] as const)
-  test(`a run ${first === "was lost" ? "completes" : "doesn't count"} in a later history when a turn before ${first} without a journal`, async (t) => {
-    const lab = await ownLab(t);
+  test(`a run ${first === "was lost" ? "completes" : "doesn't count"} in a later history when a turn before ${first} without a journal`, async () => {
+    const lab = await ownLab();
     const f = fixture();
     f.snapshot.values["run.turns_per_history"] = 1;
     const read = f.fakes["session.readTurn.v1"];
-    assert.ok(read);
+    if (!read) expect.unreachable();
     keepWorking(f);
     nonNative(f);
     const goesOn = f.fakes["session.readTurn.v1"];
-    assert.ok(goesOn);
+    if (!goesOn) expect.unreachable();
     f.fakes["session.readTurn.v1"] = async (i) => (f.executions.length === 3 ? read(i) : goesOn(i));
     const send = (kind: "stop" | "resume") =>
       lab.handle(f).signal("session.runCommand.v1", { kind, projectId, commandKey: crypto.randomUUID() });
@@ -791,9 +781,10 @@ for (const first of ["was lost", "was stopped"] as const)
     f.hooks.transition = async (i) => {
       if (i.toState === "stopped") await send("resume");
     };
-    if (first === "was lost") assert.equal((await lab.run(f)).result.variant, "completed");
-    else await assert.rejects(lab.run(f), endedWith("run_end_unproven", /isn't shown/));
-    assert.equal(f.executions.length, 3);
+    if (first === "was lost")
+      if ((await lab.run(f)).result.variant !== "completed") expect.unreachable();
+      else await expect(lab.run(f)).rejects.toMatchObject(endedWith("run_end_unproven", /isn't shown/));
+    if (f.executions.length !== 3) expect.unreachable();
   });
 
 // Why: control owns the deadline decision even when its clock lags behind workflow time.
@@ -806,10 +797,9 @@ test("backs off when a deadline check still returns open", async () => {
       ? { variant: "answered", askId: "ask", answerMessageId: "answer" }
       : { variant: "open", askId: "ask", target: { variant: "agent", deadline: at } };
   const { histories } = await lab.run(f);
-  assert.equal(checks, 2);
-  assert.ok(
-    histories[0]?.events?.some((e) => Number(e.timerStartedEventAttributes?.startToFireTimeout?.seconds) === 1),
-  );
+  if (checks !== 2) expect.unreachable();
+  if (!histories[0]?.events?.some((e) => Number(e.timerStartedEventAttributes?.startToFireTimeout?.seconds) === 1))
+    expect.unreachable();
 });
 
 // A lost reply can mean that the first worker finished cleanup. Its replacement can prove absence.
@@ -817,17 +807,17 @@ test("retries cleanup twice before returning the completed run", async () => {
   const f = fixture();
   const asked: string[] = [];
   f.fakes["session.teardown.v1"] = async (request) => {
-    assert.ok(!f.releases.some((r) => r.reason === "ended"));
+    if (f.releases.some((r) => r.reason === "ended")) expect.unreachable();
     asked.push(JSON.stringify(request));
     if (asked.length < 3) throw ApplicationFailure.nonRetryable("failed", "cleanup_failed");
     return { sessionId: request.sessionId, disposition: "absent" };
   };
   const { histories, result } = await lab.run(f);
-  assert.equal(result.variant, "completed");
-  assert.equal(asked.length, 3);
-  assert.equal(new Set(asked).size, 1);
-  assert.equal(f.commits.length, 1);
-  assert.equal(summarySchedules(histories[0] ?? {}).length, 1);
+  if (result.variant !== "completed") expect.unreachable();
+  if (asked.length !== 3) expect.unreachable();
+  if (new Set(asked).size !== 1) expect.unreachable();
+  if (f.commits.length !== 1) expect.unreachable();
+  if (summarySchedules(histories[0] ?? {}).length !== 1) expect.unreachable();
 });
 
 // Even a committed result cannot let a following stage start on a host that may still be occupied.
@@ -840,11 +830,11 @@ for (const stalled of [false, true])
       if (stalled) throw ApplicationFailure.create({ message: "offline", nextRetryDelay: "1 hour" });
       throw ApplicationFailure.nonRetryable("failed", "cleanup_failed");
     };
-    assert.deepEqual(await unproven(f), { variant: "completed", runId: f.start.runId, resultRef: "result" });
-    assert.equal(calls, stalled ? 1 : 3);
-    assert.ok(!f.releases.some((r) => r.reason === "ended"));
+    expect(await unproven(f)).toStrictEqual({ variant: "completed", runId: f.start.runId, resultRef: "result" });
+    expect(calls).toBe(stalled ? 1 : 3);
+    if (f.releases.some((r) => r.reason === "ended")) expect.unreachable();
     const { startTime, closeTime } = await lab.handle(f).describe();
-    assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 3 * 60_000);
+    if (!(closeTime && closeTime.getTime() - startTime.getTime() < 3 * 60_000)) expect.unreachable();
     await assertNoSummary(f);
   });
 
@@ -858,15 +848,15 @@ test("persistent cleanup failure blocks a queued resume", async () => {
   f.fakes["session.teardown.v1"] = async () => {
     throw ApplicationFailure.nonRetryable("failed", "cleanup_failed");
   };
-  await assert.rejects(lab.run(f), endedWith("cleanup_failed", /cleanup/, true));
-  assert.ok(!f.releases.some((r) => r.reason === "interrupted"));
-  assert.equal(f.executions.length, 1);
+  await expect(lab.run(f)).rejects.toMatchObject(endedWith("cleanup_failed", /cleanup/, true));
+  if (f.releases.some((r) => r.reason === "interrupted")) expect.unreachable();
+  if (f.executions.length !== 1) expect.unreachable();
   const history = await lab.handle(f).fetchHistory();
-  assert.equal(
+  if (
     history.events?.filter((e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "session.provision.v1")
-      .length,
-    1,
-  );
+      .length !== 1
+  )
+    expect.unreachable();
 });
 
 // Recovery can keep its slot. That grant says nothing about the previous sandbox.
@@ -874,7 +864,7 @@ test("recovery waits for cleanup of the lost attempt before provisioning again",
   const f = fixture();
   loseTurn(f);
   const provision = f.fakes["session.provision.v1"];
-  assert.ok(provision);
+  if (!provision) expect.unreachable();
   const calls: string[] = [];
   f.fakes["session.provision.v1"] = async (receipt) => {
     calls.push("open");
@@ -885,8 +875,8 @@ test("recovery waits for cleanup of the lost attempt before provisioning again",
     if (calls.length < 4) throw ApplicationFailure.nonRetryable("failed", "cleanup_failed");
     return { sessionId, disposition: "removed" };
   };
-  assert.equal((await lab.run(f)).result.variant, "completed");
-  assert.deepEqual(calls, ["open", "close", "close", "close", "open", "close"]);
+  if ((await lab.run(f)).result.variant !== "completed") expect.unreachable();
+  expect(calls).toStrictEqual(["open", "close", "close", "close", "open", "close"]);
 });
 
 // Why: the host can go away more than once. Asking again costs no recovery, and a seal still counts at the limit.
@@ -896,7 +886,7 @@ for (const sealed of [true, false])
     loseTurn(f, sealed);
     f.snapshot.values["run.max_recoveries"] = sealed ? 0 : 1;
     const read = f.fakes["session.readJournal.v1"];
-    assert.ok(read);
+    if (!read) expect.unreachable();
     const requests: JournalRequest[] = [];
     f.fakes["session.readJournal.v1"] = async (input) => {
       requests.push(input);
@@ -905,25 +895,26 @@ for (const sealed of [true, false])
       return read(input);
     };
     const { result, histories } = await lab.run(f);
-    assert.equal(result.variant, "completed");
+    if (result.variant !== "completed") expect.unreachable();
     const [first, again, last] = requests;
-    assert.ok(first && requests.length === 3);
-    assert.deepEqual(again, first);
-    assert.deepEqual(last, first);
-    assert.equal(first.originalAttemptId, f.executions[0]?.fence.attemptId);
-    assert.equal(first.fence.generation, 2);
-    assert.equal(f.executions.length, sealed ? 1 : 2);
-    assert.equal(f.executions[1]?.possiblySeen, sealed ? undefined : true);
-    assert.equal(f.commits.length, 1);
-    assert.deepEqual(f.commits[0]?.fence, first.fence);
-    assert.equal(f.commits[0]?.logicalTurn.logicalTurnSeq, sealed ? 1 : 2);
+    if (!(first && requests.length === 3)) expect.unreachable();
+    expect(again).toStrictEqual(first);
+    expect(last).toStrictEqual(first);
+    expect<unknown>(first.originalAttemptId).toBe(f.executions[0]?.fence.attemptId);
+    if (first.fence.generation !== 2) expect.unreachable();
+    expect(f.executions.length).toBe(sealed ? 1 : 2);
+    expect(f.executions[1]?.possiblySeen).toBe(sealed ? undefined : true);
+    if (f.commits.length !== 1) expect.unreachable();
+    expect(f.commits[0]?.fence).toStrictEqual(first.fence);
+    expect<unknown>(f.commits[0]?.logicalTurn.logicalTurnSeq).toBe(sealed ? 1 : 2);
     const reads = histories[0]?.events
       ?.flatMap((e) => e.activityTaskScheduledEventAttributes ?? [])
       .filter((a) => a.activityType?.name === "session.readJournal.v1");
-    assert.equal(reads?.length, 3);
+    if (reads?.length !== 3) expect.unreachable();
     for (const call of reads) {
-      assert.equal(call.retryPolicy?.maximumAttempts, 5);
-      assert.ok(Number(call.scheduleToCloseTimeout?.seconds) > 0 && Number(call.scheduleToCloseTimeout?.seconds) <= 60);
+      if (call.retryPolicy?.maximumAttempts !== 5) expect.unreachable();
+      if (!(Number(call.scheduleToCloseTimeout?.seconds) > 0 && Number(call.scheduleToCloseTimeout?.seconds) <= 60))
+        expect.unreachable();
     }
   });
 
@@ -932,16 +923,16 @@ test("an unknown journal error can recover on the fifth attempt", async () => {
   const f = fixture();
   loseTurn(f, true);
   const read = f.fakes["session.readJournal.v1"];
-  assert.ok(read);
+  if (!read) expect.unreachable();
   let attempts = 0;
   f.fakes["session.readJournal.v1"] = async (input) => {
     if (++attempts < 5) throw new Error("socket hang up");
     return read(input);
   };
-  assert.equal((await lab.run(f)).result.variant, "completed");
-  assert.equal(attempts, 5);
-  assert.equal(f.executions.length, 1);
-  assert.equal(f.commits.length, 1);
+  if ((await lab.run(f)).result.variant !== "completed") expect.unreachable();
+  if (attempts !== 5) expect.unreachable();
+  if (f.executions.length !== 1) expect.unreachable();
+  if (f.commits.length !== 1) expect.unreachable();
 });
 
 // Why: an inaccessible journal cannot authorize native resume, fresh execution or a successor.
@@ -953,18 +944,18 @@ test("exhausts recovery after five minutes when the journal host disappears", as
   f.hooks.transition = async (i) => {
     if (i.toState === "recovering") lab.stopHost();
   };
-  await assert.rejects(lab.run(f), endedWith("journal_unread", /last turn/, true));
-  assert.equal(f.abandonments[0]?.event, "failover_fresh_session");
-  assert.equal(f.abandonments[0]?.notLaunched, undefined);
-  assert.equal(states(f).at(-1), "failed");
-  assert.ok(!f.releases.some((r) => r.reason === "ended"));
+  await expect(lab.run(f)).rejects.toMatchObject(endedWith("journal_unread", /last turn/, true));
+  if (f.abandonments[0]?.event !== "failover_fresh_session") expect.unreachable();
+  if (f.abandonments[0]?.notLaunched !== undefined) expect.unreachable();
+  expect(states(f).at(-1)).toBe("failed");
+  if (f.releases.some((r) => r.reason === "ended")) expect.unreachable();
   const { startTime, closeTime } = await lab.handle(f).describe();
-  assert.ok(closeTime);
+  if (!closeTime) expect.unreachable();
   const elapsed = closeTime.getTime() - startTime.getTime();
-  assert.ok(elapsed >= 300_000 && elapsed < 315_000, String(elapsed));
-  assert.deepEqual(fences, ["new_attempt", "new_attempt", "stop"]);
-  assert.equal(f.executions.length, 1);
-  assert.equal(f.commits.length, 0);
+  if (!(elapsed >= 300_000 && elapsed < 315_000)) expect.unreachable(String(elapsed));
+  expect(fences).toStrictEqual(["new_attempt", "new_attempt", "stop"]);
+  if (f.executions.length !== 1) expect.unreachable();
+  if (f.commits.length !== 0) expect.unreachable();
   await assertNoSummary(f);
 });
 
@@ -985,9 +976,9 @@ test("a stored result wins when the journal wait expires", async () => {
     throw ApplicationFailure.nonRetryable("offline", "journal_unavailable");
   };
   const { result } = await lab.run(f);
-  assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "stored" });
-  assert.equal(f.executions.length, 1);
-  assert.equal(f.commits.length, 0);
+  expect(result).toStrictEqual({ variant: "completed", runId: f.start.runId, resultRef: "stored" });
+  if (f.executions.length !== 1) expect.unreachable();
+  if (f.commits.length !== 0) expect.unreachable();
 });
 
 // Why: a stop can interrupt the read or its retry timer. A resume must never repeat work that was already sealed.
@@ -996,7 +987,7 @@ for (const when of ["during a journal read", "between journal reads"])
     const f = fixture();
     loseTurn(f, true);
     const read = f.fakes["session.readJournal.v1"];
-    assert.ok(read);
+    if (!read) expect.unreachable();
     const retry = Promise.withResolvers<void>();
     let reads = 0;
     f.fakes["session.readJournal.v1"] = async (input) => {
@@ -1022,30 +1013,30 @@ for (const when of ["during a journal read", "between journal reads"])
           return command(f, "stop");
         await setTimeout(10);
       }
-      assert.fail("No journal retry timer");
+      expect.unreachable("No journal retry timer");
     });
-    assert.equal(result.variant, "completed");
-    assert.ok(states(f).includes("stopped"));
+    if (result.variant !== "completed") expect.unreachable();
+    if (!states(f).includes("stopped")) expect.unreachable();
     const events = histories[0]?.events ?? [];
     const finalRead = events.findLast(
       (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "session.readJournal.v1",
     );
     const task = finalRead?.activityTaskScheduledEventAttributes?.workflowTaskCompletedEventId;
-    assert.ok(
-      task &&
+    if (
+      !(
+        task &&
         events.some(
           (e) =>
             e.timerStartedEventAttributes?.workflowTaskCompletedEventId?.equals(task) &&
             e.timerStartedEventAttributes.startToFireTimeout?.seconds?.equals(120),
-        ),
-    );
-    assert.equal(reads, 2);
-    assert.equal(f.executions.length, 1);
-    assert.equal(f.abandonments.length, 0);
-    assert.deepEqual(
-      f.commits.map((c) => c.logicalTurn.logicalTurnSeq),
-      [1],
-    );
+        )
+      )
+    )
+      expect.unreachable();
+    if (reads !== 2) expect.unreachable();
+    if (f.executions.length !== 1) expect.unreachable();
+    if (f.abandonments.length !== 0) expect.unreachable();
+    expect<unknown>(f.commits.map((c) => c.logicalTurn.logicalTurnSeq)).toStrictEqual([1]);
   });
 
 // Why: the stage deadline comes as a cancel. The run must leave the read and still check the turn before fencing it.
@@ -1065,11 +1056,11 @@ test("a stage cancel interrupts a pending journal retry without claiming a safe 
     }
     throw ApplicationFailure.nonRetryable("offline", "journal_unavailable");
   };
-  assert.deepEqual(await unproven(f), { variant: "cancelled", runId: f.start.runId });
-  assert.ok(interrupted);
-  assert.equal(reads, 3);
-  assert.equal(f.abandonments[0]?.event, "stop_or_cancel");
-  assert.equal(f.executions.length, 1);
+  expect(await unproven(f)).toStrictEqual({ variant: "cancelled", runId: f.start.runId });
+  if (!interrupted) expect.unreachable();
+  if (reads !== 3) expect.unreachable();
+  if (f.abandonments[0]?.event !== "stop_or_cancel") expect.unreachable();
+  if (f.executions.length !== 1) expect.unreachable();
 });
 
 // Why: a different binding cannot become this turn's by waiting for the host.
@@ -1081,9 +1072,9 @@ test("a permanent journal refusal ends recovery at once", async () => {
     reads++;
     throw ApplicationFailure.nonRetryable("changed", "journal_scope");
   };
-  await assert.rejects(lab.run(f), endedWith("journal_scope", /changed/));
-  assert.equal(reads, 1);
-  assert.equal(f.executions.length, 1);
+  await expect(lab.run(f)).rejects.toMatchObject(endedWith("journal_scope", /changed/));
+  if (reads !== 1) expect.unreachable();
+  if (f.executions.length !== 1) expect.unreachable();
 });
 
 // Why: a winning commit can open an ask while a stop is being applied.
@@ -1101,5 +1092,5 @@ test("drains committed asks before new work after resume", async () => {
     if (i.toState === "stopped") await command(f, "resume");
   };
   await lab.run(f);
-  assert.ok(resolved);
+  if (!resolved) expect.unreachable();
 });

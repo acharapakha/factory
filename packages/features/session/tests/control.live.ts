@@ -1,6 +1,5 @@
 // The control activities on a real PostgreSQL, run by packages/platform-db/tests/postgres.sh beside the races.
-import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
 import { type Fence, type ReviewAnswer, type TurnCommit, validateRunId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
@@ -14,32 +13,32 @@ import { at, fixture, Lab } from "./harness.ts";
 const races = Number(process.env.CONTROL_RACES ?? 50);
 const lab = new Lab();
 let database: Awaited<ReturnType<typeof openDatabase>>;
-before(async () => {
+beforeAll(async () => {
   database = await openDatabase();
   await lab.open();
 });
-after(async () => {
+afterAll(async () => {
   await lab.env?.teardown();
   await database?.close();
 });
 
 const refused = (type: string) => (error: unknown) =>
   (error instanceof ApplicationFailure && error.type === type && error.nonRetryable === true) ||
-  assert.fail(`${error}`);
+  expect.unreachable(`${error}`);
 const turnsOf = ({ rows }: Project) =>
   rows(
     "select logical_turn_seq::int as seq, generation::int, reserved, checkpoint_id, abandon_reason from public.turns order by 1",
   );
 function answer<N extends keyof AllActivities>({ answers }: Project, name: N) {
   const inputs = answers.filter((a) => a.name === name);
-  assert.ok(inputs.length, `${name} was not called`);
+  if (!inputs.length) expect.unreachable(`${name} was not called`);
   return inputs.map((a) => a.input as Parameters<AllActivities[N]>[0]);
 }
 /** Walks the causes: the run ended because a call failed for good with this type. */
 const endedBy = (type: string) => (error: unknown) => {
   for (let e = error; e instanceof Error; e = e.cause)
     if (e instanceof ApplicationFailure && e.type === type) return true;
-  return assert.fail(`${error}`);
+  return expect.unreachable(`${error}`);
 };
 async function events({ context, f }: Project) {
   const page = await db.readLedger(context, 0, 100);
@@ -52,11 +51,11 @@ async function events({ context, f }: Project) {
 test("a run fences, reserves, takes a turn, commits it once and ends", async () => {
   const p = await project(database);
   const { result } = await lab.run(p.f);
-  assert.ok(result.variant === "completed");
-  assert.equal(p.f.executions.length, 1);
+  if (!(result.variant === "completed")) expect.unreachable();
+  if (p.f.executions.length !== 1) expect.unreachable();
   const [row, ...others] = await turnsOf(p);
-  assert.deepEqual([row?.seq, row?.reserved, others.length], [1, false, 0]);
-  assert.deepEqual(await events(p), [
+  expect([row?.seq, row?.reserved, others.length]).toStrictEqual([1, false, 0]);
+  expect(await events(p)).toStrictEqual([
     "slots_granted",
     "sandbox_ready",
     "admit_requested",
@@ -65,10 +64,10 @@ test("a run fences, reserves, takes a turn, commits it once and ends", async () 
     "task_result_submitted",
   ]);
   const summary = await db.readChangeSummary(p.context, p.f.start.itemId, head);
-  assert.equal(summary?.headRevision, head);
+  if (summary?.headRevision !== head) expect.unreachable();
   // The ticket was untrusted, so the result is too.
   const [stored] = await p.rows("select checkpoint->'disposition'->'labels' as labels from public.turns");
-  assert.deepEqual(stored?.labels, untrusted);
+  expect(stored?.labels).toStrictEqual(untrusted);
 });
 
 // The control lab redelivers every request. Its provider has no price, so only a token limit lets it start.
@@ -107,12 +106,12 @@ for (const mode of ["tokens", "missing", "money", "outage"] as const)
           },
         },
       };
-      await assert.rejects(lab.run(earlier), endedBy("spend_unknown"));
-      assert.equal(executions.length, 0);
-      assert.deepEqual(await p.rows("select decision from public.turn_meter"), []);
-      assert.deepEqual((await db.readTogether(p.context, (read) => read.projectSpendRows())).attempts, []);
-      assert.equal((await lab.run(p.f)).result.variant, "completed");
-      assert.equal(executions.length, 1);
+      await expect(lab.run(earlier)).rejects.toMatchObject(endedBy("spend_unknown"));
+      if (executions.length !== 0) expect.unreachable();
+      expect(await p.rows("select decision from public.turn_meter")).toStrictEqual([]);
+      expect((await db.readTogether(p.context, (read) => read.projectSpendRows())).attempts).toStrictEqual([]);
+      if ((await lab.run(p.f)).result.variant !== "completed") expect.unreachable();
+      expect<unknown>(executions.length).toBe(1);
       return;
     }
     fakes["session.runTurn.v1"] = async (input) => {
@@ -130,14 +129,11 @@ for (const mode of ["tokens", "missing", "money", "outage"] as const)
         .result;
     };
     const refusal = mode === "tokens" ? "spend_limit" : "spend_unknown";
-    await assert.rejects(lab.run(p.f), endedBy(refusal));
-    assert.equal(executions.length, mode === "money" ? 0 : 1);
+    await expect(lab.run(p.f)).rejects.toMatchObject(endedBy(refusal));
+    expect(executions.length).toBe(mode === "money" ? 0 : 1);
     const decisions = await p.rows("select decision from public.turn_meter order by logical_turn_seq");
-    assert.deepEqual(
-      decisions.map((row) => row.decision),
-      mode === "money" ? [refusal] : ["allow", refusal],
-    );
-    assert.ok((await turnsOf(p)).every((row) => !row.reserved));
+    expect(decisions.map((row) => row.decision)).toStrictEqual(mode === "money" ? [refusal] : ["allow", refusal]);
+    if (!(await turnsOf(p)).every((row) => !row.reserved)) expect.unreachable();
   });
 
 // Why: running a finished turn again costs money and can change the result.
@@ -150,40 +146,41 @@ test("a journal sealed before the crash is committed by the next attempt and not
     return lost();
   };
   const { result } = await lab.run(p.f);
-  assert.equal(result.variant, "completed");
-  assert.equal(p.f.executions.length, 1);
+  if (result.variant !== "completed") expect.unreachable();
+  if (p.f.executions.length !== 1) expect.unreachable();
   const [row, ...others] = await turnsOf(p);
-  assert.deepEqual([row?.seq, row?.generation, row?.reserved, others.length], [1, 2, false, 0]);
-  assert.ok(await db.readChangeSummary(p.context, p.f.start.itemId, head));
+  expect([row?.seq, row?.generation, row?.reserved, others.length]).toStrictEqual([1, 2, false, 0]);
+  if (!(await db.readChangeSummary(p.context, p.f.start.itemId, head))) expect.unreachable();
 });
 
 // Why: the lost attempt may have changed files, so nobody may take the second try for the first one.
 test("a turn lost without a finished journal is given up with its reason and starts again marked", async () => {
   const p = await project(database);
   const run = p.f.fakes["session.runTurn.v1"];
-  assert.ok(run);
+  if (!run) expect.unreachable();
   p.f.fakes["session.runTurn.v1"] = async (execution) => {
     if (p.f.executions.length) return run(execution);
     p.f.executions.push(execution);
     return lost();
   };
   const { result } = await lab.run(p.f);
-  assert.equal(result.variant, "completed");
-  assert.deepEqual(
-    p.f.executions.map((e) => [e.logicalTurn.logicalTurnSeq, e.fence.generation, e.possiblySeen]),
-    [
-      [1, 1, false],
-      [2, 2, true],
-    ],
-  );
-  assert.deepEqual(
+  if (result.variant !== "completed") expect.unreachable();
+  expect(p.f.executions.map((e) => [e.logicalTurn.logicalTurnSeq, e.fence.generation, e.possiblySeen])).toStrictEqual([
+    [1, 1, false],
+    [2, 2, true],
+  ]);
+  expect(
     (await turnsOf(p)).map((row) => [row.seq, row.reserved, row.abandon_reason, row.checkpoint_id !== null]),
-    [
-      [1, false, "fresh_rehydration", false],
-      [2, false, null, true],
-    ],
-  );
-  assert.deepEqual((await events(p)).slice(3, 7), ["turn_reserved", "turn_lost", "attempt_started", "turn_committed"]);
+  ).toStrictEqual([
+    [1, false, "fresh_rehydration", false],
+    [2, false, null, true],
+  ]);
+  expect((await events(p)).slice(3, 7)).toStrictEqual([
+    "turn_reserved",
+    "turn_lost",
+    "attempt_started",
+    "turn_committed",
+  ]);
 });
 
 // Why: a finished turn needs no recovery, so a spent limit must not throw it away. Unfinished work ends the run.
@@ -196,15 +193,16 @@ test("at the recovery limit a sealed turn is still committed, and an unfinished 
       if (finished) p.host.seal(execution, { wipCommit: head });
       return lost();
     };
-    if (finished) assert.equal((await lab.run(p.f)).result.variant, "completed");
-    else {
-      // The lost turn left no journal, so the run can't show what the agent saw in it.
-      await assert.rejects(lab.run(p.f), endedBy("run_end_unproven"));
-      assert.equal((await events(p)).at(-1), "recovery_exhausted");
-    }
-    assert.equal(p.f.executions.length, 1);
+    if (finished)
+      if ((await lab.run(p.f)).result.variant !== "completed") expect.unreachable();
+      else {
+        // The lost turn left no journal, so the run can't show what the agent saw in it.
+        await expect(lab.run(p.f)).rejects.toMatchObject(endedBy("run_end_unproven"));
+        expect((await events(p)).at(-1)).toBe("recovery_exhausted");
+      }
+    if (p.f.executions.length !== 1) expect.unreachable();
     const [row] = await turnsOf(p);
-    assert.deepEqual([row?.reserved, row?.checkpoint_id !== null], [false, finished]);
+    expect([row?.reserved, row?.checkpoint_id !== null]).toStrictEqual([false, finished]);
   }
 });
 
@@ -212,29 +210,32 @@ test("at the recovery limit a sealed turn is still committed, and an unfinished 
 test("a run that showed a protected value is stored as failed and leaves no reservation or live fence", async () => {
   const p = await project(database);
   const tokenState = () =>
-    db.checkRunTokenBinding(p.context, answer(p, "session.bindRunToken.v1")[0] ?? assert.fail("no token was bound"));
+    db.checkRunTokenBinding(
+      p.context,
+      answer(p, "session.bindRunToken.v1")[0] ?? expect.unreachable("no token was bound"),
+    );
   p.f.fakes["session.runTurn.v1"] = async (execution) => {
     p.f.executions.push(execution);
-    assert.equal(await tokenState(), "bound");
+    expect(await tokenState()).toBe("bound");
     throw ApplicationFailure.nonRetryable("lost", "turn_lost", {
       ...{ kind: "runtime_error", errorClass: "fatal", submissionPhase: "unknown" },
       reason: "protected_value_shown",
     });
   };
-  await assert.rejects(lab.run(p.f), endedBy("protected_value_shown"));
-  assert.equal(p.f.executions.length, 1);
-  assert.equal((await events(p)).at(-1), "recovery_exhausted");
+  await expect(lab.run(p.f)).rejects.toMatchObject(endedBy("protected_value_shown"));
+  if (p.f.executions.length !== 1) expect.unreachable();
+  expect((await events(p)).at(-1)).toBe("recovery_exhausted");
   const [row] = await turnsOf(p);
-  assert.deepEqual([row?.reserved, row?.checkpoint_id], [false, null]);
+  expect([row?.reserved, row?.checkpoint_id]).toStrictEqual([false, null]);
   // The fence is no longer live, and the gateway refuses the token for that.
-  assert.equal(await tokenState(), "attempt_superseded");
+  expect(await tokenState()).toBe("attempt_superseded");
 });
 
 // Why: a worker that was only slow must not write into the run that replaced it.
 test("an attempt that comes late is refused everywhere and changes nothing", async () => {
   const p = await project(database);
   const run = p.f.fakes["session.runTurn.v1"];
-  assert.ok(run);
+  if (!run) expect.unreachable();
   let prepared: TurnCommit | undefined;
   let restore = () => {};
   const late = async (old: Fence, current: Fence) => {
@@ -245,10 +246,10 @@ test("an attempt that comes late is refused everywhere and changes nothing", asy
     const [fencing] = answer(p, "session.fenceAttempt.v1");
     const [transition] = answer(p, "session.recordTransition.v1");
     const [first] = p.f.executions;
-    assert.ok(reservation && token && fencing && transition && first && prepared);
+    if (!(reservation && token && fencing && transition && first && prepared)) expect.unreachable();
     const { logicalTurn, batchId } = first;
     const { result } = p.host.seal(first, { wipCommit: "c".repeat(40) });
-    assert.ok(result.variant === "completed");
+    if (!(result.variant === "completed")) expect.unreachable();
     const { journalRef, journalDigest } = result;
     const facts = async () => [
       await turnsOf(p),
@@ -256,28 +257,28 @@ test("an attempt that comes late is refused everywhere and changes nothing", asy
       await db.readRunState(p.context, p.f.start.runId),
       await events(p),
     ];
-    const before = await facts();
-    await assert.rejects(control["session.reserveTurn.v1"](reservation), stale);
-    await assert.rejects(control["session.bindRunToken.v1"](token), stale);
+    const beforeAll = await facts();
+    await expect(control["session.reserveTurn.v1"](reservation)).rejects.toMatchObject(stale);
+    await expect(control["session.bindRunToken.v1"](token)).rejects.toMatchObject(stale);
     for (const fence of [old, current])
-      await assert.rejects(
+      await expect(
         control["session.prepareCommit.v1"]({ logicalTurn, fence, batchId, journalRef, journalDigest }),
-        stale,
-      );
+      ).rejects.toMatchObject(stale);
     const abandon = { logicalTurn, fence: old, event: "nothing_presented" } as const;
-    await assert.rejects(control["session.abandonTurn.v1"](abandon), refused("IDEMPOTENCY_CONFLICT"));
-    await assert.rejects(control["session.commitTurn.v1"](prepared), refused("IDEMPOTENCY_CONFLICT"));
+    await expect(control["session.abandonTurn.v1"](abandon)).rejects.toMatchObject(refused("IDEMPOTENCY_CONFLICT"));
+    await expect(control["session.commitTurn.v1"](prepared)).rejects.toMatchObject(refused("IDEMPOTENCY_CONFLICT"));
     restore();
-    await assert.rejects(control["session.commitTurn.v1"](prepared), stale);
+    await expect(control["session.commitTurn.v1"](prepared)).rejects.toMatchObject(stale);
     // These requests name no attempt. A repeat gets the first answer, and a new one must fit the stored state.
-    assert.deepEqual(await control["session.fenceAttempt.v1"](fencing), old);
-    await assert.rejects(
-      control["session.recordTransition.v1"]({ ...transition, effectSeq: 1000 }),
+    expect(await control["session.fenceAttempt.v1"](fencing)).toStrictEqual(old);
+    await expect(control["session.recordTransition.v1"]({ ...transition, effectSeq: 1000 })).rejects.toMatchObject(
       refused("stale_revision"),
     );
     const { checkpointId } = prepared;
-    await assert.rejects(control["session.readTurn.v1"]({ logicalTurn, checkpointId }), refused("invalid_request"));
-    assert.deepEqual(await facts(), before);
+    await expect(control["session.readTurn.v1"]({ logicalTurn, checkpointId })).rejects.toMatchObject(
+      refused("invalid_request"),
+    );
+    expect(await facts()).toStrictEqual(beforeAll);
   };
   p.f.fakes["session.runTurn.v1"] = async (execution) => {
     const { logicalTurn, fence, batchId } = execution;
@@ -285,7 +286,7 @@ test("an attempt that comes late is refused everywhere and changes nothing", asy
       p.f.executions.push(execution);
       // It finished and prepared, but nobody can read its journal while it is replaced.
       const { result } = p.host.seal(execution, { wipCommit: head });
-      assert.ok(result.variant === "completed");
+      if (!(result.variant === "completed")) expect.unreachable();
       const { journalRef, journalDigest } = result;
       prepared = await p.control["session.prepareCommit.v1"]({
         logicalTurn,
@@ -295,9 +296,9 @@ test("an attempt that comes late is refused everywhere and changes nothing", asy
         journalDigest,
       });
       // Work that is given up must not count as the run's change.
-      assert.deepEqual(await p.rows("select from public.change_summaries"), []);
-      const journal = p.host.journals.get(journalRef) ?? assert.fail();
-      const summary = p.host.summaries.get(journalRef) ?? assert.fail();
+      expect(await p.rows("select from public.change_summaries")).toStrictEqual([]);
+      const journal = p.host.journals.get(journalRef) ?? expect.unreachable();
+      const summary = p.host.summaries.get(journalRef) ?? expect.unreachable();
       restore = () => {
         p.host.journals.set(journalRef, journal);
         p.host.summaries.set(journalRef, summary);
@@ -307,16 +308,13 @@ test("an attempt that comes late is refused everywhere and changes nothing", asy
     }
     const done = await run(execution);
     const [first] = p.f.executions;
-    assert.ok(first);
+    if (!first) expect.unreachable();
     await late(first.fence, fence);
     return done;
   };
   const { result } = await lab.run(p.f);
-  assert.equal(result.variant, "completed");
-  assert.deepEqual(
-    (await turnsOf(p)).map((row) => row.checkpoint_id !== null),
-    [false, true],
-  );
+  if (result.variant !== "completed") expect.unreachable();
+  expect((await turnsOf(p)).map((row) => row.checkpoint_id !== null)).toStrictEqual([false, true]);
 });
 
 // Why: the request doesn't say which command came, and a guess would record a stop as a cancel.
@@ -334,22 +332,21 @@ test("a cancel during a turn is recorded as what the stored command says", async
   p.f.fakes["session.runTurn.v1"] = async (execution) => {
     p.f.executions.push(execution);
     await p.readTicket();
-    const { causation: _, ...started } = answer(p, "session.recordTransition.v1").at(-1) ?? assert.fail();
+    const { causation: _, ...started } = answer(p, "session.recordTransition.v1").at(-1) ?? expect.unreachable();
     const unknown = { ...started, fromState: "in_turn", toState: "stopping", effectSeq: 1000 } as const;
-    await assert.rejects(
+    await expect(
       p.control["session.recordTransition.v1"]({ ...unknown, commandKey: crypto.randomUUID() }),
-      refused("invalid_request"),
-    );
+    ).rejects.toMatchObject(refused("invalid_request"));
     await lab.handle(p.f).signal("session.runCommand.v1", { projectId, kind: "cancel", commandKey });
     // Like a real host, it ends only once the workflow has asked it to, and its journal says how.
     await cancelled.promise;
     return p.host.seal(execution, { wipCommit: head }).result;
   };
   const { result } = await lab.run(p.f);
-  assert.equal(result.variant, "cancelled");
-  assert.deepEqual((await events(p)).slice(-2), ["run_cancelled", "interrupt_confirmed"]);
+  if (result.variant !== "cancelled") expect.unreachable();
+  expect((await events(p)).slice(-2)).toStrictEqual(["run_cancelled", "interrupt_confirmed"]);
   const [row] = await p.rows("select reserved, abandon_reason from public.turns");
-  assert.deepEqual(row, { reserved: false, abandon_reason: "stop_or_cancel" });
+  expect(row).toStrictEqual({ reserved: false, abandon_reason: "stop_or_cancel" });
 });
 
 // Why: the turn is finished and paid for, so a command that arrives before its commit must not make it run again.
@@ -378,7 +375,7 @@ for (const command of ["stop", "revoke"] as const)
       const step = adopted ? "session.reserveTurn.v1" : "session.prepareCommit.v1";
       const run = p.f.fakes[step];
       const record = p.f.fakes["session.recordTransition.v1"];
-      assert.ok(run && record);
+      if (!(run && record)) expect.unreachable();
       const signalled = async (request: never) => {
         const output = await run(request);
         if (!adopted || "adoption" in request) await send();
@@ -392,13 +389,13 @@ for (const command of ["stop", "revoke"] as const)
         return receipt;
       };
       const { result } = await lab.run(p.f);
-      assert.equal(result.variant, "completed");
-      assert.equal(p.f.executions.length, 1);
+      if (result.variant !== "completed") expect.unreachable();
+      if (p.f.executions.length !== 1) expect.unreachable();
       const [row, ...others] = await turnsOf(p);
-      assert.deepEqual([row?.seq, row?.reserved, others.length], [1, false, 0]);
-      assert.ok(row?.checkpoint_id);
+      expect([row?.seq, row?.reserved, others.length]).toStrictEqual([1, false, 0]);
+      if (!row?.checkpoint_id) expect.unreachable();
       const told = command === "stop" ? "stop_authorized" : "run_fenced";
-      assert.deepEqual((await events(p)).slice(-4), [
+      expect((await events(p)).slice(-4)).toStrictEqual([
         "turn_committed",
         told,
         "resume_explicit",
@@ -419,7 +416,7 @@ test("a stop during a turn reads the turn's journal while control still answers 
   const send = (kind: "stop" | "resume", commandKey: string) =>
     lab.handle(p.f).signal("session.runCommand.v1", { projectId, kind, commandKey });
   const read = p.f.fakes["session.readJournal.v1"];
-  assert.ok(read);
+  if (!read) expect.unreachable();
   const answers: string[] = [];
   const ended = Promise.withResolvers<void>();
   p.f.fakes["session.readJournal.v1"] = async (request) => {
@@ -428,7 +425,7 @@ test("a stop during a turn reads the turn's journal while control still answers 
     const [stopped] = p.f.executions;
     if (answers.length === 1 || !stopped) return journal;
     const { logicalTurn, fence, batchId } = stopped;
-    assert.deepEqual([request.logicalTurn, request.originalAttemptId], [logicalTurn, fence.attemptId]);
+    expect([request.logicalTurn, request.originalAttemptId]).toStrictEqual([logicalTurn, fence.attemptId]);
     const { projectId, runId } = request;
     const turn = { projectId, runId, logicalTurn, fence, batchId, journalId: "journal", digest: digest("journal") };
     const loss = { kind: "runtime_error", errorClass: "fatal", submissionPhase: "unknown", reason: "stopped" } as const;
@@ -442,9 +439,9 @@ test("a stop during a turn reads the turn's journal while control still answers 
     await ended.promise;
     return lost();
   };
-  assert.equal((await lab.run(p.f)).result.variant, "completed");
-  assert.deepEqual(answers, ["missing", "missing"]);
-  assert.equal(p.f.executions.length, 2);
+  if ((await lab.run(p.f)).result.variant !== "completed") expect.unreachable();
+  expect(answers).toStrictEqual(["missing", "missing"]);
+  if (p.f.executions.length !== 2) expect.unreachable();
 });
 
 // Why: storage can be fenced before the workflow hears of it. The result can't be stored then, and a resume would
@@ -458,7 +455,7 @@ test("a run whose finished turn can't be committed any more ends and says why", 
     return lost();
   };
   const reserve = p.f.fakes["session.reserveTurn.v1"];
-  assert.ok(reserve);
+  if (!reserve) expect.unreachable();
   p.f.fakes["session.reserveTurn.v1"] = async (request) => {
     const turn = await reserve(request);
     if (request.adoption) {
@@ -468,13 +465,12 @@ test("a run whose finished turn can't be committed any more ends and says why", 
     }
     return turn;
   };
-  await assert.rejects(lab.run(p.f), endedBy("attempt_superseded"));
-  assert.equal(p.f.executions.length, 1);
+  await expect(lab.run(p.f)).rejects.toMatchObject(endedBy("attempt_superseded"));
+  if (p.f.executions.length !== 1) expect.unreachable();
   const rows = await turnsOf(p);
-  assert.deepEqual(
-    rows.map((row) => [row.reserved, row.abandon_reason, row.checkpoint_id]),
-    [[false, "stop_or_cancel", null]],
-  );
+  expect(rows.map((row) => [row.reserved, row.abandon_reason, row.checkpoint_id])).toStrictEqual([
+    [false, "stop_or_cancel", null],
+  ]);
 });
 
 // Why: what a reviewer said has to be about the change it was started for, and must be there as soon as its run is over.
@@ -493,21 +489,21 @@ test("a review's answer is stored with its turn, and one about another change en
     const p = await project(database);
     const { itemId, runId } = p.f.start;
     const stored = () => db.readTogether(p.context, (read) => read.review(itemId));
-    assert.equal(await stored(), null);
+    expect(await stored()).toBe(null);
     p.launch.review = review;
     p.f.fakes["session.runTurn.v1"] = async (execution) => {
       p.f.executions.push(execution);
-      assert.deepEqual((await stored())?.answer, null);
+      expect((await stored())?.answer).toStrictEqual(null);
       return p.host.seal(execution, {}, given).result;
     };
     const wrong = given !== undefined && given !== answer;
-    if (wrong) await assert.rejects(lab.run(p.f), endedBy("invalid_request"));
-    else assert.equal((await lab.run(p.f)).result.variant, "completed");
-    const { phase, traversalId, ...rest } = (await stored()) ?? assert.fail();
-    assert.equal(traversalId, p.f.start.traversalId);
-    assert.deepEqual(rest, { runId, headRevision: answer.headRevision, answer: given === answer ? answer : null });
+    if (wrong) await expect(lab.run(p.f)).rejects.toMatchObject(endedBy("invalid_request"));
+    else if ((await lab.run(p.f)).result.variant !== "completed") expect.unreachable();
+    const { phase, traversalId, ...rest } = (await stored()) ?? expect.unreachable();
+    expect(traversalId).toBe(p.f.start.traversalId);
+    expect(rest).toStrictEqual({ runId, headRevision: answer.headRevision, answer: given === answer ? answer : null });
     // A run that ends with an error keeps its phase.
-    assert.equal(phase, wrong ? "in_turn" : "completed");
+    expect(phase).toBe(wrong ? "in_turn" : "completed");
   }
 });
 
@@ -525,19 +521,20 @@ for (const file of ["journal", "summary"] as const)
           readAnswer: async () => undefined,
         },
       });
-      if (missing === 3) assert.equal((await lab.run(p.f)).result.variant, "completed");
-      else await assert.rejects(lab.run(p.f), endedBy(`${file}_not_found`));
-      assert.ok(reads > 3 && reads < 30);
-      assert.equal(p.f.executions.length, 1);
+      if (missing === 3)
+        if ((await lab.run(p.f)).result.variant !== "completed") expect.unreachable();
+        else await expect(lab.run(p.f)).rejects.toMatchObject(endedBy(`${file}_not_found`));
+      if (!(reads > 3 && reads < 30)) expect.unreachable();
+      if (p.f.executions.length !== 1) expect.unreachable();
       const [row] = await turnsOf(p);
-      assert.equal(row?.checkpoint_id !== null, missing === 3);
-      if (missing !== 3) assert.ok(p.f.releases.length);
+      expect(row?.checkpoint_id !== null).toBe(missing === 3);
+      if (missing !== 3) if (!p.f.releases.length) expect.unreachable();
       // The error ends the run, but only its fence can take the gateway away from the sandbox.
       const [live] = await p.rows(
         "select count(*)::int as n from public.run_tokens where run_id=$1 and revoked_at is null",
         p.f.start.runId,
       );
-      assert.equal(live?.n, 0);
+      if (live?.n !== 0) expect.unreachable();
     }
   });
 
@@ -557,9 +554,9 @@ test("only repeated misses count as a missing file, not read errors or a break",
       readAnswer: async () => undefined,
     },
   });
-  assert.equal((await lab.run(p.f)).result.variant, "completed");
-  assert.ok(reads > 18);
-  assert.equal(p.f.executions.length, 1);
+  if ((await lab.run(p.f)).result.variant !== "completed") expect.unreachable();
+  if (!(reads > 18)) expect.unreachable();
+  if (p.f.executions.length !== 1) expect.unreachable();
 });
 
 // Both runs use the same assignment. Storage must revoke the first token and issue a new turn number.
@@ -571,7 +568,7 @@ test("a switch closes the first writer before the next provider commits", async 
   const chain = [profileId, "other"];
   f.snapshot.values["project.bindings.{role}"].lead = { chain };
   const execute = f.fakes["session.runTurn.v1"];
-  assert.ok(execute);
+  if (!execute) expect.unreachable();
   f.fakes["session.workerStatus.v1"] = async (input) => ({
     ...input,
     profiles: chain.map((id) => ({
@@ -593,10 +590,10 @@ test("a switch closes the first writer before the next provider commits", async 
     fence,
   });
   const first = await lab.run({ start, fakes: f.fakes });
-  assert.deepEqual(first.result, { variant: "superseded", runId: start.runId, cause: "failover_decided" });
+  expect(first.result).toStrictEqual({ variant: "superseded", runId: start.runId, cause: "failover_decided" });
   const [token] = answer(p, "session.bindRunToken.v1");
-  assert.ok(token);
-  assert.equal(await db.checkRunTokenBinding(p.context, token), "attempt_superseded");
+  if (!token) expect.unreachable();
+  expect(await db.checkRunTokenBinding(p.context, token)).toBe("attempt_superseded");
   f.fakes["session.runTurn.v1"] = execute;
   f.fakes["scheduling.chooseProfile.v1"] = async () => ({
     variant: "selected",
@@ -606,36 +603,35 @@ test("a switch closes the first writer before the next provider commits", async 
     skipped: [],
   });
   const balance = f.fakes["usage.quotaState.v1"];
-  assert.ok(balance);
+  if (!balance) expect.unreachable();
   f.fakes["usage.quotaState.v1"] = async (account) => ({ ...(await balance(account)), ...account });
   const runId: string = crypto.randomUUID();
-  assert.ok(validateRunId(runId));
+  if (!validateRunId(runId)) expect.unreachable();
   const replacement = await lab.run({
     start: { ...start, runId, predecessor: { runId: start.runId, reason: "failover" } },
     fakes: f.fakes,
   });
-  assert.equal(replacement.result.variant, "completed");
-  assert.equal(f.executions[0]?.possiblySeen, true);
-  assert.deepEqual(
+  if (replacement.result.variant !== "completed") expect.unreachable();
+  if (f.executions[0]?.possiblySeen !== true) expect.unreachable();
+  expect(
     (await turnsOf(p)).map((row) => [row.seq, row.reserved, row.abandon_reason, row.checkpoint_id !== null]),
-    [
-      [1, false, "failover_fresh_session", false],
-      [2, false, null, true],
-    ],
-  );
+  ).toStrictEqual([
+    [1, false, "failover_fresh_session", false],
+    [2, false, null, true],
+  ]);
 });
 
 // Why: a plan limit is an ordinary pause. Its turn may have changed files, so the next one has to know.
 test("after a plan limit the run waits for the reset, starts a new turn and commits it", async () => {
   const p = await project(database);
   const run = p.f.fakes["session.runTurn.v1"];
-  assert.ok(run);
+  if (!run) expect.unreachable();
   const time = () => lab.env.currentTimeMs();
   const resets = (await time()) + 3 * 60 * 60_000;
   p.f.fakes["usage.observe.v1"] = async () => ({ variant: "accepted", revision: 1 });
   p.f.fakes["session.runTurn.v1"] = async (execution) => {
     if (p.f.executions.length) {
-      assert.ok((await time()) >= resets);
+      if (!((await time()) >= resets)) expect.unreachable();
       return run(execution);
     }
     p.f.executions.push(execution);
@@ -643,22 +639,18 @@ test("after a plan limit the run waits for the reset, starts a new turn and comm
     return { variant: "limit_hit", kind: "rate", logicalTurn, fence, resetsAt: new Date(resets).toISOString() };
   };
   const { result } = await lab.run(p.f);
-  assert.equal(result.variant, "completed");
-  assert.deepEqual(
-    p.f.executions.map((e) => [e.logicalTurn.logicalTurnSeq, e.possiblySeen]),
-    [
-      [1, false],
-      [2, true],
-    ],
-  );
-  assert.deepEqual(
+  if (result.variant !== "completed") expect.unreachable();
+  expect<unknown>(p.f.executions.map((e) => [e.logicalTurn.logicalTurnSeq, e.possiblySeen])).toStrictEqual([
+    [1, false],
+    [2, true],
+  ]);
+  expect(
     (await turnsOf(p)).map((row) => [row.seq, row.reserved, row.abandon_reason, row.checkpoint_id !== null]),
-    [
-      [1, false, "fresh_rehydration", false],
-      [2, false, null, true],
-    ],
-  );
-  assert.deepEqual((await events(p)).slice(3), [
+  ).toStrictEqual([
+    [1, false, "fresh_rehydration", false],
+    [2, false, null, true],
+  ]);
+  expect((await events(p)).slice(3)).toStrictEqual([
     "turn_reserved",
     "turn_abandoned",
     "binding_exhausted",
@@ -682,7 +674,7 @@ test("every repeated call gets its first answer after the run has moved on and i
   });
   const { projectId } = p.f.start;
   const record = p.f.fakes["session.recordTransition.v1"];
-  assert.ok(record);
+  if (!record) expect.unreachable();
   p.f.fakes["session.recordTransition.v1"] = async (request) => {
     const receipt = await record(request);
     const send = (kind: "stop" | "resume", commandKey: string) =>
@@ -699,7 +691,7 @@ test("every repeated call gets its first answer after the run has moved on and i
     return turns === 2 ? lost() : result;
   };
   const repeat = async () => {
-    assert.equal(p.f.executions.length, 2);
+    if (p.f.executions.length !== 2) expect.unreachable();
     p.host.journals.clear();
     p.host.summaries.clear();
     known = false;
@@ -718,16 +710,16 @@ test("every repeated call gets its first answer after the run has moved on and i
       // A call of a replaced attempt is refused instead.
       if ("fence" in input && !isDeepStrictEqual(input.fence, current)) continue;
       const run: (input: unknown) => Promise<unknown> = Reflect.get(p.control, name);
-      assert.deepEqual(await run(input), output, name);
+      expect(await run(input), name).toStrictEqual(output);
       if ("adoption" in input) adoptions++;
       if ("commandKey" in input) commands++;
     }
-    assert.deepEqual([adoptions, commands], [1, 2]);
+    expect([adoptions, commands]).toStrictEqual([1, 2]);
   };
   // The run is over then, but its last attempt still counts. After its last fence each of these calls is refused.
   let checked: Promise<void> | undefined;
   const fence = p.f.fakes["session.fenceAttempt.v1"];
-  assert.ok(fence);
+  if (!fence) expect.unreachable();
   p.f.fakes["session.fenceAttempt.v1"] = async (request) => {
     if (request.variant === "stop" && turns === 2) {
       checked ??= repeat();
@@ -736,7 +728,7 @@ test("every repeated call gets its first answer after the run has moved on and i
     return fence(request);
   };
   await lab.run(p.f);
-  assert.ok(checked);
+  if (!checked) expect.unreachable();
   await checked;
 });
 
@@ -756,21 +748,21 @@ test("a cancel during stopping is kept, and an unexplained one is refused before
     return p.host.seal(execution, { wipCommit: head }).result;
   };
   const record = p.f.fakes["session.recordTransition.v1"];
-  assert.ok(record);
+  if (!record) expect.unreachable();
   p.f.fakes["session.recordTransition.v1"] = async (request) => {
     const receipt = await record(request);
     if (request.toState === "stopping" && request.fromState === "in_turn") {
       stopping.resolve();
-      const before = await db.readRunState(p.context, runId);
+      const beforeAll = await db.readRunState(p.context, runId);
       const same = { ...request, fromState: "stopping", effectSeq: 1000, commandKey: crypto.randomUUID() } as const;
-      await assert.rejects(p.control["session.recordTransition.v1"](same), refused("invalid_request"));
-      assert.deepEqual(await db.readRunState(p.context, runId), before);
+      await expect(p.control["session.recordTransition.v1"](same)).rejects.toMatchObject(refused("invalid_request"));
+      expect(await db.readRunState(p.context, runId)).toStrictEqual(beforeAll);
       await lab.handle(p.f).signal("session.runCommand.v1", { projectId, kind: "cancel", commandKey: cancel });
     }
     return receipt;
   };
-  assert.equal((await lab.run(p.f)).result.variant, "cancelled");
-  assert.deepEqual((await events(p)).slice(-3), ["stop_authorized", "run_cancelled", "interrupt_confirmed"]);
+  if ((await lab.run(p.f)).result.variant !== "cancelled") expect.unreachable();
+  expect((await events(p)).slice(-3)).toStrictEqual(["stop_authorized", "run_cancelled", "interrupt_confirmed"]);
 });
 
 // Why: a clean end has to take the gateway away from the sandbox, too.
@@ -778,21 +770,21 @@ test("the token of an ended run opens nothing, and no new one can be bound", asy
   const p = await project(database);
   const seen: unknown[] = [];
   const run = p.f.fakes["session.runTurn.v1"];
-  assert.ok(run);
+  if (!run) expect.unreachable();
   p.f.fakes["session.runTurn.v1"] = async (execution) => {
     const [token] = answer(p, "session.bindRunToken.v1");
-    assert.ok(token);
+    if (!token) expect.unreachable();
     seen.push(await db.checkRunTokenBinding(p.context, token));
     return run(execution);
   };
   await lab.run(p.f);
   const [token] = answer(p, "session.bindRunToken.v1");
-  assert.ok(token);
+  if (!token) expect.unreachable();
   seen.push(await db.checkRunTokenBinding(p.context, token));
-  assert.deepEqual(seen, ["bound", "attempt_superseded"]);
-  assert.equal(await database.store.lookupRunToken(token.tokenHash), undefined);
+  expect(seen).toStrictEqual(["bound", "attempt_superseded"]);
+  expect(await database.store.lookupRunToken(token.tokenHash)).toBe(undefined);
   const next = { ...token, tokenHash: `sha256:${"9".repeat(64)}` as const };
-  await assert.rejects(p.control["session.bindRunToken.v1"](next), refused("attempt_superseded"));
+  await expect(p.control["session.bindRunToken.v1"](next)).rejects.toMatchObject(refused("attempt_superseded"));
 });
 
 // Why: a crash can hit the attempt that took a finished turn over. The journal is still the first one's.
@@ -805,47 +797,54 @@ test("a finished turn outlives a second crash, and only its own attempt and seal
   await assemble(a);
   const request = await sealed(a);
   const { logicalTurn, batchId, journalRef, journalDigest } = request;
-  const original = p.host.journals.get(journalRef) ?? assert.fail();
+  const original = p.host.journals.get(journalRef) ?? expect.unreachable();
   const { execution } = JSON.parse(original);
 
   const b = await fence();
   const read = { projectId, runId, logicalTurn, originalAttemptId: a.attemptId, fence: b };
   const given = { batchId, turnContentDigest: execution.turnContentDigest };
   const superseded = { code: "attempt_superseded" };
-  assert.deepEqual(await db.readTurnOrigin(context, read), given);
-  await assert.rejects(db.readTurnOrigin(context, { ...read, fence: a }), superseded);
-  await assert.rejects(db.readTurnOrigin(context, { ...read, originalAttemptId: b.attemptId }), superseded);
+  expect(await db.readTurnOrigin(context, read)).toStrictEqual(given);
+  await expect(db.readTurnOrigin(context, { ...read, fence: a })).rejects.toMatchObject(superseded);
+  await expect(db.readTurnOrigin(context, { ...read, originalAttemptId: b.attemptId })).rejects.toMatchObject(
+    superseded,
+  );
 
   const take = { projectId, assignmentId };
   const adoption = { variant: "adopt_completed_journal", turn: logicalTurn, priorFence: a, journalDigest } as const;
   const native = { variant: "adopt_native_resume", turn: logicalTurn, priorFence: a } as const;
   const reserve = control["session.reserveTurn.v1"];
-  await assert.rejects(
-    reserve({ ...take, requestId: crypto.randomUUID(), fence: b, adoption: native }),
+  await expect(reserve({ ...take, requestId: crypto.randomUUID(), fence: b, adoption: native })).rejects.toThrow(
     /only from its completed journal/,
   );
-  assert.deepEqual(await reserve({ ...take, requestId: crypto.randomUUID(), fence: b, adoption }), logicalTurn);
+  expect(await reserve({ ...take, requestId: crypto.randomUUID(), fence: b, adoption })).toStrictEqual(logicalTurn);
   const c = await fence();
   // The second attempt only took the turn over. "Missing" would make the finished turn run again.
-  await assert.rejects(db.readTurnOrigin(context, { ...read, fence: c, originalAttemptId: b.attemptId }), superseded);
-  assert.deepEqual(await db.readTurnOrigin(context, { ...read, fence: c }), given);
+  await expect(db.readTurnOrigin(context, { ...read, fence: c, originalAttemptId: b.attemptId })).rejects.toMatchObject(
+    superseded,
+  );
+  expect(await db.readTurnOrigin(context, { ...read, fence: c })).toStrictEqual(given);
   const again = { ...adoption, priorFence: b };
-  assert.deepEqual(await reserve({ ...take, requestId: crypto.randomUUID(), fence: c, adoption: again }), logicalTurn);
+  expect(await reserve({ ...take, requestId: crypto.randomUUID(), fence: c, adoption: again })).toStrictEqual(
+    logicalTurn,
+  );
 
   // Another completion under the same journal name is not the one that was taken over.
   const prepare = control["session.prepareCommit.v1"];
   const other = p.host.seal(execution, { wipCommit: "c".repeat(40) }).record;
-  await assert.rejects(prepare({ ...request, fence: c, journalDigest: other.digest }), stale);
-  assert.deepEqual(await p.rows("select from public.change_summaries"), []);
+  await expect(prepare({ ...request, fence: c, journalDigest: other.digest })).rejects.toMatchObject(stale);
+  expect(await p.rows("select from public.change_summaries")).toStrictEqual([]);
 
   p.host.journals.set(journalRef, original);
-  p.host.summaries.set(journalRef, { ...(p.host.summaries.get(journalRef) ?? assert.fail()), headRevision: head });
+  p.host.summaries.set(journalRef, {
+    ...(p.host.summaries.get(journalRef) ?? expect.unreachable()),
+    headRevision: head,
+  });
   const command = await prepare({ ...request, fence: c });
   await control["session.commitTurn.v1"](command);
-  assert.deepEqual(
-    (await turnsOf(p)).map((row) => [row.seq, row.generation, row.checkpoint_id]),
-    [[1, 3, command.checkpointId]],
-  );
+  expect((await turnsOf(p)).map((row) => [row.seq, row.generation, row.checkpoint_id])).toStrictEqual([
+    [1, 3, command.checkpointId],
+  ]);
 });
 
 // Why: "never presented" lets a run start the turn again, so only a turn without a batch may give it.
@@ -858,7 +857,7 @@ test("only a turn that was never given to its attempt has no origin", async () =
   const requestId = crypto.randomUUID();
   const logicalTurn = await p.control["session.reserveTurn.v1"]({ requestId, projectId, assignmentId, fence: a });
   const read = { projectId, runId, logicalTurn, originalAttemptId: a.attemptId, fence: await fence() };
-  assert.equal(await db.readTurnOrigin(p.context, read), undefined);
+  expect(await db.readTurnOrigin(p.context, read)).toBe(undefined);
 });
 
 // Why: a run that ends with a result nobody stored would ship nothing, or something else.
@@ -866,18 +865,20 @@ test("a run completes only with the result of its own committed turn", async () 
   const p = await project(database);
   let checked = 0;
   const record = p.f.fakes["session.recordTransition.v1"];
-  assert.ok(record);
+  if (!record) expect.unreachable();
   p.f.fakes["session.recordTransition.v1"] = async (request) => {
     if (request.toState === "completed")
       for (const causeRef of ["invented", String((await turnsOf(p))[0]?.checkpoint_id)]) {
         const invented = { ...request, causeRef, effectSeq: 1000 };
-        await assert.rejects(p.control["session.recordTransition.v1"](invented), refused("invalid_request"));
+        await expect(p.control["session.recordTransition.v1"](invented)).rejects.toMatchObject(
+          refused("invalid_request"),
+        );
         checked++;
       }
     return record(request);
   };
-  assert.equal((await lab.run(p.f)).result.variant, "completed");
-  assert.equal(checked, 2);
+  if ((await lab.run(p.f)).result.variant !== "completed") expect.unreachable();
+  if (checked !== 2) expect.unreachable();
 });
 
 // Why: a commit under a lost seal, for another batch or with an open question would be believed for ever.
@@ -888,7 +889,7 @@ test("a journal that isn't the sealed one, or that asks something, is refused be
     const current = await fence();
     await assemble(current);
     const request = await sealed(current, asks === "message" ? { publicationSlot: 0 } : { turnOutcome: asks });
-    await assert.rejects(asking.control["session.prepareCommit.v1"](request), refused("invalid_request"));
+    await expect(asking.control["session.prepareCommit.v1"](request)).rejects.toMatchObject(refused("invalid_request"));
   }
   const p = await project(database);
   const { fence, assemble, sealed } = steps(p);
@@ -899,36 +900,36 @@ test("a journal that isn't the sealed one, or that asks something, is refused be
   const { journalRef } = request;
   const raw = p.host.journals.get(journalRef);
   const summary = p.host.summaries.get(journalRef);
-  assert.ok(raw && summary);
+  if (!(raw && summary)) expect.unreachable();
   const changed = raw.replace('"stopReason":"end"', '"stopReason":"max_steps"');
   const other = refused("IDEMPOTENCY_CONFLICT");
-  await assert.rejects(prepare({ ...request, batchId: "other" }), other);
-  await assert.rejects(prepare({ ...request, journalDigest: `sha256:${"0".repeat(64)}` }), other);
+  await expect(prepare({ ...request, batchId: "other" })).rejects.toMatchObject(other);
+  await expect(prepare({ ...request, journalDigest: `sha256:${"0".repeat(64)}` })).rejects.toMatchObject(other);
   p.host.journals.set(journalRef, changed);
-  await assert.rejects(prepare(request), other);
+  await expect(prepare(request)).rejects.toMatchObject(other);
   // A journal of this turn, properly sealed, but for a batch that was never bound.
   const { execution } = JSON.parse(raw);
   const unbound = p.host.seal({ ...execution, batchId: "other" }, { wipCommit: head }).record;
-  await assert.rejects(prepare({ ...request, batchId: "other", journalDigest: unbound.digest }), other);
+  await expect(prepare({ ...request, batchId: "other", journalDigest: unbound.digest })).rejects.toMatchObject(other);
   p.host.journals.set(journalRef, raw);
   p.host.summaries.set(journalRef, { ...summary, commitCount: 2 });
   const command = await prepare(request);
   const commit = p.control["session.commitTurn.v1"];
-  await assert.rejects(commit(command), other);
+  await expect(commit(command)).rejects.toMatchObject(other);
   p.host.summaries.set(journalRef, summary);
-  await assert.rejects(commit({ ...command, checkpointId: "other" }), other);
+  await expect(commit({ ...command, checkpointId: "other" })).rejects.toMatchObject(other);
   p.host.journals.set(journalRef, changed);
-  await assert.rejects(commit(command), other);
+  await expect(commit(command)).rejects.toMatchObject(other);
   // A valid journal of the same attempt and batch, but not the completion that was prepared.
   p.host.seal(execution, { turnOutcome: "continue", wipCommit: head });
-  await assert.rejects(commit(command), other);
+  await expect(commit(command)).rejects.toMatchObject(other);
   const [row] = await turnsOf(p);
-  assert.deepEqual([row?.reserved, row?.checkpoint_id], [true, null]);
-  assert.deepEqual(await p.rows("select from public.change_summaries"), []);
+  expect([row?.reserved, row?.checkpoint_id]).toStrictEqual([true, null]);
+  expect(await p.rows("select from public.change_summaries")).toStrictEqual([]);
 });
 
 // Why: two workers can hold the same commit after a timeout, and a new attempt can start in between.
-test("of two commits one is stored, and a new attempt lets a whole one through or none", async (t) => {
+test("of two commits one is stored, and a new attempt lets a whole one through or none", async () => {
   let onRead = () => {};
   const p: Project = await project(database, {
     files: {
@@ -949,7 +950,7 @@ test("of two commits one is stored, and a new attempt lets a whole one through o
   for (let i = 0; i < races; i++) {
     const same = await control["session.prepareCommit.v1"](await sealed(current));
     const both = await Promise.all([control["session.commitTurn.v1"](same), control["session.commitTurn.v1"](same)]);
-    assert.deepEqual(both[0], both[1]);
+    expect(both[0]).toStrictEqual(both[1]);
 
     const request = await sealed(current);
     const command = await control["session.prepareCommit.v1"](request);
@@ -962,7 +963,7 @@ test("of two commits one is stored, and a new attempt lets a whole one through o
     const replaced = early ?? (i === 1 ? committing : read.promise).then(fence);
     const [commit, next] = await Promise.allSettled([committing, replaced]);
     onRead = () => {};
-    assert.ok(next.status === "fulfilled");
+    if (!(next.status === "fulfilled")) expect.unreachable();
     const { logicalTurn, fence: priorFence, journalDigest } = request;
     if (commit.status === "rejected") {
       refused("attempt_superseded")(commit.reason);
@@ -974,20 +975,21 @@ test("of two commits one is stored, and a new attempt lets a whole one through o
         ...take,
         adoption: { ...adoption, journalDigest: `sha256:${"0".repeat(64)}` as const },
       };
-      await assert.rejects(control["session.reserveTurn.v1"](wrong), refused("invalid_request"));
-      assert.deepEqual(await control["session.reserveTurn.v1"](take), logicalTurn);
+      await expect(control["session.reserveTurn.v1"](wrong)).rejects.toMatchObject(refused("invalid_request"));
+      expect(await control["session.reserveTurn.v1"](take)).toStrictEqual(logicalTurn);
       const again = await control["session.prepareCommit.v1"]({ ...request, fence: next.value });
-      assert.equal(again.checkpointId, command.checkpointId);
+      expect(again.checkpointId).toBe(command.checkpointId);
       await control["session.commitTurn.v1"](again);
     } else kept.committed++;
     const { checkpointId } = command;
-    assert.equal((await control["session.readTurn.v1"]({ logicalTurn, checkpointId })).turnOutcome, "result");
+    if ((await control["session.readTurn.v1"]({ logicalTurn, checkpointId })).turnOutcome !== "result")
+      expect.unreachable();
     current = next.value;
     await assemble(current);
   }
   const stored = await turnsOf(p);
-  assert.equal(new Set(stored.map((row) => row.checkpoint_id)).size, races * 2);
-  assert.equal(stored.length, races * 2);
-  assert.ok(kept.committed && kept.superseded);
-  t.diagnostic(`committed ${kept.committed}, taken over ${kept.superseded}`);
+  expect(new Set(stored.map((row) => row.checkpoint_id)).size).toBe(races * 2);
+  expect(stored.length).toBe(races * 2);
+  if (!(kept.committed && kept.superseded)) expect.unreachable();
+  console.info(`committed ${kept.committed}, taken over ${kept.superseded}`);
 });

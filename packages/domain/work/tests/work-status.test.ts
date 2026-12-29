@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { validateWorkStatus } from "@acharapakha/factory-contracts";
 import { itemTransition, taskTransition } from "../src/index.ts";
 import { assignmentId, itemId, runId } from "./ids.ts";
@@ -14,10 +13,10 @@ test("work status round trips a running item waiting on another item", () => {
     { tag: "running", assignmentId: assignmentId("task-1"), runId: runId("run-1") },
     { type: "spawn_edge_taken", linkedItemId: itemId("other") },
   );
-  assert.ok(started.ok && waiting.ok);
+  if (!(started.ok && waiting.ok)) expect.unreachable();
   const item = started.value.state;
   const task = waiting.value.state;
-  assert.equal(task.tag, "waiting_linked_item");
+  if (task.tag !== "waiting_linked_item") expect.unreachable();
   const value = {
     projectId: "proj-1",
     itemId: item.itemId,
@@ -32,6 +31,6 @@ test("work status round trips a running item waiting on another item", () => {
     spend: { variant: "unknown" },
   };
   const decoded: unknown = JSON.parse(JSON.stringify(value));
-  assert.ok(validateWorkStatus(decoded));
-  assert.deepEqual(decoded, value);
+  if (!validateWorkStatus(decoded)) expect.unreachable();
+  expect<unknown>(decoded).toStrictEqual(value);
 });

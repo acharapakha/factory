@@ -3,12 +3,11 @@
 // each template (fixtures/envelopes), so the generated instances and the rules are checked as a feature
 // would use them. Templates have no fixtures of their own.
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { test } from "node:test";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "scripts", "cli.ts");
@@ -30,8 +29,8 @@ test("template instances pass their valid probes and reject each invalid probe b
     }
     for (const check of ["profile", "fixtures"]) {
       const r = spawnSync(process.execPath, [CLI, "check", "--only", check, "--root", dir], { encoding: "utf8" });
-      assert.equal(r.stdout, "", check);
-      assert.equal(r.status, 0, check);
+      expect(r.stdout, check).toBe("");
+      expect(r.status, check).toBe(0);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

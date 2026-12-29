@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import type { RunId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { contextActivities } from "@acharapakha/factory-features/context/activities";
@@ -108,8 +107,8 @@ const commit = "b".repeat(40);
 const refused = (code: string) => (error: unknown) =>
   error instanceof ApplicationFailure && error.nonRetryable === true && error.type === code;
 
-test("concurrent completions and replay keep one fact with only the item labels and no discarded commit", async (t) => {
-  const project = await openProject(t);
+test("concurrent completions and replay keep one fact with only the item labels and no discarded commit", async () => {
+  const project = await openProject();
   const { projectId, context } = project;
   const run = await startRun(project, "writer", { baseRevision: base });
   const { runId, assignmentId, itemId, fence } = run;
@@ -136,35 +135,37 @@ test("concurrent completions and replay keep one fact with only the item labels 
   );
   const call = contextActivities({ context, build: "worker" })["context.recordSummary.v1"];
   const request = { projectId, runId, outcome: { variant: "completed", runId, resultRef } } as const;
-  await assert.rejects(
-    call({ ...request, outcome: { ...request.outcome, resultRef: "unknown" } }),
+  await expect(call({ ...request, outcome: { ...request.outcome, resultRef: "unknown" } })).rejects.toMatchObject(
     refused("invalid_request"),
   );
   const [first, second] = await Promise.all([call(request), call(request)]);
   const summaryId = `outline-${digest(["run.outline", projectId, runId]).slice(7)}`;
-  assert.deepEqual(first, { summaryId });
-  assert.deepEqual(second, first);
-  await assert.rejects(
-    call({ ...request, outcome: { ...request.outcome, resultRef: "changed" } }),
+  expect(first).toStrictEqual({ summaryId });
+  expect(second).toStrictEqual(first);
+  await expect(call({ ...request, outcome: { ...request.outcome, resultRef: "changed" } })).rejects.toMatchObject(
     refused("IDEMPOTENCY_CONFLICT"),
   );
-  await assert.rejects(call({ ...request, outcome: { variant: "cancelled", runId } }), refused("IDEMPOTENCY_CONFLICT"));
-  assert.deepEqual(await contextActivities({ context, build: "another" })["context.recordSummary.v1"](request), first);
+  await expect(call({ ...request, outcome: { variant: "cancelled", runId } })).rejects.toMatchObject(
+    refused("IDEMPOTENCY_CONFLICT"),
+  );
+  expect(await contextActivities({ context, build: "another" })["context.recordSummary.v1"](request)).toStrictEqual(
+    first,
+  );
 
   const reader = await startRun(project, "next", { item: "writer" });
   const { entries } = await readRunEvidence(context, reader.fence, (value) => ({ value, labels: value.labels }));
-  assert.equal(entries.length, 1);
+  expect(entries.length).toBe(1);
   const [entry] = entries;
-  assert.equal(entry?.id, summaryId);
-  assert.deepEqual(entry?.producer, project.actor);
-  assert.equal(entry?.provenanceRef, summaryId);
-  assert.deepEqual(entry?.labels, {
+  expect(entry?.id).toBe(summaryId);
+  expect(entry?.producer).toStrictEqual(project.actor);
+  expect(entry?.provenanceRef).toBe(summaryId);
+  expect(entry?.labels).toStrictEqual({
     untrusted: false,
     uSources: [],
     sensitive: true,
     sSources: ["item"],
   });
-  assert.deepEqual(entry?.body, {
+  expect(entry?.body).toStrictEqual({
     variant: "fact",
     factType: "run.outline",
     subjectId: runId,
@@ -177,8 +178,8 @@ for (const [who, workspace] of [
   ["Writer", { writing: base }],
   ["Run", { baseRevision: base }],
 ] as const)
-  test(`a result with a stored head names the commit and calls a ${who} by its launch`, async (t) => {
-    const project = await openProject(t);
+  test(`a result with a stored head names the commit and calls a ${who} by its launch`, async () => {
+    const project = await openProject();
     const { projectId, context } = project;
     const run = await startRun(project, "build", workspace);
     const { runId } = run;
@@ -189,14 +190,13 @@ for (const [who, workspace] of [
     await move("completed", { type: "task_result_submitted" });
     const call = contextActivities({ context, build: "worker" })["context.recordSummary.v1"];
     await call({ projectId, runId, outcome: { variant: "completed", runId, resultRef } });
-    assert.equal(
-      (await readLedger(context, 0, 100)).at(-1)?.body.statement,
+    expect((await readLedger(context, 0, 100)).at(-1)?.body.statement).toBe(
       `${who} completed in 1 turn. Last recorded commit: ${commit}.`,
     );
   });
 
-test("a superseded run reports only the last committed workspace head", async (t) => {
-  const project = await openProject(t);
+test("a superseded run reports only the last committed workspace head", async () => {
+  const project = await openProject();
   const { projectId, context } = project;
   const call = contextActivities({ context, build: "worker" })["context.recordSummary.v1"];
   for (const reset of [false, true]) {
@@ -216,18 +216,16 @@ test("a superseded run reports only the last committed workspace head", async (t
     }
     await move("superseded", { type: "successor_started" });
     await fenceAttempt(context, { projectId, runId, variant: "successor", requestId: runId }, testRunRules);
-    await assert.rejects(
+    await expect(
       call({ projectId, runId, outcome: { variant: "superseded", runId, cause: "failover_decided" } }),
-      refused("invalid_request"),
-    );
+    ).rejects.toMatchObject(refused("invalid_request"));
     await call({
       projectId,
       runId,
       outcome: { variant: "superseded", runId, cause: "successor_started", successorRunId: aFence().runId },
     });
     const statement = (await readLedger(context, 0, 100)).at(-1)?.body.statement;
-    assert.equal(
-      statement,
+    expect(statement).toBe(
       reset
         ? "Run superseded in 2 turns. Reason: successor_started."
         : `Run superseded in 1 turn. Reason: successor_started. Last recorded commit: ${commit}.`,
@@ -235,8 +233,8 @@ test("a superseded run reports only the last committed workspace head", async (t
   }
 });
 
-test("a completed reviewer names the head under review without a verdict", async (t) => {
-  const project = await openProject(t);
+test("a completed reviewer names the head under review without a verdict", async () => {
+  const project = await openProject();
   const { projectId, context } = project;
   const head = "a".repeat(40);
   const run = await startRun(project, "review", { reviews: head });
@@ -250,12 +248,12 @@ test("a completed reviewer names the head under review without a verdict", async
   await call({ projectId, runId, outcome: { variant: "completed", runId, resultRef } });
   const reader = await startRun(project, "next", { item: "review" });
   const evidence = await readRunEvidence(context, reader.fence, (value) => ({ value, labels: value.labels }));
-  assert.equal(evidence.entries[0]?.body.statement, `Reviewer completed in 1 turn. Head under review: ${head}.`);
-  assert.ok(!("runs" in evidence));
+  expect(evidence.entries[0]?.body.statement).toBe(`Reviewer completed in 1 turn. Head under review: ${head}.`);
+  expect(!("runs" in evidence)).toBeTruthy();
 });
 
-test("a researcher is named by its launch", async (t) => {
-  const project = await openProject(t);
+test("a researcher is named by its launch", async () => {
+  const project = await openProject();
   const { projectId, context } = project;
   const run = await startRun(project, "research", { research: "brief", baseRevision: base });
   const { runId } = run;
@@ -267,11 +265,11 @@ test("a researcher is named by its launch", async (t) => {
   const call = contextActivities({ context, build: "worker" })["context.recordSummary.v1"];
   await call({ projectId, runId, outcome: { variant: "cancelled", runId } });
   const statement = (await readLedger(context, 0, 100)).at(-1)?.body.statement;
-  assert.equal(statement, "Researcher cancelled in 1 turn.");
+  expect(statement).toBe("Researcher cancelled in 1 turn.");
 });
 
-test("outlines reject contradictory causes and use the failure reason that storage can prove", async (t) => {
-  const project = await openProject(t);
+test("outlines reject contradictory causes and use the failure reason that storage can prove", async () => {
+  const project = await openProject();
   const { projectId, context } = project;
   const call = contextActivities({ context, build: "worker" })["context.recordSummary.v1"];
   const a = await startRun(project, "original");
@@ -286,26 +284,23 @@ test("outlines reject contradictory causes and use the failure reason that stora
     runId: b.runId,
     outcome: { variant: "failed", runId: b.runId, cause: "auth_isolation_unsupported" },
   } as const;
-  await assert.rejects(call(request), refused("invalid_request"));
+  await expect(call(request)).rejects.toMatchObject(refused("invalid_request"));
   // Control records a broader failure than the workflow returns.
   await second("failed", { type: "provision_failed" });
-  await assert.rejects(
+  await expect(
     call({ ...request, outcome: { ...request.outcome, cause: "recovery_exhausted" } }),
-    refused("invalid_request"),
-  );
+  ).rejects.toMatchObject(refused("invalid_request"));
   await call(request);
-  await assert.rejects(
-    call({ ...request, outcome: { ...request.outcome, cause: "provision_failed" } }),
+  await expect(call({ ...request, outcome: { ...request.outcome, cause: "provision_failed" } })).rejects.toMatchObject(
     refused("IDEMPOTENCY_CONFLICT"),
   );
-  await assert.rejects(
+  await expect(
     call({
       projectId,
       runId: a.runId,
       outcome: { variant: "superseded", runId: a.runId, cause: "successor_started", successorRunId: b.runId },
     }),
-    refused("invalid_request"),
-  );
+  ).rejects.toMatchObject(refused("invalid_request"));
   await call({
     projectId,
     runId: a.runId,
@@ -313,20 +308,20 @@ test("outlines reject contradictory causes and use the failure reason that stora
   });
   const reader = await startRun(project, "next", { item: "original" });
   const { entries } = await readRunEvidence(context, reader.fence, (value) => ({ value, labels: value.labels }));
-  assert.deepEqual(
-    entries.map((e) => e.body.statement),
-    ["Run failed in 0 turns. Reason: provision_failed.", "Run superseded in 0 turns. Reason: failover_decided."],
-  );
+  expect(entries.map((e) => e.body.statement)).toStrictEqual([
+    "Run failed in 0 turns. Reason: provision_failed.",
+    "Run superseded in 0 turns. Reason: failover_decided.",
+  ]);
 });
 
-test("a cancellation before the first attempt belongs only to its run", async (t) => {
-  const project = await openProject(t);
+test("a cancellation before the first attempt belongs only to its run", async () => {
+  const project = await openProject();
   const { projectId, context } = project;
   const { runId } = aFence();
   await moves(project, runId)("cancelled", { type: "run_cancelled" });
   const call = contextActivities({ context, build: "worker" })["context.recordSummary.v1"];
   const { summaryId } = await call({ projectId, runId, outcome: { variant: "cancelled", runId } });
-  assert.deepEqual(await readLedger(context, 1, 100), [
+  expect(await readLedger(context, 1, 100)).toStrictEqual([
     {
       position: 2,
       eventId: summaryId,

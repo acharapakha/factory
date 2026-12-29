@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { forReplay } from "@acharapakha/factory-testkit/replay";
 
 const inline = (map: object) =>
@@ -10,8 +9,8 @@ test("a bundle for replays keeps its code and has nothing to parse in its source
   // Bundled code can hold such a comment as text, and only the last one is the bundle's own.
   const source = `run();${inline({ mappings: "text" })}\nmore();`;
   const { code } = forReplay({ code: source + inline({ version: 3, sources: ["a.ts"], names: [], mappings: "AAAA" }) });
-  assert.ok(code.startsWith(`${source}\n//# sourceMappingURL=`));
+  expect(code.startsWith(`${source}\n//# sourceMappingURL=`)).toBeTruthy();
   const map = JSON.parse(Buffer.from(code.slice(code.lastIndexOf("base64,") + 7), "base64").toString());
-  assert.equal(map.mappings, "");
-  assert.throws(() => forReplay({ code: "run();" }), /no inline source map/);
+  expect(map.mappings).toBe("");
+  expect(() => forReplay({ code: "run();" })).toThrow(/no inline source map/);
 });

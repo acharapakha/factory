@@ -1,8 +1,12 @@
-import { mock } from "node:test";
+import { afterEach, mock } from "bun:test";
 import * as auth from "@acharapakha/factory-connectors/client-auth-file";
 import * as scan from "@acharapakha/factory-platform/scan";
 import * as storage from "@acharapakha/factory-platform-db";
 import { principal } from "../fixtures/client-sessions.ts";
+
+afterEach(() => {
+  mock.restore();
+});
 
 const projectId = "00000000-0000-4000-8000-000000000001";
 const caller = principal("owner");

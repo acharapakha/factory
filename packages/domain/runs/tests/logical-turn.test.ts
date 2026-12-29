@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   type AbandonReason,
   isCurrent,
@@ -23,7 +22,7 @@ test("a commit under the current fence commits the turn and stores its digest", 
     current: live,
     digest: digest("a"),
   });
-  assert.deepEqual(next.state, { tag: "committed", turn: T1, fence: F1, digest: digest("a") });
+  expect(next.state).toStrictEqual({ tag: "committed", turn: T1, fence: F1, digest: digest("a") });
 });
 
 // Why: a fence bump that won the lock must make the commit abort with attempt_superseded and leave the
@@ -39,8 +38,8 @@ test("a commit under a superseded or terminal fence leaves the turn reserved and
       current,
       digest: digest("a"),
     });
-    assert.deepEqual(next.state, reserved);
-    assert.deepEqual(next.effects, [{ type: "record_commit_refused", turn: T1, reason: "attempt_superseded" }]);
+    expect(next.state).toStrictEqual(reserved);
+    expect(next.effects).toStrictEqual([{ type: "record_commit_refused", turn: T1, reason: "attempt_superseded" }]);
   }
 });
 
@@ -49,12 +48,12 @@ test("a commit under a superseded or terminal fence leaves the turn reserved and
 test("an adopting attempt takes over the reserved turn", () => {
   const f2 = fence("r1", "att2", 2);
   const adopted = accept(logicalTurnTransition, reserved, { type: "adopt_native_resume", fence: f2 }).state;
-  assert.deepEqual(adopted, { tag: "reserved", turn: T1, fence: f2 });
+  expect(adopted).toStrictEqual({ tag: "reserved", turn: T1, fence: f2 });
   const current: RunFenceState = { tag: "live", fence: f2 };
   const stale = accept(logicalTurnTransition, adopted, { type: "commit", fence: F1, current, digest: digest("b") });
-  assert.equal(stale.state.tag, "reserved");
+  expect(stale.state.tag).toBe("reserved");
   const fresh = accept(logicalTurnTransition, adopted, { type: "commit", fence: f2, current, digest: digest("b") });
-  assert.equal(fresh.state.tag, "committed");
+  expect(fresh.state.tag).toBe("committed");
 });
 
 // Why: the row's fence names the reservation's generation too; after a bump the same run and attempt under the new
@@ -63,7 +62,7 @@ test("a commit under the current fence is refused when the reservation was made 
   const bumped = fence("r1", "att1", 2);
   const current: RunFenceState = { tag: "live", fence: bumped };
   const next = accept(logicalTurnTransition, reserved, { type: "commit", fence: bumped, current, digest: digest("e") });
-  assert.deepEqual(next.state, reserved);
+  expect(next.state).toStrictEqual(reserved);
 });
 
 // Why: every continuation that cannot keep the turn abandons it with its reason, so the next reservation
@@ -77,7 +76,7 @@ test("each abandoning continuation ends the turn abandoned with its reason", () 
   ];
   for (const reason of reasons) {
     const next: Accepted<LogicalTurnState> = accept(logicalTurnTransition, reserved, { type: reason });
-    assert.deepEqual(next.state, { tag: "abandoned", turn: T1, reason });
+    expect(next.state).toStrictEqual({ tag: "abandoned", turn: T1, reason });
   }
 });
 
@@ -97,16 +96,16 @@ test("logical_turn has no edge out of committed", () => {
   ];
   for (const event of events) {
     const result = logicalTurnTransition(committed, event);
-    assert.deepEqual(result, { ok: false, error: { rejected: "invalid_transition", state: committed, event } });
+    expect(result).toStrictEqual({ ok: false, error: { rejected: "invalid_transition", state: committed, event } });
   }
 });
 
 // Why: the fence check compares run, attempt and generation; a holder of any older value is superseded.
 test("isCurrent holds only for the same run, attempt and generation", () => {
-  assert.equal(isCurrent(F1, fence("r1", "att1", 1)), true);
-  assert.equal(isCurrent(F1, fence("r1", "att1", 2)), false);
-  assert.equal(isCurrent(F1, fence("r1", "att2", 1)), false);
-  assert.equal(isCurrent(F1, fence("r2", "att1", 1)), false);
+  expect(isCurrent(F1, fence("r1", "att1", 1))).toBe(true);
+  expect(isCurrent(F1, fence("r1", "att1", 2))).toBe(false);
+  expect(isCurrent(F1, fence("r1", "att2", 1))).toBe(false);
+  expect(isCurrent(F1, fence("r2", "att1", 1))).toBe(false);
 });
 
 // Why: every bump moves the generation on, a new attempt is recorded on the fence, and the successor
@@ -116,22 +115,22 @@ test("run_fence bumps the generation and ends terminal on a successor", () => {
     type: "fence_new_attempt",
     attemptId: fence("r1", "att2", 1).attemptId,
   });
-  assert.deepEqual(attempt.state, { tag: "live", fence: fence("r1", "att2", 2) });
-  assert.deepEqual(attempt.effects, [
+  expect(attempt.state).toStrictEqual({ tag: "live", fence: fence("r1", "att2", 2) });
+  expect(attempt.effects).toStrictEqual([
     { type: "record_fence_bump", fence: fence("r1", "att2", 2), reason: "new_attempt" },
   ]);
   const stopped = accept(runFenceTransition, attempt.state, { type: "fence_stop" });
-  assert.deepEqual(stopped.state, { tag: "live", fence: fence("r1", "att2", 3) });
+  expect(stopped.state).toStrictEqual({ tag: "live", fence: fence("r1", "att2", 3) });
   const ended = accept(runFenceTransition, stopped.state, { type: "successor_created" });
-  assert.deepEqual(ended.state, { tag: "terminal", fence: fence("r1", "att2", 4) });
-  assert.equal(runFenceTransition(ended.state, { type: "fence_stop" }).ok, false);
+  expect(ended.state).toStrictEqual({ tag: "terminal", fence: fence("r1", "att2", 4) });
+  expect(runFenceTransition(ended.state, { type: "fence_stop" }).ok).toBe(false);
 });
 
 // Why: a bumped generation does not make the same attempt a valid adopter of a reserved turn.
 for (const type of ["adopt_native_resume", "adopt_completed_journal"] as const) {
   test(`${type} refuses the same attempt even under a bumped fence`, () => {
     const event = { type, fence: fence("r1", "att1", 2) };
-    assert.deepEqual(logicalTurnTransition(reserved, event), {
+    expect(logicalTurnTransition(reserved, event)).toStrictEqual({
       ok: false,
       error: { rejected: "invalid_transition", state: reserved, event },
     });
@@ -141,7 +140,7 @@ for (const type of ["adopt_native_resume", "adopt_completed_journal"] as const) 
 // Why: transferring a reservation requires a different run, even if the current run starts a new attempt.
 test("native transfer refuses a new attempt of the same run", () => {
   const event: LogicalTurnEvent = { type: "transfer_to_successor_native", fence: fence("r1", "att2", 2) };
-  assert.deepEqual(logicalTurnTransition(reserved, event), {
+  expect(logicalTurnTransition(reserved, event)).toStrictEqual({
     ok: false,
     error: { rejected: "invalid_transition", state: reserved, event },
   });

@@ -1,5 +1,5 @@
+import { beforeEach } from "bun:test";
 import { writeSync } from "node:fs";
-import { beforeEach } from "node:test";
 import { inspect } from "node:util";
 import { DefaultLogger, Runtime } from "@temporalio/worker";
 

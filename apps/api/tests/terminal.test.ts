@@ -1,15 +1,14 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { type IncomingMessage, request } from "node:http";
-import { type TestContext, test } from "node:test";
 import { validateCommandId } from "@acharapakha/factory-contracts";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import "@acharapakha/factory-testkit/leftovers";
 
-async function open(t: TestContext, routes: string) {
+async function open(routes: string) {
   const child = spawn(
     process.execPath,
     [
@@ -37,12 +36,12 @@ async function open(t: TestContext, routes: string) {
     },
   );
   const closed = once(child, "close");
-  t.after(async () => {
+  onTestFinished(async () => {
     child.kill();
     await closed;
   });
   const [baseUrl]: unknown[] = await Promise.race([once(child, "message"), closed]);
-  assert.ok(typeof baseUrl === "string");
+  if (!(typeof baseUrl === "string")) expect.unreachable();
   return {
     baseUrl,
     async proofs() {
@@ -55,14 +54,18 @@ async function open(t: TestContext, routes: string) {
 }
 
 // Discovery names bound operations and filters projects using the authenticated principal on each read.
-test("capabilities describe registration and hide inaccessible projects", async (t) => {
-  const { baseUrl } = await open(t, '["GetWorkStatus", capture], ["GetMachineCommand", capture]');
+test("capabilities describe registration and hide inaccessible projects", async () => {
+  const { baseUrl } = await open('["GetWorkStatus", capture], ["GetMachineCommand", capture]');
   const client = (token: string, projectId = "proj-1") => createClient({ baseUrl, token, projectId });
   const alice = client("synthetic-alice");
-  assert.deepEqual((await alice.getCapabilities()).authorizedChoices, ["proj-1"]);
-  assert.deepEqual((await alice.getCapabilities()).operations, ["GetCapabilities", "GetMachineCommand", "GetVersions"]);
-  assert.deepEqual((await alice.getProjectCapabilities()).operations, ["GetProjectCapabilities", "GetWorkStatus"]);
-  assert.deepEqual((await client("synthetic-bob").getCapabilities()).authorizedChoices, []);
+  expect<unknown>((await alice.getCapabilities()).authorizedChoices).toStrictEqual(["proj-1"]);
+  expect((await alice.getCapabilities()).operations).toStrictEqual([
+    "GetCapabilities",
+    "GetMachineCommand",
+    "GetVersions",
+  ]);
+  expect((await alice.getProjectCapabilities()).operations).toStrictEqual(["GetProjectCapabilities", "GetWorkStatus"]);
+  expect((await client("synthetic-bob").getCapabilities()).authorizedChoices).toStrictEqual([]);
   const problems = [];
   for (const [token, path] of [
     ["synthetic-bob", "proj-1/capabilities"],
@@ -73,39 +76,39 @@ test("capabilities describe registration and hide inaccessible projects", async 
     const response = await fetch(`${baseUrl}/v1/projects/${path}`, {
       headers: { authorization: `Bearer ${token}` },
     });
-    assert.equal(response.status, 404);
-    assert.equal(response.headers.get("cache-control"), "no-store");
+    if (response.status !== 404) expect.unreachable();
+    expect(response.headers.get("cache-control")).toBe("no-store");
     const value: unknown = await response.json();
-    assert.ok(typeof value === "object" && value !== null && "correlationId" in value && "code" in value);
+    if (!(typeof value === "object" && value !== null && "correlationId" in value && "code" in value))
+      expect.unreachable();
     const { correlationId, ...problem } = value;
-    assert.equal(typeof correlationId, "string");
+    if (typeof correlationId !== "string") expect.unreachable();
     problems.push(problem);
   }
-  assert.equal(problems[0]?.code, "access_denied");
-  for (const problem of problems.slice(1)) assert.deepEqual(problem, problems[0]);
+  if (problems[0]?.code !== "access_denied") expect.unreachable();
+  for (const problem of problems.slice(1)) expect(problem).toStrictEqual(problems[0]);
 });
 
 // A caller can bypass discovery and post directly. Refuse before reaching the write handler.
-test("an archived admission gate answers a direct command with access denied", async (t) => {
-  const { baseUrl, proofs } = await open(t, '["DrainAdmission", capture]');
+test("an archived admission gate answers a direct command with access denied", async () => {
+  const { baseUrl, proofs } = await open('["DrainAdmission", capture]');
   const client = createClient({ baseUrl, token: "synthetic-alice", projectId: "history" });
   const commandId = "drain";
-  assert.ok(validateCommandId(commandId));
-  await assert.rejects(
+  if (!validateCommandId(commandId)) expect.unreachable();
+  await expect(
     client.drainAdmission({
       commandId,
       schemaId: "urn:factory:intake:DrainAdmission:1",
       payload: { draining: true },
     }),
-    (error) => error instanceof ApiError && error.problem.code === "access_denied",
-  );
-  assert.deepEqual(await proofs(), []);
+  ).rejects.toThrow(expect.toSatisfy((error) => error instanceof ApiError && error.problem.code === "access_denied"));
+  expect(await proofs()).toStrictEqual([]);
 });
 
 // Use raw header lines so Node cannot coalesce duplicates before the request reaches the server.
-test("only a single full proof on a step-up operation reaches its handler", async (t) => {
+test("only a single full proof on a step-up operation reaches its handler", async () => {
   const path = "/v1/projects/proj-1/approvals/appr-1";
-  const { baseUrl, proofs } = await open(t, '["SubmitApprovalDecision", capture], ["GetApproval", capture]');
+  const { baseUrl, proofs } = await open('["SubmitApprovalDecision", capture], ["GetApproval", capture]');
   const approval = JSON.stringify({
     commandId: "cmd-1",
     schemaId: "urn:factory:security:SubmitApprovalDecision:1",
@@ -129,33 +132,32 @@ test("only a single full proof on a step-up operation reaches its handler", asyn
     const [response] = (await once(call, "response")) as [IncomingMessage];
     let output = "";
     for await (const chunk of response) output += String(chunk);
-    assert.doesNotMatch(output, /proof-canary|challenge-1/);
+    expect(output).not.toMatch(/proof-canary|challenge-1/);
     return response.statusCode;
   }
   const denial = approval.replace('"approve"', '"deny","note":"no"');
-  assert.equal(await send([...challenge, ...proof], true, denial), 400);
-  assert.equal(await send([], true, denial), 202);
-  assert.equal(await send([]), 202);
-  assert.equal(await send([...challenge, ...proof]), 202);
+  expect(await send([...challenge, ...proof], true, denial)).toBe(400);
+  expect(await send([], true, denial)).toBe(202);
+  expect(await send([])).toBe(202);
+  expect(await send([...challenge, ...proof])).toBe(202);
   for (const headers of [
     challenge,
     proof,
     [...challenge, ...challenge, ...proof],
     [...challenge, ...proof, ...proof],
   ]) {
-    assert.equal(await send(headers), 400);
+    expect(await send(headers)).toBe(400);
   }
-  assert.equal(await send([...challenge, ...proof], false), 400);
-  assert.deepEqual(await proofs(), [null, null, { challengeId: "challenge-1", proof: "proof-canary" }]);
+  expect(await send([...challenge, ...proof], false)).toBe(400);
+  expect(await proofs()).toStrictEqual([null, null, { challengeId: "challenge-1", proof: "proof-canary" }]);
 });
 
-test("step-up header policy matches the generated catalogue for every command", async (t) => {
+test("step-up header policy matches the generated catalogue for every command", async () => {
   const catalogue = JSON.parse(
     readFileSync(new URL("../../../packages/contracts/documents/catalogue.json", import.meta.url), "utf8"),
   ) as { operations: { operationId: string; stepUp?: "optional" | "required" }[] };
   const commandRoutes = operations.filter(({ input }) => input?.kind === "command");
   const { baseUrl } = await open(
-    t,
     commandRoutes.map(({ operationId }) => `[${JSON.stringify(operationId)}, capture]`).join(", "),
   );
   const observed = new Map<string, "optional" | "required">();
@@ -181,7 +183,7 @@ test("step-up header policy matches the generated catalogue for every command", 
       call.flushHeaders();
       const [response] = (await once(call, "response")) as [IncomingMessage];
       response.resume();
-      assert.equal(response.statusCode, 400, operationId);
+      expect(response.statusCode, operationId).toBe(400);
       return continued;
     }
     const plain = await acceptsHeaders({});
@@ -189,11 +191,10 @@ test("step-up header policy matches the generated catalogue for every command", 
       "Factory-Challenge-Id": "challenge-1",
       "Factory-Step-Up": "proof-canary",
     });
-    assert.ok(plain || withProof, operationId);
+    if (!(plain || withProof)) expect.unreachable(operationId);
     if (withProof) observed.set(operationId, plain ? "optional" : "required");
   }
-  assert.deepEqual(
-    observed,
+  expect(observed).toStrictEqual(
     new Map(catalogue.operations.flatMap(({ operationId, stepUp }) => (stepUp ? [[operationId, stepUp]] : []))),
   );
 });

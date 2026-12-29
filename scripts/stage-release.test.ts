@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -14,13 +14,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { readBuild } from "../deploy/local/build.ts";
 import { stageRelease } from "./stage-release.ts";
 
-function fixture(t: TestContext) {
+function fixture() {
   const root = mkdtempSync(join(tmpdir(), "stage-release-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const checkout = join(root, "checkout");
   const release = join(root, "release");
   mkdirSync(checkout);
@@ -40,27 +39,27 @@ function fixture(t: TestContext) {
   return { checkout, release, git };
 }
 
-test("stages the commit and records the installed release", async (t) => {
-  const { checkout, release, git } = fixture(t);
+test("stages the commit and records the installed release", async () => {
+  const { checkout, release, git } = fixture();
   const commit = git("rev-parse", "HEAD");
 
   stageRelease(release, {
     checkout,
     install(folder) {
-      assert.equal(folder, release);
-      assert.deepEqual(readdirSync(folder), ["tracked.txt"]);
-      assert.equal(readFileSync(join(folder, "tracked.txt"), "utf8"), "committed\n");
+      expect(folder).toBe(release);
+      expect(readdirSync(folder)).toStrictEqual(["tracked.txt"]);
+      expect(readFileSync(join(folder, "tracked.txt"), "utf8")).toBe("committed\n");
       mkdirSync(join(folder, "node_modules"));
       writeFileSync(join(folder, "node_modules", "installed"), "");
     },
   });
 
-  assert.deepEqual(readdirSync(release).sort(), ["build.json", "node_modules", "tracked.txt"]);
-  assert.deepEqual(await readBuild(process.env, release), { commit, build: commit.slice(0, 12) });
+  expect(readdirSync(release).sort()).toStrictEqual(["build.json", "node_modules", "tracked.txt"]);
+  expect(await readBuild(process.env, release)).toStrictEqual({ commit, build: commit.slice(0, 12) });
 });
 
-test("exports committed files verbatim despite archive and conversion attributes", (t) => {
-  const { checkout, release, git } = fixture(t);
+test("exports committed files verbatim despite archive and conversion attributes", () => {
+  const { checkout, release, git } = fixture();
   writeFileSync(join(checkout, ".gitattributes"), "tracked.txt export-subst eol=crlf\n.gitattributes export-ignore\n");
   writeFileSync(join(checkout, "tracked.txt"), "$Format:%H$\n");
   chmodSync(join(checkout, "tracked.txt"), 0o755);
@@ -70,44 +69,44 @@ test("exports committed files verbatim despite archive and conversion attributes
 
   stageRelease(release, { checkout, install: () => {} });
 
-  assert.deepEqual(readdirSync(release).sort(), [".gitattributes", "build.json", "tracked-link", "tracked.txt"]);
-  assert.equal(readFileSync(join(release, "tracked.txt"), "utf8"), "$Format:%H$\n");
-  assert.ok(statSync(join(release, "tracked.txt")).mode & 0o100);
-  assert.equal(readlinkSync(join(release, "tracked-link")), "tracked.txt");
+  expect(readdirSync(release).sort()).toStrictEqual([".gitattributes", "build.json", "tracked-link", "tracked.txt"]);
+  expect(readFileSync(join(release, "tracked.txt"), "utf8")).toBe("$Format:%H$\n");
+  expect(statSync(join(release, "tracked.txt")).mode & 0o100).toBeTruthy();
+  expect(readlinkSync(join(release, "tracked-link"))).toBe("tracked.txt");
 });
 
-test("refuses a destination with content", (t) => {
-  const { checkout, release } = fixture(t);
+test("refuses a destination with content", () => {
+  const { checkout, release } = fixture();
   const existing = join(release, ".keep");
   writeFileSync(existing, "keep\n");
-  assert.throws(() => stageRelease(release, { checkout, install: () => assert.fail("installed") }), /not empty/i);
-  assert.deepEqual(readdirSync(release), [".keep"]);
-  assert.equal(readFileSync(existing, "utf8"), "keep\n");
-});
-
-test("refuses both unstaged and staged changes", (t) => {
-  const { checkout, release, git } = fixture(t);
-  const options = { checkout, install: () => assert.fail("installed") };
-  writeFileSync(join(checkout, "tracked.txt"), "changed\n");
-  assert.throws(() => stageRelease(release, options), /uncommitted changes/i);
-  git("add", "tracked.txt");
-  assert.equal(git("diff", "--name-only"), "");
-  assert.equal(git("diff", "--cached", "--name-only"), "tracked.txt");
-  assert.throws(() => stageRelease(release, options), /uncommitted changes/i);
-  assert.deepEqual(readdirSync(release), []);
-});
-
-test("leaves the release without a manifest when installation fails", (t) => {
-  const { checkout, release } = fixture(t);
-  assert.throws(
-    () =>
-      stageRelease(release, {
-        checkout,
-        install: () => {
-          throw new Error("Install failed");
-        },
-      }),
-    /Install failed/,
+  expect(() => stageRelease(release, { checkout, install: () => expect.unreachable("installed") })).toThrow(
+    /not empty/i,
   );
-  assert.deepEqual(readdirSync(release), ["tracked.txt"]);
+  expect(readdirSync(release)).toStrictEqual([".keep"]);
+  expect(readFileSync(existing, "utf8")).toBe("keep\n");
+});
+
+test("refuses both unstaged and staged changes", () => {
+  const { checkout, release, git } = fixture();
+  const options = { checkout, install: () => expect.unreachable("installed") };
+  writeFileSync(join(checkout, "tracked.txt"), "changed\n");
+  expect(() => stageRelease(release, options)).toThrow(/uncommitted changes/i);
+  git("add", "tracked.txt");
+  expect(git("diff", "--name-only")).toBe("");
+  expect(git("diff", "--cached", "--name-only")).toBe("tracked.txt");
+  expect(() => stageRelease(release, options)).toThrow(/uncommitted changes/i);
+  expect(readdirSync(release)).toStrictEqual([]);
+});
+
+test("leaves the release without a manifest when installation fails", () => {
+  const { checkout, release } = fixture();
+  expect(() =>
+    stageRelease(release, {
+      checkout,
+      install: () => {
+        throw new Error("Install failed");
+      },
+    }),
+  ).toThrow(/Install failed/);
+  expect(readdirSync(release)).toStrictEqual(["tracked.txt"]);
 });

@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished } from "bun:test";
 import { readFileSync } from "node:fs";
-import type { TestContext } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { RunCommandSignal, TurnExecution } from "@acharapakha/factory-contracts";
@@ -65,14 +64,14 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
       compatibilityEvidenceRef: "compat",
     },
   };
-  assert.ok(wire.validateRunStart(start));
+  if (!wire.validateRunStart(start)) expect.unreachable();
   const snapshot: unknown = JSON.parse(
     readFileSync(
       new URL("../../../contracts/fixtures/valid/settings/SettingsSnapshotResult/machine.json", import.meta.url),
       "utf8",
     ),
   ).value;
-  assert.ok(wire.validateSettingsSnapshotResult(snapshot));
+  if (!wire.validateSettingsSnapshotResult(snapshot)) expect.unreachable();
   for (const ref of [snapshot.snapshotRef, ...snapshot.layerRevisionRefs]) ref.projectId = start.projectId;
   snapshot.effectiveScope.projectId = start.projectId;
   snapshot.effectiveScope.machineId = "host";
@@ -100,7 +99,8 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
     "checkIn.assess.v1": async () => "continue",
     "settings.snapshot.v1": async () => snapshot,
     "releases.resolveRuntime.v1": async ({ trigger }) => {
-      assert.ok(trigger.variant === "provision_session" && trigger.assignmentId === start.assignmentId);
+      if (!(trigger.variant === "provision_session" && trigger.assignmentId === start.assignmentId))
+        expect.unreachable();
       selectedFor = trigger.sessionId;
       return {
         variant: "resolved",
@@ -112,7 +112,7 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
     },
     "session.fenceAttempt.v1": async (i) => {
       const attemptId = i.variant === "new_attempt" ? i.attemptId : last?.attemptId;
-      assert.ok(attemptId);
+      if (!attemptId) expect.unreachable();
       last = { runId: i.runId, attemptId, generation: ++generation };
       live = i.variant === "new_attempt";
       return last;
@@ -163,9 +163,9 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
       runtimeManifestRef,
       selectionRevision,
     }) => {
-      assert.equal(runtimeManifestRef, "resolved");
-      assert.equal(selectionRevision, 2);
-      assert.equal(sessionId, selectedFor, "the runtime was selected for another session");
+      if (runtimeManifestRef !== "resolved") expect.unreachable();
+      if (selectionRevision !== 2) expect.unreachable();
+      expect<unknown>(sessionId, "the runtime was selected for another session").toBe(selectedFor);
       return {
         projectId,
         assignmentId,
@@ -194,7 +194,7 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
     "session.reserveTurn.v1": async ({ projectId, assignmentId, adoption }) => {
       if (adoption) return adoption.turn;
       const turn = { projectId, assignmentId, logicalTurnSeq: ++seq };
-      assert.ok(wire.validateLogicalTurn(turn));
+      if (!wire.validateLogicalTurn(turn)) expect.unreachable();
       return turn;
     },
     "messaging.scanMailbox.v1": async () => ({
@@ -262,7 +262,7 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
       }
     },
     "session.abandonTurn.v1": async (i) => {
-      assert.equal(committing, false);
+      if (committing !== false) expect.unreachable();
       abandonments.push(i);
       return { variant: "abandoned", logicalTurn: i.logicalTurn, event: i.event };
     },
@@ -418,7 +418,7 @@ export class Lab {
               history.events?.at(-1)?.workflowExecutionContinuedAsNewEventAttributes?.newExecutionRunId ?? undefined;
           }
         }
-        assert.ok(wire.validateRunOutcome(result));
+        if (!wire.validateRunOutcome(result)) expect.unreachable();
         return { result, histories };
       });
     } finally {
@@ -431,10 +431,10 @@ export class Lab {
 export const lab = new Lab();
 
 /** For a run that continues as new: the test server can stop skipping time after that. */
-export async function ownLab(t: TestContext) {
+export async function ownLab() {
   const own = new Lab();
   await own.open();
-  t.after(() => own.env.teardown());
+  onTestFinished(() => own.env.teardown());
   return own;
 }
 
@@ -448,7 +448,7 @@ export const summarySchedules = ({ events }: History) =>
   );
 
 export async function assertNoSummary(f: Fixture) {
-  assert.equal(summarySchedules(await lab.handle(f).fetchHistory()).length, 0);
+  if (summarySchedules(await lab.handle(f).fetchHistory()).length !== 0) expect.unreachable();
 }
 
 export function command(f: Fixture, kind: RunCommandSignal["kind"]) {
@@ -528,7 +528,7 @@ export function loseTurn(
     });
   };
   f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => {
-    assert.ok(lost);
+    if (!lost) expect.unreachable();
     if (sealed === undefined) return { variant: "missing", projectId, runId, logicalTurn };
     const result = completion(lost);
     return {
@@ -566,14 +566,14 @@ export function endTurnByStop(f: Fixture, begun: () => Promise<void>, loss = "st
     throw ApplicationFailure.nonRetryable("the turn was stopped", "CANCELLED");
   };
   const teardown = f.fakes["session.teardown.v1"];
-  assert.ok(teardown);
+  if (!teardown) expect.unreachable();
   f.fakes["session.teardown.v1"] = async (i) => {
     ended.resolve();
     return teardown(i);
   };
   f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => {
     const [first] = f.executions;
-    assert.ok(first);
+    if (!first) expect.unreachable();
     ended.resolve();
     const { journalRef: journalId, journalDigest: digest } = completion(first);
     const { fence, batchId } = first;
@@ -604,14 +604,14 @@ export function winner(f: Fixture, outcome: "continue" | "approval_requested" | 
 
 export function denyFirst(f: Fixture) {
   const present = f.fakes["messaging.present.v1"];
-  assert.ok(present);
+  if (!present) expect.unreachable();
   f.fakes["messaging.present.v1"] = async (i) =>
     i.logicalTurn.logicalTurnSeq === 1 ? { variant: "nothing_presented", batchId: i.batchId, refused: [] } : present(i);
 }
 
 export function nonNative(f: Fixture) {
   const provision = f.fakes["session.provision.v1"];
-  assert.ok(provision);
+  if (!provision) expect.unreachable();
   f.fakes["session.provision.v1"] = async (i) => ({ ...(await provision(i)), nativeResume: false });
 }
 
@@ -633,9 +633,9 @@ export function cutOff(
   };
   f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn, originalAttemptId, fence }) => {
     const [cut] = f.executions;
-    assert.ok(cut);
+    if (!cut) expect.unreachable();
     asked.push(f.abandonments.length ? "after the turn was given up" : "while control answers for it");
-    assert.deepEqual([originalAttemptId, fence], [cut.fence.attemptId, cut.fence]);
+    expect([originalAttemptId, fence]).toStrictEqual([cut.fence.attemptId, cut.fence]);
     read.resolve();
     if (journal === "unreadable") throw ApplicationFailure.nonRetryable("unreadable", "journal_unavailable");
     if (journal === "missing") return { variant: "missing", projectId, runId, logicalTurn };
@@ -664,7 +664,7 @@ export function fencesOf(f: Fixture) {
   const stored: string[] = [];
   const fence = f.fakes["session.fenceAttempt.v1"];
   f.fakes["session.fenceAttempt.v1"] = async (i) => {
-    assert.ok(fence);
+    if (!fence) expect.unreachable();
     const next = await fence(i);
     stored.push(i.variant);
     return next;
@@ -709,23 +709,25 @@ export async function received(inbox: Awaited<ReturnType<typeof parent>>) {
 /** How a run ended whose lost turn left no journal, so that it can't show that work may go on without it. */
 export async function unproven(f: Fixture, during?: () => Promise<void>): Promise<unknown> {
   let details: unknown[] = [];
-  await assert.rejects(lab.run(f, during), (error) => {
-    for (let e = error; e instanceof Error; e = e.cause)
-      if (e instanceof ApplicationFailure && e.type === "run_end_unproven") details = e.details ?? [];
-    return details.length === 1;
-  });
+  await expect(lab.run(f, during)).rejects.toThrow(
+    expect.toSatisfy((error) => {
+      for (let e = error; e instanceof Error; e = e.cause)
+        if (e instanceof ApplicationFailure && e.type === "run_end_unproven") details = e.details ?? [];
+      return details.length === 1;
+    }),
+  );
   return details[0];
 }
 
 export function endedWith(type: string, message: RegExp, nonRetryable?: true) {
   return (error: unknown) => {
-    assert.ok(error instanceof Error && error.name === "WorkflowFailedError", String(error));
+    if (!(error instanceof Error && error.name === "WorkflowFailedError")) expect.unreachable(String(error));
     let cause: unknown = error;
     while (cause instanceof Error && cause.cause) cause = cause.cause;
-    assert.ok(cause instanceof ApplicationFailure, String(cause));
-    assert.equal(cause.type, type);
-    assert.match(cause.message, message);
-    if (nonRetryable) assert.equal(cause.nonRetryable, true);
+    if (!(cause instanceof ApplicationFailure)) expect.unreachable(String(cause));
+    if (cause.type !== type) expect.unreachable();
+    expect(cause.message).toMatch(message);
+    if (nonRetryable) if (cause.nonRetryable !== true) expect.unreachable();
     return true;
   };
 }

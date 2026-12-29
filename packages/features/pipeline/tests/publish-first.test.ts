@@ -1,7 +1,6 @@
 // A change that gets its pull request before anybody decides about the merge. In a process of its own for the
 // reason that ship-stage.test.ts gives.
-import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { BaseJoinRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approve, restless } from "./code-host.ts";
@@ -33,10 +32,10 @@ function publishing(ci: "green" | "red" = "green") {
 
 describe("a change that is published first", () => {
   let lab: Lab;
-  before(async () => {
+  beforeAll(async () => {
     lab = await Lab.open();
   });
-  after(() => lab.env.teardown());
+  afterAll(() => lab.env.teardown());
 
   const { entry, stagePlans } = shippedType("ticket-first");
   const given = { stagePlans, workDefinition: entry.definition };
@@ -46,25 +45,25 @@ describe("a change that is published first", () => {
   test("the pull request is open before the merge asks for its own approval and turn", async () => {
     const { host, fakes } = publishing();
     await lab.item(given, fakes, async (item) => {
-      const before = turns(item);
+      const beforeAll = turns(item);
       await approve(item, "publish-1");
       await item.until("asked for the merge", (s) => s.approval?.approvalId === "publish-1-next");
-      assert.deepEqual(host.sent, ["publish-1 push", "publish-1 pr"]);
+      expect(host.sent).toStrictEqual(["publish-1 push", "publish-1 pr"]);
       const published = turns(item);
       // Storage isn't asked again about an approval that did its work, or a long wait would fill the history.
       const asked = () =>
         (item.inputs("approval.readAnswer.v1") as { approvalId: string }[]).filter((i) => i.approvalId === "publish-1");
       const answered = asked().length;
       await item.sleep("2 days");
-      assert.equal(asked().length, answered);
+      if (asked().length !== answered) expect.unreachable();
       await approve(item, "publish-1-next");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(host.sent, ["publish-1 push", "publish-1 pr", "op-key-1 merge"]);
-      assert.equal(item.inputs("gate.outsideReview.v1").length, 0);
-      assert.equal(item.inputs("pipeline.startWait.v1").length, 0);
-      assert.equal(item.inputs("gate.verifyMain.v1").length, 1);
-      assert.equal(turns(item) - published, 1);
-      assert.ok(published - before <= 1, "only the agent's turn");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(host.sent).toStrictEqual(["publish-1 push", "publish-1 pr", "op-key-1 merge"]);
+      if (item.inputs("gate.outsideReview.v1").length !== 0) expect.unreachable();
+      if (item.inputs("pipeline.startWait.v1").length !== 0) expect.unreachable();
+      if (item.inputs("gate.verifyMain.v1").length !== 1) expect.unreachable();
+      if (turns(item) - published !== 1) expect.unreachable();
+      if (!(published - beforeAll <= 1)) expect.unreachable("only the agent's turn");
     });
   });
 
@@ -73,7 +72,7 @@ describe("a change that is published first", () => {
   test("a busy host and a pause during the planning only delay the publication and the merge", async () => {
     const { host, fakes } = publishing();
     const { "gate.planPublication.v1": publication, "gate.planShip.v1": merge } = fakes;
-    assert.ok(publication && merge);
+    if (!(publication && merge)) expect.unreachable();
     let asked = 0;
     let paused = false;
     let item: Item | undefined;
@@ -89,7 +88,7 @@ describe("a change that is published first", () => {
         return publication(request);
       },
       "gate.planShip.v1": async (request) => {
-        assert.ok(!paused, "nothing is planned for a paused item");
+        if (paused) expect.unreachable("nothing is planned for a paused item");
         return merge(request);
       },
     };
@@ -103,8 +102,8 @@ describe("a change that is published first", () => {
       paused = false;
       await given.command({ variant: "resume" });
       await approve(given, "publish-1-next");
-      assert.equal((await given.result()).item.tag, "closed");
-      assert.deepEqual(host.sent, ["publish-1 push", "publish-1 pr", "op-key-1 merge"]);
+      if ((await given.result()).item.tag !== "closed") expect.unreachable();
+      expect(host.sent).toStrictEqual(["publish-1 push", "publish-1 pr", "op-key-1 merge"]);
     });
   });
 
@@ -113,7 +112,7 @@ describe("a change that is published first", () => {
     test(`a base that moved ${waits ? "during the wait for checks" : "before the merge"} publishes the joined change`, async () => {
       const { host, fakes } = publishing();
       const dispatch = fakes["effect.dispatch.v1"];
-      assert.ok(dispatch);
+      if (!dispatch) expect.unreachable();
       let asked = 0;
       const moved: Fakes = {
         ...fakes,
@@ -130,16 +129,13 @@ describe("a change that is published first", () => {
           await approve(item, `publish-1${"-next".repeat(n)}`);
           if (waits && n % 2 && n < 5) await item.sleep("2 minutes");
         }
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
         const joins = item.inputs("gate.joinBase.v1") as BaseJoinRequest[];
-        assert.deepEqual(
-          joins.map(({ number, pushed }) => [number, pushed]),
-          [
-            [1, undefined],
-            [2, undefined],
-          ],
-        );
-        assert.deepEqual(host.sent, [
+        expect(joins.map(({ number, pushed }) => [number, pushed])).toStrictEqual([
+          [1, undefined],
+          [2, undefined],
+        ]);
+        expect(host.sent).toStrictEqual([
           ...["1", "1.2", "1.3"].flatMap((head) => [`publish-${head} push`, `publish-${head} pr`]),
           "op-key-1.3 merge",
         ]);
@@ -161,8 +157,8 @@ describe("a change that is published first", () => {
     };
     await lab.item(given, returning, async (item) => {
       for (let n = 0; n < 4; n += 1) await approve(item, `publish-1${"-next".repeat(n)}`);
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(host.sent, [
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(host.sent).toStrictEqual([
         "publish-1 push",
         "publish-1 pr",
         "publish-2 push",

@@ -3,8 +3,7 @@
 // agreement on every view, multi-step owner protection, racing corrections, actor/instance
 // matching, follow-up kind/scope citation validation, error paths, and facts.
 
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   type Citation,
   checkRules,
@@ -172,14 +171,12 @@ const standings: readonly EntryStanding[] = [
 // changing its effect alone would contradict the standing or the aggregate dispute flag.
 function assertContradictions(page: EvidenceView, label: string): void {
   const result = validateToolOutput("evidence_read", page, { projectId: PROJECT_ID });
-  assert.ok(result.ok, `${label}: ${JSON.stringify(result)}`);
+  if (!result.ok) expect.unreachable(`${label}: ${JSON.stringify(result)}`);
   for (const [index, view] of page.entries.entries()) {
     function refuse(changed: LedgerEntryView, field: string): void {
       const entries = page.entries.with(index, changed);
-      assert.ok(
-        checkRules({ ...page, entries }, { projectId: PROJECT_ID }).some((v) => v.rule === "entry-standing"),
-        `${label}: ${changed.ref.id} accepted ${field}`,
-      );
+      if (!checkRules({ ...page, entries }, { projectId: PROJECT_ID }).some((v) => v.rule === "entry-standing"))
+        expect.unreachable(`${label}: ${changed.ref.id} accepted ${field}`);
     }
     for (const standing of standings) {
       if (standing !== view.standing) refuse({ ...view, standing }, `standing=${standing}`);
@@ -517,21 +514,21 @@ test("standing full matrix (relation x authority x basis x standing x check vali
         const label = `${t.standing}(${t.authoredBy}) <- ${relation} by ${profile.label}`;
         const followUp = profile.build(relation);
         const res = standing(target, [followUp]);
-        assert.ok(res.ok, `${label}: unexpected error`);
+        if (!res.ok) expect.unreachable(`${label}: unexpected error`);
 
         const want = expectedOutcome(t.standing, targetIsAgent, relation, profile);
-        assert.equal(res.value.standing, want.standing, `${label}: standing`);
-        assert.equal(res.value.disputed, want.disputed, `${label}: disputed`);
+        expect(res.value.standing, `${label}: standing`).toBe(want.standing);
+        expect(res.value.disputed, `${label}: disputed`).toBe(want.disputed);
         const evaluated = res.value.followUps[0];
-        assert.ok(evaluated !== undefined, `${label}: missing evaluated follow-up`);
-        assert.equal(evaluated.authority, profile.expectedAuthority, `${label}: authority`);
-        assert.equal(evaluated.effective, want.effective, `${label}: effective`);
-        assert.equal(evaluated.disputed, want.disputed ? true : undefined, `${label}: followUp.disputed`);
+        if (!(evaluated !== undefined)) expect.unreachable(`${label}: missing evaluated follow-up`);
+        expect(evaluated.authority, `${label}: authority`).toBe(profile.expectedAuthority);
+        expect(evaluated.effective, `${label}: effective`).toBe(want.effective);
+        expect(evaluated.disputed, `${label}: followUp.disputed`).toBe(want.disputed ? true : undefined);
 
         // Standalone LedgerEntryView must validate and pass contracts checkRules.
         const view = toLedgerEntryView(target, res.value);
-        assert.equal(validateLedgerEntryView(view), true, `${label}: LedgerEntryView schema`);
-        assert.deepEqual(checkRules(view, { projectId: PROJECT_ID }), [], `${label}: LedgerEntryView checkRules`);
+        expect(validateLedgerEntryView(view), `${label}: LedgerEntryView schema`).toBe(true);
+        expect(checkRules(view, { projectId: PROJECT_ID }), `${label}: LedgerEntryView checkRules`).toStrictEqual([]);
 
         // Page-level EvidenceView with referenced citations and valid checks must also pass checkRules.
         const pageEntries: LedgerEntryView[] = [view];
@@ -558,21 +555,19 @@ test("standing full matrix (relation x authority x basis x standing x check vali
             disputed: true,
             followUps: [{ ...evaluated, disputed: true }],
           };
-          assert.ok(
-            checkRules({ ...page, entries: pageEntries.with(0, forged) }).some((v) => v.rule === "entry-standing"),
-            label,
-          );
+          if (!checkRules({ ...page, entries: pageEntries.with(0, forged) }).some((v) => v.rule === "entry-standing"))
+            expect.unreachable(label);
         }
         checked += 1;
       }
     }
   }
-  assert.equal(checked, TARGETS.length * RELATIONS.length * PROFILES.length);
+  expect(checked).toBe(TARGETS.length * RELATIONS.length * PROFILES.length);
 });
 
 test("a trusted failed target check cannot be presented as a dispute on a verified claim", () => {
   const target = targetEntry("verified");
-  assert.ok(target.check);
+  if (!target.check) expect.unreachable();
   const check = makeCheck({ outcome: "failed", subjectId: target.entryId });
   const correction: StandingEntryInput = {
     entryId: "ev-correction",
@@ -601,8 +596,8 @@ test("a trusted failed target check cannot be presented as a dispute on a verifi
     },
   ]);
   const source = standing(correction);
-  assert.ok(result.ok && source.ok);
-  assert.equal(result.value.standing, "refuted");
+  if (!(result.ok && source.ok)) expect.unreachable();
+  if (result.value.standing !== "refuted") expect.unreachable();
   const view = toLedgerEntryView(target, result.value);
   const evidence = [toCheckFactView(target.check), toCheckFactView(check), toLedgerEntryView(correction, source.value)];
   const page = { entries: [view, ...evidence], citations: [] };
@@ -613,10 +608,12 @@ test("a trusted failed target check cannot be presented as a dispute on a verifi
     disputed: true,
     followUps: view.followUps.map((f) => ({ ...f, disputed: true })),
   };
-  assert.ok(checkRules({ entries: [forged, ...evidence], citations: [] }).some((v) => v.rule === "entry-standing"));
+  if (!checkRules({ entries: [forged, ...evidence], citations: [] }).some((v) => v.rule === "entry-standing"))
+    expect.unreachable();
   // Dropping the check from the trail cannot hide the correction's visible verified basis.
   const hidden = { ...forged, followUps: forged.followUps.map(({ checkId: _checkId, ...f }) => f) };
-  assert.ok(checkRules({ entries: [hidden, ...evidence], citations: [] }).some((v) => v.rule === "entry-standing"));
+  if (!checkRules({ entries: [hidden, ...evidence], citations: [] }).some((v) => v.rule === "entry-standing"))
+    expect.unreachable();
 });
 
 // Why: once the owner confirms an agent's claim, the entry's standing is user_confirmed and
@@ -655,19 +652,16 @@ test("an agent claim confirmed by the owner is protected against later non-owner
       check: failedCheck,
     },
   ]);
-  assert.ok(res.ok);
-  assert.equal(res.value.standing, "user_confirmed");
-  assert.equal(res.value.disputed, true);
-  assert.deepEqual(
-    res.value.followUps.map((f) => [f.entryId, f.effective, f.disputed]),
-    [
-      ["ev-owner-confirm", true, undefined],
-      ["ev-agent-replace", true, true],
-      ["ev-trusted-refute", true, true],
-    ],
-  );
+  if (!res.ok) expect.unreachable();
+  if (res.value.standing !== "user_confirmed") expect.unreachable();
+  if (res.value.disputed !== true) expect.unreachable();
+  expect(res.value.followUps.map((f) => [f.entryId, f.effective, f.disputed])).toStrictEqual([
+    ["ev-owner-confirm", true, undefined],
+    ["ev-agent-replace", true, true],
+    ["ev-trusted-refute", true, true],
+  ]);
   const view = toLedgerEntryView(target, res.value);
-  assert.deepEqual(checkRules(view, { projectId: PROJECT_ID }), []);
+  expect(checkRules(view, { projectId: PROJECT_ID })).toStrictEqual([]);
   assertContradictions(
     { entries: [view, toCheckFactView(failedCheck)], citations: [OWNER_CITATION] },
     "owner protection",
@@ -701,17 +695,14 @@ test("standing sorts follow-ups by ledger position and marks the losing racing c
 
   // Pass out of ledger order: position 5 before position 2.
   const res = standing(target, [followUpRefute, followUpReplace]);
-  assert.ok(res.ok);
-  assert.equal(res.value.standing, "superseded");
-  assert.deepEqual(
-    res.value.followUps.map((f) => [f.entryId, f.effective]),
-    [
-      ["ev-race-replace", true],
-      ["ev-race-refute", false],
-    ],
-  );
+  if (!res.ok) expect.unreachable();
+  if (res.value.standing !== "superseded") expect.unreachable();
+  expect(res.value.followUps.map((f) => [f.entryId, f.effective])).toStrictEqual([
+    ["ev-race-replace", true],
+    ["ev-race-refute", false],
+  ]);
   const view = toLedgerEntryView(target, res.value);
-  assert.deepEqual(checkRules(view, { projectId: PROJECT_ID }), []);
+  expect(checkRules(view, { projectId: PROJECT_ID })).toStrictEqual([]);
   assertContradictions({ entries: [view, toCheckFactView(failedCheck)], citations: [] }, "racing corrections");
 });
 
@@ -734,8 +725,8 @@ test("standing requires matching actorId and instanceId on owner citations for b
         evidence: [{ variant: "citation", citationId: OWNER_CITATION.citationId }],
       },
     });
-    assert.equal(birthRes.ok, false);
-    assert.equal(birthRes.error.rule, "invalid_birth_citation");
+    if (birthRes.ok !== false) expect.unreachable();
+    if (birthRes.error.rule !== "invalid_birth_citation") expect.unreachable();
 
     const local = imposter.instanceId === OWNER_ACTOR.instanceId;
     const supersedeConfirmed = standing(targetEntry("user_confirmed", "owner"), [
@@ -750,10 +741,10 @@ test("standing requires matching actorId and instanceId on owner citations for b
         citation: OWNER_CITATION,
       },
     ]);
-    assert.ok(supersedeConfirmed.ok);
-    assert.equal(supersedeConfirmed.value.standing, "user_confirmed");
-    assert.equal(supersedeConfirmed.value.disputed, local);
-    assert.equal(supersedeConfirmed.value.followUps[0]?.authority, local ? "agent" : undefined);
+    if (!supersedeConfirmed.ok) expect.unreachable();
+    if (supersedeConfirmed.value.standing !== "user_confirmed") expect.unreachable();
+    if (supersedeConfirmed.value.disputed !== local) expect.unreachable();
+    expect(supersedeConfirmed.value.followUps[0]?.authority).toBe(local ? "agent" : undefined);
 
     const supersedeUnverified = standing(targetEntry("unverified", "agent"), [
       {
@@ -767,9 +758,9 @@ test("standing requires matching actorId and instanceId on owner citations for b
         citation: OWNER_CITATION,
       },
     ]);
-    assert.ok(supersedeUnverified.ok);
-    assert.equal(supersedeUnverified.value.standing, "unverified");
-    assert.equal(supersedeUnverified.value.disputed, local);
+    if (!supersedeUnverified.ok) expect.unreachable();
+    if (supersedeUnverified.value.standing !== "unverified") expect.unreachable();
+    if (supersedeUnverified.value.disputed !== local) expect.unreachable();
   }
 });
 
@@ -793,8 +784,8 @@ test("entry refuses a replacement from another instance even with its own owner 
     },
     { citations: [foreignCitation], target: { entry: target, followUps: [] } },
   );
-  assert.equal(result.ok, false);
-  assert.equal(result.error.rule, "target_not_resolved");
+  if (result.ok !== false) expect.unreachable();
+  if (result.error.rule !== "target_not_resolved") expect.unreachable();
 });
 
 test("standing ignores foreign replacements and keeps a single-instance trail", () => {
@@ -812,9 +803,9 @@ test("standing ignores foreign replacements and keeps a single-instance trail", 
         citation,
       },
     ]);
-    assert.ok(result.ok);
-    assert.equal(result.value.standing, "user_confirmed");
-    assert.deepEqual(result.value.followUps, []);
+    if (!result.ok) expect.unreachable();
+    if (result.value.standing !== "user_confirmed") expect.unreachable();
+    expect(result.value.followUps).toStrictEqual([]);
     const view = toLedgerEntryView(target, result.value);
     assertContradictions({ entries: [view], citations: [OWNER_CITATION] }, "foreign replacement");
   }
@@ -838,23 +829,23 @@ test("standing validates follow-up kind and machineScope independently of target
       citation: INSTANCE_OWNER_CITATION,
     },
   ]);
-  assert.ok(machineScopeConfirm.ok);
-  assert.equal(machineScopeConfirm.value.standing, "user_confirmed");
-  assert.equal(machineScopeConfirm.value.followUps[0]?.authority, "owner");
-  assert.equal(machineScopeConfirm.value.followUps[0]?.effective, true);
-  assert.deepEqual(
+  if (!machineScopeConfirm.ok) expect.unreachable();
+  if (machineScopeConfirm.value.standing !== "user_confirmed") expect.unreachable();
+  if (machineScopeConfirm.value.followUps[0]?.authority !== "owner") expect.unreachable();
+  if (machineScopeConfirm.value.followUps[0]?.effective !== true) expect.unreachable();
+  expect(
     checkRules(toLedgerEntryView(projectClaim, machineScopeConfirm.value), { projectId: PROJECT_ID }),
-    [],
-  );
+  ).toStrictEqual([]);
 
   const confirmed = toLedgerEntryView(projectClaim, machineScopeConfirm.value);
   const page = { citations: [INSTANCE_OWNER_CITATION], entries: [confirmed] };
   assertContradictions(page, "machine-scope confirmation");
-  assert.deepEqual(checkRules(page), []); // citations precede entries in document order
-  assert.ok(checkRules({ entries: [], citations: page.citations }).some((v) => v.rule === "ref-in-project"));
+  expect(checkRules(page)).toStrictEqual([]); // citations precede entries in document order
+  if (!checkRules({ entries: [], citations: page.citations }).some((v) => v.rule === "ref-in-project"))
+    expect.unreachable();
   const [confirmation] = confirmed.followUps;
-  assert.ok(confirmation);
-  assert.equal(confirmation.machineScope, true);
+  if (!confirmation) expect.unreachable();
+  if (confirmation.machineScope !== true) expect.unreachable();
   const unscoped = { ...confirmed, followUps: [{ ...confirmation, machineScope: false }] };
   for (const invalid of [
     { ...page, entries: [unscoped] },
@@ -863,7 +854,7 @@ test("standing validates follow-up kind and machineScope independently of target
     { ...page, citations: [{ ...INSTANCE_OWNER_CITATION, projectId: OTHER_PROJECT_ID }] },
     { ...page, citations: [] },
   ]) {
-    assert.ok(checkRules(invalid, { projectId: PROJECT_ID }).length > 0);
+    if (!(checkRules(invalid, { projectId: PROJECT_ID }).length > 0)) expect.unreachable();
   }
 
   // A machine-scope claim (not a decision) citing _instance must not qualify as owner authority.
@@ -880,10 +871,10 @@ test("standing validates follow-up kind and machineScope independently of target
       citation: INSTANCE_OWNER_CITATION,
     },
   ]);
-  assert.ok(machineScopeClaimConfirm.ok);
-  assert.equal(machineScopeClaimConfirm.value.standing, "reported");
-  assert.equal(machineScopeClaimConfirm.value.followUps[0]?.authority, "agent");
-  assert.equal(machineScopeClaimConfirm.value.followUps[0]?.effective, false);
+  if (!machineScopeClaimConfirm.ok) expect.unreachable();
+  if (machineScopeClaimConfirm.value.standing !== "reported") expect.unreachable();
+  if (machineScopeClaimConfirm.value.followUps[0]?.authority !== "agent") expect.unreachable();
+  if (machineScopeClaimConfirm.value.followUps[0]?.effective !== false) expect.unreachable();
 
   // Reverse direction: a non-machine-scope correction citing _instance must not inherit the target's scope.
   const machineScopeTarget: StandingEntryInput = {
@@ -902,15 +893,18 @@ test("standing validates follow-up kind and machineScope independently of target
     },
   };
   const birth = standing(machineScopeTarget);
-  assert.ok(birth.ok);
+  if (!birth.ok) expect.unreachable();
   const decision = toLedgerEntryView(machineScopeTarget, birth.value);
   const birthPage = { ...page, entries: [decision] };
   assertContradictions(birthPage, "machine-scope birth");
   // One decision cannot lend its scope to a different reference to the same citation.
-  assert.ok(
-    checkRules({ ...page, entries: [decision, { ...unscoped, ref: { ...unscoped.ref, id: "ev-other" } }] }).length > 0,
-  );
-  assert.ok(checkRules({ ...page, entries: [{ ...decision, machineScope: false }] }).length > 0);
+  if (
+    !(
+      checkRules({ ...page, entries: [decision, { ...unscoped, ref: { ...unscoped.ref, id: "ev-other" } }] }).length > 0
+    )
+  )
+    expect.unreachable();
+  if (!(checkRules({ ...page, entries: [{ ...decision, machineScope: false }] }).length > 0)) expect.unreachable();
 
   const projectScopedCorrection = standing(machineScopeTarget, [
     {
@@ -924,10 +918,10 @@ test("standing validates follow-up kind and machineScope independently of target
       citation: INSTANCE_OWNER_CITATION,
     },
   ]);
-  assert.ok(projectScopedCorrection.ok);
-  assert.equal(projectScopedCorrection.value.standing, "user_confirmed");
-  assert.equal(projectScopedCorrection.value.disputed, true);
-  assert.equal(projectScopedCorrection.value.followUps[0]?.authority, "agent");
+  if (!projectScopedCorrection.ok) expect.unreachable();
+  if (projectScopedCorrection.value.standing !== "user_confirmed") expect.unreachable();
+  if (projectScopedCorrection.value.disputed !== true) expect.unreachable();
+  if (projectScopedCorrection.value.followUps[0]?.authority !== "agent") expect.unreachable();
 });
 
 // Why: invalid, duplicate, or out-of-range ledger positions and invalid birth checks/citations
@@ -953,8 +947,8 @@ test("standing fails closed on invalid positions, duplicate follow-ups, or unver
       basis: { variant: "reported" },
     },
   ]);
-  assert.equal(dupPos.ok, false);
-  assert.equal(dupPos.error.rule, "invalid_position");
+  if (dupPos.ok !== false) expect.unreachable();
+  if (dupPos.error.rule !== "invalid_position") expect.unreachable();
 
   const beforeTarget = standing(targetEntry("reported"), [
     {
@@ -967,8 +961,8 @@ test("standing fails closed on invalid positions, duplicate follow-ups, or unver
       basis: { variant: "reported" },
     },
   ]);
-  assert.equal(beforeTarget.ok, false);
-  assert.equal(beforeTarget.error.rule, "invalid_position");
+  if (beforeTarget.ok !== false) expect.unreachable();
+  if (beforeTarget.error.rule !== "invalid_position") expect.unreachable();
 
   const missingBirthCheck = standing({
     entryId: "ev-v",
@@ -982,8 +976,8 @@ test("standing fails closed on invalid positions, duplicate follow-ups, or unver
       evidence: [{ variant: "object", ref: EVIDENCE_REF }],
     },
   });
-  assert.equal(missingBirthCheck.ok, false);
-  assert.equal(missingBirthCheck.error.rule, "invalid_birth_check");
+  if (missingBirthCheck.ok !== false) expect.unreachable();
+  if (missingBirthCheck.error.rule !== "invalid_birth_check") expect.unreachable();
 
   const foreignOwnerBirth = standing({
     entryId: "ev-o",
@@ -998,8 +992,8 @@ test("standing fails closed on invalid positions, duplicate follow-ups, or unver
       evidence: [{ variant: "citation", citationId: FOREIGN_OWNER_CITATION.citationId }],
     },
   });
-  assert.equal(foreignOwnerBirth.ok, false);
-  assert.equal(foreignOwnerBirth.error.rule, "invalid_birth_citation");
+  if (foreignOwnerBirth.ok !== false) expect.unreachable();
+  if (foreignOwnerBirth.error.rule !== "invalid_birth_citation") expect.unreachable();
 
   const thirdPartyOwnerBirth = standing({
     entryId: "ev-o2",
@@ -1014,8 +1008,8 @@ test("standing fails closed on invalid positions, duplicate follow-ups, or unver
       evidence: [{ variant: "citation", citationId: THIRD_PARTY_CITATION.citationId }],
     },
   });
-  assert.equal(thirdPartyOwnerBirth.ok, false);
-  assert.equal(thirdPartyOwnerBirth.error.rule, "invalid_birth_citation");
+  if (thirdPartyOwnerBirth.ok !== false) expect.unreachable();
+  if (thirdPartyOwnerBirth.error.rule !== "invalid_birth_citation") expect.unreachable();
 });
 
 // Why: machine facts are observations and carry no standing, and pass contracts checkRules.
@@ -1036,11 +1030,11 @@ test("facts have no standing and pass contracts checkRules", () => {
     body: factBody,
   };
   const factRes = standing(factTarget);
-  assert.ok(factRes.ok);
-  assert.equal(factRes.value.standing, undefined);
-  assert.equal(factRes.value.disputed, false);
+  if (!factRes.ok) expect.unreachable();
+  if (factRes.value.standing !== undefined) expect.unreachable();
+  if (factRes.value.disputed !== false) expect.unreachable();
   const view = toLedgerEntryView(factTarget, factRes.value);
-  assert.equal(validateLedgerEntryView(view), true);
-  assert.deepEqual(checkRules(view, { projectId: PROJECT_ID }), []);
+  expect(validateLedgerEntryView(view)).toBe(true);
+  expect(checkRules(view, { projectId: PROJECT_ID })).toStrictEqual([]);
   assertContradictions({ entries: [view], citations: [] }, "fact");
 });

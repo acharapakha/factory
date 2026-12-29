@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { type TestContext, test } from "node:test";
+import { expect, test } from "bun:test";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import {
   advanceTrackerUpdate,
@@ -30,8 +29,8 @@ const read = {
   ],
 } satisfies TrackerObservation;
 
-async function setup(t: TestContext) {
-  const { context, projectId, openAsClient, asOwner } = await openProject(t);
+async function setup() {
+  const { context, projectId, openAsClient, asOwner } = await openProject();
   const client = await openAsClient();
   const start = async (commandId: string, stateId = "todo", trackerVersion?: number) =>
     submitIntake(
@@ -62,7 +61,7 @@ async function setup(t: TestContext) {
     );
   const admit = async (command: string) => {
     const { resultingRef } = await start(command);
-    assert.ok(resultingRef);
+    if (!resultingRef) expect.unreachable();
     await recordAdmission(context, resultingRef.provenanceRef, {
       variant: "admitted",
       repository: "repo",
@@ -77,109 +76,112 @@ async function setup(t: TestContext) {
     );
   const next = async () => {
     const updates = await trackerUpdates(context);
-    assert.equal(updates.length, 1);
+    if (updates.length !== 1) expect.unreachable();
     const [update] = updates;
-    assert.ok(update);
+    if (!update) expect.unreachable();
     return update;
   };
   const owner = async (reason: string, desired = "started") => {
-    assert.deepEqual(await trackerUpdates(context), []);
-    assert.deepEqual(
+    expect(await trackerUpdates(context)).toStrictEqual([]);
+    expect(
       await asOwner(
         "select desired,state,reason from public.tracker_updates where project_id=$1 and state <> 'superseded'",
         [projectId],
       ),
-      [{ desired, state: "needs_owner", reason }],
-    );
+    ).toStrictEqual([{ desired, state: "needs_owner", reason }]);
   };
   return { context, projectId, start, admit, projectItem, next, asOwner, owner };
 }
 
-test("an end overtakes an unsent start, and a new try supersedes the old end", async (t) => {
-  const { context, projectId, start, admit, projectItem, next, asOwner } = await setup(t);
+test("an end overtakes an unsent start, and a new try supersedes the old end", async () => {
+  const { context, projectId, start, admit, projectItem, next, asOwner } = await setup();
   await start("first");
-  assert.deepEqual(await trackerUpdates(context), []);
+  expect(await trackerUpdates(context)).toStrictEqual([]);
   await admit("first");
-  assert.deepEqual(await trackerUpdates(context, (source) => source.teamId === "other"), []);
-  assert.deepEqual(await asOwner("select item_id from public.tracker_updates where project_id=$1", [projectId]), []);
+  expect(await trackerUpdates(context, (source) => source.teamId === "other")).toStrictEqual([]);
+  expect(await asOwner("select item_id from public.tracker_updates where project_id=$1", [projectId])).toStrictEqual(
+    [],
+  );
   const pending = await next();
-  assert.equal(pending.desired, "started");
+  if (pending.desired !== "started") expect.unreachable();
   await projectItem();
-  assert.equal(await observeTrackerUpdate(context, pending, read), undefined);
+  expect(await observeTrackerUpdate(context, pending, read)).toBe(undefined);
   const failed = await next();
-  assert.equal(failed.desired, "unstarted");
-  assert.equal(failed.expectedStateId, "todo");
+  if (failed.desired !== "unstarted") expect.unreachable();
+  if (failed.expectedStateId !== "todo") expect.unreachable();
   await admit("again");
-  assert.equal(await observeTrackerUpdate(context, failed, read), undefined);
-  assert.equal((await next()).itemId, "item-2");
+  expect(await observeTrackerUpdate(context, failed, read)).toBe(undefined);
+  if ((await next()).itemId !== "item-2") expect.unreachable();
 });
 
-test("a superseded update starts fresh from the latest confirmed state", async (t) => {
-  const { context, admit, next, projectItem } = await setup(t);
+test("a superseded update starts fresh from the latest confirmed state", async () => {
+  const { context, admit, next, projectItem } = await setup();
   await admit("first");
   const end = () => "unstarted" as const;
   const [pending] = await reconcileTrackerUpdates(context, end);
-  assert.ok(pending);
+  if (!pending) expect.unreachable();
   await advanceTrackerUpdate(context, pending, end, () => ({ state: "sending", targetStateId: "old-todo" }));
   await observeTrackerUpdate(context, await next(), read);
   await observeTrackerUpdate(context, await next(), { ...read, stateId: "working" });
   await projectItem();
   const renewed = await next();
-  assert.deepEqual(renewed, { ...pending, expectedStateId: "working" });
-  assert.deepEqual(await next(), renewed);
+  expect(renewed).toStrictEqual({ ...pending, expectedStateId: "working" });
+  expect(await next()).toStrictEqual(renewed);
 });
 
-test("the first scan after a restart skips an older try that ended offline", async (t) => {
-  const { admit, projectItem, next } = await setup(t);
+test("the first scan after a restart skips an older try that ended offline", async () => {
+  const { admit, projectItem, next } = await setup();
   await admit("first");
   await projectItem();
   await admit("retry");
-  assert.equal((await next()).itemId, "item-2");
+  if ((await next()).itemId !== "item-2") expect.unreachable();
 });
 
-test("one claim survives a lost reply and keeps a later try out until read-back", async (t) => {
-  const { context, start, admit, projectItem, next } = await setup(t);
+test("one claim survives a lost reply and keeps a later try out until read-back", async () => {
+  const { context, start, admit, projectItem, next } = await setup();
   await admit("first");
   const pending = await next();
   const claim = () => observeTrackerUpdate(context, pending, read);
-  assert.deepEqual((await Promise.all([claim(), claim()])).filter(Boolean), [{ issueId: "issue", stateId: "working" }]);
+  expect((await Promise.all([claim(), claim()])).filter(Boolean)).toStrictEqual([
+    { issueId: "issue", stateId: "working" },
+  ]);
   await projectItem("cancelled");
   const sent = await next();
-  assert.equal(sent.state, "sending");
+  if (sent.state !== "sending") expect.unreachable();
   await observeTrackerUpdate(context, sent, null);
   const verifying = await next();
-  assert.equal(verifying.state, "verifying");
-  assert.deepEqual((await start("early")).decline?.recovery, {
+  if (verifying.state !== "verifying") expect.unreachable();
+  expect((await start("early")).decline?.recovery).toStrictEqual({
     variant: "ref",
     recoveryRef: "tracker_write_unsettled",
   });
-  assert.equal(await claim(), undefined);
+  expect(await claim()).toBe(undefined);
   await observeTrackerUpdate(context, verifying, { ...read, stateId: "working" });
   const cancelled = await next();
-  assert.equal(cancelled.expectedStateId, "working");
-  assert.equal(cancelled.desired, "unstarted");
-  assert.equal((await start("retry")).disposition, "applied");
+  if (cancelled.expectedStateId !== "working") expect.unreachable();
+  if (cancelled.desired !== "unstarted") expect.unreachable();
+  if ((await start("retry")).disposition !== "applied") expect.unreachable();
 });
 
 for (const states of [read.states.slice(0, 2), read.states.concat(read.states)]) {
-  test(`a mapping with ${states.length} states waits for a new desired status`, async (t) => {
-    const { context, admit, next, owner, projectItem } = await setup(t);
+  test(`a mapping with ${states.length} states waits for a new desired status`, async () => {
+    const { context, admit, next, owner, projectItem } = await setup();
     await admit("first");
     const pending = await next();
     const [a, b] = await Promise.all([1, 2].map(() => observeTrackerUpdate(context, pending, { ...read, states })));
-    assert.deepEqual([a, b].filter(Boolean), [{ desired: "started", reason: "state_mapping" }]);
+    expect([a, b].filter(Boolean)).toStrictEqual([{ desired: "started", reason: "state_mapping" }]);
     await owner("state_mapping");
     await observeTrackerUpdate(context, pending, { ...read, stateId: "working" });
     await owner("state_mapping");
     await projectItem();
-    assert.equal((await next()).desired, "unstarted");
+    if ((await next()).desired !== "unstarted") expect.unreachable();
   });
 }
 
 for (const status of ["failed", "stopping"]) {
   for (const phase of ["pending", "sending", "verifying"]) {
-    test(`an explicit miss settles a ${phase} update while the item becomes ${status}`, async (t) => {
-      const { context, admit, next, projectItem, owner } = await setup(t);
+    test(`an explicit miss settles a ${phase} update while the item becomes ${status}`, async () => {
+      const { context, admit, next, projectItem, owner } = await setup();
       await admit("first");
       if (phase !== "pending") await observeTrackerUpdate(context, await next(), read);
       if (phase === "verifying") await observeTrackerUpdate(context, await next(), null);
@@ -188,51 +190,50 @@ for (const status of ["failed", "stopping"]) {
       const desired = status === "failed" ? "unstarted" : "started";
       const miss = phase === "sending" ? "team_not_found" : "not_found";
       const reason = miss === "not_found" ? "issue_changed" : miss;
-      assert.deepEqual(await observeTrackerUpdate(context, seen, miss), { desired, reason });
-      assert.equal(await observeTrackerUpdate(context, seen, miss), undefined);
+      expect(await observeTrackerUpdate(context, seen, miss)).toStrictEqual({ desired, reason });
+      expect(await observeTrackerUpdate(context, seen, miss)).toBe(undefined);
       await owner(reason, desired);
     });
   }
 }
 
-test("a late miss settles a replacement pending update but cannot clear a later claim", async (t) => {
-  const { context, admit, next, projectItem, owner } = await setup(t);
+test("a late miss settles a replacement pending update but cannot clear a later claim", async () => {
+  const { context, admit, next, projectItem, owner } = await setup();
   await admit("first");
   const pending = await next();
   await observeTrackerUpdate(context, pending, read);
-  assert.equal(await observeTrackerUpdate(context, pending, "not_found"), undefined);
+  expect(await observeTrackerUpdate(context, pending, "not_found")).toBe(undefined);
   const sent = await next();
-  assert.equal(sent.state, "sending");
+  if (sent.state !== "sending") expect.unreachable();
   await projectItem();
   await observeTrackerUpdate(context, sent, read);
-  assert.equal((await next()).desired, "unstarted");
+  if ((await next()).desired !== "unstarted") expect.unreachable();
   await observeTrackerUpdate(context, pending, "not_found");
   await owner("issue_changed", "unstarted");
 });
 
-test("switching off drops an unclaimed update through restart, but the next status can go out", async (t) => {
-  const { context, projectId, admit, next, projectItem, asOwner } = await setup(t);
+test("switching off drops an unclaimed update through restart, but the next status can go out", async () => {
+  const { context, projectId, admit, next, projectItem, asOwner } = await setup();
   await admit("first");
   const waiting = await next();
-  assert.deepEqual(await settleDisabledUpdates(context, () => false), []);
-  assert.equal(await observeTrackerUpdate(context, waiting, read), undefined);
-  assert.deepEqual(await trackerUpdates(context), []);
-  assert.deepEqual(
+  expect(await settleDisabledUpdates(context, () => false)).toStrictEqual([]);
+  expect(await observeTrackerUpdate(context, waiting, read)).toBe(undefined);
+  expect(await trackerUpdates(context)).toStrictEqual([]);
+  expect(
     await asOwner("select state,claims,target_state_id,reason from public.tracker_updates where project_id=$1", [
       projectId,
     ]),
-    [{ state: "superseded", claims: 0, target_state_id: null, reason: "status_updates_off" }],
-  );
+  ).toStrictEqual([{ state: "superseded", claims: 0, target_state_id: null, reason: "status_updates_off" }]);
   await projectItem();
   const end = await next();
-  assert.equal(end.desired, "unstarted");
+  if (end.desired !== "unstarted") expect.unreachable();
   await observeTrackerUpdate(context, end, read);
-  assert.equal(await readTrackerVersion(context), 1);
+  expect(await readTrackerVersion(context)).toBe(1);
 });
 
 for (const state of ["sending", "verifying", "pending"]) {
-  test(`two deliverers switch off a claimed ${state} update once`, async (t) => {
-    const { context, admit, next, projectItem, owner, asOwner, projectId } = await setup(t);
+  test(`two deliverers switch off a claimed ${state} update once`, async () => {
+    const { context, admit, next, projectItem, owner, asOwner, projectId } = await setup();
     await admit("first");
     await observeTrackerUpdate(context, await next(), read);
     const sent = await next();
@@ -241,41 +242,39 @@ for (const state of ["sending", "verifying", "pending"]) {
       await projectItem("stopping");
       await observeTrackerUpdate(context, sent, read);
     }
-    assert.deepEqual(
+    expect(
       await asOwner("select state,claims from public.tracker_updates where project_id=$1", [projectId]),
-      [{ state, claims: 1 }],
-    );
+    ).toStrictEqual([{ state, claims: 1 }]);
     const off = () => settleDisabledUpdates(context, () => false);
-    assert.deepEqual((await Promise.all([off(), off()])).flat(), [
+    expect((await Promise.all([off(), off()])).flat()).toStrictEqual([
       { itemId: sent.itemId, desired: "started", reason: "status_updates_off" },
     ]);
     await owner("status_updates_off");
     if (state === "sending") {
-      assert.equal(await observeTrackerUpdate(context, sent, { ...read, stateId: "working" }), undefined);
+      expect(await observeTrackerUpdate(context, sent, { ...read, stateId: "working" })).toBe(undefined);
       await owner("status_updates_off_target_seen");
-      assert.equal(await readTrackerVersion(context), 0);
+      expect(await readTrackerVersion(context)).toBe(0);
     }
   });
 }
 
-test("a late miss after switch-off stays with its claim when the next status is already queued", async (t) => {
-  const { context, admit, next, projectItem, asOwner, projectId } = await setup(t);
+test("a late miss after switch-off stays with its claim when the next status is already queued", async () => {
+  const { context, admit, next, projectItem, asOwner, projectId } = await setup();
   await admit("first");
   await observeTrackerUpdate(context, await next(), read);
   const sent = await next();
   await settleDisabledUpdates(context, () => false);
   await projectItem();
   const end = await next();
-  assert.equal(await observeTrackerUpdate(context, sent, "not_found"), undefined);
-  assert.deepEqual(await next(), end);
-  assert.deepEqual(
+  expect(await observeTrackerUpdate(context, sent, "not_found")).toBe(undefined);
+  expect(await next()).toStrictEqual(end);
+  expect(
     await asOwner("select reason from public.tracker_updates where project_id=$1 and desired='started'", [projectId]),
-    [{ reason: "status_updates_off_issue_changed" }],
-  );
+  ).toStrictEqual([{ reason: "status_updates_off_issue_changed" }]);
 });
 
-test("switching off leaves another team, confirmed updates and earlier owner decisions untouched", async (t) => {
-  const { context, projectId, admit, next, projectItem, asOwner } = await setup(t);
+test("switching off leaves another team, confirmed updates and earlier owner decisions untouched", async () => {
+  const { context, projectId, admit, next, projectItem, asOwner } = await setup();
   await admit("first");
   const rows = () =>
     asOwner("select xmin::text,desired,state from public.tracker_updates where project_id=$1 order by desired", [
@@ -284,32 +283,32 @@ test("switching off leaves another team, confirmed updates and earlier owner dec
   const pending = await next();
   const before = await rows();
   await settleDisabledUpdates(context, (source) => source.teamId === read.teamId);
-  assert.deepEqual(await rows(), before);
+  expect(await rows()).toStrictEqual(before);
   await observeTrackerUpdate(context, pending, { ...read, stateId: "working" });
   await projectItem();
   await observeTrackerUpdate(context, await next(), "not_found");
   const settled = await rows();
-  assert.equal(settled.length, 2);
-  assert.deepEqual(await settleDisabledUpdates(context, () => false), []);
-  assert.deepEqual(await rows(), settled);
+  if (settled.length !== 2) expect.unreachable();
+  expect(await settleDisabledUpdates(context, () => false)).toStrictEqual([]);
+  expect(await rows()).toStrictEqual(settled);
 });
 
-test("a team without permission requires manual correction", async (t) => {
-  const { context, admit, next, owner } = await setup(t);
+test("a team without permission requires manual correction", async () => {
+  const { context, admit, next, owner } = await setup();
   await admit("first");
   await observeTrackerUpdate(context, await next(), { ...read, authorized: false });
   await owner("not_authorized");
 });
 
-test("a human edit blocks a pending change even on an authorized team", async (t) => {
-  const { context, admit, next, owner } = await setup(t);
+test("a human edit blocks a pending change even on an authorized team", async () => {
+  const { context, admit, next, owner } = await setup();
   await admit("first");
   await observeTrackerUpdate(context, await next(), { ...read, stateId: "done" });
   await owner("state_conflict");
 });
 
-test("a changed mapping cannot confirm a write to a different state", async (t) => {
-  const { context, admit, next, owner } = await setup(t);
+test("a changed mapping cannot confirm a write to a different state", async () => {
+  const { context, admit, next, owner } = await setup();
   await admit("first");
   await observeTrackerUpdate(context, await next(), read);
   const states = read.states.map((s) => (s.id === "working" ? { ...s, id: "replacement" } : s));
@@ -317,8 +316,8 @@ test("a changed mapping cannot confirm a write to a different state", async (t) 
   await owner("state_mapping");
 });
 
-async function mergedItem(t: TestContext) {
-  const setupResult = await setup(t);
+async function mergedItem() {
+  const setupResult = await setup();
   const { context, projectId, admit, projectItem, next, asOwner } = setupResult;
   await admit("first");
   const accept = async (traversalId: string) => {
@@ -360,60 +359,60 @@ async function mergedItem(t: TestContext) {
   };
   await accept("old");
   await projectItem("running");
-  assert.equal((await next()).desired, "started");
+  if ((await next()).desired !== "started") expect.unreachable();
   await accept("last");
-  assert.equal((await next()).desired, "started");
+  if ((await next()).desired !== "started") expect.unreachable();
   await asOwner(
     `update public.items_projection set route=route || '[{"stageId":"later","traversalId":"after"}]'::jsonb
     where project_id=$1`,
     [projectId],
   );
-  assert.equal((await next()).desired, "started");
+  if ((await next()).desired !== "started") expect.unreachable();
 
   return setupResult;
 }
 
-test("a merged ticket stays In Progress through later stages until delivery", async (t) => {
-  const { context, projectId, next, asOwner } = await mergedItem(t);
+test("a merged ticket stays In Progress through later stages until delivery", async () => {
+  const { context, projectId, next, asOwner } = await mergedItem();
   await observeTrackerUpdate(context, await next(), { ...read, stateId: "working" });
-  assert.deepEqual(await trackerUpdates(context), []);
+  expect(await trackerUpdates(context)).toStrictEqual([]);
   await asOwner("update public.items_projection set status='delivered' where project_id=$1", [projectId]);
   const update = await next();
-  assert.equal(update.desired, "completed");
-  assert.deepEqual(await observeTrackerUpdate(context, update, { ...read, stateId: "working" }), {
+  if (update.desired !== "completed") expect.unreachable();
+  expect(await observeTrackerUpdate(context, update, { ...read, stateId: "working" })).toStrictEqual({
     issueId: "issue",
     stateId: "done",
   });
   await observeTrackerUpdate(context, await next(), { ...read, stateId: "done" });
-  assert.deepEqual(await trackerUpdates(context), []);
+  expect(await trackerUpdates(context)).toStrictEqual([]);
 });
 
 for (const status of ["cancelled", "failed"]) {
-  test(`a merged item ending as ${status} leaves the tracker alone`, async (t) => {
-    const { context, projectId, next, asOwner } = await mergedItem(t);
+  test(`a merged item ending as ${status} leaves the tracker alone`, async () => {
+    const { context, projectId, next, asOwner } = await mergedItem();
     const start = await next();
     if (status === "cancelled") {
       await asOwner("update public.items_projection set status='stopping' where project_id=$1", [projectId]);
-      assert.deepEqual(await trackerUpdates(context), []);
+      expect(await trackerUpdates(context)).toStrictEqual([]);
     }
     await asOwner("update public.items_projection set status=$2 where project_id=$1", [projectId, status]);
-    assert.equal(await observeTrackerUpdate(context, start, read), undefined);
-    assert.deepEqual(await trackerUpdates(context), []);
+    expect(await observeTrackerUpdate(context, start, read)).toBe(undefined);
+    expect(await trackerUpdates(context)).toStrictEqual([]);
   });
 }
 
-test("a completion confirmed before verification was introduced stays confirmed", async (t) => {
-  const { context } = await mergedItem(t);
+test("a completion confirmed before verification was introduced stays confirmed", async () => {
+  const { context } = await mergedItem();
   const old = () => "completed" as const;
   const [update] = await reconcileTrackerUpdates(context, old);
-  assert.ok(update);
+  if (!update) expect.unreachable();
   await advanceTrackerUpdate(context, update, old, () => ({ state: "confirmed", targetStateId: "done" }));
-  assert.deepEqual(await trackerUpdates(context), []);
+  expect(await trackerUpdates(context)).toStrictEqual([]);
 });
 
 for (const state of ["sending", "verifying"]) {
-  test(`an issue moved to another team needs its owner while ${state}`, async (t) => {
-    const { context, admit, next, owner } = await setup(t);
+  test(`an issue moved to another team needs its owner while ${state}`, async () => {
+    const { context, admit, next, owner } = await setup();
     await admit("first");
     await observeTrackerUpdate(context, await next(), read);
     if (state === "verifying") await observeTrackerUpdate(context, await next(), null);
@@ -423,50 +422,50 @@ for (const state of ["sending", "verifying"]) {
 }
 
 for (const outcome of ["dismissed", "undelivered"]) {
-  test(`an earlier end resumes after a retry is ${outcome}`, async (t) => {
-    const { context, admit, next, start, projectItem, asOwner } = await setup(t);
+  test(`an earlier end resumes after a retry is ${outcome}`, async () => {
+    const { context, admit, next, start, projectItem, asOwner } = await setup();
     await admit("first");
     await observeTrackerUpdate(context, await next(), { ...read, stateId: "working" });
     await projectItem();
     const end = await next();
     const retry = (await start("retry", "working")).resultingRef;
-    assert.ok(retry);
-    assert.deepEqual(await trackerUpdates(context), []);
+    if (!retry) expect.unreachable();
+    expect(await trackerUpdates(context)).toStrictEqual([]);
     if (outcome === "dismissed") {
       await recordAdmission(context, retry.provenanceRef, { variant: "dismissed", reason: "source_update_failed" });
     } else {
       await asOwner("update public.outbox set state=3,attempt_count=1 where dedupe_key=$1", [retry.provenanceRef]);
     }
-    assert.deepEqual(await next(), end);
-    assert.deepEqual(await observeTrackerUpdate(context, end, { ...read, stateId: "working" }), {
+    expect(await next()).toStrictEqual(end);
+    expect(await observeTrackerUpdate(context, end, { ...read, stateId: "working" })).toStrictEqual({
       issueId: "issue",
       stateId: "todo",
     });
-    assert.deepEqual((await start("too-early")).decline?.recovery, {
+    expect((await start("too-early")).decline?.recovery).toStrictEqual({
       variant: "ref",
       recoveryRef: "tracker_write_unsettled",
     });
     await observeTrackerUpdate(context, await next(), read);
-    assert.deepEqual(await trackerUpdates(context), []);
+    expect(await trackerUpdates(context)).toStrictEqual([]);
   });
 }
 
-test("fresh reads permit three sends in all before leaving the update to the owner", async (t) => {
-  const { context, admit, next, owner } = await setup(t);
+test("fresh reads permit three sends in all before leaving the update to the owner", async () => {
+  const { context, admit, next, owner } = await setup();
   await admit("first");
   const send = { issueId: "issue", stateId: "working" };
-  assert.deepEqual(await observeTrackerUpdate(context, await next(), read), send);
+  expect(await observeTrackerUpdate(context, await next(), read)).toStrictEqual(send);
   await observeTrackerUpdate(context, await next(), null);
-  assert.deepEqual(await observeTrackerUpdate(context, await next(), read), send);
+  expect(await observeTrackerUpdate(context, await next(), read)).toStrictEqual(send);
   const sending = await next();
   const retry = () => observeTrackerUpdate(context, sending, read);
-  assert.deepEqual((await Promise.all([retry(), retry()])).filter(Boolean), [send]);
+  expect((await Promise.all([retry(), retry()])).filter(Boolean)).toStrictEqual([send]);
   await observeTrackerUpdate(context, await next(), read);
   await owner("write_not_applied");
 });
 
-test("a start read before the previous end was confirmed must read the ticket again", async (t) => {
-  const { context, admit, next, projectItem, start } = await setup(t);
+test("a start read before the previous end was confirmed must read the ticket again", async () => {
+  const { context, admit, next, projectItem, start } = await setup();
   await admit("first");
   await observeTrackerUpdate(context, await next(), { ...read, stateId: "working" });
   await projectItem();
@@ -474,16 +473,16 @@ test("a start read before the previous end was confirmed must read the ticket ag
   const version = await readTrackerVersion(context);
   await observeTrackerUpdate(context, end, { ...read, stateId: "working" });
   await observeTrackerUpdate(context, await next(), read);
-  assert.deepEqual((await start("stale", "working", version)).decline?.recovery, {
+  expect((await start("stale", "working", version)).decline?.recovery).toStrictEqual({
     variant: "ref",
     recoveryRef: "ticket_changed",
   });
   // A fresh read may also see a human move the ticket back.
-  assert.equal((await start("fresh", "working")).disposition, "applied");
+  if ((await start("fresh", "working")).disposition !== "applied") expect.unreachable();
 });
 
-test("a cancelled item waits for merge compensation", async (t) => {
-  const { context, admit, projectItem, projectId, next, asOwner } = await setup(t);
+test("a cancelled item waits for merge compensation", async () => {
+  const { context, admit, projectItem, projectId, next, asOwner } = await setup();
   await admit("first");
   await projectItem("cancelled");
   await asOwner(
@@ -492,38 +491,38 @@ test("a cancelled item waits for merge compensation", async (t) => {
     'compensating','binding','{}')`,
     [projectId],
   );
-  assert.deepEqual(await trackerUpdates(context), []);
-  assert.deepEqual(await trackerUpdates(context), []);
+  expect(await trackerUpdates(context)).toStrictEqual([]);
+  expect(await trackerUpdates(context)).toStrictEqual([]);
   await asOwner("update public.operations set state='compensated' where project_id=$1", [projectId]);
-  assert.equal((await next()).desired, "unstarted");
+  if ((await next()).desired !== "unstarted") expect.unreachable();
 });
 
-test("stopping withdraws an unsent start", async (t) => {
-  const { context, admit, projectItem, next } = await setup(t);
+test("stopping withdraws an unsent start", async () => {
+  const { context, admit, projectItem, next } = await setup();
   await admit("first");
   const pending = await next();
   await projectItem("stopping");
-  assert.equal(await observeTrackerUpdate(context, pending, read), undefined);
-  assert.deepEqual(await trackerUpdates(context), []);
+  expect(await observeTrackerUpdate(context, pending, read)).toBe(undefined);
+  expect(await trackerUpdates(context)).toStrictEqual([]);
 });
 
-test("stopping reads back a claimed start without retrying it", async (t) => {
-  const { context, admit, projectItem, next } = await setup(t);
+test("stopping reads back a claimed start without retrying it", async () => {
+  const { context, admit, projectItem, next } = await setup();
   await admit("first");
   await observeTrackerUpdate(context, await next(), read);
   await projectItem("stopping");
   const checking = await next();
-  assert.ok(checking.verifyOnly);
+  if (!checking.verifyOnly) expect.unreachable();
   const { states: _states, ...ticket } = read;
-  assert.equal(await observeTrackerUpdate(context, checking, ticket), undefined);
-  assert.deepEqual(await trackerUpdates(context), []);
+  expect(await observeTrackerUpdate(context, checking, ticket)).toBe(undefined);
+  expect(await trackerUpdates(context)).toStrictEqual([]);
 });
 
-test("a confirmed return to To Do leaves subsequent scans", async (t) => {
-  const { context, admit, projectItem, next } = await setup(t);
+test("a confirmed return to To Do leaves subsequent scans", async () => {
+  const { context, admit, projectItem, next } = await setup();
   await admit("first");
   await projectItem();
   await observeTrackerUpdate(context, await next(), read);
   for (let poll = 0; poll < 2; poll++)
-    await reconcileTrackerUpdates(context, () => assert.fail("reconsidered a settled end"));
+    await reconcileTrackerUpdates(context, () => expect.unreachable("reconsidered a settled end"));
 });

@@ -1,8 +1,7 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { TestContext } from "node:test";
 import {
   type AssemblyReceipt,
   type BindRunTokenRequest,
@@ -30,12 +29,12 @@ export const secondEmail = "other@example.invalid";
 export const raw = "private assistant text";
 export function turn(seq: number) {
   const value = { projectId: "p-1", assignmentId: "assignment", logicalTurnSeq: seq };
-  assert.ok(validateLogicalTurn(value));
+  if (!validateLogicalTurn(value)) expect.unreachable();
   return value;
 }
 function attempt(generation: number) {
   const value = { runId: "run-1", attemptId: `attempt-${generation}`, generation };
-  assert.ok(validateFence(value));
+  if (!validateFence(value)) expect.unreachable();
   return value;
 }
 const fence = attempt(1);
@@ -61,7 +60,7 @@ export const lookup = {
 
 export const launchDigest = (launch: LaunchContent) => digest(launch as unknown as JsonValue);
 
-export function fixtureHost(t: TestContext, existingRoot?: string, target = execution, provider = "claude") {
+export function fixtureHost(existingRoot?: string, target = execution, provider = "claude") {
   const {
     fence,
     logicalTurn: { projectId, assignmentId },
@@ -69,7 +68,8 @@ export function fixtureHost(t: TestContext, existingRoot?: string, target = exec
   const scope = { projectId, assignmentId, runId: fence.runId };
   const root = existingRoot ?? realpathSync(mkdtempSync(join(tmpdir(), "host-test-")));
   // A write that a test held back can still land in the folder while it is removed.
-  if (!existingRoot) t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }));
+  if (!existingRoot)
+    onTestFinished(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }));
   const workspace = join(root, "work");
   const skills = join(root, "skills");
   const image = "sandbox-base:local";
@@ -130,7 +130,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string, target = exec
     factoryTools: ["record_evidence"],
     image,
     createRuntime({ tools, runToken, checkFolder }) {
-      t.after(() => rmSync(checkFolder, { recursive: true, force: true }));
+      onTestFinished(() => rmSync(checkFolder, { recursive: true, force: true }));
       pins.expectedTools = [...tools];
       const start = async (spec: SessionSpec<Values>): Promise<SessionHandle<Values>> => {
         specs.push(spec);
@@ -160,7 +160,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string, target = exec
       return {
         start,
         resume: async (ref, spec) => {
-          assert.equal(ref.nativeSessionId, "native");
+          if (ref.nativeSessionId !== "native") expect.unreachable();
           if (state.resumeFault) throw new RuntimeFault("fatal", state.resumeFault);
           steps.push("resume");
           return start(spec);
@@ -250,7 +250,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string, target = exec
         return ok(exit);
       },
       remove: async (id, _scope, opts) => {
-        assert.ok(opts?.force);
+        if (!opts?.force) expect.unreachable();
         steps.push(`remove-${id}`);
         return ok(undefined);
       },
@@ -295,7 +295,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string, target = exec
     }),
     readTurn: async (input) => ({ execution: input, content: text }),
     original: async ({ originalAttemptId }) => {
-      assert.equal(originalAttemptId, fence.attemptId, "another attempt held the turn");
+      expect(originalAttemptId, "another attempt held the turn").toBe(fence.attemptId);
       return { batchId: execution.batchId, turnContentDigest: execution.turnContentDigest };
     },
     binding: async (request) =>
@@ -351,10 +351,10 @@ export function fixtureHost(t: TestContext, existingRoot?: string, target = exec
         trigger: probeGeneration === 1 ? "probe_started" : "material_change",
       });
     }
-    if (probe) assert.equal((await check()).outcome, "isolated");
+    if (probe) if ((await check()).outcome !== "isolated") expect.unreachable();
     async function ready() {
       const result = await calls["session.provision.v1"](receipt);
-      assert.equal(result.variant, "ready", JSON.stringify(result));
+      expect(result.variant, JSON.stringify(result)).toBe("ready");
       state.bound = {
         projectId: receipt.projectId,
         fence: result.fence,
@@ -399,7 +399,7 @@ export const callTool = (f: ReturnType<typeof fixtureHost>, command: string) =>
 
 export async function askTools(f: ReturnType<typeof fixtureHost>, method: string, params?: object) {
   const url = f.specs[0]?.workspaceToolsUrl;
-  assert.ok(url);
+  if (!url) expect.unreachable();
   const response = await fetch(url, {
     method: "POST",
     headers: { authorization: `Bearer ${f.state.token}`, "content-type": "application/json" },

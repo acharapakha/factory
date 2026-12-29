@@ -1,10 +1,9 @@
 // Black-box tests of the approvalScopeDigest rule through the "./digest" entry, against the shared
 // vectors in fixtures/digest/approval-scope.
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { test } from "node:test";
 import { checkRules, validateApprovalScope } from "@acharapakha/factory-contracts";
 import {
   type ApprovalScope,
@@ -55,29 +54,26 @@ function expected(vectors: ReadonlyMap<string, Vector>, name: string): Digest {
 // must hash to its listed digest and each rejected vector must throw InvalidApprovalScope.
 test("all approval-scope vectors give their expected digest or are rejected", () => {
   const vectors = loadVectors();
-  assert.deepEqual(
-    [...vectors.keys()],
-    [
-      "v01-gate-base",
-      "v02-action-release",
-      "v03-key-order",
-      "v04-step-order",
-      "v05-changed-policy",
-      "v06-changed-evidence",
-      "v07-metadata-excluded",
-      "v08-includes-own-digest",
-      "v09-gate-with-expiry",
-      "v10-tampered-step-digest",
-      "v11-gate-non-t3",
-      "v12-action-tier-excluded",
-      "v13-merge-missing-binding",
-    ],
-  );
+  expect([...vectors.keys()]).toStrictEqual([
+    "v01-gate-base",
+    "v02-action-release",
+    "v03-key-order",
+    "v04-step-order",
+    "v05-changed-policy",
+    "v06-changed-evidence",
+    "v07-metadata-excluded",
+    "v08-includes-own-digest",
+    "v09-gate-with-expiry",
+    "v10-tampered-step-digest",
+    "v11-gate-non-t3",
+    "v12-action-tier-excluded",
+    "v13-merge-missing-binding",
+  ]);
   for (const v of vectors.values()) {
     if ("rejected" in v.expect) {
-      assert.throws(() => approvalScopeDigest(v.input), InvalidApprovalScope, v.vector);
+      expect(() => approvalScopeDigest(v.input), v.vector).toThrow(InvalidApprovalScope);
     } else {
-      assert.equal(approvalScopeDigest(v.input), v.expect.digest, v.vector);
+      expect(approvalScopeDigest(v.input), v.vector).toBe(v.expect.digest);
     }
   }
 });
@@ -87,11 +83,11 @@ test("all approval-scope vectors give their expected digest or are rejected", ()
 test("the approval-scope vectors relate as the digest profile requires", () => {
   const vectors = loadVectors();
   const d1 = expected(vectors, "v01-gate-base");
-  assert.equal(expected(vectors, "v03-key-order"), d1);
-  assert.equal(expected(vectors, "v07-metadata-excluded"), d1);
-  assert.equal(expected(vectors, "v12-action-tier-excluded"), expected(vectors, "v02-action-release"));
+  expect(expected(vectors, "v03-key-order")).toBe(d1);
+  expect(expected(vectors, "v07-metadata-excluded")).toBe(d1);
+  expect(expected(vectors, "v12-action-tier-excluded")).toBe(expected(vectors, "v02-action-release"));
   for (const differs of ["v02-action-release", "v04-step-order", "v05-changed-policy", "v06-changed-evidence"]) {
-    assert.notEqual(expected(vectors, differs), d1, differs);
+    expect(expected(vectors, differs), differs).not.toBe(d1);
   }
 });
 
@@ -101,16 +97,16 @@ test("verifyApprovalScopeDigest accepts a matching stored scope and refuses stal
   const vectors = loadVectors();
   const base = scopeInput(vectors, "v01-gate-base");
   const stored: ApprovalScope = { ...base, scopeDigest: expected(vectors, "v01-gate-base") };
-  assert.equal(verifyApprovalScopeDigest(stored), true);
-  assert.equal(verifyApprovalScopeDigest({ ...stored, policyRevision: "pol-999" }), false);
+  expect(verifyApprovalScopeDigest(stored)).toBe(true);
+  expect(verifyApprovalScopeDigest({ ...stored, policyRevision: "pol-999" })).toBe(false);
 
   const [firstStep, ...restSteps] = stored.steps;
-  assert.ok(firstStep !== undefined);
+  if (!(firstStep !== undefined)) expect.unreachable();
   const tamperedStep = { ...firstStep, conditions: [{ variant: "extra" }] };
-  assert.equal(verifyApprovalScopeDigest({ ...stored, steps: [tamperedStep, ...restSteps] }), false);
+  expect(verifyApprovalScopeDigest({ ...stored, steps: [tamperedStep, ...restSteps] })).toBe(false);
 
   // @ts-expect-error: not a Digest; the runtime check matters for untyped callers.
-  assert.throws(() => verifyApprovalScopeDigest({ ...stored, scopeDigest: "md5:00" }), InvalidApprovalScope);
+  expect(() => verifyApprovalScopeDigest({ ...stored, scopeDigest: "md5:00" })).toThrow(InvalidApprovalScope);
 });
 
 // Why: an input with undefined fields, unknown properties, or hidden toJSON hooks must fail with
@@ -120,10 +116,10 @@ test("undefined fields, unknown properties and hidden hooks are refused with Inv
   const base = scopeInput(vectors, "v01-gate-base");
   const withUndefined = { ...base, expiresAt: undefined };
   // @ts-expect-error: undefined is not an absent field.
-  assert.throws(() => approvalScopeDigest(withUndefined), InvalidApprovalScope);
+  expect(() => approvalScopeDigest(withUndefined)).toThrow(InvalidApprovalScope);
 
   const withExtra = { ...base, extra: "x" };
-  assert.throws(() => approvalScopeDigest(withExtra), /must NOT have additional properties: extra/);
+  expect(() => approvalScopeDigest(withExtra)).toThrow(/must NOT have additional properties: extra/);
 
   const changedActor = { instanceId: "inst-1", actorId: "other-actor", kind: "service" as const };
   Object.defineProperty(changedActor, "toJSON", { value: () => base.actorRef, enumerable: false });
@@ -132,7 +128,7 @@ test("undefined fields, unknown properties and hidden hooks are refused with Inv
     actorRef: changedActor,
     scopeDigest: expected(vectors, "v01-gate-base"),
   };
-  assert.throws(() => verifyApprovalScopeDigest(stored), InvalidApprovalScope);
+  expect(() => verifyApprovalScopeDigest(stored)).toThrow(InvalidApprovalScope);
 });
 
 // Why: a stored ApprovalScope edited after approval keeps a well-formed scopeDigest, so only
@@ -141,11 +137,11 @@ test("nx-approval-scope-digest-mismatch fails verifyApprovalScopeDigest alone", 
   const file = resolve(DIR, "..", "..", "negative", "approval-scope", "nx-approval-scope-digest-mismatch.json");
   const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
   const value = typeof parsed === "object" && parsed !== null && "value" in parsed ? parsed.value : undefined;
-  assert.ok(validateApprovalScope(value));
-  assert.deepEqual(checkRules(value), []);
-  assert.equal(verifyApprovalScopeDigest(value), false);
+  if (!validateApprovalScope(value)) expect.unreachable();
+  expect(checkRules(value)).toStrictEqual([]);
+  expect(verifyApprovalScopeDigest(value)).toBe(false);
   const { scopeDigest: _stale, ...scopeOnly } = value;
-  assert.equal(verifyApprovalScopeDigest({ ...value, scopeDigest: approvalScopeDigest(scopeOnly) }), true);
+  expect(verifyApprovalScopeDigest({ ...value, scopeDigest: approvalScopeDigest(scopeOnly) })).toBe(true);
 });
 
 // Why: scopeDigest deliberately excludes approvalId, approverEligibilityRef, riskTier and
@@ -163,19 +159,23 @@ test("verifyApprovalScopeMetadata compares every field excluded from scopeDigest
     scopeDigest: expected(vectors, "v02-action-release"),
   };
 
-  assert.equal(verifyApprovalScopeMetadata(gateStored, gateStored), true);
+  expect(verifyApprovalScopeMetadata(gateStored, gateStored)).toBe(true);
   // evidenceRefs is a set, so order differences match.
-  assert.equal(verifyApprovalScopeMetadata({ ...gateStored, evidenceRefs: ["ev-2", "ev-1"] }, gateStored), true);
+  expect(verifyApprovalScopeMetadata({ ...gateStored, evidenceRefs: ["ev-2", "ev-1"] }, gateStored)).toBe(true);
   // Changing any excluded field must fail even though scopeDigest still verifies.
-  assert.equal(verifyApprovalScopeMetadata({ ...gateStored, approvalId: "appr-other" }, gateStored), false);
-  assert.equal(verifyApprovalScopeMetadata({ ...gateStored, approverEligibilityRef: "elig-other" }, gateStored), false);
-  assert.equal(verifyApprovalScopeMetadata({ ...gateStored, evidenceRefs: ["ev-1"] }, gateStored), false);
-  assert.equal(verifyApprovalScopeMetadata({ ...gateStored, evidenceRefs: ["ev-1", "ev-3"] }, gateStored), false);
-  assert.equal(verifyApprovalScopeMetadata({ ...actionStored, riskTier: "T2" }, actionStored), false);
+  expect(verifyApprovalScopeMetadata({ ...gateStored, approvalId: "appr-other" }, gateStored)).toBe(false);
+  expect(verifyApprovalScopeMetadata({ ...gateStored, approverEligibilityRef: "elig-other" }, gateStored)).toBe(false);
+  expect(verifyApprovalScopeMetadata({ ...gateStored, evidenceRefs: ["ev-1"] }, gateStored)).toBe(false);
+  expect(verifyApprovalScopeMetadata({ ...gateStored, evidenceRefs: ["ev-1", "ev-3"] }, gateStored)).toBe(false);
+  expect(verifyApprovalScopeMetadata({ ...actionStored, riskTier: "T2" }, actionStored)).toBe(false);
 
   // Malformed or rule-violating scopes (such as a gate downgraded to T2) throw InvalidApprovalScope.
-  assert.throws(() => verifyApprovalScopeMetadata({ ...gateStored, riskTier: "T2" }, gateStored), InvalidApprovalScope);
-  assert.throws(() => verifyApprovalScopeMetadata(gateStored, { ...gateStored, riskTier: "T2" }), InvalidApprovalScope);
+  expect(() => verifyApprovalScopeMetadata({ ...gateStored, riskTier: "T2" }, gateStored)).toThrow(
+    InvalidApprovalScope,
+  );
+  expect(() => verifyApprovalScopeMetadata(gateStored, { ...gateStored, riskTier: "T2" })).toThrow(
+    InvalidApprovalScope,
+  );
 });
 
 // Why: a gate approval must bind every ship step to one common head revision and recognize merge
@@ -184,7 +184,7 @@ test("approvalScopeDigest rejects short action: merge missing bindings and misma
   const vectors = loadVectors();
   const base = scopeInput(vectors, "v01-gate-base");
   const [pushStep, mergeStep] = base.steps;
-  assert.ok(pushStep !== undefined && mergeStep !== undefined);
+  if (!(pushStep !== undefined && mergeStep !== undefined)) expect.unreachable();
 
   // action: "merge" with stepId: "step-3" and missing bindings must be rejected even with a valid stepScopeDigest.
   const unboundShortMergeBody = {
@@ -202,7 +202,7 @@ test("approvalScopeDigest rejects short action: merge missing bindings and misma
     ...unboundShortMergeBody,
     stepScopeDigest: stepScopeDigest(unboundShortMergeBody),
   };
-  assert.throws(() => approvalScopeDigest({ ...base, steps: [unboundShortMerge] }), InvalidApprovalScope);
+  expect(() => approvalScopeDigest({ ...base, steps: [unboundShortMerge] })).toThrow(InvalidApprovalScope);
 
   // Different artifactRevisions across ship steps must be rejected even with valid stepScopeDigests.
   const { stepScopeDigest: _d1, ...pushBody } = pushStep;
@@ -214,7 +214,7 @@ test("approvalScopeDigest rejects short action: merge missing bindings and misma
     ...pushOtherHeadBody,
     stepScopeDigest: stepScopeDigest(pushOtherHeadBody),
   };
-  assert.throws(() => approvalScopeDigest({ ...base, steps: [pushOtherHead, mergeStep] }), InvalidApprovalScope);
+  expect(() => approvalScopeDigest({ ...base, steps: [pushOtherHead, mergeStep] })).toThrow(InvalidApprovalScope);
 
   // Revisionless push step on a gate scope must be rejected even with a valid stepScopeDigest.
   const { artifactRevision: _rev, ...pushNoHeadBody } = pushBody;
@@ -222,5 +222,5 @@ test("approvalScopeDigest rejects short action: merge missing bindings and misma
     ...pushNoHeadBody,
     stepScopeDigest: stepScopeDigest(pushNoHeadBody),
   };
-  assert.throws(() => approvalScopeDigest({ ...base, steps: [pushNoHead, mergeStep] }), InvalidApprovalScope);
+  expect(() => approvalScopeDigest({ ...base, steps: [pushNoHead, mergeStep] })).toThrow(InvalidApprovalScope);
 });

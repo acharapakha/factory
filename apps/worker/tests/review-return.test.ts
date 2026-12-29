@@ -1,5 +1,5 @@
+import { test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { test } from "node:test";
 
 // Exercise the binding up to the transaction it requests, including its second read.
 // After a join storage expects the assessed commit in the finding, though the review was of the writer's own.

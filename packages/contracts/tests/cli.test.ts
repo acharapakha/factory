@@ -1,11 +1,10 @@
 // Black-box tests through the contracts CLI, the interface CI and agents call.
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { test } from "node:test";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "scripts", "cli.ts");
@@ -26,20 +25,20 @@ function copyOfPackage(): string {
 // Why: the gate must pass on the real package; a red clean tree would block every PR.
 test("check passes on this package with no findings, in text and in JSON", () => {
   const text = run(["check"]);
-  assert.equal(text.err, "");
-  assert.equal(text.code, 0);
-  assert.ok(
+  expect(text.err).toBe("");
+  expect(text.code).toBe(0);
+  expect(
     text.out
       .trim()
       .split("\n")
       .every((line) => line.startsWith("http pending http/operations.yaml: ")),
-  );
+  ).toBeTruthy();
 
   // Exercise clean JSON and pending notices without running the entire gate twice.
   const json = run(["check", "--only", "http", "--json"]);
-  assert.equal(json.err, text.out);
-  assert.equal(json.code, 0);
-  assert.deepEqual(JSON.parse(json.out), { findings: [] });
+  expect(json.err).toBe(text.out);
+  expect(json.code).toBe(0);
+  expect(JSON.parse(json.out)).toStrictEqual({ findings: [] });
 });
 
 // Why: a finding is only useful if it names the check, the rule, the file, the fault and the fix,
@@ -50,16 +49,15 @@ test("a broken package yields one finding per fault, as a line and as JSON, and 
     rmSync(join(dir, "src", "sdk.ts"));
 
     const text = run(["check", "--root", dir]);
-    assert.equal(text.code, 1);
-    assert.equal(
-      text.out,
+    expect(text.code).toBe(1);
+    expect(text.out).toBe(
       "layout entry-missing package.json: export ./sdk points at ./src/sdk.ts, which does not exist. " +
         "Create the file, or remove the entry from exports and from the charter's entries\n",
     );
 
     const json = run(["check", "--root", dir, "--json"]);
-    assert.equal(json.code, 1);
-    assert.deepEqual(JSON.parse(json.out), {
+    expect(json.code).toBe(1);
+    expect(JSON.parse(json.out)).toStrictEqual({
       findings: [
         {
           check: "layout",
@@ -81,12 +79,12 @@ test("--only runs the named check and refuses an unknown one", () => {
   const dir = copyOfPackage();
   try {
     rmSync(join(dir, "src", "digest.ts"));
-    assert.equal(run(["check", "--root", dir, "--only", "layout"]).code, 1);
+    expect(run(["check", "--root", dir, "--only", "layout"]).code).toBe(1);
 
     const unknown = run(["check", "--only", "layuot"]);
-    assert.equal(unknown.code, 2);
-    assert.equal(unknown.out, "");
-    assert.match(unknown.err, /unknown check "layuot"; known: layout/);
+    expect(unknown.code).toBe(2);
+    expect(unknown.out).toBe("");
+    expect(unknown.err).toMatch(/unknown check "layuot"; known: layout/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

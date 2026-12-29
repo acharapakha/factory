@@ -1,16 +1,15 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import { readQueue, readTicket } from "@acharapakha/factory-features/intake/api";
 import { aLogicalTurn } from "@acharapakha/factory-testkit";
 import { type FileTicket, fileTicketSource } from "./ticket-source.ts";
 
 // Why: the test ticket has to pass the same checks as a real one, or the path from it proves nothing about intake.
-test("intake accepts an open ticket of the file with its comments, and refuses a closed or unknown one", async (t) => {
+test("intake accepts an open ticket of the file with its comments, and refuses a closed or unknown one", async () => {
   const folder = mkdtempSync(join(tmpdir(), "tickets-"));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
   const file = join(folder, "tickets.json");
   const source = fileTicketSource(file, "tickets-1");
   const scope = {
@@ -35,17 +34,18 @@ test("intake accepts an open ticket of the file with its comments, and refuses a
 
   save({});
   const ticket = await readTicket(source, scope, "EX-1");
-  assert.ok(ticket.ok, JSON.stringify(ticket));
-  for (const text of ["Greet", "Say hello", "Soon"]) assert.ok(ticket.value.objective.text.includes(text), text);
-  assert.deepEqual(await readTicket(source, scope, "EX-2"), { ok: false, error: "not_found" });
+  if (!ticket.ok) expect.unreachable(JSON.stringify(ticket));
+  for (const text of ["Greet", "Say hello", "Soon"])
+    if (!ticket.value.objective.text.includes(text)) expect.unreachable(text);
+  expect(await readTicket(source, scope, "EX-2")).toStrictEqual({ ok: false, error: "not_found" });
   save({ state: "completed" });
-  assert.deepEqual(await readTicket(source, scope, "EX-1"), { ok: false, error: "closed_ticket" });
+  expect(await readTicket(source, scope, "EX-1")).toStrictEqual({ ok: false, error: "closed_ticket" });
 });
 
 // Why: a start of the whole factory shows this queue on the board. It has to pass the same reading as the tracker's own.
-test("the queue has the open tickets of the file with what each waits for", async (t) => {
+test("the queue has the open tickets of the file with what each waits for", async () => {
   const folder = mkdtempSync(join(tmpdir(), "tickets-"));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
   const file = join(folder, "tickets.json");
   const ticket = (identifier: string, more: Partial<FileTicket> = {}): FileTicket => ({
     identifier,
@@ -64,19 +64,18 @@ test("the queue has the open tickets of the file with what each waits for", asyn
   ];
   writeFileSync(file, JSON.stringify(all));
   const queue = await readQueue(fileTicketSource(file, "tickets-1"));
-  assert.ok(queue.ok, JSON.stringify(queue));
-  assert.deepEqual(
+  if (!queue.ok) expect.unreachable(JSON.stringify(queue));
+  expect(
     queue.value.list.tickets.map(({ key, state, ready, dependsOn }) => [
       key,
       state,
       ready,
       dependsOn.map((d) => d.state),
     ]),
-    [
-      ["EX-1", "unstarted", true, ["closed"]],
-      ["EX-2", "unstarted", false, ["open", "cancelled", "unknown"]],
-      ["EX-3", "started", true, []],
-    ],
-  );
-  assert.equal(queue.value.list.backlog.count, 1);
+  ).toStrictEqual([
+    ["EX-1", "unstarted", true, ["closed"]],
+    ["EX-2", "unstarted", false, ["open", "cancelled", "unknown"]],
+    ["EX-3", "started", true, []],
+  ]);
+  if (queue.value.list.backlog.count !== 1) expect.unreachable();
 });

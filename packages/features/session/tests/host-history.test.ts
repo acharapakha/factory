@@ -1,16 +1,15 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, onTestFinished, test } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
 import { fixture, Lab, selected } from "./harness.ts";
 import { email, execution, fixtureHost, hash, raw, text } from "./host-fixture.ts";
 
 // The worker and workflow really exchange these values over Temporal's payload codec.
-test("replayed workflow history carries the binding hash and no bearer, login, path or text", async (t) => {
+test("replayed workflow history carries the binding hash and no bearer, login, path or text", async () => {
   const lab = new Lab();
   await lab.open();
-  t.after(() => lab.env.teardown());
+  onTestFinished(() => lab.env.teardown());
   const f = fixture();
-  const host = fixtureHost(t);
+  const host = fixtureHost();
   host.options.hostId = "host";
   const provider = "claude";
   f.start.provider = provider;
@@ -19,7 +18,7 @@ test("replayed workflow history carries the binding hash and no bearer, login, p
   Object.assign(f.fakes, calls);
   f.fakes["scheduling.chooseProfile.v1"] = async () => ({ ...selected, provider, skipped: [] });
   const quota = f.fakes["usage.quotaState.v1"];
-  assert.ok(quota);
+  if (!quota) expect.unreachable();
   f.fakes["usage.quotaState.v1"] = async (input) => ({ ...(await quota(input)), provider });
   f.fakes["session.recordAssembly.v1"] = async (input) => {
     Object.assign(host.receipt, input.fence, { sessionId: input.sessionId });
@@ -30,15 +29,15 @@ test("replayed workflow history carries the binding hash and no bearer, login, p
     return request.fence;
   };
   const present = f.fakes["messaging.present.v1"];
-  assert.ok(present);
+  if (!present) expect.unreachable();
   f.fakes["messaging.present.v1"] = async (input) => ({
     ...(await present(input)),
     turnContentDigest: execution.turnContentDigest,
   });
   const { histories, result } = await lab.run(f);
-  assert.equal(result.variant, "completed");
+  if (result.variant !== "completed") expect.unreachable();
   const token = host.state.token;
-  assert.ok(token);
+  if (!token) expect.unreachable();
   const bytes: string[] = [];
   for (const history of histories)
     JSON.stringify(history, (_key, value: unknown) => {
@@ -47,6 +46,7 @@ test("replayed workflow history carries the binding hash and no bearer, login, p
       return value;
     });
   const contents = bytes.join("\n");
-  assert.ok(contents.includes(hash(token)));
-  for (const forbidden of [token, email, host.root, raw, text.objective]) assert.ok(!contents.includes(forbidden));
+  if (!contents.includes(hash(token))) expect.unreachable();
+  for (const forbidden of [token, email, host.root, raw, text.objective])
+    if (contents.includes(forbidden)) expect.unreachable();
 });

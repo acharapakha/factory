@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { brokerActivities, readShipment } from "../src/activities/index.ts";
 import { fixture, head, merged, old } from "./fakes.ts";
 
@@ -12,8 +11,8 @@ async function dies(f: Fixture, stepId: string) {
   for (const before of ["push", "pr"].slice(0, ["push", "pr", "merge"].indexOf(stepId))) await f.send(before);
   const request = f.request(stepId);
   f.store.afterCommit = () => Promise.reject(new Error("killed"));
-  await assert.rejects(f.dispatch(request), /killed/);
-  assert.equal((await f.dispatch(request)).receiptState, "uncertain");
+  await expect(f.dispatch(request)).rejects.toThrow(/killed/);
+  if ((await f.dispatch(request)).receiptState !== "uncertain") expect.unreachable();
   return { request, show: f.hide(), sent: f.sends.length };
 }
 const uses = (f: Fixture) => f.store.grant?.rows.map(({ state }) => state).at(-1);
@@ -25,12 +24,12 @@ test("a failed reservation rolls back before the connector call", async () => {
   await f.ready();
   const request = f.request();
   f.store.failCommit = true;
-  await assert.rejects(f.dispatch(request), /commit_failed/);
-  assert.deepEqual(f.sends, []);
-  assert.equal(f.store.grant?.rows.length, 0);
+  await expect(f.dispatch(request)).rejects.toThrow(/commit_failed/);
+  expect(f.sends).toStrictEqual([]);
+  if (f.store.grant?.rows.length !== 0) expect.unreachable();
   await f.dispatch(request);
-  assert.equal(f.sends.length, 1);
-  assert.equal(f.store.grant?.rows[0]?.state, "consumed");
+  if (f.sends.length !== 1) expect.unreachable();
+  if (f.store.grant?.rows[0]?.state !== "consumed") expect.unreachable();
 });
 
 // A concurrent retry can arrive during the write or after its reply.
@@ -48,16 +47,16 @@ test("concurrent dispatch, duplicate attempts and changed attempts cannot write 
   const request = f.request();
   const sent = f.dispatch(request);
   await writing.promise;
-  assert.equal(f.store.op.plan.steps[0]?.receipt.tag, "dispatching");
-  assert.equal(f.store.grant?.rows[0]?.state, "reserved");
-  assert.equal((await f.dispatch(f.request())).receiptState, "uncertain");
-  assert.equal((await f.dispatch(request)).receiptState, "uncertain");
+  if (f.store.op.plan.steps[0]?.receipt.tag !== "dispatching") expect.unreachable();
+  if (f.store.grant?.rows[0]?.state !== "reserved") expect.unreachable();
+  if ((await f.dispatch(f.request())).receiptState !== "uncertain") expect.unreachable();
+  if ((await f.dispatch(request)).receiptState !== "uncertain") expect.unreachable();
   finish.resolve();
   const answer = await sent;
-  assert.equal(answer.receiptState, "observed");
-  assert.deepEqual(await f.dispatch(request), answer);
-  await assert.rejects(f.dispatch({ ...request, stepId: "pr" }), /idempotency_conflict/);
-  assert.equal(f.sends.length, 1);
+  if (answer.receiptState !== "observed") expect.unreachable();
+  expect(await f.dispatch(request)).toStrictEqual(answer);
+  await expect(f.dispatch({ ...request, stepId: "pr" })).rejects.toThrow(/idempotency_conflict/);
+  if (f.sends.length !== 1) expect.unreachable();
 });
 
 // Lost receipts survive process restart. Only evidence from this operation and step settles the reservation.
@@ -71,13 +70,13 @@ test("a crash after sending recovers by probe and consumes once", async () => {
     f.store.failCommit = true;
     return result;
   };
-  await assert.rejects(f.dispatch(request), /commit_failed/);
+  await expect(f.dispatch(request)).rejects.toThrow(/commit_failed/);
   const api = brokerActivities(f.deps);
-  assert.equal(f.store.grant?.rows[0]?.state, "reserved");
-  assert.equal((await api["effect.dispatch.v1"](request)).receiptState, "uncertain");
+  if (f.store.grant?.rows[0]?.state !== "reserved") expect.unreachable();
+  if ((await api["effect.dispatch.v1"](request)).receiptState !== "uncertain") expect.unreachable();
   const { operationId, stepId, scope } = request;
   const proof = await api["effect.probe.v1"]({ operationId, stepId, scope, from: "reconciling" });
-  assert.ok("variant" in proof && proof.variant === "present_matching");
+  if (!("variant" in proof && proof.variant === "present_matching")) expect.unreachable();
   const settle = {
     variant: "probe",
     operationId,
@@ -88,15 +87,15 @@ test("a crash after sending recovers by probe and consumes once", async () => {
   } as const;
   const reconcile = api["effect.reconcile.v1"];
   for (const bad of [{ probeEvidenceRef: "invented" }, { stepId: "pr" }])
-    await assert.rejects(reconcile({ ...settle, ...bad }), /probe_evidence_mismatch/);
-  assert.equal(f.store.grant?.rows[0]?.state, "reserved");
+    await expect(reconcile({ ...settle, ...bad })).rejects.toThrow(/probe_evidence_mismatch/);
+  if (f.store.grant?.rows[0]?.state !== "reserved") expect.unreachable();
   const answer = await reconcile(settle);
-  assert.equal(answer.receiptState, "verified");
-  assert.equal(answer.completionEvidenceRef, proof.evidenceRef);
-  assert.equal((await api["effect.dispatch.v1"](request)).receiptState, "uncertain");
-  assert.deepEqual(await reconcile(settle), answer);
-  assert.equal(f.store.grant?.rows[0]?.state, "consumed");
-  assert.equal(f.sends.length, 1);
+  if (answer.receiptState !== "verified") expect.unreachable();
+  expect(answer.completionEvidenceRef).toBe(proof.evidenceRef);
+  if ((await api["effect.dispatch.v1"](request)).receiptState !== "uncertain") expect.unreachable();
+  expect(await reconcile(settle)).toStrictEqual(answer);
+  expect<unknown>(f.store.grant?.rows[0]?.state).toBe("consumed");
+  if (f.sends.length !== 1) expect.unreachable();
   await f.send("pr");
 });
 
@@ -111,8 +110,8 @@ test("ambiguous PR creation can recover the exact merge target", async () => {
     throw new Error("disconnected");
   };
   const { operationId } = f.store.op;
-  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "uncertain");
-  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "uncertain");
+  if ((await f.dispatch(f.request("pr"))).receiptState !== "uncertain") expect.unreachable();
+  if ((await f.dispatch(f.request("pr"))).receiptState !== "uncertain") expect.unreachable();
   const probe = f.host.probePr;
   const markers: string[] = [];
   f.host.probePr = async (input) => {
@@ -120,8 +119,8 @@ test("ambiguous PR creation can recover the exact merge target", async () => {
     return probe(input);
   };
   const result = await f.probe("pr", "reconciling");
-  assert.ok("variant" in result && result.variant === "present_matching");
-  assert.deepEqual(markers, [operationId]);
+  if (!("variant" in result && result.variant === "present_matching")) expect.unreachable();
+  expect(markers).toStrictEqual([operationId]);
   await f.api["effect.reconcile.v1"]({
     operationId,
     stepId: "pr",
@@ -131,8 +130,8 @@ test("ambiguous PR creation can recover the exact merge target", async () => {
     reconcileAttempt: 1,
   });
   await f.send("merge");
-  assert.equal(f.sends.length, 3);
-  assert.equal(f.store.grant?.state.tag, "consumed");
+  if (f.sends.length !== 3) expect.unreachable();
+  if (f.store.grant?.state.tag !== "consumed") expect.unreachable();
 });
 
 // A lost refusal must replay without another reservation.
@@ -143,15 +142,12 @@ test("a definite push rejection releases once and replays as denied", async () =
   f.host.pushBranch = async () => ({ ok: false, error: { kind: "precondition_failed", expected: head, actual: old } });
   const request = f.request();
   const answer = await f.dispatch(request);
-  assert.equal(answer.receiptState, "denied");
-  assert.deepEqual(
-    f.store.grant?.rows.map((r) => r.state),
-    ["released"],
-  );
+  if (answer.receiptState !== "denied") expect.unreachable();
+  expect(f.store.grant?.rows.map((r) => r.state)).toStrictEqual(["released"]);
   f.host.pushBranch = push;
-  assert.deepEqual(await f.dispatch(request), answer);
-  assert.equal(f.sends.length, 0);
-  assert.equal(f.store.op.plan.tag, "refused");
+  expect(await f.dispatch(request)).toStrictEqual(answer);
+  if (f.sends.length !== 0) expect.unreachable();
+  if (f.store.op.plan.tag !== "refused") expect.unreachable();
 });
 
 // An unavailable probe, absence, or another target cannot be used to retry or forge completion.
@@ -167,11 +163,11 @@ test("unproved calls retain the use to the end of the reconciliation budget", as
   f.remote.ref = head;
   f.remote.target = "refs/heads/main";
   const wrong = await f.probe("push", "reconciling");
-  assert.ok("code" in wrong && wrong.code === "probe_target_mismatch");
+  if (!("code" in wrong && wrong.code === "probe_target_mismatch")) expect.unreachable();
   f.host.probeRef = async () => {
     throw new Error("timeout");
   };
-  assert.ok("code" in (await f.probe("push", "reconciling")));
+  if (!("code" in (await f.probe("push", "reconciling")))) expect.unreachable();
   f.time.value += 7200000;
   f.host.probeRef = async () => ({
     ok: true,
@@ -183,12 +179,12 @@ test("unproved calls retain the use to the end of the reconciliation budget", as
     },
   });
   const absent = await f.probe("push", "reconciling");
-  assert.ok("variant" in absent && absent.variant === "absent");
-  assert.equal(f.store.op.plan.tag, "needs_owner");
-  assert.equal(f.store.grant?.rows[0]?.state, "reserved");
+  if (!("variant" in absent && absent.variant === "absent")) expect.unreachable();
+  if (f.store.op.plan.tag !== "needs_owner") expect.unreachable();
+  if (f.store.grant?.rows[0]?.state !== "reserved") expect.unreachable();
   await f.dispatch(f.request());
-  assert.equal(writes, 1);
-  await assert.rejects(
+  if (writes !== 1) expect.unreachable();
+  await expect(
     f.api["effect.reconcile.v1"]({
       operationId: f.store.op.operationId,
       scope: f.proposal.scope,
@@ -197,8 +193,7 @@ test("unproved calls retain the use to the end of the reconciliation budget", as
       decision: "retry",
       citationRef: "owner",
     }),
-    /owner_reconciliation_unsupported/,
-  );
+  ).rejects.toThrow(/owner_reconciliation_unsupported/);
 });
 
 // A different remote revision is a conflict, never evidence of this write.
@@ -216,9 +211,9 @@ test("conflicting observations stop the operation", async () => {
     },
   });
   const result = await f.probe();
-  assert.ok("variant" in result && result.variant === "present_conflicting");
-  assert.equal(f.store.op.plan.tag, "needs_owner");
-  assert.equal(f.store.grant?.rows[0]?.state, "consumed");
+  if (!("variant" in result && result.variant === "present_conflicting")) expect.unreachable();
+  if (f.store.op.plan.tag !== "needs_owner") expect.unreachable();
+  if (f.store.grant?.rows[0]?.state !== "consumed") expect.unreachable();
 });
 
 // An activity retry can repeat the workflow's observed state after the first probe reply was lost.
@@ -230,9 +225,9 @@ test("a retried observation verifies the step even when the previous probe misse
   await f.probe();
   f.remote.target = "refs/heads/factory/item";
   const result = await f.probe();
-  assert.ok("variant" in result && result.variant === "present_matching");
-  assert.equal(f.store.op.plan.steps[0]?.receipt.tag, "verified");
-  assert.equal(f.store.grant?.rows[0]?.state, "consumed");
+  if (!("variant" in result && result.variant === "present_matching")) expect.unreachable();
+  if (f.store.op.plan.steps[0]?.receipt.tag !== "verified") expect.unreachable();
+  if (f.store.grant?.rows[0]?.state !== "consumed") expect.unreachable();
   await f.send("pr");
 });
 
@@ -258,8 +253,8 @@ test("the verified pull request must agree with the recorded receipt", async () 
     },
   });
   const result = await f.probe("pr");
-  assert.ok("code" in result && result.code === "probe_target_mismatch");
-  assert.equal(f.store.op.verifiedPrNumber, undefined);
+  if (!("code" in result && result.code === "probe_target_mismatch")) expect.unreachable();
+  if (f.store.op.verifiedPrNumber !== undefined) expect.unreachable();
 });
 
 // A call that never left must not wait for the owner. Before the settle time nothing is released; after it, once.
@@ -268,19 +263,22 @@ for (const stepId of ["push", "pr", "merge"]) {
     const f = fixture();
     const { show, sent } = await dies(f, stepId);
     f.time.value += 5 * MINUTE - 1;
-    await assert.rejects(f.probe(stepId, "reconciling"), { type: "absence_not_settled", nextRetryDelay: 1 });
-    assert.deepEqual([receiptOf(f, stepId), uses(f)], ["reconciling", "reserved"]);
+    await expect(f.probe(stepId, "reconciling")).rejects.toMatchObject({
+      type: "absence_not_settled",
+      nextRetryDelay: 1,
+    });
+    expect([receiptOf(f, stepId), uses(f)]).toStrictEqual(["reconciling", "reserved"]);
     f.time.value += 1;
     const proof = await f.probe(stepId, "reconciling");
-    assert.ok("variant" in proof && proof.variant === "absent" && proof.authoritative);
-    assert.deepEqual([receiptOf(f, stepId), uses(f)], ["proposed", "released"]);
+    if (!("variant" in proof && proof.variant === "absent" && proof.authoritative)) expect.unreachable();
+    expect([receiptOf(f, stepId), uses(f)]).toStrictEqual(["proposed", "released"]);
     // The reply can get lost, so the activity runs again.
-    assert.deepEqual(await f.probe(stepId, "reconciling"), proof);
-    assert.equal(f.sends.length, sent);
+    expect(await f.probe(stepId, "reconciling")).toStrictEqual(proof);
+    if (f.sends.length !== sent) expect.unreachable();
     show();
     await f.send(stepId);
-    assert.equal(f.sends.length, sent + 1);
-    assert.equal(uses(f), "consumed");
+    expect(f.sends.length).toBe(sent + 1);
+    expect(uses(f)).toBe("consumed");
   });
 }
 
@@ -291,19 +289,19 @@ test("an absence is no proof for a class that declares never, or after a partial
   await dies(f, "push");
   f.time.value += 60 * MINUTE;
   const found = await f.probe("push", "reconciling");
-  assert.ok("variant" in found && found.variant === "absent" && !found.authoritative);
+  if (!("variant" in found && found.variant === "absent" && !found.authoritative)) expect.unreachable();
   f.settleTimes.git_push = "5m";
   const complete = f.host.probeRef;
   f.host.probeRef = async (input) => {
     const seen = await complete(input);
-    assert.ok(seen.ok && seen.result.variant === "absent");
+    if (!(seen.ok && seen.result.variant === "absent")) expect.unreachable();
     return { ok: true, result: { ...seen.result, authoritative: false } };
   };
   await f.probe("push", "reconciling");
-  assert.deepEqual([receiptOf(f, "push"), uses(f)], ["reconciling", "reserved"]);
+  expect([receiptOf(f, "push"), uses(f)]).toStrictEqual(["reconciling", "reserved"]);
   f.host.probeRef = complete;
   await f.probe("push", "reconciling");
-  assert.deepEqual([receiptOf(f, "push"), uses(f)], ["proposed", "released"]);
+  expect([receiptOf(f, "push"), uses(f)]).toStrictEqual(["proposed", "released"]);
 });
 
 // A request that was slow to land is the approved effect. It is adopted, and nothing is sent a second time.
@@ -314,15 +312,15 @@ test("a write that lands before the settle time is adopted", async () => {
   f.time.value += 4 * MINUTE;
   show();
   const approved = f.store.op.steps.find(({ facts }) => facts.stepId === "pr")?.rendered;
-  assert.ok(approved);
+  if (!approved) expect.unreachable();
   f.remote.bodyDigest = approved.digest;
   const found = await f.probe("pr", "reconciling");
-  assert.ok("variant" in found && found.variant === "present_matching");
+  if (!("variant" in found && found.variant === "present_matching")) expect.unreachable();
   const { operationId } = f.store.op;
   const by = { variant: "probe", probeEvidenceRef: found.evidenceRef, reconcileAttempt: 2 } as const;
   await f.api["effect.reconcile.v1"]({ ...by, operationId, stepId: "pr", scope: f.proposal.scope });
-  assert.equal(f.sends.length, sent);
-  assert.equal(uses(f), "consumed");
+  if (f.sends.length !== sent) expect.unreachable();
+  expect(uses(f)).toBe("consumed");
 });
 
 test("a local push refusal after an earlier attempt follows the unreadable-host retry path", async () => {
@@ -336,11 +334,11 @@ test("a local push refusal after an earlier attempt follows the unreadable-host 
     ok: false,
     error: { kind: "precondition_failed", expected: old, actual: head, reason: "host_unreadable", notSent: true },
   });
-  assert.partialDeepStrictEqual(await f.dispatch(f.request()), {
+  expect(await f.dispatch(f.request())).toMatchObject({
     receiptState: "proposed",
     recoveryRef: "host_unreadable",
   });
-  assert.equal(uses(f), "released");
+  expect(uses(f)).toBe("released");
   f.host.pushBranch = push;
   await f.send("push");
 });
@@ -355,17 +353,17 @@ test("an already-current branch satisfies the push dependency under the PR updat
     probes.push(input);
     return read(input);
   };
-  assert.equal((await f.dispatch(f.request())).receiptState, "observed");
-  assert.deepEqual(f.sends, []);
+  if ((await f.dispatch(f.request())).receiptState !== "observed") expect.unreachable();
+  expect(f.sends).toStrictEqual([]);
   await f.probe();
   const { repo, baseBranch, baseRevision, branch } = f.store.source;
-  assert.deepEqual(probes, [
+  expect(probes).toStrictEqual([
     { repo, branch: baseBranch, expectedSha: baseRevision },
     { repo, branch, expectedSha: head },
   ]);
   await f.send("pr");
-  assert.equal(f.sends.length, 1);
-  assert.partialDeepStrictEqual(f.sends[0], { prNumber: 7 });
+  if (f.sends.length !== 1) expect.unreachable();
+  expect(f.sends[0]).toMatchObject({ prNumber: 7 });
 });
 
 test("a matching SHA on a different ref cannot satisfy an already-current push", async () => {
@@ -373,11 +371,11 @@ test("a matching SHA on a different ref cannot satisfy an already-current push",
   f.store.source.expectedOldRevision = f.remote.ref = head;
   await f.ready();
   f.remote.target = "refs/heads/other";
-  assert.equal((await f.dispatch(f.request())).receiptState, "observed");
+  if ((await f.dispatch(f.request())).receiptState !== "observed") expect.unreachable();
   await f.probe();
-  assert.notEqual(receiptOf(f, "push"), "verified");
-  await assert.rejects(f.dispatch(f.request("pr")), /dependencies_not_verified/);
-  assert.deepEqual(f.sends, []);
+  expect(receiptOf(f, "push")).not.toBe("verified");
+  await expect(f.dispatch(f.request("pr"))).rejects.toThrow(/dependencies_not_verified/);
+  expect(f.sends).toStrictEqual([]);
 });
 
 test("a lost push can be retried after the settle time when the item's exact ref still shows the approved lease", async () => {
@@ -409,24 +407,27 @@ test("a lost push can be retried after the settle time when the item's exact ref
         },
       };
     };
-    assert.equal((await f.dispatch(f.request())).receiptState, "uncertain");
+    if ((await f.dispatch(f.request())).receiptState !== "uncertain") expect.unreachable();
     f.remote.ref = observedSha;
     f.remote.target = observedRef;
     if (branch !== "factory/item" || observedRef !== "refs/heads/factory/item" || observedSha !== old) {
       f.time.value += 5 * MINUTE;
-      assert.partialDeepStrictEqual(await f.probe("push", "reconciling"), { variant: "present_conflicting" });
-      assert.deepEqual([receiptOf(f, "push"), uses(f)], ["needs_owner", "reserved"]);
+      expect(await f.probe("push", "reconciling")).toMatchObject({ variant: "present_conflicting" });
+      expect([receiptOf(f, "push"), uses(f)]).toStrictEqual(["needs_owner", "reserved"]);
       continue;
     }
     f.time.value += 5 * MINUTE - 1;
-    await assert.rejects(f.probe("push", "reconciling"), { type: "absence_not_settled", nextRetryDelay: 1 });
-    assert.equal(uses(f), "reserved");
+    await expect(f.probe("push", "reconciling")).rejects.toMatchObject({
+      type: "absence_not_settled",
+      nextRetryDelay: 1,
+    });
+    expect(uses(f)).toBe("reserved");
     f.time.value += 1;
-    assert.partialDeepStrictEqual(await f.probe("push", "reconciling"), { variant: "absent", authoritative: true });
-    assert.equal(uses(f), "released");
+    expect(await f.probe("push", "reconciling")).toMatchObject({ variant: "absent", authoritative: true });
+    expect(uses(f)).toBe("released");
     f.host.pushBranch = push;
     await f.send("push");
-    assert.partialDeepStrictEqual(f.sends[0], { expectedOldSha: old });
+    expect(f.sends[0]).toMatchObject({ expectedOldSha: old });
   }
 });
 
@@ -444,14 +445,14 @@ for (const when of ["before the check", "during the push"]) {
       f.remote.ref = head;
       return { ok: false, error: { kind: "precondition_failed", expected: "absent", actual: "different" } };
     };
-    assert.equal((await f.dispatch(f.request("push"))).receiptState, "uncertain");
+    if ((await f.dispatch(f.request("push"))).receiptState !== "uncertain") expect.unreachable();
     const found = await f.probe("push", "reconciling");
-    assert.ok("variant" in found && found.variant === "present_matching");
+    if (!("variant" in found && found.variant === "present_matching")) expect.unreachable();
     const { operationId } = f.store.op;
     const by = { variant: "probe", probeEvidenceRef: found.evidenceRef, reconcileAttempt: 1 } as const;
     await f.api["effect.reconcile.v1"]({ ...by, operationId, stepId: "push", scope: f.proposal.scope });
-    assert.equal(uses(f), "consumed");
-    assert.equal(f.sends.length, 0);
+    expect(uses(f)).toBe("consumed");
+    if (f.sends.length !== 0) expect.unreachable();
     await f.send("pr");
   });
 }
@@ -462,7 +463,7 @@ test("an existing pull request refuses the first open but can be a late result o
     if (retry) {
       const { show } = await dies(f, "pr");
       f.time.value += 5 * MINUTE;
-      assert.partialDeepStrictEqual(await f.probe("pr", "reconciling"), { variant: "absent", authoritative: true });
+      expect(await f.probe("pr", "reconciling")).toMatchObject({ variant: "absent", authoritative: true });
       show();
     } else {
       await f.ready();
@@ -474,10 +475,10 @@ test("an existing pull request refuses the first open but can be a late result o
     };
     const answer = await f.dispatch(f.request("pr"));
     if (retry) {
-      assert.equal(answer.receiptState, "uncertain");
-      assert.partialDeepStrictEqual(await f.probe("pr", "reconciling"), { variant: "present_matching" });
+      if (answer.receiptState !== "uncertain") expect.unreachable();
+      expect(await f.probe("pr", "reconciling")).toMatchObject({ variant: "present_matching" });
     } else {
-      assert.partialDeepStrictEqual(answer, {
+      expect(answer).toMatchObject({
         receiptState: "denied",
         recoveryRef: "operation_refused:pr_already_exists",
       });
@@ -514,13 +515,13 @@ for (const when of ["the first call", "a call before the second check", "a call 
     const f = fixture();
     const adopted = async () => {
       const found = await f.probe("merge", "reconciling");
-      assert.ok("variant" in found && found.variant === "present_matching");
+      if (!("variant" in found && found.variant === "present_matching")) expect.unreachable();
       const { operationId } = f.store.op;
       const by = { variant: "probe", probeEvidenceRef: found.evidenceRef, reconcileAttempt: 1 } as const;
       await f.api["effect.reconcile.v1"]({ ...by, operationId, stepId: "merge", scope: f.proposal.scope });
-      assert.equal(uses(f), "consumed");
-      assert.equal(f.store.grant?.state.tag, "consumed");
-      assert.equal(receiptOf(f, "merge"), "verified");
+      expect(uses(f)).toBe("consumed");
+      if (f.store.grant?.state.tag !== "consumed") expect.unreachable();
+      expect(receiptOf(f, "merge")).toBe("verified");
     };
     if (when === "the first call") {
       await f.ready();
@@ -533,14 +534,14 @@ for (const when of ["the first call", "a call before the second check", "a call 
       const request = f.request("merge");
       for (const ask of [request, request, f.request("merge")]) {
         const { receiptState, recoveryRef } = await f.dispatch(ask);
-        assert.deepEqual([receiptState, recoveryRef], ["uncertain", undefined]);
+        expect([receiptState, recoveryRef]).toStrictEqual(["uncertain", undefined]);
       }
       return adopted();
     }
     const { show } = await dies(f, "merge");
     f.time.value += 5 * MINUTE;
     await f.probe("merge", "reconciling");
-    assert.equal(receiptOf(f, "merge"), "proposed");
+    expect(receiptOf(f, "merge")).toBe("proposed");
     show();
     const early = when === "a call before the second check";
     if (early) {
@@ -548,7 +549,7 @@ for (const when of ["the first call", "a call before the second check", "a call 
       // The branch moved, and whether by this merge can't be read. That is no reason to void anything.
       f.remote.facts.pr_state = { status: "unknown", reason: "timeout" };
       const waiting = await f.dispatch(f.request("merge"));
-      assert.deepEqual([waiting.receiptState, waiting.recoveryRef], ["proposed", "host_unreadable"]);
+      expect([waiting.receiptState, waiting.recoveryRef]).toStrictEqual(["proposed", "host_unreadable"]);
       f.remote.facts = {};
     }
     f.host.mergePr = async () => {
@@ -557,7 +558,7 @@ for (const when of ["the first call", "a call before the second check", "a call 
       return { ok: false, error: { kind: "precondition_failed", reason, expected: "a", actual: "b" } };
     };
     const { receiptState, recoveryRef } = await f.dispatch(f.request("merge"));
-    assert.deepEqual([receiptState, recoveryRef], ["uncertain", undefined]);
+    expect([receiptState, recoveryRef]).toStrictEqual(["uncertain", undefined]);
     await adopted();
   });
 }
@@ -577,9 +578,9 @@ for (const late of ["the end of the wait", "a running check", "a failed check"])
       ok: false,
       error: { kind: "precondition_failed", reason: "pr_not_open", expected: "a", actual: "b" },
     });
-    assert.equal((await f.dispatch(f.request("merge"))).receiptState, "uncertain");
+    if ((await f.dispatch(f.request("merge"))).receiptState !== "uncertain") expect.unreachable();
     const found = await f.probe("merge", "reconciling");
-    assert.ok("variant" in found && found.variant === "present_matching");
+    if (!("variant" in found && found.variant === "present_matching")) expect.unreachable();
   });
 }
 
@@ -588,8 +589,8 @@ test("a first push does not take over a branch that already has the commit", asy
   const f = fixture();
   await f.ready();
   f.remote.ref = head;
-  assert.equal((await f.dispatch(f.request("push"))).receiptState, "denied");
-  assert.equal(f.store.op.attempts.at(-1)?.answer?.recoveryRef, "operation_refused:stale_lease");
+  if ((await f.dispatch(f.request("push"))).receiptState !== "denied") expect.unreachable();
+  if (f.store.op.attempts.at(-1)?.answer?.recoveryRef !== "operation_refused:stale_lease") expect.unreachable();
 });
 
 // On a branch that others use, a push that lands late would be more than a leftover.
@@ -599,8 +600,8 @@ test("an absent push is no proof on a branch that is not the item's own", async 
   await dies(f, "push");
   f.time.value += 60 * MINUTE;
   const found = await f.probe("push", "reconciling");
-  assert.ok("variant" in found && found.variant === "absent" && !found.authoritative);
-  assert.equal(uses(f), "reserved");
+  if (!("variant" in found && found.variant === "absent" && !found.authoritative)) expect.unreachable();
+  expect(uses(f)).toBe("reserved");
 });
 
 // What was seen to succeed and is gone later was removed by someone. That is for the owner, never for a second write.
@@ -621,10 +622,10 @@ test("a write that was answered is never released, also when a probe came before
     f.hide();
     f.time.value += 60 * MINUTE;
     const found = await f.probe("pr", probedFirst ? "reconciling" : "observed");
-    assert.ok("variant" in found && found.variant === "absent" && !found.authoritative);
-    assert.equal(uses(f), probedFirst ? "reserved" : "consumed");
-    assert.equal((await f.dispatch(f.request("pr"))).receiptState, "uncertain");
-    assert.equal(f.sends.length, 2);
+    if (!("variant" in found && found.variant === "absent" && !found.authoritative)) expect.unreachable();
+    expect(uses(f)).toBe(probedFirst ? "reserved" : "consumed");
+    if ((await f.dispatch(f.request("pr"))).receiptState !== "uncertain") expect.unreachable();
+    if (f.sends.length !== 2) expect.unreachable();
   }
 });
 
@@ -639,10 +640,10 @@ test("a read that began before the settle time proves nothing, however long it t
     f.time.value += MINUTE;
     return found;
   };
-  await assert.rejects(f.probe("pr", "reconciling"), { type: "absence_not_settled", nextRetryDelay: 1 });
-  assert.equal(uses(f), "reserved");
+  await expect(f.probe("pr", "reconciling")).rejects.toMatchObject({ type: "absence_not_settled", nextRetryDelay: 1 });
+  expect(uses(f)).toBe("reserved");
   await f.probe("pr", "reconciling");
-  assert.equal(uses(f), "released");
+  expect(uses(f)).toBe("released");
 });
 
 // The host's answer can arrive after the absence was proved. The write is then known, so the next attempt sends nothing
@@ -656,15 +657,15 @@ test("a success that is answered after the release blocks the next send", async 
     const show = f.hide();
     f.time.value += 5 * MINUTE;
     await f.probe("pr", "reconciling");
-    assert.equal(uses(f), "released");
+    expect(uses(f)).toBe("released");
     show();
     return open(input);
   };
-  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "uncertain");
-  assert.equal(f.sends.length, 2);
+  if ((await f.dispatch(f.request("pr"))).receiptState !== "uncertain") expect.unreachable();
+  if (f.sends.length !== 2) expect.unreachable();
   await f.send("pr");
-  assert.equal(f.sends.length, 2);
-  assert.equal(uses(f), "consumed");
+  if (f.sends.length !== 2) expect.unreachable();
+  expect(uses(f)).toBe("consumed");
 });
 
 // The approval may be gone or the target changed by the time the absence is proved. Then nothing is sent.
@@ -675,12 +676,12 @@ test("after the proof the new attempt passes the whole check again", async () =>
     f.time.value += 5 * MINUTE;
     await f.probe("pr", "reconciling");
     show();
-    assert.ok(f.store.grant);
+    if (!f.store.grant) expect.unreachable();
     const { scope } = f.store.grant.state;
     if (change === "void") f.store.grant.state = { tag: "voided", scope, cause: "revoked" };
     else f.store.source.headRevision = old;
-    assert.equal((await f.dispatch(f.request("pr"))).receiptState, "denied");
-    assert.equal(f.sends.length, sent);
+    if ((await f.dispatch(f.request("pr"))).receiptState !== "denied") expect.unreachable();
+    if (f.sends.length !== sent) expect.unreachable();
   }
 });
 
@@ -694,9 +695,9 @@ test("a sender that was held up for over a minute sends nothing", async () => {
       f.time.value += MINUTE + 1;
     };
   };
-  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "uncertain");
-  assert.equal(f.sends.length, 1);
-  assert.equal(uses(f), "reserved");
+  if ((await f.dispatch(f.request("pr"))).receiptState !== "uncertain") expect.unreachable();
+  if (f.sends.length !== 1) expect.unreachable();
+  expect(uses(f)).toBe("reserved");
 });
 
 // An old sender must take neither the turn nor the use of the attempt that replaced it.
@@ -720,12 +721,12 @@ test("a sender that wakes during the next attempt leaves that attempt alone", as
     next = f.dispatch(f.request("pr"));
     await calling.promise;
   };
-  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "uncertain");
-  assert.equal(uses(f), "reserved");
+  if ((await f.dispatch(f.request("pr"))).receiptState !== "uncertain") expect.unreachable();
+  expect(uses(f)).toBe("reserved");
   answered.resolve();
-  assert.equal((await next)?.receiptState, "observed");
-  assert.equal(f.sends.length, 2);
-  assert.equal(uses(f), "consumed");
+  if ((await next)?.receiptState !== "observed") expect.unreachable();
+  if (f.sends.length !== 2) expect.unreachable();
+  expect(uses(f)).toBe("consumed");
 });
 
 // Three crashes in a row are no accident. The owner decides, knowing that nothing was sent.
@@ -735,13 +736,13 @@ test("the third proved absence goes to the owner", async () => {
   for (const left of [2, 1, 0]) {
     f.time.value += 5 * MINUTE;
     await f.probe("pr", "reconciling");
-    assert.equal(uses(f), "released");
-    assert.equal(receiptOf(f, "pr"), left ? "proposed" : "needs_owner");
+    expect(uses(f)).toBe("released");
+    expect(receiptOf(f, "pr")).toBe(left ? "proposed" : "needs_owner");
     if (!left) break;
     f.store.afterCommit = () => Promise.reject(new Error("killed"));
-    await assert.rejects(f.dispatch(f.request("pr")), /killed/);
+    await expect(f.dispatch(f.request("pr"))).rejects.toThrow(/killed/);
   }
-  assert.equal(f.sends.length, 1);
+  if (f.sends.length !== 1) expect.unreachable();
 });
 
 // Why: an earlier merge can land after its absence was proved. The owner must not read that nothing was merged, only
@@ -753,8 +754,8 @@ test("a merge that landed late is found, whatever became of the right to merge",
     const { show, sent } = await dies(f, "merge");
     f.time.value += 5 * MINUTE;
     await f.probe("merge", "reconciling");
-    assert.equal(receiptOf(f, "merge"), "proposed");
-    assert.equal(readShipment(f.store.op).mergeTried, true, "the merge can still land");
+    expect(receiptOf(f, "merge")).toBe("proposed");
+    expect(readShipment(f.store.op).mergeTried, "the merge can still land").toBe(true);
     show();
     if (change === "refused")
       f.host.mergePr = async () => {
@@ -770,15 +771,15 @@ test("a merge that landed late is found, whatever became of the right to merge",
     else mergeLands(f);
     if (typeof change === "object") Object.assign(f.store.access, change);
     const { receiptState, recoveryRef } = await f.dispatch(f.request("merge"));
-    assert.deepEqual([receiptState, recoveryRef], ["uncertain", undefined]);
+    expect([receiptState, recoveryRef]).toStrictEqual(["uncertain", undefined]);
     // Nothing is sent without the right to it.
-    assert.equal(f.sends.length, sent);
+    if (f.sends.length !== sent) expect.unreachable();
     const found = await f.probe("merge", "reconciling");
-    assert.ok("variant" in found && found.variant === "present_matching");
+    if (!("variant" in found && found.variant === "present_matching")) expect.unreachable();
     const { operationId } = f.store.op;
     const by = { variant: "probe", probeEvidenceRef: found.evidenceRef, reconcileAttempt: 1 } as const;
     await f.api["effect.reconcile.v1"]({ ...by, operationId, stepId: "merge", scope: f.proposal.scope });
-    assert.equal(receiptOf(f, "merge"), "verified");
-    assert.equal(uses(f), "consumed");
+    expect(receiptOf(f, "merge")).toBe("verified");
+    expect(uses(f)).toBe("consumed");
   }
 });

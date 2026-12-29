@@ -1,9 +1,8 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -29,9 +28,9 @@ test("a consumer imports kernel's .ts source through a workspace symlink and run
 
     const run = spawnSync(process.execPath, ["main.ts"], { cwd: consumer, encoding: "utf8" });
 
-    assert.equal(run.stderr, "");
-    assert.equal(run.status, 0);
-    assert.deepEqual(JSON.parse(run.stdout), [
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    expect(JSON.parse(run.stdout)).toStrictEqual([
       { ok: true, value: 1 },
       { ok: false, error: "nope" },
     ]);

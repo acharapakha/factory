@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { type Builders, type Each, type EachType, machine } from "../src/index.ts";
 
 type Tag = "idle" | "running" | "paused";
@@ -23,7 +22,7 @@ const transition = machine<State, Event, string, Tag, EventType, never, Id>(step
 const idle = { tag: "idle", id: 1 } as const;
 
 test("machine accepts a transition in the table", () => {
-  assert.deepEqual(transition(idle, { type: "start" }), {
+  expect(transition(idle, { type: "start" })).toStrictEqual({
     ok: true,
     value: { state: { tag: "running", id: 1 }, effects: ["start", "record"] },
   });
@@ -31,7 +30,7 @@ test("machine accepts a transition in the table", () => {
 
 test("machine rejects an event with no matching transition", () => {
   const event = { type: "stop" } as const;
-  assert.deepEqual(transition(idle, event), {
+  expect(transition(idle, event)).toStrictEqual({
     ok: false,
     error: { rejected: "invalid_transition", state: idle, event },
   });
@@ -42,7 +41,7 @@ test("machine appends after effects to the builder's effects", () => {
     `${from.tag} -> ${to.tag}`,
     "notify",
   ]);
-  assert.deepEqual(withAfter(idle, { type: "start" }), {
+  expect(withAfter(idle, { type: "start" })).toStrictEqual({
     ok: true,
     value: {
       state: { tag: "running", id: 1 },

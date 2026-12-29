@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { test } from "node:test";
 
 function run(body: string) {
   const moduleUrl = new URL("../src/temporal-log.ts", import.meta.url).href;
@@ -18,7 +17,7 @@ function run(body: string) {
     // A runtime catches SIGTERM.
     { encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" },
   );
-  assert.ifError(child.error);
+  expect(child.error).toBeFalsy();
   return child;
 }
 
@@ -32,10 +31,10 @@ test("unexpected Temporal warnings and errors are visible even if the process is
     await new Promise((resolve) => setTimeout(resolve, 500));
     process.kill(process.pid, "SIGKILL");
   `);
-  assert.equal(signal, "SIGKILL");
-  assert.match(stderr, /\[WARN\] No activities registered, not polling for activity tasks after losing connection/);
-  assert.match(stderr, /\[ERROR\] Worker could not start/);
-  assert.doesNotMatch(stderr, /not polling for activity tasks$/m);
+  expect(signal).toBe("SIGKILL");
+  expect(stderr).toMatch(/\[WARN\] No activities registered, not polling for activity tasks after losing connection/);
+  expect(stderr).toMatch(/\[ERROR\] Worker could not start/);
+  expect(stderr).not.toMatch(/not polling for activity tasks$/m);
 });
 
 test("routine Temporal context survives both teardown failure and the next test", () => {
@@ -52,10 +51,10 @@ test("routine Temporal context survives both teardown failure and the next test"
       t.after(() => { throw new Error("final teardown failed"); });
     });
   `);
-  assert.equal(status, 1);
-  assert.match(stderr, /INITIAL_TEST/);
-  assert.match(stderr, /FINAL_TEST/);
-  assert.doesNotMatch(stderr, /FOLLOWING_TEST/);
+  expect(status).toBe(1);
+  expect(stderr).toMatch(/INITIAL_TEST/);
+  expect(stderr).toMatch(/FINAL_TEST/);
+  expect(stderr).not.toMatch(/FOLLOWING_TEST/);
 });
 
 test("what fails on purpose and the test server's missing capability are shown only for a failed test, and once", () => {
@@ -71,10 +70,10 @@ test("what fails on purpose and the test server's missing capability are shown o
     test("failing", () => { log("FAILED"); throw new Error("failed"); });
     test("passing after it", () => logger.warn("Activity failed to start", { test: "OTHER" }));
   `);
-  assert.equal(status, 1);
-  assert.doesNotMatch(stderr, /PASSED/);
-  assert.equal(stderr.match(/FAILED/g)?.length, 3);
-  assert.match(stderr, /OTHER/);
+  expect(status).toBe(1);
+  expect(stderr).not.toMatch(/PASSED/);
+  expect(stderr.match(/FAILED/g)?.length).toBe(3);
+  expect(stderr).toMatch(/OTHER/);
 });
 
 test("the full routine transcript survives an explicit nonzero exit", () => {
@@ -85,7 +84,7 @@ test("the full routine transcript survives an explicit nonzero exit", () => {
     temporalLog.info("Worker state changed", { state: "LAST_ENTRY" });
     process.exit(1);
   `);
-  assert.equal(status, 1);
-  assert.equal(stderr.match(/\[INFO\] Worker state changed/g)?.length, 257);
-  assert.match(stderr, /LAST_ENTRY/);
+  expect(status).toBe(1);
+  expect(stderr.match(/\[INFO\] Worker state changed/g)?.length).toBe(257);
+  expect(stderr).toMatch(/LAST_ENTRY/);
 });

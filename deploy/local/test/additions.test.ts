@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import {
   chmodSync,
   linkSync,
@@ -11,7 +11,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 import {
   type ProjectRequest,
   type ProjectRequestState,
@@ -51,11 +50,11 @@ const nameInUse = { code: "name_in_use", step: "checking", subject: "docs" } as 
 const databaseUnavailable = { code: "database_unavailable", step: "checking" } as const;
 type Row = Awaited<ReturnType<AdditionEffects["inventory"]>>;
 
-function fixture(t: TestContext) {
+function fixture() {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), "additions-")));
   const projectsFolder = realpathSync(mkdtempSync(join(tmpdir(), "addition-projects-")));
   const hold = join(folder, "hold.json");
-  t.after(() => {
+  onTestFinished(() => {
     for (const dir of [folder, projectsFolder]) rmSync(dir, { recursive: true, force: true });
   });
   const put = (file: string, text: string) => writeFileSync(file, text, { mode: 0o600 });
@@ -75,7 +74,7 @@ function fixture(t: TestContext) {
     async find(work) {
       await visit(`find ${work.request.name}`);
       const state = readState(requestPaths(folder, requestKey(work.request)).state);
-      t.after(() => assert.equal(state?.projectId, work.projectId));
+      onTestFinished(() => expect(state?.projectId).toBe(work.projectId));
       writeFileSync(work.draft, draft, { flag: "wx", mode: 0o600 });
       return { found };
     },
@@ -87,11 +86,11 @@ function fixture(t: TestContext) {
       await visit("setup");
       const state = readState(requestPaths(folder, requestKey(work.request)).state);
       const digest = digestBytes(readFileSync(work.draft));
-      t.after(() => {
-        assert.equal(state?.state, "setting_up");
-        assert.equal(state.projectId, work.projectId);
-        assert.equal(state.draftDigest, digest);
-        assert.deepEqual(state.found, found);
+      onTestFinished(() => {
+        if (state?.state !== "setting_up") expect.unreachable();
+        expect(state.projectId).toBe(work.projectId);
+        if (state.draftDigest !== digest) expect.unreachable();
+        expect(state.found).toStrictEqual(found);
       });
       if (!staysProvisioning) rows.set(work.projectId, { lifecycle: "active" });
       if (crashAfterSetup) throw new Error("Setup child failed after activation.");
@@ -116,7 +115,7 @@ function fixture(t: TestContext) {
       }
       if (mode === "compare") return "absent";
       const digest = digestBytes(readFileSync(work.draft));
-      t.after(() => assert.equal(work.draftDigest, digest));
+      onTestFinished(() => expect(work.draftDigest).toBe(digest));
       linkSync(work.draft, work.destination);
       return "created";
     },
@@ -150,7 +149,7 @@ function fixture(t: TestContext) {
       const current = readState(paths.state);
       if (!current) return undefined;
       const { requestedAt, ...rest } = current;
-      assert.ok(requestedAt === undefined || requestedAt === input.since);
+      if (!(requestedAt === undefined || requestedAt === input.since)) expect.unreachable();
       return rest;
     };
     return { paths, destination: join(projectsFolder, `${input.name}.yaml`), state: read };
@@ -199,8 +198,8 @@ function fixture(t: TestContext) {
   };
 }
 
-test("the same hold and queue cover project commands and additions", async (t) => {
-  const { boot, effects, folder, request, trace, put, hold } = fixture(t);
+test("the same hold and queue cover project commands and additions", async () => {
+  const { boot, effects, folder, request, trace, put, hold } = fixture();
   const input = {
     projectId,
     bootId: projectId,
@@ -211,33 +210,33 @@ test("the same hold and queue cover project commands and additions", async (t) =
     variant: "suspend",
   } as const;
   const file = await storeControl(folder, input);
-  assert.ok(file);
-  assert.equal(await storeControl(folder, input), file);
-  assert.equal(await storeControl(folder, { ...input, variant: "resume" }), "conflict");
+  if (!file) expect.unreachable();
+  expect(await storeControl(folder, input)).toBe(file);
+  expect(await storeControl(folder, { ...input, variant: "resume" })).toBe("conflict");
   await request();
   const queue = boot();
   effects.control = async (control) => {
-    assert.deepEqual(control, input);
+    expect(control).toStrictEqual(input);
     trace.push(control.variant);
     put(hold, JSON.stringify({ kind: "backup", since }));
-    assert.partialDeepStrictEqual(queue.status(), { open: false, busy: true });
+    expect(queue.status()).toMatchObject({ open: false, busy: true });
   };
   chmodSync(file, 0o644);
   put(hold, JSON.stringify({ kind: "backup", since }));
   await queue.poll();
-  assert.deepEqual(trace, []);
+  expect(trace).toStrictEqual([]);
   rmSync(hold);
   // A file that others may read is ignored.
   await queue.poll();
-  assert.equal(trace[0], "find docs");
+  if (trace[0] !== "find docs") expect.unreachable();
   trace.length = 0;
   chmodSync(file, 0o600);
   await Promise.all([queue.poll(), queue.poll()]);
-  assert.deepEqual(trace, ["suspend"]);
-  assert.partialDeepStrictEqual(queue.status(), { open: false, busy: false });
+  expect(trace).toStrictEqual(["suspend"]);
+  expect(queue.status()).toMatchObject({ open: false, busy: false });
   rmSync(hold);
   await queue.poll();
-  assert.deepEqual(trace, ["suspend"]);
+  expect(trace).toStrictEqual(["suspend"]);
 });
 
 const commit = ["place commit", "record", "publish starting", "start fresh", "publish ready"];
@@ -287,8 +286,8 @@ for (const [lifecycle, absent, missing, matched, different] of inventoryCases) {
     ] as const;
     for (const [destination, file, expected] of destinations) {
       const title = `setting_up, ${lifecycle ?? "no row"}, ${destination}, ${intact ? "intact" : "missing"} draft`;
-      test(title, async (t) => {
-        const f = fixture(t);
+      test(title, async () => {
+        const f = fixture();
         const r = await f.request({}, settingUp);
         if (lifecycle) f.rows.set(projectId, { lifecycle, step: "storage_root" });
         if (file) f.put(r.destination, file);
@@ -301,25 +300,26 @@ for (const [lifecycle, absent, missing, matched, different] of inventoryCases) {
         const state = expected.state;
         const problem = "problem" in expected ? expected.problem : undefined;
         if (problem === nameInUse)
-          assert.ok(f.messages.some((line) => line.includes(r.paths.draft) && line.includes(r.destination)));
+          if (!f.messages.some((line) => line.includes(r.paths.draft) && line.includes(r.destination)))
+            expect.unreachable();
         if ("log" in expected) {
           const named = expected.log === "draft" ? r.paths.draft : r.destination;
-          assert.ok(f.messages.some((line) => line.includes(named)));
+          if (!f.messages.some((line) => line.includes(named))) expect.unreachable();
         }
-        assert.deepEqual(f.trace, trace);
-        assert.deepEqual(r.state(), { ...settingUp, state, ...(problem && { problem }) });
-        if (file || state === "ready") assert.equal(readFileSync(r.destination, "utf8"), file ?? draft);
-        else assert.throws(() => readFileSync(r.destination), { code: "ENOENT" });
-        if (intact) assert.equal(readFileSync(r.paths.draft, "utf8"), draft);
-        else assert.throws(() => readFileSync(r.paths.draft), { code: "ENOENT" });
-        assert.deepEqual(queue.status(), state === "setting_up" ? closed : { open: true });
+        expect(f.trace).toStrictEqual(trace);
+        expect<unknown>(r.state()).toStrictEqual({ ...settingUp, state, ...(problem && { problem }) });
+        if (file || state === "ready") expect(readFileSync(r.destination, "utf8")).toBe(file ?? draft);
+        else expect(() => readFileSync(r.destination)).toThrow(expect.objectContaining({ code: "ENOENT" }));
+        if (intact) expect(readFileSync(r.paths.draft, "utf8")).toBe(draft);
+        else expect(() => readFileSync(r.paths.draft)).toThrow(expect.objectContaining({ code: "ENOENT" }));
+        expect<unknown>(queue.status()).toStrictEqual(state === "setting_up" ? closed : { open: true });
         f.trace.length = 0;
         f.advance(60_000);
         await queue.poll();
-        assert.deepEqual(f.trace, []);
+        expect(f.trace).toStrictEqual([]);
         if (state === "setting_up") {
           await f.boot().poll();
-          assert.deepEqual(f.trace, trace);
+          expect(f.trace).toStrictEqual(trace);
         }
       });
     }
@@ -336,8 +336,8 @@ for (const [state, failure, boot, trace] of [
   ["starting", "publish ready", "same", ["start recover", "publish ready"]],
   ["starting", "publish ready", "later", ["start recover"]],
 ] as const) {
-  test(`${state} after failed ${failure}, ${boot} boot`, async (t) => {
-    const f = fixture(t);
+  test(`${state} after failed ${failure}, ${boot} boot`, async () => {
+    const f = fixture();
     const r = await f.request();
     f.pause(async (step) => {
       if (step === failure) throw new Error("Interrupted");
@@ -345,15 +345,15 @@ for (const [state, failure, boot, trace] of [
     const queue = f.boot();
     await queue.poll();
     const before = r.state();
-    assert.equal(before?.state, state);
-    assert.equal(readFileSync(r.destination, "utf8"), draft);
+    if (before?.state !== state) expect.unreachable();
+    expect(readFileSync(r.destination, "utf8")).toBe(draft);
     f.pause(undefined);
     f.trace.length = 0;
     f.advance(60_000);
     await (boot === "same" ? queue : f.boot()).poll();
-    assert.deepEqual(f.trace, trace);
-    assert.equal(r.state()?.state, "ready");
-    assert.equal(r.state()?.projectId, before.projectId);
+    expect<unknown>(f.trace).toStrictEqual(trace);
+    if (r.state()?.state !== "ready") expect.unreachable();
+    expect(r.state()?.projectId).toBe(before.projectId);
   });
 }
 
@@ -371,8 +371,8 @@ const crashStates: {
   { before: { ...checking, state: "refused", problem: nameInUse }, trace: [], after: "refused" },
 ];
 for (const { before, trace, after } of crashStates) {
-  test(`restart with ${before?.state ?? "only the request"}`, async (t) => {
-    const f = fixture(t);
+  test(`restart with ${before?.state ?? "only the request"}`, async () => {
+    const f = fixture();
     const r = await f.request({}, before);
     if (before?.state === "checking") f.put(r.paths.draft, "interrupted discovery");
     if (before?.state === "setting_up") f.rows.set(projectId, { lifecycle: "active" });
@@ -384,34 +384,34 @@ for (const { before, trace, after } of crashStates) {
       };
     }
     await f.boot().poll();
-    assert.deepEqual(f.trace, trace);
+    expect(f.trace).toStrictEqual(trace);
     const state = r.state();
-    assert.equal(state?.state, after);
+    if (state?.state !== after) expect.unreachable();
     if (after === "ready" && before?.state !== "ready") {
-      assert.equal(state.draftDigest, draftDigest);
-      assert.equal(readFileSync(r.destination, "utf8"), draft);
+      if (state.draftDigest !== draftDigest) expect.unreachable();
+      expect(readFileSync(r.destination, "utf8")).toBe(draft);
     }
-    if (before) assert.equal(state?.projectId, projectId);
-    if (!before) assert.ok(validateProjectId(state?.projectId) && state?.projectId !== projectId);
+    if (before) if (state?.projectId !== projectId) expect.unreachable();
+    if (!before) if (!(validateProjectId(state?.projectId) && state?.projectId !== projectId)) expect.unreachable();
     f.trace.length = 0;
     await f.boot().poll();
-    assert.deepEqual(f.trace, []);
-    assert.deepEqual(r.state(), state);
-    assert.deepEqual(f.messages, []);
+    expect(f.trace).toStrictEqual([]);
+    expect(r.state()).toStrictEqual(state);
+    expect(f.messages).toStrictEqual([]);
   });
 }
 
-test("a failed child after activation still commits the project using the persisted draft", async (t) => {
-  const f = fixture(t);
+test("a failed child after activation still commits the project using the persisted draft", async () => {
+  const f = fixture();
   const r = await f.request();
   f.rejectAfterActivation();
   await f.boot().poll();
-  assert.deepEqual(f.trace, ["find docs", ...creation]);
-  assert.equal(r.state()?.state, "ready");
+  expect(f.trace).toStrictEqual(["find docs", ...creation]);
+  if (r.state()?.state !== "ready") expect.unreachable();
 });
 
-test("discovery retries a failed child once and never proceeds after two failures", async (t) => {
-  const f = fixture(t);
+test("discovery retries a failed child once and never proceeds after two failures", async () => {
+  const f = fixture();
   const r = await f.request();
   f.effects.find = async (work) => {
     writeFileSync(work.draft, "partial", { flag: "wx" });
@@ -419,57 +419,57 @@ test("discovery retries a failed child once and never proceeds after two failure
     throw new Error("Discovery child failed.");
   };
   await f.boot().poll();
-  assert.deepEqual(f.trace, ["failed find", "failed find"]);
-  assert.equal(r.state()?.state, "refused");
-  assert.deepEqual(r.state()?.problem, setupFailed("checking"));
+  expect(f.trace).toStrictEqual(["failed find", "failed find"]);
+  if (r.state()?.state !== "refused") expect.unreachable();
+  expect(r.state()?.problem).toStrictEqual(setupFailed("checking"));
 });
 
-test("validation refuses before setup and keeps the discovery result", async (t) => {
-  const f = fixture(t);
+test("validation refuses before setup and keeps the discovery result", async () => {
+  const f = fixture();
   const r = await f.request();
   f.effects.checkSet = async () => ({ code: "team_in_use", step: "checking", subject: "site" });
   await f.boot().poll();
-  assert.deepEqual(f.trace, ["find docs"]);
-  assert.equal(r.state()?.state, "refused");
-  assert.equal(r.state()?.problem?.code, "team_in_use");
-  assert.deepEqual(r.state()?.found, found);
+  expect(f.trace).toStrictEqual(["find docs"]);
+  if (r.state()?.state !== "refused") expect.unreachable();
+  if (r.state()?.problem?.code !== "team_in_use") expect.unreachable();
+  expect(r.state()?.found).toStrictEqual(found);
 });
 
-test("an edit during validation cannot reach setup", async (t) => {
-  const f = fixture(t);
+test("an edit during validation cannot reach setup", async () => {
+  const f = fixture();
   const r = await f.request();
   f.effects.checkSet = async (work) => {
     f.put(work.draft, "edited draft");
     return undefined;
   };
   await f.boot().poll();
-  assert.deepEqual(f.trace, ["find docs"]);
-  assert.equal(r.state()?.state, "refused");
-  assert.deepEqual(r.state()?.problem, setupFailed("checking"));
+  expect(f.trace).toStrictEqual(["find docs"]);
+  if (r.state()?.state !== "refused") expect.unreachable();
+  expect(r.state()?.problem).toStrictEqual(setupFailed("checking"));
 });
 
-test("a worker or runner failure leaves the placed project down", async (t) => {
-  const f = fixture(t);
+test("a worker or runner failure leaves the placed project down", async () => {
+  const f = fixture();
   const r = await f.request();
   f.effects.start = async () => {
     throw new Error("Worker failed.");
   };
   await f.boot().poll();
-  assert.deepEqual(f.trace, ["find docs", ...creation.slice(0, -2), "publish down"]);
-  assert.equal(r.state()?.state, "down");
-  assert.equal(readFileSync(r.destination, "utf8"), draft);
+  expect(f.trace).toStrictEqual(["find docs", ...creation.slice(0, -2), "publish down"]);
+  if (r.state()?.state !== "down") expect.unreachable();
+  expect(readFileSync(r.destination, "utf8")).toBe(draft);
 });
 
-test("a changed draft cannot be used for a provisioning retry", async (t) => {
-  const f = fixture(t);
+test("a changed draft cannot be used for a provisioning retry", async () => {
+  const f = fixture();
   const r = await f.request({}, settingUp);
   f.rows.set(projectId, { lifecycle: "provisioning" });
   f.put(r.paths.draft, "different draft");
   await f.boot().poll();
-  assert.deepEqual(f.trace, ["inventory", "place compare", "abandon"]);
-  assert.equal(r.state()?.state, "refused");
-  assert.deepEqual(r.state()?.problem, setupFailed("checking"));
-  assert.throws(() => readFileSync(r.destination), { code: "ENOENT" });
+  expect(f.trace).toStrictEqual(["inventory", "place compare", "abandon"]);
+  if (r.state()?.state !== "refused") expect.unreachable();
+  expect(r.state()?.problem).toStrictEqual(setupFailed("checking"));
+  expect(() => readFileSync(r.destination)).toThrow(expect.objectContaining({ code: "ENOENT" }));
 });
 
 const repeated = { requestId: "00000000-0000-4000-8000-000000000003", since: "2026-01-02T03:05:05.000Z" };
@@ -480,26 +480,26 @@ for (const [before, lifecycle] of [
   [{ ...settingUp, state: "down", problem: nameInUse }, "active"],
   [{ ...settingUp, state: "refused", problem: setupFailed("storage_root") }, "provisioning_failed"],
 ] as const)
-  test(`a request for what a project that is ${before.state} works on gets an ID of its own`, async (t) => {
-    const f = fixture(t);
+  test(`a request for what a project that is ${before.state} works on gets an ID of its own`, async () => {
+    const f = fixture();
     const prior = await f.request({}, before);
     f.rows.set(projectId, { lifecycle });
     const next = await f.request(repeated);
     await f.boot().poll();
-    assert.equal(next.state()?.state, "ready");
-    assert.notEqual(next.state()?.projectId, projectId);
-    assert.deepEqual(prior.state(), before);
-    assert.equal(f.rows.get(projectId)?.lifecycle, lifecycle);
+    if (next.state()?.state !== "ready") expect.unreachable();
+    expect(next.state()?.projectId).not.toBe(projectId);
+    expect(prior.state()).toStrictEqual(before);
+    if (f.rows.get(projectId)?.lifecycle !== lifecycle) expect.unreachable();
   });
 
 // Why: the database knows projects by ID only, and the owner by the name that was asked for.
-test("a refusal names the project in the way by its request if it has no file", async (t) => {
-  const f = fixture(t);
+test("a refusal names the project in the way by its request if it has no file", async () => {
+  const f = fixture();
   await f.request({ name: "first" }, { ...settingUp, state: "down", problem: nameInUse });
   f.effects.checkSet = async () => ({ code: "repository_in_use", step: "checking", subjectId: projectId });
   const next = await f.request(repeated);
   await f.boot().poll();
-  assert.deepEqual(next.state()?.problem, {
+  expect(next.state()?.problem).toStrictEqual({
     code: "repository_in_use",
     step: "checking",
     subjectId: projectId,
@@ -508,21 +508,21 @@ test("a refusal names the project in the way by its request if it has no file", 
 });
 
 // Why: the set can change during a long setup or after a crash. Then the new project may not take the others along.
-test("a project that no longer fits stays out with the reason", async (t) => {
-  const f = fixture(t);
+test("a project that no longer fits stays out with the reason", async () => {
+  const f = fixture();
   const prior = await f.request({}, settingUp);
   f.rows.set(projectId, { lifecycle: "active" });
   const problem = { code: "passthrough_on", step: "checking" } as const;
   f.effects.place = async () => problem;
   await f.boot().poll();
-  assert.deepEqual(prior.state(), { ...settingUp, state: "refused", problem });
-  assert.deepEqual(f.trace, ["inventory"]);
+  expect(prior.state()).toStrictEqual({ ...settingUp, state: "refused", problem });
+  expect(f.trace).toStrictEqual(["inventory"]);
 });
 
 // Why: the state is written before the setup begins, so a crash between the two leaves an accepted request undone.
-test("a setup that never began is run at the next start, and once only", async (t) => {
+test("a setup that never began is run at the next start, and once only", async () => {
   for (const works of [true, false]) {
-    const f = fixture(t);
+    const f = fixture();
     const r = await f.request({}, settingUp);
     const { setup } = f.effects;
     if (!works)
@@ -532,9 +532,9 @@ test("a setup that never began is run at the next start, and once only", async (
       };
     else f.effects.setup = setup;
     await f.boot().poll();
-    assert.equal(f.trace.filter((step) => step === "setup").length, 1);
-    assert.equal(r.state()?.state, works ? "ready" : "refused");
-    assert.equal(r.state()?.projectId, projectId);
+    if (f.trace.filter((step) => step === "setup").length !== 1) expect.unreachable();
+    expect(r.state()?.state).toBe(works ? "ready" : "refused");
+    if (r.state()?.projectId !== projectId) expect.unreachable();
   }
 });
 
@@ -546,8 +546,8 @@ for (const [step, before, after] of [
   ["inventory", settingUp, "setting_up"],
   ["place", settingUp, "setting_up"],
 ] as const)
-  test(`a checkout that changed before ${step} ends as ${after}`, async (t) => {
-    const f = fixture(t);
+  test(`a checkout that changed before ${step} ends as ${after}`, async () => {
+    const f = fixture();
     const r = await f.request({}, before);
     f.rows.set(projectId, { lifecycle: "active" });
     f.effects[step] = async () => {
@@ -555,30 +555,29 @@ for (const [step, before, after] of [
     };
     const queue = f.boot();
     await queue.poll();
-    assert.equal(r.state()?.state, after);
-    assert.deepEqual(
-      r.state()?.problem,
+    if (r.state()?.state !== after) expect.unreachable();
+    expect(r.state()?.problem).toStrictEqual(
       after === "refused" ? { step: "checking", code: "factory_outdated" } : undefined,
     );
-    assert.deepEqual(queue.status(), after === "refused" ? { open: true } : closed);
+    expect<unknown>(queue.status()).toStrictEqual(after === "refused" ? { open: true } : closed);
   });
 
 // Why: an expiry can end between two files. The same ID is then a new request beside the old answer.
-test("a state that a request with the same ID left behind doesn't answer the new one", async (t) => {
-  const f = fixture(t);
+test("a state that a request with the same ID left behind doesn't answer the new one", async () => {
+  const f = fixture();
   const old = await f.request({}, { ...checking, state: "refused", problem: nameInUse, requestedAt: since });
-  assert.equal(old.state()?.state, "refused");
+  if (old.state()?.state !== "refused") expect.unreachable();
   rmSync(old.paths.request);
   f.advance(8 * 24 * 60 * 60_000);
   const again = await f.request({ since: "2026-01-10T03:05:04.000Z" });
   await f.boot().poll();
-  assert.equal(again.state()?.state, "ready");
-  assert.notEqual(again.state()?.projectId, projectId);
+  if (again.state()?.state !== "ready") expect.unreachable();
+  expect(again.state()?.projectId).not.toBe(projectId);
 });
 
 // Why: maintenance takes a queue that isn't busy for idle and freezes the set of projects.
-test("the last day finishes the step under way, says that it is busy and takes nothing more", async (t) => {
-  const f = fixture(t);
+test("the last day finishes the step under way, says that it is busy and takes nothing more", async () => {
+  const f = fixture();
   const current = await f.request();
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
@@ -592,28 +591,29 @@ test("the last day finishes the step under way, says that it is busy and takes n
   await entered.promise;
   const waiting = await f.request(nextRequest);
   f.advance(1000);
-  assert.deepEqual(queue.status(), { ...closed, busy: true });
-  assert.equal(queue.poll(), running);
+  expect<unknown>(queue.status()).toStrictEqual({ ...closed, busy: true });
+  expect(queue.poll()).toBe(running);
   release.resolve();
   await running;
-  assert.equal(current.state()?.state, "ready");
+  if (current.state()?.state !== "ready") expect.unreachable();
   await queue.poll();
-  assert.deepEqual(queue.status(), closed);
-  assert.equal(waiting.state(), undefined);
+  expect<unknown>(queue.status()).toStrictEqual(closed);
+  expect(waiting.state()).toBe(undefined);
 });
 
-test("only refused requests expire after seven days", async (t) => {
-  const f = fixture(t);
+test("only refused requests expire after seven days", async () => {
+  const f = fixture();
   const old = await f.request({}, { ...settingUp, state: "refused", problem: nameInUse });
   const done = await f.request({ requestId: "00000000-0000-4000-8000-000000000002" }, { ...settingUp, state: "down" });
   const queue = f.boot();
   f.advance(7 * 24 * 60 * 60_000 - 1);
   await queue.poll();
-  assert.equal(old.state()?.state, "refused");
+  if (old.state()?.state !== "refused") expect.unreachable();
   f.advance(1);
   await queue.poll();
-  for (const file of Object.values(old.paths)) assert.throws(() => readFileSync(file), { code: "ENOENT" });
-  assert.equal(done.state()?.state, "down");
+  for (const file of Object.values(old.paths))
+    expect(() => readFileSync(file)).toThrow(expect.objectContaining({ code: "ENOENT" }));
+  if (done.state()?.state !== "down") expect.unreachable();
 });
 
 const stages = ["find docs", "checkSet", "setup", "inventory", ...commit] as const;
@@ -622,8 +622,8 @@ for (const [step, state, trace] of [
   ["setup", "setting_up", ["find docs", "checkSet"]],
   ["start", "starting", stages.slice(0, -2)],
 ] as const) {
-  test(`supervisor stopped during ${step} leaves the request for the next boot`, async (t) => {
-    const f = fixture(t);
+  test(`supervisor stopped during ${step} leaves the request for the next boot`, async () => {
+    const f = fixture();
     const r = await f.request();
     let attempts = 0;
     f.effects[step] = async () => {
@@ -634,16 +634,16 @@ for (const [step, state, trace] of [
     await queue.poll();
     f.advance(60_000);
     await queue.poll();
-    assert.deepEqual(f.trace, trace);
-    assert.equal(attempts, 1);
-    assert.deepEqual(queue.status(), closed);
-    assert.equal(r.state()?.state, state);
+    expect<unknown>(f.trace).toStrictEqual(trace);
+    if (attempts !== 1) expect.unreachable();
+    expect<unknown>(queue.status()).toStrictEqual(closed);
+    if (r.state()?.state !== state) expect.unreachable();
   });
 }
 
 for (const [index, step] of stages.entries()) {
-  test(`stop during ${step} joins the queue and forbids later work outside the local commit`, async (t) => {
-    const f = fixture(t);
+  test(`stop during ${step} joins the queue and forbids later work outside the local commit`, async () => {
+    const f = fixture();
     const r = await f.request();
     const stop = new AbortController();
     const entered = Promise.withResolvers<void>();
@@ -657,20 +657,20 @@ for (const [index, step] of stages.entries()) {
     const running = queue.poll();
     await entered.promise;
     stop.abort();
-    assert.deepEqual(queue.status(), { open: false, because: "maintenance", busy: true });
-    assert.equal(queue.poll(), running);
+    expect(queue.status()).toStrictEqual({ open: false, because: "maintenance", busy: true });
+    expect(queue.poll()).toBe(running);
     release.resolve();
     await running;
     await queue.poll();
-    assert.equal(queue.status().open, false);
+    if (queue.status().open !== false) expect.unreachable();
     const end = index >= 4 && index <= 6 ? 7 : index + 1;
-    assert.deepEqual(f.trace, stages.slice(0, end));
-    assert.equal(r.state()?.state, index < 2 ? "checking" : index < 4 ? "setting_up" : "starting");
+    expect(f.trace).toStrictEqual(stages.slice(0, end));
+    expect(r.state()?.state).toBe(index < 2 ? "checking" : index < 4 ? "setting_up" : "starting");
   });
 }
 
-test("a stop during the look before a repeated setup leaves the request for the next start", async (t) => {
-  const f = fixture(t);
+test("a stop during the look before a repeated setup leaves the request for the next start", async () => {
+  const f = fixture();
   const r = await f.request({}, settingUp);
   f.rows.set(projectId, { lifecycle: "provisioning" });
   const stop = new AbortController();
@@ -679,12 +679,12 @@ test("a stop during the look before a repeated setup leaves the request for the 
     return { step: "checking", code: "repository_in_use" };
   };
   await f.boot(stop).poll();
-  assert.deepEqual(r.state(), settingUp);
-  assert.ok(!f.trace.includes("setup") && !f.trace.includes("abandon"));
+  expect(r.state()).toStrictEqual(settingUp);
+  if (!(!f.trace.includes("setup") && !f.trace.includes("abandon"))) expect.unreachable();
 });
 
-test("requests run by age, and a hold waits for the current request while closing the queue", async (t) => {
-  const f = fixture(t);
+test("requests run by age, and a hold waits for the current request while closing the queue", async () => {
+  const f = fixture();
   const newer = await f.request({ name: "newer", since: "2026-01-02T05:05:05.000Z" });
   const older = await f.request({
     name: "older",
@@ -701,23 +701,23 @@ test("requests run by age, and a hold waits for the current request while closin
     return find(work, signal);
   };
   const queue = f.boot();
-  assert.deepEqual(queue.status(), { open: true });
+  expect(queue.status()).toStrictEqual({ open: true });
   const running = queue.poll();
   await entered.promise;
   f.put(f.hold, JSON.stringify({ kind: "backup", since }));
-  assert.deepEqual(queue.status(), { open: false, because: "maintenance", busy: true, holdSince: since });
-  assert.equal(queue.poll(), running);
+  expect(queue.status()).toStrictEqual({ open: false, because: "maintenance", busy: true, holdSince: since });
+  expect(queue.poll()).toBe(running);
   release.resolve();
   await running;
   await queue.poll();
-  assert.deepEqual(queue.status(), { open: false, because: "maintenance", busy: false, holdSince: since });
-  assert.equal(older.state()?.state, "ready");
-  assert.equal(newer.state(), undefined);
+  expect(queue.status()).toStrictEqual({ open: false, because: "maintenance", busy: false, holdSince: since });
+  if (older.state()?.state !== "ready") expect.unreachable();
+  expect(newer.state()).toBe(undefined);
   rmSync(f.hold);
   await queue.poll();
-  assert.equal(newer.state()?.state, "ready");
-  assert.equal(alien.state(), undefined);
-  assert.deepEqual(f.trace, ["find older", ...creation, "find newer", ...creation]);
+  if (newer.state()?.state !== "ready") expect.unreachable();
+  expect(alien.state()).toBe(undefined);
+  expect(f.trace).toStrictEqual(["find older", ...creation, "find newer", ...creation]);
 });
 
 const nextRequest = {
@@ -726,19 +726,19 @@ const nextRequest = {
   since: "2026-01-02T03:05:05.000Z",
 };
 
-test("a delayed inventory blocks new claims but not recovery of a placed project", async (t) => {
-  const f = fixture(t);
+test("a delayed inventory blocks new claims but not recovery of a placed project", async () => {
+  const f = fixture();
   const old = await f.request({}, settingUp);
   f.put(old.destination, "owner file");
   f.unavailable();
   const queue = f.boot();
   await queue.poll();
-  assert.deepEqual(old.state(), { ...settingUp, problem: databaseUnavailable });
+  expect(old.state()).toStrictEqual({ ...settingUp, problem: databaseUnavailable });
   const newer = await f.request(nextRequest);
   await queue.poll();
-  assert.equal(newer.state(), undefined);
+  expect(newer.state()).toBe(undefined);
   const nextProject = nextRequest.requestId;
-  assert.ok(validateProjectId(nextProject));
+  if (!validateProjectId(nextProject)) expect.unreachable();
   const placed = await f.request(
     { ...nextRequest, requestId: "00000000-0000-4000-8000-000000000003", name: "other" },
     { ...settingUp, state: "starting", projectId: nextProject },
@@ -746,26 +746,26 @@ test("a delayed inventory blocks new claims but not recovery of a placed project
   f.put(placed.destination, draft);
   f.advance(59_999);
   await queue.poll();
-  assert.equal(placed.state()?.state, "ready");
+  if (placed.state()?.state !== "ready") expect.unreachable();
   f.available();
   f.rows.set(projectId, { lifecycle: "active" });
   f.advance(1);
   await queue.poll();
-  assert.deepEqual(f.trace, ["inventory", "start recover", "inventory", "place commit"]);
-  assert.equal(old.state()?.state, "down");
-  assert.equal(readFileSync(old.destination, "utf8"), "owner file");
+  expect(f.trace).toStrictEqual(["inventory", "start recover", "inventory", "place commit"]);
+  if (old.state()?.state !== "down") expect.unreachable();
+  expect(readFileSync(old.destination, "utf8")).toBe("owner file");
 });
 
-test("a request stops blaming the database once it answers, even if setup still needs a restart", async (t) => {
-  const f = fixture(t);
+test("a request stops blaming the database once it answers, even if setup still needs a restart", async () => {
+  const f = fixture();
   const r = await f.request({}, settingUp);
   f.rows.set(projectId, { lifecycle: "provisioning" });
   f.retainProvisioning();
   f.unavailable();
   const queue = f.boot();
   await queue.poll();
-  assert.deepEqual(r.state()?.problem, databaseUnavailable);
-  assert.deepEqual(queue.status(), { open: true });
+  expect(r.state()?.problem).toStrictEqual(databaseUnavailable);
+  expect(queue.status()).toStrictEqual({ open: true });
   f.available();
   f.advance(60_000);
   let during: ProjectRequestState | undefined;
@@ -773,25 +773,25 @@ test("a request stops blaming the database once it answers, even if setup still 
     if (step === "setup") during = r.state();
   });
   await queue.poll();
-  assert.deepEqual(during, settingUp);
-  assert.deepEqual(r.state(), settingUp);
-  assert.deepEqual(queue.status(), closed);
+  expect(during).toStrictEqual(settingUp);
+  expect(r.state()).toStrictEqual(settingUp);
+  expect<unknown>(queue.status()).toStrictEqual(closed);
 });
 
-test("a file that can't be placed is not blamed on the database", async (t) => {
-  const f = fixture(t);
+test("a file that can't be placed is not blamed on the database", async () => {
+  const f = fixture();
   const r = await f.request({}, { ...settingUp, problem: databaseUnavailable });
   f.rows.set(projectId, { lifecycle: "active" });
   f.effects.place = async () => {
     throw new Error("No space left");
   };
   await f.boot().poll();
-  assert.deepEqual(r.state(), settingUp);
+  expect(r.state()).toStrictEqual(settingUp);
 });
 
 for (const delay of ["stopped", "backoff"]) {
-  test(`checking in ${delay} lets the next request run`, async (t) => {
-    const f = fixture(t);
+  test(`checking in ${delay} lets the next request run`, async () => {
+    const f = fixture();
     const old = await f.request({}, checking);
     const next = await f.request(nextRequest);
     const queue = f.boot();
@@ -805,24 +805,24 @@ for (const delay of ["stopped", "backoff"]) {
     f.effects.find = find;
     f.effects.checkSet = async () => undefined;
     await queue.poll();
-    assert.equal(old.state()?.state, "checking");
-    assert.equal(next.state()?.state, "ready");
+    if (old.state()?.state !== "checking") expect.unreachable();
+    if (next.state()?.state !== "ready") expect.unreachable();
   });
 }
 
-test("an inventory step that no client knows is logged and refused as a failed check", async (t) => {
-  const f = fixture(t);
+test("an inventory step that no client knows is logged and refused as a failed check", async () => {
+  const f = fixture();
   const r = await f.request({}, settingUp);
   f.rows.set(projectId, { lifecycle: "provisioning_failed", step: "later_step" });
   await f.boot().poll();
-  assert.equal(r.state()?.state, "refused");
-  assert.deepEqual(r.state()?.problem, setupFailed("checking"));
-  assert.ok(f.messages.some((line) => line.includes("later_step")));
+  if (r.state()?.state !== "refused") expect.unreachable();
+  expect(r.state()?.problem).toStrictEqual(setupFailed("checking"));
+  if (!f.messages.some((line) => line.includes("later_step"))) expect.unreachable();
 });
 
 for (const fault of ["invalid discovery", "oversized discovery", "invalid problem"]) {
-  test(`${fault} is refused before setup with a readable state`, async (t) => {
-    const f = fixture(t);
+  test(`${fault} is refused before setup with a readable state`, async () => {
+    const f = fixture();
     const r = await f.request();
     if (fault === "invalid problem") f.effects.checkSet = async () => ({ code: "name_in_use", step: "checking" });
     else
@@ -836,38 +836,38 @@ for (const fault of ["invalid discovery", "oversized discovery", "invalid proble
         };
       };
     await f.boot().poll();
-    assert.equal(f.trace.includes("setup"), false);
-    assert.equal(r.state()?.state, "refused");
-    assert.deepEqual(r.state()?.problem, setupFailed("checking"));
+    expect(f.trace.includes("setup")).toBe(false);
+    if (r.state()?.state !== "refused") expect.unreachable();
+    expect(r.state()?.problem).toStrictEqual(setupFailed("checking"));
   });
 }
 
-test("a failure still fits when discovery filled the state file", async (t) => {
-  const f = fixture(t);
+test("a failure still fits when discovery filled the state file", async () => {
+  const f = fixture();
   // Each path adds its 1,000 characters, two quotes and a comma.
   const room = 64 * 1024 - Buffer.byteLength(JSON.stringify(settingUp)) + 1;
   const paths = Array.from({ length: Math.floor(room / 1003) }, () => "x".repeat(1000));
   paths.push("x".repeat((room % 1003) - 3));
   const r = await f.request({}, { ...settingUp, found: { ...found, skippedPaths: paths } });
-  assert.equal(r.state()?.state, "setting_up");
+  if (r.state()?.state !== "setting_up") expect.unreachable();
   f.rows.set(projectId, { lifecycle: "provisioning_failed", step: "storage_root" });
   await f.boot().poll();
-  assert.equal(r.state()?.state, "refused");
-  assert.deepEqual(r.state()?.problem, setupFailed("storage_root"));
+  if (r.state()?.state !== "refused") expect.unreachable();
+  expect(r.state()?.problem).toStrictEqual(setupFailed("storage_root"));
 });
 
-test("an unsafe draft cannot be linked even if its digest matches", async (t) => {
-  const f = fixture(t);
+test("an unsafe draft cannot be linked even if its digest matches", async () => {
+  const f = fixture();
   const r = await f.request({}, settingUp);
   chmodSync(r.paths.draft, 0o644);
   f.rows.set(projectId, { lifecycle: "active" });
   await f.boot().poll();
-  assert.equal(r.state()?.state, "down");
-  assert.deepEqual(f.trace, ["inventory", "place compare"]);
+  if (r.state()?.state !== "down") expect.unreachable();
+  expect(f.trace).toStrictEqual(["inventory", "place compare"]);
 });
 
-test("the state reader can open a journal written under a restrictive umask", async (t) => {
-  const f = fixture(t);
+test("the state reader can open a journal written under a restrictive umask", async () => {
+  const f = fixture();
   const r = await f.request({}, settingUp);
   f.rows.set(projectId, { lifecycle: "provisioning_failed", step: "storage_root" });
   const mask = process.umask(0o777);
@@ -876,17 +876,17 @@ test("the state reader can open a journal written under a restrictive umask", as
   } finally {
     process.umask(mask);
   }
-  assert.equal(r.state()?.state, "refused");
+  if (r.state()?.state !== "refused") expect.unreachable();
 });
 
-test("a missing requests folder is reported once and polling resolves", async (t) => {
-  const f = fixture(t);
+test("a missing requests folder is reported once and polling resolves", async () => {
+  const f = fixture();
   const queue = f.boot();
   rmSync(f.folder, { recursive: true });
   await queue.poll();
   await queue.poll();
-  assert.equal(f.messages.length, 1);
-  assert.ok(f.messages[0]?.includes(f.folder));
+  if (f.messages.length !== 1) expect.unreachable();
+  if (!f.messages[0]?.includes(f.folder)) expect.unreachable();
   await f
     .boot(undefined, () => {
       throw new Error("Reporter unavailable");
@@ -894,21 +894,21 @@ test("a missing requests folder is reported once and polling resolves", async (t
     .poll();
 });
 
-test("a failed expiry does not reject the poll or prevent the next addition", async (t) => {
-  const f = fixture(t);
+test("a failed expiry does not reject the poll or prevent the next addition", async () => {
+  const f = fixture();
   const r = await f.request({}, { ...checking, state: "refused", problem: nameInUse });
   mkdirSync(r.paths.draft);
   const next = await f.request(nextRequest);
   f.advance(7 * 24 * 60 * 60_000);
   await f.boot().poll();
-  assert.ok(f.messages.some((line) => line.includes(r.paths.draft)));
-  assert.equal(next.state()?.state, "ready");
+  if (!f.messages.some((line) => line.includes(r.paths.draft))) expect.unreachable();
+  if (next.state()?.state !== "ready") expect.unreachable();
 });
 
 /** A change in the queue, with effects that only leave a trace. */
-async function changing(t: TestContext, state?: ProjectRequestState) {
-  assert.ok(validateProjectId(projectId));
-  const f = fixture(t);
+async function changing(state?: ProjectRequestState) {
+  if (!validateProjectId(projectId)) expect.unreachable();
+  const f = fixture();
   const digests = { draftDigest, earlierDigest: digestBytes(Buffer.from("earlier")) };
   const facts = {
     file: "earlier" as "earlier" | "changed" | "edited",
@@ -968,59 +968,68 @@ async function changing(t: TestContext, state?: ProjectRequestState) {
 }
 
 // Why: a second change would start from settings that aren't in force, and take the first one's way back.
-test("a later change of a project waits until the earlier one is over", async (t) => {
-  const { boot, facts, first, ask, trace, problem, advance, request } = await changing(t);
+test("a later change of a project waits until the earlier one is over", async () => {
+  const { boot, facts, first, ask, trace, problem, advance, request } = await changing();
   Object.assign(facts, { setupFails: true, restoreFails: true });
   const second = await ask("00000000-0000-4000-8000-000000000002", 1);
   const other = await request({ requestId: "00000000-0000-4000-8000-000000000003", name: "other" });
   const queue = boot();
   await queue.poll();
-  assert.deepEqual([first.state()?.state, first.state()?.restoring], ["setting_up", true]);
+  expect([first.state()?.state, first.state()?.restoring]).toStrictEqual(["setting_up", true]);
   await queue.poll();
-  assert.equal(other.state()?.state, "ready");
+  if (other.state()?.state !== "ready") expect.unreachable();
   await queue.poll();
-  assert.equal(second.state(), undefined);
-  assert.deepEqual(queue.status(), { open: true });
+  expect(second.state()).toBe(undefined);
+  expect(queue.status()).toStrictEqual({ open: true });
   Object.assign(facts, { setupFails: false, restoreFails: false });
   trace.length = 0;
   advance(60_000);
   await queue.poll();
-  assert.deepEqual(first.state()?.problem, problem);
+  expect(first.state()?.problem).toStrictEqual(problem);
   await queue.poll();
-  assert.equal(second.state()?.state, "ready");
-  assert.deepEqual(trace, ["restore", "start fresh", "publish", "prepare", "setup", "place", "start fresh", "publish"]);
+  if (second.state()?.state !== "ready") expect.unreachable();
+  expect(trace).toStrictEqual([
+    "restore",
+    "start fresh",
+    "publish",
+    "prepare",
+    "setup",
+    "place",
+    "start fresh",
+    "publish",
+  ]);
 });
 
 // Why: the API reads what the launcher published. Without it, nobody could start a ticket in a project that is "ready".
-test("a change isn't over before the API can know what runs", async (t) => {
-  const { boot, facts, first, trace, advance } = await changing(t);
+test("a change isn't over before the API can know what runs", async () => {
+  const { boot, facts, first, trace, advance } = await changing();
   facts.silent = true;
   const queue = boot();
   await queue.poll();
-  assert.equal(first.state()?.state, "starting");
+  if (first.state()?.state !== "starting") expect.unreachable();
   facts.silent = false;
   trace.length = 0;
   advance(60_000);
   await queue.poll();
-  assert.equal(first.state()?.state, "ready");
-  assert.deepEqual(trace, ["start fresh", "publish"]);
+  if (first.state()?.state !== "ready") expect.unreachable();
+  expect(trace).toStrictEqual(["start fresh", "publish"]);
 });
 
 // Why: the copy holds the owner's file. A client may use an ID again once its refusal is forgotten.
-test("a change that uses the ID of an expired one leaves no copy behind either", async (t) => {
-  const { boot, facts, first, ask, advance } = await changing(t);
+test("a change that uses the ID of an expired one leaves no copy behind either", async () => {
+  const { boot, facts, first, ask, advance } = await changing();
   facts.setupFails = true;
   const queue = boot();
   await queue.poll();
-  assert.equal(first.state()?.state, "refused");
+  if (first.state()?.state !== "refused") expect.unreachable();
   advance(7 * 24 * 60 * 60_000);
   await queue.poll();
-  assert.equal(first.state(), undefined);
+  expect(first.state()).toBe(undefined);
   const again = await ask(projectId);
   await queue.poll();
-  assert.equal(again.state()?.state, "refused");
+  if (again.state()?.state !== "refused") expect.unreachable();
   for (const file of [again.paths.draft, again.paths.earlier])
-    assert.throws(() => readFileSync(file), { code: "ENOENT" });
+    expect(() => readFileSync(file)).toThrow(expect.objectContaining({ code: "ENOENT" }));
 });
 
 // Why: the next full start has put one of the two versions in force already. Only the file says which one.
@@ -1043,14 +1052,14 @@ for (const [title, state, file, expected, trace] of [
   ],
   ["at the very end", { ...settingUp, state: "ready" }, "changed", "ready", []],
 ] as const)
-  test(`a change that a crash left ${title} ends as ${expected} without its two versions`, async (t) => {
+  test(`a change that a crash left ${title} ends as ${expected} without its two versions`, async () => {
     const { found: _found, ...rest } = state;
-    const f = await changing(t, rest);
+    const f = await changing(rest);
     f.facts.file = file;
     const queue = f.boot();
     await queue.poll();
-    assert.equal(f.first.state()?.state, expected);
-    assert.deepEqual(f.trace, trace);
+    if (f.first.state()?.state !== expected) expect.unreachable();
+    expect<unknown>(f.trace).toStrictEqual(trace);
     for (const file of [f.first.paths.draft, f.first.paths.earlier])
-      assert.throws(() => readFileSync(file), { code: "ENOENT" });
+      expect(() => readFileSync(file)).toThrow(expect.objectContaining({ code: "ENOENT" }));
   });

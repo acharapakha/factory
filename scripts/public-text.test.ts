@@ -2,12 +2,11 @@
 // over a git repo. Leak samples are assembled at run time (the section sign as an escape,
 // IDs joined from parts), so this file passes its own check.
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import { type PrivateKind, type Rule, scan, scanPrivate } from "./public-text.ts";
 
 const CLI = join(import.meta.dirname, "public-text.ts");
@@ -35,9 +34,9 @@ test("each private-reference form is caught, with its rule and line", () => {
   ];
   for (const [text, rule] of cases) {
     const findings = scan(`clean first line\n${text}\n`);
-    assert.equal(findings.length, 1, text);
-    assert.equal(findings[0]?.rule, rule, text);
-    assert.equal(findings[0]?.line, 2, text);
+    expect(findings.length, text).toBe(1);
+    expect(findings[0]?.rule, text).toBe(rule);
+    expect(findings[0]?.line, text).toBe(2);
   }
 });
 
@@ -53,7 +52,7 @@ test("public standards, Linear tickets and ADR numbers pass", () => {
     "decided in ADR-0002",
     "UTF-8, ES2024, sha-256",
   ].join("\n");
-  assert.deepEqual(scan(text), []);
+  expect(scan(text)).toStrictEqual([]);
 });
 
 /** Made-up names, joined at run time so this file passes its own check. */
@@ -92,7 +91,7 @@ test("a home folder and a machine's identity are caught in each form a recording
     [`C:${home("USERS", "agent zelda", "\\")}`, "home-path"],
   ];
   for (const [text, kind] of cases) {
-    assert.deepEqual(scanPrivate(`clean first line\n${text}\n`), [{ line: 2, kind }], text);
+    expect(scanPrivate(`clean first line\n${text}\n`), text).toStrictEqual([{ line: 2, kind }]);
   }
 });
 
@@ -110,24 +109,24 @@ test("stand-in home folders, placeholders, package versions and mail addresses p
     "49699333+helper@users.noreply.github.com",
     `{"identity":"worker","data":"${base64('{"cwd":"/home/sandbox"}')}"}`,
   ].join("\n");
-  assert.deepEqual(scanPrivate(text), []);
+  expect(scanPrivate(text)).toStrictEqual([]);
 });
 
 // Why: a recording can hold one very long line; it must neither crash the check nor hold
 // the lint job until its limit.
-test("long lines are read to the end, without a crash and in linear time", { timeout: 60_000 }, () => {
+test("long lines are read to the end, without a crash and in linear time", () => {
   const size = 400_000;
   const digits = "7".repeat(size);
   for (const line of ["\\".repeat(size), digits, `\0${digits}`, `/home/x${".".repeat(size)}!`, base64(`\0${digits}`)]) {
-    assert.deepEqual(scanPrivate(line), []);
+    expect(scanPrivate(line)).toStrictEqual([]);
   }
   const long = `${" ".repeat(8 * 2 ** 20)}${home("Users", "zelda")}`;
-  assert.deepEqual(scanPrivate(base64(long)), [{ line: 1, kind: "home-path" }]);
-});
+  expect(scanPrivate(base64(long))).toStrictEqual([{ line: 1, kind: "home-path" }]);
+}, 60_000);
 
 function git(dir: string, ...args: string[]): void {
   const run = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
-  assert.equal(run.status, 0, run.stderr);
+  expect(run.status, run.stderr).toBe(0);
 }
 
 function check(dir: string): { status: number | null; stdout: string } {
@@ -154,9 +153,9 @@ test("the CLI fails on a tracked leak, naming file:line, and skips untracked fil
     writeFileSync(join(dir, "draft.md"), id("SR", "02"));
     git(dir, "add", "clean.md", "leak.ts");
     const run = check(dir);
-    assert.equal(run.status, 1, run.stdout);
-    assert.match(run.stdout, /^leak\.ts:2: design-doc: /m);
-    assert.doesNotMatch(run.stdout, /draft\.md|clean\.md/);
+    expect(run.status, run.stdout).toBe(1);
+    expect(run.stdout).toMatch(/^leak\.ts:2: design-doc: /m);
+    expect(run.stdout).not.toMatch(/draft\.md|clean\.md/);
   });
 });
 
@@ -169,9 +168,9 @@ test("the CLI fails on an unmarked file with a NUL byte and skips one marked bin
     writeFileSync(join(dir, "notes.txt"), Buffer.from(`\0${id("SR", "01")}`));
     git(dir, "add", ".gitattributes", "logo.png", "notes.txt");
     const run = check(dir);
-    assert.equal(run.status, 1, run.stdout);
-    assert.match(run.stdout, /^notes\.txt: binary: /m);
-    assert.doesNotMatch(run.stdout, /logo\.png/);
+    expect(run.status, run.stdout).toBe(1);
+    expect(run.stdout).toMatch(/^notes\.txt: binary: /m);
+    expect(run.stdout).not.toMatch(/logo\.png/);
   });
 });
 
@@ -187,11 +186,11 @@ test("the CLI fails on a private path in a binary file or a link, and names only
     symlinkSync(home("home", "zelda"), join(dir, "link"));
     git(dir, "add", ".gitattributes", "run.bin", "link");
     const run = check(dir);
-    assert.equal(run.status, 1, run.stdout);
-    assert.match(run.stdout, /^run\.bin:1: home-path$/m);
-    assert.match(run.stdout, /^run\.bin:1: machine-identity$/m);
-    assert.match(run.stdout, /^link:1: home-path$/m);
-    assert.doesNotMatch(run.stdout, /zelda|4711/);
+    expect(run.status, run.stdout).toBe(1);
+    expect(run.stdout).toMatch(/^run\.bin:1: home-path$/m);
+    expect(run.stdout).toMatch(/^run\.bin:1: machine-identity$/m);
+    expect(run.stdout).toMatch(/^link:1: home-path$/m);
+    expect(run.stdout).not.toMatch(/zelda|4711/);
   });
 });
 
@@ -205,13 +204,13 @@ test("the CLI withholds a private name that another rule matches or that a file'
     writeFileSync(join(dir, "b.bin"), field(identity("4711", "zelda")));
     git(dir, "add", ".");
     const run = check(dir);
-    assert.equal(run.status, 1, run.stdout);
-    assert.match(run.stdout, /^a\.txt:1: home-path$/m);
-    assert.match(run.stdout, /^a\.txt:1: review-id$/m);
-    assert.match(run.stdout, /^b\.bin:1: machine-identity$/m);
-    assert.match(run.stdout, /^\(tracked file 2\): machine-identity in the file's name$/m);
-    assert.match(run.stdout, /^\(tracked file 2\):1: review-id: /m);
-    assert.doesNotMatch(run.stdout, /zelda|4711|77/);
+    expect(run.status, run.stdout).toBe(1);
+    expect(run.stdout).toMatch(/^a\.txt:1: home-path$/m);
+    expect(run.stdout).toMatch(/^a\.txt:1: review-id$/m);
+    expect(run.stdout).toMatch(/^b\.bin:1: machine-identity$/m);
+    expect(run.stdout).toMatch(/^\(tracked file 2\): machine-identity in the file's name$/m);
+    expect(run.stdout).toMatch(/^\(tracked file 2\):1: review-id: /m);
+    expect(run.stdout).not.toMatch(/zelda|4711|77/);
   });
 });
 
@@ -221,6 +220,6 @@ test("the CLI passes a clean tree", () => {
     writeFileSync(join(dir, "clean.md"), "RFC 9457 \u00a73.1.3, ACH-51\n");
     git(dir, "add", "clean.md");
     const run = check(dir);
-    assert.equal(run.status, 0, run.stdout);
+    expect(run.status, run.stdout).toBe(0);
   });
 });

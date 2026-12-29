@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { test } from "node:test";
 import type { AcceptedRevision, Labels } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { namedCommands } from "@acharapakha/factory-features/session/activities";
@@ -166,29 +165,29 @@ test("the scanned repair finding must explain this merge against its first paren
     labels: Labels;
   } = JSON.parse(result);
   const checkSource = digest(["check", target]);
-  assert.deepEqual(namedCommands(text), ["pnpm test"]);
+  expect(namedCommands(text)).toStrictEqual(["pnpm test"]);
   for (const { first, second, finding, objective, sensitive } of cases) {
     const show = first === "public" && second;
-    assert.deepEqual(finding, {
+    expect(finding).toStrictEqual({
       jobId: 4,
       name: "unit",
       check: "unit",
       ...(show && { extract }),
       labels: { ...labels, uSources: [checkSource] },
     });
-    assert.equal(withheld({ checks: [] }, objective.labels), false);
-    assert.deepEqual(objective.labels, repairObjectiveLabels(labels, target));
-    assert.deepEqual(namedCommands(objective.text), namedCommands(text));
-    assert.doesNotMatch(objective.text, /@writer|@reader|https:/);
-    assert.deepEqual(JSON.parse(objective.text.split("\n")[1] ?? ""), {
+    expect(withheld({ checks: [] }, objective.labels)).toBe(false);
+    expect(objective.labels).toStrictEqual(repairObjectiveLabels(labels, target));
+    expect(namedCommands(objective.text)).toStrictEqual(namedCommands(text));
+    expect(objective.text).not.toMatch(/@writer|@reader|https:/);
+    expect(JSON.parse(objective.text.split("\n")[1] ?? "")).toStrictEqual({
       ...fields,
       repair: { revision: target.revision, check: "unit", ...(show && { extract }) },
     });
     if (!show) {
-      assert.doesNotMatch(objective.text, /firstFragment|lastFragment|writer/);
-      assert.match(objective.text, /The log can't be shown here\. Run the check yourself/);
+      expect(objective.text).not.toMatch(/firstFragment|lastFragment|writer/);
+      expect(objective.text).toMatch(/The log can't be shown here\. Run the check yourself/);
     }
-    assert.deepEqual(sensitive.labels.sSources, ["issue"]);
-    assert.equal(withheld({ checks: [] }, sensitive.labels), true);
+    expect(sensitive.labels.sSources).toStrictEqual(["issue"]);
+    expect(withheld({ checks: [] }, sensitive.labels)).toBe(true);
   }
 });

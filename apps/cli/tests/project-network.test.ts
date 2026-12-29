@@ -1,11 +1,10 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { factoryEnvironment } from "./terminal-fixture.ts";
 import { toolClient } from "./tool-client.ts";
@@ -18,7 +17,7 @@ const NOTE =
 const ADD = ["project", "add", "octo/docs", "--team", "Docs"];
 
 /** A factory in which every request for a project comes to the given outcome. */
-async function factory(t: TestContext, outcome: object) {
+async function factory(outcome: object) {
   let requestId: string | undefined;
   const server = createServer(async (request, response) => {
     const send = (body: unknown, status = 200) =>
@@ -41,13 +40,13 @@ async function factory(t: TestContext, outcome: object) {
     const asked = { ...row, requestId, repository: "octo/docs", linearTeam: "Docs", ...outcome };
     return send({ acceptsProjects: true, projects: requestId ? [asked] : [] });
   });
-  t.after(() => {
+  onTestFinished(() => {
     server.closeAllConnections();
     server.close();
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const env = await factoryEnvironment(t, `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  const env = await factoryEnvironment(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
   const login = join(env.FACTORY_STATE_DIR, "login");
   await writeFile(login, "synthetic-chat\n", { mode: 0o600 });
   return {
@@ -69,32 +68,32 @@ async function factory(t: TestContext, outcome: object) {
 }
 
 // Why: otherwise the owner learns about the hosts from a first ticket that couldn't install its packages.
-test("a ready project is said to reach no network host yet, by the command and by the tool", async (t) => {
-  const { run, add } = await factory(t, { state: "ready", projectId: PROJECT });
+test("a ready project is said to reach no network host yet, by the command and by the tool", async () => {
+  const { run, add } = await factory({ state: "ready", projectId: PROJECT });
   const stdout = `docs: The project is ready. Its tickets can be started.\n${NOTE}\n`;
-  assert.deepEqual(await run(...ADD), { status: 0, stdout, stderr: "" });
+  expect(await run(...ADD)).toStrictEqual({ status: 0, stdout, stderr: "" });
   const { isError, json } = await add();
-  assert.equal(isError, false);
-  assert.deepEqual([json.note, json.settled], [NOTE, true]);
+  expect(isError).toBe(false);
+  expect([json.note, json.settled]).toStrictEqual([NOTE, true]);
 });
 
-test("a request that is still under way ends its message with the hosts", { timeout: 60_000 }, async (t) => {
-  const { run } = await factory(t, { state: "setting_up", projectId: PROJECT });
+test("a request that is still under way ends its message with the hosts", async () => {
+  const { run } = await factory({ state: "setting_up", projectId: PROJECT });
   const { status, stdout, stderr } = await run(...ADD, "--json");
-  assert.equal(status, 3, stderr);
+  expect(status, stderr).toBe(3);
   const { message } = JSON.parse(stdout);
   // The command puts its advice on asking again after the message.
-  assert.ok(message.includes(` ${NOTE} To ask again,`), message);
-});
+  expect(message.includes(` ${NOTE} To ask again,`), message).toBeTruthy();
+}, 60_000);
 
-test("a refused request says nothing about hosts", async (t) => {
+test("a refused request says nothing about hosts", async () => {
   const problem = { step: "checking", code: "repository_empty" };
-  const { run, add } = await factory(t, { state: "refused", problem });
+  const { run, add } = await factory({ state: "refused", problem });
   const { status, stdout, stderr } = await run(...ADD);
-  assert.deepEqual([status, stdout], [1, ""]);
-  assert.match(stderr, /has no commit/);
-  assert.doesNotMatch(stderr, /network host/);
+  expect([status, stdout]).toStrictEqual([1, ""]);
+  expect(stderr).toMatch(/has no commit/);
+  expect(stderr).not.toMatch(/network host/);
   const { isError, json } = await add();
-  assert.equal(isError, true);
-  assert.doesNotMatch(JSON.stringify(json), /network host/);
+  expect(isError).toBe(true);
+  expect(JSON.stringify(json)).not.toMatch(/network host/);
 });

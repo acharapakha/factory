@@ -1,7 +1,6 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { type TestContext, test } from "node:test";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
 import "@acharapakha/factory-testkit/leftovers";
@@ -112,17 +111,16 @@ const ALLOWED = [...READS, ...WRITES];
 test("every operation has a decision about the login for chats, and it writes only a start and a request for a project", () => {
   // GetVersions is public and never sees a login.
   const known = operations.filter(({ operationId }) => operationId !== "GetVersions");
-  assert.deepEqual(
+  expect(
     [...ALLOWED, ...REFUSED].sort(),
-    known.map(({ operationId }) => operationId).sort(),
     "decide in this file whether the login for chats may call the operation",
-  );
+  ).toStrictEqual(known.map(({ operationId }) => operationId).sort());
   const writes = known.filter(({ method, operationId }) => method !== "GET" && ALLOWED.includes(operationId));
-  assert.deepEqual(writes.map(({ operationId }) => operationId).sort(), WRITES);
+  expect<unknown>(writes.map(({ operationId }) => operationId).sort()).toStrictEqual(WRITES);
 });
 
 /** The HTTP service with a handler behind every operation of the contract. Each handler only says that it was reached. */
-async function serve(t: TestContext) {
+async function serve() {
   const code = `
     import { operations } from "@acharapakha/factory-contracts/operations";
     import { startHttp } from "./src/bindings/http.ts";
@@ -143,12 +141,12 @@ async function serve(t: TestContext) {
     timeout: PROGRAM_LIMIT_MS,
   });
   const closed = once(child, "close");
-  t.after(async () => {
+  onTestFinished(async () => {
     child.kill();
     await closed;
   });
   const [base]: unknown[] = await Promise.race([once(child, "message"), closed]);
-  assert.ok(typeof base === "string");
+  if (!(typeof base === "string")) expect.unreachable();
   return async (who: "owner" | "chat", { method, path }: { method: string; path: string }) => {
     const response = await fetch(base + path.replaceAll(/\{\w+\}/g, "p"), {
       method,
@@ -161,15 +159,15 @@ async function serve(t: TestContext) {
 
 // Why: a handler that forgets to ask who calls must still be out of reach. The bodies are invalid on purpose: a refusal
 // comes before the input is read, and an allowed command gets as far as its input.
-test("the service refuses a chat's login every operation that is not on the list", async (t) => {
-  const call = await serve(t);
+test("the service refuses a chat's login every operation that is not on the list", async () => {
+  const call = await serve();
   const refused: string[] = [];
   for (const operation of operations) {
     if (operation.operationId === "GetVersions") continue;
-    assert.notEqual((await call("owner", operation)).code, "access_denied", operation.operationId);
+    expect((await call("owner", operation)).code, operation.operationId).not.toBe("access_denied");
     if ((await call("chat", operation)).code === "access_denied") refused.push(operation.operationId);
   }
-  assert.deepEqual(refused.sort(), [...REFUSED].sort());
+  expect(refused.sort()).toStrictEqual([...REFUSED].sort());
   // Clients offer what is listed, so a chat's list must omit owner commands.
   const listed = async (who: "owner" | "chat") => {
     const project = await call(who, { method: "GET", path: "/v1/projects/p/capabilities" });
@@ -177,8 +175,8 @@ test("the service refuses a chat's login every operation that is not on the list
     return [...(project.operations ?? []), ...(all.operations ?? [])];
   };
   for (const operation of ["AnswerAsk", "SubmitApprovalDecision", "ControlProjectLifecycle"]) {
-    assert.ok((await listed("owner")).includes(operation));
-    assert.ok(!(await listed("chat")).includes(operation));
+    if (!(await listed("owner")).includes(operation)) expect.unreachable();
+    if ((await listed("chat")).includes(operation)) expect.unreachable();
   }
-  assert.deepEqual((await listed("chat")).filter((name) => name !== "GetVersions").sort(), [...ALLOWED].sort());
+  expect((await listed("chat")).filter((name) => name !== "GetVersions").sort()).toStrictEqual([...ALLOWED].sort());
 });

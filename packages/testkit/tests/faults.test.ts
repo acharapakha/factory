@@ -1,7 +1,6 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { FAULT_POINTS } from "@acharapakha/factory-platform/fault-hook";
@@ -36,8 +35,8 @@ async function inProcess(
 }
 
 const refusedFor = (outcome: Outcome, pattern: RegExp): void => {
-  assert.match(outcome.lines[0] ?? "", /^refused: /);
-  assert.match(outcome.lines[0] ?? "", pattern);
+  expect(outcome.lines[0] ?? "").toMatch(/^refused: /);
+  expect(outcome.lines[0] ?? "").toMatch(pattern);
 };
 
 // Why: the crash suite arms each point by name; each must trigger once, on first reach, and no other point may.
@@ -48,7 +47,7 @@ test("each registered point, once armed, triggers once and alone", async () => {
     ),
   );
   outcomes.forEach((outcome, i) => {
-    assert.deepEqual(outcome.lines, ["started", `fired ${FAULT_POINTS[i]}`, "exited"]);
+    expect(outcome.lines).toStrictEqual(["started", `fired ${FAULT_POINTS[i]}`, "exited"]);
   });
 });
 
@@ -67,7 +66,7 @@ test("start fails when FACTORY_FAULTS is not exactly one registered name", async
   );
   for (const outcome of outcomes) {
     refusedFor(outcome, /names no registered fault point/);
-    assert.deepEqual(outcome.lines.slice(1), ["exited"]);
+    expect(outcome.lines.slice(1)).toStrictEqual(["exited"]);
   }
 });
 
@@ -94,7 +93,7 @@ test("start refuses FACTORY_FAULTS unless NODE_ENV is exactly test", async () =>
   );
   for (const outcome of outcomes) {
     refusedFor(outcome, /NODE_ENV/);
-    assert.deepEqual(outcome.lines.slice(1), ["exited"]);
+    expect(outcome.lines.slice(1)).toStrictEqual(["exited"]);
   }
 });
 
@@ -108,7 +107,7 @@ test("an armed point reached outside NODE_ENV=test never triggers, even after te
       "env:test",
       "hit:commit-turn.before-commit",
     ]);
-    assert.deepEqual(outcome.lines, ["started", "exited"], `away=${away}`);
+    expect(outcome.lines, `away=${away}`).toStrictEqual(["started", "exited"]);
   }
 });
 
@@ -120,16 +119,16 @@ test("a second start is refused and does not re-arm", async () => {
     "start",
     "hit:commit-turn.before-commit",
   ]);
-  assert.equal(outcome.lines[0], "started");
-  assert.equal(outcome.lines[1], "fired commit-turn.before-commit");
-  assert.match(outcome.lines[2] ?? "", /^refused: .*once/);
-  assert.equal(outcome.lines[3], "exited");
+  expect(outcome.lines[0]).toBe("started");
+  expect(outcome.lines[1]).toBe("fired commit-turn.before-commit");
+  expect(outcome.lines[2] ?? "").toMatch(/^refused: .*once/);
+  expect(outcome.lines[3]).toBe("exited");
 });
 
 // Why: with FACTORY_FAULTS unset, start succeeds in any environment and every point stays inert.
 test("with FACTORY_FAULTS unset, start succeeds and nothing triggers", async () => {
   const outcome = await inProcess({ NODE_ENV: "production" }, ["start", "hit-all"]);
-  assert.deepEqual(outcome.lines, ["started", "exited"]);
+  expect(outcome.lines).toStrictEqual(["started", "exited"]);
 });
 
 // Why: the crash suite relies on the default action: the process dies by SIGKILL at the point.
@@ -139,5 +138,5 @@ test("by default, the triggered point kills the process with SIGKILL", async () 
     "hit:commit-turn.after-commit",
     "hit:commit-turn.before-commit",
   ]);
-  assert.deepEqual(outcome, { lines: ["started"], signal: "SIGKILL" });
+  expect(outcome).toStrictEqual({ lines: ["started"], signal: "SIGKILL" });
 });

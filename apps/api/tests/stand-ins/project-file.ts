@@ -1,8 +1,12 @@
 // One file, chosen by its name, is served from memory in short reads. Every other file is left alone.
+import { afterEach, mock } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import { basename } from "node:path";
-import { mock } from "node:test";
+
+afterEach(() => {
+  mock.restore();
+});
 
 const MOST = 4096;
 const seen = { bytes: 0, wholeReads: 0, opened: 0, closed: 0 };

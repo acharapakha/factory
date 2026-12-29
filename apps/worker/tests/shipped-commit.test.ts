@@ -1,9 +1,8 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { digest } from "@acharapakha/factory-contracts/digest";
 
 const commit = (digit: string) => digit.repeat(40);
@@ -82,7 +81,7 @@ function asked(stages: Stage[], joined?: Readonly<Record<string, string>>): unkn
     input: JSON.stringify({ workType: "ticket_with_review", base, stages: all, joined }),
     encoding: "utf8",
   });
-  assert.ok(stdout, stderr);
+  expect(stdout, stderr).toBeTruthy();
   return JSON.parse(stdout);
 }
 
@@ -296,15 +295,14 @@ for (const [name, review] of [
       ["implement", ended("completed", replaced)],
       ["review", ended("completed")],
     ] as const;
-    assert.deepEqual(
+    expect(
       shipped(
         [...earlier[0]],
         [...earlier[1]],
         ["implement", ended("superseded", read), ended("completed", built, "codex"), ended("failed", read)],
         ["review", review],
       ),
-      { ships: built, reviewed: built, writers: { providers: ["codex"], delegated: false } },
-    );
+    ).toStrictEqual({ ships: built, reviewed: built, writers: { providers: ["codex"], delegated: false } });
   });
 
 // Why: a later try that should have changed something and didn't must not fall back to an older commit in silence.
@@ -315,13 +313,13 @@ test("no commit is read or ships when the last work has none", () => {
     ["implement", ended("failed")],
     ["review", ended("completed")],
   );
-  assert.deepEqual(found, { ships: null, reviewed: null });
+  expect(found).toStrictEqual({ ships: null, reviewed: null });
 });
 
 // Two completed changes leave the review without a target, even when both runs name the same provider.
 test("an ambiguous change has no writer for review", () => {
   const found = shipped(["implement", ended("completed", replaced), ended("completed", built)], ["review"]);
-  assert.deepEqual(found, { ships: null, reviewed: null });
+  expect(found).toStrictEqual({ ships: null, reviewed: null });
 });
 
 // Why: a joined commit is made while the change ships, so no agent has read it. If the review were told that it is about
@@ -333,16 +331,16 @@ test("a change that was joined with its target branch ships joined, and its revi
     ["review", ended("completed")],
   ];
   const join = { from: built, previousBase: base, baseRevision: moved, headRevision: joined, mirror: "copy" };
-  assert.deepEqual(asked(stages, join), {
+  expect(asked(stages, join)).toStrictEqual({
     ships: joined,
     reviewed: built,
     writers: { providers: ["claude"], delegated: false },
   });
 });
 
-function mirrorOf(t: TestContext) {
+function mirrorOf() {
   const root = mkdtempSync(join(tmpdir(), "returned-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const journal = `journal-${"1".repeat(64)}`;
   const mirror = join(root, "project", "host", `${journal}.git`);
   mkdirSync(mirror, { recursive: true });
@@ -368,8 +366,8 @@ function mirrorOf(t: TestContext) {
 
 // A return chooses the exact journal to resume. A later owner return changes that start but keeps the last push as
 // the lease. Only the history of the sealed mirror can distinguish an amended commit from a correction.
-test("a returned writer resumes the sealed change and ships the whole correction on the same pull request", (t) => {
-  const { root, journal, base, make, treeOf } = mirrorOf(t);
+test("a returned writer resumes the sealed change and ships the whole correction on the same pull request", () => {
+  const { root, journal, base, make, treeOf } = mirrorOf();
   const pushed = make("Original by author@example.org", base, treeOf("old.test.ts", "old"));
   const revised = make("Corrected", pushed, treeOf("new.test.ts", "old"));
   const final = make("Reviewed", revised, treeOf("new.test.ts", "new"));
@@ -949,15 +947,15 @@ test("a program's approval covers the owner's words on its card and none after i
     ],
     { cwd: new URL("../", import.meta.url), encoding: "utf8" },
   );
-  assert.ok(stdout, stderr);
+  expect(stdout, stderr).toBeTruthy();
   const [ships, stops] = stdout.trim().split("\n");
-  assert.deepEqual(JSON.parse(ships ?? ""), [true, true, true, true, true]);
-  assert.deepEqual(JSON.parse(stops ?? ""), [false, false, false, false, false, false, false]);
+  expect(JSON.parse(ships ?? "")).toStrictEqual([true, true, true, true, true]);
+  expect(JSON.parse(stops ?? "")).toStrictEqual([false, false, false, false, false, false, false]);
 });
 
 // Even a publication planned earlier must go through the gate and the desk before the first push.
-test("only the clean commit gets a push from the publication rule", (t) => {
-  const { root, journal, base, make, treeOf, mirror, run } = mirrorOf(t);
+test("only the clean commit gets a push from the publication rule", () => {
+  const { root, journal, base, make, treeOf, mirror, run } = mirrorOf();
   const path = ["", "home", "fixture-person", "notes"].join("/");
   const clean = treeOf("test.ts", "clean");
   const files: Record<string, string> = {};

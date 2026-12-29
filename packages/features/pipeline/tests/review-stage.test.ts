@@ -1,8 +1,7 @@
 // A stage whose agent only reads the finished change, between the work and its shipping. In a file and so a process of its
 // own, because the SDK keeps memory for every worker.
 
-import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { ApplicationFailure } from "@temporalio/workflow";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -16,10 +15,10 @@ const reviewRuns = (state: WorkItemSnapshot) =>
 // still ends the item, because the owner has to find out how the agent got it.
 describe("the shipped type with a review", () => {
   let lab: Lab;
-  before(async () => {
+  beforeAll(async () => {
     lab = await Lab.open();
   });
-  after(() => lab.env.teardown());
+  afterAll(() => lab.env.teardown());
 
   const { entry, stagePlans } = shippedType("ticket-with-review");
   const reviewed = (profile: string, plan = {}) => ({
@@ -29,8 +28,8 @@ describe("the shipped type with a review", () => {
   const delivers = async (item: Item) => {
     await item.until("approval pending", approvalPending);
     await item.resolveApproval("approved");
-    assert.equal((await item.result()).item.tag, "closed");
-    assert.equal((await item.runStarts()).length, 2);
+    if ((await item.result()).item.tag !== "closed") expect.unreachable();
+    if ((await item.runStarts()).length !== 2) expect.unreachable();
   };
 
   for (const profile of ["default", "gives_up", "moves", "puzzles", "misfits", "quota_reset_too_far"])
@@ -46,7 +45,7 @@ describe("the shipped type with a review", () => {
         "both reviews run",
         ({ stage, heldTurnSlots }) => stage?.traversal.stageId === "review" && heldTurnSlots === 2,
       );
-      assert.deepEqual(Object.values(runs).sort(), ["review-1", "review-1-design"]);
+      expect<unknown>(Object.values(runs).sort()).toStrictEqual(["review-1", "review-1-design"]);
       const [runId = ""] = Object.keys(runs);
       await item.signal("pipeline.successorRequested.v1", {
         projectId: PROJECT,
@@ -55,9 +54,9 @@ describe("the shipped type with a review", () => {
         commandKey: crypto.randomUUID(),
       });
       await item.until("approval pending", approvalPending);
-      assert.equal((await item.state()).edgeCounters.review_failed, 1);
+      if ((await item.state()).edgeCounters.review_failed !== 1) expect.unreachable();
       await item.resolveApproval("approved");
-      assert.equal((await item.result()).item.tag, "closed");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
     });
   });
 
@@ -88,12 +87,9 @@ describe("the shipped type with a review", () => {
       waiting.resolve();
       await item.until("approval pending", approvalPending);
       const reviews = (await item.runStarts()).filter((run) => run.assignmentId === "review-1");
-      assert.deepEqual(
-        reviews.map((run) => run.stageRuntime.runtimeManifestRef),
-        ["rt-1", "rt-2"],
-      );
+      expect(reviews.map((run) => run.stageRuntime.runtimeManifestRef)).toStrictEqual(["rt-1", "rt-2"]);
       await item.resolveApproval("approved");
-      assert.equal((await item.result()).item.tag, "closed");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
     });
   });
 
@@ -109,7 +105,7 @@ describe("the shipped type with a review", () => {
 
   test("a review that shows a protected value ends the item", async () => {
     await lab.item(reviewed("shows"), {}, async (item) => {
-      assert.partialDeepStrictEqual((await item.result()).item, {
+      expect((await item.result()).item).toMatchObject({
         tag: "failed",
         reasonRef: "protected_value_shown",
       });
@@ -119,7 +115,7 @@ describe("the shipped type with a review", () => {
   // Why: even a review the stage could skip has to explain why its end is unknown.
   test("a journal outage during review ends the item with its own reason", async () => {
     await lab.item(reviewed("journal_unread"), {}, async (item) => {
-      assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: "journal_unread" });
+      expect((await item.result()).item).toMatchObject({ tag: "failed", reasonRef: "journal_unread" });
     });
   });
 
@@ -130,7 +126,7 @@ describe("the shipped type with a review", () => {
       const ask = { projectId: PROJECT, assignmentId: "review-1", runId, commandKey: crypto.randomUUID() };
       await item.signal("pipeline.successorRequested.v1", ask);
       await delivers(item);
-      assert.equal(await item.child(`run/${runId}`), "COMPLETED");
+      expect(await item.child(`run/${runId}`)).toBe("COMPLETED");
     });
   });
 
@@ -144,10 +140,10 @@ describe("the shipped type with a review", () => {
       const { runs } = await item.until("the review runs", reviewRuns);
       const [runId = ""] = Object.keys(runs);
       await item.sleep("29 minutes");
-      assert.deepEqual((await item.state()).runs, runs);
-      assert.deepEqual(await item.sent(), []);
+      expect((await item.state()).runs).toStrictEqual(runs);
+      expect(await item.sent()).toStrictEqual([]);
       await item.sleep("2 minutes");
-      assert.deepEqual(await item.sent(), [
+      expect(await item.sent()).toStrictEqual([
         {
           to: `run/${runId}`,
           name: "session.runCommand.v1",
@@ -164,12 +160,12 @@ describe("the shipped type with a review", () => {
       await item.until("the review runs", reviewRuns);
       await item.command({ variant: "pause" });
       await item.sleep("29 minutes");
-      assert.equal((await cancels(item)).length, 0);
+      if ((await cancels(item)).length !== 0) expect.unreachable();
       await item.sleep("2 minutes");
-      assert.equal((await cancels(item)).length, 1);
+      if ((await cancels(item)).length !== 1) expect.unreachable();
       const { item: paused, stage: at } = await item.until("the run ended", ({ runs }) => !Object.keys(runs).length);
-      assert.equal(paused.tag, "paused");
-      assert.equal(at?.traversal.stageId, "review");
+      if (paused.tag !== "paused") expect.unreachable();
+      if (at?.traversal.stageId !== "review") expect.unreachable();
       await item.command({ variant: "resume" });
       await delivers(item);
     });
@@ -193,14 +189,14 @@ describe("the shipped type with a review", () => {
         await item.until("the review runs", reviewRuns);
         await item.sleep("29 minutes");
         await item.sleep("2 minutes");
-        assert.equal((await cancels(item)).length, 1);
+        if ((await cancels(item)).length !== 1) expect.unreachable();
         if (profile === "lingers") {
-          assert.equal((await item.state()).stage?.traversal.stageId, "review");
+          if ((await item.state()).stage?.traversal.stageId !== "review") expect.unreachable();
           await item.finishRun("review-1");
         }
         await delivers(item);
-        assert.ok(assessed.includes("implement"));
-        assert.equal(assessed.includes("review"), profile === "lingers");
+        if (!assessed.includes("implement")) expect.unreachable();
+        expect(assessed.includes("review")).toBe(profile === "lingers");
       });
     });
 
@@ -216,7 +212,7 @@ describe("the shipped type with a review", () => {
     test(`a review that ends as "${profile}" ends the item`, async () => {
       await lab.item(reviewed(profile), {}, async (item) => {
         const end = await item.until("failure or approval", (s) => s.item.tag === "failed" || approvalPending(s));
-        assert.partialDeepStrictEqual(end.item, { tag: "failed", reasonRef: "run_end_unproven" });
+        expect(end.item).toMatchObject({ tag: "failed", reasonRef: "run_end_unproven" });
       });
     });
 
@@ -228,9 +224,9 @@ describe("the shipped type with a review", () => {
       await lab.item(limited(profile), {}, async (item) => {
         await item.until("the review runs", reviewRuns);
         await item.sleep("29 minutes");
-        assert.equal((await item.state()).item.tag, "running");
+        if ((await item.state()).item.tag !== "running") expect.unreachable();
         await item.sleep("2 minutes");
-        assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef });
+        expect((await item.result()).item).toMatchObject({ tag: "failed", reasonRef });
       });
     });
 
@@ -240,7 +236,7 @@ describe("the shipped type with a review", () => {
       await item.until("the review runs", reviewRuns);
       await item.command({ variant: "cancel", reasonRef: "owner_cancelled" });
       const { item: ended, lastEscalation } = await item.result();
-      assert.deepEqual([ended.tag, lastEscalation], ["cancelled", "protected_value_shown"]);
+      expect([ended.tag, lastEscalation]).toStrictEqual(["cancelled", "protected_value_shown"]);
     });
   });
 
@@ -255,9 +251,9 @@ describe("the shipped type with a review", () => {
     await lab.item(limited("shows_late"), refused, async (item) => {
       await item.until("the review runs", reviewRuns);
       const paused = item.command({ variant: "pause" }).catch(() => {});
-      await assert.rejects(item.result());
+      await expect(item.result()).rejects.toThrow();
       await paused;
-      assert.partialDeepStrictEqual(item.inputs("pipeline.recordTransition.v1").at(-1), {
+      expect(item.inputs("pipeline.recordTransition.v1").at(-1)).toMatchObject({
         toState: "failed",
         reasonRef: "protected_value_shown",
       });
@@ -282,10 +278,10 @@ describe("the shipped type with a review", () => {
       const paused = item.command({ variant: "pause" });
       while (refusals === 0) await new Promise((resolve) => setTimeout(resolve, 10));
       await item.sleep("29 minutes");
-      assert.equal(await item.child(`run/${runId}`), "RUNNING");
+      expect(await item.child(`run/${runId}`)).toBe("RUNNING");
       await item.sleep("3 minutes");
-      assert.equal(await item.child(`run/${runId}`), "COMPLETED");
-      assert.equal(refusals, 1);
+      expect(await item.child(`run/${runId}`)).toBe("COMPLETED");
+      if (refusals !== 1) expect.unreachable();
       await item.sleep("3 hours");
       await paused;
       await item.command({ variant: "resume" });
@@ -320,11 +316,11 @@ describe("the shipped type with a review", () => {
       await item.signal("pipeline.humanStepRequested.v1", { ...of, stepId: "hs_1" });
       await item.sleep("29 minutes");
       await paused;
-      assert.equal(releases, 1);
-      assert.equal(await item.child(`run/${runId}`), "RUNNING");
+      if (releases !== 1) expect.unreachable();
+      expect(await item.child(`run/${runId}`)).toBe("RUNNING");
       await item.sleep("3 minutes");
-      assert.equal(await item.child(`run/${runId}`), "COMPLETED");
-      assert.equal(releases, 1);
+      expect(await item.child(`run/${runId}`)).toBe("COMPLETED");
+      if (releases !== 1) expect.unreachable();
     });
   });
 

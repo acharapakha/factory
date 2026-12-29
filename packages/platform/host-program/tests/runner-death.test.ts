@@ -1,13 +1,17 @@
-import assert from "node:assert/strict";
+import { afterEach, expect, jest, mock, onTestFinished, spyOn, test } from "bun:test";
 import { type ChildProcess, spawn } from "node:child_process";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { launch, openTurn } from "@acharapakha/factory-platform/host-program";
+
+afterEach(() => {
+  mock.restore();
+  jest.useRealTimers();
+});
 
 function alive(id: number) {
   try {
@@ -21,7 +25,7 @@ function alive(id: number) {
 async function until(holds: () => boolean, what: string) {
   const deadline = Date.now() + 5_000;
   while (!holds()) {
-    if (Date.now() >= deadline) assert.fail(what);
+    if (Date.now() >= deadline) expect.unreachable(what);
     await delay(5);
   }
 }
@@ -52,12 +56,12 @@ async function run(
     await during?.(see, kill, children);
     await until(() => runner.exitCode !== null || runner.signalCode !== null, "runner stayed");
     const [code, signal] = await closed;
-    if (["exit", "turn", "seven", "zero", "signal"].includes(mode)) assert.equal(code, 0, lines);
-    else assert.equal(signal, "SIGKILL", lines);
+    if (["exit", "turn", "seven", "zero", "signal"].includes(mode)) expect(code, lines).toBe(0);
+    else expect(signal, lines).toBe("SIGKILL");
     await until(() => !left().length, `left ${left()} after ${mode}\n${lines}`);
     if (mode === "other") {
       const other = children()[2];
-      assert.ok(other && alive(other));
+      if (!(other && alive(other))) expect.unreachable();
     }
     return lines;
   } finally {
@@ -98,7 +102,7 @@ test("death throughout startup leaves no gate, program or watcher", async () => 
     });
     if (lines.includes("running ")) started++;
   }
-  assert.ok(started > 0);
+  if (!(started > 0)) expect.unreachable();
 });
 
 // A group signal can miss a child in the middle of a fork.
@@ -111,10 +115,10 @@ test("a lost watcher stops the turn and reports a transient failure", async () =
   const lines = await run("turn", async (see, _, children) => {
     await until(() => see("running "), "program never started");
     const watcher = children()[1];
-    assert.ok(watcher);
+    if (!watcher) expect.unreachable();
     process.kill(watcher, "SIGKILL");
   });
-  assert.match(lines, /"errorClass":"transient","detail":"watcher_lost"/);
+  expect(lines).toMatch(/"errorClass":"transient","detail":"watcher_lost"/);
 });
 
 // A normal end needs no forced exit of the runner, and the gate must preserve the program's status.
@@ -122,14 +126,14 @@ test("independent watchers retire on exit and on a signal", async () => {
   await Promise.all(
     ["zero", "seven", "signal"].map(async (mode) => {
       const lines = await run(mode);
-      assert.equal(lines.match(/^child /gm)?.length, 2);
-      assert.ok(lines.endsWith(`ended ${{ zero: 0, seven: 7, signal: null }[mode]}\n`), lines);
+      if (lines.match(/^child /gm)?.length !== 2) expect.unreachable();
+      if (!lines.endsWith(`ended ${{ zero: 0, seven: 7, signal: null }[mode]}\n`)) expect.unreachable(lines);
     }),
   );
 });
 
 // A successful spawn alone says nothing about whether the watcher ran its script.
-test("a silent watcher times out without letting the program start", { timeout: 5_000 }, async (t) => {
+test("a silent watcher times out without letting the program start", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "gate-"));
   const children: ChildProcess[] = [];
   function intercept(message: unknown) {
@@ -139,37 +143,37 @@ test("a silent watcher times out without letting the program start", { timeout: 
   }
   const channel = "tracing:child_process.spawn:start";
   subscribe(channel, intercept);
-  t.after(() => {
+  onTestFinished(() => {
     unsubscribe(channel, intercept);
     for (const child of children) child.kill("SIGKILL");
     rmSync(cwd, { force: true, recursive: true });
   });
   const command = { path: "/bin/sh", args: ["-c", ": > started"], env: {}, cwd, input: "" };
-  await assert.rejects(launch(command), { errorClass: "transient", reason: "watcher_lost" });
-  assert.equal(children.length, 2);
+  await expect(launch(command)).rejects.toMatchObject({ errorClass: "transient", reason: "watcher_lost" });
+  if (children.length !== 2) expect.unreachable();
   await until(() => children.every((child) => child.signalCode || child.exitCode !== null), "process stayed at gate");
-  assert.ok(!existsSync(join(cwd, "started")));
-});
+  if (existsSync(join(cwd, "started"))) expect.unreachable();
+}, 5_000);
 
 // Reach both deadlines before Node can deliver the real child's exit.
-test("a stop that timed out can confirm the program's later exit", async (t) => {
+test("a stop that timed out can confirm the program's later exit", async () => {
   const running = await launch({ path: "/bin/cat", args: [], env: {}, cwd: "/", input: null });
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  jest.useFakeTimers();
   try {
-    const stopped = assert.rejects(running.stop(), { reason: "process_left_behind" });
-    t.mock.timers.tick(1000);
+    const stopped = expect(running.stop()).rejects.toMatchObject({ reason: "process_left_behind" });
+    jest.advanceTimersByTime(1000);
     await new Promise<void>((resolve) => process.nextTick(resolve));
-    t.mock.timers.tick(10_000);
+    jest.advanceTimersByTime(10_000);
     await stopped;
   } finally {
-    t.mock.timers.reset();
+    jest.useRealTimers();
   }
   await running.ended;
   await running.stop();
 });
 
 // When the leader exits first, the watcher may finish clearing its group after the runner's deadline.
-test("a later stop can confirm the group disappeared after the leader exited", async (t) => {
+test("a later stop can confirm the group disappeared after the leader exited", async () => {
   const running = await launch({
     path: "/bin/sh",
     args: ["-c", "read go; /bin/sleep 2 &"],
@@ -178,50 +182,52 @@ test("a later stop can confirm the group disappeared after the leader exited", a
     input: null,
   });
   let now = Date.now();
-  const clock = t.mock.method(Date, "now", () => (now += 6000));
+  const clock = spyOn(Date, "now").mockImplementation(() => (now += 6000));
   running.send("go\n");
   running.send(null);
   try {
-    await assert.rejects(running.ended, { reason: "process_left_behind" });
+    await expect(running.ended).rejects.toMatchObject({ reason: "process_left_behind" });
   } finally {
-    clock.mock.restore();
+    clock.mockRestore();
   }
   await delay(100);
   await running.stop();
 });
 
 // Let both the group deadline and the output deadline pass before Node sees the pipe close.
-test("a slow group holding output can still be closed after the watcher takes over", async (t) => {
+test("a slow group holding output can still be closed after the watcher takes over", async () => {
   const command = { path: "/bin/sh", args: ["-c", "/bin/sleep 2 &"], env: {}, cwd: "/" };
   // Deliver real signals, but keep reporting the group present through the first close.
   const { kill } = process;
-  const group = t.mock.method(
-    process,
-    "kill",
+  const group = spyOn(process, "kill").mockImplementation(
     (id: number, signal?: NodeJS.Signals | number) => signal === 0 || kill(id, signal),
   );
   let now = Date.now();
-  const clock = t.mock.method(Date, "now", () => (now += 6000));
+  const clock = spyOn(Date, "now").mockImplementation(() => (now += 6000));
   const handle = openTurn({
     prepare: async () => ({ command, program: null }),
     format: () => "",
     async *read({ running }) {
-      t.mock.timers.enable({ apis: ["setTimeout"] });
-      await assert.rejects(running.ended, { reason: "process_left_behind" });
-      clock.mock.restore();
+      jest.useFakeTimers();
+      await expect(running.ended).rejects.toMatchObject({ reason: "process_left_behind" });
+      clock.mockRestore();
       for (let i = 0; i < 100; i++) {
-        t.mock.timers.tick(100);
+        jest.advanceTimersByTime(100);
         await Promise.resolve();
       }
-      t.mock.timers.reset();
+      jest.useRealTimers();
       yield* running.output;
       return { type: "turn.completed", stopReason: "end" } as const;
     },
   });
   const events = handle.turn({ sequence: 1, batch: "", objective: { text: "go" }, messages: [], possiblySeen: false });
-  assert.deepEqual((await events.next()).value, { type: "error", errorClass: "fatal", detail: "process_left_behind" });
-  await assert.rejects(handle.close(), { reason: "process_left_behind" });
-  group.mock.restore();
+  expect((await events.next()).value).toStrictEqual({
+    type: "error",
+    errorClass: "fatal",
+    detail: "process_left_behind",
+  });
+  await expect(handle.close()).rejects.toMatchObject({ reason: "process_left_behind" });
+  group.mockRestore();
   await delay(100);
   await handle.close();
 });

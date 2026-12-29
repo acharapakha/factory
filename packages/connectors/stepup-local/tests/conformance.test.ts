@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 // Why: a passing reference connector alone cannot tell us whether the suite catches a broken one.
@@ -11,12 +10,12 @@ test("the conformance suite rejects each defective connector", () => {
   // CI gives each job its part of the tests here. A part of this one file can be empty.
   delete env.NODE_OPTIONS;
   const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap", file], { env, encoding: "utf8" });
-  assert.ok(/^ok \d+ - step-up conformance: control$/m.test(result.stdout), "control binding failed");
+  expect(/^ok \d+ - step-up conformance: control$/m.test(result.stdout), "control binding failed").toBeTruthy();
   const rejected = Array.from(
     result.stdout.matchAll(/^not ok \d+ - step-up conformance: (.+)$/gm),
     (match) => match[1],
   );
-  assert.deepEqual(rejected, [
+  expect(rejected).toStrictEqual([
     "per challenge",
     "late issue",
     "double proof",
@@ -30,5 +29,5 @@ test("the conformance suite rejects each defective connector", () => {
     "stdout",
     "stderr",
   ]);
-  assert.equal(result.status, 1);
+  expect(result.status).toBe(1);
 });

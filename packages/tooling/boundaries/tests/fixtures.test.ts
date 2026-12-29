@@ -1,9 +1,8 @@
 // Keep the named cases below so deleting a fixture cannot silently narrow coverage.
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
 
 const cli = join(import.meta.dirname, "../src/cli.ts");
 
@@ -12,14 +11,14 @@ test("the program rejects every forbidden form and accepts every allowed one", (
   const { stdout, stderr, status, error } = spawnSync(process.execPath, [cli, "fixtures"], { encoding: "utf8" });
   if (error) throw error;
   process.stdout.write(stdout);
-  assert.equal(stderr, "");
-  assert.equal(status, 0);
-  assert.match(stdout, /^ok {3}clean \[clean\] passes every check$/m);
-  assert.match(stdout, /^fixtures passed$/m);
+  expect(stderr).toBe("");
+  expect(status).toBe(0);
+  expect(stdout).toMatch(/^ok {3}clean \[clean\] passes every check$/m);
+  expect(stdout).toMatch(/^fixtures passed$/m);
   for (const name of readdirSync(new URL("../fixtures/", import.meta.url))) {
     if (!name.startsWith("fx-") && !name.startsWith("ok-")) continue;
-    assert.ok(stdout.includes(`\nok   ${name} [isolated] `), name);
-    if (name.startsWith("fx-")) assert.ok(stdout.includes(`\nok   ${name} [combined] `), name);
+    expect(stdout.includes(`\nok   ${name} [isolated] `), name).toBeTruthy();
+    if (name.startsWith("fx-")) expect(stdout.includes(`\nok   ${name} [combined] `), name).toBeTruthy();
   }
   for (const fixture of [
     "fx-no-charter",
@@ -233,22 +232,22 @@ test("the program rejects every forbidden form and accepts every allowed one", (
     "fx-shared-dev-external",
     "fx-shared-stray-export",
   ]) {
-    assert.match(stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
-    assert.match(stdout, new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));
+    expect(stdout).toMatch(new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
+    expect(stdout).toMatch(new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));
   }
   // The type-only import of pg is erased by the bundler, so it passes C7 (C3 and C4 reject it).
-  assert.match(stdout, /^ok {3}ok-bundle-type-only-pg \[isolated\] C7 alone: passed$/m);
-  assert.match(stdout, /^ok {3}ok-empty-feature \[isolated\] C6 alone: passed$/m);
+  expect(stdout).toMatch(/^ok {3}ok-bundle-type-only-pg \[isolated\] C7 alone: passed$/m);
+  expect(stdout).toMatch(/^ok {3}ok-empty-feature \[isolated\] C6 alone: passed$/m);
   // Every kind of contract, each implemented, called and received as declared, passes C6.
-  assert.match(stdout, /^ok {3}ok-contracts-every-kind \[isolated\] C6 alone: passed$/m);
+  expect(stdout).toMatch(/^ok {3}ok-contracts-every-kind \[isolated\] C6 alone: passed$/m);
   // Arrays, declared maps, nullable objects, scalar unions and a discriminator are closed shapes.
-  assert.match(stdout, /^ok {3}ok-input-shapes \[isolated\] C6 alone: passed$/m);
+  expect(stdout).toMatch(/^ok {3}ok-input-shapes \[isolated\] C6 alone: passed$/m);
   // A client app (its charter lists bin) is not held to the server-app shape.
-  assert.match(stdout, /^ok {3}ok-client-app \[isolated\] C8 alone: passed$/m);
+  expect(stdout).toMatch(/^ok {3}ok-client-app \[isolated\] C8 alone: passed$/m);
   // A server app may start a binding by a literal path, and has the three allowed scripts.
-  assert.match(stdout, /^ok {3}ok-app-allowed-forms \[isolated\] C8 alone: passed$/m);
+  expect(stdout).toMatch(/^ok {3}ok-app-allowed-forms \[isolated\] C8 alone: passed$/m);
   // A helper may use a private file for its own work, as long as it passes no private name on.
-  assert.match(stdout, /^ok {3}ok-test-helper-own-use \[isolated\] C3 alone: passed$/m);
+  expect(stdout).toMatch(/^ok {3}ok-test-helper-own-use \[isolated\] C3 alone: passed$/m);
   // Every generated function, called with declared names, passes C5.
-  assert.match(stdout, /^ok {3}ok-calls-every-kind \[isolated\] C5 alone: passed$/m);
+  expect(stdout).toMatch(/^ok {3}ok-calls-every-kind \[isolated\] C5 alone: passed$/m);
 });

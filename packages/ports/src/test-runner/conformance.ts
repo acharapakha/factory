@@ -1,9 +1,8 @@
-import assert from "node:assert/strict";
+import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, type TestContext, test } from "node:test";
 import type { TestRunner } from "./index.ts";
 
 const path = "tests/total.test.mjs";
@@ -19,10 +18,10 @@ function sealed(text: string) {
 /** The binding protects the literal "protected-value" as well as running the pattern scanner. */
 export function testRunnerConformance(
   label: string,
-  open: (t: TestContext, timeoutMs?: number) => Promise<{ runner: TestRunner; repository: string }>,
+  open: (timeoutMs?: number) => Promise<{ runner: TestRunner; repository: string }>,
 ) {
-  async function fixture(t: TestContext, timeoutMs?: number) {
-    const { runner, repository } = await open(t, timeoutMs);
+  async function fixture(timeoutMs?: number) {
+    const { runner, repository } = await open(timeoutMs);
     const git = (...args: string[]) =>
       execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], {
         cwd: repository,
@@ -45,8 +44,8 @@ export function testRunnerConformance(
   }
 
   describe(`test runner: ${label}`, () => {
-    test("the same named assertion fails on the base and passes on the committed fix", async (t) => {
-      const { runner, base, commit } = await fixture(t);
+    test("the same named assertion fails on the base and passes on the committed fix", async () => {
+      const { runner, base, commit } = await fixture();
       const text =
         source(call) +
         `
@@ -61,9 +60,9 @@ writeFileSync("/home/sandbox/first-run", "", { flag: "wx" });
       const file = sealed(text);
       const head = commit("a[0] + a[1]", text);
       const red = await runner.red(base, file);
-      assert.equal(red.kind, "red");
-      assert.match(red.runnerDigest, /^sha256:[0-9a-f]{64}$/);
-      assert.deepEqual(red, {
+      if (red.kind !== "red") expect.unreachable();
+      expect(red.runnerDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
+      expect(red).toStrictEqual({
         kind: "red",
         baseRevision: base,
         path,
@@ -73,7 +72,7 @@ writeFileSync("/home/sandbox/first-run", "", { flag: "wx" });
         line: 3,
         column: (text.split("\n")[2] ?? "").indexOf("strictEqual") + 1,
       });
-      assert.deepEqual(await runner.green(red, head), {
+      expect(await runner.green(red, head)).toStrictEqual({
         ...red,
         kind: "green",
         headRevision: head,
@@ -81,84 +80,90 @@ writeFileSync("/home/sandbox/first-run", "", { flag: "wx" });
       });
     });
 
-    test("only a new file under a real tests folder with the sealed bytes may run", async (t) => {
-      const { runner, base } = await fixture(t);
+    test("only a new file under a real tests folder with the sealed bytes may run", async () => {
+      const { runner, base } = await fixture();
       const file = sealed(source(call));
       for (const bad of ["/tests/x.test.mjs", "tests/../tests/x.test.mjs", "alias/tests/x.test.mjs"]) {
-        assert.deepEqual(await runner.red(base, { ...file, path: bad }), { kind: "refused", reason: "invalid_test" });
+        expect(await runner.red(base, { ...file, path: bad })).toStrictEqual({
+          kind: "refused",
+          reason: "invalid_test",
+        });
       }
-      assert.deepEqual(await runner.red(base, sealed(" ".repeat(65537))), { kind: "refused", reason: "invalid_test" });
-      assert.deepEqual(await runner.red(base, { ...file, path: "tests/other.test.mjs" }), {
+      expect(await runner.red(base, sealed(" ".repeat(65537)))).toStrictEqual({
+        kind: "refused",
+        reason: "invalid_test",
+      });
+      expect(await runner.red(base, { ...file, path: "tests/other.test.mjs" })).toStrictEqual({
         kind: "refused",
         reason: "test_present",
       });
-      assert.deepEqual(await runner.red(base, { ...file, bytes: Buffer.from(source("t.skip()")) }), {
+      expect(await runner.red(base, { ...file, bytes: Buffer.from(source("t.skip()")) })).toStrictEqual({
         kind: "refused",
         reason: "invalid_test",
       });
     });
 
-    test("a changed file, a changed runner or a different passing assertion cannot supply green", async (t) => {
-      const { runner, base, commit } = await fixture(t);
+    test("a changed file, a changed runner or a different passing assertion cannot supply green", async () => {
+      const { runner, base, commit } = await fixture();
       const text = source(`if (total([1, 2]) === 3) { ${call}; } else { ${call}; }`);
       const red = await runner.red(base, sealed(text));
-      assert.equal(red.kind, "red");
+      if (red.kind !== "red") expect.unreachable();
       const changed = commit("a[0] + a[1]", source(call));
-      assert.deepEqual(await runner.green(red, changed), { kind: "refused", reason: "test_changed" });
+      expect(await runner.green(red, changed)).toStrictEqual({ kind: "refused", reason: "test_changed" });
       const different = commit("a[0] + a[1]", text);
-      assert.deepEqual(await runner.green(red, different), { kind: "refused", reason: "proof_mismatch" });
+      expect(await runner.green(red, different)).toStrictEqual({ kind: "refused", reason: "proof_mismatch" });
       const broken = commit("a[0]", text);
-      assert.deepEqual(await runner.green(red, broken), { kind: "refused", reason: "still_fails" });
-      assert.deepEqual(await runner.green({ ...red, runnerDigest: `sha256:${"0".repeat(64)}` }, broken), {
+      expect(await runner.green(red, broken)).toStrictEqual({ kind: "refused", reason: "still_fails" });
+      expect(await runner.green({ ...red, runnerDigest: `sha256:${"0".repeat(64)}` }, broken)).toStrictEqual({
         kind: "refused",
         reason: "proof_mismatch",
       });
     });
 
-    test("checkout conversion cannot hide a change to the committed blob", async (t) => {
-      const { runner, base, commit, repository } = await fixture(t);
+    test("checkout conversion cannot hide a change to the committed blob", async () => {
+      const { runner, base, commit, repository } = await fixture();
       const text = source(call).replaceAll("\n", "\r\n");
       const red = await runner.red(base, sealed(text));
-      assert.equal(red.kind, "red");
+      if (red.kind !== "red") expect.unreachable();
       writeFileSync(join(repository, ".gitattributes"), "tests/*.mjs text eol=crlf\n");
       const head = commit("a[0] + a[1]", text);
-      assert.deepEqual(await runner.green(red, head), { kind: "refused", reason: "test_changed" });
+      expect(await runner.green(red, head)).toStrictEqual({ kind: "refused", reason: "test_changed" });
     });
 
-    test("protected test bytes and names assembled at run time are withheld", async (t) => {
-      const { runner, base } = await fixture(t);
+    test("protected test bytes and names assembled at run time are withheld", async () => {
+      const { runner, base } = await fixture();
       const file = source(call);
       for (const text of [
         `${file}// protected-value`,
         file.replace(`"${name}"`, '"protected-" + "value"'),
         file.replace(`"${name}"`, '"ya29." + "a".repeat(24)'),
       ]) {
-        assert.deepEqual(await runner.red(base, sealed(text)), { kind: "refused", reason: "withheld" });
+        expect(await runner.red(base, sealed(text))).toStrictEqual({ kind: "refused", reason: "withheld" });
       }
     });
 
-    test("skips, build errors and printed results cannot stand in for an assertion", async (t) => {
-      const { runner, base } = await fixture(t);
+    test("skips, build errors and printed results cannot stand in for an assertion", async () => {
+      const { runner, base } = await fixture();
       for (const body of ["t.skip()", "const =", `console.log("not ok 1"); ${call}`, "throw Error()", ""]) {
-        assert.deepEqual(await runner.red(base, sealed(source(body))), { kind: "refused", reason: "inconclusive" });
+        expect(await runner.red(base, sealed(source(body)))).toStrictEqual({ kind: "refused", reason: "inconclusive" });
       }
-      assert.deepEqual(await runner.red(base, sealed(source("t.assert.strictEqual(total([1]), 1)"))), {
+      expect(await runner.red(base, sealed(source("t.assert.strictEqual(total([1]), 1)")))).toStrictEqual({
         kind: "refused",
         reason: "already_passes",
       });
     });
 
-    test("a tag object is not the base commit", async (t) => {
-      const { runner, git } = await fixture(t);
+    test("a tag object is not the base commit", async () => {
+      const { runner, git } = await fixture();
       git("tag", "-a", "base", "-m", "Base");
-      assert.deepEqual(await runner.red(git("rev-parse", "base"), sealed(source(call))), {
+      expect(await runner.red(git("rev-parse", "base"), sealed(source(call)))).toStrictEqual({
         kind: "refused",
         reason: "unavailable",
       });
     });
 
-    test("green lists changes beside the sealed test even when only a helper fixes the result", async (t) => {
-      const { runner, repository, git } = await fixture(t);
+    test("green lists changes beside the sealed test even when only a helper fixes the result", async () => {
+      const { runner, repository, git } = await fixture();
       const put = (file: string, value: string) => writeFileSync(join(repository, file), value);
       const save = () => {
         git("add", ".");
@@ -175,50 +180,53 @@ writeFileSync("/home/sandbox/first-run", "", { flag: "wx" });
         source(call.replace(", 3", ", expected")).replace("../total", "../../total");
       const file = { ...sealed(text), path: `pkg/${path}` };
       const red = await runner.red(base, file);
-      assert.equal(red.kind, "red");
+      if (red.kind !== "red") expect.unreachable();
       put(file.path, text);
       put("pkg/tests/helper.mjs", "export const expected = 1");
       put("outside", "");
       git("mv", "pkg/old", "pkg/new");
       const head = save();
-      assert.deepEqual(await runner.green(red, head, AbortSignal.abort()), { kind: "refused", reason: "cancelled" });
+      expect(await runner.green(red, head, AbortSignal.abort())).toStrictEqual({
+        kind: "refused",
+        reason: "cancelled",
+      });
       const green = await runner.green(red, head);
-      assert.equal(green.kind, "green");
-      assert.deepEqual(green.changedFiles, ["pkg/new", "pkg/old", "pkg/tests/helper.mjs"]);
+      if (green.kind !== "green") expect.unreachable();
+      expect(green.changedFiles).toStrictEqual(["pkg/new", "pkg/old", "pkg/tests/helper.mjs"]);
       put("pkg/protected-value", "");
-      assert.deepEqual(await runner.green(red, save()), { kind: "refused", reason: "withheld" });
+      expect(await runner.green(red, save())).toStrictEqual({ kind: "refused", reason: "withheld" });
     });
 
-    test("the assertion must come from the sealed file even at a matching position", async (t) => {
-      const { runner, repository, commit } = await fixture(t);
+    test("the assertion must come from the sealed file even at a matching position", async () => {
+      const { runner, repository, commit } = await fixture();
       const helper = "export function check(t) { t.assert.strictEqual(1, 3) }";
       writeFileSync(join(repository, "tests/helper.mjs"), helper);
       const base = commit("a[0]");
       const text = `//${helper.slice(2)}\nimport { check } from "./helper.mjs";\n${source("check(t)")}`;
-      assert.deepEqual(await runner.red(base, sealed(text)), { kind: "refused", reason: "inconclusive" });
+      expect(await runner.red(base, sealed(text))).toStrictEqual({ kind: "refused", reason: "inconclusive" });
     });
 
-    test("the reported position must point to strictEqual in the sealed bytes", async (t) => {
-      const { runner, base } = await fixture(t);
+    test("the reported position must point to strictEqual in the sealed bytes", async () => {
+      const { runner, base } = await fixture();
       for (const lineOffset of [998, 0]) {
         const text =
           'import vm from "node:vm";\n' +
           source(
             `vm.runInThisContext("(t) => t.assert.strictEqual(1, 3)", {filename: import.meta.url, lineOffset: ${lineOffset}})(t)`,
           );
-        assert.deepEqual(await runner.red(base, sealed(text)), { kind: "refused", reason: "inconclusive" });
+        expect(await runner.red(base, sealed(text))).toStrictEqual({ kind: "refused", reason: "inconclusive" });
       }
     });
 
-    test("two tests with the same name cannot supply a single result", async (t) => {
-      const { runner, base } = await fixture(t);
+    test("two tests with the same name cannot supply a single result", async () => {
+      const { runner, base } = await fixture();
       const text = source(call) + source(call).slice(header.length);
-      assert.deepEqual(await runner.red(base, sealed(text)), { kind: "refused", reason: "inconclusive" });
+      expect(await runner.red(base, sealed(text))).toStrictEqual({ kind: "refused", reason: "inconclusive" });
     });
 
-    test("a hung test ends at the deadline", async (t) => {
-      const { runner, base } = await fixture(t, 1000);
-      assert.deepEqual(await runner.red(base, sealed(source("while (true) {}"))), {
+    test("a hung test ends at the deadline", async () => {
+      const { runner, base } = await fixture(1000);
+      expect(await runner.red(base, sealed(source("while (true) {}")))).toStrictEqual({
         kind: "refused",
         reason: "timeout",
       });

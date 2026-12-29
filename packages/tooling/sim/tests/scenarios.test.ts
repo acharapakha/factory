@@ -1,10 +1,9 @@
 // Black-box tests of `sim scenarios`: a process over a temporary workspace holding the fixture
 // machines (staged) and one scenario, judged by its exit code and the trace it prints.
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
 import { FIXTURES, sim, withWorkspace } from "./harness.ts";
 
 const SCENARIO = join(FIXTURES, "scenarios/turn.json");
@@ -34,15 +33,14 @@ test("a scenario whose steps all hold passes and prints its trace", async () => 
   await withWorkspace((root) => {
     setUp(root, readFileSync(SCENARIO, "utf8"));
     const run = sim("scenarios", "--root", root);
-    assert.equal(run.status, 0, run.stdout + run.stderr);
-    assert.match(
-      run.stdout,
+    expect(run.status, run.stdout + run.stderr).toBe(0);
+    expect(run.stdout).toMatch(
       / {2}run\(run\): idle --admit_requested\[input_available_not_paused=true\]--> admitting\n/,
     );
-    assert.match(run.stdout, / {2}lt\(logical_turn\): REJECTED in committed on commit \(by design\)/);
-    assert.match(run.stdout, / {2}ASSERT run=in_turn: ok/);
-    assert.match(run.stdout, /\| run \| 74\/74 \| — \| `sandbox_ready` in `requested` rejected \|/);
-    assert.match(run.stdout, /sim scenarios passed: 1 scenarios, 4 steps, 2 machines\n$/);
+    expect(run.stdout).toMatch(/ {2}lt\(logical_turn\): REJECTED in committed on commit \(by design\)/);
+    expect(run.stdout).toMatch(/ {2}ASSERT run=in_turn: ok/);
+    expect(run.stdout).toMatch(/\| run \| 74\/74 \| — \| `sandbox_ready` in `requested` rejected \|/);
+    expect(run.stdout).toMatch(/sim scenarios passed: 1 scenarios, 4 steps, 2 machines\n$/);
   });
 });
 
@@ -52,9 +50,9 @@ test("a step that ends in an unexpected state fails the run", async () => {
   await withWorkspace((root) => {
     setUp(root, readFileSync(SCENARIO, "utf8").replace('"expect": "in_turn"', '"expect": "idle"'));
     const run = sim("scenarios", "--root", root);
-    assert.equal(run.status, 1);
-    assert.match(run.stdout, /admitting --turn_reserved--> in_turn {3}!! expected idle/);
-    assert.match(run.stdout, /sim scenarios failed .*: scenarios T01\n$/);
+    expect(run.status).toBe(1);
+    expect(run.stdout).toMatch(/admitting --turn_reserved--> in_turn {3}!! expected idle/);
+    expect(run.stdout).toMatch(/sim scenarios failed .*: scenarios T01\n$/);
   });
 });
 
@@ -63,8 +61,8 @@ test("a scenario with an unknown key fails before any step runs", async () => {
   await withWorkspace((root) => {
     setUp(root, readFileSync(SCENARIO, "utf8").replace('"expect": "admitting"', '"expcet": "admitting"'));
     const run = sim("scenarios", "--root", root);
-    assert.equal(run.status, 1);
-    assert.match(run.stdout, /turn\.json: scenario-file: steps\[0\]: unknown key "expcet"/);
+    expect(run.status).toBe(1);
+    expect(run.stdout).toMatch(/turn\.json: scenario-file: steps\[0\]: unknown key "expcet"/);
   });
 });
 
@@ -77,15 +75,14 @@ test("a final check fires its derived receipt and a bound call writes and consum
   await withWorkspace((root) => {
     setUpRows(root, rowsScenario());
     const run = sim("scenarios", "--root", root);
-    assert.equal(run.status, 0, run.stdout + run.stderr);
-    assert.match(
-      run.stdout,
+    expect(run.status, run.stdout + run.stderr).toBe(0);
+    expect(run.stdout).toMatch(
       /# FinalCheck result=allowed → receipt final_check_allowed \(derived\) \[approvalValid from apr=approved, row apr\/push=none\]\n {2}gate\(gate\): open --final_check_allowed--> allowed\n/,
     );
-    assert.match(run.stdout, /row apr\/push: none → reserved\n/);
-    assert.match(run.stdout, /row apr\/push: reserved → consumed\n {2}ASSERT row apr\/push=consumed: ok/);
-    assert.match(run.stdout, /apr\(grant\): approved --step_consumed\[scopes_remain=false\]--> spent/);
-    assert.match(run.stdout, /NEGATIVE CHECK \(row apr\/push dropped at step result\): 2 failure\(s\) — ok/);
+    expect(run.stdout).toMatch(/row apr\/push: none → reserved\n/);
+    expect(run.stdout).toMatch(/row apr\/push: reserved → consumed\n {2}ASSERT row apr\/push=consumed: ok/);
+    expect(run.stdout).toMatch(/apr\(grant\): approved --step_consumed\[scopes_remain=false\]--> spent/);
+    expect(run.stdout).toMatch(/NEGATIVE CHECK \(row apr\/push dropped at step result\): 2 failure\(s\) — ok/);
   });
 });
 
@@ -95,9 +92,9 @@ test("a negative rerun that still passes fails the run", async () => {
   await withWorkspace((root) => {
     setUpRows(root, rowsScenario().replace('"dropRow": "apr/push"', '"dropRow": "apr/other"'));
     const run = sim("scenarios", "--root", root);
-    assert.equal(run.status, 1);
-    assert.match(run.stdout, /0 failure\(s\) — FAILED: the scenario passes without the row/);
-    assert.match(run.stdout, /sim scenarios failed .*: scenarios T02\n$/);
+    expect(run.status).toBe(1);
+    expect(run.stdout).toMatch(/0 failure\(s\) — FAILED: the scenario passes without the row/);
+    expect(run.stdout).toMatch(/sim scenarios failed .*: scenarios T02\n$/);
   });
 });
 
@@ -113,8 +110,8 @@ test("a rejection the tool reports for another reason fails the run", async () =
       ),
     );
     const run = sim("scenarios", "--root", root);
-    assert.equal(run.status, 1, run.stdout);
-    assert.match(run.stdout, /lt\(logical_turn\): !! UNEXPECTED: step 1: unknown event "no_such_event"/);
+    expect(run.status, run.stdout).toBe(1);
+    expect(run.stdout).toMatch(/lt\(logical_turn\): !! UNEXPECTED: step 1: unknown event "no_such_event"/);
   });
 });
 
@@ -143,8 +140,8 @@ test("coverage counts transitions that share source, event and target separately
     setUp(root, JSON.stringify(scenario), ROWS, []);
     writeFileSync(join(root, "packages/tooling/sim/machines/domain-runs/pair.machine.json"), JSON.stringify(pair));
     const run = sim("scenarios", "--root", root);
-    assert.equal(run.status, 0, run.stdout);
-    assert.match(run.stdout, /\| pair \| 1\/2 \|\n/);
+    expect(run.status, run.stdout).toBe(0);
+    expect(run.stdout).toMatch(/\| pair \| 1\/2 \|\n/);
   });
 });
 
@@ -155,7 +152,7 @@ test("an expected rejection must name the step's state and event", async () => {
     const tricky = '{ "i": "lt", "e": "x does not accept y", "reject": true }';
     setUp(root, readFileSync(SCENARIO, "utf8").replace('{ "i": "lt", "e": "commit", "reject": true }', tricky));
     const run = sim("scenarios", "--root", root);
-    assert.equal(run.status, 1, run.stdout);
-    assert.match(run.stdout, /lt\(logical_turn\): !! UNEXPECTED: step 1: unknown event "x does not accept y"/);
+    expect(run.status, run.stdout).toBe(1);
+    expect(run.stdout).toMatch(/lt\(logical_turn\): !! UNEXPECTED: step 1: unknown event "x does not accept y"/);
   });
 });

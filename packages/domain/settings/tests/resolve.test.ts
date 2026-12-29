@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   type PolicyWidenDelta,
   type SettingsKey,
@@ -48,36 +47,35 @@ const withHost = (h: Partial<HostDefaultsInput>): ResolutionInputs => ({ ...BASE
 
 function mustResolve(inputs: ResolutionInputs): Resolved {
   const res = resolve(inputs);
-  assert.ok(res.ok, JSON.stringify(!res.ok ? res.error : null));
-  assert.equal(validateSettingsValues(res.value.values), true);
-  assert.equal(validateSettingsProvenance(res.value.provenance), true);
+  if (!res.ok) expect.unreachable(JSON.stringify(!res.ok ? res.error : null));
+  expect(validateSettingsValues(res.value.values)).toBe(true);
+  expect(validateSettingsProvenance(res.value.provenance)).toBe(true);
   return res.value;
 }
 function mustFail(name: string, inputs: ResolutionInputs, code: string): void {
   const res = resolve(inputs);
-  assert.equal(res.ok, false, name);
-  if (!res.ok)
-    assert.ok(
-      res.error.some((e) => e.code === code),
-      name,
-    );
+  expect(res.ok, name).toBe(false);
+  if (!res.ok) if (!res.error.some((e) => e.code === code)) expect.unreachable(name);
 }
 
 // Why: catalogue fixed defaults, member defaults, sourced defaults and the five merge laws (including layer-1 non-operand and item-then-run session precedence) must produce schema-valid values and provenance.
 test("resolves defaults, sourced inputs and all five merge rules across eight layers", () => {
   const base = mustResolve(BASE);
-  assert.deepEqual(
-    [
-      base.values["project.configuration"],
-      base.values["project.boundary"],
-      base.values["project.work_types.{id}.pack_version"],
-      base.values["work_type.{id}.loop_caps.{edge}"],
-      base.values["machine.providers.agy"],
-    ],
-    ["empty", [], { ticket: "latest-promoted" }, { "ticket.val_fix": 3 }, { adapter: "disabled", image: "disabled" }],
-  );
+  expect([
+    base.values["project.configuration"],
+    base.values["project.boundary"],
+    base.values["project.work_types.{id}.pack_version"],
+    base.values["work_type.{id}.loop_caps.{edge}"],
+    base.values["machine.providers.agy"],
+  ]).toStrictEqual([
+    "empty",
+    [],
+    { ticket: "latest-promoted" },
+    { "ticket.val_fix": 3 },
+    { adapter: "disabled", image: "disabled" },
+  ]);
   const [lead, impl] = [CORE_ROLES[0], SAMPLE_WORK_TYPE.stageBindings[0]];
-  assert.ok(lead && impl);
+  if (!(lead && impl)) expect.unreachable();
   const profiles = {
     c1: { provider: "claude" as const, model: "c1", effort: "high", modelClass: "coding" as const },
     x1: { provider: "codex" as const, model: "x1", effort: "high", modelClass: "coding" as const },
@@ -114,37 +112,31 @@ test("resolves defaults, sourced inputs and all five merge rules across eight la
       },
     },
   });
-  assert.deepEqual(
-    [
-      merged.values["machine.parallelism.max_sessions"],
-      merged.values["policy.cache_max_age"],
-      merged.values["leases.max_wait_hold"],
-      merged.provenance["leases.max_wait_hold"].layer,
-      merged.values["decide.thresholds.{kind}"].triage,
-      merged.values["poc.time_box"],
-    ],
-    [20, "60s", "2h", "stage", 0.9, "3h"],
-  );
+  expect([
+    merged.values["machine.parallelism.max_sessions"],
+    merged.values["policy.cache_max_age"],
+    merged.values["leases.max_wait_hold"],
+    merged.provenance["leases.max_wait_hold"].layer,
+    merged.values["decide.thresholds.{kind}"].triage,
+    merged.values["poc.time_box"],
+  ]).toStrictEqual([20, "60s", "2h", "stage", 0.9, "3h"]);
   const box = explain(merged, { key: "poc.time_box" });
-  assert.deepEqual(
-    box.contributors.map((c) => [c.origin ?? c.layer, c.value]),
-    [
-      ["defaults", "24h"],
-      ["machine", "12h"],
-      ["session_item", "6h"],
-      ["session_run", "3h"],
-    ],
-  );
-  assert.equal(box.overridden.length, 3);
-  assert.deepEqual(merged.values["session.skills"], ["evidence-discipline", "implement", "least-change", "tdd"]);
-  assert.deepEqual(merged.values["session.tools"], [
+  expect(box.contributors.map((c) => [c.origin ?? c.layer, c.value])).toStrictEqual([
+    ["defaults", "24h"],
+    ["machine", "12h"],
+    ["session_item", "6h"],
+    ["session_run", "3h"],
+  ]);
+  if (box.overridden.length !== 3) expect.unreachable();
+  expect(merged.values["session.skills"]).toStrictEqual(["evidence-discipline", "implement", "least-change", "tdd"]);
+  expect(merged.values["session.tools"]).toStrictEqual([
     "check_in",
     "pipeline_read",
     "pipeline_send",
     "record_evidence",
     "usage_get",
   ]);
-  assert.ok(merged.values["policy.hard_deny"].includes("extra_deny"));
+  if (!merged.values["policy.hard_deny"].includes("extra_deny")) expect.unreachable();
 });
 
 // Why: half-disabled host providers, disabled promoted descriptors, month-vs-fixed duration conflicts, spend currency/unit conflicts and looser ordered overrides above project must fail closed.
@@ -224,10 +216,10 @@ test("rejects malformed host providers, duration and spend unit conflicts, and l
       },
     }),
   );
-  assert.deepEqual(
-    [exact.values["leases.max_wait_hold"], exact.values["spend.hard_cap"]],
-    ["9007199254740992ms", money("9007199254740992.05", "USD")],
-  );
+  expect([exact.values["leases.max_wait_hold"], exact.values["spend.hard_cap"]]).toStrictEqual([
+    "9007199254740992ms",
+    money("9007199254740992.05", "USD"),
+  ]);
 });
 
 // Why: patches must allow unsetting scalar overrides and single template members while forbidding union_deny unsets or dropped denials.
@@ -241,27 +233,24 @@ test("applyLayerPatch unsets scalars and single map members and rejects dropped 
     "poc.time_box": null,
     "project.bindings.{role}": { validator: null },
   });
-  assert.ok(patched.ok);
-  assert.equal(Object.hasOwn(patched.value, "poc.time_box"), false);
-  assert.deepEqual(patched.value["project.bindings.{role}"], { lead: { chain: ["p1"] } });
+  if (!patched.ok) expect.unreachable();
+  expect(Object.hasOwn(patched.value, "poc.time_box")).toBe(false);
+  expect(patched.value["project.bindings.{role}"]).toStrictEqual({ lead: { chain: ["p1"] } });
   const dropped = applyLayerPatch("project", prior, { "policy.hard_deny": [...COMMON_DEFAULTS.hardDenyFloor] });
-  assert.equal(dropped.ok, false);
-  if (!dropped.ok) assert.equal(dropped.error[0]?.code, "deny_entry_dropped");
+  if (dropped.ok !== false) expect.unreachable();
+  if (!dropped.ok) if (dropped.error[0]?.code !== "deny_entry_dropped") expect.unreachable();
 });
 
 // Why: presets expand policyValues and workSettingValues separately, standard cannot smuggle two_way_auto without its own delta, deltas must be unique and strictly wider, and user ceilings still bound widened projects.
 test("enforces preset separation, standard smuggling refusal, widen delta invariants and user ceilings", () => {
   const resPre = mustResolve(withLayers({ project: { revision: 1, values: { "policy.preset": "restricted" } } }));
-  assert.deepEqual(
-    [
-      resPre.values["policy.research.mode"],
-      resPre.values["project.attach.interactive_allowed"],
-      resPre.values["project.intake.untrusted_comments"],
-      resPre.provenance["policy.research.mode"].presetOrigin,
-    ],
-    ["code_only", false, "ignore", "restricted"],
-  );
-  assert.ok(resPre.values["policy.hard_deny"].includes("decide:hosted"));
+  expect([
+    resPre.values["policy.research.mode"],
+    resPre.values["project.attach.interactive_allowed"],
+    resPre.values["project.intake.untrusted_comments"],
+    resPre.provenance["policy.research.mode"].presetOrigin,
+  ]).toStrictEqual(["code_only", false, "ignore", "restricted"]);
+  if (!resPre.values["policy.hard_deny"].includes("decide:hosted")) expect.unreachable();
 
   const preD: PolicyWidenDelta = {
     widen: true,
@@ -304,20 +293,18 @@ test("enforces preset separation, standard smuggling refusal, widen delta invari
       },
     }),
   );
-  assert.deepEqual(
-    [
-      widened.values["policy.preset"],
-      widened.values["project.ship_gate.policy"],
-      widened.values["research.release.max_bytes"],
-      widened.provenance["research.release.max_bytes"].layer,
-    ],
-    ["standard", "two_way_auto", 4000, "user"],
-  );
+  expect([
+    widened.values["policy.preset"],
+    widened.values["project.ship_gate.policy"],
+    widened.values["research.release.max_bytes"],
+    widened.provenance["research.release.max_bytes"].layer,
+  ]).toStrictEqual(["standard", "two_way_auto", 4000, "user"]);
   const shipExp = explain(widened, { key: "project.ship_gate.policy" });
-  assert.deepEqual(
-    [shipExp.provenance?.grantRef, shipExp.expiresAt, shipExp.notes],
-    ["grant-ship", "2026-12-31T00:00:00.000Z", ["auto_ship_unavailable"]],
-  );
+  expect([shipExp.provenance?.grantRef, shipExp.expiresAt, shipExp.notes]).toStrictEqual([
+    "grant-ship",
+    "2026-12-31T00:00:00.000Z",
+    ["auto_ship_unavailable"],
+  ]);
 
   const swapD: PolicyWidenDelta = {
     widen: true,
@@ -396,12 +383,15 @@ test("diff classifies tighten, loosen, mixed set/composite changes and condition
       [c.direction, c.applyPoints],
     ]),
   );
-  assert.equal(byKey.has("project.channel.steer_from_roles"), false);
-  assert.deepEqual(byKey.get("project.skills.follow"), ["unordered", ["next_session"]]);
-  assert.deepEqual(byKey.get("project.parallelism.max_sessions"), ["tighten", ["next_dispatch"]]);
-  assert.deepEqual(byKey.get("policy.approval.action_ttl"), ["mixed", ["next_tool_call", "next_session"]]);
-  assert.deepEqual(byKey.get("research.trusted_origins"), ["mixed", ["next_tool_call", "next_egress", "next_session"]]);
-  assert.deepEqual(byKey.get("project.bindings.{role}:lead"), ["unordered", ["next_session"]]);
+  expect(byKey.has("project.channel.steer_from_roles")).toBe(false);
+  expect(byKey.get("project.skills.follow")).toStrictEqual(["unordered", ["next_session"]]);
+  expect(byKey.get("project.parallelism.max_sessions")).toStrictEqual(["tighten", ["next_dispatch"]]);
+  expect(byKey.get("policy.approval.action_ttl")).toStrictEqual(["mixed", ["next_tool_call", "next_session"]]);
+  expect(byKey.get("research.trusted_origins")).toStrictEqual([
+    "mixed",
+    ["next_tool_call", "next_egress", "next_session"],
+  ]);
+  expect(byKey.get("project.bindings.{role}:lead")).toStrictEqual(["unordered", ["next_session"]]);
 });
 
 const canary = { work_types: ["poc"], share: 0.1, soak_runs: 9, reversible_only: true };
@@ -486,17 +476,17 @@ test("every ordered key resolves to the stricter layer and diffs in the right di
   const ordered = Object.entries<SettingsKeyMeta>(settingsKeyMeta).filter(
     ([k, m]) => (m.merge === "min" || m.merge === "restrict") && !single.has(k),
   );
-  assert.deepEqual([...new Set(ORDER.map(([k]) => k))].sort(), ordered.map(([k]) => k).sort());
+  expect<unknown>([...new Set(ORDER.map(([k]) => k))].sort()).toStrictEqual(ordered.map(([k]) => k).sort());
 
   const base = mustResolve(BASE);
   for (const [key, strict, loose] of ORDER) {
     const what = `${key} ${JSON.stringify(strict)} ${JSON.stringify(loose)}`;
     const [s, l] = [edited(base, key, strict), edited(base, key, loose)];
     const { apply } = settingsKeyMeta[key];
-    assert.ok("tighten" in apply, what);
+    if (!("tighten" in apply)) expect.unreachable(what);
     const seen = (from: Resolved, to: Resolved) => diff(from, to).map((c) => [c.path.key, c.direction, c.applyPoints]);
-    assert.deepEqual(seen(l, s), [[key, "tighten", apply.tighten]], what);
-    assert.deepEqual(seen(s, l), [[key, "loosen", "loosen" in apply ? apply.loosen : apply.tighten]], what);
+    expect(seen(l, s), what).toStrictEqual([[key, "tighten", apply.tighten]]);
+    expect(seen(s, l), what).toStrictEqual([[key, "loosen", "loosen" in apply ? apply.loosen : apply.tighten]]);
 
     const accepts = [
       ["machine", validateSettingsPatchForMachine],
@@ -509,7 +499,7 @@ test("every ordered key resolves to the stricter layer and diffs in the right di
       [lower[0]]: { revision: 1, values: { [key]: loose } },
       [upper[0]]: { revision: 2, values: { [key]: strict } },
     };
-    assert.deepEqual(mustResolve(withLayers(layers)).values[key], strict, what);
+    expect<unknown>(mustResolve(withLayers(layers)).values[key], what).toStrictEqual(strict);
   }
 });
 
@@ -524,10 +514,11 @@ test("independent restrictions meet at the mode that keeps both, or fail", () =>
       "policy.research.mode": "web_only",
     }),
   );
-  assert.deepEqual(
-    [both.values["ci.tainted_mode"], both.values["research.sensitive_web"], both.values["policy.research.mode"]],
-    ["deny", "deny", "web_only"],
-  );
+  expect([
+    both.values["ci.tainted_mode"],
+    both.values["research.sensitive_web"],
+    both.values["policy.research.mode"],
+  ]).toStrictEqual(["deny", "deny", "web_only"]);
   mustFail(
     "code-only and web-only",
     user({ "policy.research.mode": "web_only" }, { "policy.research.mode": "code_only" }),
@@ -541,7 +532,7 @@ test("independent restrictions meet at the mode that keeps both, or fail", () =>
 
   const base = mustResolve(BASE);
   const [change] = diff(base, edited(base, "ci.tainted_mode", "restricted_runner"));
-  assert.deepEqual([change?.direction, change?.applyPoints], ["mixed", ["next_tool_call", "next_session"]]);
+  expect([change?.direction, change?.applyPoints]).toStrictEqual(["mixed", ["next_tool_call", "next_session"]]);
 
   const runner: PolicyWidenDelta = {
     widen: true,
@@ -552,7 +543,7 @@ test("independent restrictions meet at the mode that keeps both, or fail", () =>
     citationRef: "c1",
   };
   const widened = mustResolve(withLayers(project({ "policy.widen.{ruleId}": { runner } })));
-  assert.equal(widened.values["ci.tainted_mode"], "restricted_runner", "an explicit delta may pick the other mode");
+  expect(widened.values["ci.tainted_mode"], "an explicit delta may pick the other mode").toBe("restricted_runner");
 });
 
 const PRESET_KEYS = [
@@ -573,21 +564,24 @@ test("every layer's preset restricts, whatever its name's rank", () => {
     ["user under a supervised project", { "policy.preset": "supervised" }],
   ] as const) {
     const r = mustResolve(withLayers({ user: { revision: 7, values: restricted }, project: { revision: 2, values } }));
-    assert.deepEqual(presetValues(r), strict, name);
-    assert.ok(r.values["policy.hard_deny"].includes("decide:hosted"), name);
+    expect<unknown>(presetValues(r), name).toStrictEqual(strict);
+    if (!r.values["policy.hard_deny"].includes("decide:hosted")) expect.unreachable(name);
     const { layer, revision, presetOrigin } = r.provenance["policy.research.mode"];
-    assert.deepEqual([layer, revision, presetOrigin], ["user", 7, "restricted"], name);
+    expect([layer, revision, presetOrigin], name).toStrictEqual(["user", 7, "restricted"]);
   }
 
   const common = { ...COMMON_DEFAULTS, defaultPolicyPreset: "restricted" as const };
   const observe = mustResolve(withPack({ common }, project({ "policy.preset": "observe" })));
-  assert.deepEqual(presetValues(observe), ["observe", ...strict.slice(1)], "observe under a restricted default");
+  expect<unknown>(presetValues(observe), "observe under a restricted default").toStrictEqual([
+    "observe",
+    ...strict.slice(1),
+  ]);
   const wider = {
     "project.attach.interactive_allowed": true,
     "project.intake.untrusted_comments": "quote_as_data",
   } as const;
   const user = mustResolve(withPack({ common }, { user: { revision: 1, values: wider } }));
-  assert.deepEqual(presetValues(user), strict, "a user value looser than the default preset");
+  expect<unknown>(presetValues(user), "a user value looser than the default preset").toStrictEqual(strict);
 
   const delta: PolicyWidenDelta = {
     widen: true,
@@ -598,18 +592,20 @@ test("every layer's preset restricts, whatever its name's rank", () => {
     citationRef: "c1",
   };
   const widened = mustResolve(withPack({ common }, project({ "policy.widen.{ruleId}": { delta } })));
-  assert.deepEqual(
-    presetValues(widened),
-    ["supervised", "code_first", "after_approval", true, "quote_as_data"],
-    "widened",
-  );
+  expect(presetValues(widened), "widened").toStrictEqual([
+    "supervised",
+    "code_first",
+    "after_approval",
+    true,
+    "quote_as_data",
+  ]);
 });
 
 // Why: on a tie the highest layer that took part is the one that decided, so an owner sees that their own setting holds.
 test("a user value equal to the shipped one is attributed to the user", () => {
   const r = mustResolve(withLayers({ user: { revision: 7, values: { "project.ship_gate.policy": "always_ask" } } }));
   const { layer, revision } = r.provenance["project.ship_gate.policy"];
-  assert.deepEqual([layer, revision], ["user", 7]);
+  expect([layer, revision]).toStrictEqual(["user", 7]);
 });
 
 const BINDINGS = "project.bindings.{role}";
@@ -632,7 +628,7 @@ const PROFILES = {
 const OFF = { adapter: "disabled", image: "disabled" };
 function bindingError(name: string, inputs: ResolutionInputs): string | undefined {
   const res = resolve(inputs);
-  assert.equal(res.ok, false, name);
+  expect(res.ok, name).toBe(false);
   const e = res.ok ? undefined : res.error[0];
   return e?.code === "binding_invalid" ? e.error.code : e?.code;
 }
@@ -646,30 +642,27 @@ test("a narrower layer keeps the providers and the distinction of the layers bel
   const apart = project({
     [BINDINGS]: { lead: { chain: ["c1", "x1"], distinct_provider_from: "validator" }, validator: { chain: ["cr"] } },
   });
-  assert.equal(
-    bindingError("drops the distinction", withLayers({ user, ...apart, ...session({ chain: ["c1"] }) })),
+  expect(bindingError("drops the distinction", withLayers({ user, ...apart, ...session({ chain: ["c1"] }) }))).toBe(
     "UNSATISFIABLE_DIVERSITY",
   );
   const kept = mustResolve(withLayers({ user, ...apart, ...session({ chain: ["x1"] }) }));
-  assert.deepEqual(kept.values[BINDINGS].lead, { chain: ["x1"], distinct_provider_from: "validator" });
+  expect(kept.values[BINDINGS].lead).toStrictEqual({ chain: ["x1"], distinct_provider_from: "validator" });
 
   const removed = { user: { revision: 1, values: { ...PROFILES, [BINDINGS]: { lead: { chain: ["c1"] } } } } };
-  assert.equal(
+  expect(
     bindingError(
       "brings back what the user removed",
       withPack({ bindings: { lead: { chain: ["c1", "x1"] } } }, { ...removed, ...session({ chain: ["x1"] }) }),
     ),
-    "REMOVED_PROVIDER_REINTRODUCED",
-  );
+  ).toBe("REMOVED_PROVIDER_REINTRODUCED");
   const same = mustResolve(withLayers({ ...removed, ...session({ chain: ["c1"] }) }));
-  assert.deepEqual(same.values[BINDINGS].lead, { chain: ["c1"] }, "bound by the user only");
+  expect(same.values[BINDINGS].lead, "bound by the user only").toStrictEqual({ chain: ["c1"] });
 
   const roles = CORE_ROLES.map((r) =>
     r.roleId === "validator" ? { ...r, distinctProviderFrom: ["lead" as const] } : r,
   );
   const together = project({ [BINDINGS]: { lead: { chain: ["c1"] }, validator: { chain: ["cr"] } } });
-  assert.equal(
-    bindingError("distinction of the role definition", withPack({ roles }, { user, ...together })),
+  expect(bindingError("distinction of the role definition", withPack({ roles }, { user, ...together }))).toBe(
     "UNSATISFIABLE_DIVERSITY",
   );
 });
@@ -700,11 +693,11 @@ test("no layer above the project undoes a binding restriction of one below it", 
       if (high === "session" && low.startsWith("session ")) continue; // a session has one shape or the other
       const what = `${low} then ${high}`;
       const error = (a: Lead, b: Lead) => bindingError(what, bindAbove({ [low]: a, [high]: b }, open));
-      assert.equal(error({ chain: ["c1"] }, { chain: ["x1"] }), "REMOVED_PROVIDER_REINTRODUCED", what);
-      assert.equal(error(apart, { chain: ["c1"] }), "UNSATISFIABLE_DIVERSITY", what);
-      assert.equal(error(apart, { chain: ["x1"], distinct_provider_from: "architect" }), "DISTINCTION_REPLACED", what);
+      expect(error({ chain: ["c1"] }, { chain: ["x1"] }), what).toBe("REMOVED_PROVIDER_REINTRODUCED");
+      expect(error(apart, { chain: ["c1"] }), what).toBe("UNSATISFIABLE_DIVERSITY");
+      expect(error(apart, { chain: ["x1"], distinct_provider_from: "architect" }), what).toBe("DISTINCTION_REPLACED");
       const kept = mustResolve(bindAbove({ [low]: apart, [high]: { chain: ["x1"] } }, open));
-      assert.deepEqual(kept.values[BINDINGS].lead, { ...apart, chain: ["x1"] }, what);
+      expect(kept.values[BINDINGS].lead, what).toStrictEqual({ ...apart, chain: ["x1"] });
     }
 });
 
@@ -713,9 +706,9 @@ test("above the project only the active work type's defaults bind an unbound rol
   const unbound = { validator: { chain: ["cr"] } };
   const seed = { chain: ["c1", "x1"] };
   for (const layer of ABOVE.slice(1)) {
-    assert.equal(bindingError(layer, bindAbove({ [layer]: seed }, unbound)), "REMOVED_PROVIDER_REINTRODUCED", layer);
+    expect(bindingError(layer, bindAbove({ [layer]: seed }, unbound)), layer).toBe("REMOVED_PROVIDER_REINTRODUCED");
     const narrowed = mustResolve(bindAbove({ "work_type default": seed, [layer]: { chain: ["x1"] } }, unbound));
-    assert.deepEqual(narrowed.values[BINDINGS].lead, { chain: ["x1"] }, layer);
+    expect(narrowed.values[BINDINGS].lead, layer).toStrictEqual({ chain: ["x1"] });
   }
 });
 
@@ -726,19 +719,18 @@ test("provider checks read the resolved machine values", () => {
   const machine = (values: Readonly<Record<string, unknown>>) => ({ machine: { revision: 1, values } });
   const need = (layers: ResolutionInputs["layers"]) => ({ ...withLayers(layers), requiredRoles: ["lead"] });
   const { claude } = HOST_DEFAULTS.providers;
-  assert.ok(claude);
+  if (!claude) expect.unreachable();
   const promoted = withHost({ promotedProviders: { claude: [claude] } });
 
-  assert.equal(bindingError("required role unbound", need({ user })), "EMPTY_ACTIVE_BINDING");
-  assert.equal(bindingError("host has it disabled", need({ user, ...lead("a1") })), "EMPTY_ACTIVE_BINDING");
-  assert.equal(
+  expect(bindingError("required role unbound", need({ user }))).toBe("EMPTY_ACTIVE_BINDING");
+  expect(bindingError("host has it disabled", need({ user, ...lead("a1") }))).toBe("EMPTY_ACTIVE_BINDING");
+  expect(
     bindingError("machine disabled it", need({ user, ...lead("x1"), ...machine({ "machine.providers.codex": OFF }) })),
-    "EMPTY_ACTIVE_BINDING",
-  );
+  ).toBe("EMPTY_ACTIVE_BINDING");
   const agy = machine({ "machine.providers.agy": { adapter: "agy", image: "agy:1" } });
-  assert.deepEqual(mustResolve(need({ user, ...lead("a1"), ...agy })).values[BINDINGS].lead, { chain: ["a1"] });
+  expect(mustResolve(need({ user, ...lead("a1"), ...agy })).values[BINDINGS].lead).toStrictEqual({ chain: ["a1"] });
   // A provider that the settings have no switch for is on.
-  assert.deepEqual(mustResolve(need({ user, ...lead("n1") })).values[BINDINGS].lead, { chain: ["n1"] });
+  expect(mustResolve(need({ user, ...lead("n1") })).values[BINDINGS].lead).toStrictEqual({ chain: ["n1"] });
   const half = machine({ "machine.providers.codex": { adapter: "disabled", image: "img:1" } });
   mustFail("half-disabled by the machine", withLayers(half), "invalid_host_provider");
   const other = machine({ "machine.providers.claude": { adapter: "claude", image: "other:9" } });
@@ -758,35 +750,35 @@ test("work types that are not active set no binding and may not repeat", () => {
     [a, b],
     [b, a],
   ])
-    assert.deepEqual(mustResolve(withPack({ workTypes }, layers)).values[BINDINGS], {});
+    expect(mustResolve(withPack({ workTypes }, layers)).values[BINDINGS]).toStrictEqual({});
   const active = mustResolve(withPack({ workTypes: [a, b], activeWorkType: b }, layers));
-  assert.deepEqual(
-    [active.values[BINDINGS].lead?.chain, active.provenance[BINDINGS].lead?.layer],
-    [["x1"], "work_type"],
-  );
+  expect([active.values[BINDINGS].lead?.chain, active.provenance[BINDINGS].lead?.layer]).toStrictEqual([
+    ["x1"],
+    "work_type",
+  ]);
   mustFail("repeated type", withPack({ workTypes: [a, a] }), "invalid_input");
 });
 
 // Why: the file of a work type sets the pace of each stage; with one pace for all, a stage that needs a closer look would not get it.
 test("each stage checks in as its file says unless a value is stored for the stage", () => {
   const [implement, validate, ship] = SAMPLE_WORK_TYPE.stageBindings;
-  assert.ok(implement && validate && ship);
+  if (!(implement && validate && ship)) expect.unreachable();
   const lines = { everyTurns: 4, everyMinutes: 20, sameFailureRepeats: 2, spendPercent: 50 };
   const triggers = (activeStage: typeof implement, layers?: ResolutionInputs["layers"]) => {
     const { values, provenance } = mustResolve(withPack({ activeStage }, layers));
     return [values["check_in.triggers"], provenance["check_in.triggers"].layer];
   };
   const set = { every_turns: 4, every_minutes: 20, same_failure_repeats: 2, spend_fraction: 0.5 };
-  assert.deepEqual(triggers({ ...implement, checkInTriggers: lines }), [set, "stage"]);
-  assert.deepEqual(triggers({ ...validate, checkInTriggers: { ...lines, everyTurns: 9 } }), [
+  expect(triggers({ ...implement, checkInTriggers: lines })).toStrictEqual([set, "stage"]);
+  expect(triggers({ ...validate, checkInTriggers: { ...lines, everyTurns: 9 } })).toStrictEqual([
     { ...set, every_turns: 9 },
     "stage",
   ]);
-  assert.deepEqual(triggers(ship), [settingsDefaults["check_in.triggers"], "defaults"]);
+  expect(triggers(ship)).toStrictEqual([settingsDefaults["check_in.triggers"], "defaults"]);
 
   const stored = { ...set, every_turns: 30 };
   const layers = { stage: { revision: 1, values: { "check_in.triggers": stored } } };
-  assert.deepEqual(triggers({ ...implement, checkInTriggers: lines }, layers), [stored, "stage"]);
+  expect(triggers({ ...implement, checkInTriggers: lines }, layers)).toStrictEqual([stored, "stage"]);
 });
 
 // Why: inputs reach this function from stored rows; a part it does not know must be refused, never skipped, and never thrown on.
@@ -818,15 +810,16 @@ test("diff reports a dropped denial as a loosening", () => {
   const more = mustResolve(withLayers(project({ "policy.hard_deny": ["extra"] })));
   const other = mustResolve(withLayers(project({ "policy.hard_deny": ["other"] })));
   const direction = (from: Resolved, to: Resolved) => diff(from, to).map((c) => c.direction);
-  assert.deepEqual(
-    [direction(base, more), direction(more, base), direction(more, other)],
-    [["tighten"], ["loosen"], ["mixed"]],
-  );
+  expect([direction(base, more), direction(more, base), direction(more, other)]).toStrictEqual([
+    ["tighten"],
+    ["loosen"],
+    ["mixed"],
+  ]);
 });
 
 // Why: whatever the entry exports, other packages may build on; internal helpers and constants must stay free to change.
 test("the entry exposes the rules and no helper", async () => {
-  assert.deepEqual(Object.keys(await import("../src/index.ts")).sort(), [
+  expect(Object.keys(await import("../src/index.ts")).sort()).toStrictEqual([
     "SETUP_STEPS",
     "applyLayerPatch",
     "applyWorkTypeOverrides",
@@ -865,7 +858,7 @@ test("allowing questions matches setup with the original defaults and the next p
     const before = mustResolve(withLayers(layers));
     const project = { revision: 5, values: { ...values, [deny]: ["other"] } };
     const { values: expected, provenance } = mustResolve(withLayers({ user, project }));
-    assert.deepEqual(resolveQuestionChange(before, layers, installed, removals), {
+    expect(resolveQuestionChange(before, layers, installed, removals)).toStrictEqual({
       ok: true,
       value: { values: expected, provenance },
     });
@@ -880,14 +873,12 @@ test("a denial from the stored pack, the user or an installed preset still holds
   const before = mustResolve(withLayers(layers));
   const common = { ...COMMON_DEFAULTS, hardDenyFloor: [...COMMON_DEFAULTS.hardDenyFloor, "tool:pipeline_ask"] };
   const fromPack = mustResolve(withPack({ common }));
-  assert.equal(resolveQuestionChange(fromPack, layers, BASE.pack, removals).ok, false);
-  assert.equal(
-    resolveQuestionChange(before, { project, user: { revision: 1, values } }, BASE.pack, removals).ok,
-    false,
-  );
+  if (resolveQuestionChange(fromPack, layers, BASE.pack, removals).ok !== false) expect.unreachable();
+  if (resolveQuestionChange(before, { project, user: { revision: 1, values } }, BASE.pack, removals).ok !== false)
+    expect.unreachable();
   for (const id of ["observe", "supervised"]) {
     const presets = PRESETS.map((p) => (p.presetId === id ? { ...p, extraHardDeny: ["tool:pipeline_ask"] } : p));
-    assert.equal(resolveQuestionChange(before, layers, { ...BASE.pack, presets }, removals).ok, false);
+    if (resolveQuestionChange(before, layers, { ...BASE.pack, presets }, removals).ok !== false) expect.unreachable();
   }
 });
 
@@ -896,22 +887,22 @@ test("a deny removal queues for new tickets and shows the tool it releases", () 
   const values = { [key]: ["tool:pipeline_ask"], "session.tools": ["pipeline_ask"] };
   const before = mustResolve(withLayers(project(values)));
   const after = mustResolve(withLayers(project({ ...values, [key]: [] })));
-  assert.equal(applyLayerPatch("project", values, { [key]: [] }).ok, false);
+  if (applyLayerPatch("project", values, { [key]: [] }).ok !== false) expect.unreachable();
   for (const [from, to, point, tag] of [
     [before, after, "new_items", "queued"],
     [after, before, "immediate", "applied_live"],
   ] as const) {
     const changes = diff(from, to);
     const deny = changes.find((c) => c.path.key === key);
-    assert.ok(deny);
-    assert.deepEqual(deny.applyPoints, [point]);
-    assert.ok(deny.direction !== "mixed");
+    if (!deny) expect.unreachable();
+    expect(deny.applyPoints).toStrictEqual([point]);
+    if (!(deny.direction !== "mixed")) expect.unreachable();
     const applied = settingsApplyTransition(
       { tag: "pending", key, point },
       { type: "apply_classified", direction: deny.direction },
     );
-    assert.ok(applied.ok);
-    assert.equal(applied.value.state.tag, tag);
-    assert.deepEqual(changes.find((c) => c.path.key === "session.tools")?.next, to.values["session.tools"]);
+    if (!applied.ok) expect.unreachable();
+    if (applied.value.state.tag !== tag) expect.unreachable();
+    expect(changes.find((c) => c.path.key === "session.tools")?.next).toStrictEqual(to.values["session.tools"]);
   }
 });

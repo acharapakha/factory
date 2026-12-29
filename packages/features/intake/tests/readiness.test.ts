@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import test from "node:test";
+import { expect, test } from "bun:test";
 import type { IssueFacts, QueueTicket } from "@acharapakha/factory-ports/work-source";
 import { type ReadyTicketQuery, readQueue, selectReadyTicket } from "../src/api/index.ts";
 import { ticketEntry as entry, ticketProject as project } from "./project.ts";
@@ -51,22 +50,22 @@ test("choice reads the tracker anew, even when a display has an earlier answer",
     instanceId: "tracker",
     listQueue: () => listQueue(),
     getIssueFacts: async (ids) => {
-      assert.deepEqual(ids, ["issue-1"]);
+      expect(ids).toStrictEqual(["issue-1"]);
       return { ok: true, value: [makeIssue("issue-1", "EX-1")] };
     },
   };
   const display = await readQueue(reader);
-  assert(display.ok);
-  assert.equal(display.value.list.tickets[0]?.key, "EX-2");
+  if (!display.ok) expect.unreachable();
+  if (display.value.list.tickets[0]?.key !== "EX-2") expect.unreachable();
   const choose = () => selectReadyTicket({ reader, project, workType: entry });
   listQueue = async () => ({ ok: false, error: { kind: "timeout", timeoutMs: 1, operation: "listQueue" } });
-  assert.deepEqual(await choose(), { ok: false, error: "timeout" });
+  expect(await choose()).toStrictEqual({ ok: false, error: "timeout" });
   listQueue = queue([queued(2)], false);
-  assert.deepEqual(await choose(), { ok: true, value: { variant: "none", reason: "incomplete_queue" } });
+  expect(await choose()).toStrictEqual({ ok: true, value: { variant: "none", reason: "incomplete_queue" } });
   listQueue = queue([queued(2), queued(1)]);
   const choice = await choose();
-  assert(choice.ok && choice.value.variant === "ready");
-  assert.equal(choice.value.key, "EX-1");
+  if (!(choice.ok && choice.value.variant === "ready")) expect.unreachable();
+  if (choice.value.key !== "EX-1") expect.unreachable();
 });
 
 test("choice reads the selected ticket and every blocker together before building the start", async () => {
@@ -83,10 +82,10 @@ test("choice reads the selected ticket and every blocker together before buildin
       },
     },
   });
-  assert(choice.ok && choice.value.variant === "ready");
-  assert.equal(choice.value.start.intake.sourceObjectId, "issue-1");
-  assert.equal(choice.value.ticket.sourceRevision, candidate.sourceRevision);
-  assert.deepEqual(calls, [["issue-1", "issue-3", "issue-4"]]);
+  if (!(choice.ok && choice.value.variant === "ready")) expect.unreachable();
+  if (choice.value.start.intake.sourceObjectId !== "issue-1") expect.unreachable();
+  expect(choice.value.ticket.sourceRevision).toBe(candidate.sourceRevision);
+  expect(calls).toStrictEqual([["issue-1", "issue-3", "issue-4"]]);
 });
 
 const changed = (more: Partial<IssueFacts>) => [{ ...candidate, ...more }, firstBlocker, lastBlocker];
@@ -116,8 +115,8 @@ for (const [reason, reply] of Object.entries(cases)) {
         getIssueFacts: async ([id]) => (id === "issue-1" ? reply : { ok: true, value: [second] }),
       },
     });
-    assert(choice.ok && choice.value.variant === "ready", JSON.stringify(choice));
-    assert.equal(choice.value.key, "EX-2");
+    if (!(choice.ok && choice.value.variant === "ready")) expect.unreachable(JSON.stringify(choice));
+    if (choice.value.key !== "EX-2") expect.unreachable();
   });
 }
 
@@ -133,8 +132,8 @@ test("a queue whose ready tickets all fail the check says so, unlike one with no
       },
     });
   const none = (reason: string) => ({ ok: true, value: { variant: "none", reason } });
-  assert.deepEqual(await choose([queued(1)]), none("candidate_unconfirmed"));
-  assert.deepEqual(await choose([]), none("no_eligible_candidate"));
+  expect<unknown>(await choose([queued(1)])).toStrictEqual(none("candidate_unconfirmed"));
+  expect<unknown>(await choose([])).toStrictEqual(none("no_eligible_candidate"));
 });
 
 test("choice stops on tracker failure and skips conflicting local aliases before a tracker read", async () => {
@@ -149,8 +148,11 @@ test("choice stops on tracker failure and skips conflicting local aliases before
       return ids.includes("issue-1") ? { ok: false, error: outage } : { ok: true, value: [second] };
     },
   };
-  assert.deepEqual(await selectReadyTicket({ reader, project, workType: entry }), { ok: false, error: "rate_limited" });
-  assert.deepEqual(calls.splice(0), ["issue-1", "issue-3", "issue-4"]);
+  expect(await selectReadyTicket({ reader, project, workType: entry })).toStrictEqual({
+    ok: false,
+    error: "rate_limited",
+  });
+  expect(calls.splice(0)).toStrictEqual(["issue-1", "issue-3", "issue-4"]);
 
   for (const n of [1, 3]) {
     for (const [byId, byKey] of [
@@ -162,9 +164,9 @@ test("choice stops on tracker failure and skips conflicting local aliases before
         [`EX-${n}`, byKey],
       ]);
       const choice = await selectReadyTicket({ reader, project, workType: entry, local });
-      assert(choice.ok && choice.value.variant === "ready");
-      assert.equal(choice.value.key, "EX-2");
-      assert.deepEqual(calls.splice(0), ["issue-2"]);
+      if (!(choice.ok && choice.value.variant === "ready")) expect.unreachable();
+      if (choice.value.key !== "EX-2") expect.unreachable();
+      expect(calls.splice(0)).toStrictEqual(["issue-2"]);
     }
   }
 });
@@ -188,9 +190,9 @@ test("bad queue identities end the choice before a lower ticket can win", async 
     const reader: Reader = {
       instanceId: "tracker",
       listQueue: queue([first, queued(2)]),
-      getIssueFacts: async () => assert.fail("checked a ticket in an invalid queue"),
+      getIssueFacts: async () => expect.unreachable("checked a ticket in an invalid queue"),
     };
-    assert.deepEqual(await selectReadyTicket({ reader, project, workType: entry }), {
+    expect(await selectReadyTicket({ reader, project, workType: entry })).toStrictEqual({
       ok: false,
       error: "malformed_payload",
     });
@@ -205,7 +207,7 @@ test("automatic choice refuses a kind that can't run", async () => {
   };
   const workType = { ...entry, stageBindings: entry.stageBindings.map((b) => ({ ...b, gates: [] })) };
   const choice = await selectReadyTicket({ reader, project, workType });
-  assert.deepEqual(choice, { ok: false, error: "unsupported_work_type" });
+  expect(choice).toStrictEqual({ ok: false, error: "unsupported_work_type" });
 });
 
 test("a connector from another instance ends the choice", async () => {
@@ -215,7 +217,7 @@ test("a connector from another instance ends the choice", async () => {
     getIssueFacts: async () => ({ ok: true, value: [second] }),
   };
   const outside = { ...project, connectorInstanceId: "other" };
-  assert.deepEqual(await selectReadyTicket({ reader, project: outside, workType: entry }), {
+  expect(await selectReadyTicket({ reader, project: outside, workType: entry })).toStrictEqual({
     ok: false,
     error: "invalid_source",
   });
@@ -228,7 +230,7 @@ test("bad or repeated source IDs in a successful tracker answer end the choice",
       listQueue: queue([queued(1, [dep(3), dep(4)]), queued(2)]),
       getIssueFacts: async () => ({ ok: true, value: [candidate, { ...firstBlocker, id }, lastBlocker] }),
     };
-    assert.deepEqual(await selectReadyTicket({ reader, project, workType: entry }), {
+    expect(await selectReadyTicket({ reader, project, workType: entry })).toStrictEqual({
       ok: false,
       error: "malformed_payload",
     });

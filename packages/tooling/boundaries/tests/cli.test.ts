@@ -2,7 +2,7 @@
 // and its output. Which rule each fixture trips is proved by the fixture runner itself
 // (first test); the rest guard the runner and the output contract.
 
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
@@ -18,7 +18,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
 import { linkWorkspace, runGate } from "../src/index.ts";
 
 const PACKAGE = join(import.meta.dirname, "..");
@@ -64,17 +63,14 @@ function withFixtures(names: readonly string[], body: (dir: string) => void): vo
 test("fixtures reports independent checks and whole-gate failures in declaration order", () => {
   withFixtures(["fx-runtime-dep-on-testkit", "ok-client-app"], (dir) => {
     const run = boundaries("fixtures", "--dir", dir);
-    assert.equal(run.stderr, "");
-    assert.equal(run.status, 1); // The subset cannot cover every rule.
-    assert.deepEqual(
-      run.stdout.split("\n").filter((line) => !line.includes("coverage") && line.startsWith("ok")),
-      [
-        "ok   clean [clean] passes every check",
-        "ok   fx-runtime-dep-on-testkit [isolated] C9 alone: failed with dev-only-in-runtime-deps",
-        "ok   fx-runtime-dep-on-testkit [combined] whole gate: failed with undeclared-dep, dev-only-in-runtime-deps",
-        "ok   ok-client-app [isolated] C8 alone: passed",
-      ],
-    );
+    if (run.stderr !== "") expect.unreachable();
+    if (run.status !== 1) expect.unreachable(); // The subset cannot cover every rule.
+    expect(run.stdout.split("\n").filter((line) => !line.includes("coverage") && line.startsWith("ok"))).toStrictEqual([
+      "ok   clean [clean] passes every check",
+      "ok   fx-runtime-dep-on-testkit [isolated] C9 alone: failed with dev-only-in-runtime-deps",
+      "ok   fx-runtime-dep-on-testkit [combined] whole gate: failed with undeclared-dep, dev-only-in-runtime-deps",
+      "ok   ok-client-app [isolated] C8 alone: passed",
+    ]);
   });
 });
 
@@ -84,8 +80,8 @@ test("fixtures rejects a worker that exits successfully before replying", () => 
     const preload = join(dir, "exit.mjs");
     writeFileSync(preload, 'import {workerData} from "node:worker_threads"; if (workerData?.dir) process.exit(0);');
     const run = boundariesIn({ NODE_OPTIONS: `--import="${preload}"` }, "fixtures", "--dir", dir);
-    assert.equal(run.status, 1);
-    assert.match(run.stderr, /fixture worker for fx-no-charter exited with code 0 before replying/);
+    if (run.status !== 1) expect.unreachable();
+    expect(run.stderr).toMatch(/fixture worker for fx-no-charter exited with code 0 before replying/);
   });
 });
 
@@ -97,11 +93,11 @@ test("the fixture runner fails on a rule that stopped biting and on a rule with 
 
     const run = boundaries("fixtures", "--dir", dir);
 
-    assert.equal(run.status, 1);
-    assert.match(run.stdout, /^ok {3}clean \[clean\] passes every check$/m);
-    assert.match(run.stdout, /^FAIL fx-runtime-dep-on-testkit \[isolated\] C9 alone: passed$/m);
-    assert.match(run.stdout, /^FAIL fx-runtime-dep-on-testkit \[combined\] whole gate: passed$/m);
-    assert.match(run.stdout, /^FAIL coverage \[coverage\] C1 folder-not-unique has no fixture$/m);
+    if (run.status !== 1) expect.unreachable();
+    expect(run.stdout).toMatch(/^ok {3}clean \[clean\] passes every check$/m);
+    expect(run.stdout).toMatch(/^FAIL fx-runtime-dep-on-testkit \[isolated\] C9 alone: passed$/m);
+    expect(run.stdout).toMatch(/^FAIL fx-runtime-dep-on-testkit \[combined\] whole gate: passed$/m);
+    expect(run.stdout).toMatch(/^FAIL coverage \[coverage\] C1 folder-not-unique has no fixture$/m);
   });
 });
 
@@ -111,19 +107,17 @@ test("check prints one line per finding and the same finding as JSON, and exits 
     cpSync(join(FIXTURES, "fx-runtime-dep-on-testkit/tree"), dir, { recursive: true });
 
     const text = boundaries("check", "--root", dir);
-    assert.equal(text.status, 1);
-    assert.match(
-      text.stdout,
+    if (text.status !== 1) expect.unreachable();
+    expect(text.stdout).toMatch(
       /^C9 dev-only-in-runtime-deps apps\/api\/package\.json: dependencies lists @fixture\/testkit, a dev-only testkit unit\. Move it to devDependencies$/m,
     );
-    assert.match(
-      text.stdout,
+    expect(text.stdout).toMatch(
       /^boundaries failed: C1 passed \(15 units\), C2 failed, C3 passed \(15 units\), C4 passed \(15 units\), C5 passed \(15 units\), C6 passed \(15 units\), C8 passed \(15 units\), C9 failed, C10 passed \(15 units\)$/m,
     );
 
     const json = boundaries("check", "--only", "C9", "--json", "--root", dir);
-    assert.equal(json.status, 1);
-    assert.deepEqual(JSON.parse(json.stdout), {
+    if (json.status !== 1) expect.unreachable();
+    expect(JSON.parse(json.stdout)).toStrictEqual({
       state: "failed",
       outcomes: [
         {
@@ -148,10 +142,9 @@ test("a check with no workspace to read is unavailable and fails", () => {
   const empty = mkdtempSync(join(tmpdir(), "boundaries-empty-"));
   try {
     const run = boundaries("check", "--root", empty);
-    assert.equal(run.status, 1);
-    assert.match(run.stdout, /^C1 unavailable: no pnpm-workspace\.yaml in /m);
-    assert.match(
-      run.stdout,
+    if (run.status !== 1) expect.unreachable();
+    expect(run.stdout).toMatch(/^C1 unavailable: no pnpm-workspace\.yaml in /m);
+    expect(run.stdout).toMatch(
       /^boundaries failed: C1 unavailable, C2 unavailable, C3 unavailable, C4 unavailable, C5 unavailable, C6 unavailable, C8 unavailable, C9 unavailable, C10 unavailable$/m,
     );
   } finally {
@@ -174,9 +167,9 @@ test("the fixture runner refuses symlinks in fixture trees and deletes nothing o
 
       const run = boundaries("fixtures", "--dir", dir);
 
-      assert.equal(run.status, 1);
-      assert.match(run.stderr, /symlink/);
-      assert.ok(existsSync(join(outside, "sentinel")), "the file outside the fixtures was deleted");
+      if (run.status !== 1) expect.unreachable();
+      expect(run.stderr).toMatch(/symlink/);
+      if (!existsSync(join(outside, "sentinel"))) expect.unreachable("the file outside the fixtures was deleted");
     });
   } finally {
     rmSync(outside, { recursive: true, force: true });
@@ -197,9 +190,9 @@ test("the fixture runner removes its temporary tree when a fixture cannot be bui
       boundariesIn(env, "check", "--root", dir, "--only", "C9");
       const before = readdirSync(temp);
       const run = boundariesIn(env, "fixtures", "--dir", dir);
-      assert.match(run.stderr, /packages[/\\]missing/);
-      assert.equal(run.status, 1);
-      assert.deepEqual(readdirSync(temp), before);
+      expect(run.stderr).toMatch(/packages[/\\]missing/);
+      if (run.status !== 1) expect.unreachable();
+      expect(readdirSync(temp)).toStrictEqual(before);
     });
   } finally {
     rmSync(temp, { recursive: true, force: true });
@@ -223,9 +216,9 @@ test("C9 follows workspace aliases and relative workspace paths to dev-only unit
       }),
     );
     const run = boundaries("check", "--only", "C9", "--root", dir);
-    assert.equal(run.status, 1);
+    if (run.status !== 1) expect.unreachable();
     const lines = run.stdout.split("\n").filter((l) => l.startsWith("C9 dev-only-in-runtime-deps"));
-    assert.equal(lines.length, 3, run.stdout);
+    expect(lines.length, run.stdout).toBe(3);
   });
 });
 
@@ -234,8 +227,8 @@ test("a package.json that is not an object makes the checks unavailable", () => 
   withCopy(join(FIXTURES, "clean"), (dir) => {
     writeFileSync(join(dir, "apps/api/package.json"), "[]");
     const run = boundaries("check", "--root", dir);
-    assert.equal(run.status, 1);
-    assert.match(run.stdout, /^C1 unavailable: apps\/api\/package\.json: not a JSON object$/m);
+    if (run.status !== 1) expect.unreachable();
+    expect(run.stdout).toMatch(/^C1 unavailable: apps\/api\/package\.json: not a JSON object$/m);
   });
 });
 
@@ -245,8 +238,8 @@ test("a front matter closed by anything but a bare --- line is invalid", () => {
     const path = join(dir, "packages/contracts/kernel/CHARTER.md");
     writeFileSync(path, readFileSync(path, "utf8").replace(/\n---\n/, "\n---oops\n"));
     const run = boundaries("check", "--only", "C1", "--root", dir);
-    assert.equal(run.status, 1);
-    assert.match(run.stdout, /^C1 charter-invalid packages\/contracts\/kernel\/CHARTER\.md: no YAML front matter/m);
+    if (run.status !== 1) expect.unreachable();
+    expect(run.stdout).toMatch(/^C1 charter-invalid packages\/contracts\/kernel\/CHARTER\.md: no YAML front matter/m);
   });
 });
 
@@ -258,19 +251,20 @@ test("generate rewrites a hand-edited generated file, removes strays, and C2 the
     writeFileSync(join(generated, "biome.purity.json"), "{}\n");
     writeFileSync(join(generated, "stray.json"), "{}\n");
     const stale = boundaries("check", "--only", "C2", "--root", dir);
-    assert.equal(stale.status, 1);
-    assert.match(stale.stdout, /^C2 generated-stale packages\/tooling\/boundaries\/generated\/biome\.purity\.json: /m);
-    assert.match(stale.stdout, /^C2 generated-stale packages\/tooling\/boundaries\/generated\/stray\.json: /m);
+    if (stale.status !== 1) expect.unreachable();
+    expect(stale.stdout).toMatch(
+      /^C2 generated-stale packages\/tooling\/boundaries\/generated\/biome\.purity\.json: /m,
+    );
+    expect(stale.stdout).toMatch(/^C2 generated-stale packages\/tooling\/boundaries\/generated\/stray\.json: /m);
 
     const run = boundaries("generate", "--root", dir);
-    assert.equal(run.status, 0, run.stderr);
-    assert.ok(!existsSync(join(generated, "stray.json")));
-    assert.equal(
-      readFileSync(join(generated, "biome.purity.json"), "utf8"),
+    expect(run.status, run.stderr).toBe(0);
+    if (existsSync(join(generated, "stray.json"))) expect.unreachable();
+    expect(readFileSync(join(generated, "biome.purity.json"), "utf8")).toBe(
       readFileSync(join(FIXTURES, "clean/packages/tooling/boundaries/generated/biome.purity.json"), "utf8"),
     );
-    assert.equal(boundaries("check", "--root", dir).status, 0);
-    assert.match(boundaries("generate", "--root", dir).stdout, /^generated: up to date$/m);
+    if (boundaries("check", "--root", dir).status !== 0) expect.unreachable();
+    expect(boundaries("generate", "--root", dir).stdout).toMatch(/^generated: up to date$/m);
   });
 });
 
@@ -280,11 +274,11 @@ test("with an invalid charter, generate fails and C2 is unavailable", () => {
   withCopy(join(FIXTURES, "clean"), (dir) => {
     rmSync(join(dir, "packages/features/messaging/CHARTER.md"));
     const run = boundaries("generate", "--root", dir);
-    assert.equal(run.status, 1);
-    assert.match(run.stderr, /no valid charter in packages\/features\/messaging/);
+    if (run.status !== 1) expect.unreachable();
+    expect(run.stderr).toMatch(/no valid charter in packages\/features\/messaging/);
     const check = boundaries("check", "--only", "C2", "--root", dir);
-    assert.equal(check.status, 1);
-    assert.match(check.stdout, /^C2 unavailable: no valid charter in packages\/features\/messaging/m);
+    if (check.status !== 1) expect.unreachable();
+    expect(check.stdout).toMatch(/^C2 unavailable: no valid charter in packages\/features\/messaging/m);
   });
 });
 
@@ -301,8 +295,8 @@ test("code and charters outside the unit folders of a shared package stop every 
       mkdirSync(dirname(join(dir, file)), { recursive: true });
       writeFileSync(join(dir, file), "");
       const run = boundaries("check", "--root", dir);
-      assert.equal(run.status, 1);
-      assert.match(run.stdout, message);
+      if (run.status !== 1) expect.unreachable();
+      expect(run.stdout).toMatch(message);
     });
   }
 });
@@ -318,9 +312,9 @@ test("generate refuses a generated folder that points outside the workspace", ()
       rmSync(generated, { recursive: true });
       symlinkSync(outside, generated, "dir");
       const run = boundaries("generate", "--root", dir);
-      assert.equal(run.status, 1);
-      assert.match(run.stderr, /is a symlink/);
-      assert.deepEqual(readdirSync(outside), ["sentinel"]);
+      if (run.status !== 1) expect.unreachable();
+      expect(run.stderr).toMatch(/is a symlink/);
+      expect(readdirSync(outside)).toStrictEqual(["sentinel"]);
     });
   } finally {
     rmSync(outside, { recursive: true, force: true });
@@ -333,9 +327,8 @@ test("C4 reports a clock read in a domain with its rule, file and the fix", () =
   withCopy(join(FIXTURES, "clean"), (dir) => {
     writeFileSync(join(dir, "packages/domain/alpha/src/index.ts"), "export const at = (): number =>\n  Date.now();\n");
     const run = boundaries("check", "--only", "C4", "--root", dir);
-    assert.equal(run.status, 1, run.stdout);
-    assert.match(
-      run.stdout,
+    expect(run.status, run.stdout).toBe(1);
+    expect(run.stdout).toMatch(
       /^C4 domain-global packages\/domain\/alpha\/src\/index\.ts: uses the global Date\. Take the time through Clock$/m,
     );
   });
@@ -347,7 +340,7 @@ test("C4 fails as not wired when biome.json switches a purity rule off for a zon
   withCopy(join(FIXTURES, "clean"), (dir) => {
     const config = join(dir, "biome.json");
     const parsed: unknown = JSON.parse(readFileSync(config, "utf8"));
-    assert.ok(typeof parsed === "object" && parsed !== null);
+    if (!(typeof parsed === "object" && parsed !== null)) expect.unreachable();
     writeFileSync(
       config,
       JSON.stringify({
@@ -361,9 +354,8 @@ test("C4 fails as not wired when biome.json switches a purity rule off for a zon
       }),
     );
     const run = boundaries("check", "--only", "C4", "--root", dir);
-    assert.equal(run.status, 1, run.stdout);
-    assert.match(
-      run.stdout,
+    expect(run.status, run.stdout).toBe(1);
+    expect(run.stdout).toMatch(
       /^C4 purity-not-wired biome\.json: the purity rules do not apply: unflagged domain-global \(packages\/domain\/canary\/src\/canary\.ts:2\)\. /m,
     );
   });
@@ -375,13 +367,12 @@ test("bundle runs C7 alone and check leaves it out", () => {
   withCopy(join(FIXTURES, "clean"), (dir) => {
     cpSync(join(FIXTURES, "fx-bundle-fetch-client/tree"), dir, { recursive: true });
     const bundle = boundaries("bundle", "--root", dir);
-    assert.equal(bundle.status, 1);
-    assert.match(
-      bundle.stdout,
+    if (bundle.status !== 1) expect.unreachable();
+    expect(bundle.stdout).toMatch(
       /^C7 module-not-allowed packages\/features\/flow\/src\/workflows\/index\.ts: the workflow bundle holds packages\/platform-db\/src\/http\.ts, /m,
     );
-    assert.match(bundle.stdout, /^boundaries failed: C7 failed$/m);
-    assert.doesNotMatch(boundaries("check", "--root", dir).stdout, /C7/);
+    expect(bundle.stdout).toMatch(/^boundaries failed: C7 failed$/m);
+    expect(boundaries("check", "--root", dir).stdout).not.toMatch(/C7/);
   });
 });
 
@@ -421,30 +412,28 @@ test("C7 allows the real contracts root for a charter that imports contracts", (
     }
     writeFileSync(join(dir, FLOW), 'export { validateId as flow } from "@acharapakha/factory-contracts";\n');
     const root = boundaries("bundle", "--root", dir);
-    assert.equal(root.status, 0, root.stdout);
+    expect(root.status, root.stdout).toBe(0);
 
     const generated = boundaries("generate", "--root", dir);
-    assert.equal(generated.status, 0, generated.stderr);
+    expect(generated.status, generated.stderr).toBe(0);
     const allowlists = join(dir, "packages/tooling/boundaries/generated/allowlists");
     const files = (feature: string): unknown =>
       JSON.parse(readFileSync(join(allowlists, `${feature}.json`), "utf8")).files;
-    assert.deepEqual(files("flow"), [
+    expect(files("flow")).toStrictEqual([
       "ajv/dist/runtime/equal.js",
       "ajv/dist/runtime/ucs2length.js",
       "canonicalize/lib/canonicalize.js",
       "fast-deep-equal/index.js",
     ]);
-    assert.deepEqual(files("pipeline"), []);
+    expect(files("pipeline")).toStrictEqual([]);
   });
 });
 
 function expectRefusal(dir: string, entry: string, file: string): void {
   const run = boundaries("bundle", "--root", dir);
-  assert.equal(run.status, 1, run.stdout);
-  assert.ok(
-    run.stdout.split("\n").some((line) => line.startsWith(`C7 module-not-allowed ${entry}:`) && line.includes(file)),
-    run.stdout,
-  );
+  expect(run.status, run.stdout).toBe(1);
+  if (!run.stdout.split("\n").some((line) => line.startsWith(`C7 module-not-allowed ${entry}:`) && line.includes(file)))
+    expect.unreachable(run.stdout);
 }
 
 // Each refusal must name the file in the offending workflow, even when other modules fail too.
@@ -466,8 +455,8 @@ test("C7 does not supply tooling's Ajv to a workflow without an install", () => 
   withContracts((dir) => {
     writeFileSync(join(dir, FLOW), 'export { default as flow } from "ajv/dist/runtime/equal.js";');
     const run = boundaries("bundle", "--root", dir);
-    assert.equal(run.status, 1, run.stdout);
-    assert.match(run.stdout, /^C7 unavailable: packages\/features\/flow\/.*does not bundle/m);
+    expect(run.status, run.stdout).toBe(1);
+    expect(run.stdout).toMatch(/^C7 unavailable: packages\/features\/flow\/.*does not bundle/m);
   });
 });
 
@@ -494,11 +483,11 @@ for (const [kind, location] of [
   ["outside symlink", "fast-deep-equal"],
   ["outside SDK symlink", "long"],
 ] as const) {
-  test(`C7 refuses ${kind} even with an allowed file name`, (t) => {
+  test(`C7 refuses ${kind} even with an allowed file name`, () => {
     withContracts((dir) => {
       const outside = kind.startsWith("outside");
       const base = outside ? mkdtempSync(join(tmpdir(), "boundaries-outside-")) : dir;
-      if (outside) t.after(() => rmSync(base, { recursive: true, force: true }));
+      if (outside) onTestFinished(() => rmSync(base, { recursive: true, force: true }));
       const copy = join(base, "node_modules", location);
       mkdirSync(copy, { recursive: true });
       if (kind === "another version") {
@@ -522,9 +511,9 @@ test("C7 rejects an ignored converter requested by a different copy of an SDK de
   });
 });
 
-test("C7 follows a workflow's SDK link when it switches installations", async (t) => {
+test("C7 follows a workflow's SDK link when it switches installations", async () => {
   const dir = mkdtempSync(join(tmpdir(), "boundaries-sdk-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   cpSync(join(FIXTURES, "clean"), dir, { recursive: true });
   linkWorkspace(dir);
   const link = join(dir, "packages/features/node_modules/@temporalio/workflow");
@@ -536,13 +525,13 @@ test("C7 follows a workflow's SDK link when it switches installations", async (t
     rmSync(link);
     symlinkSync(target, link, "dir");
     const run = await runGate(dir, ["C7"]);
-    assert.equal(run.state, "passed", JSON.stringify(run.outcomes));
+    expect(run.state, JSON.stringify(run.outcomes)).toBe("passed");
   }
 });
 
-test("C7 checks every contracts ./temporal target without allowing root runtime files", (t) => {
+test("C7 checks every contracts ./temporal target without allowing root runtime files", () => {
   const dir = mkdtempSync(join(tmpdir(), "boundaries-contracts-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   cpSync(join(FIXTURES, "clean/pnpm-workspace.yaml"), join(dir, "pnpm-workspace.yaml"));
   const contracts = installContracts(dir);
   writeFileSync(
@@ -562,27 +551,27 @@ test("C7 checks fixture contracts when documents exist", () => {
     const contracts = join(dir, "packages/contracts");
     mkdirSync(join(contracts, "documents"));
     const run = boundaries("bundle", "--root", dir);
-    assert.equal(run.status, 1, run.stdout);
-    assert.match(run.stdout, /C7 unavailable: packages\/contracts: package.json exports no \. target/);
+    expect(run.status, run.stdout).toBe(1);
+    expect(run.stdout).toMatch(/C7 unavailable: packages\/contracts: package.json exports no \. target/);
   });
 });
 
-test("C7 rechecks a source-only fixture when only the install changes", async (t) => {
+test("C7 rechecks a source-only fixture when only the install changes", async () => {
   const dir = mkdtempSync(join(tmpdir(), "boundaries-install-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   cpSync(join(FIXTURES, "clean"), dir, { recursive: true });
   linkWorkspace(dir);
   const dependency = join(dir, "packages/features/node_modules/extra");
   symlinkSync(join(dir, "packages/domain"), dependency, "dir");
   writeFileSync(join(dir, FLOW), 'export { step } from "extra/alpha";');
   const first = await runGate(dir, ["C7"]);
-  assert.equal(first.state, "passed", JSON.stringify(first.outcomes));
+  expect(first.state, JSON.stringify(first.outcomes)).toBe("passed");
   rmSync(dependency);
   mkdirSync(dependency);
   writeFileSync(join(dependency, "package.json"), '{ "exports": { "./alpha": "./index.js" } }');
   writeFileSync(join(dependency, "index.js"), "export const step = 1;");
   const second = await runGate(dir, ["C7"]);
-  assert.match(JSON.stringify(second.outcomes), /module-not-allowed.*extra\/index.js/);
+  expect(JSON.stringify(second.outcomes)).toMatch(/module-not-allowed.*extra\/index.js/);
 });
 
 // The boundaries job runs C7 even when no feature has a workflow zone.
@@ -595,32 +584,32 @@ for (const [change, source, file] of [
   ],
   ["missing", VALIDATORS, "canonicalize/lib/canonicalize.js"],
 ] as const) {
-  test(`C7 names the ${change} contracts file ${file} without any workflow`, (t) => {
+  test(`C7 names the ${change} contracts file ${file} without any workflow`, () => {
     const dir = mkdtempSync(join(tmpdir(), "boundaries-contracts-"));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     cpSync(join(FIXTURES, "clean/pnpm-workspace.yaml"), join(dir, "pnpm-workspace.yaml"));
     mkdirSync(join(dir, "node_modules/long"), { recursive: true });
     writeFileSync(join(dir, "node_modules/long/index.js"), "export default 1;");
     writeFileSync(join(installContracts(dir), "src/index.ts"), source);
     const run = boundaries("bundle", "--root", dir);
-    assert.equal(run.status, 1, run.stdout);
-    assert.ok(
-      run.stdout
+    expect(run.status, run.stdout).toBe(1);
+    if (
+      !run.stdout
         .split("\n")
         .some(
           (line) =>
             line.startsWith("C7 module-not-allowed packages/contracts/src/index.ts:") &&
             line.includes(change) &&
             line.includes(file),
-        ),
-      run.stdout,
-    );
+        )
+    )
+      expect.unreachable(run.stdout);
   });
 }
 
-test("C7 rechecks contracts when only the install changes", async (t) => {
+test("C7 rechecks contracts when only the install changes", async () => {
   const dir = mkdtempSync(join(tmpdir(), "boundaries-contracts-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   cpSync(join(FIXTURES, "clean/pnpm-workspace.yaml"), join(dir, "pnpm-workspace.yaml"));
   const contracts = installContracts(dir);
   const dependency = join(contracts, "node_modules/extra");
@@ -629,11 +618,11 @@ test("C7 rechecks contracts when only the install changes", async (t) => {
   const file = join(dependency, "index.js");
   symlinkSync(join(INSTALLED_CONTRACTS, "node_modules/ajv/dist/runtime/equal.js"), file);
   const first = await runGate(dir, ["C7"]);
-  assert.equal(first.state, "passed", JSON.stringify(first.outcomes));
+  expect(first.state, JSON.stringify(first.outcomes)).toBe("passed");
   rmSync(file);
   writeFileSync(file, "export default 1;");
   const second = await runGate(dir, ["C7"]);
-  assert.match(JSON.stringify(second.outcomes), /module-not-allowed.*extra\/index.js/);
+  expect(JSON.stringify(second.outcomes)).toMatch(/module-not-allowed.*extra\/index.js/);
 });
 
 // Why: fixture trees refuse symlinks, so this is the one place a linked input is proved:
@@ -645,8 +634,8 @@ test("C7 scans a file reached through a symlink for ignoreModules", () => {
       writeFileSync(join(outside, "options.txt"), 'export const bundlerOptions = { ignoreModules: ["net"] };\n');
       symlinkSync(join(outside, "options.txt"), join(dir, "worker.ts"));
       const run = boundaries("bundle", "--root", dir);
-      assert.equal(run.status, 1, run.stdout);
-      assert.match(run.stdout, /^C7 ignore-modules worker\.ts: names the bundler's ignoreModules/m);
+      expect(run.status, run.stdout).toBe(1);
+      expect(run.stdout).toMatch(/^C7 ignore-modules worker\.ts: names the bundler's ignoreModules/m);
     } finally {
       rmSync(outside, { recursive: true, force: true });
     }

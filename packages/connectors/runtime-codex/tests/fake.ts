@@ -1,5 +1,6 @@
 // Installs the fake program in a private folder, with a home of its own, and opens the connector on it.
 
+import { afterEach, mock, spyOn } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -12,7 +13,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mock } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   type CodexRuntime,
@@ -22,6 +22,10 @@ import {
 } from "@acharapakha/factory-connectors/runtime-codex";
 import type { AssignmentId, AttemptId, ProjectId, RunId } from "@acharapakha/factory-contracts";
 import type { SessionSpec, TurnInput } from "@acharapakha/factory-ports/worker-runtime";
+
+afterEach(() => {
+  mock.restore();
+});
 
 export interface Control {
   version: string;
@@ -195,13 +199,13 @@ exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
     children: () => lines(`${file}.children`).map(Number),
     withoutSignals: async (work) => {
       const kill = process.kill.bind(process);
-      const deaf = mock.method(process, "kill", (pid: number, signal?: NodeJS.Signals | 0) =>
+      const deaf = spyOn(process, "kill").mockImplementation((pid: number, signal?: NodeJS.Signals | 0) =>
         kill(pid, pid < 0 ? 0 : signal),
       );
       try {
         await work();
       } finally {
-        deaf.mock.restore();
+        deaf.mockRestore();
         const left = () =>
           [...lines(`${file}.children`).map(Number), ...allLaunches().map(({ pid }) => pid)].filter(alive);
         for (const pid of left()) kill(pid, "SIGKILL");

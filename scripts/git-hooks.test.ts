@@ -1,7 +1,7 @@
 // Black-box tests of the git hooks: real commits and pushes in temporary repositories that
 // hold a copy of the script and borrow this repository's installed tools. No network.
 
-import assert from "node:assert/strict";
+import { afterAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -15,11 +15,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { after, test } from "node:test";
 
 const REPO = dirname(import.meta.dirname);
 const base = mkdtempSync(join(tmpdir(), "git-hooks-"));
-after(() => rmSync(base, { recursive: true, force: true }));
+afterAll(() => rmSync(base, { recursive: true, force: true }));
 
 // The developer's global settings and CI's own variable stay out of the temporary repositories.
 const env: NodeJS.ProcessEnv = {
@@ -50,7 +49,7 @@ function repository(files: Readonly<Record<string, string>>) {
   git("init", "--quiet", "--initial-branch=main");
   git("add", ".");
   git("commit", "--quiet", "-m", "base");
-  assert.equal(run("node", "scripts/git-hooks.ts", "install").status, 0);
+  expect(run("node", "scripts/git-hooks.ts", "install").status).toBe(0);
   // A Git before 2.54 does not read hooks from the config: run the same command from a hook file.
   const [major = 0, minor = 0] = (git("version").stdout.match(/\d+/g) ?? []).map(Number);
   if (major < 2 || (major === 2 && minor < 54)) {
@@ -69,9 +68,9 @@ test("a badly formatted staged file is corrected and committed", () => {
   write("[id].ts", "export const a   =   1\n");
   git("add", ".");
   const commit = git("commit", "-m", "add");
-  assert.equal(commit.status, 0, commit.out);
-  assert.equal(git("show", "HEAD:[id].ts").stdout, "export const a = 1;\n");
-  assert.equal(git("status", "--porcelain").stdout, "");
+  expect(commit.status, commit.out).toBe(0);
+  expect(git("show", "HEAD:[id].ts").stdout).toBe("export const a = 1;\n");
+  expect(git("status", "--porcelain").stdout).toBe("");
 });
 
 // Why: a hook that rewrites and stages a half-staged file commits what its author held back.
@@ -81,9 +80,9 @@ test("an unstaged part stays out of the commit", () => {
   git("add", ".");
   write("a.ts", "export const a = 1;\nexport const later = 2;\n");
   const commit = git("commit", "-m", "add");
-  assert.equal(commit.status, 0, commit.out);
-  assert.equal(git("show", "HEAD:a.ts").stdout, "export const a = 1;\n");
-  assert.equal(readFileSync(join(dir, "a.ts"), "utf8"), "export const a = 1;\nexport const later = 2;\n");
+  expect(commit.status, commit.out).toBe(0);
+  expect(git("show", "HEAD:a.ts").stdout).toBe("export const a = 1;\n");
+  expect(readFileSync(join(dir, "a.ts"), "utf8")).toBe("export const a = 1;\nexport const later = 2;\n");
 });
 
 // Why: every worktree shares the config, also those on branches from before the script.
@@ -91,7 +90,7 @@ test("a checkout without the script commits as before", () => {
   const { git } = repository({});
   git("rm", "--quiet", "scripts/git-hooks.ts");
   const commit = git("commit", "-m", "remove");
-  assert.equal(commit.status, 0, commit.out);
+  expect(commit.status, commit.out).toBe(0);
 });
 
 /** A repository whose type check passes until a.ts is broken. */
@@ -117,14 +116,14 @@ test("a type error stops a push, and deleting a branch is not checked", () => {
   const remote = join(base, "remote.git");
   git("init", "--quiet", "--bare", remote);
   const first = git("push", remote, "main", "main:other");
-  assert.equal(first.status, 0, first.out);
+  expect(first.status, first.out).toBe(0);
   write("p/a.ts", 'export const a: number = "one";\n');
   git("commit", "--quiet", "--all", "-m", "break");
   const broken = git("push", remote, "main");
-  assert.notEqual(broken.status, 0, broken.out);
-  assert.match(broken.out, /pre-push: correct the type errors/);
+  expect(broken.status, broken.out).not.toBe(0);
+  expect(broken.out).toMatch(/pre-push: correct the type errors/);
   const deletion = git("push", remote, ":other");
-  assert.equal(deletion.status, 0, deletion.out);
+  expect(deletion.status, deletion.out).toBe(0);
 });
 
 // Why: a tag may point anywhere, so the checkout's own errors are no reason to hold it back.
@@ -135,7 +134,7 @@ test("a push of tags alone is not checked", () => {
   const remote = mkdtempSync(join(base, "remote-"));
   git("init", "--quiet", "--bare", remote);
   const tag = git("push", remote, "v1");
-  assert.equal(tag.status, 0, tag.out);
+  expect(tag.status, tag.out).toBe(0);
 });
 
 // Why: a new worktree has no dependencies yet, and failing there would stop its first commit.
@@ -145,11 +144,11 @@ test("without installed dependencies, commit and push go through and say so", ()
   write("a.ts", "export const a   =   1\n");
   git("add", ".");
   const commit = git("commit", "-m", "add");
-  assert.equal(commit.status, 0, commit.out);
-  assert.match(commit.out, /pre-commit: not checked: run pnpm install/);
+  expect(commit.status, commit.out).toBe(0);
+  expect(commit.out).toMatch(/pre-commit: not checked: run pnpm install/);
   const remote = mkdtempSync(join(base, "remote-"));
   git("init", "--quiet", "--bare", remote);
   const push = git("push", remote, "main");
-  assert.equal(push.status, 0, push.out);
-  assert.match(push.out, /pre-push: not checked: run pnpm install/);
+  expect(push.status, push.out).toBe(0);
+  expect(push.out).toMatch(/pre-push: not checked: run pnpm install/);
 });

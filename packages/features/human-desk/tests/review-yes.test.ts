@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { answerFromReview } from "../src/activities/index.ts";
 
 // An opted-out project never starts a read. Doubt must never reach the write.
@@ -15,7 +14,7 @@ test("off or uncertain leaves the request alone", async () => {
   };
   for (const deps of [{}, { reviewApproval: false as const }, { reviewApproval: { criticalPaths: [] } }])
     await answerFromReview(deps, "gate", eligible, store);
-  assert.deepEqual([reads, writes], [1, 0]);
+  expect([reads, writes]).toStrictEqual([1, 0]);
 });
 
 // The approval already exists. Failing the activity here would end the ship stage.
@@ -27,6 +26,6 @@ test("a read or write failure is reported and the request still succeeds", async
   };
   await answerFromReview(deps, "gate", fail, fail);
   await answerFromReview(deps, "gate", async () => true, fail);
-  assert.equal(reports.length, 2);
-  for (const line of reports) assert.match(line, /gate/);
+  expect(reports.length).toBe(2);
+  for (const line of reports) expect(line).toMatch(/gate/);
 });

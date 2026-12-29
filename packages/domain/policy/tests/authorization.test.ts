@@ -1,8 +1,7 @@
 // The authorization machine through its seam, `authorize(state, event)`: every row of the machine fires
 // with the state and effects the design gives it, every guard is checked holding and failing, every
 // event a state does not list is refused, and a final check maps to exactly one event.
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import type { ApprovalScope, ApprovalStepScope, FinalCheck } from "@acharapakha/factory-contracts";
 import {
   type AuthorizationEffect,
@@ -274,19 +273,18 @@ const ROWS: Readonly<Record<string, Row>> = {
 
 function next(state: AuthorizationState, event: AuthorizationEvent) {
   const r = authorize(state, event);
-  if (!r.ok) assert.fail(`${state.tag} refused ${event.type}: ${r.error.rejected}`);
+  if (!r.ok) expect.unreachable(`${state.tag} refused ${event.type}: ${r.error.rejected}`);
   return r.value;
 }
 
 // Why: the rows below are the design's whole table; a transition added to the machine file without a row
 // here would go untested.
 test("the rows are exactly the transitions of the machine file", () => {
-  assert.deepEqual(
+  expect<unknown>(
     Object.keys(ROWS)
       .map((id) => id.replace(/\.when_.*$/, ""))
       .sort(),
-    machineRows("authorization"),
-  );
+  ).toStrictEqual(machineRows("authorization"));
 });
 
 // Why: each row is the design's contract for the broker and gateway; a wrong next state or a missing effect
@@ -294,34 +292,36 @@ test("the rows are exactly the transitions of the machine file", () => {
 test("every transition of the machine enters its state and emits its effects", () => {
   for (const [id, row] of Object.entries(ROWS)) {
     const got = next(row.from, row.event);
-    assert.deepEqual(got.state, row.to, id);
-    assert.deepEqual(got.effects, row.effects, id);
+    expect(got.state, id).toStrictEqual(row.to);
+    expect(got.effects, id).toStrictEqual(row.effects);
   }
 });
 
 // Why: a superseded or unauthenticated caller must never reach evaluation, and only a valid identity passes.
 test("request: only a valid identity is identified; each invalid one is rejected with its reason", () => {
-  assert.equal(next(STATES.received, { type: "request", identity: "valid" }).state.tag, "identified");
+  if (next(STATES.received, { type: "request", identity: "valid" }).state.tag !== "identified") expect.unreachable();
   const cases = [
     ["invalid_token", "unauthenticated"],
     ["project_mismatch", "unauthenticated"],
     ["fence_stale", "attempt_superseded"],
   ] as const;
   for (const [identity, reason] of cases) {
-    assert.deepEqual(next(STATES.received, { type: "request", identity }).state, { tag: "rejected", step, reason });
+    expect(next(STATES.received, { type: "request", identity }).state).toStrictEqual({ tag: "rejected", step, reason });
   }
 });
 
 // Why: a hard-deny floor or ACL denial must end the request with no prompt; only an ACL allow goes on.
 test("evaluate: only an allow is evaluated, under the revision it names", () => {
-  assert.deepEqual(next(STATES.identified, { type: "evaluate", access: "allow", policyRevision: "policy-9" }).state, {
+  expect(
+    next(STATES.identified, { type: "evaluate", access: "allow", policyRevision: "policy-9" }).state,
+  ).toStrictEqual({
     tag: "evaluated",
     step,
     evidenceRefs: [],
     policyRevision: "policy-9",
   });
   for (const access of ["hard_deny", "acl_deny"] as const) {
-    assert.deepEqual(next(STATES.identified, { type: "evaluate", access, policyRevision: REV }).state, {
+    expect(next(STATES.identified, { type: "evaluate", access, policyRevision: REV }).state).toStrictEqual({
       tag: "denied",
       step,
       denial: { reason: access },
@@ -350,7 +350,7 @@ test("decide: every requirement reaches the design's outcome, and a floor always
   for (const [n, floor, approver, outcome] of expected) {
     const s = next(STATES.evaluated, need(n, floor, approver)).state;
     const got = s.tag === "denied" ? `denied:${s.denial.reason}` : s.tag;
-    assert.equal(got, outcome, `need=${n} floor=${floor} approver=${approver}`);
+    expect(got, `need=${n} floor=${floor} approver=${approver}`).toBe(outcome);
   }
 });
 
@@ -379,40 +379,40 @@ test("approved: only a free entry of this approval for exactly this step allows 
       approval: { tag: "approved", scope: approval },
       rows,
     }).state;
-    assert.equal(s.tag === "denied" ? s.denial.reason : s.tag, outcome, JSON.stringify([approval.steps[0], rows]));
+    expect<unknown>(s.tag === "denied" ? s.denial.reason : s.tag, JSON.stringify([approval.steps[0], rows])).toBe(
+      outcome,
+    );
   }
   const other = next(STATES.approval_pending, {
     type: "approved",
     approval: { tag: "approved", scope: approvalScope({ approvalId: "apr-7" }) },
     rows: [],
   });
-  assert.deepEqual(
+  expect(
     other.state.tag === "allowed" && other.state.invocation,
-    {
-      approvalId: "apr-7",
-      stepScopeDigest: PUSH_ENTRY.stepScopeDigest,
-    },
     "the invocation is keyed by the approval that allowed it",
-  );
+  ).toStrictEqual({
+    approvalId: "apr-7",
+    stepScopeDigest: PUSH_ENTRY.stepScopeDigest,
+  });
 });
 
 // Why: a reservation is given back only when the attempt reserved one under an approval; releasing one that
 // was never reserved, or none at all, would let a scope be used twice.
 test("dispatch_ended_without_effect releases an invocation only when one was reserved under an approval", () => {
-  assert.deepEqual(next(STATES.authorized, { type: "dispatch_ended_without_effect", reserved: false }).effects, []);
+  expect(next(STATES.authorized, { type: "dispatch_ended_without_effect", reserved: false }).effects).toStrictEqual([]);
   const malformed = JSON.parse(JSON.stringify({ type: "dispatch_ended_without_effect", reserved: "true" }));
-  assert.deepEqual(next(STATES.authorized, malformed).effects, [], "only reserved === true releases");
+  expect(next(STATES.authorized, malformed).effects, "only reserved === true releases").toStrictEqual([]);
   const free: AuthorizationState = { tag: "authorized", ...NO_INV };
-  assert.deepEqual(next(free, { type: "dispatch_ended_without_effect", reserved: true }).effects, []);
-  assert.deepEqual(next(free, EVENTS.effect_observed).effects, [], "nothing to consume without an approval");
+  expect(next(free, { type: "dispatch_ended_without_effect", reserved: true }).effects).toStrictEqual([]);
+  expect(next(free, EVENTS.effect_observed).effects, "nothing to consume without an approval").toStrictEqual([]);
   const reassess = unapproved({ result: "reassessment_required" });
-  assert.deepEqual(
+  expect(
     next(
       { tag: "rechecking", ...NO_INV, evidenceRefs: ["ev-1"] },
       { type: "final_check_reassessment_required", check: reassess },
     ).effects,
-    [],
-  );
+  ).toStrictEqual([]);
 });
 
 // Why: an event a state does not list must fail with a typed refusal naming the state and event, never be
@@ -422,15 +422,12 @@ test("every event a state does not list is refused, and final states accept none
   for (const state of Object.values(STATES)) {
     for (const event of Object.values(EVENTS)) {
       const r = authorize(state, event);
-      assert.equal(r.ok, accepted.has(`${state.tag}.${event.type}`), `${state.tag} + ${event.type}`);
-      if (!r.ok) assert.deepEqual(r.error, { rejected: "invalid_transition", state, event });
+      expect(r.ok, `${state.tag} + ${event.type}`).toBe(accepted.has(`${state.tag}.${event.type}`));
+      if (!r.ok) expect(r.error).toStrictEqual({ rejected: "invalid_transition", state, event });
     }
   }
   for (const tag of ["rejected", "denied", "consumed"] as const) {
-    assert.ok(
-      Object.values(EVENTS).every((e) => !authorize(STATES[tag], e).ok),
-      tag,
-    );
+    if (!Object.values(EVENTS).every((e) => !authorize(STATES[tag], e).ok)) expect.unreachable(tag);
   }
 });
 
@@ -451,15 +448,15 @@ test("finalCheckEvent: one event per check; condition_unmet only when conditions
     [{ result: "allowed", conditionsSatisfied: false }, "final_check_denied"],
   ];
   for (const [fields, event] of cases)
-    assert.equal(finalCheckEvent(STATES.rechecking, bound(fields)).type, event, JSON.stringify(fields));
+    expect(finalCheckEvent(STATES.rechecking, bound(fields)).type, JSON.stringify(fields)).toBe(event);
 });
 
 // Why: a reassessment re-evaluates under the revision the final check ran against, not the stale one; and a
 // passing check run under another revision than the request was evaluated against must not authorize.
 test("finalCheckEvent: a check under another policy revision is a reassessment, never allowed", () => {
   const newer = finalCheckEvent(STATES.rechecking, bound({ policyRevision: "policy-5" }));
-  assert.equal(newer.type, "final_check_reassessment_required");
-  assert.deepEqual(next(STATES.rechecking, newer).state, {
+  if (newer.type !== "final_check_reassessment_required") expect.unreachable();
+  expect(next(STATES.rechecking, newer).state).toStrictEqual({
     tag: "evaluated",
     step,
     evidenceRefs: ["ev-1"],
@@ -469,7 +466,7 @@ test("finalCheckEvent: a check under another policy revision is a reassessment, 
     type: "final_check_allowed",
     check: bound({ policyRevision: "policy-5" }),
   });
-  assert.deepEqual(stale.ok ? stale.value.state.tag : stale.error.rejected, "final_check_mismatch");
+  expect(stale.ok ? stale.value.state.tag : stale.error.rejected).toStrictEqual("final_check_mismatch");
 });
 
 // Why: allowed needs every check field to hold; each field false on its own, with an `allowed` result, must deny.
@@ -484,7 +481,7 @@ test("finalCheckEvent: an allowed result with any one field false is denied", ()
     "approvalValid",
   ] as const;
   for (const f of fields) {
-    assert.equal(finalCheckEvent(STATES.rechecking, bound({ [f]: false })).type, "final_check_denied", f);
+    expect(finalCheckEvent(STATES.rechecking, bound({ [f]: false })).type, f).toBe("final_check_denied");
   }
 });
 
@@ -498,9 +495,9 @@ function untrusted<T>(value: unknown): T {
 test("finalCheckEvent: malformed or missing check fields fail closed", () => {
   for (const bad of ["true", 1, null, undefined]) {
     const check = untrusted<FinalCheck>({ ...CHECK, digestMatches: bad });
-    assert.equal(finalCheckEvent(STATES.rechecking, check).type, "final_check_denied", String(bad));
+    expect(finalCheckEvent(STATES.rechecking, check).type, String(bad)).toBe("final_check_denied");
     const revoked = untrusted<FinalCheck>({ ...CHECK, result: "reassessment_required", revocationClear: bad });
-    assert.equal(finalCheckEvent(STATES.rechecking, revoked).type, "final_check_denied", `revocation ${String(bad)}`);
+    expect(finalCheckEvent(STATES.rechecking, revoked).type, `revocation ${String(bad)}`).toBe("final_check_denied");
   }
 });
 
@@ -511,29 +508,26 @@ test("final-check events are accepted only with this request's check, and only a
     const r = authorize(state, event);
     return r.ok ? `accepted as ${r.value.state.tag}` : r.error.rejected;
   };
-  assert.equal(refused(untrusted<AuthorizationEvent>({ type: "final_check_allowed" })), "final_check_not_bound");
-  assert.equal(
-    refused(untrusted<AuthorizationEvent>({ type: "final_check_allowed", check: null })),
+  expect(refused(untrusted<AuthorizationEvent>({ type: "final_check_allowed" }))).toBe("final_check_not_bound");
+  expect(refused(untrusted<AuthorizationEvent>({ type: "final_check_allowed", check: null }))).toBe(
     "final_check_not_bound",
   );
   const allowed = (check: FinalCheck): AuthorizationEvent => ({ type: "final_check_allowed", check });
-  assert.equal(refused(allowed(bound({ operationId: "op-2" }))), "final_check_not_bound");
-  assert.equal(refused(allowed(bound({ stepId: "merge" }))), "final_check_not_bound");
-  assert.equal(refused(allowed(bound({ operationKey: "op-head-2" }))), "final_check_not_bound");
-  assert.equal(refused(allowed(bound({ approvalId: "apr-9" }))), "final_check_not_bound");
-  assert.equal(refused(allowed(unapproved())), "final_check_not_bound", "a check without the approval");
-  assert.equal(
-    refused(allowed(bound()), { tag: "rechecking", ...NO_INV, evidenceRefs: ["ev-1"] }),
+  expect(refused(allowed(bound({ operationId: "op-2" })))).toBe("final_check_not_bound");
+  expect(refused(allowed(bound({ stepId: "merge" })))).toBe("final_check_not_bound");
+  expect(refused(allowed(bound({ operationKey: "op-head-2" })))).toBe("final_check_not_bound");
+  expect(refused(allowed(bound({ approvalId: "apr-9" })))).toBe("final_check_not_bound");
+  expect(refused(allowed(unapproved())), "a check without the approval").toBe("final_check_not_bound");
+  expect(refused(allowed(bound()), { tag: "rechecking", ...NO_INV, evidenceRefs: ["ev-1"] })).toBe(
     "final_check_not_bound",
   );
-  assert.equal(refused(allowed(bound({ result: "denied" }))), "final_check_mismatch");
-  assert.equal(refused(allowed(bound({ digestMatches: false }))), "final_check_mismatch");
-  assert.equal(
+  expect(refused(allowed(bound({ result: "denied" })))).toBe("final_check_mismatch");
+  expect(refused(allowed(bound({ digestMatches: false })))).toBe("final_check_mismatch");
+  expect(
     refused({ type: "final_check_denied", check: bound() }),
-    "final_check_mismatch",
     "a passing check cannot be replayed as another outcome",
-  );
-  assert.equal(refused(allowed(bound())), "accepted as authorized");
+  ).toBe("final_check_mismatch");
+  expect(refused(allowed(bound()))).toBe("accepted as authorized");
 });
 
 // Why: an approval authorizes only while it is live and under the request's policy; a revoked, voided, consumed
@@ -557,7 +551,7 @@ test("approved: only a live approval under this request's policy revision allows
   ];
   for (const [event, outcome] of cases) {
     const s = next(STATES.approval_pending, event).state;
-    assert.equal(s.tag === "denied" ? s.denial.reason : s.tag, outcome, JSON.stringify(event));
+    expect<unknown>(s.tag === "denied" ? s.denial.reason : s.tag, JSON.stringify(event)).toBe(outcome);
   }
 });
 
@@ -569,23 +563,17 @@ test("decide: a missing or malformed floor counts as a floor; a missing approver
     return s.tag === "denied" ? `denied:${s.denial.reason}` : s.tag;
   };
   for (const floor of [undefined, "false", 0, null]) {
-    assert.equal(
-      outcome(decide({ type: "decide", need: "none", floor, approverConfigured: true })),
-      "approval_pending",
-    );
-    assert.equal(
-      outcome(decide({ type: "decide", need: "deterministic", floor, approverConfigured: false })),
+    expect(outcome(decide({ type: "decide", need: "none", floor, approverConfigured: true }))).toBe("approval_pending");
+    expect(outcome(decide({ type: "decide", need: "deterministic", floor, approverConfigured: false }))).toBe(
       "denied:no_approver",
     );
   }
   for (const approverConfigured of [undefined, "true", 1]) {
-    assert.equal(
+    expect(
       outcome(decide({ type: "decide", need: "approval", floor: false, approverConfigured })),
-      "denied:undecidable",
       `no floor, approver ${String(approverConfigured)}`,
-    );
-    assert.equal(
-      outcome(decide({ type: "decide", need: "approval", floor: true, approverConfigured })),
+    ).toBe("denied:undecidable");
+    expect(outcome(decide({ type: "decide", need: "approval", floor: true, approverConfigured }))).toBe(
       "denied:no_approver",
     );
   }
@@ -593,22 +581,20 @@ test("decide: a missing or malformed floor counts as a floor; a missing approver
 
 // Why: the entry point builds the only legal start, so no caller can open an authorization mid-way.
 test("receiveRequest starts at received with the step it was given", () => {
-  assert.deepEqual(receiveRequest(OPEN_PR), { tag: "received", step: OPEN_PR });
+  expect(receiveRequest(OPEN_PR)).toStrictEqual({ tag: "received", step: OPEN_PR });
 });
 
 test("a retry cannot hand the same final check to receipt twice", () => {
   const first = next(STATES.allowed, EVENTS.dispatch_requested).state;
   const sent = next(first, EVENTS.final_check_allowed);
-  assert.equal(sent.effects[0]?.kind, "hand_to_receipt");
+  if (sent.effects[0]?.kind !== "hand_to_receipt") expect.unreachable();
   const retry = next(sent.state, EVENTS.dispatch_ended_without_effect).state;
-  assert.deepEqual(next(retry, EVENTS.dispatch_requested).state, denied({ reason: "invalid_dispatch" }).to);
+  expect(next(retry, EVENTS.dispatch_requested).state).toStrictEqual(denied({ reason: "invalid_dispatch" }).to);
   const second = next(retry, { type: "dispatch_requested", evidenceRef: "ev-2" }).state;
   const replay = authorize(second, EVENTS.final_check_allowed);
-  assert.equal(replay.ok ? "accepted" : replay.error.rejected, "final_check_not_bound");
-  assert.equal(
-    next(second, { type: "final_check_allowed", check: bound({ evidenceRef: "ev-2" }) }).state.tag,
-    "authorized",
-  );
+  if ((replay.ok ? "accepted" : replay.error.rejected) !== "final_check_not_bound") expect.unreachable();
+  if (next(second, { type: "final_check_allowed", check: bound({ evidenceRef: "ev-2" }) }).state.tag !== "authorized")
+    expect.unreachable();
 });
 
 test("reassessment keeps previous attempt references even after another dispatch", () => {
@@ -620,7 +606,7 @@ test("reassessment keeps previous attempt references even after another dispatch
   const retry = next(sent, EVENTS.dispatch_ended_without_effect).state;
   for (const evidenceRef of ["ev-1", "ev-2", " ", undefined]) {
     const event = untrusted<AuthorizationEvent>({ type: "dispatch_requested", evidenceRef });
-    assert.deepEqual(next(retry, event).state, denied({ reason: "invalid_dispatch" }).to);
+    expect(next(retry, event).state).toStrictEqual(denied({ reason: "invalid_dispatch" }).to);
   }
 });
 
@@ -632,6 +618,6 @@ test("a legacy raw approval scope or malformed live state gets a typed denial", 
     { ...LIVE, scope: { ...LIVE.scope, steps: [null] } },
   ]) {
     const event = untrusted<AuthorizationEvent>({ type: "approved", approval, rows: [] });
-    assert.deepEqual(next(STATES.approval_pending, event).state, denied({ reason: "approval_not_live" }).to);
+    expect(next(STATES.approval_pending, event).state).toStrictEqual(denied({ reason: "approval_not_live" }).to);
   }
 });

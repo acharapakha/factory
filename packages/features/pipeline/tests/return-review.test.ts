@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ReviewReturn, ReviewReturnRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approve, codeHost } from "./code-host.ts";
@@ -8,10 +7,10 @@ import { ANOTHER_RUNTIME, AT, DIGEST, Lab, PROJECT, resolved, shippedType } from
 
 describe("a review before approval", () => {
   let lab: Lab;
-  before(async () => {
+  beforeAll(async () => {
     lab = await Lab.open();
   });
-  after(() => lab.env.teardown());
+  afterAll(() => lab.env.teardown());
 
   const { entry, stagePlans } = shippedType("ticket-with-review");
   const ticket = { stagePlans, workDefinition: entry.definition };
@@ -22,7 +21,7 @@ describe("a review before approval", () => {
       const { fakes } = codeHost(["green"]);
       const assess = fakes["gate.assess.v1"];
       const open = fakes["approval.request.v1"];
-      assert.ok(assess && open);
+      if (!(assess && open)) expect.unreachable();
       const old = outcome === "old definition";
       const workDefinition = old
         ? {
@@ -37,13 +36,13 @@ describe("a review before approval", () => {
         "releases.resolveRuntime.v1": async () => ({ ...resolved("rt-1"), bigChange: true }),
         "gate.assess.v1": async (request) => {
           const verdict = await assess(request);
-          assert.ok(verdict.variant === "owner_required");
+          if (!(verdict.variant === "owner_required")) expect.unreachable();
           if (++passes === 2 && outcome === "approve") return verdict;
           return { ...verdict, reasons: ["unfavourable"], secondLook: true };
         },
         "approval.request.v1": async (request) => {
           const result = await open(request);
-          assert.ok(request.variant === "open");
+          if (!(request.variant === "open")) expect.unreachable();
           if (passes === 2 && outcome === "approve") {
             const { approvalId, scopeDigest } = request.approvalScope;
             await lab.env.client.workflow
@@ -61,20 +60,21 @@ describe("a review before approval", () => {
       const historySoftLimit = outcome === "object" ? 1 : 10000;
       await lab.item({ stagePlans, workDefinition, historySoftLimit }, gate, async (item) => {
         await item.called("approval.request.v1");
-        assert.equal(passes, old ? 1 : 2);
+        expect(passes).toBe(old ? 1 : 2);
         if (outcome !== "approve") await approve(item, "appr-1");
         const end = await item.result();
-        assert.equal(end.item.tag, "closed");
-        assert.equal(end.edgeCounters.ship_second_look, old ? undefined : 1);
+        if (end.item.tag !== "closed") expect.unreachable();
+        expect(end.edgeCounters.ship_second_look).toBe(old ? undefined : 1);
         if (old) await lab.replayWithDefinition(item, entry.definition);
-        if (outcome === "object") assert.ok(end.continuedRuns);
-        else {
-          const starts = await item.runStarts();
-          assert.equal(starts.length, old ? 3 : 4);
-          if (!old) assert.equal(starts[3]?.traversalId, `trv_second_look_${starts[1]?.traversalId}`);
-        }
-        assert.equal(item.inputs("gate.returnReview.v1").length, 1);
-        assert.equal(item.inputs("approval.request.v1").length, 1);
+        if (outcome === "object")
+          if (!end.continuedRuns) expect.unreachable();
+          else {
+            const starts = await item.runStarts();
+            expect(starts.length).toBe(old ? 3 : 4);
+            if (!old) expect(starts[3]?.traversalId).toBe(`trv_second_look_${starts[1]?.traversalId}`);
+          }
+        if (item.inputs("gate.returnReview.v1").length !== 1) expect.unreachable();
+        if (item.inputs("approval.request.v1").length !== 1) expect.unreachable();
       });
     });
   }
@@ -94,10 +94,10 @@ describe("a review before approval", () => {
     await lab.item(ticket, gate, async (item) => {
       await approve(item, "appr-2");
       const { edgeCounters } = await item.result();
-      assert.deepEqual(edgeCounters, { impl_passed: 2, review_passed: 2, ship_sent_back: 1, ship_passed: 1 });
+      expect(edgeCounters).toStrictEqual({ impl_passed: 2, review_passed: 2, ship_sent_back: 1, ship_passed: 1 });
       const ids = (await item.runStarts()).map(({ assignmentId }) => assignmentId);
       const [writer, reviewer] = ids;
-      assert.deepEqual(ids, [writer, reviewer, `${reviewer}-design`, writer, reviewer]);
+      expect<unknown>(ids).toStrictEqual([writer, reviewer, `${reviewer}-design`, writer, reviewer]);
     });
   });
 
@@ -118,30 +118,24 @@ describe("a review before approval", () => {
           await item.called("approval.request.v1");
           const state = await item.state();
           const head = corrections + 1;
-          assert.equal(state.usedApprovals.length, 1);
-          assert.equal(state.pushTried, false);
-          assert.ok(!state.pushProved);
+          if (state.usedApprovals.length !== 1) expect.unreachable();
+          if (state.pushTried !== false) expect.unreachable();
+          if (state.pushProved) expect.unreachable();
           await approve(item, `appr-${head}`);
           const result = await item.result();
-          assert.equal(result.item.tag, "closed");
-          assert.deepEqual(result.edgeCounters, {
+          if (result.item.tag !== "closed") expect.unreachable();
+          expect(result.edgeCounters).toStrictEqual({
             impl_passed: head,
             review_passed: head,
             ship_sent_back: corrections,
             ship_passed: 1,
           });
           const calls = item.inputs("gate.returnReview.v1") as ReviewReturnRequest[];
-          assert.deepEqual(
-            calls.map(({ approvalId }) => approvalId),
-            ["appr-1", "appr-2"],
-          );
-          assert.notEqual(calls[0]?.traversalId, calls[1]?.traversalId);
-          assert.equal(item.inputs("approval.request.v1").length, 1);
-          assert.deepEqual(item.inputs("gate.joinBase.v1"), []);
-          assert.deepEqual(
-            host.sent,
-            ["push", "pr", "merge"].map((step) => `op-key-${head} ${step}`),
-          );
+          expect(calls.map(({ approvalId }) => approvalId)).toStrictEqual(["appr-1", "appr-2"]);
+          expect(calls[0]?.traversalId).not.toBe(calls[1]?.traversalId);
+          if (item.inputs("approval.request.v1").length !== 1) expect.unreachable();
+          expect(item.inputs("gate.joinBase.v1")).toStrictEqual([]);
+          expect(host.sent).toStrictEqual(["push", "pr", "merge"].map((step) => `op-key-${head} ${step}`));
         });
       },
     );
@@ -164,14 +158,20 @@ describe("a review before approval", () => {
     await lab.item(ticket, gate, async (item) => {
       await approve(item, "appr-1");
       await item.called("approval.request.v1", 2);
-      assert.equal((await item.state()).pushProved, true);
+      if ((await item.state()).pushProved !== true) expect.unreachable();
       await approve(item, "appr-1-next");
       const result = await item.result();
-      assert.equal(result.item.tag, "closed");
-      assert.equal(result.edgeCounters.ship_sent_back, 2);
-      assert.equal(item.inputs("gate.returnReview.v1").length, 2);
-      assert.equal(item.inputs("gate.joinBase.v1").length, 2);
-      assert.deepEqual(host.sent, ["op-key-1 push", "op-key-1 pr", "op-key-3 push", "op-key-3 pr", "op-key-3 merge"]);
+      if (result.item.tag !== "closed") expect.unreachable();
+      if (result.edgeCounters.ship_sent_back !== 2) expect.unreachable();
+      if (item.inputs("gate.returnReview.v1").length !== 2) expect.unreachable();
+      if (item.inputs("gate.joinBase.v1").length !== 2) expect.unreachable();
+      expect(host.sent).toStrictEqual([
+        "op-key-1 push",
+        "op-key-1 pr",
+        "op-key-3 push",
+        "op-key-3 pr",
+        "op-key-3 merge",
+      ]);
     });
   });
 
@@ -187,8 +187,8 @@ describe("a review before approval", () => {
         await item.called("approval.request.v1");
         await item.resolveApproval("voided", { voidCause: "revoked" });
         await approve(item, "appr-1-next");
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.equal(item.inputs("gate.returnReview.v1").length, 1);
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
+        if (item.inputs("gate.returnReview.v1").length !== 1) expect.unreachable();
       },
     );
   });
@@ -216,11 +216,11 @@ describe("a review before approval", () => {
         gate.resolve(sentBack ? returned : { variant: "not_needed" });
         await approve(item, sentBack ? "appr-2" : "appr-1");
         const result = await item.result();
-        assert.equal(result.item.tag, "closed");
-        assert.equal(result.edgeCounters.ship_sent_back ?? 0, sentBack ? 1 : 0);
-        assert.equal(item.inputs("gate.returnReview.v1").length, sentBack ? 2 : 1);
-        assert.equal(item.inputs("gate.planShip.v1").length, 2);
-        assert.equal(item.inputs("approval.request.v1").length, 1);
+        if (result.item.tag !== "closed") expect.unreachable();
+        expect(result.edgeCounters.ship_sent_back ?? 0).toBe(sentBack ? 1 : 0);
+        expect(item.inputs("gate.returnReview.v1").length).toBe(sentBack ? 2 : 1);
+        if (item.inputs("gate.planShip.v1").length !== 2) expect.unreachable();
+        if (item.inputs("approval.request.v1").length !== 1) expect.unreachable();
       });
     });
   }
@@ -230,8 +230,8 @@ describe("a review before approval", () => {
     const { fakes } = codeHost(["green"]);
     await lab.item({ stagePlans: alone.stagePlans, workDefinition: alone.entry.definition }, fakes, async (item) => {
       await approve(item, "appr-1");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(item.inputs("gate.returnReview.v1"), []);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(item.inputs("gate.returnReview.v1")).toStrictEqual([]);
     });
   });
 
@@ -249,10 +249,10 @@ describe("a review before approval", () => {
       await item.called("approval.request.v1");
       await approve(item, "appr-2");
       const result = await item.result();
-      assert.equal(result.item.tag, "closed");
-      assert.ok(result.continuedRuns > 0);
-      assert.equal(result.edgeCounters.ship_sent_back, 1);
-      assert.equal(item.inputs("gate.returnReview.v1").length, 2);
+      if (result.item.tag !== "closed") expect.unreachable();
+      if (!(result.continuedRuns > 0)) expect.unreachable();
+      if (result.edgeCounters.ship_sent_back !== 1) expect.unreachable();
+      if (item.inputs("gate.returnReview.v1").length !== 2) expect.unreachable();
     });
   });
 });

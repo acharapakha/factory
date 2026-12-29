@@ -1,7 +1,6 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { writeBuild } from "../build.ts";
 import { recoveryHome } from "./home.ts";
@@ -17,8 +16,8 @@ const compose = JSON.stringify({
 });
 
 for (const installed of [true, false]) {
-  test(`the scanner cache for ${installed ? "an installed release" : "a checkout"} reaches the programs`, async (t) => {
-    const { at, root, env, put } = recoveryHome(t, compose);
+  test(`the scanner cache for ${installed ? "an installed release" : "a checkout"} reaches the programs`, async () => {
+    const { at, root, env, put } = recoveryHome(compose);
     const fetcher = join(scan, "scripts/fetch-gitleaks.ts");
     put(
       fetcher,
@@ -42,7 +41,7 @@ console.log(binary);`,
     const caller = { ...env, PLATFORM_SCAN_CACHE: join(at.home, "caller-cache") };
     const { machine, projects, stack } = await launcher.prerequisites(at, caller, "start");
     const project = projects[0];
-    assert.ok(project);
+    if (!project) expect.unreachable();
     const programs = launcher.plan(at, stack, { ...machine, project }, caller, {
       stackRuns: false,
       token: "test",
@@ -52,12 +51,12 @@ console.log(binary);`,
     const localCache = join(root, scan, ".cache");
     const privateCache = join(at.home, "scan-cache");
     const binary = join(installed ? privateCache : localCache, "gitleaks");
-    assert.ok(existsSync(binary), `expected the stand-in scanner at ${binary}`);
-    assert.equal(statSync(dirname(binary)).mode & 0o777, 0o700);
-    assert.equal(existsSync(installed ? localCache : privateCache), false);
-    assert.equal(existsSync(caller.PLATFORM_SCAN_CACHE), false);
+    if (!existsSync(binary)) expect.unreachable(`expected the stand-in scanner at ${binary}`);
+    if ((statSync(dirname(binary)).mode & 0o777) !== 0o700) expect.unreachable();
+    expect(existsSync(installed ? localCache : privateCache)).toBe(false);
+    expect(existsSync(caller.PLATFORM_SCAN_CACHE)).toBe(false);
     const scanners = programs.flatMap(({ env }) => (env?.FACTORY_SCANNER ? [env.FACTORY_SCANNER] : []));
-    assert.ok(scanners.length > 0);
-    for (const scanner of scanners) assert.equal(scanner, binary);
+    if (!(scanners.length > 0)) expect.unreachable();
+    for (const scanner of scanners) if (scanner !== binary) expect.unreachable();
   });
 }

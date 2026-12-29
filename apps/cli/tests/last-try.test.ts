@@ -1,10 +1,9 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { factoryEnvironment } from "./terminal-fixture.ts";
 
@@ -41,7 +40,7 @@ function row(status: "failed" | "running", pullRequest: object = { variant: "non
 }
 
 /** The real command against a server with one ticket and these rows of work, or an error for them. */
-async function factory(t: TestContext, work: object[] | "error") {
+async function factory(work: object[] | "error") {
   let workReads = 0;
   const server = createServer((request, response) => {
     const { pathname } = new URL(request.url ?? "", "http://localhost");
@@ -61,13 +60,13 @@ async function factory(t: TestContext, work: object[] | "error") {
     }
     return response.writeHead(404).end();
   });
-  t.after(() => {
+  onTestFinished(() => {
     server.closeAllConnections();
     server.close();
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const env = await factoryEnvironment(t, `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  const env = await factoryEnvironment(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
   const run = (args: string[], answer?: string) =>
     new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
       const tty = answer ? ["--import", "data:text/javascript,process.stdin.isTTY=true"] : [];
@@ -86,12 +85,12 @@ async function factory(t: TestContext, work: object[] | "error") {
     workReads: () => workReads,
     async ticket() {
       const { status, stdout, stderr } = await run(["ticket", "EX-1"]);
-      assert.equal(status, 0, stderr);
+      expect(status, stderr).toBe(0);
       return stdout.trimEnd().split("\n");
     },
     async json() {
       const { status, stdout, stderr } = await run(["ticket", "EX-1", "--json"]);
-      assert.equal(status, 0, stderr);
+      expect(status, stderr).toBe(0);
       return JSON.parse(stdout);
     },
     start: () => run(["start", "EX-1"], "no"),
@@ -102,27 +101,27 @@ const first = "The last try of this ticket ended 2 h 5 min ago: Failed. CI faile
 const more = "  See more with: node apps/cli/src/main.ts status item-1";
 const advice = "If the ticket should be done differently now, change its text before you start it again.";
 
-test("ticket and start name how the last try ended, above the lines about the commands", async (t) => {
-  const { ticket, json, start } = await factory(t, [row("failed", known)]);
+test("ticket and start name how the last try ended, above the lines about the commands", async () => {
+  const { ticket, json, start } = await factory([row("failed", known)]);
   const block = [first, `  Its pull request: ${PULL_REQUEST}`, more, advice];
   const lines = await ticket();
-  assert.deepEqual(lines.slice(-6, -2), block);
-  assert.equal(lines.at(-1), DIGEST);
-  assert.deepEqual((await json()).lastTry, {
+  expect(lines.slice(-6, -2)).toStrictEqual(block);
+  expect(lines.at(-1)).toBe(DIGEST);
+  expect((await json()).lastTry).toStrictEqual({
     itemId: "item-1",
     now: "Failed. CI failed. Nothing was merged. (ci_failed)",
     pullRequest: PULL_REQUEST,
   });
   const started = await start();
   const { stderr } = started;
-  assert.ok(stderr.includes(block.join("\n")), stderr);
-  assert.ok(stderr.indexOf(advice) < stderr.indexOf("Type yes to start this ticket:"), stderr);
+  expect(stderr.includes(block.join("\n")), stderr).toBeTruthy();
+  expect(stderr.indexOf(advice) < stderr.indexOf("Type yes to start this ticket:"), stderr).toBeTruthy();
 });
 
-test("without a pull request its line is missing", async (t) => {
-  const { ticket, json } = await factory(t, [row("failed")]);
-  assert.deepEqual((await ticket()).slice(-5, -2), [first, more, advice]);
-  assert.equal("pullRequest" in (await json()).lastTry, false);
+test("without a pull request its line is missing", async () => {
+  const { ticket, json } = await factory([row("failed")]);
+  expect((await ticket()).slice(-5, -2)).toStrictEqual([first, more, advice]);
+  expect("pullRequest" in (await json()).lastTry).toBe(false);
 });
 
 for (const [name, work] of [
@@ -130,12 +129,12 @@ for (const [name, work] of [
   ["a newest try that is running", [row("running"), row("failed", known)]],
   ["a failed read of the work", "error"],
 ] as const) {
-  test(`${name} gives no lines`, async (t) => {
-    const { ticket, json, workReads } = await factory(t, work === "error" ? work : [...work]);
+  test(`${name} gives no lines`, async () => {
+    const { ticket, json, workReads } = await factory(work === "error" ? work : [...work]);
     const lines = await ticket();
-    assert.doesNotMatch(lines.join("\n"), /last try|See more with|Its pull request|done differently/);
-    assert.equal(lines.at(-1), DIGEST);
-    assert.equal("lastTry" in (await json()), false);
-    assert.ok(workReads() > 0);
+    expect(lines.join("\n")).not.toMatch(/last try|See more with|Its pull request|done differently/);
+    expect(lines.at(-1)).toBe(DIGEST);
+    expect("lastTry" in (await json())).toBe(false);
+    expect(workReads() > 0).toBeTruthy();
   });
 }

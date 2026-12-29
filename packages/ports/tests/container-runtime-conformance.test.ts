@@ -2,8 +2,7 @@
 // 1. A conforming in-memory reference stub must pass every conformance case.
 // 2. For every rule, a lying stub that breaks only that rule must be refused by the suite.
 
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, expect, test } from "bun:test";
 import {
   type CancelResult,
   type ContainerExit,
@@ -1771,18 +1770,17 @@ describe("container-runtime conformance refuses lying connectors", () => {
         async () => createReferenceFixture(stub.faults),
         [stub.caseId],
       );
-      assert.equal(
+      expect(
         result.failed.length,
-        1,
         `expected case "${stub.caseId}" to refuse lying stub "${stub.name}", got passed=${JSON.stringify(result.passed)}`,
-      );
+      ).toBe(1);
       const failure = result.failed[0];
-      assert.equal(failure?.id, stub.caseId);
+      expect(failure?.id).toBe(stub.caseId);
       const message = failure?.error instanceof Error ? failure.error.message : String(failure?.error);
-      assert.ok(
+      expect(
         message.includes(`rule ${stub.expectedRule}:`),
         `expected lying stub "${stub.name}" to fail with rule "${stub.expectedRule}", got: ${message}`,
-      );
+      ).toBeTruthy();
     });
   }
 });

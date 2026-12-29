@@ -1,6 +1,6 @@
 // A stand-in for the Codex program: `node fake-codex.ts <control file> <the program's own arguments>`.
 
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { spawn } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -187,20 +187,20 @@ switch (args[0]) {
     for await (const input of createInterface({ input: process.stdin })) {
       const message = JSON.parse(input);
       if (++step === 1) {
-        assert.equal(message.method, "initialize");
-        assert.equal(message.id, 1);
-        assert.equal(message.params.clientInfo.name, "factory");
+        expect(message.method).toBe("initialize");
+        expect(message.id).toBe(1);
+        expect(message.params.clientInfo.name).toBe("factory");
         await line({ method: "remoteControl/status/changed", params: { serverName: "private" } });
         const result = { userAgent: "fake", codexHome: env.CODEX_HOME, platformFamily: "unix", platformOs: "macos" };
         await line({ id: 1, result });
       } else if (step === 2) {
-        assert.deepEqual(message, { method: "initialized" });
+        expect(message).toStrictEqual({ method: "initialized" });
       } else if (message.method === "account/read") {
-        assert.deepEqual(message, { id: 2, method: "account/read", params: { refreshToken: false } });
+        expect(message).toStrictEqual({ id: 2, method: "account/read", params: { refreshToken: false } });
         await line({ id: 2, result: { account: control.account } });
       } else {
         const id = step - 1;
-        assert.deepEqual(message, {
+        expect(message).toStrictEqual({
           id,
           method: "account/rateLimits/read",
           params: { excludeResetCreditDetails: true },
@@ -212,7 +212,7 @@ switch (args[0]) {
         await line(control.frame ? { id, ...control.frame } : { id, error: { code: -32600, message: "private" } });
       }
     }
-    assert.ok(step === 3 || step === 4);
+    expect(step === 3 || step === 4).toBeTruthy();
     process.exit(control.scenario === "failed_exit" ? 1 : 0);
     break;
   }

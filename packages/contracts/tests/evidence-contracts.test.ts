@@ -1,10 +1,9 @@
 // Black-box tests for the evidence and evidence-tool contracts, cross-field rules, and the
 // served MCP catalogue entries through the public "." entry and generated catalogue document.
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { test } from "node:test";
 import * as contracts from "@acharapakha/factory-contracts";
 import { evidenceKey, InvalidEvidenceKey } from "@acharapakha/factory-contracts/digest";
 
@@ -102,33 +101,25 @@ test("validateEvidenceBody accepts all six variants and rejects over-limit field
   };
 
   for (const valid of [factWithData, decision, suggestion, interpretation, correction]) {
-    assert.equal(validate(valid), true);
-    assert.deepEqual(contracts.checkRules(valid), []);
+    expect(validate(valid)).toBe(true);
+    expect(contracts.checkRules(valid)).toStrictEqual([]);
   }
 
-  assert.equal(
+  expect(
     validate({ ...correction, follows: { entryId: "ev-0", relation: "confirms" } }),
-    false,
     "a correction may only refute or replace, never confirm",
-  );
-  assert.equal(
-    validate({ ...suggestion, statement: "x".repeat(4001) }),
+  ).toBe(false);
+  expect(validate({ ...suggestion, statement: "x".repeat(4001) }), "statement over 4,000 characters must fail").toBe(
     false,
-    "statement over 4,000 characters must fail",
   );
-  assert.equal(
-    validate({ ...interpretation, quote: "q".repeat(2001) }),
-    false,
-    "quote over 2,000 characters must fail",
-  );
-  assert.equal(
+  expect(validate({ ...interpretation, quote: "q".repeat(2001) }), "quote over 2,000 characters must fail").toBe(false);
+  expect(
     validate({
       ...suggestion,
       evidence: Array.from({ length: 21 }, (_, i) => ({ variant: "citation", citationId: `cite-${i}` })),
     }),
-    false,
     "more than 20 evidence items must fail",
-  );
+  ).toBe(false);
 });
 
 // Why: agents call record_evidence directly, including during a policy-store outage where only the schema
@@ -160,8 +151,8 @@ test("validateRecordEvidenceInput admits unverified/reported agent entries with 
     evidence: [],
   };
 
-  assert.equal(validate(validClaim), true);
-  assert.equal(validate(validUnverified), true);
+  expect(validate(validClaim)).toBe(true);
+  expect(validate(validUnverified)).toBe(true);
 
   for (const [label, forbidden] of [
     [
@@ -196,7 +187,7 @@ test("validateRecordEvidenceInput admits unverified/reported agent entries with 
       },
     ],
   ] as const) {
-    assert.equal(validate(forbidden), false, `${label} must fail RecordEvidenceInput schema`);
+    expect(validate(forbidden), `${label} must fail RecordEvidenceInput schema`).toBe(false);
   }
 });
 
@@ -224,12 +215,12 @@ test("new evidence and tool read schemas validate well-formed values and WorkCon
     labels: CLEAN_LABELS,
     provenanceRef: "prov-1",
   };
-  assert.equal(validateCitation(citation), true);
-  assert.equal(validateCitation({ ...citation, text: "has\u0000nul" }), false);
+  expect(validateCitation(citation)).toBe(true);
+  expect(validateCitation({ ...citation, text: "has\u0000nul" })).toBe(false);
   // Machine-scope citations belong to the reserved _instance tenant; other shapes do not.
-  assert.equal(validateCitation({ ...citation, projectId: "_instance" }), true);
-  assert.deepEqual(contracts.checkRules({ ...citation, projectId: "_instance" }), []);
-  assert.equal(validateCitation({ ...citation, projectId: "_other" }), false);
+  expect(validateCitation({ ...citation, projectId: "_instance" })).toBe(true);
+  expect(contracts.checkRules({ ...citation, projectId: "_instance" })).toStrictEqual([]);
+  expect(validateCitation({ ...citation, projectId: "_other" })).toBe(false);
 
   const summary = {
     summaryId: "sum-1",
@@ -244,8 +235,8 @@ test("new evidence and tool read schemas validate well-formed values and WorkCon
     labels: CLEAN_LABELS,
     provenanceRef: "prov-1",
   };
-  assert.equal(validateWorkSummary(summary), true);
-  assert.equal(validateWorkSummary({ ...summary, projectId: "_instance" }), false);
+  expect(validateWorkSummary(summary)).toBe(true);
+  expect(validateWorkSummary({ ...summary, projectId: "_instance" })).toBe(false);
 
   const entryView = {
     ref: makeRef("ledger_entry", "ev-1"),
@@ -275,13 +266,13 @@ test("new evidence and tool read schemas validate well-formed values and WorkCon
     ],
     labels: CLEAN_LABELS,
   };
-  assert.equal(validateLedgerEntryView(entryView), true);
-  assert.equal(validateEvidenceView({ entries: [entryView], citations: [citation], nextCursor: "cur-2" }), true);
+  expect(validateLedgerEntryView(entryView)).toBe(true);
+  expect(validateEvidenceView({ entries: [entryView], citations: [citation], nextCursor: "cur-2" })).toBe(true);
 
-  assert.equal(validateGetWorkContextInput({ itemId: "item-1", depth: "decisions" }), true);
-  assert.equal(validateGetWorkContextInput({ itemId: "item-1", depth: "standard" }), false);
-  assert.equal(validateEvidenceReadInput({ itemId: "item-1", kinds: ["decision"], limit: 20 }), true);
-  assert.equal(validateEvidenceReadInput({ itemId: "item-1", limit: 51 }), false);
+  expect(validateGetWorkContextInput({ itemId: "item-1", depth: "decisions" })).toBe(true);
+  expect(validateGetWorkContextInput({ itemId: "item-1", depth: "standard" })).toBe(false);
+  expect(validateEvidenceReadInput({ itemId: "item-1", kinds: ["decision"], limit: 20 })).toBe(true);
+  expect(validateEvidenceReadInput({ itemId: "item-1", limit: 51 })).toBe(false);
 
   const context = {
     projectId: "proj-1",
@@ -343,8 +334,8 @@ test("new evidence and tool read schemas validate well-formed values and WorkCon
     transcriptAvailability: [{ sessionId: "ses-1", status: "expired", expiredAt: "2026-12-22T11:00:00.000Z" }],
     labels: CLEAN_LABELS,
   };
-  assert.equal(contracts.validateWorkContext(context), true);
-  assert.equal(contracts.validateWorkContext({ ...context, depth: 1 }), false);
+  expect(contracts.validateWorkContext(context)).toBe(true);
+  expect(contracts.validateWorkContext({ ...context, depth: 1 })).toBe(false);
 });
 
 // Why: the MCP gateway serves tools from documents/mcp-catalogue.v1.json; all three evidence tools must
@@ -357,15 +348,15 @@ test("mcp-catalogue.v1.json serves get_work_context, evidence_read and record_ev
   } = JSON.parse(readFileSync(CATALOGUE_PATH, "utf8"));
   const byName = new Map(catalogue.tools.map((t) => [t.name, t]));
 
-  assert.equal(byName.get("get_work_context")?.inputSchemaId, "urn:factory:tools:GetWorkContextInput:1");
-  assert.equal(byName.get("evidence_read")?.inputSchemaId, "urn:factory:tools:EvidenceReadInput:1");
+  if (byName.get("get_work_context")?.inputSchemaId !== "urn:factory:tools:GetWorkContextInput:1") expect.unreachable();
+  if (byName.get("evidence_read")?.inputSchemaId !== "urn:factory:tools:EvidenceReadInput:1") expect.unreachable();
   const record = byName.get("record_evidence");
-  assert.ok(record !== undefined, "record_evidence is served");
-  assert.equal(record.inputSchemaId, "urn:factory:tools:RecordEvidenceInput:1");
-  assert.ok(record.failures.includes("stale_revision"), "record_evidence declares stale_revision");
-  assert.equal(record.outageSafe, true);
-  assert.equal(byName.has("knowledge_search"), false);
-  assert.equal(byName.has("propose_edit"), false);
+  if (!(record !== undefined)) expect.unreachable("record_evidence is served");
+  if (record.inputSchemaId !== "urn:factory:tools:RecordEvidenceInput:1") expect.unreachable();
+  if (!record.failures.includes("stale_revision")) expect.unreachable("record_evidence declares stale_revision");
+  if (record.outageSafe !== true) expect.unreachable();
+  expect(byName.has("knowledge_search")).toBe(false);
+  expect(byName.has("propose_edit")).toBe(false);
 });
 
 // Why: EvidenceReadInput is a flat object so provider CLIs that reject a top-level oneOf still load it;
@@ -374,9 +365,9 @@ test("mcp-catalogue.v1.json serves get_work_context, evidence_read and record_ev
 test("evidence-read-mode accepts ref or search mode alone and rejects neither or both", () => {
   const ctx: contracts.RuleContext = { schemaId: "urn:factory:tools:EvidenceReadInput:1" };
 
-  assert.deepEqual(contracts.checkRules({ ref: { kind: "ledger_entry", id: "ev-1" } }, ctx), []);
-  assert.deepEqual(contracts.checkRules({ itemId: "item-1", limit: 20, cursor: "cur-1" }, ctx), []);
-  assert.deepEqual(contracts.checkRules({ text: "verbatim" }, ctx), []);
+  expect(contracts.checkRules({ ref: { kind: "ledger_entry", id: "ev-1" } }, ctx)).toStrictEqual([]);
+  expect(contracts.checkRules({ itemId: "item-1", limit: 20, cursor: "cur-1" }, ctx)).toStrictEqual([]);
+  expect(contracts.checkRules({ text: "verbatim" }, ctx)).toStrictEqual([]);
 
   for (const [label, bad] of [
     ["empty input", {}],
@@ -385,23 +376,20 @@ test("evidence-read-mode accepts ref or search mode alone and rejects neither or
     ["ref combined with itemId", { ref: { kind: "ledger_entry", id: "ev-1" }, itemId: "item-1" }],
     ["ref combined with limit", { ref: { kind: "ledger_entry", id: "ev-1" }, limit: 5 }],
   ] as const) {
-    assert.deepEqual(
+    expect(
       contracts.checkRules(bad, ctx).map((v) => v.rule),
-      ["evidence-read-mode"],
       label,
-    );
+    ).toStrictEqual(["evidence-read-mode"]);
   }
 
-  assert.deepEqual(
+  expect(
     contracts.checkRules({ ref: { kind: "ledger_entry", id: "ev-1" }, text: "query" }).map((v) => v.rule),
-    ["evidence-read-mode"],
     "both modes together fail even without schemaId in context",
-  );
-  assert.deepEqual(
+  ).toStrictEqual(["evidence-read-mode"]);
+  expect(
     contracts.checkRules({}, { schemaId: "urn:factory:settings:SettingsPatch:1" }),
-    [],
     "an empty object of another schema is not treated as EvidenceReadInput",
-  );
+  ).toStrictEqual([]);
 });
 
 // Why: a user_confirmed or accepted brief entry must always name who confirmed it and with which citation,
@@ -447,11 +435,8 @@ test("entry-standing requires confirmedBy on owner-confirmed brief entries and f
       },
     ],
   };
-  assert.equal(contracts.validateWorkContext(missingConfirmedBy), true);
-  assert.deepEqual(
-    contracts.checkRules(missingConfirmedBy).map((v) => v.rule),
-    ["entry-standing"],
-  );
+  expect(contracts.validateWorkContext(missingConfirmedBy)).toBe(true);
+  expect(contracts.checkRules(missingConfirmedBy).map((v) => v.rule)).toStrictEqual(["entry-standing"]);
 
   const missingAcceptedConfirm: contracts.WorkContext = {
     ...baseContext,
@@ -467,10 +452,7 @@ test("entry-standing requires confirmedBy on owner-confirmed brief entries and f
       },
     ],
   };
-  assert.deepEqual(
-    contracts.checkRules(missingAcceptedConfirm).map((v) => v.rule),
-    ["entry-standing"],
-  );
+  expect(contracts.checkRules(missingAcceptedConfirm).map((v) => v.rule)).toStrictEqual(["entry-standing"]);
 
   const factWithStanding: contracts.WorkContext = {
     ...baseContext,
@@ -486,10 +468,7 @@ test("entry-standing requires confirmedBy on owner-confirmed brief entries and f
       },
     ],
   };
-  assert.deepEqual(
-    contracts.checkRules(factWithStanding).map((v) => v.rule),
-    ["entry-standing"],
-  );
+  expect(contracts.checkRules(factWithStanding).map((v) => v.rule)).toStrictEqual(["entry-standing"]);
 
   const claimWithoutStanding: contracts.LedgerEntryView = {
     ref: makeRef("ledger_entry", "ev-4"),
@@ -506,11 +485,8 @@ test("entry-standing requires confirmedBy on owner-confirmed brief entries and f
     followUps: [],
     labels: CLEAN_LABELS,
   };
-  assert.equal(contracts.validateLedgerEntryView(claimWithoutStanding), true);
-  assert.deepEqual(
-    contracts.checkRules(claimWithoutStanding).map((v) => v.rule),
-    ["entry-standing"],
-  );
+  expect(contracts.validateLedgerEntryView(claimWithoutStanding)).toBe(true);
+  expect(contracts.checkRules(claimWithoutStanding).map((v) => v.rule)).toStrictEqual(["entry-standing"]);
 });
 
 // Why: readers of a historical work context must see the date an expired transcript was purged, and non-expired
@@ -541,20 +517,14 @@ test("transcript-expiry requires expiredAt when and only when transcript status 
     transcriptAvailability: [{ sessionId: "ses-1", status: "expired" }],
     labels: CLEAN_LABELS,
   };
-  assert.equal(contracts.validateWorkContext(baseContext), true);
-  assert.deepEqual(
-    contracts.checkRules(baseContext).map((v) => v.rule),
-    ["transcript-expiry"],
-  );
+  expect(contracts.validateWorkContext(baseContext)).toBe(true);
+  expect(contracts.checkRules(baseContext).map((v) => v.rule)).toStrictEqual(["transcript-expiry"]);
 
   const availableWithExpiry: contracts.WorkContext = {
     ...baseContext,
     transcriptAvailability: [{ sessionId: "ses-1", status: "available", expiredAt: "2026-12-22T11:00:00.000Z" }],
   };
-  assert.deepEqual(
-    contracts.checkRules(availableWithExpiry).map((v) => v.rule),
-    ["transcript-expiry"],
-  );
+  expect(contracts.checkRules(availableWithExpiry).map((v) => v.rule)).toStrictEqual(["transcript-expiry"]);
 });
 
 test("a fact enforces root rules of its registered payload schema even inside another fact", () => {
@@ -568,11 +538,10 @@ test("a fact enforces root rules of its registered payload schema even inside an
   };
   const schemaId = "urn:factory:evidence:EvidenceBody:1";
   const result = contracts.validateContract(schemaId, { ...fact, data: { schemaId, value: fact } });
-  assert.deepEqual(result.schemaErrors, []);
-  assert.deepEqual(
-    result.violations.map(({ rule, path }) => [rule, path]),
-    [["evidence-read-mode", "/data/value/data/value"]],
-  );
+  expect(result.schemaErrors).toStrictEqual([]);
+  expect(result.violations.map(({ rule, path }) => [rule, path])).toStrictEqual([
+    ["evidence-read-mode", "/data/value/data/value"],
+  ]);
 });
 
 // Why: machine facts carry typed records; data.value must conform to the registered schema named by data.schemaId,
@@ -590,25 +559,19 @@ test("fact-data validates machine fact payloads against registered schemas, refu
     },
     evidence: [],
   };
-  assert.deepEqual(contracts.checkRules(validFact), []);
+  expect(contracts.checkRules(validFact)).toStrictEqual([]);
 
   const emptyWorkSummary: contracts.EvidenceBody = {
     ...validFact,
     data: { schemaId: "urn:factory:evidence:WorkSummary:1", value: {} },
   };
-  assert.deepEqual(
-    contracts.checkRules(emptyWorkSummary).map((v) => v.rule),
-    ["fact-data"],
-  );
+  expect(contracts.checkRules(emptyWorkSummary).map((v) => v.rule)).toStrictEqual(["fact-data"]);
 
   const unknownSchema: contracts.EvidenceBody = {
     ...validFact,
     data: { schemaId: "urn:factory:evidence:UnknownRecord:1", value: { ok: true } },
   };
-  assert.deepEqual(
-    contracts.checkRules(unknownSchema).map((v) => v.rule),
-    ["fact-data"],
-  );
+  expect(contracts.checkRules(unknownSchema).map((v) => v.rule)).toStrictEqual(["fact-data"]);
 
   // 22,000 3-byte UTF-8 characters = 66,000 bytes (> 65,536) while JS string length is 22,000 (< 65,536).
   const multibyteOverLimit: contracts.EvidenceBody = {
@@ -622,39 +585,31 @@ test("fact-data validates machine fact payloads against registered schemas, refu
       },
     },
   };
-  assert.ok(
-    contracts.checkRules(multibyteOverLimit).some((v) => v.rule === "fact-data" && v.what.includes("65536")),
-    "multibyte UTF-8 payload over 65536 bytes must fail fact-data byte limit",
-  );
+  if (!contracts.checkRules(multibyteOverLimit).some((v) => v.rule === "fact-data" && v.what.includes("65536")))
+    expect.unreachable("multibyte UTF-8 payload over 65536 bytes must fail fact-data byte limit");
 });
 
 // Why: callers must not be able to run a schema validator without the cross-field rules bound to its schemaId;
 // one exported entry point runs both, and tool input/output checks delegate to it.
 test("validateContract and tool validators run schema and rules together so empty searches cannot bypass evidence-read-mode", () => {
   const emptyBySchema = contracts.validateContract("urn:factory:tools:EvidenceReadInput:1", {});
-  assert.equal(emptyBySchema.ok, false);
-  assert.deepEqual(
-    emptyBySchema.violations.map((v) => v.rule),
-    ["evidence-read-mode"],
-  );
+  if (emptyBySchema.ok !== false) expect.unreachable();
+  expect(emptyBySchema.violations.map((v) => v.rule)).toStrictEqual(["evidence-read-mode"]);
 
   const emptyByTool = contracts.validateToolInput("evidence_read", {});
-  assert.equal(emptyByTool.ok, false);
-  assert.deepEqual(
-    emptyByTool.violations.map((v) => v.rule),
-    ["evidence-read-mode"],
-  );
+  if (emptyByTool.ok !== false) expect.unreachable();
+  expect(emptyByTool.violations.map((v) => v.rule)).toStrictEqual(["evidence-read-mode"]);
 
   const validByTool = contracts.validateToolInput("evidence_read", { itemId: "item-1", limit: 10 });
-  assert.equal(validByTool.ok, true);
+  if (validByTool.ok !== true) expect.unreachable();
 
   const unknownSchema = contracts.validateContract("urn:factory:tools:NoSuchSchema:1", {});
-  assert.equal(unknownSchema.ok, false);
-  assert.ok(unknownSchema.schemaErrors.length > 0);
+  if (unknownSchema.ok !== false) expect.unreachable();
+  if (!(unknownSchema.schemaErrors.length > 0)) expect.unreachable();
 
   const unknownTool = contracts.validateToolInput("no_such_tool", {});
-  assert.equal(unknownTool.ok, false);
-  assert.ok(unknownTool.schemaErrors.length > 0);
+  if (unknownTool.ok !== false) expect.unreachable();
+  if (!(unknownTool.schemaErrors.length > 0)) expect.unreachable();
 });
 
 // Why: user_confirmed must never be fabricated without an owner birth basis by a human or an effective cited
@@ -678,20 +633,14 @@ test("entry-standing rejects fabricated owner confirmation, non-human confirmers
   };
 
   // Run's unverified claim with user_confirmed and no followUps
-  assert.deepEqual(
-    contracts.checkRules(baseEntry).map((v) => v.rule),
-    ["entry-standing"],
-  );
+  expect(contracts.checkRules(baseEntry).map((v) => v.rule)).toStrictEqual(["entry-standing"]);
 
   // Inside an EvidenceView page
   const badPage: contracts.EvidenceView = { entries: [baseEntry], citations: [] };
-  assert.deepEqual(
-    contracts.checkRules(badPage).map((v) => v.rule),
-    ["entry-standing"],
-  );
+  expect(contracts.checkRules(badPage).map((v) => v.rule)).toStrictEqual(["entry-standing"]);
 
   // Ineffective owner confirmation
-  assert.deepEqual(
+  expect(
     contracts
       .checkRules({
         ...baseEntry,
@@ -708,12 +657,11 @@ test("entry-standing rejects fabricated owner confirmation, non-human confirmers
         ],
       })
       .map((v) => v.rule),
-    ["entry-standing"],
-  );
+  ).toStrictEqual(["entry-standing"]);
 
   // Owner confirmation missing citationId
-  assert.ok(
-    contracts
+  if (
+    !contracts
       .checkRules({
         ...baseEntry,
         followUps: [
@@ -727,12 +675,13 @@ test("entry-standing rejects fabricated owner confirmation, non-human confirmers
           },
         ],
       })
-      .some((v) => v.rule === "entry-standing"),
-  );
+      .some((v) => v.rule === "entry-standing")
+  )
+    expect.unreachable();
 
   // Non-human confirmer on LedgerEntryView
-  assert.ok(
-    contracts
+  if (
+    !contracts
       .checkRules({
         ...baseEntry,
         followUps: [
@@ -747,8 +696,9 @@ test("entry-standing rejects fabricated owner confirmation, non-human confirmers
           },
         ],
       })
-      .some((v) => v.rule === "entry-standing"),
-  );
+      .some((v) => v.rule === "entry-standing")
+  )
+    expect.unreachable();
 
   // Owner birth basis by a human passes with empty followUps
   const ownerBirthEntry: contracts.LedgerEntryView = {
@@ -764,7 +714,7 @@ test("entry-standing rejects fabricated owner confirmation, non-human confirmers
     standing: "user_confirmed",
     followUps: [],
   };
-  assert.deepEqual(contracts.checkRules(ownerBirthEntry), []);
+  expect(contracts.checkRules(ownerBirthEntry)).toStrictEqual([]);
 
   // accepted on a non-suggestion is rejected
   const acceptedClaim: contracts.LedgerEntryView = {
@@ -782,10 +732,7 @@ test("entry-standing rejects fabricated owner confirmation, non-human confirmers
       },
     ],
   };
-  assert.deepEqual(
-    contracts.checkRules(acceptedClaim).map((v) => v.rule),
-    ["entry-standing"],
-  );
+  expect(contracts.checkRules(acceptedClaim).map((v) => v.rule)).toStrictEqual(["entry-standing"]);
 
   // accepted on a suggestion with effective cited human confirmation passes
   const acceptedSuggestion: contracts.LedgerEntryView = {
@@ -809,7 +756,7 @@ test("entry-standing rejects fabricated owner confirmation, non-human confirmers
       },
     ],
   };
-  assert.deepEqual(contracts.checkRules(acceptedSuggestion), []);
+  expect(contracts.checkRules(acceptedSuggestion)).toStrictEqual([]);
 
   // Briefing: confirmedBy.actor must be human, and accepted is only for suggestions
   const baseContext: contracts.WorkContext = {
@@ -858,10 +805,7 @@ test("entry-standing rejects fabricated owner confirmation, non-human confirmers
       },
     ],
   };
-  assert.deepEqual(
-    contracts.checkRules(runConfirmedBrief).map((v) => v.rule),
-    ["entry-standing"],
-  );
+  expect(contracts.checkRules(runConfirmedBrief).map((v) => v.rule)).toStrictEqual(["entry-standing"]);
 
   const acceptedDecisionBrief: contracts.WorkContext = {
     ...baseContext,
@@ -883,10 +827,7 @@ test("entry-standing rejects fabricated owner confirmation, non-human confirmers
       },
     ],
   };
-  assert.deepEqual(
-    contracts.checkRules(acceptedDecisionBrief).map((v) => v.rule),
-    ["entry-standing"],
-  );
+  expect(contracts.checkRules(acceptedDecisionBrief).map((v) => v.rule)).toStrictEqual(["entry-standing"]);
 });
 
 // Why: reported observations must carry only what a run may report (no facts, no verified or owner basis),
@@ -917,7 +858,7 @@ test("observation-origin enforces producer, classification, and body compatibili
       disclosureScopeRef: "ds-1",
     },
   };
-  assert.deepEqual(contracts.checkRules(baseObservation), []);
+  expect(contracts.checkRules(baseObservation)).toStrictEqual([]);
 
   const reportedFact: contracts.Observation = {
     ...baseObservation,
@@ -936,10 +877,7 @@ test("observation-origin enforces producer, classification, and body compatibili
       },
     },
   };
-  assert.deepEqual(
-    contracts.checkRules(reportedFact).map((v) => v.rule),
-    ["observation-origin"],
-  );
+  expect(contracts.checkRules(reportedFact).map((v) => v.rule)).toStrictEqual(["observation-origin"]);
 
   const reportedOwnerBasis: contracts.Observation = {
     ...baseObservation,
@@ -956,10 +894,7 @@ test("observation-origin enforces producer, classification, and body compatibili
       },
     },
   };
-  assert.deepEqual(
-    contracts.checkRules(reportedOwnerBasis).map((v) => v.rule),
-    ["observation-origin"],
-  );
+  expect(contracts.checkRules(reportedOwnerBasis).map((v) => v.rule)).toStrictEqual(["observation-origin"]);
 
   const reportedVerifiedBasis: contracts.Observation = {
     ...baseObservation,
@@ -976,10 +911,7 @@ test("observation-origin enforces producer, classification, and body compatibili
       },
     },
   };
-  assert.deepEqual(
-    contracts.checkRules(reportedVerifiedBasis).map((v) => v.rule),
-    ["observation-origin"],
-  );
+  expect(contracts.checkRules(reportedVerifiedBasis).map((v) => v.rule)).toStrictEqual(["observation-origin"]);
 
   const observedOwnerBasis: contracts.Observation = {
     ...baseObservation,
@@ -987,10 +919,7 @@ test("observation-origin enforces producer, classification, and body compatibili
     classification: "observed",
     content: reportedOwnerBasis.content,
   };
-  assert.deepEqual(
-    contracts.checkRules(observedOwnerBasis).map((v) => v.rule),
-    ["observation-origin"],
-  );
+  expect(contracts.checkRules(observedOwnerBasis).map((v) => v.rule)).toStrictEqual(["observation-origin"]);
 
   const runFactOnRead: contracts.LedgerEntryView = {
     ref: makeRef("ledger_entry", "ev-21"),
@@ -1009,10 +938,7 @@ test("observation-origin enforces producer, classification, and body compatibili
     followUps: [],
     labels: CLEAN_LABELS,
   };
-  assert.deepEqual(
-    contracts.checkRules(runFactOnRead).map((v) => v.rule),
-    ["observation-origin"],
-  );
+  expect(contracts.checkRules(runFactOnRead).map((v) => v.rule)).toStrictEqual(["observation-origin"]);
 
   const runVerifiedOnRead: contracts.LedgerEntryView = {
     ...runFactOnRead,
@@ -1024,10 +950,7 @@ test("observation-origin enforces producer, classification, and body compatibili
     },
     standing: "verified",
   };
-  assert.deepEqual(
-    contracts.checkRules(runVerifiedOnRead).map((v) => v.rule),
-    ["observation-origin"],
-  );
+  expect(contracts.checkRules(runVerifiedOnRead).map((v) => v.rule)).toStrictEqual(["observation-origin"]);
 
   const runOwnerBasisOnRead: contracts.LedgerEntryView = {
     ...runFactOnRead,
@@ -1040,10 +963,7 @@ test("observation-origin enforces producer, classification, and body compatibili
     },
     standing: "reported",
   };
-  assert.deepEqual(
-    contracts.checkRules(runOwnerBasisOnRead).map((v) => v.rule),
-    ["observation-origin"],
-  );
+  expect(contracts.checkRules(runOwnerBasisOnRead).map((v) => v.rule)).toStrictEqual(["observation-origin"]);
 });
 
 // Why: a read ledger entry's labels must never be weaker than any ref or nested value it contains, and a
@@ -1086,10 +1006,9 @@ test("evidence-labels-retained rejects label loss on LedgerEntryView and clean l
     followUps: [],
     labels: CLEAN_LABELS,
   };
-  assert.deepEqual(
-    contracts.checkRules(entryDroppingEvidenceLabel).map((v) => v.rule),
-    ["evidence-labels-retained"],
-  );
+  expect(contracts.checkRules(entryDroppingEvidenceLabel).map((v) => v.rule)).toStrictEqual([
+    "evidence-labels-retained",
+  ]);
 
   const entryDroppingRefLabel: contracts.LedgerEntryView = {
     ...entryDroppingEvidenceLabel,
@@ -1103,16 +1022,13 @@ test("evidence-labels-retained rejects label loss on LedgerEntryView and clean l
     standing: "unverified",
     labels: CLEAN_LABELS,
   };
-  assert.deepEqual(
-    contracts.checkRules(entryDroppingRefLabel).map((v) => v.rule),
-    ["evidence-labels-retained"],
-  );
+  expect(contracts.checkRules(entryDroppingRefLabel).map((v) => v.rule)).toStrictEqual(["evidence-labels-retained"]);
 
   const entryRetainingLabel: contracts.LedgerEntryView = {
     ...entryDroppingEvidenceLabel,
     labels: sensitiveLabels,
   };
-  assert.deepEqual(contracts.checkRules(entryRetainingLabel), []);
+  expect(contracts.checkRules(entryRetainingLabel)).toStrictEqual([]);
 
   const cleanThirdPartyCitation: contracts.Citation = {
     citationId: "cite-30",
@@ -1126,16 +1042,13 @@ test("evidence-labels-retained rejects label loss on LedgerEntryView and clean l
     labels: CLEAN_LABELS,
     provenanceRef: "prov-2",
   };
-  assert.deepEqual(
-    contracts.checkRules(cleanThirdPartyCitation).map((v) => v.rule),
-    ["evidence-labels-retained"],
-  );
+  expect(contracts.checkRules(cleanThirdPartyCitation).map((v) => v.rule)).toStrictEqual(["evidence-labels-retained"]);
 
   const untrustedThirdPartyCitation: contracts.Citation = {
     ...cleanThirdPartyCitation,
     labels: untrustedLabels,
   };
-  assert.deepEqual(contracts.checkRules(untrustedThirdPartyCitation), []);
+  expect(contracts.checkRules(untrustedThirdPartyCitation)).toStrictEqual([]);
 });
 
 // Why: an EvidenceView page returning an interpretation must carry its matching citation, and the
@@ -1172,24 +1085,19 @@ test("interpretation-citation requires every interpretation on an EvidenceView p
     labels: CLEAN_LABELS,
   };
 
-  assert.equal(contracts.validateToolOutput("evidence_read", { entries: [entry], citations: [citation] }).ok, true);
+  if (contracts.validateToolOutput("evidence_read", { entries: [entry], citations: [citation] }).ok !== true)
+    expect.unreachable();
 
   const missingCitation = contracts.validateToolOutput("evidence_read", { entries: [entry], citations: [] });
-  assert.equal(missingCitation.ok, false);
-  assert.deepEqual(
-    missingCitation.violations.map((v) => v.rule),
-    ["interpretation-citation"],
-  );
+  if (missingCitation.ok !== false) expect.unreachable();
+  expect(missingCitation.violations.map((v) => v.rule)).toStrictEqual(["interpretation-citation"]);
 
   const alteredQuote = contracts.validateToolOutput("evidence_read", {
     entries: [{ ...entry, body: { ...entry.body, quote: "Exact Words" } }],
     citations: [citation],
   });
-  assert.equal(alteredQuote.ok, false);
-  assert.deepEqual(
-    alteredQuote.violations.map((v) => v.rule),
-    ["interpretation-citation"],
-  );
+  if (alteredQuote.ok !== false) expect.unreachable();
+  expect(alteredQuote.violations.map((v) => v.rule)).toStrictEqual(["interpretation-citation"]);
 
   // Split surrogate pairs never match well-formed emoji text.
   const emojiCitation: contracts.Citation = { ...citation, text: "Ship it 😀" };
@@ -1197,11 +1105,8 @@ test("interpretation-citation requires every interpretation on an EvidenceView p
     entries: [{ ...entry, body: { ...entry.body, quote: "\uD83D" } }],
     citations: [emojiCitation],
   });
-  assert.equal(loneSurrogateQuote.ok, false);
-  assert.deepEqual(
-    loneSurrogateQuote.violations.map((v) => v.rule),
-    ["interpretation-citation"],
-  );
+  if (loneSurrogateQuote.ok !== false) expect.unreachable();
+  expect(loneSurrogateQuote.violations.map((v) => v.rule)).toStrictEqual(["interpretation-citation"]);
 });
 
 // Why: a reported entry must carry at least one evidence item and an unverified entry must carry a non-blank
@@ -1213,10 +1118,7 @@ test("evidence-basis and schemas require evidence on reported entries and non-bl
     basis: { variant: "reported" },
     evidence: [],
   };
-  assert.deepEqual(
-    contracts.checkRules(reportedNoEvidenceStored).map((v) => v.rule),
-    ["evidence-basis"],
-  );
+  expect(contracts.checkRules(reportedNoEvidenceStored).map((v) => v.rule)).toStrictEqual(["evidence-basis"]);
 
   const reportedNoEvidenceInput: contracts.RecordEvidenceInput = {
     variant: "claim",
@@ -1225,21 +1127,16 @@ test("evidence-basis and schemas require evidence on reported entries and non-bl
     evidence: [],
   };
   const checkedInput = contracts.validateToolInput("record_evidence", reportedNoEvidenceInput);
-  assert.equal(checkedInput.ok, false);
-  assert.deepEqual(
-    checkedInput.violations.map((v) => v.rule),
-    ["evidence-basis"],
-  );
-  assert.throws(
-    () =>
-      evidenceKey({
-        projectId: PROJ_1,
-        assignmentId: "asgn-1" as contracts.AssignmentId,
-        logicalTurnSeq: 1 as contracts.TurnSeq,
-        input: reportedNoEvidenceInput,
-      }),
-    InvalidEvidenceKey,
-  );
+  if (checkedInput.ok !== false) expect.unreachable();
+  expect(checkedInput.violations.map((v) => v.rule)).toStrictEqual(["evidence-basis"]);
+  expect(() =>
+    evidenceKey({
+      projectId: PROJ_1,
+      assignmentId: "asgn-1" as contracts.AssignmentId,
+      logicalTurnSeq: 1 as contracts.TurnSeq,
+      input: reportedNoEvidenceInput,
+    }),
+  ).toThrow(InvalidEvidenceKey);
 
   const blankVerifyByStored: contracts.EvidenceBody = {
     variant: "claim",
@@ -1247,7 +1144,7 @@ test("evidence-basis and schemas require evidence on reported entries and non-bl
     basis: { variant: "unverified", verifyBy: "   \t\n  " },
     evidence: [],
   };
-  assert.equal(contracts.validateEvidenceBody(blankVerifyByStored), false);
+  expect(contracts.validateEvidenceBody(blankVerifyByStored)).toBe(false);
 
   const blankVerifyByInput: contracts.RecordEvidenceInput = {
     variant: "claim",
@@ -1255,17 +1152,15 @@ test("evidence-basis and schemas require evidence on reported entries and non-bl
     basis: { variant: "unverified", verifyBy: "   " },
     evidence: [],
   };
-  assert.equal(contracts.validateToolInput("record_evidence", blankVerifyByInput).ok, false);
-  assert.throws(
-    () =>
-      evidenceKey({
-        projectId: PROJ_1,
-        assignmentId: "asgn-1" as contracts.AssignmentId,
-        logicalTurnSeq: 1 as contracts.TurnSeq,
-        input: blankVerifyByInput,
-      }),
-    InvalidEvidenceKey,
-  );
+  if (contracts.validateToolInput("record_evidence", blankVerifyByInput).ok !== false) expect.unreachable();
+  expect(() =>
+    evidenceKey({
+      projectId: PROJ_1,
+      assignmentId: "asgn-1" as contracts.AssignmentId,
+      logicalTurnSeq: 1 as contracts.TurnSeq,
+      input: blankVerifyByInput,
+    }),
+  ).toThrow(InvalidEvidenceKey);
 });
 
 // Why: a human owner entering their own decision, claim or correction with owner basis is a valid reported
@@ -1296,7 +1191,7 @@ test("observation-origin permits reported owner-basis observations from human ow
     rationale: "Owner directive.",
     evidence: [],
   });
-  assert.deepEqual(contracts.checkRules(ownerDecision), []);
+  expect(contracts.checkRules(ownerDecision)).toStrictEqual([]);
 
   const ownerClaim = makeOwnerObservation({
     variant: "claim",
@@ -1304,7 +1199,7 @@ test("observation-origin permits reported owner-basis observations from human ow
     basis: { variant: "owner", citationId: "cite-1" },
     evidence: [],
   });
-  assert.deepEqual(contracts.checkRules(ownerClaim), []);
+  expect(contracts.checkRules(ownerClaim)).toStrictEqual([]);
 
   const ownerCorrection = makeOwnerObservation({
     variant: "correction",
@@ -1314,7 +1209,7 @@ test("observation-origin permits reported owner-basis observations from human ow
     follows: { entryId: "ev-1", relation: "replaces" },
     evidence: [],
   });
-  assert.deepEqual(contracts.checkRules(ownerCorrection), []);
+  expect(contracts.checkRules(ownerCorrection)).toStrictEqual([]);
 
   const ownerInterpretation = makeOwnerObservation({
     variant: "interpretation",
@@ -1324,10 +1219,7 @@ test("observation-origin permits reported owner-basis observations from human ow
     quote: "text",
     evidence: [],
   });
-  assert.deepEqual(
-    contracts.checkRules(ownerInterpretation).map((v) => v.rule),
-    ["observation-origin"],
-  );
+  expect(contracts.checkRules(ownerInterpretation).map((v) => v.rule)).toStrictEqual(["observation-origin"]);
 
   const delegatedOwner = makeOwnerObservation(
     {
@@ -1339,10 +1231,7 @@ test("observation-origin permits reported owner-basis observations from human ow
     },
     { ...ACTOR_OWNER, onBehalfOf: "owner-2" },
   );
-  assert.deepEqual(
-    contracts.checkRules(delegatedOwner).map((v) => v.rule),
-    ["observation-origin"],
-  );
+  expect(contracts.checkRules(delegatedOwner).map((v) => v.rule)).toStrictEqual(["observation-origin"]);
 });
 
 // Why: only an owner_verbatim citation authored by a human owner may substantiate owner authority or
@@ -1375,25 +1264,27 @@ test("owner citations require human authorship and third-party citations never s
     provenanceRef: "prov-2",
   };
 
-  assert.deepEqual(contracts.checkRules(ownerCitation), []);
-  assert.ok(
-    contracts.checkRules({ ...ownerCitation, actor: ACTOR_RUN }).length > 0,
-    "owner_verbatim citation authored by a run must be rejected",
-  );
-  assert.ok(
-    contracts.checkRules({
-      ...ownerCitation,
-      actor: { instanceId: "inst-1", actorId: "svc-1", kind: "service" },
-    }).length > 0,
-    "owner_verbatim citation authored by a service must be rejected",
-  );
-  assert.ok(
-    contracts.checkRules({
-      ...ownerCitation,
-      actor: { ...ACTOR_OWNER, onBehalfOf: "owner-2" },
-    }).length > 0,
-    "owner_verbatim citation authored by a delegated human must be rejected",
-  );
+  expect(contracts.checkRules(ownerCitation)).toStrictEqual([]);
+  if (!(contracts.checkRules({ ...ownerCitation, actor: ACTOR_RUN }).length > 0))
+    expect.unreachable("owner_verbatim citation authored by a run must be rejected");
+  if (
+    !(
+      contracts.checkRules({
+        ...ownerCitation,
+        actor: { instanceId: "inst-1", actorId: "svc-1", kind: "service" },
+      }).length > 0
+    )
+  )
+    expect.unreachable("owner_verbatim citation authored by a service must be rejected");
+  if (
+    !(
+      contracts.checkRules({
+        ...ownerCitation,
+        actor: { ...ACTOR_OWNER, onBehalfOf: "owner-2" },
+      }).length > 0
+    )
+  )
+    expect.unreachable("owner_verbatim citation authored by a delegated human must be rejected");
 
   const confirmedDecision: contracts.LedgerEntryView = {
     ref: { ...makeRef("ledger_entry", "ev-60"), labels: untrustedLabels },
@@ -1423,23 +1314,22 @@ test("owner citations require human authorship and third-party citations never s
     labels: untrustedLabels,
   };
 
-  assert.equal(
-    contracts.validateToolOutput("evidence_read", { entries: [confirmedDecision], citations: [ownerCitation] }).ok,
-    true,
-  );
-  assert.equal(
+  if (
+    contracts.validateToolOutput("evidence_read", { entries: [confirmedDecision], citations: [ownerCitation] }).ok !==
+    true
+  )
+    expect.unreachable();
+  expect(
     contracts.validateToolOutput("evidence_read", { entries: [confirmedDecision], citations: [thirdPartyCitation] }).ok,
-    false,
     "quoted_third_party citation must not substantiate user_confirmed via follow-up",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     contracts.validateToolOutput("evidence_read", {
       entries: [confirmedDecision],
       citations: [{ ...ownerCitation, actor: ACTOR_RUN }],
     }).ok,
-    false,
     "run-authored owner_verbatim citation must not substantiate user_confirmed",
-  );
+  ).toBe(false);
 
   const ownerBirthDecision: contracts.LedgerEntryView = {
     ...confirmedDecision,
@@ -1454,12 +1344,11 @@ test("owner citations require human authorship and third-party citations never s
     standing: "user_confirmed",
     followUps: [],
   };
-  assert.equal(
+  expect(
     contracts.validateToolOutput("evidence_read", { entries: [ownerBirthDecision], citations: [thirdPartyCitation] })
       .ok,
-    false,
     "quoted_third_party citation must not substantiate owner birth basis",
-  );
+  ).toBe(false);
 
   const acceptedSuggestion: contracts.LedgerEntryView = {
     ...confirmedDecision,
@@ -1471,12 +1360,11 @@ test("owner citations require human authorship and third-party citations never s
     },
     standing: "accepted",
   };
-  assert.equal(
+  expect(
     contracts.validateToolOutput("evidence_read", { entries: [acceptedSuggestion], citations: [thirdPartyCitation] })
       .ok,
-    false,
     "quoted_third_party citation must not substantiate accepted suggestion",
-  );
+  ).toBe(false);
 });
 
 // Why: standing "verified" must require either a trusted verified birth basis or an effective trusted
@@ -1500,10 +1388,7 @@ test("entry-standing requires verified birth or effective trusted confirmation w
     followUps: [],
     labels: CLEAN_LABELS,
   };
-  assert.deepEqual(
-    contracts.checkRules(unverifiedClaimAsVerified).map((v) => v.rule),
-    ["entry-standing"],
-  );
+  expect(contracts.checkRules(unverifiedClaimAsVerified).map((v) => v.rule)).toStrictEqual(["entry-standing"]);
 
   // Trusted confirmation without a checkId cannot promote to verified.
   const trustedConfirmNoCheck: contracts.LedgerEntryView = {
@@ -1519,10 +1404,7 @@ test("entry-standing requires verified birth or effective trusted confirmation w
       },
     ],
   };
-  assert.deepEqual(
-    contracts.checkRules(trustedConfirmNoCheck).map((v) => v.rule),
-    ["entry-standing"],
-  );
+  expect(contracts.checkRules(trustedConfirmNoCheck).map((v) => v.rule)).toStrictEqual(["entry-standing"]);
 
   // Trusted verified birth passes.
   const verifiedBirth: contracts.LedgerEntryView = {
@@ -1537,7 +1419,7 @@ test("entry-standing requires verified birth or effective trusted confirmation w
     standing: "verified",
     followUps: [],
   };
-  assert.deepEqual(contracts.checkRules(verifiedBirth), []);
+  expect(contracts.checkRules(verifiedBirth)).toStrictEqual([]);
 
   // Effective trusted confirmation with a checkId passes standalone.
   const trustedCheckFollowUp: contracts.LedgerEntryView["followUps"][number] = {
@@ -1553,17 +1435,18 @@ test("entry-standing requires verified birth or effective trusted confirmation w
     ...unverifiedClaimAsVerified,
     followUps: [trustedCheckFollowUp],
   };
-  assert.deepEqual(contracts.checkRules(trustedConfirmWithCheck), []);
+  expect(contracts.checkRules(trustedConfirmWithCheck)).toStrictEqual([]);
 
   // Non-trusted producer claiming authority: trusted with checkId is rejected.
-  assert.ok(
-    contracts
+  if (
+    !contracts
       .checkRules({
         ...trustedConfirmWithCheck,
         followUps: [{ ...trustedCheckFollowUp, producer: ACTOR_RUN }],
       })
-      .some((v) => v.rule === "entry-standing"),
-  );
+      .some((v) => v.rule === "entry-standing")
+  )
+    expect.unreachable();
 
   // Inside EvidenceView, a check fact must be a passed trusted fact targeting this entry.
   const passedCheckBody: Extract<contracts.EvidenceBody, { variant: "fact" }> = {
@@ -1584,39 +1467,39 @@ test("entry-standing requires verified birth or effective trusted confirmation w
     followUps: [],
     labels: CLEAN_LABELS,
   };
-  assert.equal(
+  if (
     contracts.validateToolOutput("evidence_read", {
       entries: [trustedConfirmWithCheck, passedCheckFact],
       citations: [],
-    }).ok,
-    true,
-  );
+    }).ok !== true
+  )
+    expect.unreachable();
 
   // Failed check fact does not support verified.
   const failedCheckFact: contracts.LedgerEntryView = {
     ...passedCheckFact,
     body: { ...passedCheckBody, outcome: "failed" },
   };
-  assert.equal(
+  if (
     contracts.validateToolOutput("evidence_read", {
       entries: [trustedConfirmWithCheck, failedCheckFact],
       citations: [],
-    }).ok,
-    false,
-  );
+    }).ok !== false
+  )
+    expect.unreachable();
 
   // Passed check fact targeting a different entry does not support verified.
   const wrongTargetCheckFact: contracts.LedgerEntryView = {
     ...passedCheckFact,
     body: { ...passedCheckBody, subjectId: "other-entry" },
   };
-  assert.equal(
+  if (
     contracts.validateToolOutput("evidence_read", {
       entries: [trustedConfirmWithCheck, wrongTargetCheckFact],
       citations: [],
-    }).ok,
-    false,
-  );
+    }).ok !== false
+  )
+    expect.unreachable();
 });
 
 // Why: standing must follow the last effective transition in ledger order rather than any matching follow-up;
@@ -1718,30 +1601,29 @@ test("entry-standing derives standing in ledger order across all orders of confi
     });
     const disputed = followUps.some((f) => f.disputed);
     const want = expectedStanding(seq);
-    assert.deepEqual(
+    expect(
       contracts.checkRules({ ...baseClaim, standing: want, disputed, followUps }),
-      [],
       `sequence [${seq.join(", ")}] should accept derived standing ${want}`,
-    );
+    ).toStrictEqual([]);
     for (const [i, f] of followUps.entries()) {
       for (const field of ["effective", "disputed"] as const) {
         const flipped = followUps.with(i, { ...f, [field]: !f[field] });
-        assert.ok(
-          contracts
+        if (
+          !contracts
             .checkRules({ ...baseClaim, standing: want, disputed, followUps: flipped })
-            .some((v) => v.rule === "entry-standing"),
-          `sequence [${seq.join(", ")}] must reject flipped ${field} at ${i}`,
-        );
+            .some((v) => v.rule === "entry-standing")
+        )
+          expect.unreachable(`sequence [${seq.join(", ")}] must reject flipped ${field} at ${i}`);
       }
     }
     for (const other of ALL_STANDINGS) {
       if (other === want) continue;
-      assert.ok(
-        contracts
+      if (
+        !contracts
           .checkRules({ ...baseClaim, standing: other, disputed, followUps })
-          .some((v) => v.rule === "entry-standing"),
-        `sequence [${seq.join(", ")}] must reject standing ${other} (expected ${want})`,
-      );
+          .some((v) => v.rule === "entry-standing")
+      )
+        expect.unreachable(`sequence [${seq.join(", ")}] must reject standing ${other} (expected ${want})`);
     }
   }
 });
@@ -1807,24 +1689,21 @@ test("entry-standing refuses EvidenceView entries whose owner basis or effective
     labels: CLEAN_LABELS,
   };
 
-  assert.equal(
-    contracts.validateToolOutput("evidence_read", { entries: [confirmedByFollowUp], citations: [ownerCitation] }).ok,
-    true,
-  );
-  assert.equal(
+  if (
+    contracts.validateToolOutput("evidence_read", { entries: [confirmedByFollowUp], citations: [ownerCitation] }).ok !==
+    true
+  )
+    expect.unreachable();
+  expect(
     contracts.validateToolOutput("evidence_read", { entries: [confirmedByFollowUp], citations: [] }).ok,
-    false,
     "missing citation for effective owner follow-up must be refused",
-  );
-  assert.equal(
-    contracts.validateToolOutput("evidence_read", { entries: [ownerBirth], citations: [ownerCitation] }).ok,
-    true,
-  );
-  assert.equal(
+  ).toBe(false);
+  if (contracts.validateToolOutput("evidence_read", { entries: [ownerBirth], citations: [ownerCitation] }).ok !== true)
+    expect.unreachable();
+  expect(
     contracts.validateToolOutput("evidence_read", { entries: [ownerBirth], citations: [] }).ok,
-    false,
     "missing citation for owner birth basis must be refused",
-  );
+  ).toBe(false);
 });
 
 // Why: only authenticated owner channels may carry an owner_verbatim citation; tracker and any other
@@ -1844,17 +1723,14 @@ test("owner_verbatim citations require an authenticated owner channel and refuse
   };
 
   for (const ch of ["cli", "web", "ios", "macos", "api"]) {
-    assert.deepEqual(
+    expect(
       contracts.checkRules({ ...baseCitation, channel: ch }),
-      [],
       `authenticated owner channel ${ch} should be accepted`,
-    );
+    ).toStrictEqual([]);
   }
   for (const bad of ["tracker", "github", "email", "paste"]) {
-    assert.ok(
-      contracts.checkRules({ ...baseCitation, channel: bad }).some((v) => v.rule === "observation-origin"),
-      `non-owner channel ${bad} must be refused for owner_verbatim`,
-    );
+    if (!contracts.checkRules({ ...baseCitation, channel: bad }).some((v) => v.rule === "observation-origin"))
+      expect.unreachable(`non-owner channel ${bad} must be refused for owner_verbatim`);
   }
 
   const confirmed: contracts.LedgerEntryView = {
@@ -1883,14 +1759,13 @@ test("owner_verbatim citations require an authenticated owner channel and refuse
     ],
     labels: CLEAN_LABELS,
   };
-  assert.equal(
+  expect(
     contracts.validateToolOutput("evidence_read", {
       entries: [confirmed],
       citations: [{ ...baseCitation, channel: "tracker" }],
     }).ok,
-    false,
     "tracker-origin owner_verbatim citation must not substantiate user_confirmed",
-  );
+  ).toBe(false);
 });
 
 // Why: duplicate citation IDs, duplicate entry IDs on a page, and duplicate follow-up entry IDs allow
@@ -1933,16 +1808,14 @@ test("keys-distinct refuses duplicate citation IDs, duplicate entry IDs, and dup
     labels: CLEAN_LABELS,
   };
 
-  assert.ok(
-    contracts
+  if (
+    !contracts
       .checkRules({ entries: [entryA], citations: [thirdPartyDup, ownerCitation] })
-      .some((v) => v.rule === "keys-distinct"),
-    "duplicate citationId on a page must be refused",
-  );
-  assert.ok(
-    contracts.checkRules({ entries: [entryA, entryA], citations: [] }).some((v) => v.rule === "keys-distinct"),
-    "duplicate entry ref.id on a page must be refused",
-  );
+      .some((v) => v.rule === "keys-distinct")
+  )
+    expect.unreachable("duplicate citationId on a page must be refused");
+  if (!contracts.checkRules({ entries: [entryA, entryA], citations: [] }).some((v) => v.rule === "keys-distinct"))
+    expect.unreachable("duplicate entry ref.id on a page must be refused");
   const dupFollowUp: contracts.LedgerEntryView = {
     ...entryA,
     standing: "user_confirmed",
@@ -1967,10 +1840,8 @@ test("keys-distinct refuses duplicate citation IDs, duplicate entry IDs, and dup
       },
     ],
   };
-  assert.ok(
-    contracts.checkRules(dupFollowUp).some((v) => v.rule === "keys-distinct"),
-    "duplicate followUp entryId must be refused",
-  );
+  if (!contracts.checkRules(dupFollowUp).some((v) => v.rule === "keys-distinct"))
+    expect.unreachable("duplicate followUp entryId must be refused");
 });
 
 // Why: a verified birth check present on the page must bind to the entry's follows target with the matching
@@ -2015,30 +1886,27 @@ test("entry-standing enforces verified birth check outcome and subject binding w
     followUps: [],
     labels: CLEAN_LABELS,
   };
-  assert.equal(
+  expect(
     contracts.validateToolOutput("evidence_read", {
       entries: [refutingCorrection, makeCheck("chk-100", "ev-1", "failed")],
       citations: [],
     }).ok,
-    true,
     "verified refuting correction with failed check on target must pass",
-  );
-  assert.equal(
+  ).toBe(true);
+  expect(
     contracts.validateToolOutput("evidence_read", {
       entries: [refutingCorrection, makeCheck("chk-100", "ev-1", "passed")],
       citations: [],
     }).ok,
-    false,
     "verified refuting correction with passed check must be refused",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     contracts.validateToolOutput("evidence_read", {
       entries: [refutingCorrection, makeCheck("chk-100", "ev-other", "failed")],
       citations: [],
     }).ok,
-    false,
     "verified refuting correction with check on wrong target must be refused",
-  );
+  ).toBe(false);
 
   // 2. Verified claim confirming ev-1: requires passed check with subjectId === "ev-1".
   const confirmingClaim: contracts.LedgerEntryView = {
@@ -2058,27 +1926,27 @@ test("entry-standing enforces verified birth check outcome and subject binding w
     followUps: [],
     labels: CLEAN_LABELS,
   };
-  assert.equal(
+  if (
     contracts.validateToolOutput("evidence_read", {
       entries: [confirmingClaim, makeCheck("chk-101", "ev-1", "passed")],
       citations: [],
-    }).ok,
-    true,
-  );
-  assert.equal(
+    }).ok !== true
+  )
+    expect.unreachable();
+  if (
     contracts.validateToolOutput("evidence_read", {
       entries: [confirmingClaim, makeCheck("chk-101", "ev-1", "failed")],
       citations: [],
-    }).ok,
-    false,
-  );
-  assert.equal(
+    }).ok !== false
+  )
+    expect.unreachable();
+  if (
     contracts.validateToolOutput("evidence_read", {
       entries: [confirmingClaim, makeCheck("chk-101", "ev-other", "passed")],
       citations: [],
-    }).ok,
-    false,
-  );
+    }).ok !== false
+  )
+    expect.unreachable();
 
   // 3. Verified claim without confirms/refutes: requires passed check whose subjectId is one of its own evidence items.
   const standaloneClaimEmptyEvidence: contracts.LedgerEntryView = {
@@ -2097,14 +1965,13 @@ test("entry-standing enforces verified birth check outcome and subject binding w
     followUps: [],
     labels: CLEAN_LABELS,
   };
-  assert.equal(
+  expect(
     contracts.validateToolOutput("evidence_read", {
       entries: [standaloneClaimEmptyEvidence, makeCheck("chk-102", "art-1", "passed")],
       citations: [],
     }).ok,
-    false,
     "verified claim with empty evidence must be refused when its check is on the page",
-  );
+  ).toBe(false);
 
   const standaloneClaimWithEvidence: contracts.LedgerEntryView = {
     ...standaloneClaimEmptyEvidence,
@@ -2115,31 +1982,29 @@ test("entry-standing enforces verified birth check outcome and subject binding w
       evidence: [{ variant: "object", ref: makeRef("artifact", "art-1", "urn:factory:common:Text:1") }],
     },
   };
-  assert.equal(
+  expect(
     contracts.validateToolOutput("evidence_read", {
       entries: [standaloneClaimWithEvidence, makeCheck("chk-102", "art-1", "passed")],
       citations: [],
     }).ok,
-    true,
     "verified claim with passed check on its own evidence item must pass",
-  );
-  assert.equal(
+  ).toBe(true);
+  expect(
     contracts.validateToolOutput("evidence_read", {
       entries: [standaloneClaimWithEvidence, makeCheck("chk-102", "art-other", "passed")],
       citations: [],
     }).ok,
-    false,
     "verified claim with passed check on an unrelated subject must be refused",
-  );
+  ).toBe(false);
 
   // 4. When the check is not on the page, the entry is still accepted (proven when written).
-  assert.equal(
+  if (
     contracts.validateToolOutput("evidence_read", {
       entries: [standaloneClaimWithEvidence],
       citations: [],
-    }).ok,
-    true,
-  );
+    }).ok !== true
+  )
+    expect.unreachable();
 });
 
 // Why: a follow-up that flagged a dispute without changing standing (disputed: true) must leave
@@ -2175,24 +2040,26 @@ test("entry-standing honors followUp.disputed and requires matching owner actorI
     ],
     labels: CLEAN_LABELS,
   };
-  assert.equal(contracts.validateLedgerEntryView(verifiedClaim), true);
-  assert.deepEqual(contracts.checkRules(verifiedClaim, { projectId: PROJ_1 }), []);
+  expect(contracts.validateLedgerEntryView(verifiedClaim)).toBe(true);
+  expect(contracts.checkRules(verifiedClaim, { projectId: PROJ_1 })).toStrictEqual([]);
 
   // Claiming superseded despite disputed: true on the replacement must fail.
-  assert.ok(
-    contracts
+  if (
+    !contracts
       .checkRules({ ...verifiedClaim, standing: "superseded" }, { projectId: PROJ_1 })
-      .some((v) => v.rule === "entry-standing"),
-  );
+      .some((v) => v.rule === "entry-standing")
+  )
+    expect.unreachable();
   // Claiming disputed: false on the entry while a follow-up has disputed: true must fail.
-  assert.ok(
-    contracts
+  if (
+    !contracts
       .checkRules({ ...verifiedClaim, disputed: false }, { projectId: PROJ_1 })
-      .some((v) => v.rule === "entry-standing"),
-  );
+      .some((v) => v.rule === "entry-standing")
+  )
+    expect.unreachable();
   // Trusted replacement without checkId cannot supersede verified even if disputed is omitted.
-  assert.ok(
-    contracts
+  if (
+    !contracts
       .checkRules(
         {
           ...verifiedClaim,
@@ -2211,8 +2078,9 @@ test("entry-standing honors followUp.disputed and requires matching owner actorI
         },
         { projectId: PROJ_1 },
       )
-      .some((v) => v.rule === "entry-standing"),
-  );
+      .some((v) => v.rule === "entry-standing")
+  )
+    expect.unreachable();
 
   // Distinct human actorId citing another human's owner_verbatim citation on a page must fail.
   const ownerCitation: contracts.Citation = {
@@ -2253,11 +2121,11 @@ test("entry-standing honors followUp.disputed and requires matching owner actorI
     ],
     labels: CLEAN_LABELS,
   };
-  assert.equal(
+  if (
     contracts.validateToolOutput("evidence_read", {
       entries: [mismatchedFollowUpEntry],
       citations: [ownerCitation],
-    }).ok,
-    false,
-  );
+    }).ok !== false
+  )
+    expect.unreachable();
 });

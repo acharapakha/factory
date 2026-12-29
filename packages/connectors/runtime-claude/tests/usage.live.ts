@@ -2,7 +2,7 @@
 // call used, so this needs no login and costs nothing. Run it by hand with `pnpm run live-claude-usage` for every new
 // version of the program; it is never part of `test` or of CI, where the program is not installed.
 
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -11,7 +11,6 @@ import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { type TestContext, test } from "node:test";
 
 type CallUsage = Readonly<Record<string, number>>;
 const FIELDS = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"] as const;
@@ -21,7 +20,7 @@ const doubling = (call: number): CallUsage =>
   Object.fromEntries(FIELDS.map((field, index) => [field, (index + 1) * 2 ** call]));
 
 /** The model and one tool server, both on this machine. After `ask` the model calls the tool once, then it is done. */
-async function openStandIn(t: TestContext, used: (call: number) => CallUsage) {
+async function openStandIn(used: (call: number) => CallUsage) {
   const seen = { calls: 0, toolCalls: 0, login: false };
   let asked = false;
   const server = createServer(async (request, response) => {
@@ -83,12 +82,12 @@ async function openStandIn(t: TestContext, used: (call: number) => CallUsage) {
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  t.after(() => {
+  onTestFinished(() => {
     server.closeAllConnections();
     server.close();
   });
   const address = server.address();
-  assert.ok(address !== null && typeof address === "object");
+  if (!(address !== null && typeof address === "object")) expect.unreachable();
   const ask = () => {
     asked = true;
   };
@@ -96,10 +95,10 @@ async function openStandIn(t: TestContext, used: (call: number) => CallUsage) {
 }
 
 /** One session of the program. `run` starts a process, gives it its turns one by one and returns each result's usage. */
-async function session(t: TestContext, used: (call: number) => CallUsage) {
+async function session(used: (call: number) => CallUsage) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "claude-usage-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const model = await openStandIn(t, used);
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const model = await openStandIn(used);
   const [home, cwd, servers] = [join(root, "home"), join(root, "work"), join(root, "servers.json")];
   for (const folder of [home, cwd]) mkdirSync(folder, { mode: 0o700 });
   writeFileSync(servers, JSON.stringify({ mcpServers: { work: { type: "http", url: `${model.url}/tools` } } }));
@@ -135,7 +134,7 @@ async function session(t: TestContext, used: (call: number) => CallUsage) {
       env,
       stdio: ["pipe", "pipe", "ignore"],
     });
-    t.after(() => child.kill("SIGKILL"));
+    onTestFinished(() => child.kill("SIGKILL"));
     const ended = once(child, "exit");
     /** One turn with one tool call, so with two calls of the model. */
     const ask = () => {
@@ -152,7 +151,7 @@ async function session(t: TestContext, used: (call: number) => CallUsage) {
       if (results.length < turns) ask();
       else child.stdin.end();
     }
-    assert.deepEqual(await ended, [0, null]);
+    expect(await ended).toStrictEqual([0, null]);
     return results;
   };
   return { run, seen: model.seen };
@@ -163,28 +162,27 @@ const sum = (used: (call: number) => CallUsage, calls: readonly number[]): CallU
   Object.fromEntries(FIELDS.map((field) => [field, calls.reduce((all, call) => all + (used(call)[field] ?? 0), 0)]));
 
 // Why: the owner reads sums of these numbers. A running total would count every earlier turn again.
-test("a result counts every call of its own turn, and no other turn's", { timeout: 60_000 }, async (t) => {
-  const { run, seen } = await session(t, doubling);
+test("a result counts every call of its own turn, and no other turn's", async () => {
+  const { run, seen } = await session(doubling);
   const together = await run("--session-id", 2);
   const continued = await run("--resume", 1);
-  assert.deepEqual(seen, { calls: 6, toolCalls: 3, login: false });
-  assert.deepEqual(
-    [...together, ...continued],
+  expect(seen).toStrictEqual({ calls: 6, toolCalls: 3, login: false });
+  expect([...together, ...continued]).toStrictEqual(
     [
       [0, 1],
       [2, 3],
       [4, 5],
     ].map((calls) => sum(doubling, calls)),
   );
-});
+}, 60_000);
 
 // Why: a long ticket shortens its conversation, and the result leaves out what the calls for that used. The owner is
 // told so. Once the program counts them, that sentence has to go.
-test("a result leaves out the calls that shorten the conversation", { timeout: 60_000 }, async (t) => {
+test("a result leaves out the calls that shorten the conversation", async () => {
   // The first call fills the conversation. The next two are the shortening, and the last one ends the turn.
   const used = (call: number) => ({ ...doubling(call), ...(call === 0 && { cache_read_input_tokens: 1_000_000 }) });
-  const { run, seen } = await session(t, used);
+  const { run, seen } = await session(used);
   const results = await run("--session-id", 1);
-  assert.equal(seen.calls, 4);
-  assert.deepEqual(results, [sum(used, [0, 3])]);
-});
+  if (seen.calls !== 4) expect.unreachable();
+  expect(results).toStrictEqual([sum(used, [0, 3])]);
+}, 60_000);

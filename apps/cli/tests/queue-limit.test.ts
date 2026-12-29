@@ -1,10 +1,9 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { factoryEnvironment } from "./terminal-fixture.ts";
 
@@ -61,7 +60,7 @@ interface Scenario {
 }
 
 /** What `queue` prints against a service with one ready ticket. */
-async function queue(t: TestContext, scenario: Scenario, ...args: string[]) {
+async function queue(scenario: Scenario, ...args: string[]) {
   const { maxOpen = 1, open = [], draining = false, mode = "manual" } = scenario;
   const { admission = "answers", work = "answers" } = scenario;
   let admissionReads = 0;
@@ -90,19 +89,19 @@ async function queue(t: TestContext, scenario: Scenario, ...args: string[]) {
     }
     return response.writeHead(404).end();
   });
-  t.after(() => {
+  onTestFinished(() => {
     server.closeAllConnections();
     server.close();
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const env = await factoryEnvironment(t, `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  const env = await factoryEnvironment(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
   const result = await new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
     execFile(process.execPath, [MAIN, "queue", ...args], { env, timeout: 10_000 }, (error, stdout, stderr) =>
       resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
     );
   });
-  assert.equal(result.status, 0, result.stderr);
+  expect(result.status, result.stderr).toBe(0);
   const lines = result.stdout.trimEnd().split("\n");
   return {
     // Without the age of the answer, which is the only part that depends on the clock.
@@ -120,58 +119,55 @@ const IF_SWITCHED_ON =
   "Order: by priority, then the oldest first. The factory takes them by itself only if the owner switched that on.";
 
 // Why: with a limit above one, an open ticket leaves room, so the queue must still offer a start.
-test("queue offers a start while there is room", async (t) => {
-  const { last, admissionReads } = await queue(t, { maxOpen: 3, open: [1] });
-  assert.equal(last, OFFER);
-  assert.equal(admissionReads, 1);
+test("queue offers a start while there is room", async () => {
+  const { last, admissionReads } = await queue({ maxOpen: 3, open: [1] });
+  expect(last).toBe(OFFER);
+  expect(admissionReads).toBe(1);
 });
 
-test("queue says that all places are taken", async (t) => {
-  const { last } = await queue(t, { maxOpen: 3, open: [1, 2, 3] });
-  assert.equal(last, `No other ticket can be started now: 3 of 3 places are taken. See them with: ${COMMAND} list`);
+test("queue says that all places are taken", async () => {
+  const { last } = await queue({ maxOpen: 3, open: [1, 2, 3] });
+  expect(last).toBe(`No other ticket can be started now: 3 of 3 places are taken. See them with: ${COMMAND} list`);
 });
 
-test("queue names the open ticket when it takes the only place", async (t) => {
-  const { last } = await queue(t, { open: [2] });
-  assert.equal(last, `No other ticket can be started now: EX-2 is still open. See it with: ${COMMAND} status item-2`);
+test("queue names the open ticket when it takes the only place", async () => {
+  const { last } = await queue({ open: [2] });
+  expect(last).toBe(`No other ticket can be started now: EX-2 is still open. See it with: ${COMMAND} status item-2`);
 });
 
 // Why: the place is taken even when the ticket in it can't be read, so a start would be refused.
-test("queue says that the only place is taken when the open ticket can't be read", async (t) => {
-  const { last } = await queue(t, { open: [2], work: "fails" });
-  assert.equal(last, `No other ticket can be started now: the only place is taken. See it with: ${COMMAND} list`);
+test("queue says that the only place is taken when the open ticket can't be read", async () => {
+  const { last } = await queue({ open: [2], work: "fails" });
+  expect(last).toBe(`No other ticket can be started now: the only place is taken. See it with: ${COMMAND} list`);
 });
 
 // Why: closed starts refuse every ticket, whether there is room or not.
-test("queue says that new starts are closed, with room and without", async (t) => {
+test("queue says that new starts are closed, with room and without", async () => {
   const closed = `No ticket can be started now: new starts are closed. Open them again with: ${COMMAND} admission abort`;
-  assert.equal((await queue(t, { maxOpen: 3, draining: true })).last, closed);
-  assert.equal((await queue(t, { draining: true, open: [1] })).last, closed);
+  expect((await queue({ maxOpen: 3, draining: true })).last).toBe(closed);
+  expect((await queue({ draining: true, open: [1] })).last).toBe(closed);
 });
 
-test("queue says whether the factory starts the ready tickets by itself", async (t) => {
-  assert.equal((await queue(t, { mode: "auto" })).order, BY_ITSELF);
-  assert.equal((await queue(t, { mode: "auto", draining: true })).order, BY_ITSELF);
-  assert.equal((await queue(t, { mode: "manual" })).order, IF_SWITCHED_ON);
+test("queue says whether the factory starts the ready tickets by itself", async () => {
+  expect((await queue({ mode: "auto" })).order).toBe(BY_ITSELF);
+  expect((await queue({ mode: "auto", draining: true })).order).toBe(BY_ITSELF);
+  expect((await queue({ mode: "manual" })).order).toBe(IF_SWITCHED_ON);
 });
 
-test("queue explains once why an incomplete list stops automatic starts", async (t) => {
-  const { order, text } = await queue(t, { mode: "auto", complete: false });
-  assert.equal(
-    order,
+test("queue explains once why an incomplete list stops automatic starts", async () => {
+  const { order, text } = await queue({ mode: "auto", complete: false });
+  expect(order).toBe(
     "Order: by priority, then the oldest first. No ticket starts by itself because the factory could not read all the open tickets. If this continues, move tickets that can wait to the backlog.",
   );
-  assert.doesNotMatch(text, /The list is not complete/);
+  expect(text).not.toMatch(/The list is not complete/);
 });
 
 // Why: the admission state only adds to the queue, so without it nothing may change or fail.
-test("queue stays as it was when the admission state can't be read or isn't offered", async (t) => {
+test("queue stays as it was when the admission state can't be read or isn't offered", async () => {
   for (const admission of ["fails", "not offered"] as const) {
     const scenario = { admission, maxOpen: 3, draining: true, mode: "auto" } as const;
-    const { text, admissionReads } = await queue(t, { ...scenario, open: [2] });
-    assert.equal(
-      text,
-      `Tickets in tracker, as of then. Ask again now with: ${COMMAND} queue --refresh
+    const { text, admissionReads } = await queue({ ...scenario, open: [2] });
+    expect(text).toBe(`Tickets in tracker, as of then. Ask again now with: ${COMMAND} queue --refresh
 ${IF_SWITCHED_ON}
 Ready: 1
   EX-9: "Title of EX-9"
@@ -180,20 +176,19 @@ Waiting for other tickets: None
 Already in progress, in the tracker or this factory: None
 Not marked as to do (backlog and triage): None
 No other ticket can be started now: EX-2 is still open. See it with: ${COMMAND} status item-2
-`,
-    );
-    if (admission === "not offered") assert.equal(admissionReads, 0);
-    assert.equal((await queue(t, { admission })).last, OFFER);
+`);
+    if (admission === "not offered") expect(admissionReads).toBe(0);
+    expect((await queue({ admission })).last).toBe(OFFER);
   }
 });
 
-test("queue names the project that the caller named in its commands", async (t) => {
+test("queue names the project that the caller named in its commands", async () => {
   const named = `${COMMAND} --project proj-1`;
   const args = ["--project", "proj-1"];
-  const full = await queue(t, { maxOpen: 3, open: [1, 2, 3] }, ...args);
-  assert.ok(full.last?.endsWith(`See them with: ${named} list`), full.last);
-  const closed = await queue(t, { draining: true }, ...args);
-  assert.ok(closed.last?.endsWith(`Open them again with: ${named} admission abort`), closed.last);
-  const unread = await queue(t, { open: [2], work: "fails" }, ...args);
-  assert.ok(unread.last?.endsWith(`See it with: ${named} list`), unread.last);
+  const full = await queue({ maxOpen: 3, open: [1, 2, 3] }, ...args);
+  expect(full.last?.endsWith(`See them with: ${named} list`), full.last).toBeTruthy();
+  const closed = await queue({ draining: true }, ...args);
+  expect(closed.last?.endsWith(`Open them again with: ${named} admission abort`), closed.last).toBeTruthy();
+  const unread = await queue({ open: [2], work: "fails" }, ...args);
+  expect(unread.last?.endsWith(`See it with: ${named} list`), unread.last).toBeTruthy();
 });

@@ -1,7 +1,6 @@
 // Black-box tests for `ports/work-source` and its conformance suite against an in-memory stub and faulty connectors.
 
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, expect, test } from "bun:test";
 import {
   MARKER_KEY,
   UUID_V4,
@@ -17,18 +16,18 @@ import { openInMemoryWorkSource, type StubFault, type StubOptions } from "./fixt
 
 // Why: callers and connectors share one lowercase RFC 9562 UUIDv4 grammar, safe marker-key grammar, seven workflow categories and five effect classes.
 test("work-source exports exact lowercase UUIDv4, safe marker-key grammars and closed category sets", () => {
-  assert.ok(UUID_V4.test("3f29a8d4-7c1e-4b9a-9e21-5d6f7a8b9c01"));
-  assert.ok(!UUID_V4.test("3F29A8D4-7C1E-4B9A-9E21-5D6F7A8B9C01"), "uppercase UUID must be rejected");
-  assert.ok(!UUID_V4.test("3f29a8d4-7c1e-5b9a-9e21-5d6f7a8b9c01"), "UUIDv5 must be rejected");
-  assert.ok(!UUID_V4.test("3f29a8d4-7c1e-4b9a-3e21-5d6f7a8b9c01"), "non-RFC9562 variant must be rejected");
+  expect(UUID_V4.test("3f29a8d4-7c1e-4b9a-9e21-5d6f7a8b9c01")).toBeTruthy();
+  expect(!UUID_V4.test("3F29A8D4-7C1E-4B9A-9E21-5D6F7A8B9C01"), "uppercase UUID must be rejected").toBeTruthy();
+  expect(!UUID_V4.test("3f29a8d4-7c1e-5b9a-9e21-5d6f7a8b9c01"), "UUIDv5 must be rejected").toBeTruthy();
+  expect(!UUID_V4.test("3f29a8d4-7c1e-4b9a-3e21-5d6f7a8b9c01"), "non-RFC9562 variant must be rejected").toBeTruthy();
 
-  assert.ok(MARKER_KEY.test("plan-1:node_2.rev-3"));
-  assert.ok(!MARKER_KEY.test(""));
-  assert.ok(!MARKER_KEY.test("spoof-->html"));
-  assert.ok(!MARKER_KEY.test("line\nbreak"));
-  assert.ok(!MARKER_KEY.test("bracket]close"));
+  expect(MARKER_KEY.test("plan-1:node_2.rev-3")).toBeTruthy();
+  expect(!MARKER_KEY.test("")).toBeTruthy();
+  expect(!MARKER_KEY.test("spoof-->html")).toBeTruthy();
+  expect(!MARKER_KEY.test("line\nbreak")).toBeTruthy();
+  expect(!MARKER_KEY.test("bracket]close")).toBeTruthy();
 
-  assert.deepEqual(WORKFLOW_STATE_CATEGORIES, [
+  expect(WORKFLOW_STATE_CATEGORIES).toStrictEqual([
     "triage",
     "backlog",
     "unstarted",
@@ -37,7 +36,7 @@ test("work-source exports exact lowercase UUIDv4, safe marker-key grammars and c
     "canceled",
     "duplicate",
   ]);
-  assert.deepEqual(WORK_SOURCE_EFFECT_CLASSES, [
+  expect(WORK_SOURCE_EFFECT_CLASSES).toStrictEqual([
     "work_source_create_issue",
     "work_source_update_issue",
     "work_source_update_status",
@@ -134,10 +133,10 @@ describe("the conformance suite refuses faulty connectors", () => {
     // Why: each faulty connector violates one work-source contract rule and must fail the conformance case guarding it.
     test(`${entry.fault} is refused by ${entry.expectedCase}`, async () => {
       const { failedCases } = await runSuiteAgainst(openWith(entry.fault, entry.options));
-      assert.ok(
+      expect(
         failedCases.some((name) => name.includes(entry.expectedCase)),
         `expected ${entry.fault} to fail a case matching "${entry.expectedCase}", failed: ${JSON.stringify(failedCases)}`,
-      );
+      ).toBeTruthy();
     });
   }
 });

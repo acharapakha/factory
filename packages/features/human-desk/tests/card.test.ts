@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { test } from "node:test";
 import { digest } from "@acharapakha/factory-contracts/digest";
 
 const headRevision = "1".repeat(40);
@@ -128,52 +127,51 @@ test("a publication offers the push and opening or updating the pull request", (
   for (const number of [null, 7]) {
     const op = card(["git_push", number ? "update_pr" : "open_pr"], number, "open_pr");
     const view = op.show();
-    assert.ok(view.shown);
-    assert.match(
-      view.text,
+    if (!view.shown) expect.unreachable();
+    expect(view.text).toMatch(
       number ? /^You decide .*\npush .*update pull request #7/ : /^You decide .*\npush .*open a pull request/,
     );
-    assert.match(view.text, /separate approval/);
-    assert.match(view.text, /1\. Push commit/);
-    assert.match(view.text, number ? /2\. Update pull request #7/ : /2\. Open a pull request/);
-    assert.match(view.text, /Pull request text: "Finished"/);
-    assert.doesNotMatch(view.text, /The merge:|3\. Merge|Checks before the merge/);
+    expect(view.text).toMatch(/separate approval/);
+    expect(view.text).toMatch(/1\. Push commit/);
+    expect(view.text).toMatch(number ? /2\. Update pull request #7/ : /2\. Open a pull request/);
+    expect(view.text).toMatch(/Pull request text: "Finished"/);
+    expect(view.text).not.toMatch(/The merge:|3\. Merge|Checks before the merge/);
     op.effect.bindingDigest = digest("another");
-    assert.equal(op.show().shown, false);
+    if (op.show().shown !== false) expect.unreachable();
   }
 });
 
 test("a merge shows only its own step and checks and quotes only proved text", () => {
   const op = card(["merge"], 7, "merge");
   const view = op.show();
-  assert.ok(view.shown);
-  assert.match(view.text, /^You decide .*\nmerge .*pull request #7/);
-  assert.ok(view.text.includes(`1. Merge pull request #7 into "main" at ${baseRevision}`));
-  assert.match(view.text, /Checks now: no result yet/);
-  assert.match(view.text, /outside the project/);
-  assert.doesNotMatch(view.text, /Jobs each step|The merge:/);
-  assert.match(view.text, /Message.*work\.ts/s);
-  assert.match(view.text, /text stands on the pull request/);
-  assert.doesNotMatch(view.title + view.text, /Unproved|Never display|push|2\. /i);
+  if (!view.shown) expect.unreachable();
+  expect(view.text).toMatch(/^You decide .*\nmerge .*pull request #7/);
+  if (!view.text.includes(`1. Merge pull request #7 into "main" at ${baseRevision}`)) expect.unreachable();
+  expect(view.text).toMatch(/Checks now: no result yet/);
+  expect(view.text).toMatch(/outside the project/);
+  expect(view.text).not.toMatch(/Jobs each step|The merge:/);
+  expect(view.text).toMatch(/Message.*work\.ts/s);
+  expect(view.text).toMatch(/text stands on the pull request/);
+  expect(view.title + view.text).not.toMatch(/Unproved|Never display|push|2\. /i);
   Object.assign(op.source, rendered);
-  assert.match(op.show().text, /Pull request title: "Changes"/);
+  expect(op.show().text).toMatch(/Pull request title: "Changes"/);
   op.source.expectedPreviousRepresentationDigest = digest("another");
-  assert.equal(op.show().shown, false);
+  if (op.show().shown !== false) expect.unreachable();
 });
 
 test("a mixed operation cannot use a publication card", () => {
   const op = card(["git_push", "open_pr"], null, "open_pr");
-  assert.ok(op.show().shown);
+  if (!op.show().shown) expect.unreachable();
   op.effect.proposal.effectClass = "merge";
-  assert.equal(op.show().shown, false);
-  assert.equal(card(["git_push", "merge"], 7, "merge").show().shown, false);
-  assert.equal(card(["merge"], null, "merge").show().shown, false);
+  if (op.show().shown !== false) expect.unreachable();
+  if (card(["git_push", "merge"], 7, "merge").show().shown !== false) expect.unreachable();
+  if (card(["merge"], null, "merge").show().shown !== false) expect.unreachable();
 });
 
 test("the approved update cannot name a different pull request on the card", () => {
   const update = card(["git_push", "update_pr"], 7, "open_pr");
   update.source.openPr = 8;
-  assert.equal(update.show().shown, false);
+  if (update.show().shown !== false) expect.unreachable();
 });
 
 test("the ticket search covers the published text only when it matches the text searched", () => {
@@ -181,28 +179,29 @@ test("the ticket search covers the published text only when it matches the text 
   const limited =
     "The factory found no ticket code or address in the branch name, commit messages, file names or added lines. Check the published pull request title and text yourself.";
   const [step] = merge.effect.body.steps;
-  assert.ok(step);
+  if (!step) expect.unreachable();
   for (const observed of [false, true]) {
     if (observed) Object.assign(step.live, { pr_state: { status: "known", pr: rendered } });
     const view = merge.show();
-    assert.ok(view.shown);
-    assert.ok(view.text.includes(limited), view.text);
-    assert.doesNotMatch(view.text, /in all of this/);
+    if (!view.shown) expect.unreachable();
+    if (!view.text.includes(limited)) expect.unreachable(view.text);
+    expect(view.text).not.toMatch(/in all of this/);
   }
   Object.assign(merge.source, rendered);
-  assert.ok(
-    merge
+  if (
+    !merge
       .show()
       .text.includes(
         "The ticket's code and address were searched for in all of this and in every added line, and not found.",
-      ),
-  );
+      )
+  )
+    expect.unreachable();
 });
 
 test("a host observation can confirm the searched title without confirming the body", () => {
   const merge = card(["merge"], 7, "merge");
   const [step] = merge.effect.body.steps;
-  assert.ok(step);
+  if (!step) expect.unreachable();
   Object.assign(step.live, { pr_state: { status: "known", pr: rendered } });
   merge.source.title = rendered.title;
   Object.assign(merge.source.published, {
@@ -212,8 +211,8 @@ test("a host observation can confirm the searched title without confirming the b
     ],
   });
   const view = merge.show();
-  assert.match(view.text, /^ {2}pull request title$/m);
-  assert.doesNotMatch(view.text, /^ {2}pull request text$/m);
+  expect(view.text).toMatch(/^ {2}pull request title$/m);
+  expect(view.text).not.toMatch(/^ {2}pull request text$/m);
 });
 
 test("a ticket warning on a critical merge names only verified places and connects to the steps", () => {
@@ -226,10 +225,10 @@ test("a ticket warning on a critical merge names only verified places and connec
     ],
   });
   const view = merge.show();
-  assert.ok(view.shown);
-  assert.match(view.title, /Names its ticket/);
-  assert.doesNotMatch(view.text, /Unproved/);
-  assert.deepEqual(view.text.split("\n").slice(3, 8), [
+  if (!view.shown) expect.unreachable();
+  expect(view.title).toMatch(/Names its ticket/);
+  expect(view.text).not.toMatch(/Unproved/);
+  expect(view.text.split("\n").slice(3, 8)).toStrictEqual([
     "It would also:",
     "MERGE A PUBLISHED CHANGE THAT NAMES ITS TICKET. The merge puts the name in the target branch's history. It is in:",
     `  commit message "${headRevision}"`,
@@ -242,11 +241,11 @@ test("a merge does not claim that a draft title is published or that the title i
   const merge = card(["merge"], 7, "merge");
   Object.assign(merge.source.published, { ticketNamed: [{ place: "title", name: merge.source.title }] });
   const draft = merge.show();
-  assert.ok(draft.shown);
-  assert.doesNotMatch(draft.title + draft.text, /Names its ticket|Unproved|^ {2}pull request title/im);
+  if (!draft.shown) expect.unreachable();
+  expect(draft.title + draft.text).not.toMatch(/Names its ticket|Unproved|^ {2}pull request title/im);
   Object.assign(merge.source, rendered);
   Object.assign(merge.source.published, { ticketNamed: [{ place: "title", name: rendered.title }] });
-  assert.deepEqual(merge.show().text.split("\n").slice(0, 4), [
+  expect(merge.show().text.split("\n").slice(0, 4)).toStrictEqual([
     "You decide whether to merge a published change with private text.",
     "MERGE A PUBLISHED CHANGE THAT NAMES ITS TICKET. The name may enter the target branch's history in the merge message. It is in:",
     "  pull request title",
@@ -256,11 +255,11 @@ test("a merge does not claim that a draft title is published or that the title i
 
 test("a private path on the approval card is distinct from a ticket name", () => {
   const op = card(["git_push", "open_pr"], null, "open_pr");
-  assert.ok(op.show().shown);
+  if (!op.show().shown) expect.unreachable();
   Object.assign(op.source.published, { privatePaths: [{ place: "file", name: "work.ts" }, { place: "file name" }] });
   const view = op.show();
-  assert.ok(view.shown);
-  assert.match(view.title, /private path/i);
-  assert.match(view.text, /private path.*file "work.ts".*file name/is);
-  assert.doesNotMatch(view.title + view.text, /names its ticket|publish the ticket/i);
+  if (!view.shown) expect.unreachable();
+  expect(view.title).toMatch(/private path/i);
+  expect(view.text).toMatch(/private path.*file "work.ts".*file name/is);
+  expect(view.title + view.text).not.toMatch(/names its ticket|publish the ticket/i);
 });

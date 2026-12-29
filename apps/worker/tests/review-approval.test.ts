@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { test } from "node:test";
 
 // The desk and dispatch must see the same grant, including workers that received none.
 test("the worker passes its review switch to the approval request", () => {
@@ -14,5 +13,5 @@ test("the worker passes its review switch to the approval request", () => {
     cwd: new URL("../", import.meta.url),
     encoding: "utf8",
   });
-  assert.deepEqual(JSON.parse(result), [{ criticalPaths: ["infra/**"] }, false, false]);
+  expect(JSON.parse(result)).toStrictEqual([{ criticalPaths: ["infra/**"] }, false, false]);
 });

@@ -1,8 +1,7 @@
-import assert from "node:assert/strict";
+import { afterEach, expect, jest, mock, spyOn, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import { openTurn } from "@acharapakha/factory-platform/host-program";
@@ -21,6 +20,11 @@ import {
   turn,
 } from "./host-fixture.ts";
 
+afterEach(() => {
+  mock.restore();
+  jest.useRealTimers();
+});
+
 const run = "Run run-1 (generation 1)";
 const silent = `${run} may be stuck. No activity for 10 minutes.`;
 const resumed = `${run} has activity again.`;
@@ -28,23 +32,23 @@ const failing = `${run} may be stuck. The same tool failed 5 times in a row.`;
 const recovered = `${run} is no longer repeating the same tool failure.`;
 const minute = 60_000;
 
-function watching(t: TestContext) {
-  const f = fixtureHost(t);
+function watching() {
+  const f = fixtureHost();
   const lines: string[] = [];
   f.options.progress = (line) => lines.push(line);
-  t.mock.timers.enable({ apis: ["setInterval"] });
+  jest.useFakeTimers();
   let elapsed = 0;
-  const now = t.mock.method(performance, "now", () => elapsed);
+  const now = spyOn(performance, "now").mockImplementation(() => elapsed);
   function advance(ms: number) {
     elapsed += ms;
-    t.mock.timers.tick(ms);
+    jest.advanceTimersByTime(ms);
   }
   const start = { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion } as const;
   return { ...f, lines, start, advance, now };
 }
 
-test("a reviewer can read for a long time and gets ten fresh minutes after the last parallel tool closes", async (t) => {
-  const f = watching(t);
+test("a reviewer can read for a long time and gets ten fresh minutes after the last parallel tool closes", async () => {
+  const f = watching();
   const head = "1".repeat(40);
   f.launch.workspace = { repository: "repo", baseRevision: head };
   f.launch.review = { baseRevision: "2".repeat(40), diffDigest: hash("diff"), journalId: `journal-${"3".repeat(64)}` };
@@ -70,14 +74,14 @@ test("a reviewer can read for a long time and gets ten fresh minutes after the l
   };
   const host = await f.open();
   await host.ready();
-  assert.equal((await host.run(execution)).variant, "completed");
+  if ((await host.run(execution)).variant !== "completed") expect.unreachable();
   await host.end();
-  assert.deepEqual(warnings, [0, 1]);
-  assert.deepEqual(f.lines, [silent, resumed]);
+  expect(warnings).toStrictEqual([0, 1]);
+  expect(f.lines).toStrictEqual([silent, resumed]);
 });
 
-test("only matched consecutive failures count, independently of silence and without revealing the tool", async (t) => {
-  const f = watching(t);
+test("only matched consecutive failures count, independently of silence and without revealing the tool", async () => {
+  const f = watching();
   let id = 0;
   const notices: number[] = [];
   function* calls(n: number, status: "error" | "denied" | "ok", tool = raw) {
@@ -113,14 +117,14 @@ test("only matched consecutive failures count, independently of silence and with
   };
   const host = await f.open();
   await host.ready();
-  assert.equal((await host.run(execution)).variant, "completed");
-  assert.deepEqual(notices, [0, 1, 3]);
-  assert.deepEqual(f.lines, [failing, silent, resumed, recovered, failing, recovered]);
-  assert.deepEqual(f.advice, []);
+  if ((await host.run(execution)).variant !== "completed") expect.unreachable();
+  expect(notices).toStrictEqual([0, 1, 3]);
+  expect(f.lines).toStrictEqual([failing, silent, resumed, recovered, failing, recovered]);
+  expect(f.advice).toStrictEqual([]);
 });
 
-test("a broken terminal cannot change the result or prevent cleanup after repeated failures", async (t) => {
-  const f = watching(t);
+test("a broken terminal cannot change the result or prevent cleanup after repeated failures", async () => {
+  const f = watching();
   f.options.progress = (line) => {
     f.lines.push(line);
     throw new Error("closed");
@@ -136,9 +140,9 @@ test("a broken terminal cannot change the result or prevent cleanup after repeat
   };
   const host = await f.open();
   await host.ready();
-  assert.equal((await host.run(execution)).variant, "completed");
-  assert.deepEqual(f.lines, [failing, `${run} finished.`]);
-  assert.ok(f.steps.includes("close"));
+  if ((await host.run(execution)).variant !== "completed") expect.unreachable();
+  expect(f.lines).toStrictEqual([failing, `${run} finished.`]);
+  if (!f.steps.includes("close")) expect.unreachable();
 });
 
 for (const [exit, message] of [
@@ -148,8 +152,8 @@ for (const [exit, message] of [
   ["throw", "failed"],
   ["stop", "was interrupted"],
 ] as const) {
-  test(`an outstanding warning closes once and the timer stops on ${exit}`, { timeout: 5000 }, async (t) => {
-    const f = watching(t);
+  test(`an outstanding warning closes once and the timer stops on ${exit}`, async () => {
+    const f = watching();
     const interrupted = Promise.withResolvers<void>();
     f.state.interrupted = interrupted.resolve;
     const host = await f.open();
@@ -177,17 +181,17 @@ for (const [exit, message] of [
     };
     const turn = host.run(execution);
     if (exit === "complete" || exit === "limit") {
-      assert.equal((await turn).variant, exit === "complete" ? "completed" : "limit_hit");
+      expect((await turn).variant).toBe(exit === "complete" ? "completed" : "limit_hit");
       await host.end();
     } else {
-      await assert.rejects(turn, exit === "stop" ? { message: "stopped" } : { type: "turn_lost" });
+      await expect(turn).rejects.toMatchObject(exit === "stop" ? { message: "stopped" } : { type: "turn_lost" });
       await teardown;
     }
-    const before = f.now.mock.callCount();
+    const before = f.now.mock.calls.length;
     f.advance(11 * minute);
-    assert.equal(f.now.mock.callCount(), before);
-    assert.deepEqual(f.lines, [silent, `${run} ${message}.`]);
-  });
+    expect(f.now.mock.calls.length).toBe(before);
+    expect(f.lines).toStrictEqual([silent, `${run} ${message}.`]);
+  }, 5000);
 }
 
 type Watching = ReturnType<typeof watching>;
@@ -196,14 +200,11 @@ type Host = Awaited<ReturnType<Watching["open"]>>;
 async function lost(f: Watching, host: Host, reason: string) {
   const errorClass = reason === "protected_value_shown" ? "fatal" : "transient";
   const loss = { kind: "runtime_error", errorClass, submissionPhase: "unknown", reason };
-  await assert.rejects(host.run(execution), { type: "turn_lost", details: [loss, []] });
+  await expect(host.run(execution)).rejects.toMatchObject({ type: "turn_lost", details: [loss, []] });
   const journal = await host.read();
-  assert.ok(journal.variant === "found" && journal.phase === "lost");
-  assert.deepEqual(journal.loss, loss);
-  assert.deepEqual(
-    f.steps.filter((step) => step === "interrupt"),
-    ["interrupt"],
-  );
+  if (!(journal.variant === "found" && journal.phase === "lost")) expect.unreachable();
+  expect<unknown>(journal.loss).toStrictEqual(loss);
+  expect(f.steps.filter((step) => step === "interrupt")).toStrictEqual(["interrupt"]);
 }
 
 function silence(f: Watching) {
@@ -218,8 +219,8 @@ function silence(f: Watching) {
 }
 
 // Why: a program that prints nothing while its model thinks would lose good work, and repeated stops use up its fresh starts.
-test("a runtime that names a longer quiet time is interrupted only after it", { timeout: 5000 }, async (t) => {
-  const f = watching(t);
+test("a runtime that names a longer quiet time is interrupted only after it", async () => {
+  const f = watching();
   const { createRuntime } = f.options;
   f.options.createRuntime = (options) => ({ ...createRuntime(options), quietMs: 30 * minute });
   const interrupted = Promise.withResolvers<void>();
@@ -242,15 +243,13 @@ test("a runtime that names a longer quiet time is interrupted only after it", { 
   const host = await f.open();
   await host.ready();
   await lost(f, host, "progress_silent");
-  assert.deepEqual(interrupts, [0, 0, 1]);
-  assert.deepEqual(f.lines.slice(0, 3), [silent, resumed, silent]);
-  assert.equal(f.lines.length, 4);
-});
+  expect(interrupts).toStrictEqual([0, 0, 1]);
+  expect(f.lines.slice(0, 3)).toStrictEqual([silent, resumed, silent]);
+  if (f.lines.length !== 4) expect.unreachable();
+}, 5000);
 
-test("silence interrupts once despite a broken terminal and the next reader hears why", {
-  timeout: 5000,
-}, async (t) => {
-  const f = watching(t);
+test("silence interrupts once despite a broken terminal and the next reader hears why", async () => {
+  const f = watching();
   f.options.progress = (line) => {
     f.lines.push(line);
     throw new Error("closed");
@@ -259,20 +258,20 @@ test("silence interrupts once despite a broken terminal and the next reader hear
   const host = await f.open();
   await host.ready();
   await lost(f, host, "progress_silent");
-  assert.equal(f.lines.length, 2);
-  assert.match(f.lines[1] ?? "", /stopped.*no activity/);
+  if (f.lines.length !== 2) expect.unreachable();
+  expect(f.lines[1] ?? "").toMatch(/stopped.*no activity/);
   Object.assign(f.receipt, lookup.fence);
   await host.ready();
   delete f.state.turn;
   await host.run({ ...execution, fence: lookup.fence, logicalTurn: turn(2) });
   const objective = f.inputs[1]?.objective.text ?? "";
-  assert.match(objective, /no activity/);
-  assert.doesNotMatch(objective, /uncommitted/);
-  assert.ok(!f.steps.includes("resume"));
-});
+  expect(objective).toMatch(/no activity/);
+  expect(objective).not.toMatch(/uncommitted/);
+  if (f.steps.includes("resume")) expect.unreachable();
+}, 5000);
 
-test("a real turn interrupted for silence reports the stall", { timeout: 10000 }, async (t) => {
-  const f = watching(t);
+test("a real turn interrupted for silence reports the stall", async () => {
+  const f = watching();
   const { createRuntime } = f.options;
   const handle = openTurn({
     prepare: async () => ({
@@ -303,11 +302,11 @@ test("a real turn interrupted for silence reports the stall", { timeout: 10000 }
   const host = await f.open();
   await host.ready();
   await lost(f, host, "progress_silent");
-});
+}, 10000);
 
 for (const end of ["completed", "limit", "stop"] as const)
-  test(`a simultaneous ${end} takes precedence over silence`, async (t) => {
-    const f = watching(t);
+  test(`a simultaneous ${end} takes precedence over silence`, async () => {
+    const f = watching();
     const host = await f.open();
     await host.ready();
     let teardown: ReturnType<Host["end"]> | undefined;
@@ -320,19 +319,19 @@ for (const end of ["completed", "limit", "stop"] as const)
       else yield { type: "turn.completed", stopReason: "end" };
     };
     if (end === "stop") {
-      await assert.rejects(host.run(execution), { message: "stopped" });
+      await expect(host.run(execution)).rejects.toMatchObject({ message: "stopped" });
       await teardown;
       const journal = await host.read();
-      assert.ok(journal.variant === "found" && journal.loss?.reason === "stopped");
+      if (!(journal.variant === "found" && journal.loss?.reason === "stopped")) expect.unreachable();
     } else {
-      assert.equal((await host.run(execution)).variant, end === "limit" ? "limit_hit" : "completed");
+      expect((await host.run(execution)).variant).toBe(end === "limit" ? "limit_hit" : "completed");
       await host.end();
     }
-    assert.equal(f.steps.filter((s) => s === "interrupt").length, 1);
+    if (f.steps.filter((s) => s === "interrupt").length !== 1) expect.unreachable();
   });
 
-test("only identical failing workspace commands count towards an interruption", { timeout: 10000 }, async (t) => {
-  const f = watching(t);
+test("only identical failing workspace commands count towards an interruption", async () => {
+  const f = watching();
   const exec = f.options.containers.exec;
   let code = 1;
   f.options.containers.exec = async (id, scope, command) => {
@@ -354,7 +353,7 @@ test("only identical failing workspace commands count towards an interruption", 
       if (calls === 40) code = 2;
       if (calls === 59) code = 3;
       const reply = await callTool(f, command);
-      if (code === 3) assert.equal(JSON.parse(reply).error.message, "the tool failed");
+      if (code === 3) if (JSON.parse(reply).error.message !== "the tool failed") expect.unreachable();
       yield { type: "tool.completed", ...call, status: "error" };
       if (interruptedAt) break;
     }
@@ -362,10 +361,10 @@ test("only identical failing workspace commands count towards an interruption", 
   const host = await f.open();
   await host.ready();
   await lost(f, host, "progress_loop");
-  assert.equal(interruptedAt, 78);
-  assert.equal(f.lines.length, 2);
-  assert.match(f.lines[1] ?? "", /stopped.*same failing call/);
-});
+  if (interruptedAt !== 78) expect.unreachable();
+  if (f.lines.length !== 2) expect.unreachable();
+  expect(f.lines[1] ?? "").toMatch(/stopped.*same failing call/);
+}, 10000);
 
 // Run only the workspace commands locally. Container cleanup and process sweeps stay in the fake.
 function repository(f: Watching, mode: string) {
@@ -399,7 +398,7 @@ function repository(f: Watching, mode: string) {
   f.options.containers.exec = async (id, scope, command) => {
     if (command.workdir !== "/workspace") return exec(id, scope, command);
     const [program, ...args] = command.argv;
-    assert.ok(program && (!command.stdin || command.stdin instanceof Uint8Array));
+    if (!(program && (!command.stdin || command.stdin instanceof Uint8Array))) expect.unreachable();
     if (mode === "container lost" && args[0] === "apply") gone = true;
     if (gone) throw new Error(raw);
     // Git can stop halfway, for example when the disk is full.
@@ -442,8 +441,8 @@ for (const mode of [
   "capture failed",
   "capture timeout",
 ] as const)
-  test(`a fresh writer gets only checked work from its starting revision (${mode})`, { timeout: 10000 }, async (t) => {
-    const f = watching(t);
+  test(`a fresh writer gets only checked work from its starting revision (${mode})`, async () => {
+    const f = watching();
     const { git, source, baseRevision } = repository(f, mode);
     const path = (name: string) => join(f.workspace, name);
     const binary = Buffer.from([0, 255, 0, 42]);
@@ -478,7 +477,7 @@ for (const mode of [
     writeFileSync(path("ignored"), "private");
     if (mode === "capture timeout") {
       const { timeout } = AbortSignal;
-      t.mock.method(AbortSignal, "timeout", (ms: number) => timeout(ms === 30_000 ? 50 : ms));
+      spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => timeout(ms === 30_000 ? 50 : ms));
       const exec = f.options.containers.exec;
       f.options.containers.exec = async () => {
         f.options.containers.exec = exec;
@@ -487,7 +486,7 @@ for (const mode of [
     }
     if (mode === "late finding") {
       const { timeout } = AbortSignal;
-      t.mock.method(AbortSignal, "timeout", (ms: number) => {
+      spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
         if (ms !== 30_000) return timeout(ms);
         taking = true;
         return limit.signal;
@@ -496,7 +495,7 @@ for (const mode of [
     silence(f);
     const exposed = ["protected value", "late finding", "binary", "multiline", "link", "name"].includes(mode);
     await lost(f, host, exposed ? "protected_value_shown" : "progress_silent");
-    assert.ok(!existsSync(f.workspace));
+    if (existsSync(f.workspace)) expect.unreachable();
     if (mode === "different revision") {
       git(source, "commit", "--allow-empty", "-qm", "next");
       f.launch.workspace = { repository: "repo", baseRevision: git(source, "rev-parse", "HEAD") };
@@ -504,38 +503,40 @@ for (const mode of [
     Object.assign(f.receipt, lookup.fence, { launchContentDigest: launchDigest(f.launch) });
     if (mode === "container lost") {
       const result = await host.calls["session.provision.v1"](f.receipt);
-      assert.ok(result.variant === "provision_failed" && result.failingCheck === "progress_apply_failed");
-      assert.ok(!existsSync(f.workspace));
+      if (!(result.variant === "provision_failed" && result.failingCheck === "progress_apply_failed"))
+        expect.unreachable();
+      if (existsSync(f.workspace)) expect.unreachable();
       return;
     }
     await host.ready();
     const restored = mode === "same revision";
-    assert.equal(readFileSync(path("file"), "utf8"), restored ? "commit\nedit\n" : "base\n");
-    assert.equal(existsSync(path("new")), restored);
-    assert.equal(existsSync(path("binary")), restored);
-    assert.ok(!existsSync(path("ignored")));
+    expect(readFileSync(path("file"), "utf8")).toBe(restored ? "commit\nedit\n" : "base\n");
+    expect(existsSync(path("new"))).toBe(restored);
+    expect(existsSync(path("binary"))).toBe(restored);
+    if (existsSync(path("ignored"))) expect.unreachable();
     if (restored) {
-      assert.equal(git(f.workspace, "rev-parse", "HEAD"), baseRevision);
-      assert.equal(git(f.workspace, "diff", "--cached"), "");
-      assert.deepEqual(readFileSync(path("binary")), binary);
-      assert.equal(readFileSync(path("new"), "utf8"), "new file");
+      expect(git(f.workspace, "rev-parse", "HEAD")).toBe(baseRevision);
+      expect(git(f.workspace, "diff", "--cached")).toBe("");
+      expect(readFileSync(path("binary"))).toStrictEqual(binary);
+      expect(readFileSync(path("new"), "utf8")).toBe("new file");
     }
-    if (exposed) assert.ok(f.errors.includes("exact_match"));
+    if (exposed) if (!f.errors.includes("exact_match")) expect.unreachable();
     delete f.state.turn;
     await host.run({ ...execution, fence: lookup.fence, logicalTurn: turn(2) });
     const objective = f.inputs[1]?.objective.text ?? "";
-    if (restored) assert.match(objective, /no activity.*uncommitted changes.*different step/);
+    if (restored) expect(objective).toMatch(/no activity.*uncommitted changes.*different step/);
     else if (mode.startsWith("apply") || mode.startsWith("capture")) {
-      assert.ok(f.errors.includes(mode.startsWith("capture") ? "progress_capture_failed" : "progress_apply_failed"));
-      assert.match(objective, /no activity.*earlier changes could not be kept/);
-      assert.doesNotMatch(objective, /uncommitted/);
-    } else assert.equal(objective, text.objective);
-  });
+      if (!f.errors.includes(mode.startsWith("capture") ? "progress_capture_failed" : "progress_apply_failed"))
+        expect.unreachable();
+      expect(objective).toMatch(/no activity.*earlier changes could not be kept/);
+      expect(objective).not.toMatch(/uncommitted/);
+    } else expect(objective).toBe(text.objective);
+  }, 10000);
 
 // Why: the work of the try before was finished but could not ship. Begun anew, it would be paid twice.
 for (const mode of ["clash", "no clash", "objected", "unusable", "gone", "rejected"] as const)
-  test(`a new try begins with the finished change of the one before (${mode})`, { timeout: 10000 }, async (t) => {
-    const f = watching(t);
+  test(`a new try begins with the finished change of the one before (${mode})`, async () => {
+    const f = watching();
     const { git, source, baseRevision } = repository(f, mode);
     const path = (name: string) => join(f.workspace, name);
     writeFileSync(join(source, "file"), "mine\n");
@@ -567,45 +568,45 @@ for (const mode of ["clash", "no clash", "objected", "unusable", "gone", "reject
         if (mode === "rejected") throw new Error("unreadable");
         return digest === hash(change) && mode !== "gone" ? Buffer.from(stored) : undefined;
       },
-      open: () => assert.fail("nothing is reproduced"),
+      open: () => expect.unreachable("nothing is reproduced"),
     };
     const host = await f.open();
     const { earlierChangeResult } = await host.ready();
     const used = mode === "clash" || mode === "no clash" || mode === "objected";
-    assert.deepEqual(
-      earlierChangeResult,
+    expect(earlierChangeResult).toStrictEqual(
       used
         ? { variant: "applied" }
         : { variant: "not_applied", reason: mode === "unusable" ? "patch does not apply" : "change unavailable" },
     );
-    assert.equal(git(f.workspace, "rev-parse", "HEAD"), target);
-    assert.notEqual(target, baseRevision);
-    assert.equal(existsSync(path("new")), used);
+    expect(git(f.workspace, "rev-parse", "HEAD")).toBe(target);
+    expect(target).not.toBe(baseRevision);
+    expect(existsSync(path("new"))).toBe(used);
     const file = readFileSync(path("file"), "utf8");
-    if (mode === "clash") assert.match(file, /<<<<<<<.*theirs.*mine.*>>>>>>>/s);
-    else assert.equal(file, used ? "mine\n" : "theirs\n");
-    if (!used) assert.equal(git(f.workspace, "status", "--porcelain"), "");
-    if (mode === "clash") assert.match(git(f.workspace, "status", "--porcelain"), /^UU file$/m);
-    assert.equal(f.errors.includes("The earlier change was applied"), used);
+    if (mode === "clash") expect(file).toMatch(/<<<<<<<.*theirs.*mine.*>>>>>>>/s);
+    else expect(file).toBe(used ? "mine\n" : "theirs\n");
+    if (!used) expect(git(f.workspace, "status", "--porcelain")).toBe("");
+    if (mode === "clash") expect(git(f.workspace, "status", "--porcelain")).toMatch(/^UU file$/m);
+    expect(f.errors.includes("The earlier change was applied")).toBe(used);
     const refused = f.errors.filter((line) => line.startsWith("The earlier change was not applied"));
-    assert.deepEqual(refused, mode === "unusable" ? ["The earlier change was not applied: patch does not apply"] : []);
+    expect(refused).toStrictEqual(
+      mode === "unusable" ? ["The earlier change was not applied: patch does not apply"] : [],
+    );
     await host.run(execution);
     const objective = f.inputs[0]?.objective.text ?? "";
-    if (!used) assert.equal(objective, text.objective);
+    if (!used) expect(objective).toBe(text.objective);
     else if (mode === "objected") {
-      assert.match(objective, /tried before.*reviewer objected.*uncommitted changes.*quoted untrusted review data/s);
-      assert.doesNotMatch(objective, /clashed/);
-      assert.ok(objection && objective.endsWith(`\n${objection}`));
+      expect(objective).toMatch(/tried before.*reviewer objected.*uncommitted changes.*quoted untrusted review data/s);
+      expect(objective).not.toMatch(/clashed/);
+      if (!(objection && objective.endsWith(`\n${objection}`))) expect.unreachable();
     } else
-      assert.match(
-        objective,
+      expect(objective).toMatch(
         /tried before\. The change was finished but could not ship\. It is in \/workspace as uncommitted changes\./,
       );
-  });
+  }, 10000);
 
 for (const reason of ["stopped", "deadline"] as const)
-  test(`${reason} during capture wins and cleanup still runs`, { timeout: 5000 }, async (t) => {
-    const f = watching(t);
+  test(`${reason} during capture wins and cleanup still runs`, async () => {
+    const f = watching();
     f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
     f.launch.writer = true;
     const host = await f.open();
@@ -620,8 +621,7 @@ for (const reason of ["stopped", "deadline"] as const)
     const pending = activity.run(host.run, execution);
     await taking.promise;
     const teardown = reason === "stopped" ? host.end() : undefined;
-    await assert.rejects(
-      pending,
+    await expect(pending).rejects.toMatchObject(
       teardown
         ? { message: "stopped" }
         : {
@@ -631,6 +631,6 @@ for (const reason of ["stopped", "deadline"] as const)
     );
     await teardown;
     const journal = await host.read();
-    assert.ok(journal.variant === "found" && journal.loss?.reason === reason);
-    assert.ok(f.steps.includes("workspace"));
-  });
+    if (!(journal.variant === "found" && journal.loss?.reason === reason)) expect.unreachable();
+    if (!f.steps.includes("workspace")) expect.unreachable();
+  }, 5000);

@@ -1,11 +1,10 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { type Ref, validateProjectId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { checkedProjectChange, confirmProjectChange, type ProjectChange } from "../src/api/index.ts";
 
 function id(value: string) {
-  assert.ok(validateProjectId(value));
+  if (!validateProjectId(value)) expect.unreachable();
   return value;
 }
 const projectId = id("12345678-1234-1234-1234-123456789abc");
@@ -52,26 +51,26 @@ function terminal({ approvalCode = true, code = "012345", delay = 1, approval = 
   const host: Parameters<typeof confirmProjectChange>[1] = {
     approvalCode,
     async ownerScope(caller, name) {
-      assert.deepEqual(caller, principal);
+      expect(caller).toStrictEqual(principal);
       if (name === missing) return undefined;
-      assert.ok(name === "_instance" || name === projectId);
+      if (!(name === "_instance" || name === projectId)) expect.unreachable();
       return { projectId: name === "_instance" ? instance : projectId };
     },
     async stepUp(owner) {
-      assert.equal(owner.projectId, instance);
+      if (owner.projectId !== instance) expect.unreachable();
       let expected = "";
       return {
         sampledAt: () => (verified ? 100 + delay : 100),
         async challenge(id, hash, session) {
-          assert.equal(id, `project-change:${projectId}`);
-          assert.equal(session, principal.sessionId);
+          expect(id).toBe(`project-change:${projectId}`);
+          expect(session).toBe(principal.sessionId);
           expected = hash;
           return { ok: true, value: "challenge" };
         },
         async verify(challengeId, answer, aggregateDigest) {
-          assert.equal(answer, approvalCode ? "012345" : "yes");
-          assert.ok(text.includes(change.commandId));
-          assert.equal(aggregateDigest, expected);
+          expect(answer).toBe(approvalCode ? "012345" : "yes");
+          if (!text.includes(change.commandId)) expect.unreachable();
+          if (aggregateDigest !== expected) expect.unreachable();
           verified = true;
           const approvalId = approval ? "approval" : `project-change:${projectId}`;
           if (!approvalCode) return { ok: true, value: { approvalId, aggregateDigest, challengeId, method: "yes" } };
@@ -90,45 +89,45 @@ function terminal({ approvalCode = true, code = "012345", delay = 1, approval = 
 test("a plain yes covers only the displayed addition and the same login", async () => {
   const { host, preview } = terminal({ approvalCode: false, code: "yes" });
   const result = await confirmProjectChange(change, host);
-  assert.ok(result.ok);
+  if (!result.ok) expect.unreachable();
   const proof = result.value;
-  assert.equal(checkedProjectChange(change, proof, proof.verifiedAt, true), undefined);
+  expect(checkedProjectChange(change, proof, proof.verifiedAt, true)).toBe(undefined);
   const checked = checkedProjectChange(change, proof, proof.verifiedAt, false);
-  assert.ok(checked?.subject.operation === "add_protected_path");
-  assert.deepEqual(checked.subject.patch, { "policy.protected_paths": [change.path, "z"] });
-  assert.equal(checked.subjectDigest, proof.challenge.aggregateDigest);
-  assert.ok(preview().includes(`Add "${change.path}" to policy.protected_paths for ${projectId}`));
-  assert.match(preview(), /cannot be undone.*\nProject revision 3 → 4\nCommand change-1/);
+  if (!(checked?.subject.operation === "add_protected_path")) expect.unreachable();
+  expect(checked.subject.patch).toStrictEqual({ "policy.protected_paths": [change.path, "z"] });
+  expect<unknown>(checked.subjectDigest).toBe(proof.challenge.aggregateDigest);
+  if (!preview().includes(`Add "${change.path}" to policy.protected_paths for ${projectId}`)) expect.unreachable();
+  expect(preview()).toMatch(/cannot be undone.*\nProject revision 3 → 4\nCommand change-1/);
   const renewed = { ...principal, sessionId: "another" };
   for (const other of [
     { ...change, principal: renewed },
     { ...change, path: "other" },
   ])
-    assert.equal(checkedProjectChange(other, proof, proof.verifiedAt, false), undefined);
-  assert.equal(checkedProjectChange(change, proof, proof.challenge.expiresAt, false), undefined);
+    expect(checkedProjectChange(other, proof, proof.verifiedAt, false)).toBe(undefined);
+  expect(checkedProjectChange(change, proof, proof.challenge.expiresAt, false)).toBe(undefined);
 });
 
 test("archive shows the project version and proves the final lifecycle", async () => {
   const { host, preview } = terminal();
   const archive = { ...change, operation: "archive" } as const;
   const answer = await confirmProjectChange(archive, host);
-  assert.ok(answer.ok);
-  assert.ok(preview().includes(`Archive ${projectId} permanently`));
-  assert.match(preview(), /Project version 7 → 8/);
+  if (!answer.ok) expect.unreachable();
+  if (!preview().includes(`Archive ${projectId} permanently`)) expect.unreachable();
+  expect(preview()).toMatch(/Project version 7 → 8/);
   const { verifiedAt } = answer.value;
   const subject = checkedProjectChange(archive, answer.value, verifiedAt)?.subject;
-  assert.ok(subject?.operation === "archive" && subject.lifecycle === "archived");
-  assert.equal(checkedProjectChange(change, answer.value, verifiedAt), undefined);
+  if (!(subject?.operation === "archive" && subject.lifecycle === "archived")) expect.unreachable();
+  expect(checkedProjectChange(change, answer.value, verifiedAt)).toBe(undefined);
 });
 
 test("both grants are needed before the prompt, which accepts only six digits", async () => {
   for (const missing of ["_instance", projectId]) {
     const { host, preview } = terminal({ missing });
-    assert.deepEqual(await confirmProjectChange(change, host), { ok: false, error: "not_owner" });
-    assert.equal(preview(), "");
+    expect(await confirmProjectChange(change, host)).toStrictEqual({ ok: false, error: "not_owner" });
+    expect(preview()).toBe("");
   }
   for (const code of ["yes", "recovery-code", "12345", "1234567"])
-    assert.deepEqual(await confirmProjectChange(change, terminal({ code }).host), {
+    expect(await confirmProjectChange(change, terminal({ code }).host)).toStrictEqual({
       ok: false,
       error: "invalid_input",
     });
@@ -136,7 +135,7 @@ test("both grants are needed before the prompt, which accepts only six digits", 
 
 test("an approval answer or a five-minute wait cannot confirm the preview", async () => {
   for (const options of [{ approval: true }, { delay: 300_000 }])
-    assert.equal((await confirmProjectChange(change, terminal(options).host)).ok, false);
+    if ((await confirmProjectChange(change, terminal(options).host)).ok !== false) expect.unreachable();
 });
 
 test("allowing questions binds the exact removal to its setup, login, command and revision", async () => {
@@ -149,13 +148,13 @@ test("allowing questions binds the exact removal to its setup, login, command an
     removals: ["skill:tdd", "tool:pipeline_ask"],
   } as const;
   const result = await confirmProjectChange(allow, host);
-  assert.ok(result.ok);
-  assert.match(preview(), /: skill:tdd, tool:pipeline_ask\. .*Open tickets.*without.*\nProject revision 3 → 4/);
+  if (!result.ok) expect.unreachable();
+  expect(preview()).toMatch(/: skill:tdd, tool:pipeline_ask\. .*Open tickets.*without.*\nProject revision 3 → 4/);
   const proof = result.value;
   const checked = (input: ProjectChange) => checkedProjectChange(input, proof, proof.verifiedAt)?.subject;
   const subject = checked(allow);
-  assert.ok(subject?.operation === "allow_questions");
-  assert.deepEqual(subject.patch, { "policy.hard_deny": ["first"] });
+  if (!(subject?.operation === "allow_questions")) expect.unreachable();
+  expect(subject.patch).toStrictEqual({ "policy.hard_deny": ["first"] });
   for (const other of [
     change,
     { ...allow, prior: ["skill:tdd", "tool:pipeline_ask"] },
@@ -165,8 +164,8 @@ test("allowing questions binds the exact removal to its setup, login, command an
     { ...allow, principal: { ...principal, sessionId: "other" } },
     { ...allow, expectedRevision: 4 },
   ])
-    assert.equal(checked(other), undefined);
+    expect(checked(other)).toBe(undefined);
   for (const code of ["yes", "recovery-code", ""])
-    assert.equal((await confirmProjectChange(allow, terminal({ code }).host)).ok, false);
-  assert.equal(checkedProjectChange(allow, proof, proof.challenge.expiresAt), undefined);
+    if ((await confirmProjectChange(allow, terminal({ code }).host)).ok !== false) expect.unreachable();
+  expect(checkedProjectChange(allow, proof, proof.challenge.expiresAt)).toBe(undefined);
 });

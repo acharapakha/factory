@@ -1,14 +1,13 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-test("the project lookup script emits only yes, no and refusal codes", (t) => {
+test("the project lookup script emits only yes, no and refusal codes", () => {
   const plugin = mkdtempSync(join(tmpdir(), "find-project-plugin-"));
-  t.after(() => rmSync(plugin, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(plugin, { recursive: true, force: true }));
   mkdirSync(join(plugin, ".claude-plugin"));
   writeFileSync(join(plugin, ".claude-plugin/plugin.json"), JSON.stringify({ name: "test" }));
   writeFileSync(
@@ -36,6 +35,8 @@ test("the project lookup script emits only yes, no and refusal codes", (t) => {
       ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, script, repo, "docs", "claude", plugin],
       { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
     );
-  assert.equal(invoke("example/docs"), "yes\nyes\n");
-  assert.throws(() => invoke("example/missing"), { status: 1, stdout: "no repository_not_found\nyes\n", stderr: "" });
+  expect(invoke("example/docs")).toBe("yes\nyes\n");
+  expect(() => invoke("example/missing")).toThrow(
+    expect.objectContaining({ status: 1, stdout: "no repository_not_found\nyes\n", stderr: "" }),
+  );
 });

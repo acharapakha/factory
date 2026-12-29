@@ -1,9 +1,8 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import { acceptOwn, addOwn, findOwnConnector } from "@acharapakha/factory-platform/own";
 
 const cwd = new URL("../", import.meta.url);
@@ -15,7 +14,7 @@ function run(args: string[], env: NodeJS.ProcessEnv) {
     encoding: "utf8",
     timeout: 15_000,
   });
-  assert.ifError(result.error);
+  expect(result.error).toBeFalsy();
   return result;
 }
 
@@ -31,8 +30,8 @@ async function install(root: string, name: string, code: string, accepted = true
   });
   if (accepted) {
     const found = await findOwnConnector(root, name);
-    assert.ok(found);
-    assert.ok(await acceptOwn(root, name, found.digest));
+    if (!found) expect.unreachable();
+    if (!(await acceptOwn(root, name, found.digest))) expect.unreachable();
   }
 }
 
@@ -52,9 +51,9 @@ export const connector = {
 };
 `;
 
-test("the API loads accepted trackers in order and uses the same list for checking a project", async (t) => {
+test("the API loads accepted trackers in order and uses the same list for checking a project", async () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "api-own-tracker-")));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
   const root = join(home, "own");
   const marker = join(home, "unexpected-import");
   const touched = `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "loaded");`;
@@ -86,13 +85,13 @@ test("the API loads accepted trackers in order and uses the same list for checki
       { ...env, FACTORY_OWN_ROOT: root, FACTORY_API_PORT: "0" },
     );
   const { status, stderr } = start(root);
-  assert.equal(status, 0, stderr);
-  assert.ok(stderr.includes(waiting));
+  expect(status, stderr).toBe(0);
+  if (!stderr.includes(waiting)) expect.unreachable();
   for (const name of ["connector-a-broken", "connector-mismatch", "connector-linear"])
-    assert.equal(stderr.split("\n").filter((line) => line.includes(name)).length, 1, stderr);
-  assert.match(stderr, /^Own connector connector-oversized could not be loaded\.$/m);
-  assert.doesNotMatch(stderr, /private diagnostic/);
-  assert.throws(() => readFileSync(marker), { code: "ENOENT" });
+    expect(stderr.split("\n").filter((line) => line.includes(name)).length, stderr).toBe(1);
+  expect(stderr).toMatch(/^Own connector connector-oversized could not be loaded\.$/m);
+  expect(stderr).not.toMatch(/private diagnostic/);
+  expect(() => readFileSync(marker)).toThrow(expect.objectContaining({ code: "ENOENT" }));
 
   const text = readFileSync(new URL("../../../deploy/local/project.example.yaml", import.meta.url), "utf8")
     .replace("<uuid>", crypto.randomUUID())
@@ -103,25 +102,25 @@ test("the API loads accepted trackers in order and uses the same list for checki
     return run(["src/main.ts", "project", "check", file], env);
   };
   const accepted = check("connector-jira");
-  assert.equal(accepted.status, 0, accepted.stderr);
-  assert.equal(accepted.stdout.trim(), "The project file is well formed.");
+  expect(accepted.status, accepted.stderr).toBe(0);
+  expect(accepted.stdout.trim()).toBe("The project file is well formed.");
   const builtIn = check("connector-linear");
-  assert.equal(builtIn.status, 0, builtIn.stderr);
+  expect(builtIn.status, builtIn.stderr).toBe(0);
   const oversized = check("connector-oversized");
-  assert.equal(oversized.status, 1);
-  assert.equal(oversized.stderr.trim(), "Own connector connector-oversized could not be loaded.");
+  if (oversized.status !== 1) expect.unreachable();
+  expect(oversized.stderr.trim()).toBe("Own connector connector-oversized could not be loaded.");
   const refused = check("connector-waiting");
-  assert.equal(refused.status, 1);
-  assert.equal(refused.stderr.trim(), waiting);
+  if (refused.status !== 1) expect.unreachable();
+  expect(refused.stderr.trim()).toBe(waiting);
 
   const unreadable = start(file);
-  assert.equal(unreadable.status, 0, unreadable.stderr);
-  assert.match(unreadable.stderr, /^The own connectors folder could not be read\.$/m);
+  expect(unreadable.status, unreadable.stderr).toBe(0);
+  expect(unreadable.stderr).toMatch(/^The own connectors folder could not be read\.$/m);
 });
 
-test("an own tracker reads only its own login, including one stored after startup", async (t) => {
+test("an own tracker reads only its own login, including one stored after startup", async () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "api-own-login-")));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
   const root = join(home, "own");
   await install(root, "connector-jira", connector("connector-jira"));
   const secrets = join(home, "own-logins");
@@ -162,5 +161,5 @@ test("an own tracker reads only its own login, including one stored after startu
     ],
     { FACTORY_OWN_ROOT: root, FACTORY_OWN_SECRETS_ROOT: secrets },
   );
-  assert.equal(status, 0, stderr);
+  expect(status, stderr).toBe(0);
 });

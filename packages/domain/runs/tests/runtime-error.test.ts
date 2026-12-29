@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import {
   classifyRuntimeError,
   type RuntimeErrorReport,
@@ -27,13 +26,13 @@ test("submission phase selects presenting vs executing loss events that turnExec
     kind: "process_killed",
     submissionPhase: "before_input",
   });
-  assert.deepEqual(beforeCrash, {
+  expect(beforeCrash).toStrictEqual({
     errorClass: "transient",
     inputPossiblySent: false,
     retryable: true,
     turnEvents: ["crash_before_input"],
   });
-  assert.deepEqual(reduceLoss({ kind: "process_killed", submissionPhase: "before_input" }), {
+  expect(reduceLoss({ kind: "process_killed", submissionPhase: "before_input" })).toStrictEqual({
     tag: "recovering_handoff",
     turn: T1,
     fence: F1,
@@ -44,7 +43,7 @@ test("submission phase selects presenting vs executing loss events that turnExec
     kind: "protocol_mismatch",
     submissionPhase: "before_input",
   });
-  assert.deepEqual(beforeIncompatible, {
+  expect(beforeIncompatible).toStrictEqual({
     errorClass: "adapter_incompatible",
     inputPossiblySent: false,
     retryable: false,
@@ -52,7 +51,7 @@ test("submission phase selects presenting vs executing loss events that turnExec
     failoverCause: "adapter_incompatible",
     healthEvent: "cli_changed_self_test_failed",
   });
-  assert.deepEqual(reduceLoss({ kind: "protocol_mismatch", submissionPhase: "before_input" }), {
+  expect(reduceLoss({ kind: "protocol_mismatch", submissionPhase: "before_input" })).toStrictEqual({
     tag: "recovering_handoff",
     turn: T1,
     fence: F1,
@@ -63,13 +62,13 @@ test("submission phase selects presenting vs executing loss events that turnExec
     kind: "process_killed",
     submissionPhase: "submitted",
   });
-  assert.deepEqual(killedMidTurn, {
+  expect(killedMidTurn).toStrictEqual({
     errorClass: "transient",
     inputPossiblySent: true,
     retryable: false,
     turnEvents: ["adapter_turn_started", "process_killed"],
   });
-  assert.deepEqual(reduceLoss({ kind: "process_killed", submissionPhase: "submitted" }), {
+  expect(reduceLoss({ kind: "process_killed", submissionPhase: "submitted" })).toStrictEqual({
     tag: "recovering_handoff",
     turn: T1,
     fence: F1,
@@ -83,17 +82,13 @@ test("timeouts and heartbeat losses are always treated as possibly submitted and
   for (const kind of ["timeout", "heartbeat_lost"] as const) {
     for (const submissionPhase of ["before_input", "unknown", "submitted"] as const) {
       const mapped = classifyRuntimeError({ kind, submissionPhase });
-      assert.deepEqual(
-        mapped,
-        {
-          errorClass: "transient",
-          inputPossiblySent: true,
-          retryable: false,
-          turnEvents: ["adapter_turn_started", "heartbeat_lost"],
-        },
-        `${kind} × ${submissionPhase}`,
-      );
-      assert.deepEqual(reduceLoss({ kind, submissionPhase }), {
+      expect(mapped, `${kind} × ${submissionPhase}`).toStrictEqual({
+        errorClass: "transient",
+        inputPossiblySent: true,
+        retryable: false,
+        turnEvents: ["adapter_turn_started", "heartbeat_lost"],
+      });
+      expect(reduceLoss({ kind, submissionPhase })).toStrictEqual({
         tag: "recovering_handoff",
         turn: T1,
         fence: F1,
@@ -118,11 +113,10 @@ test("errors after input may have been sent never report retryable", () => {
           ...(submissionPhase !== undefined ? { submissionPhase } : {}),
         });
         if (mapped.inputPossiblySent) {
-          assert.equal(
+          expect(
             mapped.retryable,
-            false,
             `${kind}/${String(errorClass)}/${String(submissionPhase)} cannot be retryable when inputPossiblySent`,
-          );
+          ).toBe(false);
         }
       }
     }
@@ -133,16 +127,16 @@ test("errors after input may have been sent never report retryable", () => {
 // and missing or unrecognised error fields fail closed as non-retryable fatal errors with inputPossiblySent true.
 test("auth, adapter_incompatible, fatal and malformed reports are non-retryable and fail closed", () => {
   const auth = classifyRuntimeError({ kind: "runtime_error", errorClass: "auth", submissionPhase: "submitted" });
-  assert.equal(auth.retryable, false);
-  assert.equal(auth.errorClass, "auth");
-  assert.deepEqual(auth.turnEvents, ["adapter_turn_started", "adapter_error"]);
+  expect(auth.retryable).toBe(false);
+  expect(auth.errorClass).toBe("auth");
+  expect(auth.turnEvents).toStrictEqual(["adapter_turn_started", "adapter_error"]);
 
   const incompatibleMidTurn = classifyRuntimeError({
     kind: "runtime_error",
     errorClass: "adapter_incompatible",
     submissionPhase: "submitted",
   });
-  assert.deepEqual(incompatibleMidTurn, {
+  expect(incompatibleMidTurn).toStrictEqual({
     errorClass: "adapter_incompatible",
     inputPossiblySent: true,
     retryable: false,
@@ -152,7 +146,7 @@ test("auth, adapter_incompatible, fatal and malformed reports are non-retryable 
   });
 
   const fatalMissingPhase = classifyRuntimeError({ kind: "runtime_error", errorClass: "fatal" });
-  assert.deepEqual(fatalMissingPhase, {
+  expect(fatalMissingPhase).toStrictEqual({
     errorClass: "fatal",
     inputPossiblySent: true,
     retryable: false,
@@ -161,7 +155,7 @@ test("auth, adapter_incompatible, fatal and malformed reports are non-retryable 
 
   // Missing errorClass on runtime_error fails closed as fatal + inputPossiblySent.
   const missingClass = classifyRuntimeError({ kind: "runtime_error", submissionPhase: "before_input" });
-  assert.deepEqual(missingClass, {
+  expect(missingClass).toStrictEqual({
     errorClass: "fatal",
     inputPossiblySent: true,
     retryable: false,

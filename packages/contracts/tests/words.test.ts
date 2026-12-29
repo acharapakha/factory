@@ -1,12 +1,10 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import instanceApi from "../documents/openapi.instance.v1.json" with { type: "json" };
 import { changeText, deliveryLine, failureText, projectLook, projectText } from "../src/words/index.ts";
 
 // Why: the reason comes from a tracker as open text, and names like these exist on every plain object.
 test("an unknown reason is shown as it is, also one that every object knows", () => {
-  for (const reason of ["constructor", "toString", "brand_new"])
-    assert.equal(failureText(reason), `Reason: ${reason}.`);
+  for (const reason of ["constructor", "toString", "brand_new"]) expect(failureText(reason)).toBe(`Reason: ${reason}.`);
 });
 
 // Why: a browser has no Buffer, and its latin1 decoder would turn 0x80 to 0x9f into other signs.
@@ -19,7 +17,7 @@ test("bytes that are no UTF-8 are written out without Node", () => {
   } finally {
     globalThis.Buffer = Buffer;
   }
-  assert.deepEqual(lines, ["!+A\\\\\\x{80}\\x{9f}\\x{ff}"]);
+  expect(lines).toStrictEqual(["!+A\\\\\\x{80}\\x{9f}\\x{ff}"]);
 });
 
 // Why: the lists of states and codes are open, so the compiler no longer says that one lacks its sentence.
@@ -34,27 +32,22 @@ test("each known state and refusal of a project has a sentence of its own, also 
     const said = states["x-extensible-enum"].map((state) => projectText({ ...row, state }));
     const refused = codes["x-extensible-enum"].map(refusal);
     const all = [...said, projectText({ ...row, state: "added" }), ...refused, refusal("added")];
-    assert.equal(new Set(all).size, all.length);
+    expect(new Set(all).size).toBe(all.length);
     // As long as the request isn't over, nobody has refused it.
     const going = projectText({ ...row, state: "setting_up", problem: { step: "checking", code: "added" } });
-    assert.match(going, /reports a problem that this app doesn't know/);
-    assert.deepEqual(
-      all.filter((text) => text.includes("undefined")),
-      [],
-    );
+    expect(going).toMatch(/reports a problem that this app doesn't know/);
+    expect(all.filter((text) => text.includes("undefined"))).toStrictEqual([]);
   }
-  assert.equal(new Set([...states["x-extensible-enum"], "added"].map(projectLook)).size, 9);
+  expect(new Set([...states["x-extensible-enum"], "added"].map(projectLook)).size).toBe(9);
 });
 
 // No eligible change yet is different from knowing that nothing is ready.
 test("delivery words distinguish an undecided order from one with nothing ready", () => {
   const holder = { variant: "none" } as const;
-  assert.equal(
-    deliveryLine({ holder, next: { variant: "undecided" } }),
+  expect(deliveryLine({ holder, next: { variant: "undecided" } })).toBe(
     "No change holds the delivery turn. The order is undecided.",
   );
-  assert.equal(
-    deliveryLine({ holder, next: { variant: "ordered", itemIds: [] } }),
+  expect(deliveryLine({ holder, next: { variant: "ordered", itemIds: [] } })).toBe(
     "No change holds the delivery turn. No change is waiting that could take it now.",
   );
 });

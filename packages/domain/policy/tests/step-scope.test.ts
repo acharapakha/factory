@@ -1,7 +1,6 @@
 // matchStepScope through the package entry: an approval authorizes only the one entry that is exactly the
 // proposed step, and only while that entry has an invocation left under this approval.
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { approvalValid, type InvocationRow, matchStepScope, type StepFacts } from "../src/index.ts";
 import {
   approvalScope,
@@ -25,7 +24,7 @@ test("each step matches only its own entry; any other step, target or digest is 
     [OPEN_PR, OPEN_PR_ENTRY],
     [MERGE, MERGE_ENTRY],
   ] as const) {
-    assert.deepEqual(matchStepScope(scope, step, []), { ok: true, value: entry }, step.stepId);
+    expect(matchStepScope(scope, step, []), step.stepId).toStrictEqual({ ok: true, value: entry });
   }
   const mismatches: readonly StepFacts[] = [
     { ...PUSH, stepId: "merge" },
@@ -40,7 +39,7 @@ test("each step matches only its own entry; any other step, target or digest is 
     { ...OPEN_PR, targetRef: { ...OPEN_PR.targetRef, revision: "rev-1" } },
   ];
   for (const step of mismatches) {
-    assert.deepEqual(matchStepScope(scope, step, []), { ok: false, error: "scope_mismatch" }, JSON.stringify(step));
+    expect(matchStepScope(scope, step, []), JSON.stringify(step)).toStrictEqual({ ok: false, error: "scope_mismatch" });
   }
 });
 
@@ -56,10 +55,8 @@ test("an entry with a reserved or consumed row under this approval is at its lim
     [[row("apr-1", OPEN_PR_ENTRY, "consumed")], true],
   ];
   for (const [rows, free] of cases) {
-    assert.deepEqual(
-      matchStepScope(scope, PUSH, rows),
+    expect(matchStepScope(scope, PUSH, rows), JSON.stringify(rows)).toStrictEqual(
       free ? { ok: true, value: PUSH_ENTRY } : { ok: false, error: "at_limit" },
-      JSON.stringify(rows),
     );
   }
 });
@@ -90,26 +87,25 @@ test("matching never widens: wildcards, prefixes, case, normalization and traver
     [approvalScope({ steps: [] }), PUSH],
   ];
   for (const [s, step] of cases) {
-    assert.deepEqual(
-      matchStepScope(s, step, []),
-      { ok: false, error: "scope_mismatch" },
-      JSON.stringify(step.targetRef),
-    );
+    expect(matchStepScope(s, step, []), JSON.stringify(step.targetRef)).toStrictEqual({
+      ok: false,
+      error: "scope_mismatch",
+    });
   }
 });
 
 // Why: if two entries were ever the same step, picking one would be arbitrary; fail closed instead.
 test("two entries for the same step are a mismatch, not a choice", () => {
   const twice = approvalScope({ steps: [PUSH_ENTRY, { ...PUSH_ENTRY, stepScopeDigest: other }] });
-  assert.deepEqual(matchStepScope(twice, PUSH, []), { ok: false, error: "scope_mismatch" });
+  expect(matchStepScope(twice, PUSH, [])).toStrictEqual({ ok: false, error: "scope_mismatch" });
 });
 
 // Why: the final check's approvalValid needs an approved approval, a matching entry and a free invocation;
 // each failing alone must make it false.
 test("approvalValid holds only for an approved approval with a free matching entry", () => {
-  assert.equal(approvalValid({ tag: "approved", scope }, PUSH, []), true);
-  assert.equal(approvalValid({ tag: "pending", scope }, PUSH, []), false);
-  assert.equal(approvalValid({ tag: "voided", scope, cause: "revoked" }, PUSH, []), false);
-  assert.equal(approvalValid({ tag: "approved", scope }, { ...PUSH, finalRepresentationDigest: other }, []), false);
-  assert.equal(approvalValid({ tag: "approved", scope }, PUSH, [row("apr-1", PUSH_ENTRY, "consumed")]), false);
+  expect(approvalValid({ tag: "approved", scope }, PUSH, [])).toBe(true);
+  expect(approvalValid({ tag: "pending", scope }, PUSH, [])).toBe(false);
+  expect(approvalValid({ tag: "voided", scope, cause: "revoked" }, PUSH, [])).toBe(false);
+  expect(approvalValid({ tag: "approved", scope }, { ...PUSH, finalRepresentationDigest: other }, [])).toBe(false);
+  expect(approvalValid({ tag: "approved", scope }, PUSH, [row("apr-1", PUSH_ENTRY, "consumed")])).toBe(false);
 });

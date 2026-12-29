@@ -1,7 +1,7 @@
 // Black-box tests of `boundaries new`, run as a developer runs it: a process over a
 // copy of the clean fixture tree, judged by what `boundaries check` then says.
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
@@ -16,7 +16,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import { parse } from "yaml";
 import { linkWorkspace } from "../src/index.ts";
 import { writeFixtureCatalogue } from "./catalogue.ts";
@@ -67,8 +66,8 @@ test("a scaffolded unit of every kind passes every check untouched", () => {
     writeFileSync(join(dir, "packages/tooling/boundaries/CHARTER.md"), own + text.slice(text.indexOf("\n---\n") + 5));
     for (const unit of UNITS) {
       const run = boundaries("new", ...unit.args, "--purpose", "A test unit.", "--root", dir);
-      assert.equal(run.status, 0, `${unit.args.join(" ")}: ${run.stderr}`);
-      assert.match(run.stdout, new RegExp(`^created ${unit.dir}$`, "m"));
+      expect(run.status, `${unit.args.join(" ")}: ${run.stderr}`).toBe(0);
+      expect(run.stdout).toMatch(new RegExp(`^created ${unit.dir}$`, "m"));
       const config = join(dir, unit.dir, "tsconfig.json");
       if (existsSync(config)) JSON.parse(readFileSync(config, "utf8"));
     }
@@ -76,8 +75,8 @@ test("a scaffolded unit of every kind passes every check untouched", () => {
     // As pnpm install would after adding units: a workflow zone's SDK dependency resolves.
     linkWorkspace(dir);
     const check = boundaries("check", "--root", dir);
-    assert.match(check.stdout, /^boundaries passed: C1 passed \(\d+ units\)(, C\d+ passed \(\d+ units\))+$/m);
-    assert.equal(check.status, 0);
+    expect(check.stdout).toMatch(/^boundaries passed: C1 passed \(\d+ units\)(, C\d+ passed \(\d+ units\))+$/m);
+    expect(check.status).toBe(0);
   });
 });
 
@@ -91,15 +90,15 @@ test("a unit of a kind with a shared package becomes a folder there", () => {
       ["platform", "bus", "packages/platform/bus"],
     ] as const) {
       const run = boundaries("new", kind, name, "--purpose", "A test unit.", "--root", dir);
-      assert.equal(run.status, 0, run.stderr);
-      assert.match(run.stdout, new RegExp(`^created ${folder}$`, "m"));
-      assert.ok(!existsSync(join(dir, folder, "package.json")));
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stdout).toMatch(new RegExp(`^created ${folder}$`, "m"));
+      expect(!existsSync(join(dir, folder, "package.json"))).toBeTruthy();
     }
     const features: unknown = JSON.parse(readFileSync(join(dir, "packages/features/package.json"), "utf8"));
-    assert.equal(Reflect.get(Reflect.get(Object(features), "exports"), "./intake/api"), "./intake/src/api/index.ts");
+    expect(Reflect.get(Reflect.get(Object(features), "exports"), "./intake/api")).toBe("./intake/src/api/index.ts");
     linkWorkspace(dir);
     const check = boundaries("check", "--root", dir);
-    assert.equal(check.status, 0, check.stdout);
+    expect(check.status, check.stdout).toBe(0);
   });
 });
 
@@ -109,7 +108,7 @@ test("the same command scaffolds the same files", () => {
     let files = new Map<string, string>();
     withClean((dir) => {
       const run = boundaries("new", "feature", "intake", "--purpose", "A test unit.", "--root", dir);
-      assert.equal(run.status, 0, run.stderr);
+      expect(run.status, run.stderr).toBe(0);
       const base = join(dir, "packages/features/intake");
       files = new Map(
         readdirSync(base, { recursive: true, encoding: "utf8" })
@@ -121,8 +120,8 @@ test("the same command scaffolds the same files", () => {
     return files;
   };
   const first = snapshot();
-  assert.ok(first.size >= 6, `${first.size} files`);
-  assert.deepEqual(snapshot(), first);
+  expect(first.size >= 6, `${first.size} files`).toBeTruthy();
+  expect(snapshot()).toStrictEqual(first);
 });
 
 // Why: names and text come from the command line and land in YAML, JSON and paths; bad
@@ -150,12 +149,12 @@ test("new refuses bad kinds, names, purposes and existing folders, and writes no
     for (const args of cases) {
       const purpose = args.includes("--purpose") ? [] : ["--purpose", "A test unit."];
       const run = boundaries("new", ...args, ...purpose, "--root", dir);
-      assert.notEqual(run.status, 0, `${args.join(" ")} was accepted`);
-      assert.match(run.stderr, /^boundaries: /, args.join(" "));
+      expect(run.status, `${args.join(" ")} was accepted`).not.toBe(0);
+      expect(run.stderr, args.join(" ")).toMatch(/^boundaries: /);
     }
-    assert.notEqual(boundaries("new", "domain", "epsilon", "--root", dir).status, 0, "no --purpose was accepted");
-    assert.deepEqual(readdirSync(join(dir, "packages")).sort(), before);
-    assert.ok(!existsSync(join(dir, "apps/kernel")));
+    expect(boundaries("new", "domain", "epsilon", "--root", dir).status, "no --purpose was accepted").not.toBe(0);
+    expect(readdirSync(join(dir, "packages")).sort()).toStrictEqual(before);
+    expect(!existsSync(join(dir, "apps/kernel"))).toBeTruthy();
   });
 });
 
@@ -165,13 +164,13 @@ test("a purpose with YAML and JSON syntax stays plain text", () => {
   withClean((dir) => {
     const purpose = 'Say "hi": yes\', imports: [domain-alpha] # }';
     const run = boundaries("new", "domain", "beta", "--purpose", purpose, "--root", dir);
-    assert.equal(run.status, 0, run.stderr);
+    expect(run.status, run.stderr).toBe(0);
     const charter: unknown = parse(
       readFileSync(join(dir, "packages/domain/beta/CHARTER.md"), "utf8").split("---\n")[1] ?? "",
     );
-    assert.equal(Reflect.get(Object(charter), "purpose"), purpose);
-    assert.deepEqual(Reflect.get(Object(charter), "imports"), []);
-    assert.equal(boundaries("check", "--root", dir).status, 0);
+    expect(Reflect.get(Object(charter), "purpose")).toBe(purpose);
+    expect(Reflect.get(Object(charter), "imports")).toStrictEqual([]);
+    expect(boundaries("check", "--root", dir).status).toBe(0);
   });
 });
 
@@ -184,9 +183,9 @@ test("new refuses a symlinked folder on its path, even one inside the workspace"
     symlinkSync("packages", join(dir, "apps"), "dir");
     const before = readdirSync(join(dir, "packages")).sort();
     const run = boundaries("new", "app", "worker", "--purpose", "A test unit.", "--root", dir);
-    assert.equal(run.status, 1);
-    assert.match(run.stderr, /^boundaries: apps is a symlink/);
-    assert.deepEqual(readdirSync(join(dir, "packages")).sort(), before);
+    expect(run.status).toBe(1);
+    expect(run.stderr).toMatch(/^boundaries: apps is a symlink/);
+    expect(readdirSync(join(dir, "packages")).sort()).toStrictEqual(before);
   });
 });
 
@@ -197,10 +196,10 @@ test("new refuses to run over an unexpected file in the generated folder", () =>
     const extra = join(dir, "packages/tooling/boundaries/generated/notes.md");
     writeFileSync(extra, "mine\n");
     const run = boundaries("new", "domain", "beta", "--purpose", "A test unit.", "--root", dir);
-    assert.equal(run.status, 1);
-    assert.match(run.stderr, /generated\/notes\.md is not a generated file/);
-    assert.equal(readFileSync(extra, "utf8"), "mine\n");
-    assert.ok(!existsSync(join(dir, "packages/domain/beta")));
+    expect(run.status).toBe(1);
+    expect(run.stderr).toMatch(/generated\/notes\.md is not a generated file/);
+    expect(readFileSync(extra, "utf8")).toBe("mine\n");
+    expect(!existsSync(join(dir, "packages/domain/beta"))).toBeTruthy();
   });
 });
 
@@ -211,8 +210,8 @@ test("new refuses a case-only folder clash and a package name already taken", ()
   withClean((dir) => {
     cpSync(join(dir, "packages/domain/alpha"), join(dir, "packages/domain/Beta"), { recursive: true });
     const caseOnly = boundaries("new", "domain", "beta", "--purpose", "A test unit.", "--root", dir);
-    assert.equal(caseOnly.status, 1);
-    assert.match(caseOnly.stderr, /packages\/domain\/Beta already uses the folder name domain-beta/);
+    expect(caseOnly.status).toBe(1);
+    expect(caseOnly.stderr).toMatch(/packages\/domain\/Beta already uses the folder name domain-beta/);
     rmSync(join(dir, "packages/domain/Beta"), { recursive: true });
 
     const manifest = join(dir, "apps/api/package.json");
@@ -221,9 +220,9 @@ test("new refuses a case-only folder clash and a package name already taken", ()
       readFileSync(manifest, "utf8").replace(/"name": "[^"]+"/, '"name": "@acharapakha/factory-Worker"'),
     );
     const taken = boundaries("new", "app", "worker", "--purpose", "A test unit.", "--root", dir);
-    assert.equal(taken.status, 1);
-    assert.match(taken.stderr, /apps\/api is already named @acharapakha\/factory-Worker/);
-    assert.ok(!existsSync(join(dir, "apps/worker")));
+    expect(taken.status).toBe(1);
+    expect(taken.stderr).toMatch(/apps\/api is already named @acharapakha\/factory-Worker/);
+    expect(!existsSync(join(dir, "apps/worker"))).toBeTruthy();
   });
 });
 
@@ -237,8 +236,8 @@ test("generate refuses a symlinked folder above the generated folder", () => {
     rmSync(join(dir, "packages/tooling/boundaries"), { recursive: true });
     symlinkSync("elsewhere", join(dir, "packages/tooling/boundaries"), "dir");
     const run = boundaries("generate", "--root", dir);
-    assert.equal(run.status, 1);
-    assert.match(run.stderr, /^boundaries: packages\/tooling\/boundaries is a symlink/);
-    assert.equal(readFileSync(join(moved, "generated/keep.md"), "utf8"), "mine\n");
+    expect(run.status).toBe(1);
+    expect(run.stderr).toMatch(/^boundaries: packages\/tooling\/boundaries is a symlink/);
+    expect(readFileSync(join(moved, "generated/keep.md"), "utf8")).toBe("mine\n");
   });
 });

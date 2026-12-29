@@ -1,10 +1,9 @@
 // The first-ticket machine with a project that can delegate. Only the local tracker, code host and Claude answer.
 // Build sandbox-base:local first. FIRST_TICKET_HELPERS selects one of the proofs.
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { prepare, startLogins } from "../deploy/local/factory.ts";
 import { type Program, supervise } from "../deploy/local/supervisor.ts";
 import type { Helpers } from "../packages/connectors/runtime-claude/tests/acting-claude.ts";
@@ -34,14 +33,14 @@ const cases: Record<Scenario, [shows: string, timeout: number]> = {
   cancel: ["cancelling during helper two leaves the same host free for an ordinary ticket", 420_000],
   limit: ["asking for five helpers returns the limit and the writer delivers alone", 280_000],
 };
-assert.ok(!chosen || Object.hasOwn(cases, chosen), chosen);
+if (!(!chosen || Object.hasOwn(cases, chosen))) expect.unreachable(chosen);
 for (const scenario of Object.keys(cases) as Scenario[]) {
   if (chosen && chosen !== scenario) continue;
   const [shows, timeout] = cases[scenario];
-  test(shows, { timeout }, (t) => prove(t, scenario));
+  test(shows, () => prove(scenario), timeout);
 }
 
-async function prove(t: TestContext, scenario: Scenario) {
+async function prove(scenario: Scenario) {
   const home = await machine("ticket_with_review", scenario);
   const { at, env, outside, user, ticket, token, turns, faults } = home;
   const file = (name: string) => join(outside, name);
@@ -67,7 +66,7 @@ async function prove(t: TestContext, scenario: Scenario) {
   };
   const stop = new AbortController();
   let ended: Promise<string> | undefined;
-  t.after(async () => {
+  onTestFinished(async () => {
     stop.abort();
     await ended;
     await stack("reset");
@@ -103,15 +102,15 @@ async function prove(t: TestContext, scenario: Scenario) {
     () => "stopped",
     (error: Error) => error.message,
   );
-  assert.equal(await Promise.race([ready.promise, ended]), undefined, output.slice(-20).join("\n"));
+  expect(await Promise.race([ready.promise, ended]), output.slice(-20).join("\n")).toBe(undefined);
   void ended.then((why) => {
     stopped = why;
   });
   const key = readFileSync(join(at.runner, "key"), "utf8");
   const factory = ownersTerminal(user, env.FACTORY_PORT, token, output);
   const check = () => {
-    if (stopped) assert.fail(`The factory ended: ${stopped}`);
-    if (existsSync(faults)) assert.fail(readFileSync(faults, "utf8"));
+    if (stopped) expect.unreachable(`The factory ended: ${stopped}`);
+    if (existsSync(faults)) expect.unreachable(readFileSync(faults, "utf8"));
   };
   /** A cancelled ticket keeps its place until its last turn is cleaned up. `after` names the one that may still do so. */
   const start = (identifier: string, after?: string) =>
@@ -120,8 +119,8 @@ async function prove(t: TestContext, scenario: Scenario) {
       check();
       const { code, text } = await factory(["start", identifier, "--json"]);
       if (code !== 0 && after && text.includes(`"open_item:${after}"`)) return;
-      assert.equal(code, 0, text);
-      return /item-[0-9a-f]{64}/.exec(text)?.[0] ?? assert.fail(text);
+      expect(code, text).toBe(0);
+      return /item-[0-9a-f]{64}/.exec(text)?.[0] ?? expect.unreachable(text);
     });
   let item = await start(ticket.identifier);
   const wait = (step: string, within = 240_000) =>
@@ -132,7 +131,7 @@ async function prove(t: TestContext, scenario: Scenario) {
   for (const step of stops) {
     await wait(step);
     const before = starts;
-    assert.ok(worker);
+    if (!worker) expect.unreachable();
     process.kill(worker, "SIGKILL");
     await until(`restart after ${step}`, 180_000, () => {
       check();
@@ -148,11 +147,11 @@ async function prove(t: TestContext, scenario: Scenario) {
       if (code !== 0) return;
       const { status, waitingApprovals } = JSON.parse(text);
       if (wanted === "approval" && published && waitingApprovals?.length) {
-        assert.equal(waitingApprovals.length, 1, text);
+        expect(waitingApprovals.length, text).toBe(1);
         return String(waitingApprovals[0]);
       }
       if (status === wanted) return wanted;
-      assert.ok(!["failed", "cancelled", "closed"].includes(status), text);
+      if (["failed", "cancelled", "closed"].includes(status)) expect.unreachable(text);
       return undefined;
     });
   const writes = (): string[] => (existsSync(file("remote.json")) ? JSON.parse(read("remote.json")).writes : []);
@@ -165,9 +164,9 @@ async function prove(t: TestContext, scenario: Scenario) {
   if (scenario === "cancel") {
     await wait("second");
     const cancelled = await factory(["cancel", item]);
-    assert.equal(cancelled.code, 0, cancelled.text);
+    expect(cancelled.code, cancelled.text).toBe(0);
     await status("cancelled");
-    assert.deepEqual(writes(), []);
+    expect(writes()).toStrictEqual([]);
     // The same program with ordinary work, unlike that of the first helper.
     home.updateClaude("2.1.356", { new_text: "Hello, moon", message: "Say hello to the moon" });
     item = await start(other.identifier, item);
@@ -180,56 +179,57 @@ async function prove(t: TestContext, scenario: Scenario) {
   if (scenario === "scope") expected.push("helper 3");
   if (split) expected.push("closing");
   if (scenario === "limit")
-    assert.partialDeepStrictEqual(JSON.parse(read("refusal")), {
+    expect(JSON.parse(read("refusal"))).toMatchObject({
       refusal: { reason: "helper_limit", limit: 4 },
     });
   const change = await factory(["diff", approval, "--json"]);
-  assert.equal(change.code, 0, change.text);
+  expect(change.code, change.text).toBe(0);
   const diff = JSON.parse(change.text);
   if (split) {
     // There is only one provider on this machine. It wrote the change and can't independently review it.
     const shown = await factory(["approve", approval, "--full", "--unless-critical"], codeOf(home.secret));
-    assert.notEqual(shown.code, 0, shown.text);
-    assert.match(shown.text, /MAKE A CRITICAL CHANGE.*missing_review:/s);
+    expect(shown.code, shown.text).not.toBe(0);
+    expect(shown.text).toMatch(/MAKE A CRITICAL CHANGE.*missing_review:/s);
     const outcomes = JSON.parse(read("outcomes"));
-    assert.equal(outcomes.headRevision, diff.commit);
-    assert.equal(outcomes.parts.length, scenario === "scope" ? 3 : 2);
+    expect(outcomes.headRevision).toBe(diff.commit);
+    expect(outcomes.parts.length).toBe(scenario === "scope" ? 3 : 2);
     const [first, second, third] = outcomes.parts;
-    assert.partialDeepStrictEqual(first, { outcome: "done", report: "Changed greeting.txt." });
-    assert.equal(second.outcome, both ? "done" : scenario === "scope" ? "out_of_scope" : "time_up");
-    assert.equal(diff.commit, both ? second.headRevision : first.headRevision);
-    if (both) assert.equal(second.report, "Changed farewell.txt.");
-    else assert.deepEqual([second.headRevision, second.report], [undefined, undefined]);
+    expect(first).toMatchObject({ outcome: "done", report: "Changed greeting.txt." });
+    expect(second.outcome).toBe(both ? "done" : scenario === "scope" ? "out_of_scope" : "time_up");
+    expect(diff.commit).toBe(both ? second.headRevision : first.headRevision);
+    if (both)
+      if (second.report !== "Changed farewell.txt.") expect.unreachable();
+      else expect([second.headRevision, second.report]).toStrictEqual([undefined, undefined]);
     if (scenario === "scope") {
-      assert.partialDeepStrictEqual(third, { outcome: "done", report: "The wording is clear." });
-      assert.equal(third.headRevision, undefined);
+      expect(third).toMatchObject({ outcome: "done", report: "The wording is clear." });
+      if (third.headRevision !== undefined) expect.unreachable();
     }
   } else {
     // One writer's change is reviewed as always. The reviewer of the stand-in objects.
     const shown = await factory(["approve", approval, "--full", "--unless-critical"], codeOf(home.secret));
-    assert.notEqual(shown.code, 0, shown.text);
-    assert.match(shown.text, /MAKE A CRITICAL CHANGE.*review_objection:/s);
+    expect(shown.code, shown.text).not.toBe(0);
+    expect(shown.text).toMatch(/MAKE A CRITICAL CHANGE.*review_objection:/s);
   }
   // The pull request is open for everybody to read. The merge alone waits for the owner.
-  assert.deepEqual(kinds(), ["push", "open"], "only the merge waits for approval");
+  expect(kinds(), "only the merge waits for approval").toStrictEqual(["push", "open"]);
   const approved = await factory(["approve", approval], codeOf(home.secret));
-  assert.equal(approved.code, 0, approved.text);
+  expect(approved.code, approved.text).toBe(0);
   await status("closed");
   // The writer that works alone and the reviewer follow the writer that asked, or both helpers' cancelled ticket.
   const all = split ? expected.length : scenario === "limit" ? 3 : 5;
-  assert.equal(readFileSync(turns, "utf8"), "turn\n".repeat(all));
-  assert.deepEqual(read("agents").trim().split("\n"), scenario === "limit" ? ["writer", "alone"] : expected);
-  assert.equal(output.filter((line) => line.startsWith("worker was stopped by SIGKILL")).length, stops.length);
-  assert.deepEqual(kinds(), ["push", "open", "merge"]);
+  expect(readFileSync(turns, "utf8")).toBe("turn\n".repeat(all));
+  expect(read("agents").trim().split("\n")).toStrictEqual(scenario === "limit" ? ["writer", "alone"] : expected);
+  expect(output.filter((line) => line.startsWith("worker was stopped by SIGKILL")).length).toBe(stops.length);
+  expect(kinds()).toStrictEqual(["push", "open", "merge"]);
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", file("repository.git"), ...args], { encoding: "utf8" }).trim();
-  assert.equal(git("rev-parse", "main^2"), diff.commit);
-  assert.equal(git("rev-list", "--count", "main^1..main^2"), both ? "2" : "1");
-  assert.equal(git("show", "main:greeting.txt"), scenario === "cancel" ? "Hello, moon" : "Hello, world");
-  assert.equal(git("show", "main:farewell.txt"), both ? "Goodbye" : "Bye");
+  expect(git("rev-parse", "main^2")).toBe(diff.commit);
+  expect(git("rev-list", "--count", "main^1..main^2")).toBe(both ? "2" : "1");
+  expect(git("show", "main:greeting.txt")).toBe(scenario === "cancel" ? "Hello, moon" : "Hello, world");
+  expect(git("show", "main:farewell.txt")).toBe(both ? "Goodbye" : "Bye");
   if (both)
-    assert.match((await factory(["status", item])).text, /^Tokens: 60 new input, 4,000 cached input, 80 output/m);
+    expect((await factory(["status", item])).text).toMatch(/^Tokens: 60 new input, 4,000 cached input, 80 output/m);
   stop.abort();
-  assert.equal(await ended, "stopped");
+  expect(await ended).toBe("stopped");
   assertNoSecrets(home, [token, issued.token, issued.boardToken], [key], output);
 }

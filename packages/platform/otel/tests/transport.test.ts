@@ -1,12 +1,11 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { type TestContext, test } from "node:test";
 import { log, metric, withSpan } from "../src/index.ts";
 import { PROJECT, start } from "./support/telemetry.ts";
 
-async function listener(t: TestContext) {
+async function listener() {
   const paths: (string | undefined)[] = [];
   const server = createServer((request, response) => {
     paths.push(request.url);
@@ -14,13 +13,13 @@ async function listener(t: TestContext) {
     response.writeHead(200, { "content-type": "application/json" }).end("{}");
   }).listen(0, "127.0.0.1");
   await once(server, "listening");
-  t.after(() => server.close());
+  onTestFinished(() => server.close());
   return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, paths };
 }
 
 // Why: the SDK follows HTTP_PROXY, for this machine's own collector too. Telemetry then went to somebody else's program.
-test("every signal reaches the collector directly, whatever proxy the environment names", async (t) => {
-  const [collector, proxy] = [await listener(t), await listener(t)];
+test("every signal reaches the collector directly, whatever proxy the environment names", async () => {
+  const [collector, proxy] = [await listener(), await listener()];
   // An exception for this machine would hide a proxy that is used. This file is a process of its own.
   for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"]) {
     delete process.env[name];
@@ -34,6 +33,6 @@ test("every signal reaches the collector directly, whatever proxy the environmen
   );
   metric("factory.journal.depth", 1, { projectId: PROJECT });
   await telemetry.shutdown();
-  assert.deepEqual(proxy.paths, []);
-  assert.deepEqual(collector.paths.sort(), ["/v1/logs", "/v1/metrics", "/v1/traces"]);
+  expect(proxy.paths).toStrictEqual([]);
+  expect(collector.paths.sort()).toStrictEqual(["/v1/logs", "/v1/metrics", "/v1/traces"]);
 });

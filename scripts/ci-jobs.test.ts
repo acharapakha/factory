@@ -1,9 +1,8 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { affected, early, type Jobs, live, problems, readers, select, validateSubjects } from "./ci-jobs.ts";
 
 const names = (jobs: Jobs) =>
@@ -11,9 +10,9 @@ const names = (jobs: Jobs) =>
 const chosen = (...paths: string[]) => names(select("pull_request", paths));
 const everything = names(select("push", []));
 /** A copy of the repository to change. Other tests read the files here at the same time. */
-function copy(t: TestContext): string {
+function copy(): string {
   const folder = mkdtempSync(join(tmpdir(), "ci-jobs-"));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
   execFileSync("git", ["checkout-index", "--all", `--prefix=${folder}/`]);
   execFileSync("git", ["init", "-q"], { cwd: folder });
   return folder;
@@ -44,14 +43,14 @@ const projects = [
 // Why: all programs import the features. That alone used to start almost every job.
 test("a projects change runs the database proofs, its own live run and one representative on pull requests and merge groups", () => {
   for (const event of ["pull_request", "merge_group"])
-    assert.deepEqual(names(select(event, projects)), [...isolation, representative, "live-path projects beside"]);
-  assert.deepEqual(chosen("apps/api/tests/projects.postgres.ts"), ["isolation setup", "isolation projects"]);
+    expect(names(select(event, projects))).toStrictEqual([...isolation, representative, "live-path projects beside"]);
+  expect(chosen("apps/api/tests/projects.postgres.ts")).toStrictEqual(["isolation setup", "isolation projects"]);
   for (const path of ["apps/cli/src/guide.ts", "apps/cli/src/gone.ts", "packages/features/gone/src/index.ts"])
-    assert.deepEqual(chosen(path), [...isolation, representative], path);
+    expect(chosen(path), path).toStrictEqual([...isolation, representative]);
 });
 
 // Why: an import graph misses tests that inspect another package on disk.
-test("cross-package includes file readers and the worker's whole path once", (t) => {
+test("cross-package includes file readers and the worker's whole path once", () => {
   const critical = "packages/domain/policy/tests/critical.test.ts";
   const signIn = "apps/cli/tests/sign-in.test.ts";
   const temporal = "packages/platform/temporal/tests/temporal.test.ts";
@@ -95,19 +94,19 @@ test("cross-package includes file readers and the worker's whole path once", (t)
     ["packages/packs/pack-ticket/work-types/ticket-with-review.yaml", "apps/worker/tests/shipped-commit.test.ts"],
     ["packages/contracts/documents/mcp-catalogue.v1.json", "apps/worker/tests/shipped-commit.test.ts"],
   ] as const) {
-    assert.ok(readers("pull_request", [path]).includes(file), file);
-    assert.ok(!readers("merge_group", [file]).includes(file));
+    expect(readers("pull_request", [path]).includes(file), file).toBeTruthy();
+    expect(!readers("merge_group", [file]).includes(file)).toBeTruthy();
   }
   // These start a program that reads the other package, or name a file that is gone.
   const machine = readers("pull_request", ["packages/domain/work/machines/item.machine.json"]);
   for (const file of ["cli", "work-status"])
-    assert.ok(machine.includes(`packages/contracts/tests/${file}.test.ts`), file);
+    expect(machine.includes(`packages/contracts/tests/${file}.test.ts`), file).toBeTruthy();
   const gone = "packages/contracts/fixtures/clients/watch.json";
-  const folder = copy(t);
+  const folder = copy();
   rmSync(join(folder, gone));
-  assert.ok(inFolder(folder, "readers", [gone])[0]?.includes("apps/cli/tests/attach.test.ts"));
-  assert.deepEqual(readers("pull_request", ["pnpm-lock.yaml"]), []);
-  assert.deepEqual(readers("push", []), []);
+  expect(inFolder(folder, "readers", [gone])[0]?.includes("apps/cli/tests/attach.test.ts")).toBeTruthy();
+  expect(readers("pull_request", ["pnpm-lock.yaml"])).toStrictEqual([]);
+  expect(readers("push", [])).toStrictEqual([]);
 });
 
 // Why: starting the API and loading the shipped packs cost minutes on an unrelated change.
@@ -122,16 +121,16 @@ test("a change to a GitHub connector test leaves out unrelated readers", () => {
     // It starts a program that searches, but only for machines.
     "packages/contracts/tests/negative-matrix.test.ts",
   ])
-    assert.ok(!found.includes(file), file);
-  assert.ok(!found.some((file) => file.startsWith("packages/tooling/boundaries/")));
+    expect(!found.includes(file), file).toBeTruthy();
+  expect(!found.some((file) => file.startsWith("packages/tooling/boundaries/"))).toBeTruthy();
   const source = readers("pull_request", ["packages/connectors/github/src/facts.ts"]);
-  assert.ok(!source.includes("apps/cli/tests/terminal.live.ts"));
-  assert.ok(!source.includes("packages/features/pipeline/tests/work-item.test.ts"));
+  expect(!source.includes("apps/cli/tests/terminal.live.ts")).toBeTruthy();
+  expect(!source.includes("packages/features/pipeline/tests/work-item.test.ts")).toBeTruthy();
 });
 
 // Why: an import matters to a started program, but a test can also import the same code directly.
-test("readers follow program imports and keep a helper whose read is unknown", (t) => {
-  const folder = copy(t);
+test("readers follow program imports and keep a helper whose read is unknown", () => {
+  const folder = copy();
   const write = (path: string, text: string) => writeFileSync(join(folder, path), text);
   const program = "apps/cli/tests/program.test.ts";
   const direct = "apps/cli/tests/direct.test.ts";
@@ -146,20 +145,20 @@ test("readers follow program imports and keep a helper whose read is unknown", (
   write("apps/api/src/start.ts", 'import "./next.ts";');
   write("apps/api/src/next.ts", 'import "./gone.ts";');
   const [gone, other]: string[][] = inFolder(folder, "readers", ["apps/api/src/gone.ts", "README.md"]);
-  assert.ok(gone?.includes(program));
-  assert.ok(!gone?.includes(direct));
-  assert.ok(!other?.includes(program));
-  assert.ok(other?.includes(unknown));
-  assert.ok(other?.includes(list));
+  expect(gone?.includes(program)).toBeTruthy();
+  expect(!gone?.includes(direct)).toBeTruthy();
+  expect(!other?.includes(program)).toBeTruthy();
+  expect(other?.includes(unknown)).toBeTruthy();
+  expect(other?.includes(list)).toBeTruthy();
 });
 
 // Why: machines are scarce while a change is still being written, and its quick run must not look like the full proof.
 test("a draft runs the tests of its packages and no long job, and has no ci-ok that a merge accepts", () => {
-  for (const path of [...projects, "pnpm-lock.yaml"]) assert.deepEqual(names(select("draft", [path])), [], path);
-  assert.deepEqual(readers("draft", projects), readers("pull_request", projects));
+  for (const path of [...projects, "pnpm-lock.yaml"]) expect(names(select("draft", [path])), path).toStrictEqual([]);
+  expect(readers("draft", projects)).toStrictEqual(readers("pull_request", projects));
   const ci = readFileSync(".github/workflows/ci.yml", "utf8");
-  assert.match(ci, /types: \[opened, synchronize, reopened, ready_for_review\]/);
-  assert.match(ci, /name: \$\{\{ github\.event\.pull_request\.draft && 'ci-ok \(draft\)' \|\| 'ci-ok' \}\}/);
+  expect(ci).toMatch(/types: \[opened, synchronize, reopened, ready_for_review\]/);
+  expect(ci).toMatch(/name: \$\{\{ github\.event\.pull_request\.draft && 'ci-ok \(draft\)' \|\| 'ci-ok' \}\}/);
 });
 
 // Why: the queue tests what it merges, so an ordinary pull request needs no second full run in front of it.
@@ -171,10 +170,10 @@ test("in front of a queue only risky files start the long jobs early", () => {
     "packages/platform-db/package.json",
     "packages/testkit/src/isolation-manifest.ts",
   ]) {
-    assert.ok(existsSync(path), path);
-    assert.ok(early(["README.md", path]), path);
+    expect(existsSync(path), path).toBeTruthy();
+    expect(early(["README.md", path]), path).toBeTruthy();
   }
-  assert.ok(!early(["packages/features/usage/src/a.ts", "packages/features/broker/CHARTER.md"]));
+  expect(!early(["packages/features/usage/src/a.ts", "packages/features/broker/CHARTER.md"])).toBeTruthy();
   const [, step = ""] = /- id: jobs\n([\s\S]*?)\n\n/.exec(readFileSync(".github/workflows/ci.yml", "utf8")) ?? [];
   const folder = mkdtempSync(join(tmpdir(), "ci-event-"));
   try {
@@ -200,13 +199,13 @@ test("in front of a queue only risky files start the long jobs early", () => {
           GITHUB_OUTPUT: output,
         },
       });
-      assert.equal(status, 0, stderr);
+      expect(status, stderr).toBe(0);
       return /^event=(.*)$/m.exec(readFileSync(output, "utf8"))?.[1];
     };
-    assert.equal(event("echo true"), "draft");
-    assert.equal(event("echo true", "other"), "pull_request");
-    assert.equal(event("echo false"), "pull_request");
-    assert.equal(event("exit 1"), "pull_request");
+    expect(event("echo true")).toBe("draft");
+    expect(event("echo true", "other")).toBe("pull_request");
+    expect(event("echo false")).toBe("pull_request");
+    expect(event("exit 1")).toBe("pull_request");
   } finally {
     rmSync(folder, { recursive: true });
   }
@@ -215,15 +214,15 @@ test("in front of a queue only risky files start the long jobs early", () => {
 // Why: a renamed folder must not silently disable the job that proves it.
 test("every subject has a tracked file", () => {
   validateSubjects();
-  assert.throws(() => validateSubjects(["apps/missing/src/**"]), /apps\/missing/);
+  expect(() => validateSubjects(["apps/missing/src/**"])).toThrow(/apps\/missing/);
 });
 
 // Why: the boundary checks already read every charter.
 test("text for people and the tests of one package run none of the long jobs", () => {
-  assert.deepEqual(chosen("README.md", "docs/adr/ship-gate.v1.md"), []);
+  expect(chosen("README.md", "docs/adr/ship-gate.v1.md")).toStrictEqual([]);
   // The job boundaries reads the charters, and it always runs.
-  assert.deepEqual(chosen("apps/worker/CHARTER.md", "packages/domain/policy/CHARTER.md"), []);
-  assert.deepEqual(chosen("apps/worker/tests/joining.test.ts", "scripts/board-words.test.ts"), []);
+  expect(chosen("apps/worker/CHARTER.md", "packages/domain/policy/CHARTER.md")).toStrictEqual([]);
+  expect(chosen("apps/worker/tests/joining.test.ts", "scripts/board-words.test.ts")).toStrictEqual([]);
 });
 
 // Why: each proof has its own subject, and shared helpers can change several proofs.
@@ -268,24 +267,24 @@ test("the long jobs follow their subjects and proof files", () => {
   };
   for (const [path, jobs] of Object.entries(reached)) {
     const found = chosen(path);
-    assert.notDeepEqual(found, everything, path);
-    for (const job of jobs) assert.ok(found.includes(job), `${path} must run ${job}`);
+    expect(found, path).not.toStrictEqual(everything);
+    for (const job of jobs) expect(found.includes(job), `${path} must run ${job}`).toBeTruthy();
   }
   for (const path of [
     "packages/features/intake/src/activities/index.ts",
     "packages/contracts/src/words/en.json",
     "packages/platform-db/src/index.ts",
   ])
-    assert.deepEqual(chosen(path), [...isolation, representative], path);
-  assert.deepEqual(chosen(".github/dependabot.yml", "deploy/local/README.md"), ["launcher-tests"]);
+    expect(chosen(path), path).toStrictEqual([...isolation, representative]);
+  expect(chosen(".github/dependabot.yml", "deploy/local/README.md")).toStrictEqual(["launcher-tests"]);
 });
 
 // Why: a test that names a whole folder led to the text first, and hid the test that reads it.
-test("a text starts the job of the proof that names it, also behind another reader of its folder", (t) => {
-  const folder = copy(t);
+test("a text starts the job of the proof that names it, also behind another reader of its folder", () => {
+  const folder = copy();
   writeFileSync(join(folder, "deploy/local/test/a-folder.test.ts"), 'cpSync("deploy/local", target);');
   const [jobs]: Jobs[] = inFolder(folder, "select", ["deploy/local/README.md"]);
-  assert.deepEqual(names(jobs ?? {}), ["launcher-tests"]);
+  expect(names(jobs ?? {})).toStrictEqual(["launcher-tests"]);
 });
 
 // Why: a proof that no job starts would be left out without a word.
@@ -293,11 +292,11 @@ test("each proof of the helpers has a job", () => {
   const script = readFileSync("scripts/first-ticket-helpers.live.ts", "utf8");
   const proofs = [...script.matchAll(/^ {2}(\w+): \["/gm)].map(([, name]) => name);
   const parts = live.filter(({ test }) => test === "first-ticket-helpers").map(({ part }) => part);
-  assert.deepEqual(parts.toSorted(), proofs.toSorted());
+  expect(parts.toSorted()).toStrictEqual(proofs.toSorted());
 });
 
 test("what can change every job runs every job", () => {
-  assert.equal(new Set(everything).size, live.length + 13);
+  expect(new Set(everything).size).toBe(live.length + 13);
   for (const path of [
     ".github/workflows/ci.yml",
     "pnpm-lock.yaml",
@@ -313,14 +312,14 @@ test("what can change every job runs every job", () => {
     "deploy/local/test/gone.sh",
     "packages/features/gone/tests/helper.ts",
   ])
-    assert.deepEqual(chosen("README.md", path), everything, path);
-  assert.deepEqual(chosen(), everything);
-  assert.deepEqual(names(select("push", ["README.md"])), everything);
+    expect(chosen("README.md", path), path).toStrictEqual(everything);
+  expect(chosen()).toStrictEqual(everything);
+  expect(names(select("push", ["README.md"]))).toStrictEqual(everything);
 });
 
 // Why: one new export started every job. Anything else in a manifest can change what other packages get.
-test("a manifest that only got new plain exports counts as a change of the exported files", (t) => {
-  const folder = copy(t);
+test("a manifest that only got new plain exports counts as a change of the exported files", () => {
+  const folder = copy();
   const git = (...args: string[]) =>
     execFileSync("git", ["-c", "user.name=CI", "-c", "user.email=ci@x", ...args], { cwd: folder });
   git("add", "--all");
@@ -337,8 +336,8 @@ test("a manifest that only got new plain exports counts as a change of the expor
     return JSON.parse(execFileSync(process.execPath, args, { cwd: folder, encoding: "utf8", stdio, env }));
   };
   const exports = { ...manifest.exports, "./again": "./scan/src/index.ts" };
-  assert.deepEqual(names(run({ exports })), chosen("packages/platform/scan/src/index.ts"));
-  assert.ok(run({ exports }, "readers").length > 0);
+  expect(names(run({ exports }))).toStrictEqual(chosen("packages/platform/scan/src/index.ts"));
+  expect(run({ exports }, "readers").length > 0).toBeTruthy();
   for (const changed of [
     { exports, dependencies: {} },
     { exports: { ...exports, "./scan": "./scan/src/pin.ts" } },
@@ -350,14 +349,14 @@ test("a manifest that only got new plain exports counts as a change of the expor
     { exports: { ...exports, "./any/*": "./scan/src/*.ts" } },
     { exports: { ...exports, "./two": { default: "./scan/src/index.ts" } } },
   ])
-    assert.deepEqual(names(run(changed)), everything);
+    expect(names(run(changed))).toStrictEqual(everything);
 });
 
 // Why: a path can be put together while a program runs, and then no text shows who reads the file.
-test("a new file that nothing names runs every job unless a job already covers it", (t) => {
-  const folder = copy(t);
+test("a new file that nothing names runs every job unless a job already covers it", () => {
+  const folder = copy();
   const add = (path: string) => {
-    assert.ok(!existsSync(path));
+    expect(!existsSync(path)).toBeTruthy();
     writeFileSync(join(folder, path), "");
     return path;
   };
@@ -371,10 +370,10 @@ test("a new file that nothing names runs every job unless a job already covers i
   const added = [data, helper, other, code, terminal, image, own];
   const found: Jobs[] = inFolder(folder, "select", added);
   const seen = (path: string) => names(found[added.indexOf(path)] ?? {});
-  for (const path of [data, helper, other, code]) assert.deepEqual(seen(path), everything, path);
-  assert.deepEqual(seen(image), ["images", "container-runtime"]);
-  assert.deepEqual(seen(own), []);
-  assert.deepEqual(seen(terminal), [...isolation, representative]);
+  for (const path of [data, helper, other, code]) expect(seen(path), path).toStrictEqual(everything);
+  expect(seen(image)).toStrictEqual(["images", "container-runtime"]);
+  expect(seen(own)).toStrictEqual([]);
+  expect(seen(terminal)).toStrictEqual([...isolation, representative]);
 });
 
 // Why: a change to an approval, a secret, a login or a merge must not wait for main to find what it broke, and a list of
@@ -383,34 +382,34 @@ test("every source file of a package starts all proofs on a real database", () =
   const sources = globSync(["apps/*/src/**/*.ts", "packages/**/src/**/*.ts", "packages/**/machines/*.json"], {
     exclude: ["**/node_modules/**", "**/tests/**", "**/*.test.ts"],
   });
-  assert.ok(sources.length > 500);
+  expect(sources.length > 500).toBeTruthy();
   for (const path of sources) {
     const found = chosen(path).filter((job) => job.startsWith("isolation "));
-    assert.deepEqual(found, isolation, path);
+    expect(found, path).toStrictEqual(isolation);
   }
 });
 
 // Why: the exception for two files must not hide a new test beside them, which the launcher's tests start by its name.
-test("a new test of the launcher starts the launcher's tests", (t) => {
-  const folder = copy(t);
+test("a new test of the launcher starts the launcher's tests", () => {
+  const folder = copy();
   const path = "deploy/local/test/jaeger-config.test.ts";
   writeFileSync(join(folder, path), "");
   const [found]: Jobs[] = inFolder(folder, "select", [path]);
-  assert.ok(names(found ?? {}).some((job) => job.startsWith("launcher-tests")));
-  assert.deepEqual(chosen("deploy/local/test/jaeger-expiry.yaml"), ["trace-storage"]);
+  expect(names(found ?? {}).some((job) => job.startsWith("launcher-tests"))).toBeTruthy();
+  expect(chosen("deploy/local/test/jaeger-expiry.yaml")).toStrictEqual(["trace-storage"]);
 });
 
 // Why: a missing diff must fail a queued run. Full runs and proven pushes have no diff.
-test("only scoped runs need a list of changed files", (t) => {
+test("only scoped runs need a list of changed files", () => {
   const folder = mkdtempSync(join(tmpdir(), "ci-jobs-"));
-  t.after(() => rmSync(folder, { recursive: true }));
+  onTestFinished(() => rmSync(folder, { recursive: true }));
   const file = join(folder, "changed");
   const run = (event: string) =>
     spawnSync(process.execPath, ["scripts/ci-jobs.ts", "readers", event, file], { encoding: "utf8" });
-  for (const event of ["push", "workflow_dispatch", "proven"]) assert.equal(run(event).stdout.trim(), "[]");
-  assert.notEqual(run("merge_group").status, 0);
+  for (const event of ["push", "workflow_dispatch", "proven"]) expect(run(event).stdout.trim()).toBe("[]");
+  expect(run("merge_group").status).not.toBe(0);
   writeFileSync(file, "pnpm-lock.yaml\0");
-  assert.equal(run("merge_group").stdout.trim(), "[]");
+  expect(run("merge_group").stdout.trim()).toBe("[]");
 });
 
 // Why: ci-ok is the only required check, so a job that is silently left out would let a broken change in.
@@ -440,7 +439,7 @@ test("ci-ok passes only when exactly the chosen jobs ran", () => {
         : [];
     }),
   );
-  assert.deepEqual(wrong(results), []);
+  expect(wrong(results)).toStrictEqual([]);
   const change = (name: string, result: string) => ({ ...results, [name]: { result, outputs: {} } });
   for (const [name, result] of [
     ["isolation", "skipped"],
@@ -458,11 +457,11 @@ test("ci-ok passes only when exactly the chosen jobs ran", () => {
     ["cross-package", "skipped"],
     ["prepare", "failure"],
   ] as const)
-    assert.equal(wrong(change(name, result)).length, 1, `${name} ${result}`);
+    expect(wrong(change(name, result)).length, `${name} ${result}`).toBe(1);
   // Without prepare no job is chosen, so all others are skipped.
   for (const result of ["failure", "cancelled", "skipped"]) {
     const none = Object.fromEntries(Object.keys(results).map((name) => [name, { result: "skipped", outputs: {} }]));
-    assert.deepEqual(wrong({ ...none, prepare: { result, outputs: {} } }), ["prepare did not succeed"]);
+    expect(wrong({ ...none, prepare: { result, outputs: {} } })).toStrictEqual(["prepare did not succeed"]);
   }
   // Lists that are valid but lost an entry, though all that they ask for succeeded.
   const whole = select("push", []);
@@ -470,8 +469,8 @@ test("ci-ok passes only when exactly the chosen jobs ran", () => {
     ...results,
     prepare: { result: "success", outputs: { ...outputs, jobs: JSON.stringify(jobs), packages, readers: list } },
   });
-  assert.equal(wrong(prepared({ ...jobs, isolation: jobs.isolation?.slice(1) ?? [] })).length, 1);
-  assert.equal(wrong(prepared(jobs, '[{"dir":"apps/viewer"}]')).length, 1);
+  expect(wrong(prepared({ ...jobs, isolation: jobs.isolation?.slice(1) ?? [] })).length).toBe(1);
+  expect(wrong(prepared(jobs, '[{"dir":"apps/viewer"}]')).length).toBe(1);
   const ran = (jobs: Jobs, packages: string) =>
     Object.fromEntries(
       Object.entries(prepared(jobs, packages, "[]")).map(([name, { outputs }]) => [
@@ -480,29 +479,28 @@ test("ci-ok passes only when exactly the chosen jobs ran", () => {
       ]),
     );
   const folders = globSync("{apps,packages}/*/package.json").map((path) => tested(dirname(path)));
-  assert.deepEqual(problems(ran(whole, JSON.stringify(folders)), "push", changed), []);
-  assert.equal(problems(ran(whole, JSON.stringify(folders.slice(1))), "push", changed).length, 1);
+  expect(problems(ran(whole, JSON.stringify(folders)), "push", changed)).toStrictEqual([]);
+  expect(problems(ran(whole, JSON.stringify(folders.slice(1))), "push", changed).length).toBe(1);
   // Why: an absent proof must turn the same skipped jobs into a failed gate.
   const short: Parameters<typeof problems>[0] = ran(select("proven", []), "[]");
   for (const name of [...Object.keys(whole), "package"]) short[name] = { result: "skipped", outputs: {} };
   Object.assign(short.prepare?.outputs ?? {}, { releases: "[]" });
-  assert.deepEqual(problems(short, "proven", []), []);
+  expect(problems(short, "proven", [])).toStrictEqual([]);
   for (const event of ["push", "workflow_dispatch"]) {
-    assert.notDeepEqual(problems(short, event, []), []);
-    assert.deepEqual(problems(ran(whole, JSON.stringify(folders)), event, []), []);
+    expect(problems(short, event, [])).not.toStrictEqual([]);
+    expect(problems(ran(whole, JSON.stringify(folders)), event, [])).toStrictEqual([]);
   }
   const one = { ...whole, "live-path": live.slice(0, 1) };
-  assert.equal(problems(ran(one, JSON.stringify(folders)), "push", changed).length, 1);
-  assert.deepEqual(problems(results, "merge_group", changed), []);
+  expect(problems(ran(one, JSON.stringify(folders)), "push", changed).length).toBe(1);
+  expect(problems(results, "merge_group", changed)).toStrictEqual([]);
   // Every other job of the workflow is a part of it, and it knows each of them.
   const all = [...ci.slice(ci.indexOf("\njobs:")).matchAll(/^ {2}([\w-]+):$/gm)].map(([, name = ""]) => name);
-  assert.deepEqual(
-    Object.keys(results).sort(),
+  expect(Object.keys(results).sort()).toStrictEqual(
     all.filter((name) => !["ci-ok", "release", "full-run"].includes(name)).sort(),
   );
   const { images: _, ...without } = results;
-  assert.deepEqual(wrong(without), ["images is not a part of ci-ok"]);
-  assert.equal(wrong({ ...results, extra: { result: "success", outputs: {} } }).length, 1);
+  expect(wrong(without)).toStrictEqual(["images is not a part of ci-ok"]);
+  expect(wrong({ ...results, extra: { result: "success", outputs: {} } }).length).toBe(1);
   for (const lost of [
     { ...outputs, jobs: "" },
     { ...outputs, packages: "" },
@@ -516,12 +514,12 @@ test("ci-ok passes only when exactly the chosen jobs ran", () => {
       packages: JSON.stringify([tested("apps/api"), { ...tested("packages/features"), testShards: [] }]),
     },
   ])
-    assert.notDeepEqual(wrong({ ...results, prepare: { result: "success", outputs: lost } }), []);
+    expect(wrong({ ...results, prepare: { result: "success", outputs: lost } })).not.toStrictEqual([]);
 });
 
 // Why: the release has to publish a tarball built and smoke-tested in this run.
-test("a proven push still needs every release package", (t) => {
-  const folder = copy(t);
+test("a proven push still needs every release package", () => {
+  const folder = copy();
   const dir = "apps/cli";
   writeFileSync(join(folder, dir, "package.json"), JSON.stringify({ scripts: { build: "build" } }));
   const jobs = select("proven", []);
@@ -545,20 +543,21 @@ test("a proven push still needs every release package", (t) => {
       encoding: "utf8",
     });
   };
-  assert.equal(check(packages, "success").stdout.trim(), "PASSED");
-  assert.equal(check(packages, "skipped").status, 1);
-  assert.equal(check("[]", "skipped").status, 1);
+  expect(check(packages, "success").stdout.trim()).toBe("PASSED");
+  expect(check(packages, "skipped").status).toBe(1);
+  expect(check("[]", "skipped").status).toBe(1);
 });
 
 // Why: a failed type check in the full run would name every merge since the last one.
 test("only a change of a package can break the types", () => {
-  assert.equal(affected(["README.md"])("typecheck"), false);
-  for (const file of ["packages/ports/src/index.ts", "pnpm-lock.yaml"]) assert.ok(affected([file])("typecheck"), file);
+  expect(affected(["README.md"])("typecheck")).toBe(false);
+  for (const file of ["packages/ports/src/index.ts", "pnpm-lock.yaml"])
+    expect(affected([file])("typecheck"), file).toBeTruthy();
 });
 
 // Why: an advisory can appear even when only documentation changed.
 test("audit follows the lockfile and its setup", () => {
-  assert.equal(affected(["README.md"])("audit"), false);
+  expect(affected(["README.md"])("audit")).toBe(false);
   for (const file of ["pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json", ".github/actions/setup/action.yml"])
-    assert.ok(affected([file])("audit"), file);
+    expect(affected([file])("audit"), file).toBeTruthy();
 });

@@ -1,10 +1,9 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished } from "bun:test";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import "./ends-with-runner.ts";
 
@@ -22,7 +21,6 @@ interface Observed {
 }
 
 export async function terminalServer(
-  t: TestContext,
   scenario = "pending",
   report?: object | null,
   loginRoot?: string,
@@ -122,21 +120,21 @@ export async function terminalServer(
     },
   );
   const output: Buffer[] = [];
-  assert.ok(child.stdout && child.stderr);
+  if (!(child.stdout && child.stderr)) expect.unreachable();
   child.stdout.on("data", (chunk: Buffer) => output.push(chunk));
   child.stderr.on("data", (chunk: Buffer) => output.push(chunk));
   const closed = once(child, "close");
-  t.after(async () => {
+  onTestFinished(async () => {
     child.kill();
     await closed;
   });
   const [baseUrl]: unknown[] = await Promise.race([once(child, "message"), closed]);
-  assert.ok(typeof baseUrl === "string", Buffer.concat(output).toString());
+  if (!(typeof baseUrl === "string")) expect.unreachable(Buffer.concat(output).toString());
   async function observed(): Promise<Observed> {
     const reply = once(child, "message");
     child.send("observed");
     const [result]: unknown[] = await Promise.race([reply, closed]);
-    assert.ok(typeof result === "object" && result !== null);
+    if (!(typeof result === "object" && result !== null)) expect.unreachable();
     return result as Observed;
   }
   return { baseUrl, observed, output: () => Buffer.concat(output).toString() };
@@ -146,21 +144,16 @@ export async function terminalServer(
 const cache = process.env.NODE_COMPILE_CACHE;
 export const compiled: Record<string, string> = cache ? { NODE_COMPILE_CACHE: cache } : {};
 
-export async function factoryEnvironment(t: TestContext, baseUrl: string) {
+export async function factoryEnvironment(baseUrl: string) {
   const state = await mkdtemp(join(tmpdir(), "factory-terminal-"));
-  t.after(() => rm(state, { recursive: true, force: true }));
+  onTestFinished(() => rm(state, { recursive: true, force: true }));
   return { FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: state, FACTORY_TOKEN: "synthetic-alice", ...compiled };
 }
 
 /** The terminal program and a server in the given scenario. */
-export async function setup(
-  t: TestContext,
-  scenario?: string,
-  report?: object | null,
-  timing?: object | "lost" | null,
-) {
-  const server = await terminalServer(t, scenario, report, undefined, timing);
-  const env = await factoryEnvironment(t, server.baseUrl);
+export async function setup(scenario?: string, report?: object | null, timing?: object | "lost" | null) {
+  const server = await terminalServer(scenario, report, undefined, timing);
+  const env = await factoryEnvironment(server.baseUrl);
   const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
   const run = (args: string[], answers?: string[]) =>
     new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {

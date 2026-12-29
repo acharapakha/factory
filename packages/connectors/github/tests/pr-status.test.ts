@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { test } from "node:test";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
 
 const pem = generateKeyPairSync("rsa", { modulusLength: 2048 })
@@ -94,7 +93,7 @@ async function status(answers: readonly unknown[], reviews?: (page: number) => R
 
 async function value(change: Record<string, unknown> = {}, rows: readonly unknown[] = []) {
   const result = await status([pull(change)], () => json(rows));
-  if (!result.ok) assert.fail(JSON.stringify(result.error));
+  if (!result.ok) expect.unreachable(JSON.stringify(result.error));
   return result.value;
 }
 
@@ -112,7 +111,7 @@ test("says whether an open pull request can be merged", async () => {
     [null, "unknown", "calculating"],
     [null, "unknown", "calculating", true],
   ] as const) {
-    assert.deepEqual(await value({ mergeable, mergeable_state, draft }), {
+    expect(await value({ mergeable, mergeable_state, draft })).toStrictEqual({
       prNumber: 7,
       headSha: head,
       state: "open",
@@ -127,17 +126,17 @@ test("says whether an open pull request can be merged", async () => {
 test("tells closed from merged and names the merge commit", async () => {
   const done = { state: "closed", mergeable: null, mergeable_state: "unknown" };
   const closed = await value(done);
-  assert.equal(closed.state, "closed");
-  assert.ok(!("mergeability" in closed));
+  expect(closed.state).toBe("closed");
+  expect(!("mergeability" in closed)).toBeTruthy();
   const result = await value({ ...done, merged: true, merged_at: "2026-01-01T00:00:00Z", merge_commit_sha: merged });
-  assert.equal(result.state === "merged" && result.mergeCommitSha, merged);
-  assert.equal(result.state === "merged" && result.baseRef, "main");
+  expect(result.state === "merged" && result.mergeCommitSha).toBe(merged);
+  expect(result.state === "merged" && result.baseRef).toBe("main");
 });
 
 test("names the people and teams whose review is missing", async () => {
   const result = await value({ requested_reviewers: [bob], requested_teams: [{ id: 5, slug: "core" }] });
-  assert.deepEqual(result.requestedReviewers, [{ accountId: "github:user:2", login: "bob" }]);
-  assert.deepEqual(result.requestedTeams, [{ teamId: 5, slug: "core" }]);
+  expect(result.requestedReviewers).toStrictEqual([{ accountId: "github:user:2", login: "bob" }]);
+  expect(result.requestedTeams).toStrictEqual([{ teamId: 5, slug: "core" }]);
 });
 
 test("counts the last review of each person, without comments", async () => {
@@ -151,7 +150,7 @@ test("counts the last review of each person, without comments", async () => {
     [[review(1, alice, "DISMISSED"), review(2, null, "DISMISSED"), review(3, bob, "APPROVED")], "approved"],
     [[review(1, alice, "COMMENTED"), review(2, null, "COMMENTED")], "none"],
   ] as const) {
-    assert.equal((await value({}, rows)).reviewDecision, expected, JSON.stringify(rows));
+    expect((await value({}, rows)).reviewDecision, JSON.stringify(rows)).toBe(expected);
   }
 });
 
@@ -162,7 +161,7 @@ test("reads every page of the reviews", async () => {
       ? Response.json([review(1, alice, "APPROVED")], { headers: { link: next } })
       : json([review(2, alice, "CHANGES_REQUESTED")]),
   );
-  assert.equal(result.ok && result.value.reviewDecision, "changes_requested");
+  expect(result.ok && result.value.reviewDecision).toBe("changes_requested");
 });
 
 test("refuses an empty further page", async () => {
@@ -170,7 +169,7 @@ test("refuses an empty further page", async () => {
   const result = await status([pull()], (page) =>
     page === 1 ? Response.json([review(1, alice, "APPROVED")], { headers: { link } }) : json([]),
   );
-  assert.equal(!result.ok && result.error.kind, "unavailable");
+  expect(!result.ok && result.error.kind).toBe("unavailable");
 });
 
 test("refuses an incomplete page", async () => {
@@ -178,15 +177,15 @@ test("refuses an incomplete page", async () => {
   const first = () => Response.json([review(1, alice, "APPROVED")], { headers: { link } });
   for (const second of [() => json({}, 503), () => json({ message: "partial" }), first]) {
     const result = await status([pull()], (page) => (page === 1 ? first() : second()));
-    assert.equal(!result.ok && result.error.kind, "unavailable");
+    expect(!result.ok && result.error.kind).toBe("unavailable");
   }
 });
 
 test("refuses a head or a list of requested reviews that moves between two reads", async () => {
   const movedHead = await status([pull(), pull({}, moved)]);
-  assert.equal(!movedHead.ok && movedHead.error.kind, "precondition_failed");
+  expect(!movedHead.ok && movedHead.error.kind).toBe("precondition_failed");
   const answered = await status([pull({ requested_reviewers: [bob] }), pull()]);
-  assert.equal(!answered.ok && answered.error.kind, "conflict");
+  expect(!answered.ok && answered.error.kind).toBe("conflict");
 });
 
 const closedPull = { state: "closed", mergeable: null, mergeable_state: "unknown" };
@@ -207,13 +206,13 @@ test("refuses a pull request that changes between two reads", async () => {
     [calculating, closedPull],
   ]) {
     const result = await status([pull(before), pull(after)]);
-    assert.equal(!result.ok && result.error.kind, "conflict", JSON.stringify([before, after]));
+    expect(!result.ok && result.error.kind, JSON.stringify([before, after])).toBe("conflict");
   }
 });
 
 test("takes a result that follows calculating", async () => {
   const result = await status([pull(calculating), pull()]);
-  assert.equal(result.ok && result.value.state === "open" && result.value.mergeability, "mergeable");
+  expect(result.ok && result.value.state === "open" && result.value.mergeability).toBe("mergeable");
 });
 
 test("refuses a review decision that changes during the read", async () => {
@@ -223,8 +222,8 @@ test("refuses a review decision that changes during the read", async () => {
   ] as const) {
     let reads = 0;
     const result = await status([pull()], () => json([review(1, alice, reads++ ? then : first)]));
-    assert.equal(!result.ok && result.error.kind, "conflict", then);
-    assert.equal(reads, 2);
+    expect(!result.ok && result.error.kind, then).toBe("conflict");
+    expect(reads).toBe(2);
   }
 });
 
@@ -248,7 +247,7 @@ test("refuses an incomplete or contradictory answer", async () => {
     { merged: true, merged_at: "2026-01-01T00:00:00Z", merge_commit_sha: merged },
   ]) {
     const result = await status([pull(change)]);
-    assert.equal(!result.ok && result.error.kind, "unavailable", JSON.stringify(change));
+    expect(!result.ok && result.error.kind, JSON.stringify(change)).toBe("unavailable");
   }
   for (const rows of [
     [review(1, null, "APPROVED")],
@@ -256,7 +255,7 @@ test("refuses an incomplete or contradictory answer", async () => {
     [review(1, alice, "APPROVED"), review(1, alice, "APPROVED")],
   ]) {
     const result = await status([pull()], () => json(rows));
-    assert.equal(!result.ok && result.error.kind, "unavailable", JSON.stringify(rows));
+    expect(!result.ok && result.error.kind, JSON.stringify(rows)).toBe("unavailable");
   }
 });
 
@@ -269,7 +268,7 @@ test("refuses a different approval in the second read of the reviews", async () 
         : [review(1, alice, "APPROVED"), review(2, bob, "COMMENTED")],
     ),
   );
-  assert.equal(!result.ok && result.error.kind, "conflict");
+  expect(!result.ok && result.error.kind).toBe("conflict");
 });
 
 test("refuses reviews of one person whose times contradict their order", async () => {
@@ -281,23 +280,23 @@ test("refuses reviews of one person whose times contradict their order", async (
     (page: number) => (page === 1 ? Response.json([later], { headers: { link } }) : json([earlier])),
   ]) {
     const result = await status([pull()], reviews);
-    assert.equal(!result.ok && result.error.kind, "unavailable");
+    expect(!result.ok && result.error.kind).toBe("unavailable");
   }
 });
 
 test("keeps the order of the list for equal times and between people", async () => {
   const at = "2026-01-01T00:05:00Z";
   const same = await value({}, [review(1, alice, "CHANGES_REQUESTED", at), review(2, alice, "APPROVED", at)]);
-  assert.equal(same.reviewDecision, "approved");
+  expect(same.reviewDecision).toBe("approved");
   const others = await value({}, [review(2, alice, "APPROVED"), review(1, bob, "APPROVED")]);
-  assert.equal(others.reviewDecision, "approved");
+  expect(others.reviewDecision).toBe("approved");
 });
 
 test("refuses a review that counts without a valid time", async () => {
   for (const submitted_at of [undefined, null, "", "yesterday", "2026-02-30T00:00:00Z"]) {
     for (const state of ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]) {
       const result = await status([pull()], () => json([{ ...review(1, alice, state), submitted_at }]));
-      assert.equal(!result.ok && result.error.kind, "unavailable", `${state} ${submitted_at}`);
+      expect(!result.ok && result.error.kind, `${state} ${submitted_at}`).toBe("unavailable");
     }
   }
 });
@@ -311,10 +310,10 @@ test("checks the draft flag of a closed or merged pull request", async () => {
       { draft: true, mergeable_state: "unstable" },
     ]) {
       const result = await status([pull({ ...done, ...change })]);
-      assert.equal(!result.ok && result.error.kind, "unavailable", JSON.stringify([done, change]));
+      expect(!result.ok && result.error.kind, JSON.stringify([done, change])).toBe("unavailable");
     }
     const draft = await value({ ...done, draft: true, mergeable_state: "draft" });
-    assert.ok(draft.state !== "open" && !("mergeability" in draft));
+    expect(draft.state !== "open" && !("mergeability" in draft)).toBeTruthy();
   }
 });
 
@@ -325,7 +324,7 @@ test("refuses a login or a team slug that can't be stored", async () => {
       { requested_teams: [{ id: 5, slug: name }] },
     ]) {
       const result = await status([pull(change)]);
-      assert.equal(!result.ok && result.error.kind, "unavailable", JSON.stringify(change));
+      expect(!result.ok && result.error.kind, JSON.stringify(change)).toBe("unavailable");
     }
   }
 });

@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { findLinearTeam } from "../src/index.ts";
 import { agentOptions, FakeLinear, type Json, ORG, TEAM } from "./fake-agent.ts";
 
@@ -14,8 +13,9 @@ const row = { ...team, url: "https://linear.app/example/team/DOC/overview" };
 const failed = { ok: false, code: "linear_login" };
 // Linear refuses a list call with an unknown argument, so only `skip` can ask for a later page.
 const offsetOf = (args: Json) => {
-  assert.ok(typeof args === "object" && args !== null && !Array.isArray(args));
-  for (const name of Object.keys(args)) assert.ok(["query", "limit", "skip", "select"].includes(name), name);
+  if (!(typeof args === "object" && args !== null && !Array.isArray(args))) expect.unreachable();
+  for (const name of Object.keys(args))
+    if (!["query", "limit", "skip", "select"].includes(name)) expect.unreachable(name);
   return "skip" in args ? args.skip : undefined;
 };
 
@@ -29,11 +29,8 @@ test("a key or full name identifies one team in the signed-in workspace, regardl
   for (const query of ["doc", "TEAM docs"]) {
     const fake = new FakeLinear();
     const options = agentOptions(fake, { organization: { id: "unused", slug: "unused" } });
-    assert.deepEqual(await findLinearTeam(query, options), { ok: true, organization: ORG, team, settings });
-    assert.deepEqual(
-      fake.admitted.map(({ tool }) => tool),
-      ["GetCurrentUser", "ListTeams"],
-    );
+    expect(await findLinearTeam(query, options)).toStrictEqual({ ok: true, organization: ORG, team, settings });
+    expect(fake.admitted.map(({ tool }) => tool)).toStrictEqual(["GetCurrentUser", "ListTeams"]);
   }
 });
 
@@ -41,14 +38,17 @@ test("no exact match gives the candidates and a key colliding with a full name g
   const other = { key: "WEB", name: "Doc" };
   const page = { offset: 0, hasMore: false };
   const miss = { ok: false, code: "team_not_found" };
-  assert.deepEqual(await search({ page: { ...page, count: 0 }, teams: [] }), { ...miss, matches: [] });
-  assert.deepEqual(await findLinearTeam("docs", agentOptions(new FakeLinear())), { ...miss, matches: [docs] });
+  expect<unknown>(await search({ page: { ...page, count: 0 }, teams: [] })).toStrictEqual({ ...miss, matches: [] });
+  expect<unknown>(await findLinearTeam("docs", agentOptions(new FakeLinear()))).toStrictEqual({
+    ...miss,
+    matches: [docs],
+  });
   const teams = [
     row,
     { ...row, ...other, id: "web", url: "https://linear.app/example/team/WEB" },
     { ...row, id: "draft", key: "DRAFT", url: "https://linear.app/example/team/DRAFT" },
   ];
-  assert.deepEqual(await search({ page: { ...page, count: 3 }, teams }), {
+  expect(await search({ page: { ...page, count: 3 }, teams })).toStrictEqual({
     ok: false,
     code: "team_ambiguous",
     matches: [docs, other],
@@ -59,10 +59,10 @@ test("team names count Unicode characters and invalid searches never start the a
   const name = "🦊".repeat(100);
   const fake = new FakeLinear();
   for (const invalid of [`${name}x`, " DOC", "doc\n"]) {
-    assert.deepEqual(await findLinearTeam(invalid, agentOptions(fake)), failed);
+    expect<unknown>(await findLinearTeam(invalid, agentOptions(fake))).toStrictEqual(failed);
   }
-  assert.equal(fake.commands.length, 0);
-  assert.deepEqual(await findLinearTeam(name, agentOptions(fake)), {
+  if (fake.commands.length !== 0) expect.unreachable();
+  expect(await findLinearTeam(name, agentOptions(fake))).toStrictEqual({
     ok: false,
     code: "team_not_found",
     matches: [],
@@ -72,7 +72,7 @@ test("team names count Unicode characters and invalid searches never start the a
 test("malformed or foreign answers never identify a team or disclose upstream text", async () => {
   const page = { offset: 0, count: 1, hasMore: false };
   for (const change of [{ count: 2 }, { offset: 1 }, { totalCount: 2 }])
-    assert.deepEqual(await search({ page: { ...page, ...change }, teams: [row] }), failed);
+    expect<unknown>(await search({ page: { ...page, ...change }, teams: [row] })).toStrictEqual(failed);
   for (const change of [
     { url: "https://linear.app/other/team/DOC" },
     { id: "" },
@@ -81,16 +81,16 @@ test("malformed or foreign answers never identify a team or disclose upstream te
     { name: "x".repeat(101) },
     { extra: "private" },
   ])
-    assert.deepEqual(await search({ page, teams: [{ ...row, ...change }] }), failed);
+    expect<unknown>(await search({ page, teams: [{ ...row, ...change }] })).toStrictEqual(failed);
   // A key names one team, so the owner could not choose between these.
   const twice = [row, { ...row, id: "other", name: "Other" }];
-  assert.deepEqual(await search({ page: { ...page, count: 2 }, teams: twice }), failed);
+  expect<unknown>(await search({ page: { ...page, count: 2 }, teams: twice })).toStrictEqual(failed);
   const fake = new FakeLinear();
   fake.tamper = () => ({
     answer: { user: { id: "id", role: "admin", organization: { ...ORG, slug: "bad/address" } } },
   });
-  assert.deepEqual(await findLinearTeam("doc", agentOptions(fake)), failed);
-  assert.equal(fake.commands.length, 1);
+  expect<unknown>(await findLinearTeam("doc", agentOptions(fake))).toStrictEqual(failed);
+  if (fake.commands.length !== 1) expect.unreachable();
 });
 
 test("team search reads later pages before deciding there is one exact match", async () => {
@@ -109,11 +109,13 @@ test("team search reads later pages before deciding there is one exact match", a
       },
     };
   };
-  assert.deepEqual(await findLinearTeam("doc", agentOptions(fake)), { ok: true, organization: ORG, team, settings });
-  assert.deepEqual(
-    fake.admitted.slice(1).map(({ args }) => offsetOf(args)),
-    [undefined, 1],
-  );
+  expect(await findLinearTeam("doc", agentOptions(fake))).toStrictEqual({
+    ok: true,
+    organization: ORG,
+    team,
+    settings,
+  });
+  expect(fake.admitted.slice(1).map(({ args }) => offsetOf(args))).toStrictEqual([undefined, 1]);
 });
 
 test("a team search still incomplete at the page cap is ambiguous and offers every team it saw, exact ones first", async () => {
@@ -135,12 +137,12 @@ test("a team search still incomplete at the page cap is ambiguous and offers eve
     };
   };
   const others = ["DOC0", "DOC1", "DOC3", "DOC4"].map((key) => ({ ...docs, key }));
-  assert.deepEqual(await findLinearTeam("doc", agentOptions(fake)), {
+  expect(await findLinearTeam("doc", agentOptions(fake))).toStrictEqual({
     ok: false,
     code: "team_ambiguous",
     matches: [docs, ...others],
   });
-  assert.equal(fake.admitted.length, 6);
+  if (fake.admitted.length !== 6) expect.unreachable();
 });
 
 test("suggestions hold the words that were asked for, whatever Linear returns", async () => {
@@ -148,8 +150,8 @@ test("suggestions hold the words that were asked for, whatever Linear returns", 
   const near = { ...row, id: "near", key: "DOCS", url: "https://linear.app/example/team/DOCS" };
   const page = { offset: 0, count: 2, hasMore: false };
   const { ok, ...rest } = await search({ page, teams: [other, near] });
-  assert.ok(!ok);
-  assert.deepEqual(rest, { code: "team_not_found", matches: [{ key: "DOCS", name: docs.name }] });
+  if (ok) expect.unreachable();
+  expect(rest).toStrictEqual({ code: "team_not_found", matches: [{ key: "DOCS", name: docs.name }] });
 });
 
 test("team lookup compares canonically equivalent names", async () => {
@@ -163,7 +165,7 @@ test("team lookup compares canonically equivalent names", async () => {
       tool === "ListTeams"
         ? { answer: { page: { offset: 0, count: 1, hasMore: false }, teams: [{ ...row, ...named }] } }
         : {};
-    assert.deepEqual(await findLinearTeam(query, agentOptions(fake)), {
+    expect(await findLinearTeam(query, agentOptions(fake))).toStrictEqual({
       ok: true,
       organization: ORG,
       team: named,
@@ -178,19 +180,17 @@ test("team names with invisible or direction characters and URLs for other teams
     { name: "\u202eDoc" },
     { url: "https://linear.app/example/team/OTHER/overview" },
   ]) {
-    assert.deepEqual(
+    expect<unknown>(
       await search({ page: { offset: 0, count: 1, hasMore: false }, teams: [{ ...row, ...change }] }),
-      failed,
       JSON.stringify(change),
-    );
+    ).toStrictEqual(failed);
   }
 });
 
 test("team and workspace identifiers must fit a project file", async () => {
-  assert.deepEqual(
+  expect<unknown>(
     await search({ page: { offset: 0, count: 1, hasMore: false }, teams: [{ ...row, id: "_team" }] }),
-    failed,
-  );
+  ).toStrictEqual(failed);
   const fake = new FakeLinear();
   fake.tamper = ({ tool }) =>
     tool === "GetCurrentUser"
@@ -200,11 +200,8 @@ test("team and workspace identifiers must fit a project file", async () => {
           },
         }
       : {};
-  assert.deepEqual(await findLinearTeam("doc", agentOptions(fake)), failed);
-  assert.deepEqual(
-    fake.admitted.map(({ tool }) => tool),
-    ["GetCurrentUser"],
-  );
+  expect<unknown>(await findLinearTeam("doc", agentOptions(fake))).toStrictEqual(failed);
+  expect(fake.admitted.map(({ tool }) => tool)).toStrictEqual(["GetCurrentUser"]);
 });
 
 // Count the calls that reached Linear, even if the agent later reports a failure.
@@ -219,8 +216,8 @@ test("the real gate admits only the requested ListTeams query, exactly once", as
           given,
         ]
       : [given];
-  assert.deepEqual(await findLinearTeam("DOC", agentOptions(fake)), failed);
-  assert.deepEqual(fake.admitted.slice(1), [
+  expect<unknown>(await findLinearTeam("DOC", agentOptions(fake))).toStrictEqual(failed);
+  expect(fake.admitted.slice(1)).toStrictEqual([
     { tool: "ListTeams", args: { query: "DOC", select: { name: true, key: true, url: true } } },
   ]);
 });

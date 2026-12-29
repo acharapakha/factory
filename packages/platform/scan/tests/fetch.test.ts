@@ -2,7 +2,7 @@
 // the cache and never runs a `tar` found on PATH. Uses the archive the test run already
 // fetched, so these tests need no network.
 
-import assert from "node:assert/strict";
+import { afterAll, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -20,7 +20,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, test } from "node:test";
 import { GITLEAKS, gitleaksTarget } from "../src/index.ts";
 import { binaryPath } from "./support/fixtures.ts";
 
@@ -32,7 +31,7 @@ const sub = `gitleaks-${GITLEAKS.version}`;
 const realArchive = join(binaryPath, "..", pin.archive);
 
 const dir = realpathSync(mkdtempSync(join(tmpdir(), "platform-scan-fetch-")));
-after(() => rmSync(dir, { recursive: true, force: true }));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 function fetchInto(cache: string, path = process.env.PATH ?? "") {
   return spawnSync(process.execPath, [script], {
@@ -77,26 +76,26 @@ test("several starts at once on an empty cache all get the same checked binary",
       if (Date.now() > end) throw new Error("the other starts did not come");`;
   const results = await Promise.all(Array.from({ length: 4 }, () => fetchWith(cache, wait)));
   const binary = join(cache, sub, "gitleaks");
-  for (const result of results) assert.deepEqual(result, { status: 0, stdout: `${binary}\n`, stderr: "" });
-  assert.equal(createHash("sha256").update(readFileSync(binary)).digest("hex"), pin.binarySha256);
-  assert.deepEqual(readdirSync(join(cache, sub)).sort(), ["gitleaks", pin.archive].sort());
+  for (const result of results) expect(result).toStrictEqual({ status: 0, stdout: `${binary}\n`, stderr: "" });
+  expect(createHash("sha256").update(readFileSync(binary)).digest("hex")).toBe(pin.binarySha256);
+  expect(readdirSync(join(cache, sub)).sort()).toStrictEqual(["gitleaks", pin.archive].sort());
 });
 
 test("a link or a file that takes the folder's place after the check is refused", async () => {
   const link = await fetchWith(join(dir, "late-link"), `fs.symlinkSync(${JSON.stringify(dir)}, path)`);
-  assert.notEqual(link.status, 0);
-  assert.match(link.stderr, /refusing a link/);
+  expect(link.status).not.toBe(0);
+  expect(link.stderr).toMatch(/refusing a link/);
   const file = await fetchWith(join(dir, "late-file"), 'fs.writeFileSync(path, "")');
-  assert.notEqual(file.status, 0);
-  assert.match(file.stderr, /not a folder/);
+  expect(file.status).not.toBe(0);
+  expect(file.stderr).toMatch(/not a folder/);
 });
 
 test("a linked cache folder is refused", () => {
   mkdirSync(join(dir, "elsewhere"));
   symlinkSync(join(dir, "elsewhere"), join(dir, "linked-cache"));
   const result = fetchInto(join(dir, "linked-cache"));
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /refusing a link/);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toMatch(/refusing a link/);
 });
 
 test("a linked binary in the cache is refused", () => {
@@ -104,8 +103,8 @@ test("a linked binary in the cache is refused", () => {
   mkdirSync(join(cache, sub), { recursive: true });
   symlinkSync(binaryPath, join(cache, sub, "gitleaks"));
   const result = fetchInto(cache);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /refusing a link/);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toMatch(/refusing a link/);
 });
 
 test("the archive is unpacked in-process: a tar on PATH is never run", () => {
@@ -117,10 +116,10 @@ test("the archive is unpacked in-process: a tar on PATH is never run", () => {
   mkdirSync(bin);
   writeFileSync(join(bin, "tar"), `#!/bin/sh\ntouch '${marker}'\nexit 1\n`, { mode: 0o755 });
   const result = fetchInto(cache, `${bin}:${process.env.PATH ?? ""}`);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(existsSync(marker), false);
+  expect(result.status, result.stderr).toBe(0);
+  expect(existsSync(marker)).toBe(false);
   const binary = readFileSync(join(cache, sub, "gitleaks"));
-  assert.equal(createHash("sha256").update(binary).digest("hex"), pin.binarySha256);
+  expect(createHash("sha256").update(binary).digest("hex")).toBe(pin.binarySha256);
 });
 
 test("a linked ancestor of an otherwise valid cache is refused", () => {
@@ -130,8 +129,8 @@ test("a linked ancestor of an otherwise valid cache is refused", () => {
   copyFileSync(binaryPath, join(parent, "cache", sub, "gitleaks"));
   symlinkSync(parent, link);
   const result = fetchInto(join(link, "cache"));
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /refusing a link/);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toMatch(/refusing a link/);
 });
 
 test("a linked archive in the cache is refused", () => {
@@ -140,6 +139,6 @@ test("a linked archive in the cache is refused", () => {
   copyFileSync(binaryPath, join(cache, sub, "gitleaks"));
   symlinkSync(realArchive, join(cache, sub, pin.archive));
   const result = fetchInto(cache);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /refusing a link/);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toMatch(/refusing a link/);
 });

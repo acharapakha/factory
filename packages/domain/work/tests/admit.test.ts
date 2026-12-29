@@ -1,8 +1,7 @@
 // Admission through the package entry: a record and the manifest selected for it either make one
 // admitted item or are refused with a typed reason. Shape only; the full admission rules come later.
 
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { admit, type IntakeRecord, type ItemManifestRef } from "../src/index.ts";
 import { itemId, projectId } from "./ids.ts";
 
@@ -19,7 +18,7 @@ const manifest: ItemManifestRef = {
 // Why: the main path; the admitted item carries exactly what the intake machine's admission_selected
 // event needs, so the workflow passes it on without rebuilding it.
 test("a fresh record with a manifest of its own project is admitted", () => {
-  assert.deepEqual(admit(record, manifest), {
+  expect(admit(record, manifest)).toStrictEqual({
     ok: true,
     value: {
       record: record.ref,
@@ -33,7 +32,7 @@ test("a fresh record with a manifest of its own project is admitted", () => {
 // Why: a repeated source event must never admit a second item.
 test("a record that already admitted an item is refused with that item", () => {
   const admitted: IntakeRecord = { ...record, admittedItemId: itemId("item-0") };
-  assert.deepEqual(admit(admitted, manifest), {
+  expect(admit(admitted, manifest)).toStrictEqual({
     ok: false,
     error: { rejected: "already_admitted", itemId: itemId("item-0") },
   });
@@ -42,7 +41,7 @@ test("a record that already admitted an item is refused with that item", () => {
 // Why: a manifest selected in another project would admit the item across a project boundary.
 test("a manifest of another project is refused", () => {
   const other: ItemManifestRef = { ...manifest, projectId: projectId("p-2") };
-  assert.deepEqual(admit(record, other), {
+  expect(admit(record, other)).toStrictEqual({
     ok: false,
     error: { rejected: "project_mismatch", recordProjectId: projectId("p-1"), manifestProjectId: projectId("p-2") },
   });

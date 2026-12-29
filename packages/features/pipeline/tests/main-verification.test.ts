@@ -1,15 +1,14 @@
-import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { MainVerification } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approve } from "./code-host.ts";
 import { ACCEPTED, AT, DIGEST, Lab, PROJECT, SHIP } from "./harness.ts";
 
 let lab: Lab;
-before(async () => {
+beforeAll(async () => {
   lab = await Lab.open();
 });
-after(() => lab.env.teardown());
+afterAll(() => lab.env.teardown());
 
 const stagePlans = { ship: SHIP };
 const verify = "gate.verifyMain.v1";
@@ -32,18 +31,17 @@ for (const [name, answers, end, reason] of [
     await lab.item({ stagePlans }, { [verify]: async () => answers[polls++] ?? red }, async (item) => {
       await approve(item, "appr-1");
       const result = await item.result();
-      assert.deepEqual([result.item.tag, result.lastEscalation], [end, reason]);
-      assert.equal(polls, answers.length);
+      expect([result.item.tag, result.lastEscalation]).toStrictEqual([end, reason]);
+      expect(polls).toBe(answers.length);
       const [accepted] = item.inputs("gate.recordAccepted.v1");
-      assert.ok(accepted && typeof accepted === "object" && "scope" in accepted);
-      assert.deepEqual(
-        item.inputs(verify),
+      if (!(accepted && typeof accepted === "object" && "scope" in accepted)) expect.unreachable();
+      expect(item.inputs(verify)).toStrictEqual(
         answers.map(() => Object.assign({ revisionRef: ACCEPTED.revisionRef }, accepted.scope)),
       );
-      assert.equal(item.inputs("effect.dispatch.v1").length, 3);
-      assert.equal(item.inputs("pipeline.assessStage.v1").length, 1);
+      if (item.inputs("effect.dispatch.v1").length !== 3) expect.unreachable();
+      if (item.inputs("pipeline.assessStage.v1").length !== 1) expect.unreachable();
       const delivered = item.inputs("pipeline.recordTransition.v1").find((r) => Object(r).toState === "delivered");
-      assert.equal(Object(delivered).reasonRef, reason ?? undefined);
+      expect(Object(delivered).reasonRef).toBe(reason ?? undefined);
     });
   });
 }
@@ -59,11 +57,11 @@ test("even calls that all fail for good run out of time", async () => {
     async (item) => {
       await approve(item, "appr-1");
       const result = await item.result();
-      assert.equal(result.item.tag, "closed");
-      assert.equal(result.lastEscalation, "main_unverified");
+      if (result.item.tag !== "closed") expect.unreachable();
+      if (result.lastEscalation !== "main_unverified") expect.unreachable();
       const polls = item.inputs(verify).length;
-      assert.ok(polls > 60 && polls <= 121);
-      assert.equal(item.inputs("effect.dispatch.v1").length, 3);
+      if (!(polls > 60 && polls <= 121)) expect.unreachable();
+      if (item.inputs("effect.dispatch.v1").length !== 3) expect.unreachable();
     },
   );
 });
@@ -78,19 +76,20 @@ for (const outcome of [green, causedHere, pending]) {
         await approve(item, "appr-1");
         await item.called(verify);
         await item.command({ variant: "cancel" });
-        assert.equal((await item.state()).item.tag, "stopping");
+        if ((await item.state()).item.tag !== "stopping") expect.unreachable();
         const result = await item.result();
-        assert.ok(polls >= 2);
-        if (outcome !== causedHere) assert.equal(result.item.tag, "closed");
-        else {
-          assert.equal(result.item.tag, "cancelled");
-          assert.equal(result.lastEscalation, "cancelled_after_merge");
-          assert.partialDeepStrictEqual(item.inputs("pipeline.recordTransition.v1").at(-1), {
-            toState: "cancelled",
-            reasonRef: "cancelled_after_merge",
-          });
-        }
-        assert.equal(item.inputs("effect.dispatch.v1").length, 3);
+        if (!(polls >= 2)) expect.unreachable();
+        if (outcome !== causedHere)
+          if (result.item.tag !== "closed") expect.unreachable();
+          else {
+            expect<unknown>(result.item.tag).toBe("cancelled");
+            if (result.lastEscalation !== "cancelled_after_merge") expect.unreachable();
+            expect(item.inputs("pipeline.recordTransition.v1").at(-1)).toMatchObject({
+              toState: "cancelled",
+              reasonRef: "cancelled_after_merge",
+            });
+          }
+        if (item.inputs("effect.dispatch.v1").length !== 3) expect.unreachable();
       },
     );
   });
@@ -118,11 +117,11 @@ for (const answer of [green, causedHere]) {
           "checks finished",
           (s) => s.shipPhase === (answer.variant === "passed" ? "shipped" : "escalated"),
         );
-        assert.equal(state.item.tag, "paused");
+        if (state.item.tag !== "paused") expect.unreachable();
         await item.command({ variant: "resume" });
-        assert.equal((await item.result()).item.tag, answer.variant === "passed" ? "closed" : "failed");
-        assert.equal(polls, 2);
-        assert.equal(item.inputs("effect.dispatch.v1").length, 3);
+        expect((await item.result()).item.tag).toBe(answer.variant === "passed" ? "closed" : "failed");
+        if (polls !== 2) expect.unreachable();
+        if (item.inputs("effect.dispatch.v1").length !== 3) expect.unreachable();
       },
     );
   });

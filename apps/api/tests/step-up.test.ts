@@ -1,18 +1,17 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
 
 const cwd = new URL("../", import.meta.url);
 const SECRET_REL_PATH = "stepup/owner";
 
-function makeRoot(t: TestContext): string {
+function makeRoot(): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "stepup-")));
   chmodSync(root, 0o700);
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   return root;
 }
 
@@ -86,12 +85,12 @@ function runWithStepUp(code: string, env: Record<string, string> = {}) {
     ],
     { cwd, env, encoding: "utf8", timeout: PROGRAM_LIMIT_MS },
   );
-  assert.equal(result.status, 0, result.stderr || result.stdout);
+  expect(result.status, result.stderr || result.stdout).toBe(0);
 }
 
 // First-time enrollment must show the secret once, confirm one code, store via secrets-file, and hash recovery codes.
-test("enrolls a made-up secret after one valid code and stores only hashed recovery codes", (t) => {
-  const root = makeRoot(t);
+test("enrolls a made-up secret after one valid code and stores only hashed recovery codes", () => {
+  const root = makeRoot();
   runWithStepUp(
     `
     const root = process.env.TEST_ROOT;
@@ -180,8 +179,8 @@ test("the screen says what the code is for, and its QR code gives an app the sam
 
 // Without a second try, one slip makes the new entry worthless. The key may stay for a few tries, because it opens
 // nothing until a right code has confirmed it.
-test("a wrong code can be repeated with the same key, and nothing is stored before the right one", (t) => {
-  const root = makeRoot(t);
+test("a wrong code can be repeated with the same key, and nothing is stored before the right one", () => {
+  const root = makeRoot();
   runWithStepUp(
     `
     const root = process.env.TEST_ROOT;
@@ -206,8 +205,8 @@ test("a wrong code can be repeated with the same key, and nothing is stored befo
 });
 
 // The last wrong confirmation code must abort without writing to the store or revealing recovery codes.
-test("three wrong confirmation codes store nothing and show no recovery codes", (t) => {
-  const root = makeRoot(t);
+test("three wrong confirmation codes store nothing and show no recovery codes", () => {
+  const root = makeRoot();
   runWithStepUp(
     `
     const root = process.env.TEST_ROOT;
@@ -233,18 +232,18 @@ test("three wrong confirmation codes store nothing and show no recovery codes", 
 });
 
 // Non-interactive invocations must be refused before generating or writing anything.
-test("refuses when input or output is not a terminal", (t) => {
-  const root = makeRoot(t);
+test("refuses when input or output is not a terminal", () => {
+  const root = makeRoot();
   const result = spawnSync(process.execPath, ["src/main.ts", "stepup", "enroll"], {
     cwd,
     env: { FACTORY_SECRETS_ROOT: root, FACTORY_STEPUP_CODE: "123456" },
     encoding: "utf8",
     timeout: PROGRAM_LIMIT_MS,
   });
-  assert.equal(result.status, 1);
-  assert.equal(result.stdout, "");
-  assert.equal(result.stderr, "Approval code setup requires an interactive terminal.\n");
-  assert.equal(existsSync(join(root, SECRET_REL_PATH)), false);
+  expect(result.status).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toBe("Approval code setup requires an interactive terminal.\n");
+  expect(existsSync(join(root, SECRET_REL_PATH))).toBe(false);
 
   runWithStepUp(
     `
@@ -277,8 +276,8 @@ test("refuses when input or output is not a terminal", (t) => {
 });
 
 // Extra arguments or unknown subcommands must be rejected without echoing their values.
-test("rejects stepup arguments without echoing them or touching the store", (t) => {
-  const root = makeRoot(t);
+test("rejects stepup arguments without echoing them or touching the store", () => {
+  const root = makeRoot();
   const canary = "canary-secret-arg";
   for (const args of [
     ["stepup"],
@@ -292,15 +291,14 @@ test("rejects stepup arguments without echoing them or touching the store", (t) 
       encoding: "utf8",
       timeout: PROGRAM_LIMIT_MS,
     });
-    assert.equal(result.status, 1);
-    assert.equal(result.stdout, "");
-    assert.equal(
-      result.stderr,
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe(
       'Invalid step-up command. Use: FACTORY_LOGIN_ROOT="$HOME/.factory/logins" FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup enroll\n',
     );
-    assert.ok(!result.stderr.includes(canary));
+    expect(!result.stderr.includes(canary)).toBeTruthy();
   }
-  assert.equal(existsSync(join(root, SECRET_REL_PATH)), false);
+  expect(existsSync(join(root, SECRET_REL_PATH))).toBe(false);
 });
 
 // Hidden input must never echo typed characters and must always restore terminal raw mode.
@@ -342,8 +340,8 @@ test("hidden input suppresses echo, handles backspace and escape sequences, and 
 });
 
 // Re-enrollment must require a valid code of the existing enrollment before revealing or storing a new secret.
-test("second setup requires a valid code of the first and rejects wrong codes without leaking a new secret", (t) => {
-  const root = makeRoot(t);
+test("second setup requires a valid code of the first and rejects wrong codes without leaking a new secret", () => {
+  const root = makeRoot();
   runWithStepUp(
     `
     const root = process.env.TEST_ROOT;
@@ -440,8 +438,8 @@ test("the QR code goes by the window's size at the time it is drawn", () => {
 });
 
 // Loose permissions or damaged stored records must fail closed without overwriting the file.
-test("insecure permissions and damaged stored records fail closed", (t) => {
-  const root = makeRoot(t);
+test("insecure permissions and damaged stored records fail closed", () => {
+  const root = makeRoot();
   runWithStepUp(
     `
     const root = process.env.TEST_ROOT;

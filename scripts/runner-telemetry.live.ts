@@ -1,10 +1,9 @@
 // Run with the private Jaeger and trace gate in packages/platform-db/tests/postgres.sh storage.
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
-import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseHostSettings, parseRunnerConfig } from "../apps/runner/src/bindings/runner.ts";
 import { runnerTracing } from "../apps/runner/src/bindings/tracing.ts";
@@ -16,12 +15,12 @@ import { scanExact } from "../packages/platform/scan/src/index.ts";
 const build = "runner-live";
 
 function local(port: string | undefined) {
-  assert.ok(port && /^[1-9]\d{0,4}$/.test(port), "expected a published Jaeger port");
+  if (!(port && /^[1-9]\d{0,4}$/.test(port))) expect.unreachable("expected a published Jaeger port");
   return `http://127.0.0.1:${port}`;
 }
 
 // Keep the entire export, including fields Jaeger might discard. Forward the same bytes through admission.
-async function capture(t: TestContext, gate: string) {
+async function capture(gate: string) {
   const bodies: Buffer[] = [];
   const server = createServer(async (request, response) => {
     const body = await buffer(request);
@@ -35,24 +34,24 @@ async function capture(t: TestContext, gate: string) {
     if (!upstream) return response.writeHead(502).end();
     response.writeHead(upstream.status, { "content-type": "application/json" }).end(await upstream.text());
   }).listen(0, "127.0.0.1");
-  t.after(() => server.close());
+  onTestFinished(() => server.close());
   await once(server, "listening");
   const address = server.address();
-  assert.ok(address && typeof address !== "string");
+  if (!(address && typeof address !== "string")) expect.unreachable();
   return { bodies, url: `http://127.0.0.1:${address.port}/v1/traces` };
 }
 
-async function turns(t: TestContext, url: string, lifetime: AsyncDisposableStack) {
+async function turns(url: string, lifetime: AsyncDisposableStack) {
   // machine fetches and verifies the pinned scanner.
-  const { env } = machine(t);
+  const { env } = machine();
   const configured = { ...env, FACTORY_WORKFLOW_BUILD: build, FACTORY_OTLP_TRACES_URL: url };
   parseRunnerConfig(configured);
-  const f = fixtureHost(t);
+  const f = fixtureHost();
   const trace = runnerTracing(parseHostSettings(configured), lifetime);
   Object.assign(f.options, trace(KEY, f.options.accountEmails));
   // An unrecognized model could itself be encoded content in an otherwise allowed attribute.
   const profile = f.options.profiles.profile;
-  assert.ok(profile);
+  if (!profile) expect.unreachable();
   f.launch.model = Buffer.from(text.objective).toString("base64url");
   f.options.profiles = { profile: { ...profile, model: f.launch.model } };
 
@@ -89,7 +88,7 @@ async function turns(t: TestContext, url: string, lifetime: AsyncDisposableStack
     yield { type: "session.started", nativeSessionId, cliVersion: f.pins.cliVersion };
     if (input.sequence === 1) {
       yield { type: "tool.requested", tool, callId };
-      assert.ok((await callTool(f, command)).includes(file));
+      if (!(await callTool(f, command)).includes(file)) expect.unreachable();
       yield { type: "tool.completed", tool, callId, status: "ok" };
       yield { type: "assistant.text", text: raw };
       yield { type: "turn.completed", stopReason: "waiting" };
@@ -101,13 +100,13 @@ async function turns(t: TestContext, url: string, lifetime: AsyncDisposableStack
   const host = await f.open();
   const { tokenHash } = await host.ready();
   try {
-    assert.equal((await host.run(request)).variant, "completed");
-    await assert.rejects(host.run({ ...request, logicalTurn: turn(2) }), { type: "turn_lost" });
+    if ((await host.run(request)).variant !== "completed") expect.unreachable();
+    await expect(host.run({ ...request, logicalTurn: turn(2) })).rejects.toMatchObject({ type: "turn_lost" });
   } finally {
     await host.end();
   }
   const proxy = f.sandboxes[0]?.env?.HTTPS_PROXY;
-  assert.ok(proxy && f.state.token);
+  if (!(proxy && f.state.token)) expect.unreachable();
   return [
     KEY,
     ...f.options.accountEmails,
@@ -148,49 +147,49 @@ async function lookup(jaeger: string, traceId: string) {
     const response = await fetch(`${jaeger}/api/traces/${traceId}`, { signal });
     const body = await response.text();
     if (response.ok) return body;
-    assert.equal(response.status, 404);
+    if (response.status !== 404) expect.unreachable();
     await sleep(200, undefined, { signal });
   }
 }
 
 // A silent exporter or a dropped turn must never count as a clean trace.
-test("Jaeger receives each runner turn with its project and run and no private content", async (t) => {
+test("Jaeger receives each runner turn with its project and run and no private content", async () => {
   const { OTLP_HTTP_PORT, JAEGER_UI_PORT } = process.env;
-  const { url, bodies } = await capture(t, local(OTLP_HTTP_PORT));
+  const { url, bodies } = await capture(local(OTLP_HTTP_PORT));
   let canaries: string[];
   {
     await using lifetime = new AsyncDisposableStack();
-    canaries = await turns(t, url, lifetime);
+    canaries = await turns(url, lifetime);
     // Give the worker time to start under load before the runner's short shutdown deadline.
     for (const until = Date.now() + 10_000; exported(bodies).length < 2 && Date.now() < until; ) await sleep(50);
   }
   const spans = exported(bodies);
-  assert.equal(spans.length, 2);
-  assert.equal(new Set(spans.map((span) => span.traceId)).size, 2);
+  if (spans.length !== 2) expect.unreachable();
+  if (new Set(spans.map((span) => span.traceId)).size !== 2) expect.unreachable();
   const stored = await Promise.all(
     spans.map(async ({ traceId, spanId }, index) => {
-      assert.match(traceId, /^[0-9a-f]{32}$/);
+      expect(traceId).toMatch(/^[0-9a-f]{32}$/);
       const body = await lookup(local(JAEGER_UI_PORT), traceId);
       const trace: Trace = JSON.parse(body);
       const records = trace.data.flatMap((entry) => entry.spans);
-      assert.equal(records.length, 1);
+      if (records.length !== 1) expect.unreachable();
       const [record] = records;
-      assert.ok(record && record.traceID === traceId && record.spanID === spanId);
-      assert.equal(record.operationName, "session.turn");
+      if (!(record && record.traceID === traceId && record.spanID === spanId)) expect.unreachable();
+      if (record.operationName !== "session.turn") expect.unreachable();
       const tags = Object.fromEntries(record.tags.map(({ key, value }) => [key, value]));
-      assert.equal(tags["factory.project_id"], execution.logicalTurn.projectId);
-      assert.equal(tags["factory.run_id"], execution.fence.runId);
-      assert.equal(tags["factory.attempt_id"], execution.fence.attemptId);
-      assert.equal(tags["factory.attempt_generation"], execution.fence.generation);
-      assert.equal(tags["factory.logical_turn_seq"], index + 1);
-      assert.equal(tags["factory.serving_build"], build);
+      expect(tags["factory.project_id"]).toBe(execution.logicalTurn.projectId);
+      expect(tags["factory.run_id"]).toBe(execution.fence.runId);
+      expect(tags["factory.attempt_id"]).toBe(execution.fence.attemptId);
+      expect(tags["factory.attempt_generation"]).toBe(execution.fence.generation);
+      expect(tags["factory.logical_turn_seq"]).toBe(index + 1);
+      if (tags["factory.serving_build"] !== build) expect.unreachable();
       return Buffer.from(body);
     }),
   );
 
   for (const bytes of [...bodies, ...stored]) {
     const findings = scanExact(bytes, canaries);
-    assert.ok(findings.ok);
-    assert.deepEqual(findings.value, []);
+    if (!findings.ok) expect.unreachable();
+    expect(findings.value).toStrictEqual([]);
   }
 });

@@ -1,10 +1,13 @@
 // Dev-only. Every case opens a fresh binding to synthetic identity data and calls the port alone.
-import assert from "node:assert/strict";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { Writable } from "node:stream";
-import { describe, test as nodeTest } from "node:test";
 import { inspect } from "node:util";
 import { credentialEncodings } from "../conformance/credential-encodings.ts";
 import type { ClientAuth, ClientAuthResult } from "./index.ts";
+
+afterEach(() => {
+  mock.restore();
+});
 
 type Success = "human" | "unverifiedHuman" | "relayedHuman" | "delegated" | "runOrigin";
 type Scenario = Success | "invalidToken" | "missing" | "revoked" | "invalidRecord" | "unavailable";
@@ -18,10 +21,8 @@ const EXPIRES_AT = 1_000;
 
 function assertNoToken(text: string, where: string): void {
   const joinedBytes = text.replace(/(?<=\d),\s+(?=\d)/g, ",");
-  assert.ok(
-    !TOKEN_FORMS.some((form) => text.includes(form) || joinedBytes.includes(form)),
-    `client auth disclosed a bearer token in ${where}`,
-  );
+  if (TOKEN_FORMS.some((form) => text.includes(form) || joinedBytes.includes(form)))
+    expect.unreachable(`client auth disclosed a bearer token in ${where}`);
 }
 
 function checkValue(value: unknown, where: string): void {
@@ -40,7 +41,7 @@ function checkValue(value: unknown, where: string): void {
   try {
     json = JSON.stringify(value);
   } catch {
-    assert.fail(`client auth produced ${where} that could not be serialized as JSON`);
+    expect.unreachable(`client auth produced ${where} that could not be serialized as JSON`);
   }
   assertNoToken(json ?? "", where);
 }
@@ -52,9 +53,9 @@ export function clientAuthConformance<P extends OwnerChannel>(
   samples: Readonly<Record<Success, P>>,
   validatePrincipal: (value: unknown) => boolean,
 ): void {
-  describe(`client-auth conformance: ${label}`, { concurrency: false }, () => {
+  describe(`client-auth conformance: ${label}`, () => {
     function test(name: string, body: () => Promise<void>): void {
-      nodeTest(name, async (t) => {
+      test(name, async () => {
         const output = [process.stdout, process.stderr].map((stream) => {
           const chunks: Buffer[] = [];
           const capture = new Writable({
@@ -63,7 +64,7 @@ export function clientAuthConformance<P extends OwnerChannel>(
               done();
             },
           });
-          t.mock.method(stream, "write", capture.write.bind(capture));
+          spyOn(stream, "write").mockImplementation(capture.write.bind(capture));
           return chunks;
         });
         try {
@@ -79,7 +80,7 @@ export function clientAuthConformance<P extends OwnerChannel>(
         return await call();
       } catch (error) {
         checkValue(error, "an error");
-        assert.fail("client auth threw instead of returning a result");
+        expect.unreachable("client auth threw instead of returning a result");
       }
     }
 
@@ -95,18 +96,18 @@ export function clientAuthConformance<P extends OwnerChannel>(
     }
 
     function assertSuccess(result: ClientAuthResult<P>, scenario: Success): void {
-      assert.ok(result.ok, "client auth refused a valid login");
-      assert.ok(validatePrincipal(result.value), "client auth returned an invalid client principal");
+      if (!result.ok) expect.unreachable("client auth refused a valid login");
+      if (!validatePrincipal(result.value)) expect.unreachable("client auth returned an invalid client principal");
       if (scenario === "human") {
-        assert.equal(result.value.verifiedOwnerChannel, true, "human owner channel was lost");
+        expect(result.value.verifiedOwnerChannel, "human owner channel was lost").toBe(true);
       } else {
-        assert.equal(result.value.verifiedOwnerChannel, false, `${scenario} caller returned as the verified owner`);
+        expect(result.value.verifiedOwnerChannel, `${scenario} caller returned as the verified owner`).toBe(false);
       }
       if (scenario === "delegated" || scenario === "runOrigin") {
         const other = scenario === "delegated" ? "runOrigin" : "delegated";
-        assert.notDeepEqual(result.value, samples[other], "delegated and run-origin principals must be distinct");
+        expect(result.value, "delegated and run-origin principals must be distinct").not.toStrictEqual(samples[other]);
       }
-      assert.deepEqual(result, { ok: true, value: samples[scenario] });
+      expect(result).toStrictEqual({ ok: true, value: samples[scenario] });
     }
 
     const successes: readonly (readonly [Success, string])[] = [
@@ -128,7 +129,7 @@ export function clientAuthConformance<P extends OwnerChannel>(
       const auth = await bind("human", () => now);
       assertSuccess(await authenticate(auth), "human");
       now = EXPIRES_AT;
-      assert.deepEqual(await authenticate(auth), { ok: false, error: "unauthenticated" });
+      expect(await authenticate(auth)).toStrictEqual({ ok: false, error: "unauthenticated" });
     });
 
     for (const [name, clock] of [
@@ -143,7 +144,7 @@ export function clientAuthConformance<P extends OwnerChannel>(
       ],
     ] as const) {
       test(`client auth reports an unavailable clock on ${name}`, async () => {
-        assert.deepEqual(await authenticate(await bind("human", clock)), { ok: false, error: "unavailable" });
+        expect(await authenticate(await bind("human", clock))).toStrictEqual({ ok: false, error: "unavailable" });
       });
     }
 
@@ -154,13 +155,13 @@ export function clientAuthConformance<P extends OwnerChannel>(
       ["invalidRecord", "an invalid stored record"],
     ] as const) {
       test(`refuses ${name}`, async () => {
-        assert.deepEqual(await authenticate(await bind(scenario)), { ok: false, error: "unauthenticated" });
+        expect(await authenticate(await bind(scenario))).toStrictEqual({ ok: false, error: "unauthenticated" });
       });
     }
 
     // Why: an unavailable store cannot establish identity or prove a login is invalid.
     test("reports an unavailable identity store", async () => {
-      assert.deepEqual(await authenticate(await bind("unavailable")), { ok: false, error: "unavailable" });
+      expect(await authenticate(await bind("unavailable"))).toStrictEqual({ ok: false, error: "unavailable" });
     });
   });
 }

@@ -1,10 +1,15 @@
 // Run the service with a synthetic tracker and the rows it would find after a restart.
-import { mock } from "node:test";
+import { afterEach, jest, mock } from "bun:test";
 import * as timers from "node:timers/promises";
 import * as auth from "@acharapakha/factory-connectors/client-auth-file";
 import * as linear from "@acharapakha/factory-connectors/linear-agent";
 import * as scan from "@acharapakha/factory-platform/scan";
 import * as database from "@acharapakha/factory-platform-db";
+
+afterEach(() => {
+  mock.restore();
+  jest.useRealTimers();
+});
 
 const projectId = "11111111-aaaa-4111-8111-111111111111";
 const connectorInstanceId = "linear:agent:org:address";
@@ -27,7 +32,7 @@ const update = (issueId: string, fields: Partial<database.TrackerUpdate> = {}): 
 const mode = process.env.MODE;
 let pass = 0;
 let active = mode !== "disabled";
-mock.timers.enable({ apis: ["Date"], now: Date.now() });
+jest.useFakeTimers({ now: Date.now() });
 const stopped = Promise.withResolvers<void>();
 const stop = () => process.emit("SIGTERM", "SIGTERM");
 async function waitForStop() {
@@ -47,7 +52,7 @@ mock.module("node:timers/promises", {
     setTimeout: async (ms: number) => {
       if (ms < 60_000) return timers.setTimeout(ms);
       if (cancelled) return;
-      mock.timers.tick(ms);
+      jest.advanceTimersByTime(ms);
       if (mode === "retry" || mode === "disabled") record(`wait ${ms / 60_000}`);
       active = true;
       if (pass >= (mode === "retry" ? 9 : mode === "isolated" ? 92 : 3)) stop();

@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import test from "node:test";
 import {
   validateCommonPackDefaults,
   validatePolicyPreset,
@@ -27,7 +26,7 @@ import {
 
 function fixture<T>(path: string, check: (input: unknown) => input is T) {
   const input: unknown = parse(readFileSync(new URL(`../../../packs/pack-core/${path}.yaml`, import.meta.url), "utf8"));
-  assert(check(input));
+  if (!check(input)) expect.unreachable();
   return input;
 }
 const defaults: ResolutionInputs = {
@@ -71,26 +70,27 @@ settings:
 // Provisioning must see the selected configuration and its proof obligation.
 test("resolve a project and report gated changes", () => {
   const parsed = parseProjectFile(file, defaults);
-  assert(parsed.ok, JSON.stringify(parsed.ok ? null : parsed.error));
-  assert.equal(parsed.value.values["project.parallelism.max_sessions"], 4);
-  assert.equal(parsed.value.values["project.configuration"], "config");
-  assert.deepEqual(parsed.value.ownerProof, [{ key: "project.configuration", gate: "t3", line: 9 }]);
+  if (!parsed.ok) expect.unreachable(JSON.stringify(parsed.ok ? null : parsed.error));
+  if (parsed.value.values["project.parallelism.max_sessions"] !== 4) expect.unreachable();
+  if (parsed.value.values["project.configuration"] !== "config") expect.unreachable();
+  expect(parsed.value.ownerProof).toStrictEqual([{ key: "project.configuration", gate: "t3", line: 9 }]);
 });
 
 test("the effective settings response accepts the resolved caps of a real work type", () => {
   const path = new URL("../../../packs/pack-ticket/work-types/ticket-with-review.yaml", import.meta.url);
   const workType: unknown = parse(readFileSync(path, "utf8"));
-  assert.ok(validateWorkTypePackEntry(workType));
+  if (!validateWorkTypePackEntry(workType)) expect.unreachable();
   const resolved = resolve({ ...defaults, pack: { ...defaults.pack, workTypes: [workType] } });
-  assert.ok(resolved.ok);
+  if (!resolved.ok) expect.unreachable();
   const key = "work_type.{id}.loop_caps.{edge}";
   const value = resolved.value.values[key];
-  assert.ok(Object.hasOwn(value, "ticket_with_review.ship_review_again"));
+  if (!Object.hasOwn(value, "ticket_with_review.ship_review_again")) expect.unreachable();
   const memberOrigins = Object.fromEntries(
     Object.keys(resolved.value.provenance[key]).map((member) => [member, "pack"]),
   );
   const answer = { projectId: "0f0e0d0c-0b0a-4908-8706-050403020100", settings: [{ key, value, memberOrigins }] };
-  assert.ok(validateProjectEffectiveSettings(answer), JSON.stringify(validateProjectEffectiveSettings.errors));
+  if (!validateProjectEffectiveSettings(answer))
+    expect.unreachable(JSON.stringify(validateProjectEffectiveSettings.errors));
 });
 
 test("only a file that names the question deny passes it to a draft", () => {
@@ -99,9 +99,9 @@ test("only a file that names the question deny passes it to a draft", () => {
       file + (named ? "\n  policy.hard_deny:\n    - tool:pipeline_ask" : ""),
       defaults,
     );
-    assert.ok(parsed.ok);
+    if (!parsed.ok) expect.unreachable();
     const { project } = parsed.value;
-    assert.equal(project.questionLine, named ? 20 : undefined);
+    expect(project.questionLine).toBe(named ? 20 : undefined);
     const { provider, profileId, workType, allowedTeamIds, configuration, settings } = project;
     const source = digest(
       JSON.parse(JSON.stringify({ setup: { provider, profileId, workType, allowedTeamIds, configuration }, settings })),
@@ -113,17 +113,17 @@ test("only a file that names the question deny passes it to a draft", () => {
       { digest: source, values },
       { projectId: project.projectId, allowedTeamIds, configuration },
     );
-    assert.ok(draft);
-    assert.equal(draft.text.includes("tool:pipeline_ask"), named);
-    assert.ok(draft.text.includes("effect:git_push"));
-    assert.equal(Boolean(draft.questionNotice), !named);
+    if (!draft) expect.unreachable();
+    expect(draft.text.includes("tool:pipeline_ask")).toBe(named);
+    if (!draft.text.includes("effect:git_push")) expect.unreachable();
+    expect(Boolean(draft.questionNotice)).toBe(!named);
   }
 });
 
 test("drafts inherit skill and tool denials named in the source file", () => {
   const denials = ["skill:owner-skill", "tool:owner-tool"];
   const parsed = parseProjectFileWithLaunch(`${file}\n  policy.hard_deny: [${denials.join(", ")}]`, defaults);
-  assert.ok(parsed.ok);
+  if (!parsed.ok) expect.unreachable();
   const { project } = parsed.value;
   const { provider, profileId, workType, allowedTeamIds, configuration, settings } = project;
   const source = digest(
@@ -140,16 +140,15 @@ test("drafts inherit skill and tool denials named in the source file", () => {
     { digest: source, values },
     { projectId: project.projectId, allowedTeamIds, configuration },
   );
-  assert.ok(draft);
+  if (!draft) expect.unreachable();
   const next = parseProjectFile(draft.text, defaults);
-  assert.ok(next.ok);
-  assert.deepEqual(next.value.settings["policy.hard_deny"], [...denials, "effect:git_push"]);
-  assert.deepEqual(next.value.settings["policy.protected_paths"], ["skill:kept"]);
+  if (!next.ok) expect.unreachable();
+  expect(next.value.settings["policy.hard_deny"]).toStrictEqual([...denials, "effect:git_push"]);
+  expect(next.value.settings["policy.protected_paths"]).toStrictEqual(["skill:kept"]);
 });
 
 test("projects pin checkpoint alongside the served tools", () => {
-  assert.equal(
-    digest([...SERVED_TOOLS]),
+  expect(digest([...SERVED_TOOLS])).toBe(
     digest([
       "checkpoint",
       "evidence_read",
@@ -164,12 +163,12 @@ test("projects pin checkpoint alongside the served tools", () => {
 
 // Why: a chat, a service and the API write settings. Only the owner's own line in this file may switch helpers on.
 test("helpers are a launch switch, not a setting", () => {
-  assert.deepEqual(servedTools(true), ["delegate", ...SERVED_TOOLS]);
-  assert.deepEqual(servedTools(false), SERVED_TOOLS);
+  expect(servedTools(true)).toStrictEqual(["delegate", ...SERVED_TOOLS]);
+  expect(servedTools(false)).toStrictEqual(SERVED_TOOLS);
   // Complete values, so that only the missing key can refuse them.
   const setting = "{ enabled: true, maxDepth: 1, maxHelpers: 4, maxRounds: 2, helperTimeMs: 1800000 }";
-  assert.equal(parseProjectFile(`${file}\n  project.delegation: ${setting}`, defaults).ok, false);
-  assert.deepEqual(parseProjectFile(`${file}\nhelpers: 1`, defaults), {
+  if (parseProjectFile(`${file}\n  project.delegation: ${setting}`, defaults).ok !== false) expect.unreachable();
+  expect(parseProjectFile(`${file}\nhelpers: 1`, defaults)).toStrictEqual({
     ok: false,
     error: { code: "invalid_helpers", line: 19 },
   });
@@ -190,7 +189,7 @@ test("setup checks the launch switches without storing them", () => {
     "approvalCode: false\npassthrough: true",
     "approvalCode: false\nreviewApproval: true",
   ])
-    assert.deepEqual(parseProjectFile(`${file}\n${line}`, defaults), without);
+    expect(parseProjectFile(`${file}\n${line}`, defaults)).toStrictEqual(without);
 });
 
 // A diagnostic should point at the offending field without exposing its contents.
@@ -240,9 +239,9 @@ for (const [name, text, line] of [
 ] as const)
   test(`reject ${name}`, () => {
     const parsed = parseProjectFile(text, defaults);
-    assert(!parsed.ok);
-    assert.equal(parsed.error.line, line, JSON.stringify(parsed.error));
-    assert(!JSON.stringify(parsed.error).includes("hidden"));
+    if (parsed.ok) expect.unreachable();
+    expect(parsed.error.line, JSON.stringify(parsed.error)).toBe(line);
+    if (JSON.stringify(parsed.error).includes("hidden")) expect.unreachable();
   });
 
 test("reject host lists that the runner could not use", () => {
@@ -258,14 +257,10 @@ test("reject host lists that the runner could not use", () => {
     "[hidden.example:443]",
     "[hidden.example/path]",
   ]) {
-    assert.deepEqual(
-      parseProjectFile(`${file}\nallowedHosts: ${value}`, defaults),
-      {
-        ok: false,
-        error: { code: "invalid_allowed_hosts", line: 19 },
-      },
-      value,
-    );
+    expect(parseProjectFile(`${file}\nallowedHosts: ${value}`, defaults), value).toStrictEqual({
+      ok: false,
+      error: { code: "invalid_allowed_hosts", line: 19 },
+    });
   }
 });
 
@@ -275,12 +270,12 @@ test("review approval defaults on only with the code explicitly off", () => {
     const parsed = parseProjectFileWithLaunch(`${file}${lines}`, defaults);
     return parsed.ok ? parsed.value.launch.reviewApproval : parsed.error.code;
   };
-  assert.equal(read(""), false);
-  assert.equal(read("\nreviewApproval: false"), false);
-  assert.equal(read("\napprovalCode: false"), true);
-  assert.equal(read("\napprovalCode: false\nreviewApproval: false"), false);
-  assert.equal(read("\napprovalCode: true"), false);
-  assert.equal(read("\napprovalCode: false\nreviewApproval: true"), true);
+  expect(read("")).toBe(false);
+  expect(read("\nreviewApproval: false")).toBe(false);
+  expect(read("\napprovalCode: false")).toBe(true);
+  expect(read("\napprovalCode: false\nreviewApproval: false")).toBe(false);
+  expect(read("\napprovalCode: true")).toBe(false);
+  expect(read("\napprovalCode: false\nreviewApproval: true")).toBe(true);
   for (const lines of [
     "\nreviewApproval: true",
     "\napprovalCode: true\nreviewApproval: true",
@@ -288,30 +283,29 @@ test("review approval defaults on only with the code explicitly off", () => {
     "\nreviewApproval: 0",
     "\nreviewApproval:",
   ])
-    assert.equal(read(lines), "invalid_review_approval", lines);
+    expect(read(lines), lines).toBe("invalid_review_approval");
 });
 
 // Why: the tickets of a report go into the Linear project that this line names, and into none without it.
 test("take an optional Linear project as a launch value", () => {
   const launch = (text: string) => {
     const parsed = parseProjectFileWithLaunch(text, defaults);
-    assert(parsed.ok, JSON.stringify(parsed.ok ? null : parsed.error));
+    if (!parsed.ok) expect.unreachable(JSON.stringify(parsed.ok ? null : parsed.error));
     return parsed.value.launch;
   };
-  assert.equal(launch(`${file}\nlinearProjectId: linear-project`).linearProjectId, "linear-project");
-  assert(!("linearProjectId" in launch(file)));
+  if (launch(`${file}\nlinearProjectId: linear-project`).linearProjectId !== "linear-project") expect.unreachable();
+  if ("linearProjectId" in launch(file)) expect.unreachable();
   for (const value of ["", '""', "1", "true", "[linear-project]", "hidden project", "https://hidden.example/a b"])
-    assert.deepEqual(
-      parseProjectFile(`${file}\nlinearProjectId: ${value}`, defaults),
-      { ok: false, error: { code: "invalid_linear_project", line: 19 } },
-      value,
-    );
+    expect(parseProjectFile(`${file}\nlinearProjectId: ${value}`, defaults), value).toStrictEqual({
+      ok: false,
+      error: { code: "invalid_linear_project", line: 19 },
+    });
 });
 
 // A schema-valid policy relaxation still requires an explicit widening.
 test("reject implicit widening", () => {
   const parsed = parseProjectFile(`${file}\n  project.ship_gate.policy: two_way_auto`, defaults);
-  assert.deepEqual(parsed, { ok: false, error: { code: "loosened_without_widen", line: 19 } });
+  expect(parsed).toStrictEqual({ ok: false, error: { code: "loosened_without_widen", line: 19 } });
 });
 
 // An explicit delta needs a citation and owner proof at its own source line.
@@ -329,13 +323,13 @@ test("locate a gated widening", () => {
       citationRef: evidence`,
     defaults,
   );
-  assert(parsed.ok, JSON.stringify(parsed.ok ? null : parsed.error));
-  assert(
-    parsed.value.ownerProof.some(
+  if (!parsed.ok) expect.unreachable(JSON.stringify(parsed.ok ? null : parsed.error));
+  if (
+    !parsed.value.ownerProof.some(
       (p) => p.key === "project.ship_gate.policy" && p.gate === "t3_citation" && p.line === 20,
-    ),
-    JSON.stringify(parsed.value.ownerProof),
-  );
+    )
+  )
+    expect.unreachable(JSON.stringify(parsed.value.ownerProof));
 });
 
 // Each threshold needs independently traceable proof.
@@ -345,40 +339,37 @@ test("locate individual threshold changes", () => {
     ...defaults,
     layers: { project: { revision: 1, values: { [key]: { review: 1, triage: 1 } } } },
   });
-  assert(parsed.ok);
-  assert.deepEqual(
-    parsed.value.ownerProof.filter((p) => p.key === key),
-    [
-      { key, member: "review", gate: "t3", line: 20 },
-      { key, member: "triage", gate: "t3", line: 21 },
-    ],
-  );
+  if (!parsed.ok) expect.unreachable();
+  expect(parsed.value.ownerProof.filter((p) => p.key === key)).toStrictEqual([
+    { key, member: "review", gate: "t3", line: 20 },
+    { key, member: "triage", gate: "t3", line: 21 },
+  ]);
 });
 
 const reviewFile = file.replace("workType: change", "workType: ticket_with_review");
 
 function parseProject(text: string, inputs = defaults) {
   const result = parseProjectFile(text, inputs);
-  assert(result.ok, JSON.stringify(result.ok ? null : result.error));
+  if (!result.ok) expect.unreachable(JSON.stringify(result.ok ? null : result.error));
   return result.value;
 }
 
 // Why: old files must keep their primary profile and derive a review profile only when needed.
 test("normalize legacy single-profile and review project files", () => {
   const single = parseProject(file.replace("workType: change", "workType: ticket_without_validation"));
-  assert.deepEqual(single.profiles, {
+  expect(single.profiles).toStrictEqual({
     default: { provider: "claude", model: "claude-test-1", effort: "high", modelClass: "coding" },
   });
-  assert.deepEqual(single.bindings, { lead: { chain: ["default"] } });
+  expect(single.bindings).toStrictEqual({ lead: { chain: ["default"] } });
   const review = parseProject(reviewFile);
-  assert.deepEqual(review.profiles, {
+  expect<unknown>(review.profiles).toStrictEqual({
     ...single.profiles,
     "default-review": { ...single.profiles.default, modelClass: "review" },
   });
-  assert.deepEqual(review.bindings, { ...single.bindings, validator: { chain: ["default-review"] } });
+  expect(review.bindings).toStrictEqual({ ...single.bindings, validator: { chain: ["default-review"] } });
   for (const project of [single, review]) {
-    assert.deepEqual(project.values["user.model_profiles.{id}"], project.profiles);
-    assert.deepEqual(project.values["project.bindings.{role}"], project.bindings);
+    expect(project.values["user.model_profiles.{id}"]).toStrictEqual(project.profiles);
+    expect(project.values["project.bindings.{role}"]).toStrictEqual(project.bindings);
   }
 });
 
@@ -388,16 +379,15 @@ test("derive a stable review profile for a primary ID too long for the suffix an
   const text = reviewFile.replace("profileId: default", `profileId: ${id}`);
   const project = parseProject(text);
   const reviewer = project.bindings.validator?.chain[0];
-  assert(reviewer && reviewer.length <= 64 && reviewer !== id);
-  assert.equal(project.profileId, id);
-  assert.deepEqual(parseProject(text).bindings, project.bindings);
-  assert.deepEqual(
+  if (!(reviewer && reviewer.length <= 64 && reviewer !== id)) expect.unreachable();
+  if (project.profileId !== id) expect.unreachable();
+  expect(parseProject(text).bindings).toStrictEqual(project.bindings);
+  expect(
     parseProjectFile(
       `${text}\nprofiles:\n  ${reviewer}: { provider: claude, model: test, effort: high, modelClass: review }`,
       defaults,
     ),
-    { ok: false, error: { code: "reserved_review_profile", line: 20 } },
-  );
+  ).toStrictEqual({ ok: false, error: { code: "reserved_review_profile", line: 20 } });
 });
 
 // Why: even a distinction on an empty chain belongs to the stored patch and its digest.
@@ -405,9 +395,9 @@ test("empty chains keep the original settings and use the same review defaults",
   const bindings = { validator: { chain: [], distinct_provider_from: "lead" } };
   const legacy = parseProject(`${reviewFile}\n  "project.bindings.{role}": ${JSON.stringify(bindings)}`);
   const review = parseProject(reviewFile);
-  assert.deepEqual(legacy.bindings, review.bindings);
-  assert.deepEqual(legacy.settings, { ...review.settings, "project.bindings.{role}": bindings });
-  assert.deepEqual(legacy.ownerProof, review.ownerProof);
+  expect(legacy.bindings).toStrictEqual(review.bindings);
+  expect(legacy.settings).toStrictEqual({ ...review.settings, "project.bindings.{role}": bindings });
+  expect(legacy.ownerProof).toStrictEqual(review.ownerProof);
 });
 
 // Why: projects share the owner's layer and setup patches it by ID.
@@ -415,23 +405,24 @@ test("keep another project's profile when resolving the file", () => {
   const other = { provider: "claude", model: "other", effort: "low", modelClass: "coding" } as const;
   const user = { revision: 3, values: { "user.model_profiles.{id}": { other } } };
   const project = parseProject(reviewFile, { ...defaults, layers: { user } });
-  assert.deepEqual(project.values["user.model_profiles.{id}"], { other, ...project.profiles });
+  expect(project.values["user.model_profiles.{id}"]).toStrictEqual({ other, ...project.profiles });
 });
 
 // Why: resolving the file must not reset an existing owner's settings to their first revision.
 test("use the existing owner layer revision when resolving the primary profile", () => {
   const user = { revision: 3, values: {} };
   const project = parseProject(reviewFile, { ...defaults, layers: { user } });
-  assert.equal(project.profileRevision, user.revision);
+  expect(project.profileRevision).toBe(user.revision);
 });
 
 test("accept direct, queue and omitted merge settings", () => {
-  for (const merge of ["direct", "queue"] as const) assert.equal(parseProject(`${file}\nmerge: ${merge}`).merge, merge);
-  assert(!("merge" in parseProject(file)));
+  for (const merge of ["direct", "queue"] as const)
+    if (parseProject(`${file}\nmerge: ${merge}`).merge !== merge) expect.unreachable();
+  if ("merge" in parseProject(file)) expect.unreachable();
 });
 
 test("refuse an external merge setting", () => {
-  assert.deepEqual(parseProjectFile(`${file}\nmerge: external`, defaults), {
+  expect<unknown>(parseProjectFile(`${file}\nmerge: external`, defaults)).toStrictEqual({
     ok: false,
     error: { code: "unsupported_merge", line: 19, message: "`merge: external` isn't supported yet." },
   });
@@ -439,11 +430,10 @@ test("refuse an external merge setting", () => {
 
 test("reject invalid merge settings", () => {
   for (const value of ["", '""', "Direct", "auto", "true", "[queue]", "hidden"])
-    assert.deepEqual(
-      parseProjectFile(`${file}\nmerge: ${value}`, defaults),
-      { ok: false, error: { code: "invalid_merge", line: 19 } },
-      value,
-    );
+    expect(parseProjectFile(`${file}\nmerge: ${value}`, defaults), value).toStrictEqual({
+      ok: false,
+      error: { code: "invalid_merge", line: 19 },
+    });
 });
 
 /** As much of a work type as setup reads: a writer and a ship stage. */
@@ -481,13 +471,17 @@ test("accept a project kind by its stages, not by its name", () => {
   const kinds = [changeKind("documentation"), changeKind("research"), report, changeKind("broken", ["validator"])];
   const workTypes = kinds as unknown as Parameters<typeof checkWorkType>[1];
   checkWorkType("documentation", workTypes);
-  assert.throws(() => checkWorkType("broken", workTypes), {
-    code: "cannot_run",
-    why: "stage implement needs gates that are not carried yet: validator",
-    workTypes: ["documentation"],
-  });
+  expect(() => checkWorkType("broken", workTypes)).toThrow(
+    expect.objectContaining({
+      code: "cannot_run",
+      why: "stage implement needs gates that are not carried yet: validator",
+      workTypes: ["documentation"],
+    }),
+  );
   for (const name of ["research", "overview"])
-    assert.throws(() => checkWorkType(name, workTypes), { code: "ticket_only", workTypes: ["documentation"] });
+    expect(() => checkWorkType(name, workTypes)).toThrow(
+      expect.objectContaining({ code: "ticket_only", workTypes: ["documentation"] }),
+    );
 });
 
 // Why: a skill that is named but doesn't ship would fail every start, so the two lists have to fit together.
@@ -495,10 +489,7 @@ test("put each shipped skill into the release and deny every other one", () => {
   const skills = [{ name: "tdd", digest: digest("tdd") }];
   const packs = { common: { ...defaults.pack.common, commonSkills: ["handoff", "tdd"] }, roles: [], workTypes: [] };
   const denied = unservedEntries(packs, skills, { "session.skills": ["own", "tdd"], "session.tools": [] });
-  assert.deepEqual(
-    denied.filter((entry) => entry.startsWith("skill:")),
-    ["skill:handoff", "skill:own"],
-  );
+  expect(denied.filter((entry) => entry.startsWith("skill:"))).toStrictEqual(["skill:handoff", "skill:own"]);
   const pin = { adapterVersion: "1", configDigest: digest("model"), cliVersion: "1", cliDigest: digest("program") };
   const facts = { pins: { default: pin }, sandboxImageDigest: digest("image"), workflowBuild: "build-1", packs: [] };
   const catalogue = SERVED_TOOLS.map((name) => ({ name, version: "1", inputSchemaId: "in", outputSchemaId: "out" }));
@@ -508,10 +499,9 @@ test("put each shipped skill into the release and deny every other one", () => {
     catalogue as unknown as SetupInput["catalogue"],
     skills,
   );
-  assert.deepEqual(
-    manifest.skills.map((skill) => [skill.kind, skill.family, skill.digest]),
-    [["skill", "tdd", digest("tdd")]],
-  );
+  expect(manifest.skills.map((skill) => [skill.kind, skill.family, skill.digest])).toStrictEqual([
+    ["skill", "tdd", digest("tdd")],
+  ]);
 });
 
 /** The digest that setup claims the project with. The stubs end the setup there, so it writes nothing. */
@@ -535,17 +525,17 @@ async function claimedDigest(text: string) {
     defaults,
     packs: { workTypes: [workType] },
   } as unknown as SetupInput;
-  await assert.rejects(setUpProject(input, host), /claimed/);
+  await expect(setUpProject(input, host)).rejects.toThrow(/claimed/);
   return claimed;
 }
 
 // Why: a changed way to merge is a changed setup, and a file that never named one must not count as changed.
 test("count the way to merge in the file digest only when it is there", async () => {
   const without = await claimedDigest(file);
-  assert.equal(without, "sha256:983c5bd809ab73afd04a2b11338e1a688e1129649d12d157825216632a625ef0");
+  if (without !== "sha256:983c5bd809ab73afd04a2b11338e1a688e1129649d12d157825216632a625ef0") expect.unreachable();
   const digests: (string | undefined)[] = [without];
   for (const merge of ["direct", "queue"]) digests.push(await claimedDigest(`${file}\nmerge: ${merge}`));
-  assert.equal(new Set(digests).size, 3);
+  if (new Set(digests).size !== 3) expect.unreachable();
 });
 
 // Why: two projects must never take tickets of one team, and a stored project must keep its key.
@@ -557,15 +547,16 @@ test("claim the repositories and the teams of a project's tracker", () => {
   ) => {
     const tracker = `{port: work-source, connector: ${connector}, slot: main, requiredCapabilities: [], connectorInstanceId: "${connectorInstanceId}", enrollmentGeneration: 1, configDigest: "sha256:${"a".repeat(64)}"}`;
     const parsed = parseProjectFile(file.replace("  connectors: [", `  connectors: [${tracker}, `), defaults);
-    assert.ok(parsed.ok, JSON.stringify(parsed));
+    if (!parsed.ok) expect.unreachable(JSON.stringify(parsed));
     return claimsOf(parsed.value, (_configuration, repository) => name(repository));
   };
-  assert.deepEqual(claims("connector-linear", "linear:agent:organization:user"), {
+  expect(claims("connector-linear", "linear:agent:organization:user")).toStrictEqual({
     repositories: ["remote"],
     teams: ['["organization","team"]'],
   });
-  assert.equal(claims("connector-linear", "linear:agent:organization:user", () => undefined).repositories, undefined);
-  assert.deepEqual(claims("connector-other-2", "other:site:user").teams, ['["other:site:user","team"]']);
+  if (claims("connector-linear", "linear:agent:organization:user", () => undefined).repositories !== undefined)
+    expect.unreachable();
+  expect(claims("connector-other-2", "other:site:user").teams).toStrictEqual(['["other:site:user","team"]']);
   // A Linear connector without an organization claims nothing that could be compared.
-  assert.equal(claims("connector-linear", "linear:agent:organization").teams, undefined);
+  if (claims("connector-linear", "linear:agent:organization").teams !== undefined) expect.unreachable();
 });

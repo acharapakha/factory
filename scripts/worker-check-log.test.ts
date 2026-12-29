@@ -1,8 +1,7 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { type CheckLogHost, checkLogs, readCheckLog, readMainEvidence } from "../apps/worker/src/bindings/check-log.ts";
 import { githubCodeHost } from "../packages/connectors/github/src/index.ts";
 import type { Scanner } from "../packages/platform/scan/src/index.ts";
@@ -25,9 +24,9 @@ const withheld = { kind: "unavailable", reason: "log_withheld" };
 const accounts = "claude: primary@example.org\ncodex: second@example.org\n";
 
 // One failed job on the head and the same job passing on the base. No real login or network.
-function fixture(t: TestContext, scan: Scanner["scan"] = async () => ({ ok: true, value: [] })) {
+function fixture(scan: Scanner["scan"] = async () => ({ ok: true, value: [] })) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "check-log-")));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "account");
   writeFileSync(file, accounts, { mode: 0o600 });
   const api = "https://api.github.com";
@@ -93,7 +92,7 @@ function fixture(t: TestContext, scan: Scanner["scan"] = async () => ({ ok: true
     },
     checkLogs: checkLogs({ scan }, file),
   });
-  t.after(() => host.dispose());
+  onTestFinished(() => host.dispose());
   function read(text = "failed", publicVisibility = true) {
     log = text;
     return readCheckLog(host, { repo, headSha, baseSha, checks, provenanceId, publicVisibility });
@@ -106,22 +105,26 @@ test("merge evidence prefers new failures against the first parent and leaves th
   const passed = { ...failed, runId: 2, jobId: 32, suiteId: 12, checkRunId: 22, conclusion: "success" };
   const host: CheckLogHost = {
     async firstParent(target, revision) {
-      assert.deepEqual([target, revision], [repo, headSha]);
+      expect([target, revision]).toStrictEqual([repo, headSha]);
       return baseSha;
     },
     async readCheckEvidence(input, observe) {
-      assert.deepEqual(input, { repo, headSha, baseSha, checks, preferNewFailure: true });
+      expect(input).toStrictEqual({ repo, headSha, baseSha, checks, preferNewFailure: true });
       observe?.([failed], [passed]);
       return { kind: "available", failed, passed, stepNumber: 2, extract: "log output" };
     },
   };
-  assert.deepEqual(await readMainEvidence(host, repo, checks), { kind: "available", head: [failed], base: [passed] });
+  expect(await readMainEvidence(host, repo, checks)).toStrictEqual({
+    kind: "available",
+    head: [failed],
+    base: [passed],
+  });
   host.firstParent = async () => null;
-  assert.equal(await readMainEvidence(host, repo, checks), null);
+  expect(await readMainEvidence(host, repo, checks)).toBe(null);
 });
 
-test("both readings must prove a check public, and even a public log is untrusted", async (t) => {
-  const { read, repository } = fixture(t);
+test("both readings must prove a check public, and even a public log is untrusted", async () => {
+  const { read, repository } = fixture();
   for (const [visibility, atRefusal, sensitive] of [
     ["private", true, true],
     ["internal", true, true],
@@ -130,43 +133,43 @@ test("both readings must prove a check public, and even a public log is untruste
   ] as const) {
     repository.visibility = visibility;
     const result = await read("failed", atRefusal);
-    assert.equal(result.kind, "available");
-    assert.deepEqual(result.labels, {
+    if (result.kind !== "available") expect.unreachable();
+    expect(result.labels).toStrictEqual({
       untrusted: true,
       sensitive,
       uSources: [provenanceId],
       sSources: sensitive ? [provenanceId] : [],
     });
-    assert.deepEqual(result.head, [{ ...result.failed, name: entry.name, conclusion: "failure" }]);
-    assert.deepEqual(result.base, [{ ...result.passed, name: entry.name, conclusion: "success" }]);
+    expect(result.head).toStrictEqual([{ ...result.failed, name: entry.name, conclusion: "failure" }]);
+    expect<unknown>(result.base).toStrictEqual([{ ...result.passed, name: entry.name, conclusion: "success" }]);
   }
 });
 
-test("exact matches include the active login and every provider, even outside the quoted tail", async (t) => {
-  const { read } = fixture(t);
+test("exact matches include the active login and every provider, even outside the quoted tail", async () => {
+  const { read } = fixture();
   for (const value of ["synthetic-login", "PRIMARY@EXAMPLE.ORG", Buffer.from("Second@Example.org").toString("base64")])
-    assert.deepEqual(await read(`${value}\n${"line\n".repeat(201)}`), withheld);
+    expect<unknown>(await read(`${value}\n${"line\n".repeat(201)}`)).toStrictEqual(withheld);
 });
 
-test("an unreadable GitHub login gives no evidence", async (t) => {
-  const { login, read } = fixture(t);
+test("an unreadable GitHub login gives no evidence", async () => {
+  const { login, read } = fixture();
   login.value = "";
-  assert.deepEqual(await read(), { kind: "unavailable", reason: "identity_unknown" });
+  expect(await read()).toStrictEqual({ kind: "unavailable", reason: "identity_unknown" });
 });
 
 // Why: the file can change while the worker runs. An address that nobody knows must not cost the evidence.
-test("each reading uses the addresses known at that moment and goes on without any", async (t) => {
-  const { file, read } = fixture(t);
+test("each reading uses the addresses known at that moment and goes on without any", async () => {
+  const { file, read } = fixture();
   writeFileSync(file, "claude: new@example.org\n");
-  assert.deepEqual(await read("New@example.org"), withheld);
+  expect<unknown>(await read("New@example.org")).toStrictEqual(withheld);
   rmSync(file);
-  assert.equal((await read()).kind, "available");
+  if ((await read()).kind !== "available") expect.unreachable();
 });
 
-test("a finding, failed scan or exception withholds the whole extract", async (t) => {
+test("a finding, failed scan or exception withholds the whole extract", async () => {
   const raw = "bad\u001b[0m output\n##[error]failed";
   let reject = "";
-  const { read } = fixture(t, async (bytes, signal) => {
+  const { read } = fixture(async (bytes, signal) => {
     const text = Buffer.from(bytes).toString();
     if (!signal || signal.aborted) throw new Error("Missing read deadline");
     if (text !== reject) return { ok: true, value: [] };
@@ -178,7 +181,7 @@ test("a finding, failed scan or exception withholds the whole extract", async (t
     };
   });
   const safe = await read(raw);
-  assert.equal(safe.kind, "available");
+  if (safe.kind !== "available") expect.unreachable();
   for (reject of [raw, JSON.parse(safe.extract).log, `${entry.name}\nBuild`, safe.extract])
-    assert.deepEqual(await read(raw), withheld);
+    expect<unknown>(await read(raw)).toStrictEqual(withheld);
 });

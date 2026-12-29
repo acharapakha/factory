@@ -1,5 +1,5 @@
+import { test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { test } from "node:test";
 
 /** Asks the store for a second join. Only the storage reads are replaced, so the plans give the real operation keys. */
 const SETUP = `

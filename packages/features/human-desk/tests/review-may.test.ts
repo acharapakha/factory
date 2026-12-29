@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import { programApprovalHolds, reviewApprovalHolds, reviewMay } from "../src/api/index.ts";
@@ -107,7 +106,7 @@ test("only a completed yes on this pass and this exact change can answer", async
     { stage: false },
     { evidence: false, rules: ["missing_review"] },
   ])
-    assert.equal(await judge(change), null, JSON.stringify(change));
+    expect(await judge(change), JSON.stringify(change)).toBe(null);
 });
 
 // Scheduling can allow the same provider. Every helper and earlier pass matters, even with no token counts.
@@ -122,25 +121,25 @@ test("the reviewer has one known provider distinct from every writer's", async (
     [writer, reviewer, { ...writer, runId: "earlier-writer", provider: reviewer.provider }],
     [writer, { ...reviewer, review: false }],
   ])
-    assert.equal(await judge({ attempts }), null, JSON.stringify(attempts));
+    expect(await judge({ attempts }), JSON.stringify(attempts)).toBe(null);
 });
 
 // Two reviewers of a big change may come from the same provider, but neither from a writer's.
 test("each of two reviewers is independent of the writer", async () => {
   const other = { runId: "other", answer: { answer: "approve" } };
   const second = { ...reviewer, runId: other.runId };
-  assert.ok(await judge({ other, attempts: [writer, reviewer, second] }));
+  expect(await judge({ other, attempts: [writer, reviewer, second] })).toBeTruthy();
   for (const attempts of [
     [writer, reviewer],
     [writer, reviewer, { ...second, provider: writer.provider }],
   ])
-    assert.equal(await judge({ other, attempts }), null, JSON.stringify(attempts));
+    expect(await judge({ other, attempts }), JSON.stringify(attempts)).toBe(null);
 });
 
 // The mark can be older than a return, question or remark.
 test("unknown marks and the owner's decisions stay pending", async () => {
   for (const rule of ["private_text", "taken_back", "sent_back", "open_question", "unknown"])
-    assert.equal(await judge({ rules: ["mode_guard", rule] }), null, rule);
+    expect(await judge({ rules: ["mode_guard", rule] }), rule).toBe(null);
   for (const change of [
     { marked: false },
     { sensitive: true },
@@ -148,13 +147,13 @@ test("unknown marks and the owner's decisions stay pending", async () => {
     { returns: [{ kind: "sent_back" }] },
     { questions: ["open"] },
   ])
-    assert.equal(await judge(change), null, JSON.stringify(change));
+    expect(await judge(change), JSON.stringify(change)).toBe(null);
 });
 
 // The machine requires each distinct check once, including a change to the approval rules themselves.
 test("a matching independent review answers ordinary changes and check rules", async () => {
   for (const rules of [[], ["mode_guard", "stored_data"]])
-    assert.deepEqual(await judge({ rules }), { reviewRunId: reviewer.runId, rules });
+    expect(await judge({ rules })).toStrictEqual({ reviewRunId: reviewer.runId, rules });
 });
 
 // After a failed check the same two providers often write and review again. The earlier review wrote nothing.
@@ -162,7 +161,7 @@ test("a reviewer that read an earlier pass can approve the corrected change", as
   const attempts = [writer, { ...reviewer, runId: "earlier" }, { ...writer, runId: "correction" }, reviewer];
   const rules = ["changed_after_red_check"];
   const returns = [{ kind: "automatic_return" }];
-  assert.deepEqual(await judge({ attempts, rules, returns }), { reviewRunId: reviewer.runId, rules });
+  expect(await judge({ attempts, rules, returns })).toStrictEqual({ reviewRunId: reviewer.runId, rules });
 });
 
 // The owner can name a path while the card is open. The worker would refuse such an approval at the merge.
@@ -170,25 +169,25 @@ test("a path that became critical after the mark was made waits for the owner", 
   const change = { files: ["infra/main.tf"], paths: ["infra/**"] };
   const known = { ...change, projectPaths: ["infra/main.tf"], rules: ["project_path"] };
   for (const holds of [false, true]) {
-    assert.ok(!(await judge({ ...change, holds })));
-    assert.ok(await judge({ ...known, holds }));
+    expect(!(await judge({ ...change, holds }))).toBeTruthy();
+    expect(await judge({ ...known, holds })).toBeTruthy();
   }
 });
 
 // A withdrawn runtime says nothing about a change that its review approved before.
 test("a review counts at the merge although its runtime was withdrawn, but can't approve any more", async () => {
-  assert.equal(await judge({ revoked: true }), null);
-  assert.equal(await judge({ revoked: true, holds: true }), true);
-  assert.equal(await judge({ revoked: true, holds: true, answer: "return" }), false);
+  expect(await judge({ revoked: true })).toBe(null);
+  expect(await judge({ revoked: true, holds: true })).toBe(true);
+  expect(await judge({ revoked: true, holds: true, answer: "return" })).toBe(false);
 });
 
 // The reviewer read the corrected change again, so its answer says whether the mistake is gone.
 test("only a fresh yes to the corrected change answers after a review sent it back", async () => {
   const attempts = [writer, { ...reviewer, runId: "earlier" }, { ...writer, runId: "correction" }, reviewer];
   const returns = [{ kind: "review_return" }];
-  assert.deepEqual(await judge({ attempts, returns }), { reviewRunId: reviewer.runId, rules: [] });
-  assert.equal(await judge({ attempts, returns, holds: true }), true);
-  assert.equal(await programHolds({ returns }), true);
+  expect(await judge({ attempts, returns })).toStrictEqual({ reviewRunId: reviewer.runId, rules: [] });
+  expect(await judge({ attempts, returns, holds: true })).toBe(true);
+  expect(await programHolds({ returns })).toBe(true);
   for (const change of [
     { answer: "ask_owner", rules: ["review_objection"] },
     { head: "b".repeat(40), rules: ["review_objection"] },
@@ -196,8 +195,8 @@ test("only a fresh yes to the corrected change answers after a review sent it ba
     { evidence: false, rules: ["missing_review"] },
     { stage: false },
   ]) {
-    assert.equal(await programHolds({ ...change, returns }), false, JSON.stringify(change));
-    assert.equal(await judge({ ...change, attempts, returns }), null, JSON.stringify(change));
+    expect(await programHolds({ ...change, returns }), JSON.stringify(change)).toBe(false);
+    expect(await judge({ ...change, attempts, returns }), JSON.stringify(change)).toBe(null);
   }
 });
 
@@ -207,8 +206,8 @@ test("a review return hides neither the owner's return nor a failed check beside
       [{ kind: other }, { kind: "review_return" }],
       [{ kind: "review_return" }, { kind: other }],
     ]) {
-      assert.equal(await judge({ returns }), null, JSON.stringify(returns));
-      assert.equal(await programHolds({ returns }), false, JSON.stringify(returns));
+      expect(await judge({ returns }), JSON.stringify(returns)).toBe(null);
+      expect(await programHolds({ returns }), JSON.stringify(returns)).toBe(false);
     }
 });
 
@@ -224,14 +223,14 @@ test("a fresh yes answers a mixed history in any order, and nothing replaces it"
       [back, other],
     ]) {
       const now = { attempts, returns, rules };
-      assert.deepEqual(await judge(now), { reviewRunId: reviewer.runId, rules }, JSON.stringify(returns));
-      assert.equal(await programHolds(now), true);
+      expect(await judge(now), JSON.stringify(returns)).toStrictEqual({ reviewRunId: reviewer.runId, rules });
+      expect(await programHolds(now)).toBe(true);
       for (const change of [
         { answer: "ask_owner", rules: [...rules, "review_objection"] },
         { evidence: false, rules: [...rules, "missing_review"] },
       ]) {
-        assert.equal(await judge({ ...now, ...change }), null, JSON.stringify(change));
-        assert.equal(await programHolds({ ...now, ...change }), false, JSON.stringify(change));
+        expect(await judge({ ...now, ...change }), JSON.stringify(change)).toBe(null);
+        expect(await programHolds({ ...now, ...change }), JSON.stringify(change)).toBe(false);
       }
     }
 });
@@ -239,8 +238,8 @@ test("a fresh yes answers a mixed history in any order, and nothing replaces it"
 // Why: a change can be published before its merge is asked about. A yes to that must not count as one to the merge.
 test("neither a review nor a program answers for a plan that merges nothing", async () => {
   for (const action of ["git_push", "open_pr", "update_pr"]) {
-    assert.equal(await judge({ action }), null, action);
-    assert.equal(await judge({ action, holds: true }), false, action);
-    assert.equal(await programHolds({ action }), false, action);
+    expect(await judge({ action }), action).toBe(null);
+    expect(await judge({ action, holds: true }), action).toBe(false);
+    expect(await programHolds({ action }), action).toBe(false);
   }
 });

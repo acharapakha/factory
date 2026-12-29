@@ -1,8 +1,11 @@
-import assert from "node:assert/strict";
-import { type TestContext, test } from "node:test";
+import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
 import { openRepositories } from "@acharapakha/factory-platform-db";
 import { Pool } from "pg";
 import { type RetroItem, readRetroObjective, retroNumbers, retroObjective, shippedSummary } from "../src/api/index.ts";
+
+afterEach(() => {
+  mock.restore();
+});
 
 const MONDAY = Date.parse("2026-01-05T00:00:00.000Z");
 const WEEK = 7 * 24 * 3600 * 1000;
@@ -67,7 +70,7 @@ test("counts a week, and leaves what wasn't recorded out of the sums", () => {
     item("after", { end: WEEK / 1000, joins: 5 }),
     item("running", { status: "running", end: null, joins: 5 }),
   ];
-  assert.deepEqual(retroNumbers(week, MONDAY, MONDAY + WEEK), {
+  expect(retroNumbers(week, MONDAY, MONDAY + WEEK)).toStrictEqual({
     tickets: 4,
     tries: 5,
     delivered: 2,
@@ -106,8 +109,8 @@ test("a joined change counts with its joined commit, until a return replaces tha
     const route = passes.map((traversalId) => ({ traversalId, stageId: traversalId.replace(/-\d$/, "") }));
     return shippedSummary(read, "one", route, joins);
   };
-  assert.equal(await shipped("write-1", "ship-1"), "joined-again");
-  assert.equal(await shipped("write-2", "ship-2"), "written");
+  expect<unknown>(await shipped("write-1", "ship-1")).toBe("joined-again");
+  expect<unknown>(await shipped("write-2", "ship-2")).toBe("written");
 });
 
 test("without a join, the pass's final commit counts, and else its one writer that wasn't replaced", async () => {
@@ -125,18 +128,20 @@ test("without a join, the pass's final commit counts, and else its one writer th
     ];
     return shippedSummary(read, "one", route, []);
   };
-  assert.equal(await shipped("writer", [], "helper", "writer"), "writer");
-  assert.equal(await shipped(null, ["old"], "old", "successor"), "successor");
-  assert.equal(await shipped(null, [], "one", "other"), null);
+  expect<unknown>(await shipped("writer", [], "helper", "writer")).toBe("writer");
+  expect<unknown>(await shipped(null, ["old"], "old", "successor")).toBe("successor");
+  expect(await shipped(null, [], "one", "other")).toBe(null);
 });
 
 test("a period without recorded values gives null, never zero", () => {
   const unknown = { value: null, tries: 0 };
   const numbers = retroNumbers([], MONDAY, MONDAY + WEEK);
-  assert.deepEqual(
-    [numbers.medianMs, numbers.waitingMs.owner, numbers.tokens, numbers.addedLines],
-    [unknown, unknown, unknown, unknown],
-  );
+  expect([numbers.medianMs, numbers.waitingMs.owner, numbers.tokens, numbers.addedLines]).toStrictEqual([
+    unknown,
+    unknown,
+    unknown,
+    unknown,
+  ]);
 });
 
 test("the objective quotes two weeks and the five costliest tickets with their labels", async () => {
@@ -166,24 +171,21 @@ test("the objective quotes two weeks and the five costliest tickets with their l
       : null,
   );
   const [notice, json, extra] = text.split("\n");
-  assert.match(notice ?? "", /untrusted data/);
-  assert.equal(extra, undefined);
-  assert.doesNotMatch(json ?? "", /@owner|https:\/\//);
+  expect(notice ?? "").toMatch(/untrusted data/);
+  if (extra !== undefined) expect.unreachable();
+  expect(json ?? "").not.toMatch(/@owner|https:\/\//);
   const data = JSON.parse(json ?? "");
-  assert.equal(data.lastWeek.tries, 7);
-  assert.equal(data.previousWeek.tries, 1);
-  assert.deepEqual(
-    data.tickets.map(({ key }: { key: string }) => key),
-    ["EX-5", "EX-4", "EX-3", "EX-2", "EX-1"],
-  );
-  assert.deepEqual(data.tickets[0], {
+  if (data.lastWeek.tries !== 7) expect.unreachable();
+  if (data.previousWeek.tries !== 1) expect.unreachable();
+  expect(data.tickets.map(({ key }: { key: string }) => key)).toStrictEqual(["EX-5", "EX-4", "EX-3", "EX-2", "EX-1"]);
+  expect(data.tickets[0]).toStrictEqual({
     key: "EX-5",
     endReason: "spend_limit",
     tokens: 125,
     objections: [reason],
   });
-  assert.deepEqual(labels, { untrusted: true, sensitive: true, uSources: ["old"], sSources: ["review"] });
-  assert.deepEqual((await retroObjective([], MONDAY, async () => null)).labels, {
+  expect(labels).toStrictEqual({ untrusted: true, sensitive: true, uSources: ["old"], sSources: ["review"] });
+  expect((await retroObjective([], MONDAY, async () => null)).labels).toStrictEqual({
     ...clean,
     untrusted: true,
     uSources: ["factory-retro"],
@@ -210,15 +212,15 @@ test("a retro includes answered suggestions with their latest state and measurem
     { ...entry, id: "retro-1.2", state: "declined" },
     { ...entry, id: "retro-1.3", state: "done", measurement: { before: 9, after: null } },
   ]);
-  assert.doesNotMatch(text, /@owner/);
-  assert.deepEqual(JSON.parse(text.split("\n")[1] ?? "").suggestions, [
+  expect(text).not.toMatch(/@owner/);
+  expect(JSON.parse(text.split("\n")[1] ?? "").suggestions).toStrictEqual([
     { id: "retro-1.2", title: suggestion.title, state: "declined", number: "returns" },
     { id: "retro-1.3", title: suggestion.title, state: "done", number: "returns", before: 9, after: "not measured" },
   ]);
-  assert.deepEqual(labels, entry.labels);
+  expect(labels).toStrictEqual(entry.labels);
 });
 
-test("readRetroObjective collects the objections and labels of every review across rounds and tries", async (t: TestContext) => {
+test("readRetroObjective collects the objections and labels of every review across rounds and tries", async () => {
   const projectId = "11111111-aaaa-4111-8111-111111111111";
   const firstTry = "item-1";
   const secondTry = "item-2";
@@ -280,7 +282,7 @@ test("readRetroObjective collects the objections and labels of every review acro
     lookedAt: ["src/index.ts"],
   });
 
-  t.mock.method(Pool.prototype, "connect", async () => ({
+  spyOn(Pool.prototype, "connect").mockImplementation(async () => ({
     escapeLiteral: () => "''",
     release() {},
     getTransactionStatus: () => "I",
@@ -423,7 +425,7 @@ test("readRetroObjective collects the objections and labels of every review acro
           ],
         };
       }
-      return assert.fail(`Unexpected SQL: ${sql}`);
+      return expect.unreachable(`Unexpected SQL: ${sql}`);
     },
   }));
   const db = openRepositories({
@@ -434,14 +436,14 @@ test("readRetroObjective collects the objections and labels of every review acro
     ready: { open: true },
     max: 1,
   });
-  t.after(() => db.close());
+  onTestFinished(() => db.close());
   const scope = await db.resolveScope({ kind: "service", actorId: "gateway", instanceId: "local" }, projectId);
-  assert.ok(scope.ok);
+  if (!scope.ok) expect.unreachable();
 
   const objective = await readRetroObjective(scope.value, "retro-2026-01-12", MONDAY + WEEK);
-  assert.ok(objective);
+  if (!objective) expect.unreachable();
   const data = JSON.parse(objective.text.split("\n")[1] ?? "");
-  assert.deepEqual(data.tickets, [
+  expect(data.tickets).toStrictEqual([
     {
       key: "EX-1",
       tokens: 220,
@@ -449,7 +451,7 @@ test("readRetroObjective collects the objections and labels of every review acro
       objections: [r3, r1, r2],
     },
   ]);
-  assert.deepEqual(objective.labels, {
+  expect(objective.labels).toStrictEqual({
     untrusted: true,
     sensitive: true,
     uSources: ["rev-1", "rev-2", "rev-3", "ticket"],

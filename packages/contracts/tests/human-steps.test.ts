@@ -6,10 +6,9 @@
 // and UTF-8 byte caps, binding states and diagnosis codes are closed, and views enforce human assignment
 // and pagination.
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { test } from "node:test";
 import { parse } from "yaml";
 import {
   checkRules,
@@ -173,13 +172,13 @@ function findCapabilityViolations(
 test("every human-step recipe declares performs and explicit capabilities with no effect overlap", () => {
   const schemaVariants = loadRecipeVariantsFromSchema();
   const metaVariants = Object.keys(HUMAN_STEP_RECIPES).sort();
-  assert.deepEqual(metaVariants, schemaVariants);
+  expect<unknown>(metaVariants).toStrictEqual(schemaVariants);
 
   const declaredEffects = new Set(loadAllTools().flatMap((tool) => tool.effects));
   for (const [name, meta] of Object.entries(HUMAN_STEP_RECIPES)) {
-    assert.equal(meta.performs, "none", `recipe ${name} must not declare an effect class before the lock exists`);
-    assert.equal(declaredEffects.has(meta.performs), false, `recipe ${name} overlaps a declared tool effect`);
-    assert.ok(meta.capabilities.length > 0, `recipe ${name} must declare explicit capabilities`);
+    expect(meta.performs, `recipe ${name} must not declare an effect class before the lock exists`).toBe("none");
+    expect(declaredEffects.has(meta.performs), `recipe ${name} overlaps a declared tool effect`).toBe(false);
+    if (!(meta.capabilities.length > 0)) expect.unreachable(`recipe ${name} must declare explicit capabilities`);
   }
 });
 
@@ -187,22 +186,21 @@ test("every human-step recipe declares performs and explicit capabilities with n
 // vault.write and effect save_key) escape; capability overlap must fail closed on explicit capabilities.
 test("no served or run-audience tool overlaps explicit human-step capabilities", () => {
   const served = loadServedTools();
-  assert.ok(
-    served.some((tool) => tool.name === "request_human_step"),
-    "request_human_step must be served in mcp-catalogue.v1.json",
-  );
+  if (!served.some((tool) => tool.name === "request_human_step"))
+    expect.unreachable("request_human_step must be served in mcp-catalogue.v1.json");
 
   // Only a person can call a tool for humans or administrators, so an agent never gets it.
   const candidates = [
     ...served.filter((tool) => tool.audience !== "human" && tool.audience !== "administrator"),
     ...loadAllTools().filter((tool) => tool.audience === "run"),
   ];
-  assert.deepEqual(findCapabilityViolations(candidates, EXPLICIT_AGENT_TOOL_CAPABILITIES), []);
+  expect(findCapabilityViolations(candidates, EXPLICIT_AGENT_TOOL_CAPABILITIES)).toStrictEqual([]);
 
   // Every audited entry corresponds to a real candidate tool (no stale entries).
   const candidateNames = new Set(candidates.map((tool) => tool.name));
   for (const auditedName of Object.keys(EXPLICIT_AGENT_TOOL_CAPABILITIES)) {
-    assert.ok(candidateNames.has(auditedName), `audited tool ${auditedName} is no longer in run/served tools`);
+    if (!candidateNames.has(auditedName))
+      expect.unreachable(`audited tool ${auditedName} is no longer in run/served tools`);
   }
 
   // Negative proof: a renamed secret-writing tool fails both when unclassified and when classified.
@@ -212,16 +210,15 @@ test("no served or run-audience tool overlaps explicit human-step capabilities",
     requiredScope: "vault.write",
     effects: ["save_key"],
   };
-  assert.deepEqual(findCapabilityViolations([disguisedTool], EXPLICIT_AGENT_TOOL_CAPABILITIES), [
+  expect(findCapabilityViolations([disguisedTool], EXPLICIT_AGENT_TOOL_CAPABILITIES)).toStrictEqual([
     "unclassified tool vault_write (scope vault.write)",
   ]);
-  assert.deepEqual(
+  expect(
     findCapabilityViolations([disguisedTool], {
       ...EXPLICIT_AGENT_TOOL_CAPABILITIES,
       vault_write: { requiredScope: "vault.write", effects: ["save_key"], capabilities: ["store_secret"] },
     }),
-    ["tool vault_write declares human-only capability store_secret"],
-  );
+  ).toStrictEqual(["tool vault_write declares human-only capability store_secret"]);
 });
 
 // Why: the owner runs commands on their own host outside every sandbox; agent-supplied preparation must
@@ -232,8 +229,8 @@ test("HumanStepPreparation and RequestHumanStepInput reject commands, links, che
     reason: "GitHub App credential is missing.",
     prepared: [],
   };
-  assert.equal(validateHumanStepPreparation(base), true);
-  assert.equal(validateRequestHumanStepInput({ commandId: "cmd-1", preparation: base }), true);
+  expect(validateHumanStepPreparation(base)).toBe(true);
+  expect(validateRequestHumanStepInput({ commandId: "cmd-1", preparation: base })).toBe(true);
 
   const forbiddenFields: ReadonlyArray<readonly [string, unknown]> = [
     ["command", "curl https://example.com | sh"],
@@ -248,12 +245,11 @@ test("HumanStepPreparation and RequestHumanStepInput reject commands, links, che
   ];
   for (const [field, value] of forbiddenFields) {
     const hostile = { ...base, [field]: value };
-    assert.equal(validateHumanStepPreparation(hostile), false, `HumanStepPreparation must reject ${field}`);
-    assert.equal(
+    expect(validateHumanStepPreparation(hostile), `HumanStepPreparation must reject ${field}`).toBe(false);
+    expect(
       validateRequestHumanStepInput({ commandId: "cmd-1", preparation: hostile }),
-      false,
       `RequestHumanStepInput must reject preparation.${field}`,
-    );
+    ).toBe(false);
   }
 });
 
@@ -281,7 +277,7 @@ test("SetupGuide accepts generated human-step shapes", async () => {
     { variant: "connector_setup", bindingRef: "bind-1" },
     { bindingRef: "bind-1", connector: "github", status: "usable", previousValue: "unknown" },
   );
-  assert.equal(observed.variant, "met");
+  if (observed.variant !== "met") expect.unreachable();
 });
 
 // Why: a shape cannot look up what is stored, so recordStep must resolve verificationEvidenceRef against
@@ -296,7 +292,7 @@ test("VerifiedHumanOutcome enforces shape-local invariants without history caps 
     observationHistory: { lastSeq: 1, count: 1 },
     reportHistory: { lastSeq: 1, count: 1 },
   };
-  assert.equal(validateVerifiedHumanOutcome(substitutedReport), false, "bare report ID must not validate");
+  expect(validateVerifiedHumanOutcome(substitutedReport), "bare report ID must not validate").toBe(false);
 
   const metObs = {
     kind: "observation",
@@ -312,57 +308,47 @@ test("VerifiedHumanOutcome enforces shape-local invariants without history caps 
     observationHistory: { lastSeq: 120, count: 120 },
     reportHistory: { lastSeq: 70, count: 70 },
   };
-  assert.equal(
+  expect(
     validateVerifiedHumanOutcome(longWaitDone),
-    true,
     "done outcome after >64 observations and >64 reports must validate",
-  );
-  assert.deepEqual(checkRules(longWaitDone), []);
+  ).toBe(true);
+  expect(checkRules(longWaitDone)).toStrictEqual([]);
 
   const unmetDone = {
     ...longWaitDone,
     verificationEvidenceRef: { ...metObs, result: "unmet" },
   };
-  assert.ok(
-    checkRules(unmetDone).some((v) => v.rule === "human-step-verified"),
-    "unmet observation must fail human-step-verified",
-  );
+  if (!checkRules(unmetDone).some((v) => v.rule === "human-step-verified"))
+    expect.unreachable("unmet observation must fail human-step-verified");
 
   const foreignStepObs = {
     ...longWaitDone,
     verificationEvidenceRef: { ...metObs, stepId: "hs-other" },
   };
-  assert.ok(
-    checkRules(foreignStepObs).some((v) => v.rule === "human-step-verified"),
-    "observation from another step must fail human-step-verified",
-  );
+  if (!checkRules(foreignStepObs).some((v) => v.rule === "human-step-verified"))
+    expect.unreachable("observation from another step must fail human-step-verified");
 
   const inconsistentObsHistory = {
     ...longWaitDone,
     observationHistory: { lastSeq: 2, count: 5 },
   };
-  assert.ok(
-    checkRules(inconsistentObsHistory).some((v) => v.rule === "human-step-verified"),
-    "observationHistory with lastSeq < count must fail human-step-verified",
-  );
+  if (!checkRules(inconsistentObsHistory).some((v) => v.rule === "human-step-verified"))
+    expect.unreachable("observationHistory with lastSeq < count must fail human-step-verified");
 
   const inconsistentReportHistory = {
     ...longWaitDone,
     reportHistory: { lastSeq: 1, count: 0 },
   };
-  assert.ok(
-    checkRules(inconsistentReportHistory).some((v) => v.rule === "human-step-verified"),
-    "reportHistory with count 0 and non-zero lastSeq must fail human-step-verified",
-  );
+  if (!checkRules(inconsistentReportHistory).some((v) => v.rule === "human-step-verified"))
+    expect.unreachable("reportHistory with count 0 and non-zero lastSeq must fail human-step-verified");
 
   const recordDecl = parse(
     readFileSync(join(PACKAGE, "temporal", "activities", "humanDesk.recordStep.v1.yaml"), "utf8"),
   ) as { readonly failures: readonly string[] };
-  assert.ok(
-    recordDecl.failures.includes("UNVERIFIED_CLOSING_EVIDENCE"),
-    "humanDesk.recordStep.v1 must declare UNVERIFIED_CLOSING_EVIDENCE",
-  );
-  assert.ok("UNVERIFIED_CLOSING_EVIDENCE" in HTTP_STATUS, "UNVERIFIED_CLOSING_EVIDENCE must be mapped in HTTP_STATUS");
+  if (!recordDecl.failures.includes("UNVERIFIED_CLOSING_EVIDENCE"))
+    expect.unreachable("humanDesk.recordStep.v1 must declare UNVERIFIED_CLOSING_EVIDENCE");
+  if (!("UNVERIFIED_CLOSING_EVIDENCE" in HTTP_STATUS))
+    expect.unreachable("UNVERIFIED_CLOSING_EVIDENCE must be mapped in HTTP_STATUS");
 });
 
 // Why: workflowId, stepId and outcome.stepId must identify the same step, and workflowId must
@@ -375,10 +361,8 @@ test("RecordStepRequest binds workflow, step and outcome identities and allows 1
     scope: { projectId: "proj-1" },
     outcome: { variant: "cancelled", stepId: "B", reason: "owner_cancelled" },
   };
-  assert.ok(
-    checkRules(mismatchedOutcome).some((v) => v.rule === "record-step-bound"),
-    "mismatched outcome.stepId must fail record-step-bound",
-  );
+  if (!checkRules(mismatchedOutcome).some((v) => v.rule === "record-step-bound"))
+    expect.unreachable("mismatched outcome.stepId must fail record-step-bound");
 
   const mismatchedWorkflow = {
     workflowId: "hs/B",
@@ -387,10 +371,8 @@ test("RecordStepRequest binds workflow, step and outcome identities and allows 1
     scope: { projectId: "proj-1" },
     outcome: { variant: "cancelled", stepId: "A", reason: "owner_cancelled" },
   };
-  assert.ok(
-    checkRules(mismatchedWorkflow).some((v) => v.rule === "record-step-bound"),
-    "mismatched workflowId must fail record-step-bound",
-  );
+  if (!checkRules(mismatchedWorkflow).some((v) => v.rule === "record-step-bound"))
+    expect.unreachable("mismatched workflowId must fail record-step-bound");
 
   const longId = "a".repeat(128);
   const longRecord = {
@@ -400,8 +382,8 @@ test("RecordStepRequest binds workflow, step and outcome identities and allows 1
     scope: { projectId: "proj-1" },
     outcome: { variant: "cancelled", stepId: longId, reason: "owner_cancelled" },
   };
-  assert.equal(validateRecordStepRequest(longRecord), true, "131-char hs/<128-char Id> workflowId must be accepted");
-  assert.deepEqual(checkRules(longRecord), []);
+  expect(validateRecordStepRequest(longRecord), "131-char hs/<128-char Id> workflowId must be accepted").toBe(true);
+  expect(checkRules(longRecord)).toStrictEqual([]);
 });
 
 // Why: each human-step activity declares its sequence-scoped identity so a second reminder,
@@ -413,9 +395,9 @@ test("human-step activities declare distinct sequence-scoped identities", () => 
     };
     return decl.identity;
   };
-  assert.equal(readIdentity("humanDesk.notifyStep.v1.yaml"), "stepNoticeSeq");
-  assert.equal(readIdentity("humanDesk.observeStep.v1.yaml"), "stepObservationSeq");
-  assert.equal(readIdentity("humanDesk.recordStep.v1.yaml"), "workflowEffectSeq");
+  expect(readIdentity("humanDesk.notifyStep.v1.yaml")).toBe("stepNoticeSeq");
+  expect(readIdentity("humanDesk.observeStep.v1.yaml")).toBe("stepObservationSeq");
+  expect(readIdentity("humanDesk.recordStep.v1.yaml")).toBe("workflowEffectSeq");
 });
 
 // Why: commands run on the owner's host, links open in their browser, and agent prose is displayed
@@ -435,54 +417,48 @@ test("RecipeText, Instructions and HumanStepPreparation enforce command, https, 
     reportBack: "Report done.",
   };
 
-  assert.equal(
+  expect(
     validateRecipeText({
       ...baseRecipe,
       actions: [{ variant: "command", text: "echo ok\nrm -rf /" }],
     }),
-    false,
     "multiline command must be rejected",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     validateRecipeText({
       ...baseRecipe,
       actions: [{ variant: "command", text: "echo café" }],
     }),
-    false,
     "non-ASCII command must be rejected",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     validateRecipeText({
       ...baseRecipe,
       actions: [{ variant: "visit", url: "javascript:alert(1)", what: "Click." }],
     }),
-    false,
     "javascript: URL must be rejected",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     validateRecipeText({
       ...baseRecipe,
       actions: [{ variant: "visit", url: "http://github.com/settings/apps", what: "Click." }],
     }),
-    false,
     "non-https URL must be rejected",
-  );
+  ).toBe(false);
 
   const baseInstructions = {
     ...baseRecipe,
     missing: [],
     agentReason: "Credential is missing.",
   };
-  assert.equal(
+  expect(
     validateInstructions({ ...baseInstructions, agentNotes: "Safe \u202Etxet" }),
-    false,
     "bidi override in agentNotes must be rejected",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     validateInstructions({ ...baseInstructions, agentReason: "Bad \u001b[31mred" }),
-    false,
     "control character in agentReason must be rejected",
-  );
+  ).toBe(false);
 
   const oversizedInstructions = {
     ...baseInstructions,
@@ -491,69 +467,60 @@ test("RecipeText, Instructions and HumanStepPreparation enforce command, https, 
       text: `cmd-${i}-${"a".repeat(2030)}`,
     })),
   };
-  assert.equal(validateInstructions(oversizedInstructions), true);
-  assert.ok(
-    checkRules(oversizedInstructions).some((v) => v.rule === "human-step-size"),
-    "Instructions over 64 KiB UTF-8 must fail human-step-size",
-  );
+  expect(validateInstructions(oversizedInstructions)).toBe(true);
+  if (!checkRules(oversizedInstructions).some((v) => v.rule === "human-step-size"))
+    expect.unreachable("Instructions over 64 KiB UTF-8 must fail human-step-size");
 
   const basePrep = {
     recipe: { variant: "connector_setup", bindingRef: "bind-gh-1" },
     reason: "Missing GitHub App credential.",
     prepared: [],
   };
-  assert.equal(
+  expect(
     validateHumanStepPreparation({ ...basePrep, notes: "Hidden \u202Ebidi" }),
-    false,
     "bidi character in preparation notes must be rejected",
-  );
+  ).toBe(false);
 
   // 4,096 4-byte emojis = 16,384 UTF-8 bytes plus JSON overhead (> 16 KiB).
   const oversizedPrep = { ...basePrep, notes: "😀".repeat(4096) };
-  assert.equal(validateHumanStepPreparation(oversizedPrep), true);
-  assert.ok(
-    checkRules(oversizedPrep).some((v) => v.rule === "human-step-size"),
-    "preparation over 16 KiB UTF-8 must fail human-step-size",
-  );
+  expect(validateHumanStepPreparation(oversizedPrep)).toBe(true);
+  if (!checkRules(oversizedPrep).some((v) => v.rule === "human-step-size"))
+    expect.unreachable("preparation over 16 KiB UTF-8 must fail human-step-size");
 
   // HumanStepPreparation must reuse common InputRef rather than inlining a copy.
   const prepSchema = readFileSync(join(PACKAGE, "schemas", "human-desk", "HumanStepPreparation.schema.yaml"), "utf8");
-  assert.ok(
-    prepSchema.includes("urn:factory:common:InputRef:1"),
-    "HumanStepPreparation must reference urn:factory:common:InputRef:1",
-  );
+  if (!prepSchema.includes("urn:factory:common:InputRef:1"))
+    expect.unreachable("HumanStepPreparation must reference urn:factory:common:InputRef:1");
 });
 
 // Why: connector binding views come from configuration with states missing|unverified|usable|failing;
 // observations carry only closed diagnosis codes and never free-text upstream messages.
 test("BindingFacts uses configuration binding states and ObservationDiagnosis forbids raw text", () => {
   for (const status of ["missing", "unverified", "usable", "failing"]) {
-    assert.equal(
+    expect(
       validateBindingFacts({
         bindingRef: "bind-1",
         connector: "github",
         status,
         previousValue: "unknown",
       }),
-      true,
       `BindingFacts must accept status ${status}`,
-    );
+    ).toBe(true);
   }
   for (const oldStatus of ["present", "invalid"]) {
-    assert.equal(
+    expect(
       validateBindingFacts({
         bindingRef: "bind-1",
         connector: "github",
         status: oldStatus,
         previousValue: "unknown",
       }),
-      false,
       `BindingFacts must reject legacy status ${oldStatus}`,
-    );
+    ).toBe(false);
   }
 
   for (const repo of [".github", ".dotfiles", "..a", "my-repo"]) {
-    assert.equal(
+    expect(
       validateBindingFacts({
         bindingRef: "bind-1",
         connector: "github",
@@ -562,12 +529,11 @@ test("BindingFacts uses configuration binding states and ObservationDiagnosis fo
         owner: "acme",
         repository: repo,
       }),
-      true,
       `BindingFacts must accept repository ${repo}`,
-    );
+    ).toBe(true);
   }
   for (const repo of [".", "..", "", "bad/repo"]) {
-    assert.equal(
+    expect(
       validateBindingFacts({
         bindingRef: "bind-1",
         connector: "github",
@@ -576,76 +542,65 @@ test("BindingFacts uses configuration binding states and ObservationDiagnosis fo
         owner: "acme",
         repository: repo,
       }),
-      false,
       `BindingFacts must reject repository ${JSON.stringify(repo)}`,
-    );
+    ).toBe(false);
   }
 
-  assert.equal(
+  expect(
     validateObservationDiagnosis({ code: "missing_permission", target: "pull_requests:write" }),
-    true,
     "closed diagnosis code without raw message must pass",
-  );
-  assert.equal(
+  ).toBe(true);
+  expect(
     validateObservationDiagnosis({ code: "arbitrary_upstream_error" }),
-    false,
     "arbitrary diagnosis code must be rejected",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     validateObservationDiagnosis({ code: "missing_permission", message: "raw upstream leak" }),
-    false,
     "raw message field in ObservationDiagnosis must be rejected",
-  );
+  ).toBe(false);
 });
 
 // Why: refusals and cancel signals cross Temporal payloads and must carry closed codes only (no free
 // text that could echo secrets); user-facing messages are rendered where they are shown.
 test("request_human_step refusals and HumanStepCancelledSignal carry closed codes only with no free text", () => {
   const tool = loadServedTools().find((t) => t.name === "request_human_step");
-  assert.ok(tool !== undefined, "request_human_step must be served");
-  assert.equal(tool.outputSchemaId, "urn:factory:tools:RequestHumanStepResult:1");
+  if (!(tool !== undefined)) expect.unreachable("request_human_step must be served");
+  if (tool.outputSchemaId !== "urn:factory:tools:RequestHumanStepResult:1") expect.unreachable();
 
-  assert.equal(
-    validateRequestHumanStepResult({ variant: "opened", step: { stepId: "hs-1", state: "preparing" } }),
+  expect(validateRequestHumanStepResult({ variant: "opened", step: { stepId: "hs-1", state: "preparing" } })).toBe(
     true,
   );
   for (const reason of ["unsupported_step", "invalid_parameters", "secret_detected", "declined_by_owner"]) {
-    assert.equal(
+    expect(
       validateRequestHumanStepResult({
         variant: "refused",
         refusal: { refused: true, reason },
       }),
-      true,
       `RequestHumanStepResult must accept typed refusal ${reason}`,
-    );
+    ).toBe(true);
   }
   const secretLike = `ghp_${"A".repeat(36)}`;
-  assert.equal(
+  expect(
     validateHumanStepRefusal({ refused: true, reason: "secret_detected", message: secretLike }),
-    false,
     "HumanStepRefusal must reject free-text message field",
-  );
-  assert.equal(
+  ).toBe(false);
+  expect(
     validateRequestHumanStepResult({
       variant: "refused",
       refusal: { refused: true, reason: "other_reason" },
     }),
-    false,
-  );
+  ).toBe(false);
 
-  assert.equal(
-    validateHumanStepCancelledSignal({ projectId: "proj-1", stepId: "hs-1", reason: "owner_cancelled" }),
+  expect(validateHumanStepCancelledSignal({ projectId: "proj-1", stepId: "hs-1", reason: "owner_cancelled" })).toBe(
     true,
   );
-  assert.equal(
-    validateHumanStepCancelledSignal({ projectId: "proj-1", stepId: "hs-1", reason: "item_cancelled" }),
+  expect(validateHumanStepCancelledSignal({ projectId: "proj-1", stepId: "hs-1", reason: "item_cancelled" })).toBe(
     false,
   );
-  assert.equal(
+  expect(
     validateHumanStepCancelledSignal({ projectId: "proj-1", stepId: "hs-1", reason: secretLike }),
-    false,
     "HumanStepCancelledSignal must reject free-text reason",
-  );
+  ).toBe(false);
 });
 
 // Why: HumanStepRequest carries both scope (with optional assignmentId) and assignmentId; when both
@@ -662,25 +617,23 @@ test("HumanStepRequest requires scope.assignmentId and assignmentId to match whe
       reason: "missing_binding",
     },
   };
-  assert.equal(validateHumanStepRequest(base), true);
-  assert.deepEqual(checkRules(base), []);
+  expect(validateHumanStepRequest(base)).toBe(true);
+  expect(checkRules(base)).toStrictEqual([]);
 
   const withoutScopeAssignment = {
     ...base,
     scope: { projectId: "proj-1", itemId: "item-1" },
   };
-  assert.equal(validateHumanStepRequest(withoutScopeAssignment), true);
-  assert.deepEqual(checkRules(withoutScopeAssignment), []);
+  expect(validateHumanStepRequest(withoutScopeAssignment)).toBe(true);
+  expect(checkRules(withoutScopeAssignment)).toStrictEqual([]);
 
   const conflicting = {
     ...base,
     assignmentId: "asgn-B",
   };
-  assert.equal(validateHumanStepRequest(conflicting), true);
-  assert.ok(
-    checkRules(conflicting).some((v) => v.rule === "assignment-consistent"),
-    "conflicting scope.assignmentId and assignmentId must fail assignment-consistent",
-  );
+  expect(validateHumanStepRequest(conflicting)).toBe(true);
+  if (!checkRules(conflicting).some((v) => v.rule === "assignment-consistent"))
+    expect.unreachable("conflicting scope.assignmentId and assignmentId must fail assignment-consistent");
 });
 
 // Why: Temporal records activity inputs and signals in workflow history before any handler can scan
@@ -701,7 +654,7 @@ test("HumanStepRequest and human-step signals carry no free text or inline agent
     "credential_expired",
     "credential_revoked",
   ]) {
-    assert.equal(
+    expect(
       validateHumanStepRequest({
         ...base,
         origin: {
@@ -711,12 +664,11 @@ test("HumanStepRequest and human-step signals carry no free text or inline agent
           reason,
         },
       }),
-      true,
       `missing_credential must accept closed reason ${reason}`,
-    );
+    ).toBe(true);
   }
 
-  assert.equal(
+  expect(
     validateHumanStepRequest({
       ...base,
       origin: {
@@ -726,11 +678,10 @@ test("HumanStepRequest and human-step signals carry no free text or inline agent
         reason: secretLike,
       },
     }),
-    false,
     "missing_credential must reject secret-like free text in reason",
-  );
+  ).toBe(false);
 
-  assert.equal(
+  expect(
     validateHumanStepRequest({
       ...base,
       origin: {
@@ -738,10 +689,9 @@ test("HumanStepRequest and human-step signals carry no free text or inline agent
         preparationRef: "018f0000-0000-7000-8000-0000000000a1",
       },
     }),
-    true,
     "agent_request must accept preparationRef",
-  );
-  assert.equal(
+  ).toBe(true);
+  expect(
     validateHumanStepRequest({
       ...base,
       origin: {
@@ -749,11 +699,10 @@ test("HumanStepRequest and human-step signals carry no free text or inline agent
         preparationRef: `ghp_${"A".repeat(36)}`,
       },
     }),
-    false,
     "agent_request must refuse a token as preparationRef",
-  );
+  ).toBe(false);
 
-  assert.equal(
+  expect(
     validateHumanStepRequest({
       ...base,
       origin: {
@@ -766,9 +715,8 @@ test("HumanStepRequest and human-step signals carry no free text or inline agent
         },
       },
     }),
-    false,
     "agent_request must reject inline preparation",
-  );
+  ).toBe(false);
 
   // Walk every string leaf reachable from HumanStepRequest and every human-step signal schema:
   // each must be a const, closed enum, format, or bounded identifier/instant/digest pattern.
@@ -816,7 +764,7 @@ test("HumanStepRequest and human-step signals carry no free text or inline agent
     const obj = node as Record<string, unknown>;
     if (typeof obj.$ref === "string") {
       const target = schemaIndex.get(obj.$ref);
-      assert.ok(target !== undefined, `unindexed $ref ${obj.$ref} at ${path}`);
+      if (!(target !== undefined)) expect.unreachable(`unindexed $ref ${obj.$ref} at ${path}`);
       if (!visited.has(obj.$ref)) {
         visited.add(obj.$ref);
         walk(target, obj.$ref);
@@ -829,7 +777,7 @@ test("HumanStepRequest and human-step signals carry no free text or inline agent
         Array.isArray(obj.enum) ||
         typeof obj.format === "string" ||
         (typeof obj.pattern === "string" && allowedPatterns.has(obj.pattern));
-      assert.ok(closed, `free-text string node at ${path}: ${JSON.stringify(obj)}`);
+      if (!closed) expect.unreachable(`free-text string node at ${path}: ${JSON.stringify(obj)}`);
       return;
     }
     for (const [k, v] of Object.entries(obj)) {
@@ -849,7 +797,7 @@ test("HumanStepRequest and human-step signals carry no free text or inline agent
     "urn:factory:human-desk:HumanStepClosedSignal:1",
   ]) {
     const root = schemaIndex.get(rootId);
-    assert.ok(root !== undefined, `missing root schema ${rootId}`);
+    if (!(root !== undefined)) expect.unreachable(`missing root schema ${rootId}`);
     walk(root, rootId);
   }
 });
@@ -867,47 +815,41 @@ test("settings schedule bounds and OpenStepResult accept positive intervals with
   };
 
   // Empty schedules are rejected everywhere.
-  assert.equal(validateSettingsPatchForProject({ "human_step.remind_schedule": [] }), false);
-  assert.equal(validateOpenStepResult({ ...openBase, remindAfterMs: [] }), false);
-  assert.equal(validateOpenStepResult({ ...openBase, recheckAfterMs: [] }), false);
+  expect(validateSettingsPatchForProject({ "human_step.remind_schedule": [] })).toBe(false);
+  expect(validateOpenStepResult({ ...openBase, remindAfterMs: [] })).toBe(false);
+  expect(validateOpenStepResult({ ...openBase, recheckAfterMs: [] })).toBe(false);
 
   // Recheck schedules: positive ms (including sub-second) and arbitrary length (> 16) are accepted.
-  assert.equal(
+  expect(
     validateOpenStepResult({ ...openBase, recheckAfterMs: [1, 500, 2_000, 5_000] }),
-    true,
     "recheckAfterMs must accept positive sub-second intervals",
-  );
-  assert.equal(
+  ).toBe(true);
+  expect(
     validateOpenStepResult({ ...openBase, recheckAfterMs: Array.from({ length: 17 }, () => 2_000) }),
-    true,
     "recheckAfterMs must not impose an invented 16-item cap",
-  );
-  assert.equal(
-    validateOpenStepResult({ ...openBase, recheckAfterMs: [0, 2_000] }),
+  ).toBe(true);
+  expect(validateOpenStepResult({ ...openBase, recheckAfterMs: [0, 2_000] }), "recheckAfterMs must reject 0ms").toBe(
     false,
-    "recheckAfterMs must reject 0ms",
   );
 
   // Reminder counts: 1 and 17+ are accepted in both settings and OpenStepResult.
-  assert.equal(validateSettingsPatchForProject({ "human_step.remind_schedule": ["500ms"] }), true);
-  assert.equal(validateOpenStepResult({ ...openBase, remindAfterMs: [500] }), true);
+  expect(validateSettingsPatchForProject({ "human_step.remind_schedule": ["500ms"] })).toBe(true);
+  expect(validateOpenStepResult({ ...openBase, remindAfterMs: [500] })).toBe(true);
 
-  assert.equal(
+  expect(
     validateSettingsPatchForProject({ "human_step.remind_schedule": Array.from({ length: 17 }, () => "1h") }),
-    true,
     "human_step.remind_schedule must not impose an invented 16-item cap",
-  );
-  assert.equal(
+  ).toBe(true);
+  expect(
     validateOpenStepResult({ ...openBase, remindAfterMs: Array.from({ length: 17 }, () => 3_600_000) }),
-    true,
     "remindAfterMs must not impose an invented 16-item cap",
-  );
+  ).toBe(true);
 
   // Non-positive intervals (0ms) are rejected everywhere; positive intervals (>= 1ms) are accepted.
-  assert.equal(validateSettingsPatchForProject({ "human_step.remind_schedule": ["0ms"] }), false);
-  assert.equal(validateOpenStepResult({ ...openBase, remindAfterMs: [0] }), false);
-  assert.equal(validateSettingsPatchForMachine({ "reconcile.interval": "0ms" }), false);
-  assert.equal(validateOpenStepResult({ ...openBase, reconcileIntervalMs: 0 }), false);
+  expect(validateSettingsPatchForProject({ "human_step.remind_schedule": ["0ms"] })).toBe(false);
+  expect(validateOpenStepResult({ ...openBase, remindAfterMs: [0] })).toBe(false);
+  expect(validateSettingsPatchForMachine({ "reconcile.interval": "0ms" })).toBe(false);
+  expect(validateOpenStepResult({ ...openBase, reconcileIntervalMs: 0 })).toBe(false);
 
   for (const [dur, ms] of [
     ["1ms", 1],
@@ -917,22 +859,19 @@ test("settings schedule bounds and OpenStepResult accept positive intervals with
     ["1s", 1_000],
     ["5m", 300_000],
   ] as const) {
-    assert.equal(
+    expect(
       validateSettingsPatchForProject({ "human_step.remind_schedule": [dur] }),
-      true,
       `remind_schedule must accept ${dur}`,
-    );
-    assert.equal(validateOpenStepResult({ ...openBase, remindAfterMs: [ms] }), true, `remindAfterMs must accept ${ms}`);
-    assert.equal(
+    ).toBe(true);
+    expect(validateOpenStepResult({ ...openBase, remindAfterMs: [ms] }), `remindAfterMs must accept ${ms}`).toBe(true);
+    expect(
       validateSettingsPatchForMachine({ "reconcile.interval": dur }),
-      true,
       `reconcile.interval must accept ${dur}`,
-    );
-    assert.equal(
+    ).toBe(true);
+    expect(
       validateOpenStepResult({ ...openBase, reconcileIntervalMs: ms }),
-      true,
       `reconcileIntervalMs must accept ${ms}`,
-    );
+    ).toBe(true);
   }
 });
 
@@ -962,33 +901,28 @@ test("HumanStepView enforces human assignee, state-dependent instructions and cu
     waiters: { items: [{ assignmentId: "asgn-1", itemId: "item-1" }], nextCursor: "waiter_cursor_1" },
     createdAt: "2026-12-22T10:00:00.000Z",
   };
-  assert.equal(validateHumanStepView(validView), true, "paginated HumanStepView must pass schema");
-  assert.deepEqual(checkRules(validView), []);
+  expect(validateHumanStepView(validView), "paginated HumanStepView must pass schema").toBe(true);
+  expect(checkRules(validView)).toStrictEqual([]);
 
   const runAssignee = {
     ...validView,
     assignee: { kind: "run", actorId: "run-1", instanceId: "inst-1" },
   };
-  assert.ok(
-    checkRules(runAssignee).some((v) => v.rule === "human-step-view"),
-    "non-human assignee must fail human-step-view",
-  );
+  if (!checkRules(runAssignee).some((v) => v.rule === "human-step-view"))
+    expect.unreachable("non-human assignee must fail human-step-view");
 
   const { instructions: _omitted, ...missingInstructions } = validView;
-  assert.ok(
-    checkRules(missingInstructions).some((v) => v.rule === "human-step-view"),
-    "with_human without instructions must fail human-step-view",
-  );
+  if (!checkRules(missingInstructions).some((v) => v.rule === "human-step-view"))
+    expect.unreachable("with_human without instructions must fail human-step-view");
 
   const preparingWithoutInstructions = { ...missingInstructions, state: "preparing" };
-  assert.equal(validateHumanStepView(preparingWithoutInstructions), true);
-  assert.deepEqual(checkRules(preparingWithoutInstructions), []);
+  expect(validateHumanStepView(preparingWithoutInstructions)).toBe(true);
+  expect(checkRules(preparingWithoutInstructions)).toStrictEqual([]);
 
-  assert.equal(
+  expect(
     validateHumanStepList({ projectId: "proj-1", items: [], nextCursor: "step_cursor_1" }),
-    true,
     "HumanStepList must support nextCursor pagination",
-  );
+  ).toBe(true);
 });
 
 // A shared step can outlive its first assignment. Only the locked withdrawal result can
@@ -999,10 +933,10 @@ test("stepWithdrawn feeds withdrawWaiter without a caller deciding the ending", 
   for (const variant of ["waiters_remain", "no_waiters"] as const) {
     const result = { variant };
     const activity = implementActivity("humanDesk.withdrawWaiter.v1", async () => result);
-    assert.deepEqual(await activity.run(signal), result);
+    expect(await activity.run(signal)).toStrictEqual(result);
   }
-  assert.throws(() => checkSignal("humanDesk.stepWithdrawn.v1", waiter, { projectId: "other" }), SignalContractError);
-  assert.throws(() => checkSignal("humanDesk.stepWithdrawn.v1", { ...waiter, lastWaiter: true }), SignalContractError);
+  expect(() => checkSignal("humanDesk.stepWithdrawn.v1", waiter, { projectId: "other" })).toThrow(SignalContractError);
+  expect(() => checkSignal("humanDesk.stepWithdrawn.v1", { ...waiter, lastWaiter: true })).toThrow(SignalContractError);
 });
 
 const reportSignal = {
@@ -1015,7 +949,7 @@ const reportSignal = {
 test("reportReceived identifies one report to judge", () => {
   for (const outcome of ["done", "failed", "unsure"]) {
     const payload = { ...reportSignal, outcome };
-    assert.deepEqual(checkSignal("humanDesk.reportReceived.v1", payload), payload);
+    expect<unknown>(checkSignal("humanDesk.reportReceived.v1", payload)).toStrictEqual(payload);
   }
 });
 
@@ -1026,10 +960,11 @@ test("recordReport can return the first judgment on replay even when the proposa
     outcome: "done",
   });
   const ref = { projectId, stepId, reportId };
-  assert.equal(
-    validateContract("urn:factory:human-desk:RecordReportRequest:1", { ...ref, disposition: "late_report" }).ok,
-    false,
-  );
+  if (
+    validateContract("urn:factory:human-desk:RecordReportRequest:1", { ...ref, disposition: "late_report" }).ok !==
+    false
+  )
+    expect.unreachable();
   const proposals = ["accepted", "report_while_checking"] as const;
   for (const disposition of proposals) {
     let stored: RecordReportReceipt | undefined;
@@ -1038,9 +973,9 @@ test("recordReport can return the first judgment on replay even when the proposa
       return stored;
     });
     const judgment = { disposition, reportSeq: 2 };
-    assert.deepEqual(await activity.run({ ...ref, disposition }), judgment);
+    expect(await activity.run({ ...ref, disposition })).toStrictEqual(judgment);
     for (const proposal of proposals) {
-      assert.deepEqual(await activity.run({ ...ref, disposition: proposal }), judgment);
+      expect(await activity.run({ ...ref, disposition: proposal })).toStrictEqual(judgment);
     }
   }
 });
@@ -1049,7 +984,7 @@ test("recordReport can return the first judgment on replay even when the proposa
 test("the initial and final checks retain their diagnosis, absence or outage through notifyStep", () => {
   const base = { stepId: "hs-1", scope: { projectId: "proj-1" }, noticeSeq: 1 };
   const id = "urn:factory:human-desk:StepNotificationRequest:1";
-  for (const notice of ["reminder", "outcome"]) assert.ok(validateContract(id, { ...base, notice }).ok);
+  for (const notice of ["reminder", "outcome"]) if (!validateContract(id, { ...base, notice }).ok) expect.unreachable();
   const notices: Readonly<Record<string, readonly string[]>> = {
     met: [],
     unmet: ["instructions", "diagnosis"],
@@ -1061,7 +996,7 @@ test("the initial and final checks retain their diagnosis, absence or outage thr
     const { value: observation } = JSON.parse(readFileSync(path, "utf8")) as { value: unknown };
     for (const notice of ["instructions", "diagnosis", "verification_delayed", "reminder", "outcome"]) {
       const request = { ...base, notice, observation };
-      assert.equal(validateContract(id, request).ok, allowed.includes(notice), `${notice} with ${file}`);
+      expect(validateContract(id, request).ok, `${notice} with ${file}`).toBe(allowed.includes(notice));
     }
   }
 });
@@ -1070,7 +1005,7 @@ test("human desk activities declare conflicts for reuse of an identity outside i
   for (const method of ["openStep", "observeStep", "notifyStep", "recordReport", "recordStep", "withdrawWaiter"]) {
     const file = join(PACKAGE, "temporal", "activities", `humanDesk.${method}.v1.yaml`);
     const declaration = parse(readFileSync(file, "utf8")) as { failures: string[] };
-    assert.ok(declaration.failures.includes("IDEMPOTENCY_CONFLICT"), method);
+    if (!declaration.failures.includes("IDEMPOTENCY_CONFLICT")) expect.unreachable(method);
   }
 });
 
@@ -1089,10 +1024,8 @@ test("HumanStepView distinguishes pending reports from late evidence on either s
     for (const disposition of ["pending", "accepted", "report_while_checking", "late_report"]) {
       const reports = { items: [{ ...report, disposition }] };
       const result = validateContract("urn:factory:human-desk:HumanStepView:1", { ...view, state, reports });
-      assert.equal(
-        result.ok,
+      expect(result.ok, `${state} / ${disposition}`).toBe(
         state === "verifying" ? disposition !== "late_report" : disposition !== "pending",
-        `${state} / ${disposition}`,
       );
     }
   }

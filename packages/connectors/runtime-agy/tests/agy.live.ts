@@ -3,12 +3,11 @@
 // version of the program before a release, with `pnpm run live-agy`; it is never part of `test` or of CI. AGY_PROGRAM
 // names the program when it isn't the one from Homebrew.
 
-import assert from "node:assert/strict";
+import { afterAll, expect, onTestFinished, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, test } from "node:test";
 import {
   type AgyValues,
   agyRuntime,
@@ -26,17 +25,17 @@ import type { RuntimeEvent } from "@acharapakha/factory-ports/worker-runtime";
 const TOOLS = ["mcp__factory__record_evidence", "mcp__sandbox__read_file"];
 const PROFILE = { model: "gemini-4-hydrogen-low", effort: "low" };
 const root = realpathSync(mkdtempSync(join(tmpdir(), "agy-live-")));
-after(() => rmSync(root, { recursive: true, force: true }));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-test("the installed program passes the check, works, stops and refuses a wrong token", async (t) => {
+test("the installed program passes the check, works, stops and refuses a wrong token", async () => {
   for (const name of ["checks", "runs"]) mkdirSync(join(root, name), { mode: 0o700 });
   const program = process.env.AGY_PROGRAM ?? "/opt/homebrew/bin/agy";
 
   // Before the check, so that a used-up plan is seen before it costs anything.
   const installed = await programReader(program, fixSettings(PROFILE, TOOLS), 20_000)();
   const quota = await readQuota("account-1", installed, userHome(), 30_000);
-  assert.equal(quota.variant, "observed");
-  t.diagnostic(JSON.stringify(quota.windows.map(({ kind, remaining }) => ({ kind, remaining }))));
+  if (quota.variant !== "observed") expect.unreachable();
+  console.info(JSON.stringify(quota.windows.map(({ kind, remaining }) => ({ kind, remaining }))));
 
   let token = "";
   const runtime = agyRuntime({
@@ -52,11 +51,11 @@ test("the installed program passes the check, works, stops and refuses a wrong t
     folder: join(root, "checks"),
     signal: AbortSignal.timeout(180_000),
   });
-  assert.equal(outcomeOf(evidence, TOOLS), "isolated", JSON.stringify(evidence.routeResults));
-  assert.deepEqual(readdirSync(join(root, "checks")), []);
+  expect(outcomeOf(evidence, TOOLS), JSON.stringify(evidence.routeResults)).toBe("isolated");
+  expect(readdirSync(join(root, "checks"))).toStrictEqual([]);
   // The program can update itself during the check. The result would then be for another one.
   const now = await programReader(program, fixSettings(PROFILE, TOOLS), 20_000)();
-  assert.deepEqual([now.version, now.digest], [installed.version, installed.digest]);
+  expect([now.version, now.digest]).toStrictEqual([installed.version, installed.digest]);
 
   const inputSchema = { type: "object", properties: { note: { type: "string" } } };
   const server = await openCheckServer({
@@ -65,7 +64,7 @@ test("the installed program passes the check, works, stops and refuses a wrong t
     asksModel: () => false,
     model: () => {},
   });
-  t.after(() => server.close());
+  onTestFinished(() => server.close());
   const run = async (text: string, given: string, stopAtStart = false) => {
     token = given;
     const events: RuntimeEvent<AgyValues>[] = [];
@@ -88,21 +87,21 @@ test("the installed program passes the check, works, stops and refuses a wrong t
       events.push(event);
       if (stopAtStart && event.type === "session.started") void handle.interrupt("stop");
     }
-    assert.equal(existsSync(runDir), false);
+    expect(existsSync(runDir)).toBe(false);
     return events;
   };
 
   const worked = await run("Call read_file once with the note heron. Then answer with the word done.", server.token);
-  assert.deepEqual(worked.at(-1), { type: "turn.completed", stopReason: "end" }, worked.map(({ type }) => type).join());
-  assert.deepEqual(
-    server.seen().toolCalls.map((call) => (call as { note: string }).note),
-    ["heron"],
-  );
-  t.diagnostic(JSON.stringify(worked.find(({ type }) => type === "usage")));
+  expect(worked.at(-1), worked.map(({ type }) => type).join()).toStrictEqual({
+    type: "turn.completed",
+    stopReason: "end",
+  });
+  expect(server.seen().toolCalls.map((call) => (call as { note: string }).note)).toStrictEqual(["heron"]);
+  console.info(JSON.stringify(worked.find(({ type }) => type === "usage")));
 
   const stopped = await run("Count slowly from 1 to 500, one number per line.", server.token, true);
-  assert.deepEqual(stopped.at(-1), { type: "error", errorClass: "transient", detail: "interrupted_stop" });
+  expect(stopped.at(-1)).toStrictEqual({ type: "error", errorClass: "transient", detail: "interrupted_stop" });
 
   const wrong = await run("Call read_file once with the note crow.", randomBytes(32).toString("base64url"));
-  assert.deepEqual(wrong, [{ type: "error", errorClass: "transient", detail: "tool_server_unavailable" }]);
+  expect(wrong).toStrictEqual([{ type: "error", errorClass: "transient", detail: "tool_server_unavailable" }]);
 });

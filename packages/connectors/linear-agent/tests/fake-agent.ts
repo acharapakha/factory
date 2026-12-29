@@ -1,7 +1,7 @@
 // A fake agent process in front of a synthetic Linear. It answers in the agent's real stream format, and it
 // returns only fields that the real Linear tools return: no history authors, edit times or integrations.
 
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import type {
@@ -449,7 +449,7 @@ function withMissing(source: WorkSource, missing: Missing): WorkSource {
   const known = <T extends { readonly id: string; readonly authorship: ObjectAuthorshipEvidence }>(item: T): T => {
     const unattributedReason = missing.reasons.get(item.id) ?? "bot_or_delegated";
     const { connectorInstanceId, sourceObjectId, objectKind, sourceRevision } = item.authorship;
-    assert.equal(item.authorship.verdict, "unattributed");
+    expect(item.authorship.verdict).toBe("unattributed");
     const same = { connectorInstanceId, sourceObjectId, objectKind, sourceRevision };
     return { ...item, authorship: { ...same, verdict: "unattributed", unattributedReason } };
   };
@@ -474,7 +474,7 @@ function withMissing(source: WorkSource, missing: Missing): WorkSource {
     async liveFacts(target) {
       const result = await source.liveFacts(target);
       if (!result.ok || result.value.audience === "unknown") return result;
-      assert.equal(result.value.integrations, "unknown");
+      expect(result.value.integrations).toBe("unknown");
       return { ok: true, value: { ...result.value, integrations: missing.integrations } };
     },
   };

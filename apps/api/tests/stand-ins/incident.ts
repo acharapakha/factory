@@ -1,11 +1,15 @@
 // The real operator checks the login, both grants and the answer against local stand-ins.
+import { afterEach, mock } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
-import { mock } from "node:test";
 import * as auth from "@acharapakha/factory-connectors/client-auth-file";
 import { memoryStepUpStore } from "@acharapakha/factory-connectors/stepup-local";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import * as database from "@acharapakha/factory-platform-db";
 import { principal } from "../fixtures/client-sessions.ts";
+
+afterEach(() => {
+  mock.restore();
+});
 
 const mode = process.env.MODE;
 let answered = false;

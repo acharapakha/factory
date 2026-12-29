@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { afterAll, afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
 import childProcess, { ChildProcess, execFile, execFileSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
@@ -14,10 +14,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { after, type TestContext, test } from "node:test";
 import { promisify } from "node:util";
 import * as github from "@acharapakha/factory-connectors/github";
 import type { CodeHostResult } from "@acharapakha/factory-ports/code-host";
+
+afterEach(() => {
+  mock.restore();
+});
 
 const pem = generateKeyPairSync("rsa", { modulusLength: 2048 })
   .privateKey.export({ format: "pem", type: "pkcs8" })
@@ -33,7 +36,7 @@ const ref = `refs/heads/${branch}`;
 const headSha = "a".repeat(40);
 const env = { PATH: "/usr/bin:/bin", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 const root = mkdtempSync(join(tmpdir(), "github-test-"));
-after(() => rmSync(root, { recursive: true, force: true }));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
 const mirrorPath = join(root, "mirror");
 function local(...args: string[]) {
   return execFileSync(
@@ -83,7 +86,7 @@ function open(gitExec?: github.GitExec, scope = page, init: github.GitExec = asy
 }
 
 function failure(result: CodeHostResult<unknown>) {
-  if (result.ok) assert.fail("expected failure");
+  if (result.ok) expect.unreachable("expected failure");
   return result.error;
 }
 
@@ -100,16 +103,16 @@ test("validates the target, object IDs and both exploratory guards before authen
     { expectedOldSha: "bad" },
     { expectedOldSha: "b".repeat(64) },
   ])
-    assert.equal(failure(await host.pushBranch({ ...push, ...change })).kind, "invalid_spec");
+    if (failure(await host.pushBranch({ ...push, ...change })).kind !== "invalid_spec") expect.unreachable();
   for (const change of [{ workType: "poc" }, { branchPolicy: "poc_only" as const, branch: "poc/Upper" }]) {
     const error = failure(await host.pushBranch({ ...push, ...change }));
-    assert.ok(error.kind === "policy_violation" && error.rule === "poc_branch_required");
+    if (!(error.kind === "policy_violation" && error.rule === "poc_branch_required")) expect.unreachable();
   }
   for (const change of [{ branch: "--help" }, { expectedSha: "bad" }, { repo: { ...repo, owner: "bad/" } }]) {
     const result = await host.probeRef({ ...probe, ...change });
-    assert.ok(!result.ok && result.failure.code === "invalid_spec");
+    if (!(!result.ok && result.failure.code === "invalid_spec")) expect.unreachable();
   }
-  assert.equal(grants.length, 0);
+  if (grants.length !== 0) expect.unreachable();
 });
 
 // Why: the settle time counts on it. A push that was held up for minutes must not start when its absence may be proved.
@@ -130,8 +133,8 @@ test("a push that would start more than two minutes after its call is not sent",
         return success;
       },
     );
-    assert.equal(failure(await host.pushBranch(push)).kind, "ambiguous");
-    assert.equal(calls, pushes);
+    if (failure(await host.pushBranch(push)).kind !== "ambiguous") expect.unreachable();
+    if (calls !== pushes) expect.unreachable();
   }
 });
 
@@ -145,10 +148,10 @@ test("blocks both operations when the installation cannot prove repository acces
     },
     { ...page, repositories: [{ full_name: "octo/other" }] },
   );
-  assert.equal(failure(await host.pushBranch(push)).kind, "auth_failed");
+  if (failure(await host.pushBranch(push)).kind !== "auth_failed") expect.unreachable();
   const result = await host.probeRef(probe);
-  assert.ok(!result.ok && result.failure.code === "auth_failed");
-  assert.equal(calls, 0);
+  if (!(!result.ok && result.failure.code === "auth_failed")) expect.unreachable();
+  if (calls !== 0) expect.unreachable();
 });
 
 // Why: the installation credential must only reach Git through the scoped header, without personal settings.
@@ -160,32 +163,34 @@ test("isolates credentials and requests separate write and read grants", async (
   });
   await host.pushBranch({ ...push, branch: "poc/test-1", workType: "poc" });
   await host.probeRef(probe);
-  assert.equal(calls.length, 2);
-  assert.deepEqual(grants[0], { contents: "write", metadata: "read" });
-  assert.partialDeepStrictEqual(grants[1], { contents: "read" });
+  if (calls.length !== 2) expect.unreachable();
+  expect(grants[0]).toStrictEqual({ contents: "write", metadata: "read" });
+  expect(grants[1]).toMatchObject({ contents: "read" });
   for (const { args, env } of calls) {
-    assert.ok(!secrets.some((secret) => args.join(" ").includes(secret)));
-    assert.ok(
-      args.includes(remote) && args.includes("core.hooksPath=/dev/null") && args.includes("credential.helper="),
-    );
-    assert.ok(env.GIT_CONFIG_VALUE_0 === `Authorization: Basic ${basic}`);
-    assert.equal(env.GIT_CONFIG_KEY_0, "http.https://github.com/.extraHeader");
-    assert.equal(env.GIT_CONFIG_COUNT, "1");
-    assert.equal(env.HOME, "/nonexistent");
-    assert.equal(env.GIT_TERMINAL_PROMPT, "0");
-    assert.equal(env.GIT_CONFIG_GLOBAL, "/dev/null");
-    assert.equal(env.GIT_CONFIG_NOSYSTEM, "1");
-    assert.equal(env.USER, undefined);
-    assert.equal(env.SSH_AUTH_SOCK, undefined);
+    if (secrets.some((secret) => args.join(" ").includes(secret))) expect.unreachable();
+    if (!(args.includes(remote) && args.includes("core.hooksPath=/dev/null") && args.includes("credential.helper=")))
+      expect.unreachable();
+    if (!(env.GIT_CONFIG_VALUE_0 === `Authorization: Basic ${basic}`)) expect.unreachable();
+    if (env.GIT_CONFIG_KEY_0 !== "http.https://github.com/.extraHeader") expect.unreachable();
+    if (env.GIT_CONFIG_COUNT !== "1") expect.unreachable();
+    if (env.HOME !== "/nonexistent") expect.unreachable();
+    if (env.GIT_TERMINAL_PROMPT !== "0") expect.unreachable();
+    if (env.GIT_CONFIG_GLOBAL !== "/dev/null") expect.unreachable();
+    if (env.GIT_CONFIG_NOSYSTEM !== "1") expect.unreachable();
+    if (env.USER !== undefined) expect.unreachable();
+    if (env.SSH_AUTH_SOCK !== undefined) expect.unreachable();
   }
   const args = calls[0]?.args ?? [];
-  assert.ok(
-    args.includes("core.multiPackIndex=false") &&
+  if (
+    !(
+      args.includes("core.multiPackIndex=false") &&
       args.includes("--atomic") &&
       args.includes("--no-verify") &&
-      args.includes("--force-with-lease=refs/heads/poc/test-1:"),
-  );
-  assert.ok(args.includes(`${headSha}:refs/heads/poc/test-1`));
+      args.includes("--force-with-lease=refs/heads/poc/test-1:")
+    )
+  )
+    expect.unreachable();
+  if (!args.includes(`${headSha}:refs/heads/poc/test-1`)) expect.unreachable();
 });
 
 test("a remote refusal leaves its diagnostics behind", async () => {
@@ -194,8 +199,8 @@ test("a remote refusal leaves its diagnostics behind", async () => {
     stdout: `!\t${headSha}:${ref}\t[remote rejected] (${secrets.join(" ")})\n`,
   }));
   const error = failure(await host.pushBranch(push));
-  assert.ok(error.kind === "precondition_failed" && error.reason === "remote_rejected");
-  assert.ok(!secrets.some((secret) => JSON.stringify(error).includes(secret)));
+  if (!(error.kind === "precondition_failed" && error.reason === "remote_rejected")) expect.unreachable();
+  if (secrets.some((secret) => JSON.stringify(error).includes(secret))) expect.unreachable();
 });
 
 // Why: a broken connection may follow a committed write. Diagnostics cannot prove rejection or escape to callers.
@@ -216,9 +221,9 @@ test("never retries an uncertain push or returns Git diagnostics", async () => {
       return execute();
     });
     const error = failure(await host.pushBranch(push));
-    assert.ok(error.kind === "ambiguous" && error.operation === "git_push");
-    assert.ok(!secrets.some((secret) => JSON.stringify(error).includes(secret)));
-    assert.equal(calls, 1);
+    if (!(error.kind === "ambiguous" && error.operation === "git_push")) expect.unreachable();
+    if (secrets.some((secret) => JSON.stringify(error).includes(secret))) expect.unreachable();
+    if (calls !== 1) expect.unreachable();
   }
 });
 
@@ -235,8 +240,8 @@ test("rejects malformed, failed and interrupted remote reads without echoing the
   ]) {
     const { host } = open(async () => reply);
     const result = await host.probeRef(probe);
-    assert.ok(!result.ok);
-    assert.ok(!secrets.some((secret) => JSON.stringify(result).includes(secret)));
+    if (result.ok) expect.unreachable();
+    if (secrets.some((secret) => JSON.stringify(result).includes(secret))) expect.unreachable();
   }
 });
 
@@ -292,16 +297,17 @@ for (const [kind, path, link, contents] of [
       return runGit(command);
     });
     const result = await host.pushBranch({ ...push, mirrorPath: source, headSha: outsideSha });
-    assert.deepEqual(
-      { starts, grants: grants.length, outcome: result.ok ? "pushed" : result.error.kind },
-      { starts: 0, grants: 0, outcome: "invalid_spec" },
-    );
-    assert.partialDeepStrictEqual(failure(result), { field: "mirrorPath" });
+    expect({ starts, grants: grants.length, outcome: result.ok ? "pushed" : result.error.kind }).toStrictEqual({
+      starts: 0,
+      grants: 0,
+      outcome: "invalid_spec",
+    });
+    expect(failure(result)).toMatchObject({ field: "mirrorPath" });
   });
 }
 
 // Why: a parent repository can redirect a credentialed probe through its URL settings.
-test("isolates probes even when the temporary path contains a colon", async (t) => {
+test("isolates probes even when the temporary path contains a colon", async () => {
   const parent = join(root, "parent:repo");
   local("init", "--template=", parent);
   const target = join(root, "empty.git");
@@ -309,13 +315,13 @@ test("isolates probes even when the temporary path contains a colon", async (t) 
   local("-C", parent, "config", `url.${root}/missing.insteadOf`, target);
   const saved = process.env.TMPDIR;
   process.env.TMPDIR = parent;
-  t.after(() => {
+  onTestFinished(() => {
     if (saved === undefined) delete process.env.TMPDIR;
     else process.env.TMPDIR = saved;
   });
   const { host } = open(redirect(target), page, runGit);
   const reply = await host.probeRef(probe);
-  assert.equal(reply.ok ? reply.result.variant : reply.failure.code, "absent");
+  if ((reply.ok ? reply.result.variant : reply.failure.code) !== "absent") expect.unreachable();
 });
 
 // Why: an invalid deadline must not start Git or become a retryable setup failure.
@@ -332,33 +338,35 @@ test("checks options before preparing either repository", async () => {
   );
   const error = failure(await host.pushBranch(push));
   const reply = await host.probeRef(probe);
-  assert.deepEqual(
-    [error.kind, reply.ok || reply.failure.code, starts, grants.length],
-    ["invalid_spec", "invalid_spec", 0, 0],
-  );
+  expect([error.kind, reply.ok || reply.failure.code, starts, grants.length]).toStrictEqual([
+    "invalid_spec",
+    "invalid_spec",
+    0,
+    0,
+  ]);
 });
 
 // Why: a committed update stays successful if the temporary folder cannot be removed.
-test("cleanup failure preserves a successful push receipt", async (t) => {
+test("cleanup failure preserves a successful push receipt", async () => {
   const { host } = open(async ({ cwd }) => {
     const locked = join(cwd, "locked");
     mkdirSync(locked);
     writeFileSync(join(locked, "file"), "");
     chmodSync(locked, 0);
-    t.after(() => {
+    onTestFinished(() => {
       if (existsSync(locked)) chmodSync(locked, 0o700);
       rmSync(cwd, { recursive: true, force: true });
     });
     return { code: 0, stdout: `*\t${headSha}:${ref}\t[new branch]\n` };
   });
-  assert.equal((await host.pushBranch(push)).ok, true);
+  if ((await host.pushBranch(push)).ok !== true) expect.unreachable();
 });
 
 for (const format of ["sha1", "sha256"]) {
   // Why: only real Git can prove the lease survives concurrent writers, and a lost reply requires remote evidence.
-  test(`pushes and reconciles ${format} branches against a bare remote`, async (t) => {
+  test(`pushes and reconciles ${format} branches against a bare remote`, async () => {
     const cwd = mkdtempSync(join(tmpdir(), "github-push-"));
-    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
     const git = (...args: string[]) => local("-C", cwd, ...args);
     const destination = join(cwd, "remote.git");
     const mirrorPath = join(cwd, ".git");
@@ -401,37 +409,39 @@ for (const format of ["sha1", "sha256"]) {
     const write = (headSha: string, expectedOldSha: string | null) =>
       host.pushBranch({ ...push, mirrorPath: format === "sha1" ? cwd : mirrorPath, headSha, expectedOldSha });
     const evidence = { probe: "ref_equals_sha", observedAtMs: now, branch };
-    assert.deepEqual(await read(first), {
+    expect<unknown>(await read(first)).toStrictEqual({
       ok: true,
       result: { variant: "absent", authoritative: true, observedAt: now, evidence: { ...evidence, headSha: null } },
     });
-    assert.deepEqual(await write(first, null), { ok: true, value: { branch, headSha: first, previousSha: null } });
-    assert.equal(failure(await write(second, null)).kind, "precondition_failed");
-    assert.equal(failure(await write(first, null)).kind, "precondition_failed");
+    expect(await write(first, null)).toStrictEqual({ ok: true, value: { branch, headSha: first, previousSha: null } });
+    if (failure(await write(second, null)).kind !== "precondition_failed") expect.unreachable();
+    if (failure(await write(first, null)).kind !== "precondition_failed") expect.unreachable();
     // The competing update lands before Git advertises the ref, while third is still a fast-forward from second.
     advanceBeforePush = true;
-    assert.partialDeepStrictEqual(failure(await write(third, first)), {
+    expect(failure(await write(third, first))).toMatchObject({
       kind: "precondition_failed",
       reason: "Stale ref lease",
     });
     const conflict = await read(third);
-    assert.ok(conflict.ok && conflict.result.variant === "present_conflicting");
-    assert.deepEqual(conflict.result.difference.mismatches, [{ field: "headSha", expected: third, actual: second }]);
+    if (!(conflict.ok && conflict.result.variant === "present_conflicting")) expect.unreachable();
+    expect(conflict.result.difference.mismatches).toStrictEqual([
+      { field: "headSha", expected: third, actual: second },
+    ]);
     drop = true;
-    assert.equal(failure(await write(fourth, second)).kind, "ambiguous");
-    assert.deepEqual(await read(fourth), {
+    if (failure(await write(fourth, second)).kind !== "ambiguous") expect.unreachable();
+    expect<unknown>(await read(fourth)).toStrictEqual({
       ok: true,
       result: { variant: "present_matching", targetId: ref, evidence: { ...evidence, headSha: fourth } },
     });
-    assert.equal(git("--git-dir", destination, "rev-parse", ref), fourth);
-    assert.ok(!existsSync(marker));
-    assert.ok(config.equals(readFileSync(join(mirrorPath, "config"))));
+    expect(git("--git-dir", destination, "rev-parse", ref)).toBe(fourth);
+    if (existsSync(marker)) expect.unreachable();
+    if (!config.equals(readFileSync(join(mirrorPath, "config")))) expect.unreachable();
   });
 
   // Why: once a branch was pushed, rewriting, rolling back or re-pushing the same commit would overwrite approved history, including in a packed frozen mirror where the old commit is omitted.
-  test(`requires a strict fast-forward for ${format} pushes onto an existing branch before authentication or sending`, async (t) => {
+  test(`requires a strict fast-forward for ${format} pushes onto an existing branch before authentication or sending`, async () => {
     const cwd = mkdtempSync(join(tmpdir(), "github-ff-"));
-    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
     const git = (...args: string[]) => local("-C", cwd, ...args);
     const destination = join(cwd, "remote.git");
     git("init", "--template=", `--object-format=${format}`, ".");
@@ -446,14 +456,16 @@ for (const format of ["sha1", "sha256"]) {
 
     const send = redirect(destination);
     const { host: writer } = open(send, page, runGit);
-    assert.deepEqual(await writer.pushBranch({ ...push, mirrorPath: cwd, headSha: first }), {
+    expect(await writer.pushBranch({ ...push, mirrorPath: cwd, headSha: first })).toStrictEqual({
       ok: true,
       value: { branch, headSha: first, previousSha: null },
     });
-    assert.deepEqual(await writer.pushBranch({ ...push, mirrorPath: cwd, headSha: second, expectedOldSha: first }), {
-      ok: true,
-      value: { branch, headSha: second, previousSha: first },
-    });
+    expect(await writer.pushBranch({ ...push, mirrorPath: cwd, headSha: second, expectedOldSha: first })).toStrictEqual(
+      {
+        ok: true,
+        value: { branch, headSha: second, previousSha: first },
+      },
+    );
 
     git("commit", "--amend", "--allow-empty", "-m", "second-amended");
     const amended = git("rev-parse", "HEAD");
@@ -483,7 +495,7 @@ for (const format of ["sha1", "sha256"]) {
       [first, cwd],
       [second, cwd],
     ] as const) {
-      assert.deepEqual(
+      expect(
         failure(
           await host.pushBranch({
             ...push,
@@ -492,25 +504,24 @@ for (const format of ["sha1", "sha256"]) {
             expectedOldSha: second,
           }),
         ),
-        {
-          kind: "precondition_failed",
-          expected: second,
-          actual: candidate,
-          reason: github.NON_FAST_FORWARD,
-          notSent: true,
-        },
-      );
+      ).toStrictEqual({
+        kind: "precondition_failed",
+        expected: second,
+        actual: candidate,
+        reason: github.NON_FAST_FORWARD,
+        notSent: true,
+      });
     }
-    assert.equal(grants.length, 0);
-    assert.equal(pushes, 0);
-    assert.equal(git("--git-dir", destination, "rev-parse", ref), second);
+    if (grants.length !== 0) expect.unreachable();
+    if (pushes !== 0) expect.unreachable();
+    expect(git("--git-dir", destination, "rev-parse", ref)).toBe(second);
   });
 }
 
 // Why: an incomplete or unreadable mirror must fail closed before minting write credentials, and a forced-update flag from Git can never count as a fast-forward receipt.
-test("fails closed on unverified mirror ancestry, local ancestry timeouts and forced-update receipts", async (t) => {
+test("fails closed on unverified mirror ancestry, local ancestry timeouts and forced-update receipts", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "github-unverified-"));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
   const git = (...args: string[]) => local("-C", cwd, ...args);
   git("init", "--template=", "--object-format=sha1", ".");
   git("commit", "--allow-empty", "-m", "c1");
@@ -540,69 +551,70 @@ test("fails closed on unverified mirror ancestry, local ancestry timeouts and fo
     [c1, c3, "host_unreadable"],
     [missing, c3, "host_unreadable"],
   ] as const) {
-    assert.deepEqual(
+    expect(
       failure(await host.pushBranch({ ...push, mirrorPath: cwd, expectedOldSha: oldSha, headSha: nextSha })),
-      {
-        kind: "precondition_failed",
-        expected: oldSha,
-        actual: nextSha,
-        reason,
-        notSent: true,
-      },
-    );
+    ).toStrictEqual({
+      kind: "precondition_failed",
+      expected: oldSha,
+      actual: nextSha,
+      reason,
+      notSent: true,
+    });
   }
-  assert.equal(grants.length, 0);
-  assert.equal(pushes, 0);
+  if (grants.length !== 0) expect.unreachable();
+  if (pushes !== 0) expect.unreachable();
 
   let timedOutPushes = 0;
   const { host: slowHost, grants: slowGrants } = open(async (command) => {
     if (command.args.includes("push")) timedOutPushes++;
     return { code: null, stdout: "", timedOut: true };
   });
-  assert.deepEqual(failure(await slowHost.pushBranch({ ...push, mirrorPath: cwd, expectedOldSha: c1, headSha: c3 })), {
+  expect(
+    failure(await slowHost.pushBranch({ ...push, mirrorPath: cwd, expectedOldSha: c1, headSha: c3 })),
+  ).toStrictEqual({
     kind: "precondition_failed",
     expected: c1,
     actual: c3,
     reason: "host_unreadable",
     notSent: true,
   });
-  assert.equal(slowGrants.length, 0);
-  assert.equal(timedOutPushes, 0);
+  if (slowGrants.length !== 0) expect.unreachable();
+  if (timedOutPushes !== 0) expect.unreachable();
 
   const { host: spawnFailedHost, grants: spawnFailedGrants } = open(async (command) => {
     if (command.args.includes("cat-file"))
       return command.args.at(-1) === c3 ? { code: 0, stdout: "commit\n" } : { code: null, stdout: "" };
     if (command.args.includes("rev-list")) return { code: 0, stdout: "" };
-    assert.fail(`unexpected command: ${command.args.join(" ")}`);
+    expect.unreachable(`unexpected command: ${command.args.join(" ")}`);
   });
-  assert.deepEqual(
+  expect(
     failure(await spawnFailedHost.pushBranch({ ...push, mirrorPath: cwd, expectedOldSha: c1, headSha: c3 })),
-    {
-      kind: "precondition_failed",
-      expected: c1,
-      actual: c3,
-      reason: "host_unreadable",
-      notSent: true,
-    },
-  );
-  assert.equal(spawnFailedGrants.length, 0);
+  ).toStrictEqual({
+    kind: "precondition_failed",
+    expected: c1,
+    actual: c3,
+    reason: "host_unreadable",
+    notSent: true,
+  });
+  if (spawnFailedGrants.length !== 0) expect.unreachable();
 
   const { host: forcedHost } = open(async (command) => {
     if (command.args.includes("cat-file")) return { code: 0, stdout: "commit\n" };
     if (command.args.includes("merge-base")) return { code: 0, stdout: "" };
     return { code: 0, stdout: `+\t${c3}:${ref}\t${c1}...${c3} (forced update)\n` };
   });
-  assert.equal(
-    failure(await forcedHost.pushBranch({ ...push, mirrorPath: cwd, expectedOldSha: c1, headSha: c3 })).kind,
-    "ambiguous",
-  );
+  if (
+    failure(await forcedHost.pushBranch({ ...push, mirrorPath: cwd, expectedOldSha: c1, headSha: c3 })).kind !==
+    "ambiguous"
+  )
+    expect.unreachable();
 });
 
 // Why: spawn can fail before creating either a process or a pipe, with no close event.
 for (const mode of ["ENOENT", "EMFILE", "EBADF", "no stdout"]) {
-  test(`Git startup failure (${mode}) returns unavailable before authentication`, { timeout: 3000 }, async (t) => {
+  test(`Git startup failure (${mode}) returns unavailable before authentication`, async () => {
     const spawn = childProcess.spawn;
-    t.mock.method(childProcess, "spawn", () => {
+    spyOn(childProcess, "spawn").mockImplementation(() => {
       if (mode === "ENOENT") return spawn(join(root, "missing"));
       if (mode === "EBADF") throw new Error(mode);
       if (mode === "no stdout") return spawn("true", { detached: true, stdio: "ignore" });
@@ -611,16 +623,16 @@ for (const mode of ["ENOENT", "EMFILE", "EBADF", "no stdout"]) {
       return child;
     });
     const { host, grants } = open(undefined, { ...page, repositories: [] });
-    assert.equal(failure(await host.pushBranch(push)).kind, "unavailable");
+    if (failure(await host.pushBranch(push)).kind !== "unavailable") expect.unreachable();
     const result = await host.probeRef(probe);
-    assert.ok(!result.ok && result.failure.code === "upstream_unavailable");
-    assert.equal(grants.length, 0);
+    if (!(!result.ok && result.failure.code === "upstream_unavailable")) expect.unreachable();
+    if (grants.length !== 0) expect.unreachable();
     await host.dispose();
-  });
+  }, 3000);
 }
 
 // Exercise the default runner offline by substituting a local Git alias for the push.
-function stall(t: TestContext, timeoutMs: number) {
+function stall(timeoutMs: number) {
   const marker = join(mkdtempSync(join(root, "stall-")), "survived");
   const started = Promise.withResolvers<{ child: ChildProcess; cwd: string }>();
   function intercept(message: unknown) {
@@ -634,7 +646,7 @@ function stall(t: TestContext, timeoutMs: number) {
   }
   const channel = "tracing:child_process.spawn:start";
   subscribe(channel, intercept);
-  t.after(() => {
+  onTestFinished(() => {
     unsubscribe(channel, intercept);
   });
   const { host } = open(undefined, page, undefined, timeoutMs);
@@ -643,61 +655,61 @@ function stall(t: TestContext, timeoutMs: number) {
 }
 
 // Why: the application alone decides whether to reload, ignore a signal or shut down.
-test("Git leaves host signal handlers untouched", { timeout: 5000 }, async (t) => {
+test("Git leaves host signal handlers untouched", async () => {
   const handlers = () => (["SIGTERM", "SIGINT", "SIGHUP"] as const).map((name) => process.listeners(name));
   const before = handlers();
-  const { host, started } = stall(t, 3000);
+  const { host, started } = stall(3000);
   await started;
   const during = handlers();
   await host.dispose();
-  assert.deepEqual(during, before);
-});
+  expect(during).toStrictEqual(before);
+}, 5000);
 
 // Why: process.exit cannot wait for disposal, and detached Git would survive it.
-test("the exit hook synchronously kills the live Git group and is removed afterwards", { timeout: 5000 }, async (t) => {
+test("the exit hook synchronously kills the live Git group and is removed afterwards", async () => {
   const before = process.listeners("exit");
-  const { host, started, pending } = stall(t, 3000);
+  const { host, started, pending } = stall(3000);
   const { child } = await started;
-  const kill = t.mock.method(process, "kill");
+  const kill = spyOn(process, "kill");
   for (const hook of process.listeners("exit")) if (!before.includes(hook)) hook(0);
   const killed = kill.mock.calls.some(
     ({ arguments: [pid, signal] }) => pid === -Number(child.pid) && signal === "SIGKILL",
   );
   await pending;
-  assert.ok(killed);
-  assert.equal(child.signalCode, "SIGKILL");
-  assert.deepEqual(process.listeners("exit"), before);
+  if (!killed) expect.unreachable();
+  if (child.signalCode !== "SIGKILL") expect.unreachable();
+  expect(process.listeners("exit")).toStrictEqual(before);
   await host.dispose();
-});
+}, 5000);
 
 // Why: disposal must wait for credential-bearing Git processes and remove their working directories.
-test("dispose stops an active push and waits for cleanup", { timeout: 5000 }, async (t) => {
-  const { host, pending, started } = stall(t, 3000);
+test("dispose stops an active push and waits for cleanup", async () => {
+  const { host, pending, started } = stall(3000);
   const { child, cwd } = await started;
   await host.dispose();
   const stopped = child.signalCode;
   const removed = !existsSync(cwd);
   await pending;
-  assert.deepEqual([stopped, removed], ["SIGKILL", true]);
-  assert.equal(failure(await host.pushBranch(push)).kind, "auth_failed");
+  expect([stopped, removed]).toStrictEqual(["SIGKILL", true]);
+  if (failure(await host.pushBranch(push)).kind !== "auth_failed") expect.unreachable();
   const reply = await host.probeRef(probe);
-  assert.equal(!reply.ok && reply.failure.code, "auth_failed");
-});
+  if ((!reply.ok && reply.failure.code) !== "auth_failed") expect.unreachable();
+}, 5000);
 
 // Why: a kill request can precede exit and a helper can outlive Git.
-test("a deadline waits for Git and ends its descendants", { timeout: 5000 }, async (t) => {
-  const { pending, started, marker } = stall(t, 500);
+test("a deadline waits for Git and ends its descendants", async () => {
+  const { pending, started, marker } = stall(500);
   const { child, cwd } = await started;
   const kill = process.kill;
-  t.mock.method(process, "kill", (pid: number, signal: NodeJS.Signals) => {
+  spyOn(process, "kill").mockImplementation((pid: number, signal: NodeJS.Signals) => {
     if (pid !== -(child.pid ?? 0)) return kill(pid, signal);
     setTimeout(() => kill(pid, signal), 100);
     return true;
   });
   const result = await pending;
-  assert.equal(failure(result).kind, "ambiguous");
-  assert.equal(child.signalCode, "SIGKILL");
-  assert.ok(!existsSync(cwd));
+  if (failure(result).kind !== "ambiguous") expect.unreachable();
+  if (child.signalCode !== "SIGKILL") expect.unreachable();
+  if (existsSync(cwd)) expect.unreachable();
   await new Promise((resolve) => setTimeout(resolve, 1100));
-  assert.ok(!existsSync(marker));
-});
+  if (existsSync(marker)) expect.unreachable();
+}, 5000);

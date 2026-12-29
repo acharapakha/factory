@@ -1,7 +1,6 @@
 // A change whose target branch moved, from the first question to the end. In a process of its own for the
 // reason that ship-stage.test.ts gives.
-import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ApprovalScope, BaseJoinRequest, ReleaseRevoked } from "@acharapakha/factory-contracts";
 import { activityInfo, heartbeat } from "@temporalio/activity";
@@ -20,19 +19,19 @@ const revocation: ReleaseRevoked = {
 
 describe("a target branch that moved", () => {
   let lab: Lab;
-  before(async () => {
+  beforeAll(async () => {
     lab = await Lab.open();
   });
-  after(() => lab.env.teardown());
+  afterAll(() => lab.env.teardown());
 
   const { entry, stagePlans } = shippedType("ticket-first");
   const given = { stagePlans, workDefinition: entry.definition };
   const endsWith = async (item: Item, reason: string) =>
-    assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: reason });
+    expect((await item.result()).item).toMatchObject({ tag: "failed", reasonRef: reason });
 
   const onePass = (item: Item) => {
     for (const name of ["gate.planShip.v1", "effect.propose.v1", "approval.request.v1"] as const)
-      assert.equal(item.inputs(name).length, 1, name);
+      expect(item.inputs(name).length, name).toBe(1);
   };
 
   // Why: before a send the last proof still holds. After a send only a verified push and PR allow another join.
@@ -53,7 +52,7 @@ describe("a target branch that moved", () => {
       const plan = fakes["gate.planShip.v1"];
       const assess = fakes["gate.assess.v1"];
       const probe = fakes["effect.probe.v1"];
-      assert.ok(dispatch && plan && assess && probe);
+      if (!(dispatch && plan && assess && probe)) expect.unreachable();
       let tried = false;
       let looks = again === "red" ? 2 : 0;
       const moved: Fakes = {
@@ -100,15 +99,15 @@ describe("a target branch that moved", () => {
           await item.until("waiting for the target", (s) => s.shipPhase === "awaiting_ci");
           await item.sleep("2 minutes");
         }
-        if (merged) assert.equal((await item.result()).item.tag, "closed");
-        else await endsWith(item, "base_moved_after_push");
+        if (merged)
+          if ((await item.result()).item.tag !== "closed") expect.unreachable();
+          else await endsWith(item, "base_moved_after_push");
         const prior = [undefined, ...ids.slice(0, -1)];
         if (again === "gate") prior.push("appr-1");
-        assert.deepEqual(previous(item), prior);
+        expect(previous(item)).toStrictEqual(prior);
         const joins = item.inputs("gate.joinBase.v1") as BaseJoinRequest[];
         const key = (n: number) => (n === 1 ? "1" : `1.${n}`);
-        assert.deepEqual(
-          joins.map(({ number, pushed }) => [number, pushed]),
+        expect<unknown>(joins.map(({ number, pushed }) => [number, pushed])).toStrictEqual(
           proofs.map((n, i) => [
             i + 1,
             n === "-" ? undefined : { operationId: `opn-${key(n)}`, approvalId: ids[n - 1] },
@@ -117,7 +116,7 @@ describe("a target branch that moved", () => {
         const sent = proofs.flatMap((n) => (n === "-" ? [] : [`op-key-${key(n)} push`, `op-key-${key(n)} pr`]));
         if (again === "pr") sent.push("op-key-1.2 push");
         if (merged) for (const step of ["push", "pr", "merge"]) sent.push(`op-key-1.${proofs.length + 1} ${step}`);
-        assert.deepEqual(host.sent, sent);
+        expect(host.sent).toStrictEqual(sent);
       });
     });
   }
@@ -131,31 +130,28 @@ describe("a target branch that moved", () => {
       await item.until("asked again", (s) => approvalPending(s) && s.approval?.approvalId === "appr-1-next");
       // A late echo of the old yes is not a yes to the new commit.
       await item.resolveApproval("approved", { approvalId: "appr-1" });
-      assert.equal((await item.state()).approval?.state, "pending");
-      assert.deepEqual(host.sent, []);
+      if ((await item.state()).approval?.state !== "pending") expect.unreachable();
+      expect(host.sent).toStrictEqual([]);
       await item.resolveApproval("approved", { approvalId: "appr-1-next" });
       // Nor is one to the digest that the owner saw before.
-      assert.equal((await item.state()).approval?.state, "pending");
+      if ((await item.state()).approval?.state !== "pending") expect.unreachable();
       await approve(item, "appr-1-next");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(host.sent, ["op-key-1.2 push", "op-key-1.2 pr", "op-key-1.2 merge"]);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(host.sent).toStrictEqual(["op-key-1.2 push", "op-key-1.2 pr", "op-key-1.2 merge"]);
       const asked = item.inputs("gate.assess.v1") as { previousApprovalId?: string }[];
-      assert.deepEqual(
-        asked.map(({ previousApprovalId }) => previousApprovalId),
-        [undefined, "appr-1"],
-      );
+      expect(asked.map(({ previousApprovalId }) => previousApprovalId)).toStrictEqual([undefined, "appr-1"]);
       const [first, second] = (item.inputs("approval.request.v1") as { approvalScope: ApprovalScope }[]).map(
         ({ approvalScope }) => approvalScope,
       );
-      assert.ok(first && second);
-      assert.equal(second.steps[0]?.artifactRevision, revisionOf("op-key-1.2"));
-      assert.notEqual(first.steps[0]?.artifactRevision, second.steps[0]?.artifactRevision);
+      if (!(first && second)) expect.unreachable();
+      expect(second.steps[0]?.artifactRevision).toBe(revisionOf("op-key-1.2"));
+      expect(first.steps[0]?.artifactRevision).not.toBe(second.steps[0]?.artifactRevision);
       for (const of of [
         (scope: ApprovalScope) => scope.scopeDigest,
         (scope: ApprovalScope) => scope.evidenceDigest,
         ...[0, 1, 2].map((step) => (scope: ApprovalScope) => scope.steps[step]?.stepScopeDigest),
       ])
-        assert.notEqual(of(first), of(second));
+        expect(of(first)).not.toBe(of(second));
     });
   });
 
@@ -163,9 +159,9 @@ describe("a target branch that moved", () => {
     const { host, fakes } = restless(1, "gate");
     await lab.item(given, fakes, async (item) => {
       await approve(item, "appr-1.2");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.equal(host.sent.length, 3);
-      assert.equal(item.inputs("approval.request.v1").length, 1);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      if (host.sent.length !== 3) expect.unreachable();
+      if (item.inputs("approval.request.v1").length !== 1) expect.unreachable();
     });
   });
 
@@ -176,20 +172,14 @@ describe("a target branch that moved", () => {
     const { host, fakes } = restless(moves, "broker");
     await lab.item(given, fakes, async (item) => {
       for (let asked = 0; asked <= moves; asked += 1) await approve(item, `appr-1${"-next".repeat(asked)}`);
-      assert.equal((await item.result()).item.tag, "closed");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
       const joins = item.inputs("gate.joinBase.v1") as { number: number }[];
-      assert.deepEqual(
-        joins.map(({ number }) => number),
-        Array.from({ length: moves }, (_, i) => i + 1),
-      );
+      expect(joins.map(({ number }) => number)).toStrictEqual(Array.from({ length: moves }, (_, i) => i + 1));
       const heads = (item.inputs("approval.request.v1") as { approvalScope: ApprovalScope }[]).map(
         ({ approvalScope }) => approvalScope.steps[0]?.artifactRevision,
       );
-      assert.equal(new Set(heads).size, moves + 1);
-      assert.deepEqual(
-        host.sent,
-        ["push", "pr", "merge"].map((step) => `op-key-1.${moves + 1} ${step}`),
-      );
+      expect(new Set(heads).size).toBe(moves + 1);
+      expect(host.sent).toStrictEqual(["push", "pr", "merge"].map((step) => `op-key-1.${moves + 1} ${step}`));
     });
   });
 
@@ -198,8 +188,8 @@ describe("a target branch that moved", () => {
     const { host, fakes } = restless(Number.POSITIVE_INFINITY, "gate");
     await lab.item(given, fakes, async (item) => {
       await endsWith(item, "head_moved");
-      assert.equal(item.inputs("gate.joinBase.v1").length, 25);
-      assert.deepEqual(host.sent, []);
+      if (item.inputs("gate.joinBase.v1").length !== 25) expect.unreachable();
+      expect(host.sent).toStrictEqual([]);
     });
   });
 
@@ -213,8 +203,8 @@ describe("a target branch that moved", () => {
       await lab.item(given, fakes, async (item) => {
         if (found === "broker") await approve(item, "appr-1");
         await withdraw(item, found === "broker" ? 2 : 1, asked);
-        assert.equal((await item.result()).lastEscalation, "approvals_exhausted");
-        assert.equal(item.inputs("approval.request.v1").length, asked);
+        if ((await item.result()).lastEscalation !== "approvals_exhausted") expect.unreachable();
+        if (item.inputs("approval.request.v1").length !== asked) expect.unreachable();
       });
     });
 
@@ -232,14 +222,11 @@ describe("a target branch that moved", () => {
       await item.signal("pipeline.runtimeRevoked.v1", revocation);
       await approve(item, `${joinedOnce}-next`);
       await approve(item, `${joinedOnce}-next-next`);
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(previous(item), [undefined, "appr-1", joinedOnce, `${joinedOnce}-next`]);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(previous(item)).toStrictEqual([undefined, "appr-1", joinedOnce, `${joinedOnce}-next`]);
       const joins = item.inputs("gate.joinBase.v1") as { number: number }[];
-      assert.deepEqual(
-        joins.map(({ number }) => number),
-        [1, 2],
-      );
-      assert.equal(host.sent.length, 3);
+      expect(joins.map(({ number }) => number)).toStrictEqual([1, 2]);
+      if (host.sent.length !== 3) expect.unreachable();
     });
   });
 
@@ -258,11 +245,11 @@ describe("a target branch that moved", () => {
       await item.sleep("2 seconds");
       const plans = item.inputs("gate.planShip.v1").length;
       working.resolve();
-      assert.equal(plans, 1);
+      if (plans !== 1) expect.unreachable();
       await approve(item, "appr-1.2");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.equal(item.inputs("gate.joinBase.v1").length, 1);
-      assert.deepEqual(host.sent, ["op-key-1.2 push", "op-key-1.2 pr", "op-key-1.2 merge"]);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      if (item.inputs("gate.joinBase.v1").length !== 1) expect.unreachable();
+      expect(host.sent).toStrictEqual(["op-key-1.2 push", "op-key-1.2 pr", "op-key-1.2 merge"]);
     });
   });
 
@@ -277,7 +264,7 @@ describe("a target branch that moved", () => {
         attempt += 1;
         // A dead worker sends no heartbeat and never answers.
         if (attempt < tries) return dead.promise;
-        assert.equal(activityInfo().heartbeatTimeoutMs, 30_000);
+        if (activityInfo().heartbeatTimeoutMs !== 30_000) expect.unreachable();
         // The ship gate's own tests hold it to this pace.
         const beats = setInterval(heartbeat, 10_000);
         await delay(takes);
@@ -288,11 +275,11 @@ describe("a target branch that moved", () => {
       });
       await lab.item(given, fakes, async (item) => {
         try {
-          assert.equal(await Promise.race([joined.promise, delay(50_000, "still waiting", { ref: false })]), "joined");
+          expect(await Promise.race([joined.promise, delay(50_000, "still waiting", { ref: false })])).toBe("joined");
           await approve(item, "appr-1.2");
-          assert.equal((await item.result()).item.tag, "closed");
-          assert.equal(attempt, tries);
-          assert.equal(host.sent.length, 3);
+          if ((await item.result()).item.tag !== "closed") expect.unreachable();
+          if (attempt !== tries) expect.unreachable();
+          if (host.sent.length !== 3) expect.unreachable();
         } finally {
           // The lab waits for every activity.
           dead.resolve({ variant: "unmoved" });
@@ -315,8 +302,8 @@ describe("a target branch that moved", () => {
       await item.sleep("2 seconds");
       working.resolve();
       await endsWith(item, "join_failed");
-      assert.equal(item.inputs("gate.planShip.v1").length, 1);
-      assert.deepEqual(host.sent, []);
+      if (item.inputs("gate.planShip.v1").length !== 1) expect.unreachable();
+      expect(host.sent).toStrictEqual([]);
     });
   });
 
@@ -328,11 +315,11 @@ describe("a target branch that moved", () => {
       await approve(item, "appr-1");
       const { ciWaitUntil } = await item.until("waiting", (s) => s.shipPhase === "awaiting_ci");
       await item.signal("pipeline.runtimeRevoked.v1", revocation);
-      const after = await item.state();
-      assert.deepEqual([after.shipPhase, after.ciWaitUntil], ["awaiting_ci", ciWaitUntil]);
-      assert.equal((await item.result()).item.tag, "closed");
+      const afterAll = await item.state();
+      expect([afterAll.shipPhase, afterAll.ciWaitUntil]).toStrictEqual(["awaiting_ci", ciWaitUntil]);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
       onePass(item);
-      assert.deepEqual(host.sent, ["op-key-1 push", "op-key-1 pr", "op-key-1 merge"]);
+      expect(host.sent).toStrictEqual(["op-key-1 push", "op-key-1 pr", "op-key-1 merge"]);
     });
   });
 
@@ -345,7 +332,7 @@ describe("a target branch that moved", () => {
       return { variant: "joined", headRevision: revisionOf("op-key-1.2"), baseRevision: "2".repeat(40) };
     });
     const dispatch = fakes["effect.dispatch.v1"];
-    assert.ok(dispatch);
+    if (!dispatch) expect.unreachable();
     const moved: Fakes = {
       ...fakes,
       ...ANOTHER_RUNTIME,
@@ -361,13 +348,13 @@ describe("a target branch that moved", () => {
       const selected = item.inputs("releases.resolveRuntime.v1").length;
       await item.signal("pipeline.runtimeRevoked.v1", revocation);
       await item.sleep("2 seconds");
-      assert.equal(item.inputs("releases.resolveRuntime.v1").length, selected);
+      if (item.inputs("releases.resolveRuntime.v1").length !== selected) expect.unreachable();
       working.resolve();
       await approve(item, "appr-1-next");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.equal(item.inputs("releases.resolveRuntime.v1").length, selected + 1);
-      assert.equal(item.inputs("gate.joinBase.v1").length, 1);
-      assert.equal(host.sent.length, 5);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(item.inputs("releases.resolveRuntime.v1").length).toBe(selected + 1);
+      if (item.inputs("gate.joinBase.v1").length !== 1) expect.unreachable();
+      if (host.sent.length !== 5) expect.unreachable();
     });
   });
 
@@ -375,7 +362,7 @@ describe("a target branch that moved", () => {
     const looking = Promise.withResolvers<void>();
     const { host, fakes } = codeHost(["green"]);
     const { "effect.dispatch.v1": dispatch, "gate.assess.v1": assess } = fakes;
-    assert.ok(dispatch && assess);
+    if (!(dispatch && assess)) expect.unreachable();
     let denied = false;
     const refusing: Fakes = {
       ...fakes,
@@ -394,11 +381,11 @@ describe("a target branch that moved", () => {
       await approve(item, "appr-1");
       await item.until("looking", (s) => s.shipPhase === "reassessing");
       await item.signal("pipeline.runtimeRevoked.v1", revocation);
-      assert.equal((await item.state()).shipPhase, "reassessing");
+      if ((await item.state()).shipPhase !== "reassessing") expect.unreachable();
       looking.resolve();
       await endsWith(item, "head_moved");
       onePass(item);
-      assert.deepEqual(host.sent, ["op-key-1 push", "op-key-1 pr"]);
+      expect(host.sent).toStrictEqual(["op-key-1 push", "op-key-1 pr"]);
     });
   });
 
@@ -407,7 +394,7 @@ describe("a target branch that moved", () => {
     const pushing = Promise.withResolvers<void>();
     const { host, fakes } = codeHost(["green"]);
     const { "effect.dispatch.v1": dispatch } = fakes;
-    assert.ok(dispatch);
+    if (!dispatch) expect.unreachable();
     const slow: Fakes = {
       ...fakes,
       "effect.dispatch.v1": async (request) => {
@@ -422,9 +409,9 @@ describe("a target branch that moved", () => {
       await item.signal("pipeline.runtimeRevoked.v1", revocation);
       await item.sleep("2 seconds");
       pushing.resolve();
-      assert.equal((await item.result()).item.tag, "closed");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
       onePass(item);
-      assert.deepEqual(host.sent, ["op-key-1 push", "op-key-1 pr", "op-key-1 merge"]);
+      expect(host.sent).toStrictEqual(["op-key-1 push", "op-key-1 pr", "op-key-1 merge"]);
     });
   });
 
@@ -432,7 +419,7 @@ describe("a target branch that moved", () => {
   test("a runtime that is revoked while the first push waits for the code host asks again", async () => {
     const { host, fakes } = codeHost(["green"]);
     const { "effect.dispatch.v1": dispatch } = fakes;
-    assert.ok(dispatch);
+    if (!dispatch) expect.unreachable();
     let readable = false;
     const unread: Fakes = {
       ...fakes,
@@ -449,11 +436,11 @@ describe("a target branch that moved", () => {
       await item.until("waiting", (s) => s.shipPhase === "awaiting_ci");
       await item.signal("pipeline.runtimeRevoked.v1", revocation);
       await item.until("asked again", (s) => approvalPending(s) && s.approval?.approvalId === "appr-1-next");
-      assert.equal((await item.state()).ciWaitUntil, null);
+      if ((await item.state()).ciWaitUntil !== null) expect.unreachable();
       readable = true;
       await approve(item, "appr-1-next");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.equal(host.sent.length, 3);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      if (host.sent.length !== 3) expect.unreachable();
     });
   });
 
@@ -465,9 +452,9 @@ describe("a target branch that moved", () => {
     });
     await lab.item(given, fakes, async (item) => {
       for (const approvalId of ["appr-1", "appr-1-next", "appr-1-next-next"]) await approve(item, approvalId);
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(previous(item), [undefined, "appr-1", "appr-1-next"]);
-      assert.deepEqual(host.sent, ["op-key-1 push", "op-key-1 pr", "op-key-1 merge"]);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect(previous(item)).toStrictEqual([undefined, "appr-1", "appr-1-next"]);
+      expect(host.sent).toStrictEqual(["op-key-1 push", "op-key-1 pr", "op-key-1 merge"]);
     });
   });
 
@@ -491,12 +478,12 @@ describe("a target branch that moved", () => {
         working.resolve();
         await item.sleep("10 minutes");
         const { item: held, shipPhase } = await item.state();
-        assert.deepEqual([held.tag, shipPhase], ["paused", "joining"]);
-        assert.equal(item.inputs("gate.planShip.v1").length, 1);
+        expect([held.tag, shipPhase]).toStrictEqual(["paused", "joining"]);
+        if (item.inputs("gate.planShip.v1").length !== 1) expect.unreachable();
         await item.command({ variant: "resume" });
         if (clash) return endsWith(item, "base_clash:src_a.ts");
         await approve(item, "appr-1.2");
-        assert.equal((await item.result()).item.tag, "closed");
+        if ((await item.result()).item.tag !== "closed") expect.unreachable();
       });
     });
   }
@@ -510,7 +497,7 @@ describe("a target branch that moved", () => {
       await lab.item(given, fakes, async (item) => {
         await approve(item, "appr-1");
         await endsWith(item, reason);
-        assert.deepEqual(host.sent, []);
+        expect(host.sent).toStrictEqual([]);
       });
     });
   }

@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { describe, test } from "node:test";
 
 const P1 = "11111111-aaaa-4111-8111-111111111111";
 
@@ -17,17 +16,17 @@ describe("apps/worker process startup", () => {
   // Why: shared namespace mode is deferred; starting the worker with it must fail closed before connecting.
   test("refuses shared namespace mode at startup", () => {
     const out = runWorker({ FACTORY_PROJECTS: P1, FACTORY_NAMESPACE_MODE: "shared" });
-    assert.equal(out.status, 1);
-    assert.equal(out.stdout, "");
-    assert.match(out.stderr, /shared.*not supported/i);
+    expect(out.status).toBe(1);
+    expect(out.stdout).toBe("");
+    expect(out.stderr).toMatch(/shared.*not supported/i);
   });
 
   // Why: the switch that kills a process at a chosen point must never pass unnoticed into a real one.
   test("refuses the test switch for faults", () => {
     for (const NODE_ENV of ["production", "test"]) {
       const out = runWorker({ FACTORY_PROJECTS: P1, FACTORY_FAULTS: "commit-turn.before-commit", NODE_ENV });
-      assert.equal(out.status, 1);
-      assert.match(out.stderr, /FACTORY_FAULTS is a test switch/);
+      expect(out.status).toBe(1);
+      expect(out.stderr).toMatch(/FACTORY_FAULTS is a test switch/);
     }
   });
 
@@ -39,16 +38,16 @@ describe("apps/worker process startup", () => {
       ["../escape", /invalid projectId/i],
     ] as const) {
       const out = runWorker({ FACTORY_PROJECTS: projects });
-      assert.equal(out.status, 1);
-      assert.match(out.stderr, reason);
+      expect(out.status).toBe(1);
+      expect(out.stderr).toMatch(reason);
     }
   });
 
   // Why: under another name than the runner's, scheduling would send every run to a machine that never answers.
   test("refuses to start without the name of its machine", () => {
     const out = runWorker({ FACTORY_PROJECTS: P1, FACTORY_WORKFLOW_BUILD: "build", FACTORY_INSTANCE_ID: "local" });
-    assert.equal(out.status, 1);
-    assert.match(out.stderr, /Set FACTORY_HOST_ID/);
+    expect(out.status).toBe(1);
+    expect(out.stderr).toMatch(/Set FACTORY_HOST_ID/);
   });
 
   const own = {
@@ -62,8 +61,8 @@ describe("apps/worker process startup", () => {
   test("requires an absolute account file before opening the database", () => {
     for (const FACTORY_ACCOUNT_FILE of ["", "relative"]) {
       const out = runWorker({ ...own, FACTORY_ACCOUNT_FILE });
-      assert.equal(out.status, 1);
-      assert.match(out.stderr, /FACTORY_ACCOUNT_FILE/);
+      expect(out.status).toBe(1);
+      expect(out.stderr).toMatch(/FACTORY_ACCOUNT_FILE/);
     }
   });
 
@@ -78,10 +77,10 @@ describe("apps/worker process startup", () => {
       [{ FACTORY_PASSTHROUGH: P1, FACTORY_APPROVAL_CODE: "true" }, /needs FACTORY_APPROVAL_CODE=false/],
     ] as const) {
       const out = runWorker({ ...own, ...settings });
-      assert.equal(out.status, 1);
-      assert.match(out.stderr, reason);
+      expect(out.status).toBe(1);
+      expect(out.stderr).toMatch(reason);
     }
     const allowed = runWorker({ ...own, FACTORY_PASSTHROUGH: P1, FACTORY_APPROVAL_CODE: "false" });
-    assert.doesNotMatch(allowed.stderr, /FACTORY_PASSTHROUGH/);
+    expect(allowed.stderr).not.toMatch(/FACTORY_PASSTHROUGH/);
   });
 });

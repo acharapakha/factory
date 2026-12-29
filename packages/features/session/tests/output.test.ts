@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import type { Secret } from "@acharapakha/factory-ports/secret-store";
@@ -69,10 +68,10 @@ async function blocked(
 ) {
   const { host, released, quarantined, incidents } = fixture();
   const result = await session.handleOutput({ ...host, ...changes }, input);
-  assert.deepEqual(result, err({ kind: reason }));
-  assert.deepEqual(released, []);
-  assert.deepEqual(incidents, [reason]);
-  assert.equal(quarantined.length, 1);
+  expect(result).toStrictEqual(err({ kind: reason }));
+  expect(released).toStrictEqual([]);
+  expect(incidents).toStrictEqual([reason]);
+  expect(quarantined.length).toBe(1);
   return Buffer.concat(quarantined);
 }
 
@@ -83,7 +82,7 @@ test("a split encoded login is confined to private quarantine", async () => {
     { kind: "transcript", events: events(encoded.slice(0, 7), encoded.slice(7)) },
     "exact_match",
   );
-  assert.equal(bytes.toString(), encoded);
+  expect(bytes.toString()).toBe(encoded);
 });
 
 // Why: the other provider's address is private even when the current program never uses it.
@@ -100,8 +99,8 @@ test("every output checks all account addresses", async () => {
 test("without a known account address the scan checks the other values", async () => {
   const activeValues = () => ({ ...active, provider: [], accountEmails: [] });
   const { host, released } = fixture();
-  assert.equal((await session.handleOutput({ ...host, activeValues }, output("journal", "fine"))).ok, true);
-  assert.equal(released.length, 1);
+  expect((await session.handleOutput({ ...host, activeValues }, output("journal", "fine"))).ok).toBe(true);
+  expect(released.length).toBe(1);
   await blocked(output("journal", bearer), "exact_match", { activeValues });
 });
 
@@ -109,9 +108,9 @@ test("without a known account address the scan checks the other values", async (
 test("only the content sink receives clean transcript text", async () => {
   const { host, released } = fixture();
   const result = await session.handleOutput(host, { kind: "transcript", events: events("hi", " ", "🌍") });
-  assert.deepEqual(result, ok({ kind: "transcript", byteLength: 7 }));
-  assert.deepEqual(released, [["transcript", Buffer.from("hi 🌍")]]);
-  assert.equal(released[0]?.[1].buffer.byteLength, 7);
+  expect(result).toStrictEqual(ok({ kind: "transcript", byteLength: 7 }));
+  expect(released).toStrictEqual([["transcript", Buffer.from("hi 🌍")]]);
+  expect(released[0]?.[1].buffer.byteLength).toBe(7);
 });
 
 // Why: reading the login only before collection misses refreshes during a write.
@@ -135,18 +134,17 @@ test("a split run bearer in reused artifact storage is withheld", async () => {
     bytes.fill(0, 0, 6);
     yield bytes.subarray(6);
   }
-  assert.equal(
+  expect(
     (await blocked({ kind: "artifact", chunks: chunks(), byteLength: bearer.length }, "exact_match")).toString(),
-    bearer,
-  );
+  ).toBe(bearer);
 });
 
 // Why: log text is never telemetry, even if it passes the exact scan.
 test("logs are scanned and project only counters and fixed fields", async () => {
   await blocked(output("log", provider), "exact_match");
   const { host, released } = fixture();
-  assert.deepEqual(await session.handleOutput(host, output("log", "private")), ok({ kind: "log", byteLength: 7 }));
-  assert.deepEqual(released, []);
+  expect(await session.handleOutput(host, output("log", "private"))).toStrictEqual(ok({ kind: "log", byteLength: 7 }));
+  expect(released).toStrictEqual([]);
 });
 
 // Why: neither truncating the list nor submitting an oversized batch can detect the last value.
@@ -178,9 +176,9 @@ test("only the exact project subtree is read, and a binary artifact survives unc
     },
     { kind: "artifact", byteLength: bytes.length, chunks: [bytes] },
   );
-  assert.deepEqual(reads, ["contained/example/case/0"]);
-  assert.deepEqual(result, ok({ kind: "artifact", byteLength: 3 }));
-  assert.deepEqual(released, [["artifact", bytes]]);
+  expect(reads).toStrictEqual(["contained/example/case/0"]);
+  expect(result).toStrictEqual(ok({ kind: "artifact", byteLength: 3 }));
+  expect(released).toStrictEqual([["artifact", bytes]]);
 });
 
 // Why: an invalid project must not silently select an empty or narrower list.
@@ -212,13 +210,13 @@ test("scanner failure quarantines the entire payload", async () => {
   const bytes = await blocked(output("journal", "private"), "scan_failed", {
     activeValues: () => ({ ...active, provider: [Buffer.from("short")] }),
   });
-  assert.equal(bytes.toString(), "private");
+  expect(bytes.toString()).toBe("private");
 });
 
 // Why: exceeding the report limit still proves that the payload contains a held value.
 test("more matches than the scanner can report still confirm a leak", async () => {
   const text = `${provider} `.repeat(EXACT_LIMITS.maxFindings + 1);
-  assert.equal((await blocked(output("journal", text), "exact_match")).toString(), text);
+  expect((await blocked(output("journal", text), "exact_match")).toString()).toBe(text);
 });
 
 // Why: completion requires both the terminal record and clean EOF.
@@ -256,11 +254,11 @@ test("a truncated journal has a backing buffer sized to the received bytes", asy
       byteLength: EXACT_LIMITS.maxInputBytes,
       chunks: prefix ? [Buffer.from(prefix.slice(0, -1)), Buffer.from(prefix.slice(-1))] : [],
     });
-    assert.deepEqual(result, err({ kind: "incomplete" }));
-    assert.deepEqual(released, []);
-    assert.deepEqual(incidents, ["incomplete"]);
-    assert.deepEqual(quarantined, [Buffer.from(prefix)]);
-    assert.equal(quarantined[0]?.buffer.byteLength, Buffer.byteLength(prefix));
+    expect(result).toStrictEqual(err({ kind: "incomplete" }));
+    expect(released).toStrictEqual([]);
+    expect(incidents).toStrictEqual(["incomplete"]);
+    expect(quarantined).toStrictEqual([Buffer.from(prefix)]);
+    expect(quarantined[0]?.buffer.byteLength).toBe(Buffer.byteLength(prefix));
   }
 });
 
@@ -269,8 +267,8 @@ test("a journal at the ceiling passes and one extra byte blocks the whole journa
   const { host, released } = fixture();
   const bytes = Buffer.alloc(EXACT_LIMITS.maxInputBytes);
   const input = { kind: "journal", byteLength: bytes.length, chunks: [bytes] } as const;
-  assert.deepEqual(await session.handleOutput(host, input), ok({ kind: "journal", byteLength: bytes.length }));
-  assert.deepEqual(released, [["journal", bytes]]);
+  expect(await session.handleOutput(host, input)).toStrictEqual(ok({ kind: "journal", byteLength: bytes.length }));
+  expect(released).toStrictEqual([["journal", bytes]]);
   await blocked({ ...input, chunks: [bytes, Buffer.of(1)] }, "overflow");
 });
 
@@ -286,9 +284,9 @@ test("quarantine failure cannot suppress the incident", async () => {
     },
     output("log", provider),
   );
-  assert.deepEqual(result, err({ kind: "quarantine_failed" }));
-  assert.deepEqual(incidents, ["exact_match"]);
-  assert.deepEqual(released, []);
+  expect(result).toStrictEqual(err({ kind: "quarantine_failed" }));
+  expect(incidents).toStrictEqual(["exact_match"]);
+  expect(released).toStrictEqual([]);
 });
 
 // Why: containment can fail after quarantine with an error that contains the held value.
@@ -298,16 +296,16 @@ test("containment failure returns a fixed error after quarantine", async () => {
     {
       ...host,
       contain: async (reason) => {
-        assert.deepEqual(quarantined, [Buffer.from(provider)]);
+        expect(quarantined).toStrictEqual([Buffer.from(provider)]);
         await host.contain(reason);
         throw new Error(provider);
       },
     },
     output("journal", provider),
   );
-  assert.deepEqual(result, err({ kind: "containment_failed" }));
-  assert.deepEqual(incidents, ["exact_match"]);
-  assert.deepEqual(released, []);
+  expect(result).toStrictEqual(err({ kind: "containment_failed" }));
+  expect(incidents).toStrictEqual(["exact_match"]);
+  expect(released).toStrictEqual([]);
 });
 
 // Why: a sink error on clean content must stay private and must not trigger containment.
@@ -323,10 +321,10 @@ test("release failure returns a fixed error without quarantine or containment", 
     },
     output("journal", "clean"),
   );
-  assert.deepEqual(result, err({ kind: "release_failed" }));
-  assert.deepEqual(released, [["journal", Buffer.from("clean")]]);
-  assert.deepEqual(quarantined, []);
-  assert.deepEqual(incidents, []);
+  expect(result).toStrictEqual(err({ kind: "release_failed" }));
+  expect(released).toStrictEqual([["journal", Buffer.from("clean")]]);
+  expect(quarantined).toStrictEqual([]);
+  expect(incidents).toStrictEqual([]);
 });
 
 // Why: validating one read and returning another can put untrusted text in a fixed field.

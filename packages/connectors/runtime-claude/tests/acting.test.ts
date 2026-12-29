@@ -1,13 +1,12 @@
 // The stand-in that works through the tools, started by the connector itself on two small tool servers.
 
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
-import { type TestContext, test } from "node:test";
 import type { ClaudeValues } from "@acharapakha/factory-connectors/runtime-claude";
 import type { RuntimeEvent } from "@acharapakha/factory-ports/worker-runtime";
 import type { Work } from "./acting-claude.ts";
@@ -28,7 +27,7 @@ const work: Work = {
 };
 
 /** A tool server that answers as an event stream or as JSON, and refuses a caller without the run's token. */
-async function serve(t: TestContext, tools: Tools, stream: boolean): Promise<string> {
+async function serve(tools: Tools, stream: boolean): Promise<string> {
   const server = createServer(async (request, response) => {
     const { id, method, params } = JSON.parse(await text(request));
     if (request.headers.authorization !== `Bearer ${TOKEN}`) return response.writeHead(401).end();
@@ -51,7 +50,7 @@ async function serve(t: TestContext, tools: Tools, stream: boolean): Promise<str
     return response.end(stream ? `event: message\ndata: ${body}\n\n` : `  ${body}`);
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  t.after(() => server.close());
+  onTestFinished(() => server.close());
   const { port }: AddressInfo = Object(server.address());
   return `http://127.0.0.1:${port}/mcp`;
 }
@@ -67,9 +66,9 @@ function acts(installed: Installed): void {
 
 // Why: the path from a ticket to a merge is only proved when the change comes from the tools of a session that the
 // connector itself started. A second turn after a crash must not make a second commit.
-test("a session reads its item, edits, commits and records evidence through its tools", async (t) => {
+test("a session reads its item, edits, commits and records evidence through its tools", async () => {
   const installed = install();
-  t.after(() => installed.dispose());
+  onTestFinished(() => installed.dispose());
   acts(installed);
   const workspace = join(installed.root, "workspace");
   mkdirSync(workspace);
@@ -94,7 +93,6 @@ test("a session reads its item, edits, commits and records evidence through its 
     return run(given);
   };
   const gatewayUrl = await serve(
-    t,
     {
       get_work_context: noted("get_work_context", ({ itemId }) => `context of ${itemId}`),
       record_evidence: noted("record_evidence", () => "recorded"),
@@ -102,7 +100,6 @@ test("a session reads its item, edits, commits and records evidence through its 
     true,
   );
   const workspaceToolsUrl = await serve(
-    t,
     {
       read_file: noted("read_file", () => readFileSync(file, "utf8")),
       edit_file: noted("edit_file", ({ old_text = "", new_text = "" }) => {
@@ -125,21 +122,20 @@ test("a session reads its item, edits, commits and records evidence through its 
   };
 
   const end = await turn();
-  assert.ok(end?.type === "turn.completed" && end.stopReason === "end", JSON.stringify(end));
-  assert.deepEqual(used, ["get_work_context", "read_file", "edit_file", "run", "record_evidence"]);
-  assert.equal(
-    shell("git show HEAD:README.md; git log --format=%s; git status --short"),
+  expect(end?.type === "turn.completed" && end.stopReason === "end", JSON.stringify(end)).toBeTruthy();
+  expect(used).toStrictEqual(["get_work_context", "read_file", "edit_file", "run", "record_evidence"]);
+  expect(shell("git show HEAD:README.md; git log --format=%s; git status --short")).toBe(
     `Hello, reader\n${work.message}\nStart`,
   );
 
-  assert.equal((await turn())?.type, "turn.completed");
-  assert.equal(shell("git rev-list --count HEAD"), "2");
+  expect((await turn())?.type).toBe("turn.completed");
+  expect(shell("git rev-list --count HEAD")).toBe("2");
 });
 
 // The live review must survive a refused write before it reads the assigned diff.
-test("the stand-in reviewer checks the refusal and then reads the exact diff", async (t) => {
+test("the stand-in reviewer checks the refusal and then reads the exact diff", async () => {
   const installed = install();
-  t.after(() => installed.dispose());
+  onTestFinished(() => installed.dispose());
   acts(installed);
   const diff = `git diff ${"a".repeat(40)} ${"b".repeat(40)}`;
   const commands: string[] = [];
@@ -148,13 +144,13 @@ test("the stand-in reviewer checks the refusal and then reads the exact diff", a
     if (command !== diff) throw new Error("only the assigned diff is allowed");
     return `+${work.new_text}`;
   };
-  const gatewayUrl = await serve(t, {}, true);
-  const workspaceToolsUrl = await serve(t, { run }, false);
+  const gatewayUrl = await serve({}, true);
+  const workspaceToolsUrl = await serve({ run }, false);
   const runtime = installed.open({ tools: ["mcp__sandbox__run"] });
   const prompt = `Review this change.\n${diff}\n${diff} -- PATH\n{"answer":"approve"}`;
   const session = await runtime.start({ ...installed.spec, gatewayUrl, workspaceToolsUrl, prompt });
   const events: RuntimeEvent<ClaudeValues>[] = [];
   for await (const event of session.turn(input)) events.push(event);
-  assert.deepEqual(commands, ["touch new-file", diff]);
-  assert.equal(events.at(-1)?.type, "turn.completed");
+  expect(commands).toStrictEqual(["touch new-file", diff]);
+  expect(events.at(-1)?.type).toBe("turn.completed");
 });

@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { DelegationNext, DelegationProgress } from "@acharapakha/factory-contracts";
 import { aFence } from "@acharapakha/factory-testkit";
 import { ApplicationFailure } from "@temporalio/workflow";
@@ -8,10 +7,10 @@ import type { Fakes } from "./contract-checks.ts";
 import { ANOTHER_RUNTIME, AT, DIGEST, type Item, Lab, PROJECT, stage, task } from "./harness.ts";
 
 let lab: Lab;
-before(async () => {
+beforeAll(async () => {
   lab = await Lab.open();
 });
-after(() => lab.env.teardown());
+afterAll(() => lab.env.teardown());
 
 const given = {
   helpers: () => true,
@@ -44,49 +43,40 @@ test("parts run in order, and a refusal leaves one last writer before review", a
   ] as const;
   let index = 0;
   await lab.item(given, { [advance]: async () => steps[index++] ?? done }, async (item) => {
-    assert.equal((await item.result()).item.tag, "closed");
+    if ((await item.result()).item.tag !== "closed") expect.unreachable();
     const runs = await item.runStarts();
-    assert.deepEqual(
-      runs.map((r) => r.assignmentId),
-      [
-        "writer",
-        `helper-${runs[0]?.runId}-0`,
-        `helper-${runs[0]?.runId}-2`,
-        "writer",
-        `helper-${runs[3]?.runId}-0`,
-        "writer",
-        "writer",
-        "review",
-      ],
-    );
-    assert.deepEqual(
-      runs.map((r) => r.delegation),
-      [
-        undefined,
-        { variant: "helper", parentRunId: runs[0]?.runId, partIndex: 0 },
-        { variant: "helper", parentRunId: runs[0]?.runId, partIndex: 2 },
-        { variant: "closing", parentRunId: runs[0]?.runId },
-        { variant: "helper", parentRunId: runs[3]?.runId, partIndex: 0 },
-        { variant: "closing", parentRunId: runs[3]?.runId },
-        { variant: "alone", parentRunId: runs[5]?.runId },
-        undefined,
-      ],
-    );
-    assert.ok(runs.every((r) => !r.role && !r.predecessor && r.provider === "codex"));
-    assert.deepEqual(
-      calls(item).map(({ round, helpers, part, alone }) => [round, helpers, part?.outcome, alone]),
-      [
-        [0, 0, undefined, false],
-        [1, 3, "failed", false],
-        [1, 3, "done", false],
-        [1, 3, undefined, false],
-        [2, 4, "failed", false],
-        [2, 4, undefined, false],
-        [3, 4, undefined, true],
-      ],
-    );
-    assert.equal(calls(item).at(-1)?.writerRunId, runs[6]?.runId);
-    assert.equal(item.inputs("pipeline.assessStage.v1").length, 2);
+    expect<unknown>(runs.map((r) => r.assignmentId)).toStrictEqual([
+      "writer",
+      `helper-${runs[0]?.runId}-0`,
+      `helper-${runs[0]?.runId}-2`,
+      "writer",
+      `helper-${runs[3]?.runId}-0`,
+      "writer",
+      "writer",
+      "review",
+    ]);
+    expect<unknown>(runs.map((r) => r.delegation)).toStrictEqual([
+      undefined,
+      { variant: "helper", parentRunId: runs[0]?.runId, partIndex: 0 },
+      { variant: "helper", parentRunId: runs[0]?.runId, partIndex: 2 },
+      { variant: "closing", parentRunId: runs[0]?.runId },
+      { variant: "helper", parentRunId: runs[3]?.runId, partIndex: 0 },
+      { variant: "closing", parentRunId: runs[3]?.runId },
+      { variant: "alone", parentRunId: runs[5]?.runId },
+      undefined,
+    ]);
+    if (!runs.every((r) => !r.role && !r.predecessor && r.provider === "codex")) expect.unreachable();
+    expect(calls(item).map(({ round, helpers, part, alone }) => [round, helpers, part?.outcome, alone])).toStrictEqual([
+      [0, 0, undefined, false],
+      [1, 3, "failed", false],
+      [1, 3, "done", false],
+      [1, 3, undefined, false],
+      [2, 4, "failed", false],
+      [2, 4, undefined, false],
+      [3, 4, undefined, true],
+    ]);
+    expect(calls(item).at(-1)?.writerRunId).toBe(runs[6]?.runId);
+    if (item.inputs("pipeline.assessStage.v1").length !== 2) expect.unreachable();
   });
 });
 
@@ -101,18 +91,18 @@ for (const outcome of ["cancelled", "time_up"]) {
         Object.values(s.runs).some((id) => id.startsWith("helper-")),
       );
       const [runId] = Object.keys(state.runs) as DelegationProgress["writerRunId"][];
-      assert.ok(runId);
+      if (!runId) expect.unreachable();
       if (outcome === "cancelled") await item.command({ variant: "cancel", runId });
       else {
         await item.command({ variant: "pause" });
         await item.sleep("2 minutes");
         await item.until("released", (s) => !s.runs[runId]);
-        assert.equal((await item.runStarts()).length, 2);
+        if ((await item.runStarts()).length !== 2) expect.unreachable();
         await item.command({ variant: "resume" });
       }
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.deepEqual(calls(item)[1]?.part, { index: 0, runId, outcome });
-      assert.equal((await item.runStarts()).length, 4);
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      expect<unknown>(calls(item)[1]?.part).toStrictEqual({ index: 0, runId, outcome });
+      if ((await item.runStarts()).length !== 4) expect.unreachable();
     });
   });
 }
@@ -125,27 +115,27 @@ for (const [profile, reasonRef] of [
 ] as const) {
   test(`a helper ending with ${profile} stops before closing and review with ${reasonRef}`, async () => {
     await lab.item(given, one(profile), async (item) => {
-      assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef });
-      assert.equal((await item.runStarts()).length, 2);
-      assert.equal(calls(item).length, 1);
+      expect((await item.result()).item).toMatchObject({ tag: "failed", reasonRef });
+      if ((await item.runStarts()).length !== 2) expect.unreachable();
+      if (calls(item).length !== 1) expect.unreachable();
     });
   });
 }
 
 test("a proven scope failure is reported without abandoning the pass", async () => {
   await lab.item(given, one("out_of_scope"), async (item) => {
-    assert.equal((await item.result()).item.tag, "closed");
-    assert.equal(calls(item)[1]?.part?.outcome, "out_of_scope");
+    if ((await item.result()).item.tag !== "closed") expect.unreachable();
+    if (calls(item)[1]?.part?.outcome !== "out_of_scope") expect.unreachable();
   });
 });
 
 test("the shared implementation deadline leaves no time for another writer", async () => {
   const implement = { ...given.stagePlans.implement, timeLimitMs: 30_000 };
   await lab.item({ ...given, stagePlans: { ...given.stagePlans, implement } }, one("held"), async (item) => {
-    assert.equal((await item.result()).item.tag, "failed");
-    assert.equal((await item.runStarts()).length, 2);
-    assert.equal(calls(item)[1]?.remainingMs, 0);
-    assert.equal(item.inputs("pipeline.assessStage.v1").length, 0);
+    if ((await item.result()).item.tag !== "failed") expect.unreachable();
+    if ((await item.runStarts()).length !== 2) expect.unreachable();
+    if (calls(item)[1]?.remainingMs !== 0) expect.unreachable();
+    if (item.inputs("pipeline.assessStage.v1").length !== 0) expect.unreachable();
   });
 });
 
@@ -155,9 +145,9 @@ test("revocation drains the helper and never restarts its round", async () => {
     await item.until("helper runs", (s) => Object.values(s.runs).some((id) => id.startsWith("helper-")));
     await revoke(item);
 
-    assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: "runtime_revoked" });
-    assert.equal((await item.runStarts()).length, 2);
-    assert.equal(item.inputs("releases.resolveRuntime.v1").length, 1);
+    expect((await item.result()).item).toMatchObject({ tag: "failed", reasonRef: "runtime_revoked" });
+    if ((await item.runStarts()).length !== 2) expect.unreachable();
+    if (item.inputs("releases.resolveRuntime.v1").length !== 1) expect.unreachable();
   });
 });
 
@@ -167,12 +157,12 @@ test("every completed helper supplies a report, only a commit supplies a journal
   const headRevision = "c".repeat(40);
   const read = { runResult: async () => "journal", runReport: async () => DIGEST };
   const end = { outcome: "done", reportRef: DIGEST };
-  assert.deepEqual(await readHelperResult(read, runId, null), end);
-  assert.deepEqual(await readHelperResult(read, runId, headRevision), {
+  expect<unknown>(await readHelperResult(read, runId, null)).toStrictEqual(end);
+  expect<unknown>(await readHelperResult(read, runId, headRevision)).toStrictEqual({
     ...end,
     head: { headRevision, journalId: "journal" },
   });
-  await assert.rejects(readHelperResult({ ...read, runReport: async () => null }, runId, null));
+  await expect(readHelperResult({ ...read, runReport: async () => null }, runId, null)).rejects.toThrow();
 });
 
 function revoke(item: Item, revocationId = "revoked") {
@@ -190,7 +180,7 @@ async function current(item: Item, helper: boolean) {
     Object.values(s.runs).some((id) => (helper ? id.startsWith("helper-") : id === "writer" && calls(item).length > 0)),
   );
   const [runId] = Object.keys(runs) as DelegationProgress["writerRunId"][];
-  assert.ok(runId);
+  if (!runId) expect.unreachable();
   return { runId, assignmentId: runs[runId] };
 }
 
@@ -208,14 +198,15 @@ for (const part of [false, true])
         commandKey: crypto.randomUUID(),
       });
       const result = await item.result();
-      if (part) assert.equal(calls(item)[1]?.part?.outcome, "failed");
-      else {
-        assert.partialDeepStrictEqual(result.item, { tag: "failed", reasonRef: "run_needs_another_provider" });
-        assert.partialDeepStrictEqual((await item.sent()).at(-1)?.payload, {
-          kind: "cancel",
-          causeRef: "unfinishable",
-        });
-      }
+      if (part)
+        if (calls(item)[1]?.part?.outcome !== "failed") expect.unreachable();
+        else {
+          expect(result.item).toMatchObject({ tag: "failed", reasonRef: "run_needs_another_provider" });
+          expect((await item.sent()).at(-1)?.payload).toMatchObject({
+            kind: "cancel",
+            causeRef: "unfinishable",
+          });
+        }
     });
   });
 
@@ -223,19 +214,19 @@ for (const stop of ["owner", "deadline"])
   test(`a sealed result wins over the ${stop} cancellation`, async () => {
     await lab.item(given, one("lingers"), async (item) => {
       const { runId, assignmentId } = await current(item, true);
-      assert.ok(assignmentId);
+      if (!assignmentId) expect.unreachable();
       if (stop === "owner") await item.command({ variant: "cancel", runId });
       else await item.sleep("2 minutes");
       await item.finishRun(assignmentId);
       await item.result();
-      assert.equal(calls(item)[1]?.part?.outcome, "done");
+      if (calls(item)[1]?.part?.outcome !== "done") expect.unreachable();
     });
   });
 
 test("a stage limit alone does not schedule delegation", async () => {
   await lab.item({ stagePlans: given.stagePlans }, one("default"), async (item) => {
     await item.result();
-    assert.equal(calls(item).length, 0);
+    if (calls(item).length !== 0) expect.unreachable();
   });
 });
 
@@ -246,7 +237,7 @@ test("helpers put no time limit on a writer whose change nobody reviews", async 
     await item.until("writer", (s) => s.heldTurnSlots === 1);
     await item.sleep("2 days");
     await item.finishRun("writer");
-    assert.equal((await item.result()).item.tag, "closed");
+    if ((await item.result()).item.tag !== "closed") expect.unreachable();
   });
 });
 
@@ -266,9 +257,9 @@ for (const enabled of [false, true])
       await revoke(item);
       await item.result();
       const starts = await item.runStarts();
-      assert.equal(starts[3]?.delegation?.variant, "closing");
-      assert.deepEqual(starts[1]?.predecessor, { runId: starts[0]?.runId, reason: "revoke" });
-      assert.equal(starts[3]?.predecessor, undefined);
+      if (starts[3]?.delegation?.variant !== "closing") expect.unreachable();
+      expect<unknown>(starts[1]?.predecessor).toStrictEqual({ runId: starts[0]?.runId, reason: "revoke" });
+      if (starts[3]?.predecessor !== undefined) expect.unreachable();
     });
   });
 
@@ -285,8 +276,8 @@ test("a revocation during the first handover prevents adoption on a replacement 
     await item.called(advance);
     await revoke(item);
     handover.resolve();
-    assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: "runtime_revoked" });
-    assert.equal((await item.runStarts()).length, 1);
+    expect((await item.result()).item).toMatchObject({ tag: "failed", reasonRef: "runtime_revoked" });
+    if ((await item.runStarts()).length !== 1) expect.unreachable();
   });
 });
 
@@ -302,8 +293,8 @@ test("revoking a paused writer after completion cannot transfer its plan", async
       await item.until("writer done", (s) => s.heldTurnSlots === 0);
       await revoke(item);
       await item.command({ variant: "resume" });
-      assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: "runtime_revoked" });
-      assert.equal((await item.runStarts()).length, 1);
+      expect((await item.result()).item).toMatchObject({ tag: "failed", reasonRef: "runtime_revoked" });
+      if ((await item.runStarts()).length !== 1) expect.unreachable();
     },
   );
 });
@@ -311,13 +302,13 @@ test("revoking a paused writer after completion cannot transfer its plan", async
 test("a second revocation while draining still ends the split as revoked", async () => {
   await lab.item(given, one("lingers"), async (item) => {
     const { assignmentId } = await current(item, true);
-    assert.ok(assignmentId);
+    if (!assignmentId) expect.unreachable();
     await revoke(item);
     await item.command({ variant: "pause" });
     await revoke(item, "again");
     await lab.env.client.withDeadline(Date.now() + 5000, () => item.command({ variant: "resume" }));
     await item.finishRun(assignmentId);
-    assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: "runtime_revoked" });
+    expect((await item.result()).item).toMatchObject({ tag: "failed", reasonRef: "runtime_revoked" });
   });
 });
 
@@ -345,7 +336,7 @@ for (const timeLimitMs of [30000, 90000])
       await item.command({ variant: "resume" });
       await item.result();
       const commands = (await item.sent()).filter((s) => s.to === `run/${runId}` && s.name === "session.runCommand.v1");
-      assert.deepEqual([commands.length, calls(item)[1]?.part?.outcome], [1, "time_up"]);
+      expect([commands.length, calls(item)[1]?.part?.outcome]).toStrictEqual([1, "time_up"]);
     });
   });
 
@@ -354,23 +345,23 @@ for (const timeLimitMs of [30000, 90000])
     const implement = { ...given.stagePlans.implement, timeLimitMs };
     await lab.item({ ...given, stagePlans: { ...given.stagePlans, implement } }, one("lingers"), async (item) => {
       const { assignmentId } = await current(item, true);
-      assert.ok(assignmentId);
+      if (!assignmentId) expect.unreachable();
       await item.sleep("3 minutes");
       await item.finishRun(assignmentId);
       await item.result();
-      assert.equal((await item.sent()).filter((s) => s.name === "session.runCommand.v1").length, 1);
+      if ((await item.sent()).filter((s) => s.name === "session.runCommand.v1").length !== 1) expect.unreachable();
     });
   });
 
 // Why: a question that is open until the stage ends leaves no time to use its answer.
 test("each run of a timed stage learns when its question has to end, and an untimed one has no such end", async () => {
   await lab.item(given, { [advance]: async () => done }, async (item) => {
-    const before = await lab.env.currentTimeMs();
+    const beforeAll = await lab.env.currentTimeMs();
     await item.result();
     const [writer, review] = await item.runStarts();
-    const ends = Date.parse(writer?.askUntil ?? "") - before;
+    const ends = Date.parse(writer?.askUntil ?? "") - beforeAll;
     // The stage has an hour, and a quarter of it stays for the work.
-    assert.ok(ends >= 45 * 60_000 && ends < 50 * 60_000, String(ends));
-    assert.equal(review?.askUntil, undefined);
+    if (!(ends >= 45 * 60_000 && ends < 50 * 60_000)) expect.unreachable(String(ends));
+    if (review?.askUntil !== undefined) expect.unreachable();
   });
 });

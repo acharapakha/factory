@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { publishedChange } from "@acharapakha/factory-features/broker/activities";
 
 const commit = (id: string, message: string) => ({ id, message });
@@ -18,7 +17,7 @@ test("each published place that names the ticket by code or address is listed on
       { path: "src/c.ts", text: "nothing" },
     ],
   };
-  assert.deepEqual(publishedChange(texts, ticket, quiet, local), {
+  expect(publishedChange(texts, ticket, quiet, local)).toStrictEqual({
     commits: texts.commits,
     privatePaths: [],
     ticketNamed: [
@@ -30,10 +29,9 @@ test("each published place that names the ticket by code or address is listed on
     ],
   });
   const loud = { title: "EX-12", body: "Closes EX-12", branch: "factory/ex-12" };
-  assert.deepEqual(
+  expect(
     publishedChange({ commits: [], names: [], added: [] }, ticket, loud, local).ticketNamed.map(({ place }) => place),
-    ["title", "text", "branch"],
-  );
+  ).toStrictEqual(["title", "text", "branch"]);
 });
 
 // Why: a host can show a message in the encoding that the commit declares, and the stored bytes can say something else.
@@ -48,17 +46,14 @@ test("a message is searched in both its forms", () => {
     added: [],
   };
   const { ticketNamed } = publishedChange(texts, ticket, quiet, local);
-  assert.deepEqual(
-    ticketNamed.map(({ name }) => name),
-    ["a", "b"],
-  );
+  expect(ticketNamed.map(({ name }) => name)).toStrictEqual(["a", "b"]);
 });
 
 // Why: a warning for another number or word would teach the owner to read past it.
 test("a longer number or word is not the ticket's code", () => {
   const text = "EX-123 HEX-12 EX-1 EX 12 EX-12b";
   const texts = { commits: [commit("a", text)], names: [text], added: [{ path: "a", text }] };
-  assert.deepEqual(publishedChange(texts, ticket, quiet, local).ticketNamed, []);
+  expect(publishedChange(texts, ticket, quiet, local).ticketNamed).toStrictEqual([]);
 });
 
 test("the worker's home folder is found in every place, and the place is named without the path", () => {
@@ -77,7 +72,7 @@ test("the worker's home folder is found in every place, and the place is named w
     ],
   };
   const result = publishedChange(texts, ticket, { title: hidden, body: hidden, branch: hidden }, local);
-  assert.deepEqual(result.privatePaths, [
+  expect(result.privatePaths).toStrictEqual([
     { place: "title" },
     { place: "text" },
     { place: "branch" },
@@ -88,5 +83,5 @@ test("the worker's home folder is found in every place, and the place is named w
     { place: "file" },
   ]);
   const both = publishedChange({ ...texts, names: [`${hidden}-${ticket.identifier}`] }, ticket, quiet, local);
-  assert.equal(both.ticketNamed[0]?.name, "[withheld]");
+  expect(both.ticketNamed[0]?.name).toBe("[withheld]");
 });

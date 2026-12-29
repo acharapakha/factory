@@ -1,10 +1,9 @@
 // Exercise published schemas and the same CLI that pack authors run.
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { type TestContext, test } from "node:test";
 import {
   type PolicyPreset,
   type RoleDefinition,
@@ -25,7 +24,7 @@ function fixture<T>(name: string, validate: (v: unknown) => v is T): T {
   const { value }: { value: unknown } = JSON.parse(
     readFileSync(join(PACKAGE, "fixtures/valid/packs", `${name}.json`), "utf8"),
   );
-  assert.ok(validate(value));
+  if (!validate(value)) expect.unreachable();
   return value;
 }
 function write(file: string, value: unknown) {
@@ -55,9 +54,9 @@ const denies = [
   "tool:propose_release",
 ];
 
-function setup(t: TestContext) {
+function setup() {
   const dir = mkdtempSync(join(tmpdir(), "contracts-packs-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   const root = join(dir, "contracts");
   for (const folder of ["settings", "documents", "mcp", "schemas/common", "schemas/packs"])
     cpSync(join(PACKAGE, folder), join(root, folder), { recursive: true });
@@ -93,14 +92,14 @@ function setup(t: TestContext) {
   restricted.workSettingValues["project.intake.untrusted_comments"] = "ignore";
   const entry = fixture("WorkTypePackEntry/review", validateWorkTypePackEntry);
   const stage = entry.stageBindings[0];
-  assert.ok(stage);
+  if (!stage) expect.unreachable();
   const keys = join(root, "settings/keys.yaml");
   function changeKey(key: string, from: string, to: string) {
     const source = readFileSync(keys, "utf8");
     const start = source.indexOf(`key: ${key}\n`);
-    assert.ok(start >= 0);
+    if (!(start >= 0)) expect.unreachable();
     const updated = source.slice(start).replace(from, to);
-    assert.notEqual(updated, source.slice(start));
+    expect(updated).not.toBe(source.slice(start));
     write(keys, source.slice(0, start) + updated);
   }
   function save() {
@@ -207,30 +206,30 @@ const cross: Defects = {
   "pack-spawn-targets": ({ spawn }) => spawn("unknown"),
   "pack-settings-layer": ({ changeKey }) => changeKey("channel.ask_deadline", "max_layer: stage", "max_layer: project"),
 };
-function rejects(t: TestContext, defects: Defects, mode = "activate") {
-  const tree = setup(t);
+function rejects(defects: Defects, mode = "activate") {
+  const tree = setup();
   for (const change of Object.values(defects)) change(tree);
   tree.save();
   const { code, out, err } = tree.run("check-pack", "--mode", mode, tree.pack);
-  assert.equal(code, 1, err || out);
+  expect(code, err || out).toBe(1);
   const rules = out
     .trim()
     .split("\n")
     .map((line) => {
-      assert.match(line, /^packs [\w-]+ .+:\/.*: .+\. .+$/);
+      expect(line).toMatch(/^packs [\w-]+ .+:\/.*: .+\. .+$/);
       return line.split(" ")[1];
     });
-  assert.deepEqual([...new Set(rules)].sort(), Object.keys(defects).sort(), out);
+  expect([...new Set(rules)].sort(), out).toStrictEqual(Object.keys(defects).sort());
 }
 for (const [phase, defects] of Object.entries({ loading, cross })) {
-  for (const [name, change] of Object.entries(defects)) test(name, (t) => rejects(t, { [name]: change }));
-  test(`all ${phase} defects together`, (t) => rejects(t, defects));
+  for (const [name, change] of Object.entries(defects)) test(name, () => rejects({ [name]: change }));
+  test(`all ${phase} defects together`, () => rejects(defects));
 }
 
 for (const mergePolicy of ["ship_gate", "human_only"] as const) {
   for (const effect of ["merge", "deploy"] as const) {
-    test(`${mergePolicy} requires a ship gate on the stage that permits ${effect}`, (t) => {
-      const { pack, entry, stage, lead, save, run } = setup(t);
+    test(`${mergePolicy} requires a ship gate on the stage that permits ${effect}`, () => {
+      const { pack, entry, stage, lead, save, run } = setup();
       entry.mergePolicy = mergePolicy;
       entry.definition.permittedEffectClasses.push(effect);
       lead.permittedEffectClasses.push(effect);
@@ -245,79 +244,78 @@ for (const mergePolicy of ["ship_gate", "human_only"] as const) {
         to: { variant: "stage", stageId: "finish" },
       });
       const finish = entry.definition.edges.find(({ edgeId }) => edgeId === "finish");
-      assert.ok(finish);
+      if (!finish) expect.unreachable();
       finish.from = "finish";
       const finishBinding: typeof stage = { ...stage, stageId: "finish", gates: [], permittedEffectClasses: [] };
       entry.stageBindings.push(finishBinding);
 
       save();
       const gated = run("check-pack", "--mode", "activate", pack);
-      assert.equal(gated.code, 0, gated.err || gated.out);
+      expect(gated.code, gated.err || gated.out).toBe(0);
 
       stage.gates = ["validator"];
       finishBinding.gates = ["ship_gate"];
       save();
       const misplaced = run("check-pack", "--mode", "activate", pack);
-      assert.equal(misplaced.code, 1, misplaced.err || misplaced.out);
-      assert.match(misplaced.out, /^packs pack-merge-effects .*work-types\/review\.yaml:\/stageBindings\/0\/gates:/);
+      expect(misplaced.code, misplaced.err || misplaced.out).toBe(1);
+      expect(misplaced.out).toMatch(/^packs pack-merge-effects .*work-types\/review\.yaml:\/stageBindings\/0\/gates:/);
     });
   }
 }
 
 // Why: comments and the mode carry no pack data. Pending tools must be visible to authors.
-test("authoring reports pending tools and a comment-invariant content digest", (t) => {
-  const { pack, entry, save, run } = setup(t);
+test("authoring reports pending tools and a comment-invariant content digest", () => {
+  const { pack, entry, save, run } = setup();
   entry.workTypeTools.push("knowledge_search");
   save();
   const result = run("check-pack", pack);
-  assert.equal(result.code, 0, result.err || result.out);
-  assert.match(result.out, /packs ok \(authoring, 2 files, content-digest sha256:[0-9a-f]{64}, pending-tools: 1\)/);
-  assert.match(result.out, /knowledge_search/);
+  expect(result.code, result.err || result.out).toBe(0);
+  expect(result.out).toMatch(/packs ok \(authoring, 2 files, content-digest sha256:[0-9a-f]{64}, pending-tools: 1\)/);
+  expect(result.out).toMatch(/knowledge_search/);
   write(join(pack, "pack.yaml"), `# comment\n${readFileSync(join(pack, "pack.yaml"), "utf8")}`);
-  assert.deepEqual(run("check-pack", pack, "--mode", "authoring"), result);
-  assert.equal(run("check-pack", pack, "--mode", "active").code, 2);
+  expect(run("check-pack", pack, "--mode", "authoring")).toStrictEqual(result);
+  if (run("check-pack", pack, "--mode", "active").code !== 2) expect.unreachable();
 });
 
 // Why: a validated sibling core supplies roles and spawn targets, even without any served tools.
-test("activation resolves a core work type", (t) => {
-  const { pack, spawn, save, run } = setup(t);
+test("activation resolves a core work type", () => {
+  const { pack, spawn, save, run } = setup();
   spawn("base");
   save();
   const result = run("check-pack", pack, "--mode", "activate");
-  assert.equal(result.code, 0, result.err || result.out);
-  assert.match(result.out, /packs ok \(activate,/);
+  expect(result.code, result.err || result.out).toBe(0);
+  expect(result.out).toMatch(/packs ok \(activate,/);
 });
 
 // Why: CI scans pack directories and schema sources even when no author runs check-pack.
-test("the packs gate reports both a floating schema and a broken work graph as JSON", (t) => {
-  const { entry, root, save, run } = setup(t);
+test("the packs gate reports both a floating schema and a broken work graph as JSON", () => {
+  const { entry, root, save, run } = setup();
   entry.definition.initialStage = "absent";
   save();
   const path = join(root, "schemas/packs/WorkTypeBudget.schema.yaml");
   write(path, readFileSync(path, "utf8").replace("type: integer", "type: number"));
   const result = run("check", "--only", "packs", "--json");
-  assert.equal(result.code, 1, result.err);
+  expect(result.code, result.err).toBe(1);
   const { findings }: { findings: { rule: string }[] } = JSON.parse(result.out);
-  assert.ok(findings.some((f) => f.rule === "pack-no-floats"));
-  assert.ok(findings.some((f) => f.rule === "work-refs-resolve"));
+  if (!findings.some((f) => f.rule === "pack-no-floats")) expect.unreachable();
+  if (!findings.some((f) => f.rule === "work-refs-resolve")) expect.unreachable();
 });
 
 // Why: a directory link must not let a manifest read an otherwise valid external file.
-test("the loader rejects a declared file under an escaping link", (t) => {
-  const { pack, root, entry, save, run } = setup(t);
+test("the loader rejects a declared file under an escaping link", () => {
+  const { pack, root, entry, save, run } = setup();
   save();
   write(join(root, "review.yaml"), entry);
   rmSync(join(pack, "work-types"), { recursive: true });
   symlinkSync(root, join(pack, "work-types"));
   const result = run("check-pack", pack);
-  assert.equal(result.code, 1, result.err);
-  assert.match(result.out, /pack-data-only/);
+  expect(result.code, result.err).toBe(1);
+  expect(result.out).toMatch(/pack-data-only/);
 });
 
 // Why: an overlay can grant write access even when the catalogue lists no effects.
-test("a read-only primary role cannot inherit propose_edit from the work type", (t) => {
+test("a read-only primary role cannot inherit propose_edit from the work type", () => {
   rejects(
-    t,
     {
       "pack-tool-permissions": ({ entry }) => {
         entry.workTypeTools.push("propose_edit");
@@ -328,9 +326,8 @@ test("a read-only primary role cannot inherit propose_edit from the work type", 
 });
 
 // Why: the permission to propose a change never implies permission to publish it.
-test("a stage cannot inherit a tool with effects outside its ceiling", (t) => {
+test("a stage cannot inherit a tool with effects outside its ceiling", () => {
   rejects(
-    t,
     {
       "pack-tool-permissions": ({ stage, entry, lead }) => {
         stage.primaryRole = "lead";
@@ -344,8 +341,8 @@ test("a stage cannot inherit a tool with effects outside its ceiling", (t) => {
 });
 
 // Why: invalid YAML and schema errors must stop validation before graph traversal.
-test("duplicate keys and malformed entries are findings", (t) => {
-  const { pack, save, run } = setup(t);
+test("duplicate keys and malformed entries are findings", () => {
+  const { pack, save, run } = setup();
   save();
   for (const [source, rule] of [
     ["a: true\na: false", "parse"],
@@ -353,35 +350,35 @@ test("duplicate keys and malformed entries are findings", (t) => {
   ] as const) {
     write(join(pack, "work-types/review.yaml"), source);
     const result = run("check-pack", pack);
-    assert.equal(result.code, 1, result.err);
-    assert.match(result.out, new RegExp(`^packs ${rule} `));
+    expect(result.code, result.err).toBe(1);
+    expect(result.out).toMatch(new RegExp(`^packs ${rule} `));
   }
 });
 
 // Why: the executable bit would let a data file run as a script despite its suffix.
-test("an executable YAML file fails the data-only check", (t) => {
-  const { pack, save, run } = setup(t);
+test("an executable YAML file fails the data-only check", () => {
+  const { pack, save, run } = setup();
   save();
   chmodSync(join(pack, "pack.yaml"), 0o755);
   const result = run("check-pack", pack);
-  assert.equal(result.code, 1, result.err);
-  assert.match(result.out, /pack-data-only/);
+  expect(result.code, result.err).toBe(1);
+  expect(result.out).toMatch(/pack-data-only/);
 });
 
 // Why: parsing as a JavaScript number can round a fractional threshold to an allowed integer.
-test("a fraction cannot round into a valid entry before hashing", (t) => {
-  const { pack, save, run } = setup(t);
+test("a fraction cannot round into a valid entry before hashing", () => {
+  const { pack, save, run } = setup();
   save();
   const file = join(pack, "work-types/review.yaml");
   write(file, readFileSync(file, "utf8").replace('"warnPercent":[50', '"warnPercent":[50.00000000000000001'));
   const result = run("check-pack", pack);
-  assert.equal(result.code, 1, result.err);
-  assert.match(result.out, /pack-no-floats/);
+  expect(result.code, result.err).toBe(1);
+  expect(result.out).toMatch(/pack-no-floats/);
 });
 
 // Why: a detour must not introduce a writer into a stage with no permitted effects.
-test("a writable detour cannot bypass an empty stage ceiling with propose_edit", (t) => {
-  const { lead, pack, entry, stage, save, run } = setup(t);
+test("a writable detour cannot bypass an empty stage ceiling with propose_edit", () => {
+  const { lead, pack, entry, stage, save, run } = setup();
   lead.tools.push("propose_edit");
   stage.allowedDetourRoles.push("lead");
   entry.definition.edges.push({
@@ -392,27 +389,27 @@ test("a writable detour cannot bypass an empty stage ceiling with propose_edit",
   });
   save();
   const result = run("check-pack", pack);
-  assert.equal(result.code, 1, result.err);
-  assert.match(result.out, /pack-detour-roles/);
+  expect(result.code, result.err).toBe(1);
+  expect(result.out).toMatch(/pack-detour-roles/);
 });
 
 // Why: selecting a widening preset as the default would bypass the project decision.
-test("common defaults cannot select a preset that widens supervised", (t) => {
-  const { defaults, pack, save, run } = setup(t);
+test("common defaults cannot select a preset that widens supervised", () => {
+  const { defaults, pack, save, run } = setup();
   defaults.defaultPolicyPreset = "standard";
   save();
   const result = run("check-pack", pack);
-  assert.equal(result.code, 1, result.err || result.out);
-  assert.match(result.out, /pack-preset-floors pack-core\/defaults\/common.yaml:\/defaultPolicyPreset/);
+  expect(result.code, result.err || result.out).toBe(1);
+  expect(result.out).toMatch(/pack-preset-floors pack-core\/defaults\/common.yaml:\/defaultPolicyPreset/);
   defaults.defaultPolicyPreset = "restricted";
   save();
   const tighter = run("check-pack", pack);
-  assert.equal(tighter.code, 0, tighter.err || tighter.out);
+  expect(tighter.code, tighter.err || tighter.out).toBe(0);
 });
 
 // Why: one widening must not hide another, including a change to the supervised preset itself.
-test("preset ceilings cover both settings groups and the stricter preset floors", (t) => {
-  const { preset, observe, restricted, pack, save, run } = setup(t);
+test("preset ceilings cover both settings groups and the stricter preset floors", () => {
+  const { preset, observe, restricted, pack, save, run } = setup();
   const widened = {
     "policy.approval.t2_quorum_allowed": true,
     "approvals.approver": "delegated_role",
@@ -429,7 +426,7 @@ test("preset ceilings cover both settings groups and the stricter preset floors"
   restricted.workSettingValues["project.intake.untrusted_comments"] = "quote_as_data";
   save();
   const result = run("check-pack", pack);
-  assert.equal(result.code, 1, result.err || result.out);
+  expect(result.code, result.err || result.out).toBe(1);
   const paths = result.out.split("\n").filter((line) => line.startsWith("packs pack-preset-floors "));
   for (const path of [
     ...Object.keys(widened).map((key) => `supervised.yaml:/policyValues/${key}`),
@@ -439,47 +436,44 @@ test("preset ceilings cover both settings groups and the stricter preset floors"
     "restricted.yaml:/policyValues/policy.research.mode",
     "restricted.yaml:/workSettingValues/project.intake.untrusted_comments",
   ])
-    assert.ok(
-      paths.some((line) => line.includes(path)),
-      path,
-    );
+    if (!paths.some((line) => line.includes(path))) expect.unreachable(path);
 });
 
-test("even standard cannot lower effect tiers or override an unknown effect", (t) => {
-  const { standard, pack, save, run } = setup(t);
+test("even standard cannot lower effect tiers or override an unknown effect", () => {
+  const { standard, pack, save, run } = setup();
   standard.tierOverrides = { git_push: "T2", merge: "T1", deploy: "T1", unknown: "T3" };
   save();
   const result = run("check-pack", pack);
-  assert.equal(result.code, 1, result.err || result.out);
+  expect(result.code, result.err || result.out).toBe(1);
   for (const effect of Object.keys(standard.tierOverrides))
-    assert.ok(result.out.includes(`standard.yaml:/tierOverrides/${effect}`), result.out);
+    if (!result.out.includes(`standard.yaml:/tierOverrides/${effect}`)) expect.unreachable(result.out);
 });
 
-test("every external write effect and tombstone accepts its baseline tier", (t) => {
-  const { preset, standard, pack, save, run } = setup(t);
+test("every external write effect and tombstone accepts its baseline tier", () => {
+  const { preset, standard, pack, save, run } = setup();
   preset.tierOverrides = {};
   standard.tierOverrides = { ...externalTiers, tombstone: "T3" };
   save();
   const result = run("check-pack", pack);
-  assert.equal(result.code, 0, result.err || result.out);
+  expect(result.code, result.err || result.out).toBe(0);
 
   standard.tierOverrides = { open_pr: "T2", artifact_publish: "T3" };
   save();
   const tighter = run("check-pack", pack);
-  assert.equal(tighter.code, 0, tighter.err || tighter.out);
+  expect(tighter.code, tighter.err || tighter.out).toBe(0);
 
   standard.tierOverrides = { merge: "T2", deploy: "T2", artifact_publish: "T1", release: "T2", tombstone: "T2" };
   save();
   const lower = run("check-pack", pack);
-  assert.equal(lower.code, 1, lower.err || lower.out);
+  expect(lower.code, lower.err || lower.out).toBe(1);
   for (const effect of Object.keys(standard.tierOverrides))
-    assert.ok(lower.out.includes(`standard.yaml:/tierOverrides/${effect}`), lower.out);
+    if (!lower.out.includes(`standard.yaml:/tierOverrides/${effect}`)) expect.unreachable(lower.out);
 });
 
 // Why: an owner decision is enforced at the gate of the stage that can actually merge.
 for (const policy of ["ship_gate", "human_only"] as const) {
-  test(`${policy} cannot borrow a gate from another stage`, (t) => {
-    const { lead, entry, stage, pack, save, run } = setup(t);
+  test(`${policy} cannot borrow a gate from another stage`, () => {
+    const { lead, entry, stage, pack, save, run } = setup();
     entry.mergePolicy = policy;
     lead.permittedEffectClasses.push("merge");
     entry.definition.permittedEffectClasses.push("merge");
@@ -497,30 +491,30 @@ for (const policy of ["ship_gate", "human_only"] as const) {
     stage.permittedEffectClasses.push("merge");
     save();
     const result = run("check-pack", pack);
-    assert.equal(result.code, 1, result.err || result.out);
-    assert.match(result.out, /pack-merge-effects/);
+    expect(result.code, result.err || result.out).toBe(1);
+    expect(result.out).toMatch(/pack-merge-effects/);
     stage.gates.push("ship_gate");
     save();
     const gated = run("check-pack", pack);
-    assert.equal(gated.code, 0, gated.err || gated.out);
+    expect(gated.code, gated.err || gated.out).toBe(0);
   });
 }
 
 // Why: an effect can be granted directly without any tool declaring it.
-test("the hard-deny floor applies at every effect ceiling", (t) => {
-  const { defaults, lead, entry, stage, pack, save, run } = setup(t);
+test("the hard-deny floor applies at every effect ceiling", () => {
+  const { defaults, lead, entry, stage, pack, save, run } = setup();
   defaults.hardDenyFloor.push("effect:git_push");
   stage.primaryRole = "lead";
   for (const target of [lead, entry.definition, stage]) target.permittedEffectClasses.push("git_push");
   save();
   const result = run("check-pack", pack);
-  assert.equal(result.code, 1, result.err || result.out);
+  expect(result.code, result.err || result.out).toBe(1);
   for (const path of ["lead.yaml:/", "review.yaml:/definition/", "review.yaml:/stageBindings/0/"])
-    assert.ok(result.out.includes(`${path}permittedEffectClasses`), result.out);
+    if (!result.out.includes(`${path}permittedEffectClasses`)) expect.unreachable(result.out);
 });
 
-test("a read-only role grants no effects even on a detour", (t) => {
-  const { lead, entry, stage, pack, save, run } = setup(t);
+test("a read-only role grants no effects even on a detour", () => {
+  const { lead, entry, stage, pack, save, run } = setup();
   lead.writeAccess = "none";
   lead.permittedEffectClasses.push("merge");
   stage.allowedDetourRoles.push("lead");
@@ -532,9 +526,9 @@ test("a read-only role grants no effects even on a detour", (t) => {
   });
   save();
   const result = run("check-pack", pack);
-  assert.equal(result.code, 1, result.err || result.out);
-  assert.match(result.out, /pack-tool-permissions .*lead.yaml:\/permittedEffectClasses/);
-  assert.match(result.out, /pack-detour-roles/);
+  expect(result.code, result.err || result.out).toBe(1);
+  expect(result.out).toMatch(/pack-tool-permissions .*lead.yaml:\/permittedEffectClasses/);
+  expect(result.out).toMatch(/pack-detour-roles/);
 });
 
 // Why: parser and conversion errors can contain private text or filesystem paths.
@@ -544,16 +538,15 @@ for (const [kind, source] of [
   ["surrogate", 'ok: 1\nsecret_key: "\\uD800"'],
   ["number", "ok: 1\nsecret_key: .nan"],
 ] as const) {
-  test(`broken pack files report fixed text and line for invalid ${kind}`, (t) => {
-    const { pack, save, run } = setup(t);
+  test(`broken pack files report fixed text and line for invalid ${kind}`, () => {
+    const { pack, save, run } = setup();
     save();
     write(join(pack, "work-types/review.yaml"), source);
     const result = run("check-pack", pack);
-    assert.equal(result.code, 1, result.err);
-    assert.equal(result.err, "");
+    expect(result.code, result.err).toBe(1);
+    if (result.err !== "") expect.unreachable();
     const location = "pack-review/work-types/review.yaml:/";
-    assert.equal(
-      result.out,
+    expect(result.out).toBe(
       kind === "number"
         ? `packs pack-no-floats ${location}: number at line 2 is not a safe integer. Write a whole number in the safe range\n`
         : `packs parse ${location}: invalid YAML at line 2. Write one UTF-8 YAML document with unique keys and no aliases\n`,
@@ -561,26 +554,26 @@ for (const [kind, source] of [
   });
 }
 
-test("tightening supervised also raises the ceiling for non-widening presets", (t) => {
-  const { preset, observe, pack, save, run } = setup(t);
+test("tightening supervised also raises the ceiling for non-widening presets", () => {
+  const { preset, observe, pack, save, run } = setup();
   preset.policyValues["policy.research.mode"] = "code_only";
   observe.tierOverrides = { git_push: "T2" };
   save();
   const result = run("check-pack", pack);
-  assert.equal(result.code, 1, result.err || result.out);
-  assert.match(result.out, /observe.yaml:\/policyValues\/policy.research.mode/);
-  assert.match(result.out, /observe.yaml:\/tierOverrides\/git_push/);
+  expect(result.code, result.err || result.out).toBe(1);
+  expect(result.out).toMatch(/observe.yaml:\/policyValues\/policy.research.mode/);
+  expect(result.out).toMatch(/observe.yaml:\/tierOverrides\/git_push/);
 });
 
 // Why: Turbo writes .turbo/turbo-<task>.log at the pack root during workspace runs;
 // only regular, non-executable logs at that path may pass, in both authoring and activation.
-test("pack check allows regular Turbo logs in .turbo and rejects executables, links and other files", (t) => {
+test("pack check allows regular Turbo logs in .turbo and rejects executables, links and other files", () => {
   for (const mode of ["authoring", "activate"] as const) {
-    const ok = setup(t);
+    const ok = setup();
     ok.save();
     write(join(ok.pack, ".turbo/turbo-test.log"), "ok\n");
     const allowed = ok.run("check-pack", "--mode", mode, ok.pack);
-    assert.equal(allowed.code, 0, `${mode}: ${allowed.err || allowed.out}`);
+    expect(allowed.code, `${mode}: ${allowed.err || allowed.out}`).toBe(0);
 
     const cases: readonly { name: string; rule: string; mutate: (tree: Tree) => void }[] = [
       {
@@ -626,12 +619,12 @@ test("pack check allows regular Turbo logs in .turbo and rejects executables, li
     ];
 
     for (const { name, rule, mutate } of cases) {
-      const tree = setup(t);
+      const tree = setup();
       tree.save();
       mutate(tree);
       const res = tree.run("check-pack", "--mode", mode, tree.pack);
-      assert.equal(res.code, 1, `${mode} ${name}: expected failure, got ${res.out}`);
-      assert.match(res.out, new RegExp(`^packs ${rule} `), `${mode} ${name}: ${res.out}`);
+      expect(res.code, `${mode} ${name}: expected failure, got ${res.out}`).toBe(1);
+      expect(res.out, `${mode} ${name}: ${res.out}`).toMatch(new RegExp(`^packs ${rule} `));
     }
   }
 });
@@ -639,28 +632,28 @@ test("pack check allows regular Turbo logs in .turbo and rejects executables, li
 // Why: the packs package's test script is what package-scoped CI and root turbo run;
 // it must pass from the package, from the root (ignoring Turbo's .turbo log folder) and in CI,
 // reject a symlinked .turbo, and fail when a pack file violates a rule.
-test("the packs test script validates the pack from package, root and CI and fails on a broken pack", (t) => {
+test("the packs test script validates the pack from package, root and CI and fails on a broken pack", () => {
   const fromPkg = spawnSync("pnpm", ["run", "test"], { cwd: PACKS, encoding: "utf8" });
-  assert.equal(fromPkg.status, 0, fromPkg.stderr || fromPkg.stdout);
-  assert.match(fromPkg.stdout, /packs ok \(authoring, 12 files, content-digest sha256:[0-9a-f]{64}/);
+  expect(fromPkg.status, fromPkg.stderr || fromPkg.stdout).toBe(0);
+  expect(fromPkg.stdout).toMatch(/packs ok \(authoring, 12 files, content-digest sha256:[0-9a-f]{64}/);
 
   const fromCiJob = spawnSync("pnpm", ["--filter", "@acharapakha/factory-packs", "run", "test"], {
     cwd: WORKSPACE,
     encoding: "utf8",
   });
-  assert.equal(fromCiJob.status, 0, fromCiJob.stderr || fromCiJob.stdout);
-  assert.match(fromCiJob.stdout, /packs ok \(authoring, 12 files, content-digest sha256:[0-9a-f]{64}/);
+  expect(fromCiJob.status, fromCiJob.stderr || fromCiJob.stdout).toBe(0);
+  expect(fromCiJob.stdout).toMatch(/packs ok \(authoring, 12 files, content-digest sha256:[0-9a-f]{64}/);
 
   const fromRootTurbo = spawnSync(
     "pnpm",
     ["exec", "turbo", "run", "test", "--force", "--filter=@acharapakha/factory-packs"],
     { cwd: WORKSPACE, encoding: "utf8" },
   );
-  assert.equal(fromRootTurbo.status, 0, fromRootTurbo.stderr || fromRootTurbo.stdout);
-  assert.match(fromRootTurbo.stdout, /packs ok \(authoring, 12 files, content-digest sha256:[0-9a-f]{64}/);
+  expect(fromRootTurbo.status, fromRootTurbo.stderr || fromRootTurbo.stdout).toBe(0);
+  expect(fromRootTurbo.stdout).toMatch(/packs ok \(authoring, 12 files, content-digest sha256:[0-9a-f]{64}/);
 
   const dir = mkdtempSync(join(tmpdir(), "pack-core-script-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   write(join(dir, "pnpm-workspace.yaml"), 'packages:\n  - "packages/*"\n');
   mkdirSync(join(dir, "packages"), { recursive: true });
   symlinkSync(PACKAGE, join(dir, "packages/contracts"), "dir");
@@ -672,8 +665,8 @@ test("the packs test script validates the pack from package, root and CI and fai
     cwd: dir,
     encoding: "utf8",
   });
-  assert.equal(linkedTurbo.status, 1, linkedTurbo.stderr || linkedTurbo.stdout);
-  assert.match(linkedTurbo.stdout, /packs pack-data-only .*\.turbo:\/:/);
+  expect(linkedTurbo.status, linkedTurbo.stderr || linkedTurbo.stdout).toBe(1);
+  expect(linkedTurbo.stdout).toMatch(/packs pack-data-only .*\.turbo:\/:/);
 
   rmSync(join(brokenCore, ".turbo"), { recursive: true, force: true });
   const validatorPath = join(brokenCore, "roles/validator.yaml");
@@ -683,9 +676,8 @@ test("the packs test script validates the pack from package, root and CI and fai
     cwd: dir,
     encoding: "utf8",
   });
-  assert.equal(broken.status, 1, broken.stderr || broken.stdout);
-  assert.match(
-    broken.stdout,
+  expect(broken.status, broken.stderr || broken.stdout).toBe(1);
+  expect(broken.stdout).toMatch(
     /packs pack-tool-permissions .*validator\.yaml:\/tools: propose_edit exceeds role permissions/,
   );
 });
@@ -695,7 +687,7 @@ test("the packs test script validates the pack from package, root and CI and fai
 test("real pack-core roles, policy presets and secret_incident flow match the expected matrix", () => {
   const readCoreYaml = <T>(relPath: string, validate: (v: unknown) => v is T): T => {
     const parsed: unknown = parseYaml(readFileSync(join(CORE_PACK, relPath), "utf8"));
-    assert.ok(validate(parsed), `${relPath}: ${JSON.stringify(parsed)}`);
+    if (!validate(parsed)) expect.unreachable(`${relPath}: ${JSON.stringify(parsed)}`);
     return parsed;
   };
 
@@ -746,21 +738,15 @@ test("real pack-core roles, policy presets and secret_incident flow match the ex
       },
     ];
 
-  assert.deepEqual(
-    manifest.contents.roles,
-    expectedRoles.map((r) => `roles/${r.roleId}.yaml`),
-  );
+  expect(manifest.contents.roles).toStrictEqual(expectedRoles.map((r) => `roles/${r.roleId}.yaml`));
   for (const expected of expectedRoles) {
     const role = readCoreYaml(`roles/${expected.roleId}.yaml`, validateRoleDefinition);
-    assert.deepEqual(
-      {
-        roleId: role.roleId,
-        writeAccess: role.writeAccess,
-        tools: role.tools,
-        permittedEffectClasses: role.permittedEffectClasses,
-      },
-      expected,
-    );
+    expect({
+      roleId: role.roleId,
+      writeAccess: role.writeAccess,
+      tools: role.tools,
+      permittedEffectClasses: role.permittedEffectClasses,
+    }).toStrictEqual(expected);
   }
 
   const externalWriteDenies = [
@@ -872,8 +858,7 @@ test("real pack-core roles, policy presets and secret_incident flow match the ex
     },
   ];
 
-  assert.deepEqual(
-    manifest.contents.policyPresets,
+  expect(manifest.contents.policyPresets).toStrictEqual(
     expectedPresets.map((p) => `policy/presets/${p.presetId}.yaml`),
   );
   for (const expected of expectedPresets) {
@@ -882,38 +867,37 @@ test("real pack-core roles, policy presets and secret_incident flow match the ex
       description: _d,
       ...preset
     } = readCoreYaml(`policy/presets/${expected.presetId}.yaml`, validatePolicyPreset);
-    assert.deepEqual(preset, expected);
+    expect(preset).toStrictEqual(expected);
   }
 
-  assert.deepEqual(manifest.contents.workTypes, ["work-types/secret-incident.yaml"]);
+  expect(manifest.contents.workTypes).toStrictEqual(["work-types/secret-incident.yaml"]);
   const incident = readCoreYaml("work-types/secret-incident.yaml", validateWorkTypePackEntry);
-  assert.equal(incident.definition.typeId, "secret_incident");
-  assert.equal(incident.definition.initialStage, "triage_quarantine");
-  assert.equal(incident.mergePolicy, "forbidden");
-  assert.deepEqual(incident.definition.permittedEffectClasses, ["tombstone"]);
-  assert.deepEqual(incident.definition.limits, { maxTransitions: 16 });
-  assert.deepEqual(incident.definition.lineageRules, { maximumDepth: 0 });
-  assert.deepEqual(
+  if (incident.definition.typeId !== "secret_incident") expect.unreachable();
+  if (incident.definition.initialStage !== "triage_quarantine") expect.unreachable();
+  if (incident.mergePolicy !== "forbidden") expect.unreachable();
+  expect(incident.definition.permittedEffectClasses).toStrictEqual(["tombstone"]);
+  expect(incident.definition.limits).toStrictEqual({ maxTransitions: 16 });
+  expect(incident.definition.lineageRules).toStrictEqual({ maximumDepth: 0 });
+  expect(
     incident.stageBindings.map((s) => ({
       stageId: s.stageId,
       primaryRole: s.primaryRole,
       tools: s.tools,
       permittedEffectClasses: s.permittedEffectClasses,
     })),
-    [
-      { stageId: "triage_quarantine", primaryRole: "lead", tools: ["request_human_step"], permittedEffectClasses: [] },
-      { stageId: "contain", primaryRole: "lead", tools: [], permittedEffectClasses: [] },
-      { stageId: "rotate", primaryRole: "lead", tools: ["request_human_step"], permittedEffectClasses: [] },
-      { stageId: "verify_rotation", primaryRole: "validator", tools: [], permittedEffectClasses: [] },
-      {
-        stageId: "tombstone_and_rebuild",
-        primaryRole: "lead",
-        tools: ["request_approval"],
-        permittedEffectClasses: ["tombstone"],
-      },
-      { stageId: "close", primaryRole: "lead", tools: [], permittedEffectClasses: [] },
-    ],
-  );
+  ).toStrictEqual([
+    { stageId: "triage_quarantine", primaryRole: "lead", tools: ["request_human_step"], permittedEffectClasses: [] },
+    { stageId: "contain", primaryRole: "lead", tools: [], permittedEffectClasses: [] },
+    { stageId: "rotate", primaryRole: "lead", tools: ["request_human_step"], permittedEffectClasses: [] },
+    { stageId: "verify_rotation", primaryRole: "validator", tools: [], permittedEffectClasses: [] },
+    {
+      stageId: "tombstone_and_rebuild",
+      primaryRole: "lead",
+      tools: ["request_approval"],
+      permittedEffectClasses: ["tombstone"],
+    },
+    { stageId: "close", primaryRole: "lead", tools: [], permittedEffectClasses: [] },
+  ]);
 
   const expectedEdges: WorkDefinition["edges"] = [
     {
@@ -1003,5 +987,5 @@ test("real pack-core roles, policy presets and secret_incident flow match the ex
       to: { variant: "terminate", outcomeId: "escalated" },
     },
   ];
-  assert.deepEqual(incident.definition.edges, expectedEdges);
+  expect(incident.definition.edges).toStrictEqual(expectedEdges);
 });

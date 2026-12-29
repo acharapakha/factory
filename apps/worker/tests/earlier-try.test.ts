@@ -1,7 +1,6 @@
 // Which change a new try of a ticket is given, with the worker's own resolver.
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { test } from "node:test";
 
 const SETUP = `
   import assert from "node:assert/strict";
@@ -45,7 +44,7 @@ function run(body: string) {
     cwd: new URL("../", import.meta.url),
     encoding: "utf8",
   });
-  assert.equal(status, 0, stderr);
+  expect(status, stderr).toBe(0);
 }
 
 for (const endReason of ["base_clash:package.json", "head_moved"])

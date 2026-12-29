@@ -1,7 +1,7 @@
 // What every workflow test checks besides its own point: each request the workflow sent and each
 // answer it got pass the contract's validator and rules, and every run of the workflow replays.
 
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import {
   ActivityContractError,
   type ActivityHandler,
@@ -59,9 +59,9 @@ function first(payloads: Payloads | null | undefined): unknown {
 }
 
 function valid(schemaId: string | undefined, value: unknown, what: string): void {
-  assert.ok(schemaId, `${what} has no declared schema`);
+  if (!schemaId) expect.unreachable(`${what} has no declared schema`);
   const result = validateContract(schemaId, value);
-  assert.ok(result.ok, `${what}: ${JSON.stringify([result.schemaErrors, result.violations])}`);
+  if (!result.ok) expect.unreachable(`${what}: ${JSON.stringify([result.schemaErrors, result.violations])}`);
 }
 
 export interface Sent {
@@ -81,7 +81,7 @@ export function sentSignals(history: History): Sent[] {
 /** What the run handed on when it continued as new. */
 export function continuedInput(history: History): { state: Record<string, unknown> } {
   const next = (history.events ?? []).find((event) => event.workflowExecutionContinuedAsNewEventAttributes);
-  assert.ok(next, "the run did not continue as new");
+  if (!next) expect.unreachable("the run did not continue as new");
   return first(next.workflowExecutionContinuedAsNewEventAttributes?.input) as { state: Record<string, unknown> };
 }
 
@@ -118,7 +118,7 @@ export async function checkHistories(
       for (const signal of [sent, got]) {
         if (!signal) continue;
         const name = signalNames.find((declared) => declared === signal.signalName);
-        assert.ok(name, `signal ${signal.signalName} is not declared`);
+        if (!name) expect.unreachable(`signal ${signal.signalName} is not declared`);
         checkSignal(name, first(signal.input));
       }
       runId ??= event.workflowExecutionContinuedAsNewEventAttributes?.newExecutionRunId ?? undefined;

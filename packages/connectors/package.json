@@ -27,7 +27,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test --test-timeout=300000 --test-force-exit '*/tests/**/*.test.ts'",
+    "test": "bun test --parallel .test.ts",
     "conformance": "node --test container-docker/tests/docker.conformance.ts",
     "sandbox": "node --test container-docker/tests/docker.sandbox.ts",
     "live-agy": "node --test runtime-agy/tests/agy.live.ts",

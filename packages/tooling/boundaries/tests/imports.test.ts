@@ -1,12 +1,11 @@
 // Black-box tests of C3 (import rules) through the `boundaries` CLI. Which rule each import
 // form and zone trips is proved by the C3 fixtures (fx-domain-to-domain and the rest).
 
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import { linkWorkspace } from "../src/index.ts";
 
 const PACKAGE = join(import.meta.dirname, "..");
@@ -49,13 +48,12 @@ test("the own connector loader may import only the approved entry by a computed 
     writeFileSync(file, loader);
     const check = () => boundaries("check", "--only", "C3", "--root", dir);
     const allowed = check();
-    assert.equal(allowed.status, 0, allowed.stdout);
+    expect(allowed.status, allowed.stdout).toBe(0);
     for (const extra of ["export const other = (path: string) => import(path);", `export const other = ${entry};`]) {
       writeFileSync(file, `${loader}\n${extra}\n`);
       const refused = check();
-      assert.equal(refused.status, 1, refused.stdout);
-      assert.match(
-        refused.stdout,
+      expect(refused.status, refused.stdout).toBe(1);
+      expect(refused.stdout).toMatch(
         /C3 entry-points-only packages\/platform\/own\/src\/connectors\.ts: imports a computed specifier/,
       );
     }
@@ -67,9 +65,8 @@ test("the own connector loader may import only the approved entry by a computed 
 test("a C3 finding names the importing file, the imported module and the fix", () => {
   withTree("fx-domain-to-domain", (dir) => {
     const run = boundaries("check", "--only", "C3", "--root", dir);
-    assert.equal(run.status, 1);
-    assert.equal(
-      run.stdout,
+    expect(run.status).toBe(1);
+    expect(run.stdout).toBe(
       [
         "C3 no-domain-to-domain packages/domain/beta/src/index.ts: imports packages/domain/alpha/src/index.ts. A domain never imports another domain, type-only included. Compose them in a feature",
         "boundaries failed: C3 failed",
@@ -85,8 +82,8 @@ test("C3 is unavailable when there is no source to cruise", () => {
     for (const folder of globSync("{packages,apps}/**/{src,tests}", { cwd: dir }))
       rmSync(join(dir, folder), { recursive: true, force: true });
     const run = boundaries("check", "--only", "C3", "--root", dir);
-    assert.equal(run.status, 1);
-    assert.match(run.stdout, /^C3 unavailable: dependency-cruiser cruised 0 modules$/m);
+    expect(run.status).toBe(1);
+    expect(run.stdout).toMatch(/^C3 unavailable: dependency-cruiser cruised 0 modules$/m);
   });
 });
 
@@ -107,10 +104,10 @@ test("a client may import the contracts SDK and words but not digests", () => {
       return boundaries("check", "--only", "C3", "--root", dir);
     };
     const allowed = run("sdk", "words");
-    assert.equal(allowed.status, 0, allowed.stdout);
+    expect(allowed.status, allowed.stdout).toBe(0);
     const refused = run("digest");
-    assert.equal(refused.status, 1);
-    assert.match(refused.stdout, /client-contracts-only .*digest\.ts/);
+    expect(refused.status).toBe(1);
+    expect(refused.stdout).toMatch(/client-contracts-only .*digest\.ts/);
   });
 });
 
@@ -129,8 +126,8 @@ test("a workflow may import contracts types from . and names from ./temporal", (
       ].join("\n"),
     );
     const run = boundaries("check", "--only", "C3", "--root", dir);
-    assert.equal(run.stdout, "boundaries passed: C3 passed (15 units)\n");
-    assert.equal(run.status, 0);
+    expect(run.stdout).toBe("boundaries passed: C3 passed (15 units)\n");
+    expect(run.status).toBe(0);
   });
 });
 
@@ -147,13 +144,13 @@ test("a client may import the HTTP operation metadata when its charter names the
     writeFileSync(join(cli, "src/main.ts"), 'export { operations } from "@fixture/contracts/operations";\n');
     const check = () => boundaries("check", "--only", "C3", "--root", dir);
     const denied = check();
-    assert.equal(denied.status, 1);
-    assert.match(denied.stdout, /C3 client-contracts-only apps\/cli\/src\/main.ts/);
+    expect(denied.status).toBe(1);
+    expect(denied.stdout).toMatch(/C3 client-contracts-only apps\/cli\/src\/main.ts/);
 
     const charter = join(cli, "CHARTER.md");
     writeFileSync(charter, readFileSync(charter, "utf8").replace("[kernel]", "[contracts/operations]"));
     const allowed = check();
-    assert.equal(allowed.status, 0, allowed.stdout);
+    expect(allowed.status, allowed.stdout).toBe(0);
   });
 });
 
@@ -169,11 +166,10 @@ test("a unit-local node_modules link into another unit is not a way past its ent
       'import { db } from "shortcut/index.ts";\n\nexport const api = db;\n',
     );
     const run = boundaries("check", "--only", "C3", "--root", dir);
-    assert.match(
-      run.stdout,
+    expect(run.stdout).toMatch(
       /^C3 entry-points-only packages\/features\/pipeline\/src\/api\/index\.ts: imports packages\/platform-db\/src\/index\.ts as "shortcut\/index\.ts"\. /m,
     );
-    assert.equal(run.status, 1);
+    expect(run.status).toBe(1);
   });
 });
 
@@ -189,9 +185,8 @@ test("a package that only the root lists is not declared, tests included", () =>
     writeFileSync(join(tests, "clock.ts"), 'import type {} from "@fixture/testkit";\n');
     const check = () => boundaries("check", "--only", "C3", "--root", dir);
     const refused = check();
-    assert.equal(refused.status, 1);
-    assert.equal(
-      refused.stdout,
+    expect(refused.status).toBe(1);
+    expect(refused.stdout).toBe(
       [
         "C3 undeclared-import packages/platform/clock/tests/clock.ts: imports @fixture/testkit, which packages/platform/package.json does not list. Add it there, or move the code",
         "boundaries failed: C3 failed",
@@ -204,7 +199,7 @@ test("a package that only the root lists is not declared, tests included", () =>
       manifest,
       text.replace('"devDependencies": {', '"devDependencies": { "@fixture/testkit": "workspace:*",'),
     );
-    assert.equal(check().status, 0);
+    expect(check().status).toBe(0);
   });
 });
 
@@ -219,8 +214,8 @@ test("a type-position import() does not close a runtime cycle", () => {
     );
     writeFileSync(join(src, "b.ts"), 'export type B = import("./a.ts").A;\nexport const b = 1;\n');
     const run = boundaries("check", "--only", "C3", "--root", dir);
-    assert.equal(run.stdout, "boundaries passed: C3 passed (15 units)\n");
-    assert.equal(run.status, 0);
+    expect(run.stdout).toBe("boundaries passed: C3 passed (15 units)\n");
+    expect(run.status).toBe(0);
   });
 });
 
@@ -236,11 +231,10 @@ test("a same-name link to another unit's folder does not open subpaths its expor
       'import { db } from "@fixture/platform-db/index.ts";\n\nexport const api = db;\n',
     );
     const run = boundaries("check", "--only", "C3", "--root", dir);
-    assert.match(
-      run.stdout,
+    expect(run.stdout).toMatch(
       /^C3 entry-points-only packages\/features\/pipeline\/src\/api\/index\.ts: imports packages\/platform-db\/src\/index\.ts as "@fixture\/platform-db\/index\.ts"\. /m,
     );
-    assert.equal(run.status, 1);
+    expect(run.status).toBe(1);
   });
 });
 
@@ -254,12 +248,12 @@ test("a property named require is data in generated files only", () => {
     mkdirSync(join(dir, "packages/domain/alpha/generated"));
     writeFileSync(join(dir, "packages/domain/alpha/generated/rules.ts"), text);
     const generated = boundaries("check", "--only", "C3", "--root", dir);
-    assert.equal(generated.stdout, "boundaries passed: C3 passed (15 units)\n");
+    expect(generated.stdout).toBe("boundaries passed: C3 passed (15 units)\n");
 
     writeFileSync(join(dir, "packages/domain/alpha/src/rules.ts"), text);
     const written = boundaries("check", "--only", "C3", "--root", dir);
-    assert.match(written.stdout, /^C3 entry-points-only packages\/domain\/alpha\/src\/rules\.ts: uses require, /m);
-    assert.equal(written.status, 1);
+    expect(written.stdout).toMatch(/^C3 entry-points-only packages\/domain\/alpha\/src\/rules\.ts: uses require, /m);
+    expect(written.status).toBe(1);
   });
 });
 
@@ -312,11 +306,11 @@ for (const [entry, app, forbidden, source] of [
       linkWorkspace(root);
       writeFileSync(join(root, "apps", app, "src/bindings/db.ts"), `import "@fixture/platform-db/${entry}";\n`);
       const control = boundaries("check", "--only", "C3", "--root", root);
-      assert.equal(control.status, 0, control.stdout);
+      expect(control.status, control.stdout).toBe(0);
       writeFileSync(join(root, forbidden), source);
       const run = boundaries("check", "--only", "C3", "--root", root);
-      assert.ok(run.stdout.startsWith(`C3 import-matrix ${forbidden}: `), run.stdout);
-      assert.equal(run.status, 1);
+      expect(run.stdout.startsWith(`C3 import-matrix ${forbidden}: `), run.stdout).toBeTruthy();
+      expect(run.status).toBe(1);
     });
   });
 }
@@ -332,11 +326,11 @@ test("C3 confines a driver re-export once production imports a test helper", () 
     writeFileSync(join(dir, "tests/pool.ts"), 'export { Pool } from "db";\n');
     writeFileSync(join(dir, "src/index.ts"), "export {};\n");
     const control = boundaries("check", "--only", "C3", "--root", root);
-    assert.equal(control.status, 0, control.stdout);
+    expect(control.status, control.stdout).toBe(0);
     writeFileSync(join(dir, "src/index.ts"), 'export * from "../tests/pool.ts";\n');
     const run = boundaries("check", "--only", "C3", "--root", root);
-    assert.match(run.stdout, /^C3 import-matrix packages\/domain\/alpha\/tests\/pool.ts: /m);
-    assert.equal(run.status, 1);
+    expect(run.stdout).toMatch(/^C3 import-matrix packages\/domain\/alpha\/tests\/pool.ts: /m);
+    expect(run.status).toBe(1);
   });
 });
 
@@ -347,8 +341,8 @@ test("C3 rejects a direct pg import from an activity", () => {
     writeFileSync(join(src, "shared/pool.ts"), "export const pool = 1;\n");
     writeFileSync(join(src, "activities/index.ts"), 'import "pg";\n');
     const run = boundaries("check", "--only", "C3", "--root", root);
-    assert.match(run.stdout, /^C3 import-matrix packages\/features\/pipeline\/src\/activities\/index.ts: /m);
-    assert.equal(run.status, 1);
+    expect(run.stdout).toMatch(/^C3 import-matrix packages\/features\/pipeline\/src\/activities\/index.ts: /m);
+    expect(run.status).toBe(1);
   });
 });
 
@@ -375,10 +369,10 @@ for (const [check, alias, file, rule] of [
       linkWorkspace(root);
       writeFileSync(join(dir, "src", file, "index.ts"), 'export * from "constructor";\n');
       const run = boundaries("check", "--only", check, "--root", root);
-      assert.ok(
+      expect(
         run.stdout.startsWith(`${check} ${rule} packages/features/pipeline/src/${file}/index.ts: `),
         run.stdout,
-      );
+      ).toBeTruthy();
     });
   });
 }
@@ -394,7 +388,7 @@ test("C3 treats a prototype key in a feature export map as an unknown zone", () 
       ),
     );
     const run = boundaries("check", "--only", "C3", "--root", root);
-    assert.match(run.stdout, /exports ".*constructor" as .*outside any zone folder/);
+    expect(run.stdout).toMatch(/exports ".*constructor" as .*outside any zone folder/);
   });
 });
 
@@ -416,7 +410,7 @@ for (const [key, target, specifier] of [
         : "packages/features/pipeline/src/api/index.ts";
       writeFileSync(join(root, file), `export * from "${specifier}";\n`);
       const run = boundaries("check", "--only", "C3", "--root", root);
-      assert.ok(run.stdout.startsWith(`C3 import-matrix ${file}: `), run.stdout);
+      expect(run.stdout.startsWith(`C3 import-matrix ${file}: `), run.stdout).toBeTruthy();
     });
   });
 }
@@ -438,12 +432,11 @@ test("a test cannot reach private files through helpers, cycles included", () =>
     const use = 'import { admin } from "../support/a.ts";\n\nexport const used = admin;\n';
     writeFileSync(join(unit, "tests/postgres.ts"), use);
     const proof = boundaries("check", "--only", "C3", "--root", dir);
-    assert.equal(proof.stdout, "boundaries passed: C3 passed (15 units)\n");
+    expect(proof.stdout).toBe("boundaries passed: C3 passed (15 units)\n");
 
     writeFileSync(join(unit, "tests/other.test.ts"), use);
     const other = boundaries("check", "--only", "C3", "--root", dir);
-    assert.equal(
-      other.stdout,
+    expect(other.stdout).toBe(
       [
         "C3 tests-through-entry-points packages/platform-db/tests/other.test.ts: reaches packages/platform-db/src/admin.ts through packages/platform-db/support/a.ts → packages/platform-db/support/b.ts. Tests import their unit through its entry points like any caller, helpers included",
         "boundaries failed: C3 failed",
@@ -486,7 +479,7 @@ test("a helper fails for every form that passes a private name on, and only thos
     }
     const run = boundaries("check", "--only", "C3", "--root", dir);
     const failed = [...run.stdout.matchAll(/^C3 tests-through-entry-points \S+\/(\w+)\.test\.ts: /gm)].map((m) => m[1]);
-    assert.deepEqual(failed.sort(), Object.keys(passing).sort());
+    expect(failed.sort()).toStrictEqual(Object.keys(passing).sort());
   });
 });
 
@@ -503,8 +496,7 @@ test("a chain already reported does not hide another chain to the same file", ()
     writeFileSync(join(unit, "support/inner.ts"), 'export * from "../src/secret.ts";\n');
     writeFileSync(join(unit, "tests/two.test.ts"), 'import "./direct.ts";\nimport "../support/outer.ts";\n');
     const run = boundaries("check", "--only", "C3", "--root", dir);
-    assert.match(
-      run.stdout,
+    expect(run.stdout).toMatch(
       /^C3 tests-through-entry-points packages\/domain\/alpha\/tests\/two\.test\.ts: reaches packages\/domain\/alpha\/src\/secret\.ts through packages\/domain\/alpha\/support\/outer\.ts → packages\/domain\/alpha\/support\/inner\.ts\. /m,
     );
   });

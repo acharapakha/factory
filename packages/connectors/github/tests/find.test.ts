@@ -1,10 +1,13 @@
-import assert from "node:assert/strict";
+import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
 import childProcess, { type ExecException, type ExecFileOptionsWithStringEncoding } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import { findGitHubRepositories, findGitHubRepository, type GhExec } from "../src/index.ts";
+
+afterEach(() => {
+  mock.restore();
+});
 
 const active = { host: "github.com", active: true, state: "success", login: "octo" };
 const repository = "example/docs";
@@ -50,7 +53,7 @@ function cli({
 
 test("the active GitHub account and default branch come from checked CLI reads without requesting a token", async () => {
   const { calls, exec } = cli();
-  assert.deepEqual(await findGitHubRepository("https://github.com/example/docs", exec), {
+  expect(await findGitHubRepository("https://github.com/example/docs", exec)).toStrictEqual({
     ok: true,
     hostname: "github.com",
     account: "octo",
@@ -63,7 +66,7 @@ test("the active GitHub account and default branch come from checked CLI reads w
       baseRef: "release/next",
     },
   });
-  assert.deepEqual(calls.slice(0, 2), [
+  expect(calls.slice(0, 2)).toStrictEqual([
     [
       "auth",
       "status",
@@ -76,25 +79,25 @@ test("the active GitHub account and default branch come from checked CLI reads w
     ],
     ["api", "user", "--jq", "{login}", "--hostname", "github.com"],
   ]);
-  assert.equal(calls.length, 3);
+  if (calls.length !== 3) expect.unreachable();
   const [api, endpoint, include, queryFlag, query, ...args] = calls[2] ?? [];
-  assert.deepEqual([api, endpoint, include, queryFlag], ["api", "graphql", "--include", "-f"]);
-  assert.match(query ?? "", /repository\(owner: \$owner, name: \$name, followRenames: false\)/);
-  assert.deepEqual(args, ["-f", "owner=example", "-f", "name=docs", "--hostname", "github.com"]);
+  expect([api, endpoint, include, queryFlag]).toStrictEqual(["api", "graphql", "--include", "-f"]);
+  expect(query ?? "").toMatch(/repository\(owner: \$owner, name: \$name, followRenames: false\)/);
+  expect(args).toStrictEqual(["-f", "owner=example", "-f", "name=docs", "--hostname", "github.com"]);
 });
 
 test("pasted repository addresses with one .git suffix and slash identify the same repository", async () => {
   for (const address of ["example/docs.git", "example/docs/", "https://github.com/example/docs.GIT/"]) {
     const { exec, calls } = cli();
-    assert.equal((await findGitHubRepository(address, exec)).ok, true, address);
-    assert.ok(calls[2]?.includes("name=docs"), address);
+    expect((await findGitHubRepository(address, exec)).ok, address).toBe(true);
+    if (!calls[2]?.includes("name=docs")) expect.unreachable(address);
   }
 });
 
 test("project-file repository IDs are checked before the CLI is called", async () => {
   const { calls, exec } = cli();
-  assert.deepEqual(await findGitHubRepository(`${"a".repeat(39)}/${"b".repeat(89)}`, exec), missing);
-  assert.deepEqual(calls, []);
+  expect(await findGitHubRepository(`${"a".repeat(39)}/${"b".repeat(89)}`, exec)).toStrictEqual(missing);
+  expect(calls).toStrictEqual([]);
 });
 
 test("no active account, two, malformed status or an account change cannot select a login", async () => {
@@ -110,22 +113,20 @@ test("no active account, two, malformed status or an account change cannot selec
     [active, null],
   ]) {
     const { exec, calls } = cli({ accounts });
-    assert.deepEqual(await findGitHubRepository(repository, exec), failed);
-    assert.equal(calls.length, 1);
+    expect(await findGitHubRepository(repository, exec)).toStrictEqual(failed);
+    if (calls.length !== 1) expect.unreachable();
   }
   const changed = cli({ login: "changed" });
-  assert.deepEqual(await findGitHubRepository(repository, changed.exec), failed);
-  assert.deepEqual(
-    changed.calls.map((args) => args[1]),
-    ["status", "user"],
-  );
+  expect(await findGitHubRepository(repository, changed.exec)).toStrictEqual(failed);
+  expect(changed.calls.map((args) => args[1])).toStrictEqual(["status", "user"]);
 });
 
 test("archived and disabled repositories are read-only even with push permission", async () => {
   for (const flag of ["isArchived", "isDisabled"]) {
-    assert.deepEqual(await findGitHubRepository(repository, cli({ body: { ...facts, [flag]: true } }).exec), readOnly);
-    assert.deepEqual(
-      await findGitHubRepository(repository, cli({ body: { ...facts, [flag]: undefined } }).exec),
+    expect(await findGitHubRepository(repository, cli({ body: { ...facts, [flag]: true } }).exec)).toStrictEqual(
+      readOnly,
+    );
+    expect(await findGitHubRepository(repository, cli({ body: { ...facts, [flag]: undefined } }).exec)).toStrictEqual(
       failed,
     );
   }
@@ -133,12 +134,17 @@ test("archived and disabled repositories are read-only even with push permission
 
 test("empty repositories and read-only access give distinct refusals, even with a default branch name", async () => {
   const empty = { ok: false, code: "repository_empty" };
-  assert.deepEqual(await findGitHubRepository(repository, cli({ body: { ...facts, isEmpty: true } }).exec), empty);
+  expect<unknown>(
+    await findGitHubRepository(repository, cli({ body: { ...facts, isEmpty: true } }).exec),
+  ).toStrictEqual(empty);
   const limited: GhExec = async (command) =>
     (await cli().exec(command)).replace("Content-Type:", "X-OAuth-Scopes: read:org\r\nContent-Type:");
-  assert.deepEqual(await findGitHubRepository(repository, limited), { ok: false, code: "no_push_access" });
+  expect(await findGitHubRepository(repository, limited)).toStrictEqual({ ok: false, code: "no_push_access" });
   const body = { ...facts, viewerPermission: "READ" };
-  assert.deepEqual(await findGitHubRepository(repository, cli({ body }).exec), { ok: false, code: "no_push_access" });
+  expect(await findGitHubRepository(repository, cli({ body }).exec)).toStrictEqual({
+    ok: false,
+    code: "no_push_access",
+  });
 });
 
 test("only the requested repository is read and a missing repository is distinct from malformed replies", async () => {
@@ -152,38 +158,35 @@ test("only the requested repository is read and a missing repository is distinct
     "example/docs.git.git",
     "example-/docs",
   ])
-    assert.deepEqual(await findGitHubRepository(input, exec), missing);
-  assert.deepEqual(calls, []);
-  assert.deepEqual(
+    expect(await findGitHubRepository(input, exec)).toStrictEqual(missing);
+  expect(calls).toStrictEqual([]);
+  expect(
     await findGitHubRepository(repository, cli({ body: { ...facts, nameWithOwner: "other/docs" } }).exec),
-    missing,
-  );
+  ).toStrictEqual(missing);
   for (const change of [
     { nameWithOwner: "bad/name/extra" },
     { defaultBranchRef: { ...facts.defaultBranchRef, name: "bad..ref" } },
     { defaultBranchRef: { ...facts.defaultBranchRef, target: {} } },
     { viewerPermission: "false" },
   ])
-    assert.deepEqual(await findGitHubRepository(repository, cli({ body: { ...facts, ...change } }).exec), failed);
-  assert.deepEqual(await findGitHubRepository(repository, async () => "private"), failed);
+    expect(await findGitHubRepository(repository, cli({ body: { ...facts, ...change } }).exec)).toStrictEqual(failed);
+  expect(await findGitHubRepository(repository, async () => "private")).toStrictEqual(failed);
 });
 
-test("the gh subprocess distinguishes an HTTP 404 from incomplete output and a scope refusal", async (t) => {
+test("the gh subprocess distinguishes an HTTP 404 from incomplete output and a scope refusal", async () => {
   const folder = await mkdtemp(join(tmpdir(), "find-project-gh-"));
-  t.after(() => rm(folder, { recursive: true, force: true }));
+  onTestFinished(() => rm(folder, { recursive: true, force: true }));
   const stub = join(folder, "gh");
   const { execFile } = childProcess;
   let maxBuffer = 1024;
-  t.mock.method(
-    childProcess,
-    "execFile",
+  spyOn(childProcess, "execFile").mockImplementation(
     (
       file: string,
       args: readonly string[],
       options: ExecFileOptionsWithStringEncoding,
       callback: (error: ExecException | null, stdout: string, stderr: string) => void,
     ) => {
-      assert.equal(file, "gh");
+      if (file !== "gh") expect.unreachable();
       return execFile(stub, args, { ...options, env: {}, maxBuffer }, callback);
     },
   );
@@ -212,7 +215,7 @@ esac
 `,
       { mode: 0o700 },
     );
-    assert.deepEqual(await findGitHubRepository(repository), expected, output);
+    expect(await findGitHubRepository(repository), output).toStrictEqual(expected);
   }
 });
 
@@ -261,20 +264,20 @@ test("all pages are listed in GitHub's order, most recently used first, under on
     [node("example/middle", { visibility: "INTERNAL", viewerPermission: "MAINTAIN" })],
     [node("example/old")],
   ]);
-  assert.deepEqual(
-    await findGitHubRepositories(undefined, exec),
+  expect<unknown>(await findGitHubRepositories(undefined, exec)).toStrictEqual(
     found([choice("new", "public"), choice("middle", "internal"), choice("old")]),
   );
-  assert.equal(signals.size, 1);
-  assert.equal(calls.length, 5);
+  if (signals.size !== 1) expect.unreachable();
+  if (calls.length !== 5) expect.unreachable();
   const query = calls[2]?.find((arg) => arg.startsWith("query=")) ?? "";
-  assert.match(query, /affiliations: \[OWNER, COLLABORATOR, ORGANIZATION_MEMBER\]/);
-  assert.match(query, /ownerAffiliations: \[OWNER, COLLABORATOR, ORGANIZATION_MEMBER\]/);
-  assert.match(query, /orderBy: \{field: PUSHED_AT, direction: DESC\}/);
-  assert.deepEqual(
-    calls.slice(2).map((args) => args.find((arg) => arg.startsWith("after="))),
-    [undefined, "after=cursor-1", "after=cursor-2"],
-  );
+  expect(query).toMatch(/affiliations: \[OWNER, COLLABORATOR, ORGANIZATION_MEMBER\]/);
+  expect(query).toMatch(/ownerAffiliations: \[OWNER, COLLABORATOR, ORGANIZATION_MEMBER\]/);
+  expect(query).toMatch(/orderBy: \{field: PUSHED_AT, direction: DESC\}/);
+  expect(calls.slice(2).map((args) => args.find((arg) => arg.startsWith("after=")))).toStrictEqual([
+    undefined,
+    "after=cursor-1",
+    "after=cursor-2",
+  ]);
 });
 
 test("a checkout's own repository is the one choice, without a listing", async () => {
@@ -285,13 +288,11 @@ test("a checkout's own repository is the one choice, without a listing", async (
   ]) {
     for (const isEmpty of [false, true]) {
       const { calls, exec, signals } = listing([], { body: { ...facts, isEmpty } });
-      assert.deepEqual(
-        await findGitHubRepositories(origin, exec),
+      expect<unknown>(await findGitHubRepositories(origin, exec), origin).toStrictEqual(
         found([{ owner: "Example", name: "Docs", visibility: "private" }]),
-        origin,
       );
-      assert.equal(calls.length, 3);
-      assert.equal(signals.size, 1);
+      if (calls.length !== 3) expect.unreachable();
+      if (signals.size !== 1) expect.unreachable();
     }
   }
 });
@@ -301,13 +302,13 @@ test("a checkout without a writable GitHub repository gets the list instead", as
     const { exec, calls } = listing([[node("example/other")]], { body });
     const result = await findGitHubRepositories("git@github.com:example/docs.git", exec);
     // A null repository without GitHub's NOT_FOUND error is no readable answer.
-    assert.deepEqual(result, body === null ? failed : found([choice("other")]));
-    assert.equal(calls.length, body === null ? 3 : 4);
+    expect<unknown>(result).toStrictEqual(body === null ? failed : found([choice("other")]));
+    expect(calls.length).toBe(body === null ? 3 : 4);
   }
   for (const origin of ["git@other.example:example/docs.git", "https://other.example/example/docs", "example/docs"]) {
     const { exec, calls } = listing([[node("example/other")]]);
-    assert.deepEqual(await findGitHubRepositories(origin, exec), found([choice("other")]), origin);
-    assert.equal(calls.length, 3);
+    expect<unknown>(await findGitHubRepositories(origin, exec), origin).toStrictEqual(found([choice("other")]));
+    if (calls.length !== 3) expect.unreachable();
   }
 });
 
@@ -321,46 +322,44 @@ test("read-only, archived and disabled repositories and those beyond the token's
     node("example/private"),
     node("example/public", { visibility: "PUBLIC" }),
   ];
-  assert.deepEqual(
-    await findGitHubRepositories(undefined, listing([nodes]).exec),
+  expect<unknown>(await findGitHubRepositories(undefined, listing([nodes]).exec)).toStrictEqual(
     found([choice("private"), choice("public", "public")]),
   );
-  assert.deepEqual(
+  expect<unknown>(
     await findGitHubRepositories(undefined, listing([nodes], { scopes: "public_repo" }).exec),
-    found([choice("public", "public")]),
-  );
+  ).toStrictEqual(found([choice("public", "public")]));
 });
 
 test("the list is incomplete after five pages, or when it moved between two pages", async () => {
   const pages = [1, 2, 3, 4, 5, 6].map((number) => [node(`example/${number}`)]);
   const long = listing(pages, { endless: true });
-  assert.deepEqual(
-    await findGitHubRepositories(undefined, long.exec),
+  expect<unknown>(await findGitHubRepositories(undefined, long.exec)).toStrictEqual(
     found(
       ["1", "2", "3", "4", "5"].map((name) => choice(name)),
       false,
     ),
   );
-  assert.equal(long.calls.length, 7);
-  assert.deepEqual(
-    await findGitHubRepositories(undefined, listing(pages.slice(0, 5)).exec),
+  if (long.calls.length !== 7) expect.unreachable();
+  expect<unknown>(await findGitHubRepositories(undefined, listing(pages.slice(0, 5)).exec)).toStrictEqual(
     found(["1", "2", "3", "4", "5"].map((name) => choice(name))),
   );
   const moved = listing([[node("example/a")], [node("example/a"), node("example/b")]]);
-  assert.deepEqual(await findGitHubRepositories(undefined, moved.exec), found([choice("a"), choice("b")], false));
+  expect<unknown>(await findGitHubRepositories(undefined, moved.exec)).toStrictEqual(
+    found([choice("a"), choice("b")], false),
+  );
 });
 
 test("a missing login or an unreadable answer gives no list", async () => {
   for (const origin of [undefined, "git@github.com:example/docs.git"]) {
     const { exec, calls } = cli({ accounts: [] });
-    assert.deepEqual(await findGitHubRepositories(origin, exec), failed);
-    assert.equal(calls.length, 1);
+    expect(await findGitHubRepositories(origin, exec)).toStrictEqual(failed);
+    if (calls.length !== 1) expect.unreachable();
     const none: GhExec = async () => Promise.reject({ code: "ENOENT" });
-    assert.deepEqual(await findGitHubRepositories(origin, none), failed);
+    expect(await findGitHubRepositories(origin, none)).toStrictEqual(failed);
   }
   for (const bad of [null, {}, node("bad/name/extra"), node("example/a", { visibility: "SECRET" })]) {
     const { exec } = listing([[node("example/good")], [bad]]);
-    assert.deepEqual(await findGitHubRepositories(undefined, exec), failed, JSON.stringify(bad));
+    expect(await findGitHubRepositories(undefined, exec), JSON.stringify(bad)).toStrictEqual(failed);
   }
   const reply = (body: unknown): GhExec => {
     const { exec } = cli();
@@ -373,5 +372,5 @@ test("a missing login or an unreadable answer gives no list", async () => {
     { data: { viewer: { login: "Octo", repositories: { ...repositories, pageInfo: { hasNextPage: true } } } } },
     { data: { viewer: { login: "Octo" } } },
   ])
-    assert.deepEqual(await findGitHubRepositories(undefined, reply(body)), failed, JSON.stringify(body));
+    expect(await findGitHubRepositories(undefined, reply(body)), JSON.stringify(body)).toStrictEqual(failed);
 });

@@ -1,7 +1,6 @@
 // Black-box tests for the pure OAuth2 app-actor TokenState machine.
 
-import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, expect, test } from "bun:test";
 import {
   initialTokenState,
   TOKEN_REFRESH_LEAD_MS,
@@ -13,19 +12,19 @@ describe("TokenState machine", () => {
   // Why: first acquire from unauthenticated must start a single-flight token fetch with incremented generation.
   test("unauthenticated -> acquire starts fetch and concurrent acquire joins in-flight", () => {
     const start = initialTokenState();
-    assert.deepEqual(start, { kind: "unauthenticated", generation: 0 });
+    expect(start).toStrictEqual({ kind: "unauthenticated", generation: 0 });
 
     const r1 = transitionTokenState(start, { type: "acquire", nowMs: 1_000 });
-    assert.equal(r1.ok, true);
+    expect(r1.ok).toBe(true);
     if (!r1.ok) return;
-    assert.deepEqual(r1.state, { kind: "fetching", generation: 1 });
-    assert.deepEqual(r1.action, { kind: "start_fetch", generation: 1 });
+    expect(r1.state).toStrictEqual({ kind: "fetching", generation: 1 });
+    expect(r1.action).toStrictEqual({ kind: "start_fetch", generation: 1 });
 
     const r2 = transitionTokenState(r1.state, { type: "acquire", nowMs: 1_050 });
-    assert.equal(r2.ok, true);
+    expect(r2.ok).toBe(true);
     if (!r2.ok) return;
-    assert.deepEqual(r2.state, { kind: "fetching", generation: 1 });
-    assert.deepEqual(r2.action, { kind: "join_inflight" });
+    expect(r2.state).toStrictEqual({ kind: "fetching", generation: 1 });
+    expect(r2.action).toStrictEqual({ kind: "join_inflight" });
   });
 
   // Why: valid tokens are reused before the proactive refresh window and proactively re-minted inside it.
@@ -41,30 +40,30 @@ describe("TokenState machine", () => {
       type: "acquire",
       nowMs: 1_000_000 - TOKEN_REFRESH_LEAD_MS - 1,
     });
-    assert.equal(reuse.ok, true);
+    expect(reuse.ok).toBe(true);
     if (!reuse.ok) return;
-    assert.equal(reuse.state.kind, "valid");
-    assert.deepEqual(reuse.action, { kind: "reuse", accessToken: "tok-1", generation: 1 });
+    expect(reuse.state.kind).toBe("valid");
+    expect(reuse.action).toStrictEqual({ kind: "reuse", accessToken: "tok-1", generation: 1 });
 
     const refresh = transitionTokenState(valid, {
       type: "acquire",
       nowMs: 1_000_000 - TOKEN_REFRESH_LEAD_MS,
     });
-    assert.equal(refresh.ok, true);
+    expect(refresh.ok).toBe(true);
     if (!refresh.ok) return;
-    assert.deepEqual(refresh.state, {
+    expect(refresh.state).toStrictEqual({
       kind: "refreshing",
       generation: 2,
     });
-    assert.deepEqual(refresh.action, { kind: "start_fetch", generation: 2 });
+    expect(refresh.action).toStrictEqual({ kind: "start_fetch", generation: 2 });
 
     const joined = transitionTokenState(refresh.state, {
       type: "acquire",
       nowMs: 1_000_000 - TOKEN_REFRESH_LEAD_MS + 10,
     });
-    assert.equal(joined.ok, true);
+    expect(joined.ok).toBe(true);
     if (!joined.ok) return;
-    assert.deepEqual(joined.action, { kind: "join_inflight" });
+    expect(joined.action).toStrictEqual({ kind: "join_inflight" });
   });
 
   // Why: generation-correlated 401 handling prevents thundering-herd re-mints and forbids mutation auto-replay.
@@ -83,10 +82,10 @@ describe("TokenState machine", () => {
       isMutation: false,
       alreadyRetried: false,
     });
-    assert.equal(readRetry.ok, true);
+    expect(readRetry.ok).toBe(true);
     if (!readRetry.ok) return;
-    assert.deepEqual(readRetry.state, valid);
-    assert.deepEqual(readRetry.action, {
+    expect(readRetry.state).toStrictEqual(valid);
+    expect(readRetry.action).toStrictEqual({
       kind: "retry_with_current",
       accessToken: "tok-3",
       generation: 3,
@@ -99,10 +98,10 @@ describe("TokenState machine", () => {
       isMutation: true,
       alreadyRetried: false,
     });
-    assert.equal(mutationNoReplay.ok, true);
+    expect(mutationNoReplay.ok).toBe(true);
     if (!mutationNoReplay.ok) return;
-    assert.deepEqual(mutationNoReplay.state, valid);
-    assert.equal(mutationNoReplay.action.kind, "return_unauthenticated");
+    expect(mutationNoReplay.state).toStrictEqual(valid);
+    expect(mutationNoReplay.action.kind).toBe("return_unauthenticated");
   });
 
   // Why: a matching-generation 401 refreshes once for reads, discards without replay for mutations, and stops retry loops.
@@ -121,13 +120,13 @@ describe("TokenState machine", () => {
       isMutation: false,
       alreadyRetried: false,
     });
-    assert.equal(firstRead.ok, true);
+    expect(firstRead.ok).toBe(true);
     if (!firstRead.ok) return;
-    assert.deepEqual(firstRead.state, {
+    expect(firstRead.state).toStrictEqual({
       kind: "refreshing",
       generation: 3,
     });
-    assert.deepEqual(firstRead.action, { kind: "start_fetch", generation: 3 });
+    expect(firstRead.action).toStrictEqual({ kind: "start_fetch", generation: 3 });
 
     const mutation = transitionTokenState(valid, {
       type: "unauthorized_401",
@@ -136,10 +135,10 @@ describe("TokenState machine", () => {
       isMutation: true,
       alreadyRetried: false,
     });
-    assert.equal(mutation.ok, true);
+    expect(mutation.ok).toBe(true);
     if (!mutation.ok) return;
-    assert.deepEqual(mutation.state, { kind: "unauthenticated", generation: 3 });
-    assert.equal(mutation.action.kind, "return_unauthenticated");
+    expect(mutation.state).toStrictEqual({ kind: "unauthenticated", generation: 3 });
+    expect(mutation.action.kind).toBe("return_unauthenticated");
 
     const secondRead = transitionTokenState(valid, {
       type: "unauthorized_401",
@@ -148,10 +147,10 @@ describe("TokenState machine", () => {
       isMutation: false,
       alreadyRetried: true,
     });
-    assert.equal(secondRead.ok, true);
+    expect(secondRead.ok).toBe(true);
     if (!secondRead.ok) return;
-    assert.equal(secondRead.state.kind, "auth_failed");
-    assert.equal(secondRead.action.kind, "return_unauthenticated");
+    expect(secondRead.state.kind).toBe("auth_failed");
+    expect(secondRead.action.kind).toBe("return_unauthenticated");
   });
 
   // Why: concurrent stale 401s arriving during an active refresh must join rather than trigger invalid_state.
@@ -168,10 +167,10 @@ describe("TokenState machine", () => {
       isMutation: false,
       alreadyRetried: false,
     });
-    assert.equal(readJoin.ok, true);
+    expect(readJoin.ok).toBe(true);
     if (!readJoin.ok) return;
-    assert.deepEqual(readJoin.state, refreshing);
-    assert.deepEqual(readJoin.action, { kind: "retry_after_inflight" });
+    expect(readJoin.state).toStrictEqual(refreshing);
+    expect(readJoin.action).toStrictEqual({ kind: "retry_after_inflight" });
 
     const mutationJoin = transitionTokenState(refreshing, {
       type: "unauthorized_401",
@@ -180,9 +179,9 @@ describe("TokenState machine", () => {
       isMutation: true,
       alreadyRetried: false,
     });
-    assert.equal(mutationJoin.ok, true);
+    expect(mutationJoin.ok).toBe(true);
     if (!mutationJoin.ok) return;
-    assert.equal(mutationJoin.action.kind, "return_unauthenticated");
+    expect(mutationJoin.action.kind).toBe("return_unauthenticated");
 
     const unauth: TokenState = { kind: "unauthenticated", generation: 4 };
     const staleInUnauth = transitionTokenState(unauth, {
@@ -192,10 +191,10 @@ describe("TokenState machine", () => {
       isMutation: false,
       alreadyRetried: false,
     });
-    assert.equal(staleInUnauth.ok, true);
+    expect(staleInUnauth.ok).toBe(true);
     if (!staleInUnauth.ok) return;
-    assert.deepEqual(staleInUnauth.state, { kind: "fetching", generation: 5 });
-    assert.deepEqual(staleInUnauth.action, { kind: "start_fetch", generation: 5 });
+    expect(staleInUnauth.state).toStrictEqual({ kind: "fetching", generation: 5 });
+    expect(staleInUnauth.action).toStrictEqual({ kind: "start_fetch", generation: 5 });
   });
 
   // Why: empty, short, header-unsafe, or already-expired tokens must fail closed into auth_failed.
@@ -209,10 +208,10 @@ describe("TokenState machine", () => {
         expiresAtMs: 100_000,
         nowMs: 1_000,
       });
-      assert.equal(bad.ok, true);
+      expect(bad.ok).toBe(true);
       if (!bad.ok) return;
-      assert.equal(bad.state.kind, "auth_failed", `expected auth_failed for ${JSON.stringify(badToken)}`);
-      assert.equal(bad.action.kind, "fail_waiters");
+      expect(bad.state.kind, `expected auth_failed for ${JSON.stringify(badToken)}`).toBe("auth_failed");
+      expect(bad.action.kind).toBe("fail_waiters");
     }
 
     const expired = transitionTokenState(fetching, {
@@ -221,10 +220,10 @@ describe("TokenState machine", () => {
       expiresAtMs: 1_000,
       nowMs: 1_000,
     });
-    assert.equal(expired.ok, true);
+    expect(expired.ok).toBe(true);
     if (!expired.ok) return;
-    assert.equal(expired.state.kind, "auth_failed");
-    assert.equal(expired.action.kind, "fail_waiters");
+    expect(expired.state.kind).toBe("auth_failed");
+    expect(expired.action.kind).toBe("fail_waiters");
 
     const ok = transitionTokenState(fetching, {
       type: "token_received",
@@ -232,15 +231,15 @@ describe("TokenState machine", () => {
       expiresAtMs: 100_000,
       nowMs: 1_000,
     });
-    assert.equal(ok.ok, true);
+    expect(ok.ok).toBe(true);
     if (!ok.ok) return;
-    assert.deepEqual(ok.state, {
+    expect(ok.state).toStrictEqual({
       kind: "valid",
       generation: 1,
       accessToken: "linear-token-valid-16",
       expiresAtMs: 100_000,
     });
-    assert.deepEqual(ok.action, { kind: "resolved", accessToken: "linear-token-valid-16", generation: 1 });
+    expect(ok.action).toStrictEqual({ kind: "resolved", accessToken: "linear-token-valid-16", generation: 1 });
   });
 
   // Why: failed token fetches must back off and fast-fail acquire calls until retryAfterMs elapses.
@@ -253,23 +252,23 @@ describe("TokenState machine", () => {
       nowMs: 10_000,
       retryable: true,
     });
-    assert.equal(retryableFail.ok, true);
+    expect(retryableFail.ok).toBe(true);
     if (!retryableFail.ok) return;
-    assert.equal(retryableFail.state.kind, "auth_failed");
-    assert.equal(retryableFail.action.kind, "fail_waiters");
+    expect(retryableFail.state.kind).toBe("auth_failed");
+    expect(retryableFail.action.kind).toBe("fail_waiters");
     if (retryableFail.action.kind === "fail_waiters") {
-      assert.equal(retryableFail.action.errorKind, "unavailable");
+      expect(retryableFail.action.errorKind).toBe("unavailable");
     }
 
     const fastFail = transitionTokenState(retryableFail.state, {
       type: "acquire",
       nowMs: 10_500,
     });
-    assert.equal(fastFail.ok, true);
+    expect(fastFail.ok).toBe(true);
     if (!fastFail.ok) return;
-    assert.equal(fastFail.action.kind, "fast_fail");
+    expect(fastFail.action.kind).toBe("fast_fail");
     if (fastFail.action.kind === "fast_fail") {
-      assert.equal(fastFail.action.errorKind, "unavailable");
+      expect(fastFail.action.errorKind).toBe("unavailable");
     }
 
     const stale401DuringCooldown = transitionTokenState(retryableFail.state, {
@@ -279,11 +278,11 @@ describe("TokenState machine", () => {
       isMutation: false,
       alreadyRetried: false,
     });
-    assert.equal(stale401DuringCooldown.ok, true);
+    expect(stale401DuringCooldown.ok).toBe(true);
     if (!stale401DuringCooldown.ok) return;
-    assert.equal(stale401DuringCooldown.action.kind, "fast_fail");
+    expect(stale401DuringCooldown.action.kind).toBe("fast_fail");
     if (stale401DuringCooldown.action.kind === "fast_fail") {
-      assert.equal(stale401DuringCooldown.action.errorKind, "unavailable");
+      expect(stale401DuringCooldown.action.errorKind).toBe("unavailable");
     }
 
     const retryAfter = retryableFail.state.kind === "auth_failed" ? retryableFail.state.retryAfterMs : 0;
@@ -291,10 +290,10 @@ describe("TokenState machine", () => {
       type: "acquire",
       nowMs: retryAfter,
     });
-    assert.equal(retry.ok, true);
+    expect(retry.ok).toBe(true);
     if (!retry.ok) return;
-    assert.deepEqual(retry.state, { kind: "fetching", generation: 2, previousFailures: 1 });
-    assert.deepEqual(retry.action, { kind: "start_fetch", generation: 2 });
+    expect(retry.state).toStrictEqual({ kind: "fetching", generation: 2, previousFailures: 1 });
+    expect(retry.action).toStrictEqual({ kind: "start_fetch", generation: 2 });
 
     const nonRetryableFail = transitionTokenState(retry.state, {
       type: "fetch_failed",
@@ -302,14 +301,14 @@ describe("TokenState machine", () => {
       nowMs: 20_000,
       retryable: false,
     });
-    assert.equal(nonRetryableFail.ok, true);
+    expect(nonRetryableFail.ok).toBe(true);
     if (!nonRetryableFail.ok) return;
-    assert.equal(nonRetryableFail.state.kind, "auth_failed");
+    expect(nonRetryableFail.state.kind).toBe("auth_failed");
     if (nonRetryableFail.state.kind === "auth_failed") {
-      assert.equal(nonRetryableFail.state.retryAfterMs, 50_000);
+      expect(nonRetryableFail.state.retryAfterMs).toBe(50_000);
     }
     if (nonRetryableFail.action.kind === "fail_waiters") {
-      assert.equal(nonRetryableFail.action.errorKind, "unauthenticated");
+      expect(nonRetryableFail.action.errorKind).toBe("unauthenticated");
     }
 
     // Explicit Retry-After deadline extends cooldown beyond default retryable backoff.
@@ -320,9 +319,9 @@ describe("TokenState machine", () => {
       retryable: true,
       retryAfterAtMs: 70_000,
     });
-    assert.equal(withRetryAfter.ok, true);
+    expect(withRetryAfter.ok).toBe(true);
     if (withRetryAfter.ok && withRetryAfter.state.kind === "auth_failed") {
-      assert.equal(withRetryAfter.state.retryAfterMs, 70_000);
+      expect(withRetryAfter.state.retryAfterMs).toBe(70_000);
     }
   });
 
@@ -335,7 +334,7 @@ describe("TokenState machine", () => {
       expiresAtMs: 50_000,
       nowMs: 1_000,
     });
-    assert.deepEqual(res, {
+    expect(res).toStrictEqual({
       ok: false,
       kind: "invalid_state",
       from: "unauthenticated",

@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import { expect } from "bun:test";
 import {
   type AcceptedRevision,
   type BaseJoin,
@@ -26,7 +26,7 @@ export const merged = "3".repeat(40);
 const checkedAt = "2026-12-22T10:00:00.000Z";
 const labels = { untrusted: true, sensitive: false, uSources: ["text"], sSources: [] };
 const request = { projectId: "project", itemId: "item", traversalId: "traversal", stageId: "ship", requestId: "req" };
-assert.ok(validateStageRequest(request));
+if (!validateStageRequest(request)) expect.unreachable();
 export const stage: StageRequest = request;
 
 function destination(targetRef: string): ShipSource["destinations"]["push"] {
@@ -104,7 +104,7 @@ export class Store implements ShipStore {
     },
     firstParent: async () => this.firstParent,
     includesCommit: async (_repo: ShipSource["repo"], branch: string, before: string, after: string) => {
-      assert.deepEqual([branch, before, after], ["main", base, merged]);
+      expect([branch, before, after]).toStrictEqual(["main", base, merged]);
       return this.includesBase;
     },
     mergeRule: async () => this.queueRule ?? { ok: true, value: { requiresMergeQueue: false } },
@@ -132,7 +132,7 @@ export class Store implements ShipStore {
   }
   async recordAssessment(record: AssessmentRecord) {
     const id = record.assessment.assessmentId;
-    if (this.records.has(id)) assert.deepEqual(this.records.get(id), record);
+    if (this.records.has(id)) expect(this.records.get(id)).toStrictEqual(record);
     this.records.set(id, structuredClone(record));
   }
   async readRepair() {
@@ -156,7 +156,7 @@ export class Store implements ShipStore {
 
 export async function fixture(overrides: Partial<ShipSource> = {}) {
   const store = new Store();
-  assert.ok(store.source);
+  if (!store.source) expect.unreachable();
   const source = { ...store.source, ...overrides };
   store.source = source;
   const { expectedOldRevision, openPr, baseRevision } = source;
@@ -164,7 +164,7 @@ export async function fixture(overrides: Partial<ShipSource> = {}) {
   const { proposal, mergeStepId } = await store.run["gate.planShip.v1"](stage);
   const { scope, operationKey } = proposal;
   const input: GateAssessmentInput = { scope: { ...scope }, operationKey, gateKind: "ship" };
-  assert.ok(store.source);
+  if (!store.source) expect.unreachable();
   const diffDigest = digest("diff");
   const snapshot: ShipSnapshot = {
     source: store.source,
@@ -258,10 +258,10 @@ export async function fixture(overrides: Partial<ShipSource> = {}) {
 export async function completed(overrides: Partial<ShipSource> = {}) {
   const { store, assess, proposal, mergeStepId } = await fixture(overrides);
   const verdict = await assess();
-  assert.equal(verdict.variant, "owner_required");
+  if (verdict.variant !== "owner_required") expect.unreachable();
   const { approvalScope } = verdict;
   const record = store.records.get(verdict.assessmentRef);
-  assert.ok(record?.bundle && store.source);
+  if (!(record?.bundle && store.source)) expect.unreachable();
   const { approvalId } = approvalScope;
   const merge: MergeSnapshot & { completion: NonNullable<MergeSnapshot["completion"]> } = {
     proposal,

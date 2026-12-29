@@ -1,11 +1,10 @@
 // Creating the tickets of a checked list: once for each key, also after a stop, a lost answer or a person's change.
 
-import assert from "node:assert/strict";
+import { afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, test } from "node:test";
 import type { RenderedCreateIssueFields, WorkSource } from "@acharapakha/factory-ports/work-source";
 import { type CreateTicketsResult, createTickets, linearAgentWorkSource, readTicketList } from "../src/index.ts";
 import { agentOptions, FakeLinear, TEAM } from "./fake-agent.ts";
@@ -33,11 +32,11 @@ const list = readTicketList(
     "```",
   ].join("\n"),
 );
-assert.ok(list.ok, JSON.stringify(list));
+if (!list.ok) expect.unreachable(JSON.stringify(list));
 const { tickets } = list;
 
 const root = mkdtempSync(join(tmpdir(), "create-tickets-"));
-after(() => rmSync(root, { recursive: true, force: true }));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 function open() {
   const fake = new FakeLinear();
@@ -52,15 +51,15 @@ function open() {
     const issue = [...fake.issues.values()].find(({ description }) =>
       description.includes(`factory:key=${PREFIX}${key} `),
     );
-    assert.ok(issue !== undefined, `no ticket for ${key}`);
+    if (!(issue !== undefined)) expect.unreachable(`no ticket for ${key}`);
     return issue;
   };
   return { fake, source, journalFile, run, journal, issueOf };
 }
 const digests = (keys: readonly string[]) => Object.fromEntries(keys.map((key) => [key, "digest"]));
 function stopped(result: CreateTicketsResult) {
-  assert.ok(!result.ok, JSON.stringify(result));
-  assert.doesNotMatch(result.reason, /\n/);
+  if (result.ok) expect.unreachable(JSON.stringify(result));
+  expect(result.reason).not.toMatch(/\n/);
   return result;
 }
 
@@ -68,24 +67,23 @@ function stopped(result: CreateTicketsResult) {
 test("three tickets go to the backlog, and a second run writes nothing and returns the same", async () => {
   const { fake, run, journal, issueOf } = open();
   const first = await run();
-  assert.ok(first.ok, JSON.stringify(first));
-  assert.equal(fake.issues.size, 3);
-  assert.equal(fake.mutations, 3);
-  assert.deepEqual(
-    first.created,
+  if (!first.ok) expect.unreachable(JSON.stringify(first));
+  if (fake.issues.size !== 3) expect.unreachable();
+  if (fake.mutations !== 3) expect.unreachable();
+  expect(first.created).toStrictEqual(
     KEYS.map((key) => ({ key, issueId: issueOf(key).id, identifier: issueOf(key).identifier, differs: [] })),
   );
-  assert.ok([...fake.issues.values()].every(({ stateId }) => stateId === BACKLOG));
+  if (![...fake.issues.values()].every(({ stateId }) => stateId === BACKLOG)) expect.unreachable();
   const written = {
     planId: PLAN,
     tickets: Object.fromEntries(KEYS.map((key) => [key, issueOf(key).id])),
     texts: digests(KEYS),
   };
-  assert.deepEqual(journal(), written);
+  expect(journal()).toStrictEqual(written);
 
-  assert.deepEqual(await run(), first);
-  assert.equal(fake.mutations, 3);
-  assert.deepEqual(journal(), written);
+  expect(await run()).toStrictEqual(first);
+  if (fake.mutations !== 3) expect.unreachable();
+  expect(journal()).toStrictEqual(written);
 });
 
 // Why: a program can end between Linear's write and the journal's, which then only says "intended".
@@ -98,17 +96,14 @@ test("after a stop right behind the first write, the next run ends with one tick
       throw new Error("stopped");
     },
   };
-  await assert.rejects(run({ source: stopping }), /stopped/);
-  assert.deepEqual(journal(), { planId: PLAN, tickets: { read: "intended" }, texts: {} });
+  await expect(run({ source: stopping })).rejects.toThrow(/stopped/);
+  expect(journal()).toStrictEqual({ planId: PLAN, tickets: { read: "intended" }, texts: {} });
 
   const next = await run();
-  assert.ok(next.ok, JSON.stringify(next));
-  assert.deepEqual(
-    next.created.map(({ key }) => key),
-    KEYS,
-  );
-  assert.equal(fake.issues.size, 3);
-  assert.equal(fake.mutations, 3);
+  if (!next.ok) expect.unreachable(JSON.stringify(next));
+  expect(next.created.map(({ key }) => key)).toStrictEqual(KEYS);
+  if (fake.issues.size !== 3) expect.unreachable();
+  if (fake.mutations !== 3) expect.unreachable();
 });
 
 // Why: an unclear write may have reached Linear, so neither this run nor the next may send it again.
@@ -126,15 +121,15 @@ test("a lost answer ends the run with a reason, and the next run creates no seco
     },
   };
   const lost = stopped(await run({ source: lagging }));
-  assert.equal(lost.key, "read");
-  assert.match(lost.reason, /ambiguous_uncertain/);
-  assert.equal(fake.mutations, 1);
+  if (lost.key !== "read") expect.unreachable();
+  expect(lost.reason).toMatch(/ambiguous_uncertain/);
+  if (fake.mutations !== 1) expect.unreachable();
 
   fake.fault = null;
   const next = await run();
-  assert.ok(next.ok, JSON.stringify(next));
-  assert.equal(fake.issues.size, 3);
-  assert.equal(fake.mutations, 3);
+  if (!next.ok) expect.unreachable(JSON.stringify(next));
+  if (fake.issues.size !== 3) expect.unreachable();
+  expect<unknown>(fake.mutations).toBe(3);
 });
 
 /** Creates each ticket, then answers for the one of `write` as the connector does when it can't confirm the text. */
@@ -159,9 +154,8 @@ test("a ticket that Linear rewrote counts as created, is named in differs, and t
     issue.description = `A rewritten text\n\n${issue.description}`;
   });
   const first = await run({ source: rewriting });
-  assert.ok(first.ok, JSON.stringify(first));
-  assert.deepEqual(
-    first.created,
+  if (!first.ok) expect.unreachable(JSON.stringify(first));
+  expect(first.created).toStrictEqual(
     KEYS.map((key) => ({
       key,
       issueId: issueOf(key).id,
@@ -169,18 +163,18 @@ test("a ticket that Linear rewrote counts as created, is named in differs, and t
       differs: key === "write" ? ["description"] : [],
     })),
   );
-  assert.equal(fake.issues.size, 3);
-  assert.equal(fake.mutations, 3);
+  if (fake.issues.size !== 3) expect.unreachable();
+  if (fake.mutations !== 3) expect.unreachable();
   const written = {
     planId: PLAN,
     tickets: Object.fromEntries(KEYS.map((key) => [key, issueOf(key).id])),
     texts: digests(KEYS),
   };
-  assert.deepEqual(journal(), written);
+  expect(journal()).toStrictEqual(written);
 
-  assert.deepEqual(await run({ source: rewriting }), first);
-  assert.equal(fake.mutations, 3);
-  assert.deepEqual(journal(), written);
+  expect(await run({ source: rewriting })).toStrictEqual(first);
+  if (fake.mutations !== 3) expect.unreachable();
+  expect(journal()).toStrictEqual(written);
 });
 
 // Why: only exactly one ticket with the marker shows what the write did; anything else needs a person.
@@ -194,18 +188,14 @@ test("an unclear answer stops the run when the second look finds none, two or ca
       else fake.fault = "unavailable";
     });
     const result = stopped(await run({ source: unclear }));
-    assert.equal(result.key, "write", second);
-    assert.equal(
-      result.reason,
+    expect(result.key, second).toBe("write");
+    expect(result.reason).toBe(
       "look for the ticket of write in Linear and run again; if there is none, add write to retry " +
         "(ambiguous_uncertain: other text)",
     );
-    assert.deepEqual(
-      result.created.map(({ key }) => key),
-      ["read"],
-    );
-    assert.equal(fake.mutations, 2, second);
-    assert.deepEqual(journal(), {
+    expect(result.created.map(({ key }) => key)).toStrictEqual(["read"]);
+    expect(fake.mutations, second).toBe(2);
+    expect(journal()).toStrictEqual({
       planId: PLAN,
       tickets: { read: issueOf("read").id, write: "intended" },
       texts: digests(["read"]),
@@ -216,7 +206,7 @@ test("an unclear answer stops the run when the second look finds none, two or ca
 // Why: a person's changes are theirs, and the factory only says that the ticket is not as planned.
 test("a ticket that a person edited and archived is kept and named in differs", async () => {
   const { fake, run, issueOf } = open();
-  assert.ok((await run()).ok);
+  if (!(await run()).ok) expect.unreachable();
   const issue = issueOf("write");
   issue.title = "A person's title";
   issue.description = `A person's text\n\n${issue.description}`;
@@ -225,35 +215,29 @@ test("a ticket that a person edited and archived is kept and named in differs", 
   const before = { ...issue };
 
   const next = await run();
-  assert.ok(next.ok, JSON.stringify(next));
-  assert.deepEqual(
-    next.created.map(({ differs }) => differs),
-    [[], ["title", "description"], []],
-  );
-  assert.deepEqual(issue, before);
-  assert.equal(fake.mutations, 3);
+  if (!next.ok) expect.unreachable(JSON.stringify(next));
+  expect(next.created.map(({ differs }) => differs)).toStrictEqual([[], ["title", "description"], []]);
+  expect(issue).toStrictEqual(before);
+  if (fake.mutations !== 3) expect.unreachable();
 });
 
 // Why: Linear's search can lag behind a write, so a ticket that it does not show may still exist.
 test("a journal entry without a found ticket stops the run without a write until its key is in retry", async () => {
   const { fake, run, issueOf } = open();
-  assert.ok((await run()).ok);
+  if (!(await run()).ok) expect.unreachable();
   fake.issues.delete(issueOf("write").id);
   fake.issues.delete(issueOf("show").id);
 
   const halted = stopped(await run());
-  assert.equal(halted.key, "write");
-  assert.match(halted.reason, /write in retry/);
-  assert.deepEqual(
-    halted.created.map(({ key }) => key),
-    ["read"],
-  );
-  assert.equal(stopped(await run({ retry: ["write"] })).key, "show");
-  assert.equal(fake.mutations, 3);
+  if (halted.key !== "write") expect.unreachable();
+  expect(halted.reason).toMatch(/write in retry/);
+  expect(halted.created.map(({ key }) => key)).toStrictEqual(["read"]);
+  if (stopped(await run({ retry: ["write"] })).key !== "show") expect.unreachable();
+  if (fake.mutations !== 3) expect.unreachable();
 
-  assert.ok((await run({ retry: ["write", "show"] })).ok);
-  assert.equal(fake.issues.size, 3);
-  assert.equal(fake.mutations, 5);
+  if (!(await run({ retry: ["write", "show"] })).ok) expect.unreachable();
+  if (fake.issues.size !== 3) expect.unreachable();
+  expect<unknown>(fake.mutations).toBe(5);
 });
 
 // Why: without a journal that can be trusted, a run could repeat a write that the search does not show yet.
@@ -270,9 +254,9 @@ test("a broken journal or one of another plan stops the run without a write", as
   for (const content of broken) {
     const { fake, run, journalFile } = open();
     writeFileSync(journalFile, content);
-    assert.match(stopped(await run()).reason, /journal/);
-    assert.equal(fake.mutations, 0);
-    assert.equal(readFileSync(journalFile, "utf8"), content);
+    expect(stopped(await run()).reason).toMatch(/journal/);
+    if (fake.mutations !== 0) expect.unreachable();
+    expect(readFileSync(journalFile, "utf8")).toBe(content);
   }
 });
 
@@ -283,18 +267,18 @@ test("a team without a backlog state stops the run without a write", async () =>
     TEAM,
     (fake.states.get(TEAM) ?? []).filter(({ stateType }) => stateType !== "backlog"),
   );
-  assert.match(stopped(await run()).reason, /backlog/);
-  assert.equal(fake.mutations, 0);
+  expect(stopped(await run()).reason).toMatch(/backlog/);
+  if (fake.mutations !== 0) expect.unreachable();
 });
 
 // Why: with two tickets for one key, the factory cannot know which of them a person means to keep.
 test("two tickets with one key stop the run", async () => {
   const { fake, run, issueOf } = open();
-  assert.ok((await run()).ok);
+  if (!(await run()).ok) expect.unreachable();
   const { title, description } = issueOf("show");
   fake.addIssue({ teamId: TEAM, title, description });
-  assert.equal(stopped(await run()).key, "show");
-  assert.equal(fake.mutations, 3);
+  if (stopped(await run()).key !== "show") expect.unreachable();
+  if (fake.mutations !== 3) expect.unreachable();
 });
 
 // Why: a ticket on a later page of the list would else be created again.
@@ -302,8 +286,8 @@ test("every page of the list is read", async () => {
   const { fake, source, run } = open();
   const first = await run();
   const paged: WorkSource = { ...source, listIssues: (query) => source.listIssues({ ...query, limit: 1 }) };
-  assert.deepEqual(await run({ source: paged }), first);
-  assert.equal(fake.mutations, 3);
+  expect(await run({ source: paged })).toStrictEqual(first);
+  if (fake.mutations !== 3) expect.unreachable();
 });
 
 // Why: after a refused write the next tickets may be refused too, or be built before what they wait for.
@@ -318,10 +302,7 @@ test("a refused write ends the run, and the project is part of what is written",
     },
   };
   const result = stopped(await run({ source: refusing, projectId: "project-1" }));
-  assert.equal(result.key, "read");
-  assert.match(result.reason, /forbidden: no/);
-  assert.deepEqual(
-    sent.map(({ projectId, stateId }) => [projectId, stateId]),
-    [["project-1", BACKLOG]],
-  );
+  if (result.key !== "read") expect.unreachable();
+  expect(result.reason).toMatch(/forbidden: no/);
+  expect(sent.map(({ projectId, stateId }) => [projectId, stateId])).toStrictEqual([["project-1", BACKLOG]]);
 });

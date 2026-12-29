@@ -1,13 +1,12 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 
-function installation(t: TestContext) {
+function installation() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-installed-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const local = join(root, "checkout", "deploy", "local");
   const cli = join(root, "checkout", "apps", "cli", "src");
   const cwd = join(root, "user project");
@@ -45,47 +44,47 @@ if (args[0] === "--help") {
   };
 }
 
-test("the installed link keeps the caller's folder, arguments, streams and exit code", (t) => {
-  const { cwd, run } = installation(t);
+test("the installed link keeps the caller's folder, arguments, streams and exit code", () => {
+  const { cwd, run } = installation();
   const args = ["up", "two words", "", "--literal=$(false)"];
   const result = run(...args);
-  assert.ifError(result.error);
-  assert.equal(result.status, 23);
-  assert.equal(result.stderr, "stand-in stderr\n");
-  assert.deepEqual(JSON.parse(result.stdout), { program: "launcher", cwd, args, input: "piped input\n" });
+  expect(result.error).toBeFalsy();
+  expect(result.status).toBe(23);
+  expect(result.stderr).toBe("stand-in stderr\n");
+  expect(JSON.parse(result.stdout)).toStrictEqual({ program: "launcher", cwd, args, input: "piped input\n" });
 });
 
-test("launcher commands go to the launcher and other arguments go to the terminal", (t) => {
-  const { run } = installation(t);
+test("launcher commands go to the launcher and other arguments go to the terminal", () => {
+  const { run } = installation();
   for (const command of ["up", "resume", "recovery", "secrets", "board", "connector", "project", "own"]) {
-    assert.equal(JSON.parse(run(command).stdout).program, "launcher", command);
+    expect(JSON.parse(run(command).stdout).program, command).toBe("launcher");
   }
   for (const args of [
     ["other-command", "--json"],
     ["--project", "project-id", "resume", "item"],
   ]) {
     const result = JSON.parse(run(...args).stdout);
-    assert.equal(result.program, "terminal");
-    assert.deepEqual(result.args, args);
+    expect(result.program).toBe("terminal");
+    expect(result.args).toStrictEqual(args);
   }
 });
 
-test("the installed link preserves signal termination", (t) => {
-  const { run } = installation(t);
+test("the installed link preserves signal termination", () => {
+  const { run } = installation();
   const result = run("signal-test");
-  assert.ifError(result.error);
-  assert.equal(result.signal, "SIGTERM");
+  expect(result.error).toBeFalsy();
+  expect(result.signal).toBe("SIGTERM");
 });
 
-test("bare invocation and help show both command sets", (t) => {
-  const { run } = installation(t);
+test("bare invocation and help show both command sets", () => {
+  const { run } = installation();
   for (const args of [[], ["help"]]) {
     const result = run(...args);
-    assert.ifError(result.error);
-    assert.equal(result.status, 0, result.stderr);
+    expect(result.error).toBeFalsy();
+    expect(result.status, result.stderr).toBe(0);
     for (const command of ["up", "resume", "recovery", "secrets", "board", "connector", "project", "own"]) {
-      assert.match(result.stdout, new RegExp(`\\b${command}\\b`));
+      expect(result.stdout).toMatch(new RegExp(`\\b${command}\\b`));
     }
-    assert.match(result.stdout, /Terminal commands: status, queue/);
+    expect(result.stdout).toMatch(/Terminal commands: status, queue/);
   }
 });

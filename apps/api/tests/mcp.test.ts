@@ -1,11 +1,10 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
 
 function start(env: NodeJS.ProcessEnv) {
@@ -20,17 +19,17 @@ function start(env: NodeJS.ProcessEnv) {
 
 // Why: agents must not lose their tools in silence because one setting was forgotten, nor the runner its answers or the
 // owner the items. A process that stays up without them would look healthy.
-test("the service stops and names the setting its tool server or its runner address lacks", (t) => {
+test("the service stops and names the setting its tool server or its runner address lacks", () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-mcp-")));
-  t.after(() => rmSync(root, { recursive: true }));
+  onTestFinished(() => rmSync(root, { recursive: true }));
   mkdirSync(join(root, "postgres"), { mode: 0o700 });
   writeFileSync(join(root, "postgres/factory_app"), "password", { mode: 0o600 });
   const project = "11111111-aaaa-4111-8111-111111111111";
   const database = { PGHOST: "x", FACTORY_SECRETS_ROOT: root, FACTORY_LOGIN_ROOT: root };
   for (const raw of ["", "bad", [project, project].join(",")]) {
     const [status, , error] = start({ ...database, FACTORY_ARCHIVED_PROJECTS: raw });
-    assert.equal(status, 1);
-    assert.match(String(error), /^API stopped. FACTORY_ARCHIVED_PROJECTS /);
+    if (status !== 1) expect.unreachable();
+    expect(String(error)).toMatch(/^API stopped. FACTORY_ARCHIVED_PROJECTS /);
   }
   const env = { FACTORY_MCP_PORT: "0", FACTORY_INSTANCE_ID: "local", FACTORY_SECRETS_ROOT: root };
   for (const [change, cause] of [
@@ -90,7 +89,7 @@ test("the service stops and names the setting its tool server or its runner addr
       "FACTORY_SECRETS_ROOT/runner/key is not available",
     ],
   ] as const)
-    assert.deepEqual(start({ ...env, ...change }), [1, "", `API stopped. ${cause}\n`]);
+    expect(start({ ...env, ...change })).toStrictEqual([1, "", `API stopped. ${cause}\n`]);
 });
 
 // Invalid settings would leave a listening API that can never admit a start.
@@ -98,22 +97,22 @@ test("the API refuses empty projects and incomplete or invalid readiness setting
   const boot = { FACTORY_BOOT_ID: "11111111-aaaa-4111-8111-111111111111" };
   const file = { FACTORY_READINESS_FILE: "/ready" };
   const env = { PGHOST: "x", FACTORY_SECRETS_ROOT: "/missing" };
-  assert.deepEqual(start({ ...env, FACTORY_PROJECTS: "" }), [
+  expect(start({ ...env, FACTORY_PROJECTS: "" })).toStrictEqual([
     1,
     "",
     "API stopped. FACTORY_PROJECTS must name at least one project\n",
   ]);
   for (const change of [boot, file, { ...boot, FACTORY_READINESS_FILE: "ready" }, { ...file, FACTORY_BOOT_ID: "x" }]) {
     const [status, out, said] = start({ ...env, ...change });
-    assert.deepEqual([status, out], [1, ""]);
-    assert.match(String(said), /FACTORY_BOOT_ID.*UUID.*FACTORY_READINESS_FILE.*absolute/);
+    expect([status, out]).toStrictEqual([1, ""]);
+    expect(String(said)).toMatch(/FACTORY_BOOT_ID.*UUID.*FACTORY_READINESS_FILE.*absolute/);
   }
 });
 
 // Why: a value too short to match would otherwise refuse every command and tool call.
-test("startup names unusable scan settings without printing their values", (t) => {
+test("startup names unusable scan settings without printing their values", () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-scan-")));
-  t.after(() => rmSync(root, { recursive: true }));
+  onTestFinished(() => rmSync(root, { recursive: true }));
   for (const name of ["runner", "postgres", "logins"]) mkdirSync(join(root, name), { mode: 0o700 });
   writeFileSync(join(root, "postgres/factory_app"), "password", { mode: 0o600 });
   const scanner = execFileSync(process.execPath, ["../../packages/platform/scan/scripts/fetch-gitleaks.ts"], {
@@ -137,8 +136,8 @@ test("startup names unusable scan settings without printing their values", (t) =
   };
   for (const mode of [env, { ...env, ...items }]) {
     const [status, out, said] = start(mode);
-    assert.deepEqual([status, out], [1, ""]);
-    assert.match(String(said), /runner\/key is not available/);
+    expect([status, out]).toStrictEqual([1, ""]);
+    expect(String(said)).toMatch(/runner\/key is not available/);
   }
   writeFileSync(key, "synthetic-key", { mode: 0o600 });
   for (const [change, why] of [
@@ -147,29 +146,29 @@ test("startup names unusable scan settings without printing their values", (t) =
     [{ FACTORY_SECRETS_ROOT: "relative" }, /FACTORY_SECRETS_ROOT/],
   ] as const) {
     const [status, out, said] = start({ ...env, ...change });
-    assert.deepEqual([status, out], [1, ""]);
-    assert.match(String(said), why);
+    expect([status, out]).toStrictEqual([1, ""]);
+    expect(String(said)).toMatch(why);
   }
   writeFileSync(join(root, "postgres/factory_app"), "tiny");
-  assert.match(String(start(env)[2]), /postgres\/factory_app.*at least 8 bytes/);
+  expect(String(start(env)[2])).toMatch(/postgres\/factory_app.*at least 8 bytes/);
   writeFileSync(join(root, "postgres/factory_app"), "password");
   writeFileSync(key, "tiny");
-  assert.match(String(start(env)[2]), /runner\/key.*at least 8 bytes/);
+  expect(String(start(env)[2])).toMatch(/runner\/key.*at least 8 bytes/);
   writeFileSync(key, "synthetic-key");
   for (const [change, why] of [
     [{ FACTORY_SCANNER: undefined }, /FACTORY_SCANNER is not available/],
     [{ FACTORY_ACCOUNT_FILE: undefined }, /FACTORY_ACCOUNT_FILE/],
   ] as const) {
     const [status, out, said] = start({ ...env, ...items, ...change });
-    assert.deepEqual([status, out], [1, ""]);
-    assert.match(String(said), why);
+    expect([status, out]).toStrictEqual([1, ""]);
+    expect(String(said)).toMatch(why);
   }
 });
 
 // Why: one short address would cause every tool call to fail its exact scan, and an unknown one must not stop a start.
-test("the tool server starts without a usable account address", (t) => {
+test("the tool server starts without a usable account address", () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-accounts-")));
-  t.after(() => rmSync(root, { recursive: true }));
+  onTestFinished(() => rmSync(root, { recursive: true }));
   for (const name of ["runner", "postgres"]) mkdirSync(join(root, name), { mode: 0o700 });
   writeFileSync(join(root, "postgres/factory_app"), "password", { mode: 0o600 });
   const file = join(root, "runner/account");
@@ -185,39 +184,39 @@ test("the tool server starts without a usable account address", (t) => {
       encoding: "utf8",
     }).trim(),
   };
-  assert.match(String(start(env)[2]), /The database .*not ready/);
+  expect(String(start(env)[2])).toMatch(/The database .*not ready/);
   writeFileSync(file, "claude: one@example.invalid\ncodex: a@b.co", { mode: 0o600 });
   const [status, out, said] = start(env);
-  assert.deepEqual([status, out], [1, ""]);
-  assert.match(String(said), /The database .*not ready/);
-  assert.doesNotMatch(String(said), /@/);
+  expect([status, out]).toStrictEqual([1, ""]);
+  expect(String(said)).toMatch(/The database .*not ready/);
+  expect(String(said)).not.toMatch(/@/);
 });
 
 // Why: without its database the service would refuse the owner's every command, and nobody would know why.
-test("the service stops when the database it was given can't be used", (t) => {
-  assert.deepEqual(start({ PGHOST: "127.0.0.1", FACTORY_SECRETS_ROOT: "/missing" }), [
+test("the service stops when the database it was given can't be used", () => {
+  expect(start({ PGHOST: "127.0.0.1", FACTORY_SECRETS_ROOT: "/missing" })).toStrictEqual([
     1,
     "",
     "API stopped. The database credential is not available in FACTORY_SECRETS_ROOT/postgres/factory_app\n",
   ]);
   // With the credential there, the next thing that is missing is named.
   const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-mcp-")));
-  t.after(() => rmSync(root, { recursive: true }));
+  onTestFinished(() => rmSync(root, { recursive: true }));
   mkdirSync(join(root, "postgres"), { mode: 0o700 });
   writeFileSync(join(root, "postgres/factory_app"), "password", { mode: 0o600 });
   const [status, , said] = start({ PGHOST: "127.0.0.1", FACTORY_SECRETS_ROOT: root });
-  assert.deepEqual([status, said], [1, "API stopped. The logins in FACTORY_LOGIN_ROOT can't be read\n"]);
+  expect([status, said]).toStrictEqual([1, "API stopped. The logins in FACTORY_LOGIN_ROOT can't be read\n"]);
 });
 
 // Why: only this setting may switch the code off. A lost or damaged file must stop the start, never let a yes through, and
 // without a code nobody but programs of this machine may reach the service.
-test("the service stops unless the approval code is set up, or switched off on this machine's own address", (t) => {
+test("the service stops unless the approval code is set up, or switched off on this machine's own address", () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-code-")));
-  t.after(() => rmSync(root, { recursive: true }));
+  onTestFinished(() => rmSync(root, { recursive: true }));
   const refused = (env: NodeJS.ProcessEnv, cause: RegExp) => {
     const [status, out, said] = start({ FACTORY_SECRETS_ROOT: root, ...env });
-    assert.deepEqual([status, out], [1, ""]);
-    assert.match(String(said), cause);
+    expect([status, out]).toStrictEqual([1, ""]);
+    expect(String(said)).toMatch(cause);
   };
   const missing = /approval code is required.*stepup enroll.*approvalCode: false/;
   refused({ FACTORY_APPROVAL_CODE: "true" }, missing);
@@ -269,13 +268,13 @@ test("the service stops unless the approval code is set up, or switched off on t
 });
 
 // Why: a tool server left running behind a failed start would keep its database connections and answer agents.
-test("no tool server starts when the API port is taken", async (t) => {
+test("no tool server starts when the API port is taken", async () => {
   const other = createServer().listen(0, "127.0.0.1");
-  t.after(() => other.close());
+  onTestFinished(() => other.close());
   await once(other, "listening");
   const address = other.address();
-  assert.ok(address && typeof address === "object");
+  if (!(address && typeof address === "object")) expect.unreachable();
   // The broken tool server setting would be named if it had been reached.
   const env = { FACTORY_API_PORT: String(address.port), FACTORY_MCP_PORT: "port" };
-  assert.deepEqual(start(env), [1, "", `API stopped. Port ${address.port} is already in use.\n`]);
+  expect(start(env)).toStrictEqual([1, "", `API stopped. Port ${address.port} is already in use.\n`]);
 });

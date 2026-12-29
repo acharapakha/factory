@@ -1,9 +1,8 @@
 // Run with node --test scripts/session-host.live.ts after building sandbox-base:local.
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { test } from "node:test";
 import { dockerRuntime } from "../packages/connectors/container-docker/src/index.ts";
 import { daemon, removeLabelled, socketPath } from "../packages/connectors/container-docker/tests/docker.ts";
 import { claudeRuntime } from "../packages/connectors/runtime-claude/src/index.ts";
@@ -61,11 +60,11 @@ for (const [name, live, restart] of [
   ["Docker prepares the run again after a kill before the token", true, "before"],
 ] as const) {
   // Same program and network protocol on every path. Docker additionally proves that the pushed objects survive.
-  test(name, async (t) => {
+  test(name, async () => {
     const instanceId = `host-${crypto.randomUUID()}`;
     // First of the hooks, so that a folder that can't be deleted doesn't keep it from running.
-    if (live) t.after(() => removeLabelled(`factory.instance=${instanceId}`));
-    const f = fixtureHost(t);
+    if (live) onTestFinished(() => removeLabelled(`factory.instance=${instanceId}`));
+    const f = fixtureHost();
     let runtime: ReturnType<typeof claudeRuntime> | undefined;
     f.options.createRuntime = (options) => {
       runtime = claudeRuntime({ ...options, program: fake(f.root, options.tools) });
@@ -98,7 +97,7 @@ for (const [name, live, restart] of [
       // A new runtime knows none of the containers of the one before, like a restarted worker.
       const open = () => {
         const made = dockerRuntime(options);
-        assert.ok(made.ok);
+        if (!made.ok) expect.unreachable();
         f.options.containers = made.value;
         return made.value;
       };
@@ -106,7 +105,7 @@ for (const [name, live, restart] of [
       const runtime = open();
       f.options.workspace = workspaceClone({ dataRoot });
       const image = await runtime.inspectImage(f.options.image);
-      assert.ok(image.ok && validateDigest(image.value.id));
+      if (!(image.ok && validateDigest(image.value.id))) expect.unreachable();
       f.launch.sandboxImageDigest = image.value.id;
       mkdirSync(f.workspace);
       const git = (...args: string[]) =>
@@ -129,17 +128,18 @@ for (const [name, live, restart] of [
     }
     async function nothingLeft() {
       const inventory = await f.options.containers.listManaged();
-      assert.ok(inventory.ok && !inventory.value.containers.length && !inventory.value.networks.length);
+      if (!(inventory.ok && !inventory.value.containers.length && !inventory.value.networks.length))
+        expect.unreachable();
     }
     const a = await f.open(false);
-    assert.ok(runtime);
+    if (!runtime) expect.unreachable();
     Object.assign(f.pins, await runtime.pins());
     if (restart === "before") {
       // The engine made the container, and the worker was killed before it heard of it.
       const { createSandbox } = f.options.containers;
       const killed = Promise.withResolvers<void>();
       f.options.containers.createSandbox = async (spec) => {
-        assert.ok((await createSandbox(spec)).ok);
+        if (!(await createSandbox(spec)).ok) expect.unreachable();
         killed.resolve();
         return new Promise(() => {});
       };
@@ -150,10 +150,10 @@ for (const [name, live, restart] of [
       await nothingLeft();
       await b.ready();
       const held = await f.options.containers.listManaged();
-      assert.ok(held.ok && held.value.containers.length === 1 && held.value.networks.length === 1);
-      assert.equal((await b.end()).disposition, "removed");
+      if (!(held.ok && held.value.containers.length === 1 && held.value.networks.length === 1)) expect.unreachable();
+      if ((await b.end()).disposition !== "removed") expect.unreachable();
       await nothingLeft();
-      assert.deepEqual(f.errors, []);
+      expect(f.errors).toStrictEqual([]);
       return;
     }
     try {
@@ -161,28 +161,28 @@ for (const [name, live, restart] of [
       if (restart) {
         const { projectId, runId } = f.receipt;
         const folder = join(f.root, "data/projects", projectId, "runs", runId);
-        assert.ok(readdirSync(join(folder, "workspace")).includes(".git"));
+        if (!readdirSync(join(folder, "workspace")).includes(".git")) expect.unreachable();
         if (restart === "alone") {
           const { containers } = f.options;
           const held = await containers.listManaged();
-          assert.ok(held.ok);
+          if (!held.ok) expect.unreachable();
           const [[box], [network]] = [held.value.containers, held.value.networks];
-          assert.ok(box?.kind === "sandbox" && network);
+          if (!(box?.kind === "sandbox" && network)) expect.unreachable();
           const lock = "mkdir -p x/y && touch x/y/z && chmod 700 x/y x";
           const argv = ["sh", "-ec", `(cd /workspace && ${lock}); cd ~ && ${lock}`];
           const made = await containers.exec(box.id, { kind: "sandbox", ...scope }, { argv });
-          assert.ok(made.ok);
+          if (!made.ok) expect.unreachable();
           const end = await made.value.wait();
-          assert.ok(end.ok && end.value.exitCode === 0);
+          if (!(end.ok && end.value.exitCode === 0)) expect.unreachable();
           // On Linux the folders belong to the sandbox user, and the host can't look into them.
           if (process.platform === "linux")
             for (const path of ["workspace/x", `home/${scope.assignmentId}/x`])
-              assert.throws(() => readdirSync(join(folder, path)), { code: "EACCES" });
+              expect(() => readdirSync(join(folder, path))).toThrow(expect.objectContaining({ code: "EACCES" }));
           await daemon("DELETE", `/containers/${box.id}?force=1`);
           await daemon("DELETE", `/networks/${network.id}`);
         }
         const containers = renew?.();
-        assert.ok(containers);
+        if (!containers) expect.unreachable();
         const { createNetwork, createSandbox } = containers;
         const made: string[] = [];
         // Where the host can delete the agent's folders itself, only this shows that they were emptied first.
@@ -197,33 +197,32 @@ for (const [name, live, restart] of [
           },
         } satisfies Partial<ContainerRuntime>);
         await f.open(false);
-        assert.deepEqual(made, restart === "alone" ? ["network", "empty-folders"] : ["empty-folders"]);
-        assert.ok(!existsSync(folder));
+        expect(made).toStrictEqual(restart === "alone" ? ["network", "empty-folders"] : ["empty-folders"]);
+        if (existsSync(folder)) expect.unreachable();
         await nothingLeft();
-        assert.deepEqual(f.errors, []);
+        expect(f.errors).toStrictEqual([]);
         return;
       }
       const result = await a.run({ ...execution, turnContentDigest: digest(content) });
-      assert.equal(result.variant, "completed");
+      if (result.variant !== "completed") expect.unreachable();
       if (live) {
-        assert.ok(mirror && result.wipCommit);
-        assert.equal(
+        if (!(mirror && result.wipCommit)) expect.unreachable();
+        expect(
           execFileSync("git", ["cat-file", "-t", result.wipCommit], { cwd: mirror, encoding: "utf8" }).trim(),
-          "commit",
-        );
+        ).toBe("commit");
         // The host ran the ticket's commands in this container, after the agent had ended.
         const passed = { variant: "exited", exitCode: 0 };
-        assert.deepEqual(checks, [
+        expect<unknown>(checks).toStrictEqual([
           { command: NAMED, end: passed, oldCode: { variant: "exited", exitCode: 1 } },
           { command: "pnpm --version", end: passed },
         ]);
       }
     } finally {
       // The first worker of the restart is gone. This only closes its tool server, and finds nothing else.
-      if (restart) await assert.rejects(a.end(), { type: "cleanup_failed" });
+      if (restart) await expect(a.end()).rejects.toMatchObject({ type: "cleanup_failed" });
       else await a.end();
     }
     await nothingLeft();
-    assert.deepEqual(f.errors, []);
+    expect(f.errors).toStrictEqual([]);
   });
 }

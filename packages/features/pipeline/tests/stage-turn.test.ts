@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { StageTurnRequest, TransitionRecordRequest } from "@acharapakha/factory-contracts";
 import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -18,10 +17,10 @@ import {
 } from "./harness.ts";
 
 let lab: Lab;
-before(async () => {
+beforeAll(async () => {
   lab = await Lab.open();
 });
-after(() => lab.env.teardown());
+afterAll(() => lab.env.teardown());
 
 const turns = (item: Item) => item.inputs("pipeline.takeTurn.v1") as StageTurnRequest[];
 const entries = (item: Item) =>
@@ -43,29 +42,27 @@ test("a review gets its minute from the grant, even when the wait took longer", 
   await lab.item({ workDefinition: entry.definition, stagePlans: { ...stagePlans, review } }, fakes, async (item) => {
     await item.until("review waiting for a runtime", (s) => s.stage?.tag === "blocked_runtime");
     await item.sleep("1 minute");
-    assert.equal(turns(item).length, 1);
+    if (turns(item).length !== 1) expect.unreachable();
     await lab.env.sleep(90_000);
-    assert.equal((await item.runStarts()).length, 1);
-    assert.equal(turns(item).length, 3);
+    if ((await item.runStarts()).length !== 1) expect.unreachable();
+    if (turns(item).length !== 3) expect.unreachable();
     await item.sleep("1 minute");
     await item.until("review in progress", (s) => s.stage?.traversal.stageId === "review" && s.heldTurnSlots === 1);
     await lab.env.sleep(40_000);
     await item.until("owner asked", approvalPending);
-    assert.equal(turns(item).length, 4);
+    if (turns(item).length !== 4) expect.unreachable();
     await approve(item, "appr-1");
-    assert.equal((await item.result()).item.tag, "closed");
+    if ((await item.result()).item.tag !== "closed") expect.unreachable();
     const [build, first, second, granted, ship] = turns(item);
-    assert.equal(ship?.claimId, "appr-1");
-    assert.ok(ship.traversalId.startsWith("trv_after_approval_"));
-    assert.deepEqual([second, granted], [first, first]);
-    assert.deepEqual(
-      entries(item).map((e) => e.turnKind),
-      ["agent", "agent", "delivery"],
-    );
-    assert.deepEqual(
-      entries(item).map((e) => e.traversalId),
-      [build?.traversalId, first?.traversalId, ship?.traversalId],
-    );
+    if (ship?.claimId !== "appr-1") expect.unreachable();
+    if (!ship.traversalId.startsWith("trv_after_approval_")) expect.unreachable();
+    expect([second, granted]).toStrictEqual([first, first]);
+    expect(entries(item).map((e) => e.turnKind)).toStrictEqual(["agent", "agent", "delivery"]);
+    expect<unknown>(entries(item).map((e) => e.traversalId)).toStrictEqual([
+      build?.traversalId,
+      first?.traversalId,
+      ship?.traversalId,
+    ]);
   });
 });
 
@@ -89,13 +86,13 @@ for (const own of [true, false]) {
       );
       const { item: end } = await item.result();
       if (own) {
-        assert.partialDeepStrictEqual(end, { tag: "failed", reasonRef: "runtime_revoked" });
-        assert.equal(asks, 1);
-        assert.deepEqual(await item.runStarts(), []);
+        expect(end).toMatchObject({ tag: "failed", reasonRef: "runtime_revoked" });
+        if (asks !== 1) expect.unreachable();
+        expect(await item.runStarts()).toStrictEqual([]);
       } else {
-        assert.equal(end.tag, "closed");
-        assert.equal(item.inputs("releases.resolveRuntime.v1").length, 1);
-        assert.equal(asks, 2);
+        if (end.tag !== "closed") expect.unreachable();
+        if (item.inputs("releases.resolveRuntime.v1").length !== 1) expect.unreachable();
+        if (asks !== 2) expect.unreachable();
       }
     });
   });
@@ -118,7 +115,7 @@ test("replacing the runtime keeps one claim and one minute for the review", asyn
     await item.called("pipeline.takeTurn.v1", 2);
     await item.signal("pipeline.runtimeRevoked.v1", revocation);
     await item.until("review running", (s) => s.previousRuntime === "rt-2" && s.heldTurnSlots === 1);
-    assert.deepEqual(turns(item)[2], turns(item)[1]);
+    expect(turns(item)[2]).toStrictEqual(turns(item)[1]);
     await lab.env.sleep(30_000);
     await item.signal("pipeline.runtimeRevoked.v1", {
       ...revocation,
@@ -126,11 +123,11 @@ test("replacing the runtime keeps one claim and one minute for the review", asyn
       affectedManifestRefs: ["rt-2"],
     });
     await item.until("review restarted", (s) => s.previousRuntime === "rt-3" && s.heldTurnSlots === 1);
-    assert.equal(asks, 3);
+    if (asks !== 3) expect.unreachable();
     await lab.env.sleep(40_000);
     await item.until("owner asked", approvalPending);
     await approve(item, "appr-1");
-    assert.equal((await item.result()).item.tag, "closed");
+    if ((await item.result()).item.tag !== "closed") expect.unreachable();
   });
 });
 
@@ -141,9 +138,9 @@ test("after the first day a queued item asks once an hour", async () => {
     await item.sleep("2 days");
     const count = turns(item).length;
     await item.sleep("3 hours");
-    assert.equal(turns(item).length - count, 3);
+    if (turns(item).length - count !== 3) expect.unreachable();
     await item.command({ variant: "cancel" });
-    assert.equal((await item.result()).item.tag, "cancelled");
+    if ((await item.result()).item.tag !== "cancelled") expect.unreachable();
   });
 });
 
@@ -168,19 +165,16 @@ test("a failed check gives the next delivery its turn while the correction waits
     };
     await lab.item({ stagePlans: { ship: SHIP } }, second, async (two) => {
       await two.until("second approval", approvalPending);
-      assert.deepEqual(turns(two), []);
+      expect(turns(two)).toStrictEqual([]);
       await approve(one, "appr-1");
       await one.called("pipeline.takeTurn.v1", 3);
-      assert.ok(returned);
-      assert.deepEqual(
-        entries(one).map((e) => e.turnKind),
-        ["agent", "delivery", "agent"],
-      );
+      if (!returned) expect.unreachable();
+      expect(entries(one).map((e) => e.turnKind)).toStrictEqual(["agent", "delivery", "agent"]);
       await approve(two, "appr-1");
-      assert.equal((await two.result()).item.tag, "closed");
-      assert.equal((await one.runStarts()).length, 1);
+      if ((await two.result()).item.tag !== "closed") expect.unreachable();
+      if ((await one.runStarts()).length !== 1) expect.unreachable();
       await one.command({ variant: "cancel" });
-      assert.equal((await one.result()).item.tag, "cancelled");
+      if ((await one.result()).item.tag !== "cancelled") expect.unreachable();
     });
   });
 });
@@ -191,12 +185,12 @@ test("a stage that ships and runs a task still needs its turn before the task", 
   const ship = { ...SHIP, tasks: [task("writer", "held")] };
   await lab.item({ stagePlans: { ship } }, {}, async (item) => {
     await item.until("writer", (s) => s.heldTurnSlots === 1);
-    assert.equal(turns(item).length, 1);
-    assert.equal(turns(item)[0]?.traversalId.startsWith("trv_after_approval_"), false);
+    if (turns(item).length !== 1) expect.unreachable();
+    if (turns(item)[0]?.traversalId.startsWith("trv_after_approval_") !== false) expect.unreachable();
     await item.finishRun("writer");
     await approve(item, "appr-1");
-    assert.equal((await item.result()).item.tag, "closed");
-    assert.equal(turns(item).length, 1);
+    if ((await item.result()).item.tag !== "closed") expect.unreachable();
+    if (turns(item).length !== 1) expect.unreachable();
   });
 });
 
@@ -213,16 +207,13 @@ test("a later delivery can finish while the first card stays unanswered", async 
     await one.until("first approval", approvalPending);
     await lab.item(delivery, only("two"), async (two) => {
       await approve(two, "appr-1");
-      assert.equal((await two.result()).item.tag, "closed");
-      assert.deepEqual(turns(one), []);
-      assert.deepEqual(
-        turns(two).map(({ claimId }) => claimId),
-        ["appr-1"],
-      );
-      assert.equal((await one.state()).approval?.state, "pending");
+      if ((await two.result()).item.tag !== "closed") expect.unreachable();
+      expect(turns(one)).toStrictEqual([]);
+      expect(turns(two).map(({ claimId }) => claimId)).toStrictEqual(["appr-1"]);
+      if ((await one.state()).approval?.state !== "pending") expect.unreachable();
     });
     await one.command({ variant: "cancel" });
-    assert.equal((await one.result()).item.tag, "cancelled");
+    if ((await one.result()).item.tag !== "cancelled") expect.unreachable();
   });
 });
 
@@ -243,23 +234,23 @@ test("a change waiting behind another delivery competes again after joining the 
       await approve(two, "appr-2");
       await two.called("pipeline.takeTurn.v1");
       await two.sleep("2 minutes");
-      assert.equal((await one.result()).item.tag, "closed");
-      assert.deepEqual(two.inputs("effect.dispatch.v1"), []);
+      if ((await one.result()).item.tag !== "closed") expect.unreachable();
+      expect(two.inputs("effect.dispatch.v1")).toStrictEqual([]);
       const claims = turns(two);
-      assert.ok(claims.length >= 4);
-      for (const claim of claims) assert.deepEqual(claim, { ...claims[0], claimId: "appr-2" });
+      if (!(claims.length >= 4)) expect.unreachable();
+      for (const claim of claims) expect<unknown>(claim).toStrictEqual({ ...claims[0], claimId: "appr-2" });
       eligible = "appr-2";
       await lab.env.sleep(31_000);
       await two.until("joined", (s) => approvalPending(s) && s.approval?.approvalId === "appr-2-next");
-      assert.equal(turns(two).length, claims.length + 1);
-      assert.deepEqual(host.sent, []);
+      expect(turns(two).length).toBe(claims.length + 1);
+      expect(host.sent).toStrictEqual([]);
       await approve(two, "appr-2-next");
       await two.called("pipeline.takeTurn.v1", claims.length + 2);
-      assert.deepEqual(turns(two).at(-1), { ...claims[0], claimId: "appr-2-next" });
-      assert.equal(two.inputs("effect.dispatch.v1").length, 1);
+      expect<unknown>(turns(two).at(-1)).toStrictEqual({ ...claims[0], claimId: "appr-2-next" });
+      if (two.inputs("effect.dispatch.v1").length !== 1) expect.unreachable();
       eligible = "appr-2-next";
-      assert.equal((await two.result()).item.tag, "closed");
-      assert.deepEqual(host.sent, ["op-key-2.2 push", "op-key-2.2 pr", "op-key-2.2 merge"]);
+      if ((await two.result()).item.tag !== "closed") expect.unreachable();
+      expect(host.sent).toStrictEqual(["op-key-2.2 push", "op-key-2.2 pr", "op-key-2.2 merge"]);
     });
   });
 });
@@ -279,10 +270,10 @@ for (const cause of ["a withdrawal without a signal", "a revoked runtime"]) {
         await item.sleep("1 minute");
       }
       await item.until("new card", (s) => s.approval?.approvalId === "appr-1-next");
-      assert.deepEqual(item.inputs("effect.dispatch.v1"), []);
+      expect(item.inputs("effect.dispatch.v1")).toStrictEqual([]);
       await approve(item, "appr-1-next");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.equal(turns(item).at(-1)?.claimId, "appr-1-next");
+      if ((await item.result()).item.tag !== "closed") expect.unreachable();
+      if (turns(item).at(-1)?.claimId !== "appr-1-next") expect.unreachable();
     });
   });
 }
@@ -298,9 +289,9 @@ test("a withdrawal while the grant is on its way prevents dispatch", async () =>
       grant.resolve("granted");
     }
     await item.until("new card", (s) => s.approval?.approvalId === "appr-1-next");
-    assert.deepEqual(item.inputs("effect.dispatch.v1"), []);
+    expect(item.inputs("effect.dispatch.v1")).toStrictEqual([]);
     await item.command({ variant: "cancel" });
-    assert.equal((await item.result()).item.tag, "cancelled");
+    if ((await item.result()).item.tag !== "cancelled") expect.unreachable();
   });
 });
 
@@ -321,12 +312,12 @@ test("stopping an approved waiter holds its claim attempts until resume and canc
     await item.called("pipeline.takeTurn.v1");
     await item.command({ variant: "stop" });
     await item.sleep("2 minutes");
-    assert.equal(turns(item).length, 1);
+    if (turns(item).length !== 1) expect.unreachable();
     await item.command({ variant: "resume" });
     await item.called("pipeline.takeTurn.v1", 2);
     await item.command({ variant: "cancel" });
-    assert.equal((await item.result()).item.tag, "cancelled");
-    assert.deepEqual(item.inputs("effect.dispatch.v1"), []);
+    if ((await item.result()).item.tag !== "cancelled") expect.unreachable();
+    expect(item.inputs("effect.dispatch.v1")).toStrictEqual([]);
   });
 });
 
@@ -337,11 +328,11 @@ test("a stop and cancel pass a claim that has not answered", async () => {
   await lab.item({ stagePlans: { build: stage(task("writer")) } }, fakes, async (item) => {
     await item.called("pipeline.takeTurn.v1");
     try {
-      assert.equal((await item.command({ variant: "stop" })).variant, "applied");
-      assert.equal((await item.state()).item.tag, "paused");
-      assert.equal((await item.command({ variant: "cancel" })).variant, "applied");
-      assert.equal((await item.result()).item.tag, "cancelled");
-      assert.deepEqual(await item.runStarts(), []);
+      if ((await item.command({ variant: "stop" })).variant !== "applied") expect.unreachable();
+      if ((await item.state()).item.tag !== "paused") expect.unreachable();
+      if ((await item.command({ variant: "cancel" })).variant !== "applied") expect.unreachable();
+      if ((await item.result()).item.tag !== "cancelled") expect.unreachable();
+      expect(await item.runStarts()).toStrictEqual([]);
     } finally {
       pending.resolve("waiting");
     }

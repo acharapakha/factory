@@ -1,7 +1,6 @@
 // The admission of a ticket on PostgreSQL. Run by packages/platform-db/tests/postgres.sh.
-import assert from "node:assert/strict";
+import { afterEach, expect, jest, test } from "bun:test";
 import { once } from "node:events";
-import { type TestContext, test } from "node:test";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { readItemIntake, readWork, submitIntake } from "@acharapakha/factory-platform-db";
 import { openProject, untrusted } from "@acharapakha/factory-platform-db/live-run";
@@ -9,10 +8,14 @@ import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import { type IntakeOptions, intakeActivities } from "../src/activities/index.ts";
 
+afterEach(() => {
+  jest.useRealTimers();
+});
+
 const text = "Fix the login page";
 
-async function setup(t: TestContext) {
-  const project = await openProject(t);
+async function setup() {
+  const project = await openProject();
   const { actor, projectId, context } = project;
   const receipt = await submitIntake(
     await project.openAsClient(),
@@ -66,84 +69,84 @@ async function setup(t: TestContext) {
 }
 
 // Why: the first turn is built from the stored ticket, so an admitted item must have it, and its base must be fixed.
-test("an admission stores the ticket text and the fetched base once", async (t) => {
-  const { context, files, admission, dismiss, texts } = await setup(t);
+test("an admission stores the ticket text and the fetched base once", async () => {
+  const { context, files, admission, dismiss, texts } = await setup();
   // The text is missing when the store fails, so the item must not be admitted yet.
-  await assert.rejects(
+  await expect(
     admission({ files: { put: async () => ({ ok: false, error: { kind: "io", message: "full" } }) } })(),
-    /file store/,
-  );
-  assert.equal((await readItemIntake(context, "item-1"))?.record.disposition, "observed");
+  ).rejects.toThrow(/file store/);
+  if ((await readItemIntake(context, "item-1"))?.record.disposition !== "observed") expect.unreachable();
 
-  assert.deepEqual(await admission({})(), { variant: "admit" });
+  expect(await admission({})()).toStrictEqual({ variant: "admit" });
   // A retry must not move the base: another fetch could name a newer revision.
   const moved = async () => ({ ok: true, value: { repository: "repo-1", baseRevision: "b".repeat(40) } }) as const;
-  assert.deepEqual(await admission({ updateSource: moved })(), { variant: "admit" });
-  assert.deepEqual(await dismiss(), { variant: "admit" });
+  expect(await admission({ updateSource: moved })()).toStrictEqual({ variant: "admit" });
+  expect(await dismiss()).toStrictEqual({ variant: "admit" });
   const intake = await readItemIntake(context, "item-1");
-  assert.deepEqual([intake?.repository, intake?.baseRevision], ["repo-1", "a".repeat(40)]);
-  assert.equal(intake?.record.admittedItemId, "item-1");
+  expect([intake?.repository, intake?.baseRevision]).toStrictEqual(["repo-1", "a".repeat(40)]);
+  if (intake?.record.admittedItemId !== "item-1") expect.unreachable();
   const digest = digestBytes(Buffer.from(text));
-  assert.deepEqual(await texts(), [{ labels: untrusted("ticket-1"), digest: digest.slice(7) }]);
-  assert.equal(Buffer.from(files.get(digest) ?? []).toString(), text);
+  expect(await texts()).toStrictEqual([{ labels: untrusted("ticket-1"), digest: digest.slice(7) }]);
+  expect(Buffer.from(files.get(digest) ?? []).toString()).toBe(text);
 });
 
-test("access failures hold the intake until dismissal, which keeps the first answer", async (t) => {
-  const { admission, dismiss, context } = await setup(t);
+test("access failures hold the intake until dismissal, which keeps the first answer", async () => {
+  const { admission, dismiss, context } = await setup();
   for (const error of ["auth_failed", "permission_denied"]) {
     const prepare = admission({ updateSource: async () => ({ ok: false, error }) });
-    assert.deepEqual(await prepare(), { variant: "held", reasonRef: "repository_read" });
+    expect(await prepare()).toStrictEqual({ variant: "held", reasonRef: "repository_read" });
   }
-  assert.equal((await readItemIntake(context, "item-1"))?.record.disposition, "observed");
+  if ((await readItemIntake(context, "item-1"))?.record.disposition !== "observed") expect.unreachable();
   const refused = { variant: "dismissed", reasonRef: "access_lost_again" };
-  assert.deepEqual(await dismiss(), refused);
-  assert.deepEqual(await dismiss(), refused);
-  assert.deepEqual(await admission({})(), refused);
+  expect<unknown>(await dismiss()).toStrictEqual(refused);
+  expect<unknown>(await dismiss()).toStrictEqual(refused);
+  expect<unknown>(await admission({})()).toStrictEqual(refused);
 });
 
-test("dismissal of a missing intake does not retry", async (t) => {
-  const { dismiss } = await setup(t);
-  await assert.rejects(dismiss("intake-unknown"), { type: "invalid_request", nonRetryable: true });
+test("dismissal of a missing intake does not retry", async () => {
+  const { dismiss } = await setup();
+  await expect(dismiss("intake-unknown")).rejects.toMatchObject({ type: "invalid_request", nonRetryable: true });
 });
 
-test("dismissal retries a storage outage but stops after the worker loses access", async (t) => {
-  const { dismiss, asOwner, projectId, ready } = await setup(t);
+test("dismissal retries a storage outage but stops after the worker loses access", async () => {
+  const { dismiss, asOwner, projectId, ready } = await setup();
   ready.open = false;
-  await assert.rejects(dismiss(), { code: "unavailable", final: false });
+  await expect(dismiss()).rejects.toMatchObject({ code: "unavailable", final: false });
   ready.open = true;
   await asOwner("update public.project_grants set state=2 where target_project_id=$1", [projectId]);
-  await assert.rejects(dismiss(), { type: "not_found", nonRetryable: true });
+  await expect(dismiss()).rejects.toMatchObject({ type: "not_found", nonRetryable: true });
 });
 
 // Why: a store that can never keep the text would otherwise be asked again without an end, and the project stays taken.
-test("a ticket text that can't be stored refuses the start and keeps the reason", async (t) => {
-  const { context, admission } = await setup(t);
+test("a ticket text that can't be stored refuses the start and keeps the reason", async () => {
+  const { context, admission } = await setup();
   const put = async () => ({ ok: false, error: { kind: "unsupported", message: "no atomic rename" } }) as const;
   const refused = { variant: "dismissed", reasonRef: "ticket_not_stored" };
-  assert.deepEqual(await admission({ files: { put } })(), refused);
-  assert.deepEqual(await admission({})(), refused);
-  assert.equal((await readItemIntake(context, "item-1"))?.record.rejectionRef, "ticket_not_stored");
+  expect<unknown>(await admission({ files: { put } })()).toStrictEqual(refused);
+  expect<unknown>(await admission({})()).toStrictEqual(refused);
+  if ((await readItemIntake(context, "item-1"))?.record.rejectionRef !== "ticket_not_stored") expect.unreachable();
 });
 
 // Why: work on an old state of the repository would conflict or undo others' work, and nobody would know why.
-test("a failed fetch refuses the start and keeps the reason", async (t) => {
-  const { context, admission, texts } = await setup(t);
-  await assert.rejects(
-    admission({ updateSource: () => Promise.reject(new Error("the network is down")) })(),
+test("a failed fetch refuses the start and keeps the reason", async () => {
+  const { context, admission, texts } = await setup();
+  await expect(admission({ updateSource: () => Promise.reject(new Error("the network is down")) })()).rejects.toThrow(
     /the network is down/,
   );
   const refused = { variant: "dismissed", reasonRef: "source_update_failed" };
-  assert.deepEqual(await admission({ updateSource: async () => ({ ok: false, error: "auth" }) })(), refused);
-  assert.deepEqual(await admission({})(), refused);
-  assert.deepEqual(await texts(), []);
-  assert.equal((await readWork(context, "item-1"))?.intake?.baseRevision, null);
-  await assert.rejects(admission({})("intake-unknown"), { type: "invalid_request", nonRetryable: true });
+  expect<unknown>(await admission({ updateSource: async () => ({ ok: false, error: "auth" }) })()).toStrictEqual(
+    refused,
+  );
+  expect<unknown>(await admission({})()).toStrictEqual(refused);
+  expect(await texts()).toStrictEqual([]);
+  if ((await readWork(context, "item-1"))?.intake?.baseRevision !== null) expect.unreachable();
+  await expect(admission({})("intake-unknown")).rejects.toMatchObject({ type: "invalid_request", nonRetryable: true });
 });
 
 // Why: Temporal gives up a try whose worker it no longer hears and starts another, also in the same worker. Two Git
 // programs would then work on one copy.
-test("a second try waits for the update that still runs, and a long one shows that it is alive", async (t) => {
-  const { admission } = await setup(t);
+test("a second try waits for the update that still runs, and a long one shows that it is alive", async () => {
+  const { admission } = await setup();
   const began = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   const end = Promise.withResolvers<void>();
   let running = 0;
@@ -151,7 +154,7 @@ test("a second try waits for the update that still runs, and a long one shows th
   const admit = admission({
     async updateSource() {
       running += 1;
-      assert.equal(running, 1, "two updates run at once");
+      expect(running, "two updates run at once").toBe(1);
       began[tries++]?.resolve();
       if (tries === 1) await end.promise;
       running -= 1;
@@ -160,19 +163,16 @@ test("a second try waits for the update that still runs, and a long one shows th
     },
   });
   const activity = new MockActivityEnvironment({}, { logger: temporalLog });
-  t.mock.timers.enable({ apis: ["setInterval"] });
-  const first = assert.rejects(
-    activity.run(() => admit()),
-    /the network is down/,
-  );
+  jest.useFakeTimers();
+  const first = expect(activity.run(() => admit())).rejects.toThrow(/the network is down/);
   await began[0]?.promise;
   const second = admit();
   // The first one is sent before the work, so only a later one shows that they go on.
   const alive = once(activity, "heartbeat");
-  t.mock.timers.tick(10_000);
+  jest.advanceTimersByTime(10_000);
   await alive;
-  assert.equal(tries, 1);
+  if (tries !== 1) expect.unreachable();
   end.resolve();
   await first;
-  assert.deepEqual(await second, { variant: "admit" });
+  expect(await second).toStrictEqual({ variant: "admit" });
 });

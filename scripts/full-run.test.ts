@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
+import { expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { test } from "node:test";
 import { failedTests, report } from "./full-run.ts";
 
 const url = "https://example.test/actions/runs/42";
@@ -13,45 +12,45 @@ const merges = [
 // Why: the most recent change may have passed the very test that broke.
 test("one issue follows the failure until a complete green run", () => {
   const red = report(url, [failed], merges, false);
-  assert.equal(red.action, "open");
-  assert.match(red.body, /Full run/);
-  assert.match(red.body, /isolation.*projects.*\/job\/7[\s\S]*restores files[\s\S]*#21[\s\S]*#22/);
+  expect(red.action).toBe("open");
+  expect(red.body).toMatch(/Full run/);
+  expect(red.body).toMatch(/isolation.*projects.*\/job\/7[\s\S]*restores files[\s\S]*#21[\s\S]*#22/);
   const again = report(url, [failed], [...merges.slice(1), { number: 20, files: ["README.md"], ran: [] }], true);
-  assert.equal(again.action, "comment");
-  assert.match(again.body, /Most likely: #21/);
-  assert.doesNotMatch(again.body, /#20/);
-  assert.match(report(url, [failed], [], true).body, /chance or the outside world/i);
+  expect(again.action).toBe("comment");
+  expect(again.body).toMatch(/Most likely: #21/);
+  expect(again.body).not.toMatch(/#20/);
+  expect(report(url, [failed], [], true).body).toMatch(/chance or the outside world/i);
   const green = report(url, [{ ...failed, name: "ci-ok", conclusion: "success" }], [], true);
-  assert.equal(green.action, "close");
-  assert.ok(green.body.includes(url));
+  expect(green.action).toBe("close");
+  expect(green.body.includes(url)).toBeTruthy();
   for (const conclusion of [null, "skipped"])
-    assert.equal(report(url, [{ ...failed, conclusion }], [], true).action, "none");
+    expect(report(url, [{ ...failed, conclusion }], [], true).action).toBe("none");
 });
 
 // Why: logs can carry links, mentions and commands written by a pull request.
 test("test names and job names stay text", () => {
   const name = "#12 bad](https://example.test) <img> @team `$(echo bad)`";
   const tests = failedTests(`2026-01-01T00:00:00Z   not ok 1 - ${name}\n✖ another (20ms)\n`);
-  assert.deepEqual(tests, [name, "another"]);
+  expect(tests).toStrictEqual([name, "another"]);
   const { body } = report(url, [{ ...failed, name, tests }], [], false);
-  assert.doesNotMatch(body, /@|<img>|\]\(https:\/\/example.test\)|\$\(echo/);
-  assert.ok(body.includes("another"));
-  assert.ok(body.includes("&#65283;12"));
-  assert.doesNotMatch(body, /(?:#|&#35;)12/);
+  expect(body).not.toMatch(/@|<img>|\]\(https:\/\/example.test\)|\$\(echo/);
+  expect(body.includes("another")).toBeTruthy();
+  expect(body.includes("&#65283;12")).toBeTruthy();
+  expect(body).not.toMatch(/(?:#|&#35;)12/);
 });
 
 // Why: a timeout can leave a cancelled job in a failed run.
 test("a cancelled job is named", () => {
   const result = report(url, [{ ...failed, conclusion: "cancelled" }], [], true);
-  assert.equal(result.action, "comment");
-  assert.match(result.body, /isolation.*projects.*job\/7/);
+  expect(result.action).toBe("comment");
+  expect(result.body).toMatch(/isolation.*projects.*job\/7/);
 });
 
 // Why: the gate repeats the failure unless it alone found a missing check.
 test("ci-ok is listed only when it failed alone", () => {
   const gate = { ...failed, name: "ci-ok", id: 8 };
-  assert.doesNotMatch(report(url, [failed, gate], [], true).body, /job\/8/);
-  assert.match(report(url, [gate], [], true).body, /job\/8/);
+  expect(report(url, [failed, gate], [], true).body).not.toMatch(/job\/8/);
+  expect(report(url, [gate], [], true).body).toMatch(/job\/8/);
 });
 
 // Why: even a matching lockfile change can have passed audit before a new advisory.
@@ -59,8 +58,8 @@ test("a tested merge is only a possibility", () => {
   const audit = { ...failed, name: "audit" };
   const change = { number: 30, files: ["pnpm-lock.yaml"], ran: ["audit"] };
   const { body } = report(url, [audit], [change], true);
-  assert.match(body, /#30/);
-  assert.doesNotMatch(body, /Most likely/);
+  expect(body).toMatch(/#30/);
+  expect(body).not.toMatch(/Most likely/);
 });
 
 // Why: rerunning a green full run must leave a newer failure open.
@@ -84,8 +83,8 @@ test("only the newest full run can post a recovery and close the issue", () => {
       },
     );
   };
-  assert.equal(check(1), "");
-  assert.equal(check(2), "POST\nPATCH\n");
+  expect(check(1)).toBe("");
+  expect(check(2)).toBe("POST\nPATCH\n");
 });
 
 const full = {
@@ -141,22 +140,22 @@ const start = 'POST /repos/test/actions/workflows/ci.yml/dispatches {"ref":"main
 // Why: a finished failure has tested this commit too, but a cancelled run has not.
 test("dispatch on movement or at night, never behind another full run", () => {
   const moved = { ...full, head_sha: "before" };
-  assert.deepEqual(schedule([]), [0, start]);
-  assert.deepEqual(schedule([moved]), [0, start]);
-  assert.deepEqual(schedule([full]), [0, ""]);
-  assert.deepEqual(schedule([{ ...full, conclusion: "failure" }]), [0, ""]);
-  assert.deepEqual(schedule([full], false, false), [0, start]);
-  assert.deepEqual(schedule([{ ...full, id: 2, conclusion: "cancelled" }, moved]), [0, start]);
-  assert.deepEqual(schedule([{ ...moved, id: 2, conclusion: "cancelled" }, full]), [0, ""]);
-  assert.deepEqual(schedule([full], true), [0, start]);
-  assert.deepEqual(schedule([{ ...moved, status: "queued" }]), [0, ""]);
+  expect(schedule([])).toStrictEqual([0, start]);
+  expect(schedule([moved])).toStrictEqual([0, start]);
+  expect(schedule([full])).toStrictEqual([0, ""]);
+  expect(schedule([{ ...full, conclusion: "failure" }])).toStrictEqual([0, ""]);
+  expect(schedule([full], false, false)).toStrictEqual([0, start]);
+  expect(schedule([{ ...full, id: 2, conclusion: "cancelled" }, moved])).toStrictEqual([0, start]);
+  expect(schedule([{ ...moved, id: 2, conclusion: "cancelled" }, full])).toStrictEqual([0, ""]);
+  expect(schedule([full], true)).toStrictEqual([0, start]);
+  expect(schedule([{ ...moved, status: "queued" }])).toStrictEqual([0, ""]);
   for (const status of ["in_progress", "queued", "waiting", "pending", "requested"])
-    assert.deepEqual(schedule([moved, { ...full, id: 2, status }], true), [0, ""], status);
+    expect(schedule([moved, { ...full, id: 2, status }], true), status).toStrictEqual([0, ""]);
 });
 
 // Why: an outage must show up even when the nightly dispatch succeeds.
 test("only the night tries to dispatch on a failed lookup and both checks fail", () => {
-  assert.deepEqual(schedule([{ ...full, head_sha: "" }]), [1, ""]);
-  assert.deepEqual(schedule(null), [1, ""]);
-  assert.deepEqual(schedule(null, true), [1, start]);
+  expect(schedule([{ ...full, head_sha: "" }])).toStrictEqual([1, ""]);
+  expect(schedule(null)).toStrictEqual([1, ""]);
+  expect(schedule(null, true)).toStrictEqual([1, start]);
 });

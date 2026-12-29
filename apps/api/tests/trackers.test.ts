@@ -1,9 +1,8 @@
-import assert from "node:assert/strict";
+import { expect, onTestFinished, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
 
 /** Runs a module in the app's folder and gives the JSON that it prints. */
@@ -18,9 +17,9 @@ function answers(code: string, ...args: string[]) {
   return JSON.parse(printed);
 }
 
-test("Linear discovers the installed plugin and honors its explicit setting", (t) => {
+test("Linear discovers the installed plugin and honors its explicit setting", () => {
   const home = mkdtempSync(join(tmpdir(), "tracker-settings-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
   const bin = join(home, "bin");
   mkdirSync(bin);
   const claude = join(bin, "claude");
@@ -44,7 +43,7 @@ test("Linear discovers the installed plugin and honors its explicit setting", (t
     home,
     bin,
   );
-  assert.deepEqual(found, [
+  expect(found).toStrictEqual([
     { env: { FACTORY_CLAUDE_PROGRAM: claude, FACTORY_LINEAR_PLUGIN: plugin } },
     { env: { FACTORY_CLAUDE_PROGRAM: claude, FACTORY_LINEAR_PLUGIN: "/chosen" } },
   ]);
@@ -82,7 +81,7 @@ test("the connector's name decides which tracker reads a project's tickets", () 
       tickets.push((await (await source({ projectId: "one" }))?.reader.getIssue("1")) ?? null);
     console.log(JSON.stringify({ tickets, opened }));
   `);
-  assert.deepEqual(found, {
+  expect(found).toStrictEqual({
     tickets: ["Linear 1 linear:agent:org:address team", "Second 1 linear:agent:org:address team", null],
     opened: ["Linear", "Second"],
   });
@@ -107,15 +106,15 @@ test("a project that can't be read at the start doesn't stop the start, and a mi
     await checkTrackers(list, { resolveScope }, { FACTORY_INSTANCE_ID: "local" }, ["down", "other"]);
     console.log(JSON.stringify(lines));
   `);
-  assert.deepEqual(lines, [
+  expect(lines).toStrictEqual([
     "The tracker of down could not be checked at the start.\n",
     "No tickets for other. The factory has no ticket tracker with the name connector-other.\n",
   ]);
 });
 
-test("a project file may name each connector of the list, and another name is refused with it", (t) => {
+test("a project file may name each connector of the list, and another name is refused with it", () => {
   const folder = mkdtempSync(join(tmpdir(), "trackers-"));
-  t.after(() => rmSync(folder, { recursive: true }));
+  onTestFinished(() => rmSync(folder, { recursive: true }));
   const text = readFileSync(new URL("../../../deploy/local/project.example.yaml", import.meta.url), "utf8")
     .replace("<uuid>", crypto.randomUUID())
     .replace("<organization ID>:<organization name>", "0b1c:example")
@@ -154,7 +153,7 @@ test("a project file may name each connector of the list, and another name is re
   `,
     ...files,
   );
-  assert.deepEqual(said, [
+  expect(said).toStrictEqual([
     "The project file is well formed.",
     "The project file is well formed.",
     "The factory has no ticket tracker with the name connector-other.",
@@ -165,9 +164,9 @@ test("a project file may name each connector of the list, and another name is re
   ]);
 });
 
-test("a folder of tickets takes a name of letters and digits, its name as team, and the folder itself", (t) => {
+test("a folder of tickets takes a name of letters and digits, its name as team, and the folder itself", () => {
   const data = mkdtempSync(join(tmpdir(), "trackers-"));
-  t.after(() => rmSync(data, { recursive: true }));
+  onTestFinished(() => rmSync(data, { recursive: true }));
   mkdirSync(join(data, "tickets/notes"), { recursive: true });
   mkdirSync(join(data, "tickets/TASK"), { recursive: true });
   const project = readFileSync(new URL("../../../deploy/local/project.example.yaml", import.meta.url), "utf8")
@@ -228,10 +227,10 @@ test("a folder of tickets takes a name of letters and digits, its name as team, 
   const sentence =
     "The folder of tickets needs connectorInstanceId folder:<name>, with a name of at most 16 letters " +
     "and digits that begins with a letter, such as folder:notes.";
-  assert.deepEqual(names, ["folder:NOTES", "folder:notes", "folder:Notes16789012345"]);
-  assert.deepEqual(refused, [sentence]);
-  assert.deepEqual(checked, ["The project file is well formed.", sentence]);
-  assert.deepEqual(said, [
+  expect(names).toStrictEqual(["folder:NOTES", "folder:notes", "folder:Notes16789012345"]);
+  expect(refused).toStrictEqual([sentence]);
+  expect(checked).toStrictEqual(["The project file is well formed.", sentence]);
+  expect(said).toStrictEqual([
     "ok",
     "Put the name of the tickets folder into allowedTeamIds, such as [NOTES] for folder:NOTES.",
     "ok",

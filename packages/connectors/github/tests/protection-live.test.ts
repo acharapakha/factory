@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "bun:test";
 import { auditProtection, readConfig } from "./protection.live.ts";
 
 // Why: the test timer cannot interrupt a synchronous command, and CLI errors may contain local details.
@@ -9,20 +8,18 @@ test("live guard configuration bounds both CLI commands and redacts their failur
     ["gh", { GITHUB_REPO: "octo/widget" }, "Could not read the GitHub account."],
   ] as const) {
     const calls: unknown[] = [];
-    assert.throws(
-      () =>
-        readConfig(env, (file, _args, options) => {
-          calls.push([file, options.timeout, options.killSignal, options.stdio]);
-          throw new Error("upstream error with local details");
-        }),
-      { message },
-    );
-    assert.deepEqual(calls, [[file, 5000, "SIGKILL", ["ignore", "pipe", "ignore"]]]);
+    expect(() =>
+      readConfig(env, (file, _args, options) => {
+        calls.push([file, options.timeout, options.killSignal, options.stdio]);
+        throw new Error("upstream error with local details");
+      }),
+    ).toThrow(expect.objectContaining({ message }));
+    expect(calls).toStrictEqual([[file, 5000, "SIGKILL", ["ignore", "pipe", "ignore"]]]);
   }
 });
 
 // Why: the absent-check probe must see the branch rules to prove that the name is absent.
-test("live guard audit refuses an unreadable branch rules response for the absent check", async (t) => {
+test("live guard audit refuses an unreadable branch rules response for the absent check", async () => {
   const config = readConfig({
     GITHUB_ACCOUNT: "octo",
     GITHUB_REPO: "octo/widget",
@@ -31,7 +28,7 @@ test("live guard audit refuses an unreadable branch rules response for the absen
   let rulesReads = 0;
   const sha = "a".repeat(40);
   const fetchPage = async (request: Request) => {
-    assert.equal(request.method, "GET");
+    expect(request.method).toBe("GET");
     const root = "/repos/octo/widget";
     switch (new URL(request.url).pathname) {
       case "/user":
@@ -56,9 +53,8 @@ test("live guard audit refuses an unreadable branch rules response for the absen
         return Response.json({}, { status: 404 });
     }
   };
-  await assert.rejects(
-    auditProtection(t, config, fetchPage, async () => "synthetic-token"),
+  await expect(auditProtection(config, fetchPage, async () => "synthetic-token")).rejects.toThrow(
     /required_status_check/,
   );
-  assert.equal(rulesReads, 2);
+  expect(rulesReads).toBe(2);
 });
