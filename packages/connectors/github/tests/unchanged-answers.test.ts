@@ -116,3 +116,11 @@ test("a 304 can update the scopes used for push access or leave them as they wer
   assert.ok((await host.checkAccess(repo, "push")).ok);
   assert.deepEqual(marks(), [null, '"repo"', '"repo"', '"repo"']);
 });
+
+test("scopes that a 304 took away stay away", async (t) => {
+  const wide = Response.json(repository, { headers: { etag: '"repo"', "x-oauth-scopes": "repo" } });
+  const { host } = replies(t, root, wide, unchanged({ "x-oauth-scopes": "read:org" }), unchanged());
+  assert.ok((await host.checkAccess(repo, "push")).ok);
+  assert.equal((await host.checkAccess(repo, "push")).ok, false);
+  assert.equal((await host.checkAccess(repo, "push")).ok, false);
+});
