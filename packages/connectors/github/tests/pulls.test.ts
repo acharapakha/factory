@@ -132,9 +132,11 @@ function open(gh?: typeof login & { exec?: GhExec }) {
       body: string;
       draft: boolean;
       merged: boolean;
+      state?: "open" | "closed";
       merge_commit_sha: string | null;
     }
   >();
+  const prComments = new Map<number, { body: string; id: number; issue_url: string }[]>();
   const parents = new Map<string, (string | null)[]>();
   function push(branch: string, sha: string) {
     refs.set(branch, sha);
@@ -172,7 +174,7 @@ function open(gh?: typeof login & { exec?: GhExec }) {
       html_url: `https://github.com/octo/widget/pull/${number}`,
       head: side(pr.head),
       base: { ...side(pr.base), sha: pr.baseSnapshot },
-      state: pr.merged ? "closed" : "open",
+      state: pr.merged ? "closed" : (pr.state ?? "open"),
       merged_at: pr.merged ? instant : null,
     };
   }
@@ -365,7 +367,7 @@ function open(gh?: typeof login & { exec?: GhExec }) {
               .map(pull)
               .filter(
                 (p) =>
-                  (url.searchParams.get("state") === "all" || !p.merged) &&
+                  (url.searchParams.get("state") === "all" || p.state === "open") &&
                   (!url.searchParams.has("head") || url.searchParams.get("head") === `octo:${p.head.ref}`),
               ),
           );
@@ -393,8 +395,17 @@ function open(gh?: typeof login & { exec?: GhExec }) {
               commit_id: nextSha,
             },
           ]);
+        if (path === `/issues/${n}/comments` && r.method === "POST") {
+          assert.equal(pull(n).state, "closed");
+          const { body }: { body: string } = await r.json();
+          const comments = prComments.get(n) ?? [];
+          const comment = { ...metadata, id: 100 + comments.length, issue_url: `${root}/issues/${n}`, body };
+          prComments.set(n, [...comments, comment]);
+          return json(comment, 201);
+        }
         if (path.endsWith("/comments"))
           return json([
+            ...(path.startsWith("/issues") ? (prComments.get(n) ?? []) : []),
             {
               ...(path.startsWith("/issues")
                 ? { id: 52, issue_url: `${root}/issues/${n}` }
@@ -404,7 +415,7 @@ function open(gh?: typeof login & { exec?: GhExec }) {
             },
           ]);
         if (r.method === "PATCH") {
-          const input: { title: string; body: string } = await r.json();
+          const input: { title?: string; body?: string; state?: "closed" } = await r.json();
           Object.assign(pr, input);
           lose("update_pr");
         }
@@ -569,11 +580,80 @@ const merge: MergePrRequest = {
   requiredChecksOnHead: ["build"],
 };
 const put = "PUT /pulls/1/merge";
-function seeded() {
-  const h = open();
+function seeded(gh?: typeof login) {
+  const h = open(gh);
   h.pulls.set(1, { ...text, baseSnapshot: baseSha, draft: false, merged: false, merge_commit_sha: null });
   return h;
 }
+
+const close = { repo, prNumber: 1, expectedHeadSha: nextSha, comment: "The attempt ended." };
+
+test("closePr validates its target and comment before any I/O", async () => {
+  const h = seeded();
+  for (const invalid of [
+    { repo: { ...repo, name: "../other" } },
+    { prNumber: 1.5 },
+    { expectedHeadSha: "unknown" },
+    { comment: "two\nlines" },
+  ]) {
+    assert.partialDeepStrictEqual(await h.host.closePr({ ...close, ...invalid }), {
+      ok: false,
+      error: { kind: "invalid_spec" },
+    });
+  }
+  assert.deepEqual(h.calls, []);
+});
+
+test("a failed closing comment leaves the pull request closed and the call successful", async () => {
+  const h = seeded(login);
+  const post = "POST /issues/1/comments";
+  h.overrides.set(post, () => json({}, 401));
+  value(await h.host.closePr(close));
+  assert.equal(h.pull(1).state, "closed");
+  assert.partialDeepStrictEqual(await h.host.closePr(close), {
+    ok: false,
+    error: { kind: "precondition_failed", reason: "pr_not_open" },
+  });
+  assert.deepEqual(
+    h.calls.filter((call) => call.startsWith("PATCH") || call === post),
+    ["PATCH /pulls/1", post],
+  );
+});
+
+test("a lost close response is uncertain and a repeat finds the closed pull request", async () => {
+  const h = seeded();
+  h.overrides.set("PATCH /pulls/1", () => {
+    const pr = h.pulls.get(1);
+    assert.ok(pr);
+    pr.state = "closed";
+    throw new DOMException("lost", "TimeoutError");
+  });
+  assert.partialDeepStrictEqual(await h.host.closePr(close), {
+    ok: false,
+    error: { kind: "ambiguous", operation: "close_pr" },
+  });
+  assert.partialDeepStrictEqual(await h.host.closePr(close), {
+    ok: false,
+    error: { kind: "precondition_failed", reason: "pr_not_open" },
+  });
+  assert.deepEqual(
+    h.calls.filter((call) => /^(PATCH|POST) /.test(call)),
+    ["PATCH /pulls/1"],
+  );
+});
+
+test("a stale pull request snapshot cannot authorize closing a moved branch", async () => {
+  const h = seeded();
+  const snapshot = h.pull(1);
+  h.overrides.set("GET /pulls/1", () => json(snapshot));
+  h.refs.set("topic", secondSha);
+  assert.partialDeepStrictEqual(await h.host.closePr(close), {
+    ok: false,
+    error: { kind: "precondition_failed", reason: "head_sha_moved" },
+  });
+  assert.equal(h.pull(1).state, "open");
+  assert.ok(!h.calls.includes("PATCH /pulls/1"));
+});
 
 // Wire references belong to the broker. Check only the connector-owned fields.
 type Host = ReturnType<typeof githubCodeHost>;

@@ -38,6 +38,29 @@ describe("the shipped type with a review", () => {
       await lab.item(reviewed(profile), {}, delivers);
     });
 
+  // Why: with only one of the two answers, nobody has looked at the whole change.
+  test("two reviewers work at the same time, and the owner is asked if one gives up", async () => {
+    const big: Fakes = { "releases.resolveRuntime.v1": async () => ({ ...resolved("rt-1"), bigChange: true }) };
+    await lab.item(reviewed("held"), big, async (item) => {
+      const { runs } = await item.until(
+        "both reviews run",
+        ({ stage, heldTurnSlots }) => stage?.traversal.stageId === "review" && heldTurnSlots === 2,
+      );
+      assert.deepEqual(Object.values(runs).sort(), ["review-1", "review-1-design"]);
+      const [runId = ""] = Object.keys(runs);
+      await item.signal("pipeline.successorRequested.v1", {
+        projectId: PROJECT,
+        assignmentId: "review-1",
+        runId,
+        commandKey: crypto.randomUUID(),
+      });
+      await item.until("approval pending", approvalPending);
+      assert.equal((await item.state()).edgeCounters.review_failed, 1);
+      await item.resolveApproval("approved");
+      assert.equal((await item.result()).item.tag, "closed");
+    });
+  });
+
   // The reviewer may already have handed in a result when its runtime is revoked.
   test("a completed review is repeated when its runtime is revoked during assessment", async () => {
     const waiting = Promise.withResolvers<void>();

@@ -84,6 +84,13 @@ export const programArguments = (profile: Profile, tools: readonly string[], mor
   ...["--output-format", "stream-json"],
 ];
 
+/** Redirect the conversation files while HOME still points at the user's Keychain. */
+export const questionArguments = (profile: Profile, data: string): readonly string[] => [
+  ...programArguments(profile, []),
+  "--gemini-dir",
+  data,
+];
+
 /** The task, as one line on standard input. */
 export const programInput = (text: string): string =>
   `${JSON.stringify({ event: "user", message: { content: text } })}\n`;
@@ -107,7 +114,7 @@ function serverEntries(urls: ServerUrls, token: string, tools: readonly string[]
 }
 
 /** The program's own instructions and tools are left out, so these are all the model gets. */
-const agentFile = (rules: string) => `---
+const closedAgent = `---
 name: ${AGENT}
 description: Does the work of one run.
 tools: []
@@ -116,13 +123,20 @@ mainAgent: true
 subagent: false
 commandExecutionPolicy: "off"
 ---
-# How your tools work here
+`;
+
+const agentFile = (rules: string) => `${closedAgent}# How your tools work here
 Work only through the tools whose names begin with ${SERVERS.map((name) => `\`mcp_${name}_\``).join(" or ")}. They act inside the container of this run. The folder that this program names as its own is not your workspace.
 A tool call can take hours. Wait for its answer before you give your final answer.
 
 # Rules of this run
 ${rules}
 `;
+
+export async function writeQuestionAgent(cwd: string, rules: string): Promise<void> {
+  await mkdir(join(cwd, dirname(AGENT_FILE)), { recursive: true, mode: 0o700 });
+  await writeFile(join(cwd, AGENT_FILE), closedAgent + rules, { mode: 0o600, flag: "wx" });
+}
 
 /** Every start setting that is not chosen per run. */
 export interface Settings extends CommonSettings {

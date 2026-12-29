@@ -143,6 +143,7 @@ export async function startRun(
     withQuestion = false,
     helper,
     reviews,
+    focus,
     research,
     diffDigest = digest("diff"),
     provider = "local",
@@ -154,6 +155,8 @@ export async function startRun(
     expiresAt?: string;
     /** The commit under review, for a run that reviews. */
     reviews?: string;
+    /** The task of this one of two reviewers. */
+    focus?: "correctness" | "design";
     /** The kind of result, for a run that researches. It needs a base revision and gets no tools. */
     research?: "brief" | "report" | "triage" | "test";
     baseRevision?: string;
@@ -241,7 +244,12 @@ export async function startRun(
     ...(research && { research: { kind: research, itemId, traversalId } }),
     ...(reviews !== undefined && {
       workspace: { repository: "repo", baseRevision: reviews },
-      review: { baseRevision: "c".repeat(40), diffDigest, journalId: `journal-${"d".repeat(64)}` },
+      review: {
+        baseRevision: "c".repeat(40),
+        diffDigest,
+        journalId: `journal-${"d".repeat(64)}`,
+        ...(focus && { focus }),
+      },
     }),
   };
   const request: AssemblyRequest = {

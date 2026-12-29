@@ -136,13 +136,7 @@ interface Files {
   readonly instructions: string;
 }
 
-/** The last argument says that the task comes on standard input. */
-export function programArguments(
-  profile: Profile,
-  files: Files,
-  urls: ServerUrls,
-  tools: readonly string[],
-): readonly string[] {
+function closedTurnArguments(profile: Profile, files: Files): readonly string[] {
   return [
     ...["exec", "--json", "--strict-config", "--ignore-user-config", "--ignore-rules"],
     // Nothing continues a session, so the program keeps no record of it.
@@ -152,10 +146,29 @@ export function programArguments(
     ...CLOSED_ARGUMENTS,
     ...setting("model_catalog_json", JSON.stringify(files.catalogue)),
     ...setting("model_instructions_file", JSON.stringify(files.instructions)),
+  ];
+}
+
+/** The last argument says that the task comes on standard input. */
+export function programArguments(
+  profile: Profile,
+  files: Files,
+  urls: ServerUrls,
+  tools: readonly string[],
+): readonly string[] {
+  return [
+    ...closedTurnArguments(profile, files),
     ...SERVERS.flatMap((name) => serverSetting(name, urls[name], tools)),
     "-",
   ];
 }
+
+export const questionArguments = (profile: Profile, files: Files): readonly string[] => [
+  ...closedTurnArguments(profile, files),
+  "--disable",
+  "code_mode_host",
+  "-",
+];
 
 /** Every start setting that is not chosen per run. */
 export function settingsDigest({ profile, tools }: Settings, catalogue: Digest): Digest {
