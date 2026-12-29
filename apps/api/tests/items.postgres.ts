@@ -1412,6 +1412,42 @@ test("a review is under way only while its item is in that stage", async (t) => 
     await assert.rejects(hidden, problem("access_denied"));
 });
 
+test("status retains the run identities of a finished item across profile changes", async (t) => {
+  const { owner, member, stranger, ...project } = await setup(t);
+  const { asOwner, projectId } = project;
+  const writer = await startRun(project, "history", { provider: "starling", model: "starling-v2" });
+  const { itemId } = writer;
+  const reviewer = await startRun(project, "history-review", {
+    item: "history",
+    provider: "heron",
+    reviews: "a".repeat(40),
+  });
+  await asOwner(
+    `update public.session_assemblies set launch_content=(launch_content-'model') ||
+       '{"account":"review-login","login":"review@example.test"}'
+     where project_id=$1 and run_id=$2`,
+    [projectId, reviewer.runId],
+  );
+  await asOwner("update public.items_projection set status='delivered' where project_id=$1 and item_id=$2", [
+    projectId,
+    itemId,
+  ]);
+  const expected = {
+    projectId,
+    itemId,
+    runs: [
+      { runId: writer.runId, program: "starling", model: "starling-v2", part: "worked" },
+      { runId: reviewer.runId, program: "heron", model: "unknown", part: "reviewed" },
+    ],
+  };
+  assert.deepEqual(await owner.getWorkRuns(itemId), expected);
+  // A later launch in the same project pins a different model for the same profile.
+  await startRun(project, "history-next-ticket", { provider: "starling", model: "starling-v3" });
+  assert.deepEqual(await member.getWorkRuns(itemId), expected);
+  await assert.rejects(stranger.getWorkRuns(itemId), problem("access_denied"));
+  await assert.rejects(owner.getWorkRuns("item-none"), problem("access_denied"));
+});
+
 // Why: an answer that didn't count would look like one that the owner can count on.
 test("an answer is shown only if its run completed and the item went on from there", async (t) => {
   const { owner, ...project } = await setup(t);
