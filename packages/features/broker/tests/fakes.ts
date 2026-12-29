@@ -441,14 +441,39 @@ export function fixture(existing = false, branch = defaultBranch) {
         },
       };
     },
-    probeRef: async () => ({
-      ok: true,
-      result: {
-        variant: "present_matching",
-        targetId: remote.target,
-        evidence: { probe: "ref_equals_sha", branch, headSha: remote.ref, observedAtMs: time.value },
-      },
-    }),
+    probeRef: async ({ branch: ref, expectedSha }) => {
+      if (ref === "main") {
+        const tip = remote.facts.base_ref ?? { status: "known", state: "present", sha: base };
+        if (tip.status !== "known")
+          return { ok: false, failure: { code: "timeout", retryable: true, reason: "offline" } };
+        const headSha = tip.state === "present" ? tip.sha : null;
+        const evidence = { probe: "ref_equals_sha", branch: ref, headSha, observedAtMs: time.value } as const;
+        if (!headSha)
+          return { ok: true, result: { variant: "absent", authoritative: true, observedAt: time.value, evidence } };
+        const targetId = "refs/heads/main";
+        if (headSha === expectedSha) return { ok: true, result: { variant: "present_matching", targetId, evidence } };
+        return {
+          ok: true,
+          result: {
+            variant: "present_conflicting",
+            targetId,
+            evidence,
+            difference: {
+              summary: "moved",
+              mismatches: [{ field: "headSha", expected: expectedSha, actual: headSha }],
+            },
+          },
+        };
+      }
+      return {
+        ok: true,
+        result: {
+          variant: "present_matching",
+          targetId: remote.target,
+          evidence: { probe: "ref_equals_sha", branch, headSha: remote.ref, observedAtMs: time.value },
+        },
+      };
+    },
     probePr: async (input) => ({
       ok: true,
       result: {

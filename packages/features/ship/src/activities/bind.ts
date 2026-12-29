@@ -92,7 +92,7 @@ async function queueTestsAdvancedBase(
   if (includesBase === null) throw new host_unreadable("The target branch ancestry can't be read now");
   if (!includesBase) return false;
   // Only an already published pull request can report whether this exact head clashes.
-  if (openPr === null || expectedOldRevision !== headRevision) return true;
+  if (openPr === null || expectedOldRevision !== headRevision) return false;
   if (!host.prStatus) return false;
   const pr = await host.prStatus(repo, openPr);
   if (
@@ -172,7 +172,10 @@ async function observe(
   const branchHead = ref.state === "present" ? ref.sha : null;
   const expectedHead = atHead ? headRevision : expectedOldRevision;
   const queueTestsHead =
-    !diagnosis && moved && branchHead === expectedHead && (await queueTestsAdvancedBase(host, source, live.value));
+    mode === "before_merge" &&
+    moved &&
+    branchHead === expectedHead &&
+    (await queueTestsAdvancedBase(host, source, live.value));
   return {
     branch: {
       status: "observed",

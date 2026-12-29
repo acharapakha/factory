@@ -175,7 +175,9 @@ with fixed kinds and carry no turn content or decision evidence.
   The next pass finds the pull request open and plans the merge alone.
   After `not_now`, one approval covers push, pull request and merge.
   When target movement requires a join before the merge is sent, the change is joined on top of the published commit and published again.
-  A required merge queue can test the approved head against a newer target, so target advancement alone does not require a join.
+  Before every push the broker checks the target again and a move returns `base_moved` for the same join as a move found at the gate.
+  After the push a required merge queue can test the approved head against a newer target, so advancement alone does not require a join.
+  A confirmed conflict on an open pull request takes the moved-target route without waiting for checks.
   A publication that fails halfway ends the item with its reason, and so does a target branch that moves after the host turned the merge away.
 - **What ships is planned when it ships.** `gate.planShip.v1` is asked at every pass, so a new head has a new operation key and needs a new approval. Without a head no approval is asked for.
 - **Before admission**, a missing GitHub login or read permission holds the ticket without a task. One child checks access. Its success lets the same intake fetch once more. Cancellation withdraws the waiter and waits for the child to end.

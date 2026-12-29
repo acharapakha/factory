@@ -47,6 +47,7 @@ function fixture(fields: Record<string, unknown> = {}, hostname = "github.com") 
     title: text.title,
     body: text.body,
     isDraft: false,
+    mergeable: "UNKNOWN",
     headRefName: text.head,
     baseRefOid: group,
     headRepository: repository,
@@ -81,7 +82,10 @@ function fixture(fields: Record<string, unknown> = {}, hostname = "github.com") 
       calls.push(r.url);
       if (r.method === "POST") {
         const operation: { query: string; variables: unknown } = await r.json();
-        if (!operation.query.includes("mutation")) return replies.read();
+        if (!operation.query.includes("mutation")) {
+          assert.match(operation.query, /\bmergeable\b/);
+          return replies.read();
+        }
         writes.push(operation);
         return replies.write();
       }
@@ -114,6 +118,14 @@ test("one query binds the current tip, pull request text and queue ID", async ()
     },
   });
   assert.equal(calls.length, 2);
+});
+
+test("only a confirmed conflict on an open pull request rules out merging", async () => {
+  for (const mergeable of ["CONFLICTING", "UNKNOWN", "MERGEABLE"]) {
+    const read = await fixture({ mergeable }).host.readQueue(target);
+    assert.ok(read.ok);
+    assert.equal(read.value.pr.conflict, mergeable === "CONFLICTING" ? true : undefined);
+  }
 });
 // Why: policy must stop exploratory work before contacting the host.
 test("enqueue respects merge policy and exploratory branches", async () => {
@@ -210,6 +222,7 @@ test("incomplete or contradictory queue reads stay unknown", async () => {
     { number: 2 },
     { baseRef: {} },
     { isMergeQueueEnabled: null },
+    { mergeable: null },
   ])
     assert.equal((await fixture(fields).host.readQueue(target)).ok, false);
 });

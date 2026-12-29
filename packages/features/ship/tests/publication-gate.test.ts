@@ -178,18 +178,13 @@ async function publication() {
   return f;
 }
 
-test("publication keeps its head when a required queue tests it against the advanced target", async () => {
+test("publication requires a join when the target advances even with a required queue", async () => {
   const { assess, store } = await publication();
   store.moveBase();
   store.queueRule = { ok: true, value: { requiresMergeQueue: true } };
   const proposal = await store.run["gate.planPublication.v1"]({ ...stage, requestId: "advanced" });
-  assert.equal(proposal.variant, "planned");
-  const result = await assess();
-  assert.equal(result.variant, "owner_required");
-  assert.ok(result.approvalScope.steps.every((step) => step.artifactRevision === head));
-  const branch = store.records.get(result.assessmentRef)?.facts?.branch;
-  assert.ok(branch?.status === "observed");
-  assert.equal(branch.headIncludesBase, false);
+  assert.equal(proposal.variant, "not_now");
+  assert.partialDeepStrictEqual(await assess(), { variant: "failed", reasonCode: "head_moved" });
 });
 
 test("publication binds exactly push and PR and stores the critical mark", async () => {
