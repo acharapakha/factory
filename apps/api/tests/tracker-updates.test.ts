@@ -52,7 +52,7 @@ test("without a launch setting recovery leaves tracker updates alone", async (t)
 });
 
 test("switching off a team, the last permission or the tracker settles only disabled updates without Linear", async (t) => {
-  const logged = ["claimed should be started. Check Linear (status_updates_off)."];
+  const logged = ["claimed should be started. Check the tracker (status_updates_off)."];
   const settled = ["waiting superseded", "claimed needs_owner"];
   assert.deepEqual(await events(t, "partial", logged), [...settled, "scan", "scan", "scan", "disposed", "closed"]);
   assert.deepEqual(await events(t, "unavailable", logged), [...settled, "closed"]);
@@ -92,10 +92,10 @@ test("an idle project and owner decisions from a restart cost no calls or messag
 test("each team is read once and only new owner decisions are logged, even on a miss", async (t) => {
   assert.deepEqual(
     await events(t, "repeat", [
-      "missing should be started. Check Linear (issue_changed).",
-      "edited should be started. Check Linear (state_conflict).",
-      "a should be started. Check Linear (team_not_found).",
-      "b should be started. Check Linear (team_not_found).",
+      "missing should be started. Check the tracker (issue_changed).",
+      "edited should be started. Check the tracker (state_conflict).",
+      "a should be started. Check the tracker (team_not_found).",
+      "b should be started. Check the tracker (team_not_found).",
     ]),
     [
       "scan",
@@ -116,7 +116,7 @@ test("each team is read once and only new owner decisions are logged, even on a 
 });
 
 test("verification with no possible send needs no team lookup", async (t) => {
-  assert.deepEqual(await events(t, "verify", ["exhausted should be started. Check Linear (write_not_applied)."]), [
+  assert.deepEqual(await events(t, "verify", ["exhausted should be started. Check the tracker (write_not_applied)."]), [
     "scan",
     "read interrupted",
     "interrupted verifying 1 confirmed",

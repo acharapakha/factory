@@ -215,7 +215,7 @@ test("a missing instance stops the ticket source before its first question", () 
   const code = `
     import assert from "node:assert/strict";
     import { projectSource } from "./src/bindings/project-source.ts";
-    await assert.rejects(projectSource(() => undefined, {}, {}), /FACTORY_INSTANCE_ID/);
+    await assert.rejects(projectSource([], {}, {}), /FACTORY_INSTANCE_ID/);
   `;
   execFileSync(process.execPath, ["--input-type=module", "--eval", code], { cwd: new URL("../", import.meta.url) });
 });

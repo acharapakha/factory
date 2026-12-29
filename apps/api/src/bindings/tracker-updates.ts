@@ -10,7 +10,7 @@ import {
 import type { WorkflowStateInfo, WorkSourceError } from "@acharapakha/factory-ports/work-source";
 import type { Repositories } from "./commands.ts";
 import { gateway, StartError } from "./database.ts";
-import { namesLinear, type TicketReader, type Tracker } from "./project-source.ts";
+import type { TicketReader, Tracker } from "./trackers.ts";
 
 interface Permission {
   projectId: ProjectId;
@@ -24,8 +24,7 @@ function permission(value: unknown): value is Permission {
   return (
     validateProjectId(projectId) &&
     formats.uuid(projectId) &&
-    typeof connectorInstanceId === "string" &&
-    namesLinear(connectorInstanceId) &&
+    validateId(connectorInstanceId) &&
     Array.isArray(teamIds) &&
     teamIds.length > 0 &&
     teamIds.every(validateId)
@@ -41,7 +40,9 @@ function permissions(raw: string | undefined): Permission[] {
   } catch {
     // Don't echo the setting.
   }
-  throw new StartError("FACTORY_TRACKER_STATUS must name each project once with its Linear connector and teams");
+  throw new StartError(
+    "FACTORY_TRACKER_STATUS must name each project once with its tracker's connectorInstanceId and teams",
+  );
 }
 
 type Source = (context: ProjectContext) => Promise<{ reader: TicketReader; project: Tracker } | undefined>;
@@ -56,7 +57,7 @@ const projectFailure = (kind: Failure["kind"]) =>
 
 function warn(projectId: ProjectId, itemId: string, result: { desired: string; reason: string }) {
   process.stderr.write(
-    `Tracker status for ${projectId} item ${itemId} should be ${result.desired}. Check Linear (${result.reason}).\n`,
+    `Tracker status for ${projectId} item ${itemId} should be ${result.desired}. Check the tracker (${result.reason}).\n`,
   );
 }
 

@@ -5,8 +5,8 @@ import { type ProjectContext, readTogether } from "@acharapakha/factory-platform
 import type { Repositories } from "./commands.ts";
 import { gateway } from "./database.ts";
 import { admitAuto, type IntakeSource } from "./intake.ts";
-import type { TicketReader } from "./project-source.ts";
 import type { ProjectReady } from "./readiness.ts";
+import type { TicketReader } from "./trackers.ts";
 
 const LOOK_MS = 60_000;
 /** A read of the queue costs the owner a part of their plan. */
