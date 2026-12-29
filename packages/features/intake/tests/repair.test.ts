@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { type RepairStart, validateItemId, validateMainVerificationRequest } from "@acharapakha/factory-contracts";
 import { type Intake, REPAIR_SOURCE } from "@acharapakha/factory-platform-db";
 import { type ReadFailure, startRepair } from "../src/activities/index.ts";
@@ -102,25 +102,31 @@ function fixture(connectorInstanceId = "tracker") {
   };
 }
 
-test("a lost answer recovers the only repair with its quoted and labelled objective", async () => {
-  const f = fixture();
-  const result = await f.run(async () => finding);
-  expect<unknown>(result).toStrictEqual({ variant: "started", repairItemId: "repair-key" });
-  expect(await f.run(async () => expect.unreachable())).toStrictEqual(result);
-  expect(f.writes()).toBe(1);
-});
-test("a repair cannot start another, and a changed cause needs a fresh verdict", async () => {
-  expect(await fixture(REPAIR_SOURCE).run(async () => expect.unreachable())).toStrictEqual({
-    variant: "refused",
-    reason: "ineligible",
+describe("repair", () => {
+  it("a lost answer recovers the only repair with its quoted and labelled objective", async () => {
+    const f = fixture();
+    const result = await f.run(async () => finding);
+    expect<unknown>(result).toStrictEqual({ variant: "started", repairItemId: "repair-key" });
+    expect(await f.run(async () => expect.unreachable())).toStrictEqual(result);
+    expect(f.writes()).toBe(1);
   });
-  const f = fixture();
-  expect(await f.run(async () => null)).toStrictEqual({ variant: "refused", reason: "unproved" });
-  expect(await f.run(async () => "evidence_changed")).toStrictEqual({ variant: "refused", reason: "evidence_changed" });
-  await expect(
-    f.run(async () => {
-      throw new Error(finding.extract);
-    }),
-  ).rejects.toMatchObject({ message: "Repair admission unavailable" });
-  expect(f.writes()).toBe(0);
+
+  it("a repair cannot start another, and a changed cause needs a fresh verdict", async () => {
+    expect(await fixture(REPAIR_SOURCE).run(async () => expect.unreachable())).toStrictEqual({
+      variant: "refused",
+      reason: "ineligible",
+    });
+    const f = fixture();
+    expect(await f.run(async () => null)).toStrictEqual({ variant: "refused", reason: "unproved" });
+    expect(await f.run(async () => "evidence_changed")).toStrictEqual({
+      variant: "refused",
+      reason: "evidence_changed",
+    });
+    await expect(
+      f.run(async () => {
+        throw new Error(finding.extract);
+      }),
+    ).rejects.toMatchObject({ message: "Repair admission unavailable" });
+    expect(f.writes()).toBe(0);
+  });
 });

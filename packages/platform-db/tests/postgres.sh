@@ -15,12 +15,12 @@ setup=(
 )
 # Projects tests keep a different installation per part. Each added test follows the same name rules.
 projects=apps/api/tests/projects.postgres.ts
-half='^(setup|settings|start|find) '
-settings='^settings '
-first='^(a (ch|r|s|w)|permanent )'
+half='^projects (setup|settings|start|find) '
+settings='^projects settings '
+first='^projects (a (ch|r|s|w)|permanent )'
 # Keep the two archive tests together. They check the same three ports.
-archive='^(a stop|permanent |a run|a writer)'
-reads='^(a (f|l|p)|project )'
+archive='^projects (a stop|permanent |a run|a writer)'
+reads='^projects (a (f|l|p)|project )'
 inventory=(packages/platform-db/tests/inventory.postgres.ts)
 isolation=(
   packages/platform-db/tests/postgres.ts
@@ -115,6 +115,7 @@ if [[ $part == storage ]]; then services+=(nats jaeger trace-gate); fi
 address="$("${compose[@]}" port postgres 5432)"
 export PGPORT="${address##*:}" POSTGRES_PORT="${address##*:}"
 # These proofs wait for real services, so they have no time limit of their own.
+# Give no single test one either: Bun 1.5.0 lets it run on after the test, and it then stops the programs of a later one.
 # Each file runs in a process of its own. Bun takes a name without ./ as a pattern.
 proofs() {
   local args=() arg
@@ -168,8 +169,8 @@ case "$part" in
     "${compose[@]}" exec -T postgres psql -qv ON_ERROR_STOP=1 -U factory -d factory < apps/worker/tests/ship-storage/seed.sql
     proofs "${ship[@]}" || status=$?
     ;;
-  approvals) halves '^(the|status) ' "${approvals[@]}" ;;
-  items) halves '^(a|an) ' "${items[@]}" ;;
+  approvals) halves '^approvals (the|status) ' "${approvals[@]}" ;;
+  items) halves '^items (a|an) ' "${items[@]}" ;;
   features)
     # Inventory must see an empty installation. Its cleanup runs before the parallel feature proofs.
     proofs "${inventory[@]}" || status=$?

@@ -1,4 +1,3 @@
-import { onTestFinished } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +7,20 @@ import type { AssignmentId, AttemptId, ProjectId, RunId } from "@acharapakha/fac
 import type { SessionSpec } from "@acharapakha/factory-ports/worker-runtime";
 import { type Program, standInFor } from "@acharapakha/factory-testkit-processes";
 import { TOOLS } from "./fake.ts";
+
+const cleanups: (() => unknown)[] = [];
+
+export function closeReplays() {
+  const errors: unknown[] = [];
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    try {
+      cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Fixture cleanup failed");
+}
 
 const version = "2.1.356";
 
@@ -69,7 +82,7 @@ export const jsonLines = (frames: readonly object[]) => frames.map((frame) => `$
 
 export function replayClaude(answer: Program, runToken: () => Promise<string>) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "claude-replay-")));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const program = join(root, "claude");
   writeFileSync(program, "fixture", { mode: 0o700 });
   mkdirSync(join(root, "runs"), { mode: 0o700 });

@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, onTestFinished, test } from "bun:test";
+import { afterEach, describe, expect, it, jest } from "bun:test";
 import { EventEmitter } from "node:events";
 import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,11 +28,9 @@ import {
 } from "../packages/platform/otel/src/index.ts";
 import { type EngineRun, openScanner, scanExact } from "../packages/platform/scan/src/index.ts";
 
-import { gitPrograms, memoryHttp } from "./session-host-stand-ins.ts";
+import { closeSessionHostStandIns, gitPrograms, memoryHttp } from "./session-host-stand-ins.ts";
 
-afterEach(() => {
-  jest.useRealTimers();
-});
+let testCleanups = new AsyncDisposableStack();
 
 type TraceExporter = NonNullable<Parameters<typeof initTelemetry>[1]>;
 type ExportedSpans = Parameters<ReturnType<TraceExporter>["export"]>[0];
@@ -47,7 +45,7 @@ function collector({
   onExport?: (spans: ExportedSpans) => void;
 } = {}) {
   memoryHttp();
-  const { env } = machineFiles();
+  const { env } = machineFiles(testCleanups);
   const configured = {
     ...env,
     FACTORY_WORKFLOW_BUILD: build,
@@ -196,163 +194,18 @@ function collector({
   return { requests, scans, settings, start, opened: opened.promise, exported: exported.promise, messages, terminated };
 }
 
-// Even attempts that never get a turn must give back their exact matches. Replay must not start another span.
-test("runner shutdown exports one checked turn after more attempts than the redaction limit", async () => {
-  const { requests, scans, settings, start } = collector();
-  const f = fixtureHost();
-  {
-    await using lifetime = new AsyncDisposableStack();
-    Object.assign(f.options, runnerTracing(settings, lifetime, start)(KEY, [ACCOUNT]));
-    const host = await f.open();
-    for (let generation = 2; generation <= 66; generation++) {
-      f.receipt.generation = generation;
-      const { fence } = await host.ready();
-      await host.calls["session.teardown.v1"]({ ...teardown, fence });
-    }
-    f.receipt.generation = 1;
-    await host.ready();
-    const result = await host.run(execution);
-    expect(await host.run(execution)).toStrictEqual(result);
-    if (f.inputs.length !== 1) expect.unreachable();
-    await host.end();
-  }
-  const bytes = requests.join("");
-  expect(scans.join("")).toContain("session.turn");
-  expect(bytes.match(/session\.turn/g)?.length, bytes).toBe(1);
-  for (const value of ["runner", "build-1", "p-1", "run-1", "attempt-1", "invoke_agent", "anthropic", f.launch.model])
-    if (!bytes.includes(value)) expect.unreachable(value);
-  for (const value of [ACCOUNT, KEY, raw, text.objective, f.state.token, "gen_ai.tool.name"])
-    if (!(value && !bytes.includes(value))) expect.unreachable();
-});
-
-// A missing scanner or a failed telemetry startup must never fall back to unchecked export.
-test("a failed scanner or trace startup loses only the observation", async () => {
-  const { requests, settings, start } = collector();
-  if (!settings.traces) expect.unreachable();
-  for (const broken of [
-    { ...settings, scanner: "/missing-scanner" },
-    { ...settings, traces: { ...settings.traces, build: "bad build" } },
-  ]) {
-    await using lifetime = new AsyncDisposableStack();
-    const f = fixtureHost();
-    const { tracing } = runnerTracing(broken, lifetime, start)(KEY, [ACCOUNT]);
-    if (!tracing) expect.unreachable();
-    f.options.tracing = tracing;
-    const host = await f.open();
-    await host.ready();
-    if ((await host.run(execution)).variant !== "completed") expect.unreachable();
-    if (f.inputs.length !== 1) expect.unreachable();
-  }
-  expect(requests).toStrictEqual([]);
-});
-
-// A syntactically valid identity can still contain a protected value. Release immediately after ending the span.
-test("redaction precedes release and an unrecognized Codex model never leaves the runner", async () => {
-  const { requests, settings, start } = collector();
-  const account = Buffer.from(ACCOUNT.toUpperCase()).toString("hex");
-  const attempt = "protected-attempt";
-  {
-    await using lifetime = new AsyncDisposableStack();
-    const { tracing } = runnerTracing(settings, lifetime, start)(KEY, [ACCOUNT]);
-    if (!tracing) expect.unreachable();
-    const release = tracing.protect(attempt);
-    const fence = { runId: KEY, attemptId: account, generation: 1 };
-    if (!validateFence(fence)) expect.unreachable();
-    tracing.start({ ...execution, fence }, "codex", "PrivateCustomerName")(true);
-    const next = { ...fence, attemptId: attempt };
-    if (!validateFence(next)) expect.unreachable();
-    tracing.start({ ...execution, fence: next }, "codex", "gpt-6-luna")(false);
-    release();
-    tracing.start(execution, "agy", "gemini-4-neon-high")(false);
-  }
-  const bytes = requests.join("");
-  expect(bytes.match(/session\.turn/g)?.length, bytes).toBe(3);
-  for (const value of [
-    "unknown",
-    "openai",
-    "gpt-6-luna",
-    "google.gemini",
-    "gemini-4-neon-high",
-    "[REDACTED:TELEMETRY]",
-  ])
-    if (!bytes.includes(value)) expect.unreachable();
-  for (const value of [KEY, account, attempt, "PrivateCustomerName", "anthropic"])
-    if (bytes.includes(value)) expect.unreachable();
-});
-
-// A registration fault in one project says nothing about a turn still running in another.
-test("a trace worker failure exports only turns that have already ended", async () => {
-  const { requests, settings, start } = collector();
-  {
-    await using lifetime = new AsyncDisposableStack();
-    const { tracing } = runnerTracing(settings, lifetime, start)(KEY, [ACCOUNT]);
-    if (!tracing) expect.unreachable();
-    tracing.start(execution, "claude", "opus")(false);
-    const logicalTurn = { ...execution.logicalTurn, projectId: "still-running" };
-    if (!validateLogicalTurn(logicalTurn)) expect.unreachable();
-    tracing.start({ ...execution, logicalTurn }, "claude", "sonnet");
-    tracing.protect("short");
-  }
-  const bytes = requests.join("");
-  expect(bytes).toMatch(/opus/);
-  expect(bytes).not.toMatch(/still-running/);
-});
-
 /** Everything that the runner and its trace worker leave in the temporary folder. */
 function temporary() {
   const before = environment.TMPDIR;
   const folder = mkdtempSync(join(tmpdir(), "telemetry-test-"));
   environment.TMPDIR = folder;
-  onTestFinished(() => {
+  testCleanups.defer(() => {
     if (before === undefined) delete environment.TMPDIR;
     else environment.TMPDIR = before;
     rmSync(folder, { recursive: true, force: true });
   });
   return folder;
 }
-
-// The scanner keeps a copy of its program of about 20 MiB. Each lost worker would leave one behind.
-test("a trace worker that falls behind exports what has ended and leaves no files", async () => {
-  const { requests, settings, start, opened, messages } = collector();
-  const folder = temporary();
-  {
-    await using lifetime = new AsyncDisposableStack();
-    const { tracing } = runnerTracing(settings, lifetime, start)(KEY, [ACCOUNT]);
-    if (!tracing) expect.unreachable();
-    tracing.start(execution, "claude", "opus")(false);
-    expect(existsSync(await opened)).toBe(true);
-    const logicalTurn = { ...execution.logicalTurn, projectId: "still-running" };
-    if (!validateLogicalTurn(logicalTurn)) expect.unreachable();
-    tracing.start({ ...execution, logicalTurn }, "claude", "sonnet");
-    // No answer of the worker can arrive before this loop ends.
-    for (let index = 0; index < 600; index++) tracing.protect(`protected-value-${index}`)();
-  }
-  const bytes = requests.join("");
-  expect(bytes).toMatch(/opus/);
-  expect(bytes).not.toMatch(/still-running/);
-  expect(messages.at(-1)).toStrictEqual({ kind: "lost" });
-  expect(readdirSync(folder)).toStrictEqual([]);
-});
-
-test("a trace worker that can't close in time is ended and leaves no files", async () => {
-  const { settings, start, opened, exported, terminated } = collector({ stallOnClose: true });
-  const folder = temporary();
-  const lifetime = new AsyncDisposableStack();
-  const { tracing } = runnerTracing(settings, lifetime, start)(KEY, [ACCOUNT]);
-  if (!tracing) expect.unreachable();
-  tracing.start(execution, "claude", "opus")(false);
-  const executable = await opened;
-  jest.useFakeTimers();
-  const closed = lifetime.disposeAsync();
-  await exported;
-  expect(existsSync(executable)).toBe(true);
-  jest.advanceTimersByTime(9_999);
-  expect(terminated).not.toHaveBeenCalled();
-  jest.advanceTimersByTime(1);
-  await closed;
-  expect(terminated).toHaveBeenCalledTimes(1);
-  expect(readdirSync(folder)).toStrictEqual([]);
-});
 
 interface StoredSpan {
   traceID: string;
@@ -398,7 +251,7 @@ function traceStore() {
 
 async function turns(settings: ReturnType<typeof collector>["settings"], start: () => TraceWorker) {
   await using lifetime = new AsyncDisposableStack();
-  const f = fixtureHost();
+  const f = fixtureHost(undefined, undefined, undefined, testCleanups);
   Object.assign(f.options, runnerTracing(settings, lifetime, start)(KEY, f.options.accountEmails));
   // An unrecognized model could itself be encoded content in an otherwise allowed attribute.
   const profile = f.options.profiles.profile;
@@ -478,46 +331,206 @@ async function turns(settings: ReturnType<typeof collector>["settings"], start: 
   ];
 }
 
-// A silent exporter or a dropped turn must never count as a clean trace.
-test("Jaeger receives each runner turn with its project and run and no private content", async () => {
-  gitPrograms();
-  const build = "runner-live";
-  const store = traceStore();
-  const spans: { traceId: string; spanId: string }[] = [];
-  const { settings, start } = collector({
-    build,
-    onExport(batch) {
-      spans.push(...batch.map((span) => span.spanContext()));
-      store.receive(batch);
-    },
+describe("runner telemetry", () => {
+  afterEach(async () => {
+    const pending = testCleanups.move();
+    testCleanups = new AsyncDisposableStack();
+    try {
+      await pending.disposeAsync();
+    } finally {
+      closeSessionHostStandIns();
+    }
   });
-  const canaries = await turns(settings, start);
-  expect(spans).toHaveLength(2);
-  expect(new Set(spans.map((span) => span.traceId)).size).toBe(2);
+  afterEach(() => {
+    jest.useRealTimers();
+  });
 
-  const stored = spans.map(({ traceId, spanId }, index) => {
-    expect(traceId).toMatch(/^[0-9a-f]{32}$/);
-    const records = store.lookup(traceId);
-    expect(records).toHaveLength(1);
-    const [record] = records;
-    if (!record) expect.unreachable();
-    expect(record).toMatchObject({ traceID: traceId, spanID: spanId, operationName: "session.turn" });
-    const tags = Object.fromEntries(record.tags.map(({ key, value }) => [key, value]));
-    expect(tags).toMatchObject({
-      "factory.project_id": execution.logicalTurn.projectId,
-      "factory.run_id": execution.fence.runId,
-      "factory.attempt_id": execution.fence.attemptId,
-      "factory.attempt_generation": execution.fence.generation,
-      "factory.logical_turn_seq": index + 1,
-      "factory.serving_build": build,
-      "gen_ai.request.model": "unknown",
+  // Even attempts that never get a turn must give back their exact matches. Replay must not start another span.
+  it("runner shutdown exports one checked turn after more attempts than the redaction limit", async () => {
+    const { requests, scans, settings, start } = collector();
+    const f = fixtureHost(undefined, undefined, undefined, testCleanups);
+    {
+      await using lifetime = new AsyncDisposableStack();
+      Object.assign(f.options, runnerTracing(settings, lifetime, start)(KEY, [ACCOUNT]));
+      const host = await f.open();
+      for (let generation = 2; generation <= 66; generation++) {
+        f.receipt.generation = generation;
+        const { fence } = await host.ready();
+        await host.calls["session.teardown.v1"]({ ...teardown, fence });
+      }
+      f.receipt.generation = 1;
+      await host.ready();
+      const result = await host.run(execution);
+      expect(await host.run(execution)).toStrictEqual(result);
+      if (f.inputs.length !== 1) expect.unreachable();
+      await host.end();
+    }
+    const bytes = requests.join("");
+    expect(scans.join("")).toContain("session.turn");
+    expect(bytes.match(/session\.turn/g)?.length, bytes).toBe(1);
+    for (const value of ["runner", "build-1", "p-1", "run-1", "attempt-1", "invoke_agent", "anthropic", f.launch.model])
+      if (!bytes.includes(value)) expect.unreachable(value);
+    for (const value of [ACCOUNT, KEY, raw, text.objective, f.state.token, "gen_ai.tool.name"])
+      if (!(value && !bytes.includes(value))) expect.unreachable();
+  });
+
+  // A missing scanner or a failed telemetry startup must never fall back to unchecked export.
+  it("a failed scanner or trace startup loses only the observation", async () => {
+    const { requests, settings, start } = collector();
+    if (!settings.traces) expect.unreachable();
+    for (const broken of [
+      { ...settings, scanner: "/missing-scanner" },
+      { ...settings, traces: { ...settings.traces, build: "bad build" } },
+    ]) {
+      await using lifetime = new AsyncDisposableStack();
+      const f = fixtureHost(undefined, undefined, undefined, testCleanups);
+      const { tracing } = runnerTracing(broken, lifetime, start)(KEY, [ACCOUNT]);
+      if (!tracing) expect.unreachable();
+      f.options.tracing = tracing;
+      const host = await f.open();
+      await host.ready();
+      if ((await host.run(execution)).variant !== "completed") expect.unreachable();
+      if (f.inputs.length !== 1) expect.unreachable();
+    }
+    expect(requests).toStrictEqual([]);
+  });
+
+  // A syntactically valid identity can still contain a protected value. Release immediately after ending the span.
+  it("redaction precedes release and an unrecognized Codex model never leaves the runner", async () => {
+    const { requests, settings, start } = collector();
+    const account = Buffer.from(ACCOUNT.toUpperCase()).toString("hex");
+    const attempt = "protected-attempt";
+    {
+      await using lifetime = new AsyncDisposableStack();
+      const { tracing } = runnerTracing(settings, lifetime, start)(KEY, [ACCOUNT]);
+      if (!tracing) expect.unreachable();
+      const release = tracing.protect(attempt);
+      const fence = { runId: KEY, attemptId: account, generation: 1 };
+      if (!validateFence(fence)) expect.unreachable();
+      tracing.start({ ...execution, fence }, "codex", "PrivateCustomerName")(true);
+      const next = { ...fence, attemptId: attempt };
+      if (!validateFence(next)) expect.unreachable();
+      tracing.start({ ...execution, fence: next }, "codex", "gpt-6-luna")(false);
+      release();
+      tracing.start(execution, "agy", "gemini-4-neon-high")(false);
+    }
+    const bytes = requests.join("");
+    expect(bytes.match(/session\.turn/g)?.length, bytes).toBe(3);
+    for (const value of [
+      "unknown",
+      "openai",
+      "gpt-6-luna",
+      "google.gemini",
+      "gemini-4-neon-high",
+      "[REDACTED:TELEMETRY]",
+    ])
+      if (!bytes.includes(value)) expect.unreachable();
+    for (const value of [KEY, account, attempt, "PrivateCustomerName", "anthropic"])
+      if (bytes.includes(value)) expect.unreachable();
+  });
+
+  // A registration fault in one project says nothing about a turn still running in another.
+  it("a trace worker failure exports only turns that have already ended", async () => {
+    const { requests, settings, start } = collector();
+    {
+      await using lifetime = new AsyncDisposableStack();
+      const { tracing } = runnerTracing(settings, lifetime, start)(KEY, [ACCOUNT]);
+      if (!tracing) expect.unreachable();
+      tracing.start(execution, "claude", "opus")(false);
+      const logicalTurn = { ...execution.logicalTurn, projectId: "still-running" };
+      if (!validateLogicalTurn(logicalTurn)) expect.unreachable();
+      tracing.start({ ...execution, logicalTurn }, "claude", "sonnet");
+      tracing.protect("short");
+    }
+    const bytes = requests.join("");
+    expect(bytes).toMatch(/opus/);
+    expect(bytes).not.toMatch(/still-running/);
+  });
+
+  // The scanner keeps a copy of its program of about 20 MiB. Each lost worker would leave one behind.
+  it("a trace worker that falls behind exports what has ended and leaves no files", async () => {
+    const { requests, settings, start, opened, messages } = collector();
+    const folder = temporary();
+    {
+      await using lifetime = new AsyncDisposableStack();
+      const { tracing } = runnerTracing(settings, lifetime, start)(KEY, [ACCOUNT]);
+      if (!tracing) expect.unreachable();
+      tracing.start(execution, "claude", "opus")(false);
+      expect(existsSync(await opened)).toBe(true);
+      const logicalTurn = { ...execution.logicalTurn, projectId: "still-running" };
+      if (!validateLogicalTurn(logicalTurn)) expect.unreachable();
+      tracing.start({ ...execution, logicalTurn }, "claude", "sonnet");
+      // No answer of the worker can arrive before this loop ends.
+      for (let index = 0; index < 600; index++) tracing.protect(`protected-value-${index}`)();
+    }
+    const bytes = requests.join("");
+    expect(bytes).toMatch(/opus/);
+    expect(bytes).not.toMatch(/still-running/);
+    expect(messages.at(-1)).toStrictEqual({ kind: "lost" });
+    expect(readdirSync(folder)).toStrictEqual([]);
+  });
+
+  it("a trace worker that can't close in time is ended and leaves no files", async () => {
+    const { settings, start, opened, exported, terminated } = collector({ stallOnClose: true });
+    const folder = temporary();
+    const lifetime = new AsyncDisposableStack();
+    const { tracing } = runnerTracing(settings, lifetime, start)(KEY, [ACCOUNT]);
+    if (!tracing) expect.unreachable();
+    tracing.start(execution, "claude", "opus")(false);
+    const executable = await opened;
+    jest.useFakeTimers();
+    const closed = lifetime.disposeAsync();
+    await exported;
+    expect(existsSync(executable)).toBe(true);
+    jest.advanceTimersByTime(9_999);
+    expect(terminated).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(1);
+    await closed;
+    expect(terminated).toHaveBeenCalledTimes(1);
+    expect(readdirSync(folder)).toStrictEqual([]);
+  });
+
+  // A silent exporter or a dropped turn must never count as a clean trace.
+  it("Jaeger receives each runner turn with its project and run and no private content", async () => {
+    gitPrograms();
+    const build = "runner-live";
+    const store = traceStore();
+    const spans: { traceId: string; spanId: string }[] = [];
+    const { settings, start } = collector({
+      build,
+      onExport(batch) {
+        spans.push(...batch.map((span) => span.spanContext()));
+        store.receive(batch);
+      },
     });
-    return Buffer.from(JSON.stringify(records));
-  });
+    const canaries = await turns(settings, start);
+    expect(spans).toHaveLength(2);
+    expect(new Set(spans.map((span) => span.traceId)).size).toBe(2);
 
-  for (const bytes of [...store.bodies, ...stored]) {
-    const findings = scanExact(bytes, canaries);
-    if (!findings.ok) expect.unreachable();
-    expect(findings.value).toStrictEqual([]);
-  }
+    const stored = spans.map(({ traceId, spanId }, index) => {
+      expect(traceId).toMatch(/^[0-9a-f]{32}$/);
+      const records = store.lookup(traceId);
+      expect(records).toHaveLength(1);
+      const [record] = records;
+      if (!record) expect.unreachable();
+      expect(record).toMatchObject({ traceID: traceId, spanID: spanId, operationName: "session.turn" });
+      const tags = Object.fromEntries(record.tags.map(({ key, value }) => [key, value]));
+      expect(tags).toMatchObject({
+        "factory.project_id": execution.logicalTurn.projectId,
+        "factory.run_id": execution.fence.runId,
+        "factory.attempt_id": execution.fence.attemptId,
+        "factory.attempt_generation": execution.fence.generation,
+        "factory.logical_turn_seq": index + 1,
+        "factory.serving_build": build,
+        "gen_ai.request.model": "unknown",
+      });
+      return Buffer.from(JSON.stringify(records));
+    });
+
+    for (const bytes of [...store.bodies, ...stored]) {
+      const findings = scanExact(bytes, canaries);
+      if (!findings.ok) expect.unreachable();
+      expect(findings.value).toStrictEqual([]);
+    }
+  });
 });

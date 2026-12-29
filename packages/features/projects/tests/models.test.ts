@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import type { PoolModel } from "@acharapakha/factory-ports/worker-runtime";
 import { modelProfiles, parseWorkerProfiles } from "../src/api/index.ts";
 
@@ -25,26 +25,28 @@ const codex = {
 const chosen = (found: Parameters<typeof modelProfiles>[0]) =>
   Object.values(modelProfiles(found)).map((p) => `${p.modelClass}: ${p.provider} ${p.model}`);
 
-test("every provider offers one model for each kind of work, and none beyond the plan", () => {
-  expect(chosen([claude, codex])).toStrictEqual([
-    "coding: claude strong-1",
-    "coding: codex strong-2",
-    "review: claude strong-1",
-    "review: codex strong-2",
-    "research: codex deep-2",
-  ]);
-  expect(chosen([claude])).toStrictEqual([
-    "coding: claude strong-1",
-    "review: claude strong-1",
-    "research: claude strong-1",
-  ]);
-  expect(chosen([])).toStrictEqual([]);
-});
+describe("models", () => {
+  it("every provider offers one model for each kind of work, and none beyond the plan", () => {
+    expect(chosen([claude, codex])).toStrictEqual([
+      "coding: claude strong-1",
+      "coding: codex strong-2",
+      "review: claude strong-1",
+      "review: codex strong-2",
+      "research: codex deep-2",
+    ]);
+    expect(chosen([claude])).toStrictEqual([
+      "coding: claude strong-1",
+      "review: claude strong-1",
+      "research: claude strong-1",
+    ]);
+    expect(chosen([])).toStrictEqual([]);
+  });
 
-test("the same model keeps its profile name, and what one program hands over the next one reads", () => {
-  const profiles = modelProfiles([claude, codex]);
-  expect(Object.keys(modelProfiles([codex, claude])).sort()).toStrictEqual(Object.keys(profiles).sort());
-  expect(parseWorkerProfiles(JSON.stringify(profiles))).toStrictEqual(profiles);
-  for (const text of ["", "{}", "null", '{"a":{"provider":"claude"}}'])
-    expect(parseWorkerProfiles(text)).toBe(undefined);
+  it("the same model keeps its profile name, and what one program hands over the next one reads", () => {
+    const profiles = modelProfiles([claude, codex]);
+    expect(Object.keys(modelProfiles([codex, claude])).sort()).toStrictEqual(Object.keys(profiles).sort());
+    expect(parseWorkerProfiles(JSON.stringify(profiles))).toStrictEqual(profiles);
+    for (const text of ["", "{}", "null", '{"a":{"provider":"claude"}}'])
+      expect(parseWorkerProfiles(text)).toBe(undefined);
+  });
 });

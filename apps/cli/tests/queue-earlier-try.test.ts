@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
-import { cli, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
+import { cli, closeCliFixtures, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
@@ -98,41 +98,45 @@ function afterPriority(text: string) {
   );
 }
 
-// Why: such a ticket is never started by itself again, so without the line it stays ready for ever and nothing says why.
-test("queue says which tickets had a try that ended", async () => {
-  const { run, limits } = await queueAt();
-  const { status, stdout, stderr } = await run();
-  expect(status, stderr).toBe(0);
-  expect(afterPriority(stdout)).toStrictEqual({
-    "EX-1": line("Failed", "item-4"),
-    "EX-2": line("Cancelled", "item-3"),
-    "EX-3": undefined,
-    "EX-4": undefined,
-    "EX-5": line("Delivered", "item-1"),
+describe("queue earlier try", () => {
+  afterEach(closeCliFixtures);
+
+  // Why: such a ticket is never started by itself again, so without the line it stays ready for ever and nothing says why.
+  it("queue says which tickets had a try that ended", async () => {
+    const { run, limits } = await queueAt();
+    const { status, stdout, stderr } = await run();
+    expect(status, stderr).toBe(0);
+    expect(afterPriority(stdout)).toStrictEqual({
+      "EX-1": line("Failed", "item-4"),
+      "EX-2": line("Cancelled", "item-3"),
+      "EX-3": undefined,
+      "EX-4": undefined,
+      "EX-5": line("Delivered", "item-1"),
+    });
+    expect(limits).toStrictEqual(["100"]);
+    expect(JSON.parse((await run("--json")).stdout).lastTries).toStrictEqual([
+      { key: "EX-1", itemId: "item-4", ended: "Failed" },
+      { key: "EX-2", itemId: "item-3", ended: "Cancelled" },
+      { key: "EX-5", itemId: "item-1", ended: "Delivered" },
+    ]);
   });
-  expect(limits).toStrictEqual(["100"]);
-  expect(JSON.parse((await run("--json")).stdout).lastTries).toStrictEqual([
-    { key: "EX-1", itemId: "item-4", ended: "Failed" },
-    { key: "EX-2", itemId: "item-3", ended: "Cancelled" },
-    { key: "EX-5", itemId: "item-1", ended: "Delivered" },
-  ]);
-});
 
-// Why: The previous attempt might belong to another project with the same ticket key.
-test("the command for an earlier try names the project the caller named", async () => {
-  const { run } = await queueAt();
-  const { stdout } = await run("--project", "proj-1");
-  expect(afterPriority(stdout)["EX-1"]).toBe(line("Failed", "item-4", "--project proj-1 "));
-});
+  // Why: The previous attempt might belong to another project with the same ticket key.
+  it("the command for an earlier try names the project the caller named", async () => {
+    const { run } = await queueAt();
+    const { stdout } = await run("--project", "proj-1");
+    expect(afterPriority(stdout)["EX-1"]).toBe(line("Failed", "item-4", "--project proj-1 "));
+  });
 
-// Why: the lines are an addition. A list of work that can't be read must not take the queue away or claim there are none.
-test("queue is shown without these lines when the work can't be read", async () => {
-  const { run } = await queueAt("fails");
-  const { status, stdout, stderr } = await run();
-  expect(status, stderr).toBe(0);
-  expect(stdout).toMatch(/\nReady: 4\n/);
-  expect(stdout).not.toMatch(/earlier try/);
-  const json = await run("--json");
-  expect(json.status, json.stderr).toBe(0);
-  expect("lastTries" in JSON.parse(json.stdout)).toBe(false);
+  // Why: the lines are an addition. A list of work that can't be read must not take the queue away or claim there are none.
+  it("queue is shown without these lines when the work can't be read", async () => {
+    const { run } = await queueAt("fails");
+    const { status, stdout, stderr } = await run();
+    expect(status, stderr).toBe(0);
+    expect(stdout).toMatch(/\nReady: 4\n/);
+    expect(stdout).not.toMatch(/earlier try/);
+    const json = await run("--json");
+    expect(json.status, json.stderr).toBe(0);
+    expect("lastTries" in JSON.parse(json.stdout)).toBe(false);
+  });
 });

@@ -3,7 +3,7 @@
 // through the engine-neutral port interface and nothing else.
 // Dev-only: it registers Bun test cases, so it runs only inside a test process.
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { inspect } from "node:util";
 import {
   type ContainerId,
@@ -2350,7 +2350,7 @@ export function containerRuntimeConformance(label: string, open: () => Promise<C
     });
 
     for (const entry of CONTAINER_RUNTIME_CONFORMANCE_CASES) {
-      test(entry.name, async () => {
+      it(entry.name, async () => {
         await entry.run(fresh);
       });
     }

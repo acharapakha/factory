@@ -1,6 +1,6 @@
 // What never ships or never counts as delivered.
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approvalPending } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -20,7 +20,7 @@ describe("the ends of the ship stage without a delivery", () => {
     ["denied", "rejected"],
     ["expired", "approval_expired"],
   ] as const) {
-    test(`an approval that is ${state} ships nothing`, async () => {
+    it(`an approval that is ${state} ships nothing`, async () => {
       await lab.item({ stagePlans }, {}, async (item) => {
         await item.until("approval pending", approvalPending);
         await item.resolveApproval(state);
@@ -49,7 +49,7 @@ describe("the ends of the ship stage without a delivery", () => {
     },
   ];
   for (const { name, plan, reason } of badPlans) {
-    test(`a plan that ${name} stops the item`, async () => {
+    it(`a plan that ${name} stops the item`, async () => {
       await lab.item({ stagePlans }, { "gate.planShip.v1": plan }, async (item) => {
         const { item: end, lastEscalation } = await item.result();
         expect([end.tag, lastEscalation]).toStrictEqual(["failed", reason]);
@@ -165,7 +165,7 @@ describe("the ends of the ship stage without a delivery", () => {
     },
   ];
   for (const { name, fakes, reason } of missing) {
-    test(`does not deliver when ${name}`, async () => {
+    it(`does not deliver when ${name}`, async () => {
       await lab.item({ stagePlans }, fakes, async (item) => {
         if (reason !== "no_approval") {
           await item.until("approval pending", approvalPending);

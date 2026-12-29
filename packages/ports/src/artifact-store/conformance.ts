@@ -2,7 +2,7 @@
 // with a factory for a fresh, empty store; every case goes through the port and nothing else.
 // Dev-only: registers Bun test cases.
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
 import type { ArtifactStore, ArtifactStoreError, ArtifactStoreResult } from "./index.ts";
 
@@ -42,7 +42,7 @@ export function artifactStoreConformance(label: string, open: () => Promise<Conf
     });
 
     // Why: callers rely on capabilities and health before storing or reading project artifacts.
-    test("capabilities and health report a ready content-addressed store", async () => {
+    it("capabilities and health report a ready content-addressed store", async () => {
       const store = await fresh();
       const caps = store.capabilities();
       expect(caps.port).toBe("artifact-store");
@@ -53,7 +53,7 @@ export function artifactStoreConformance(label: string, open: () => Promise<Conf
     });
 
     // Why: core contract; binary and empty payloads round-trip with exact bytes and SHA-256 digest.
-    test("put and get round-trip binary and empty payloads", async () => {
+    it("put and get round-trip binary and empty payloads", async () => {
       const store = await fresh();
       const payloads = [Uint8Array.from([0x00, 0xff, 0x10, 0x42, 0x99]), new Uint8Array(0)];
       for (const bytes of payloads) {
@@ -66,7 +66,7 @@ export function artifactStoreConformance(label: string, open: () => Promise<Conf
     });
 
     // Why: callers pin an expected digest so corrupted uploads fail before publication.
-    test("put checks expectedDigest and leaves nothing readable on mismatch", async () => {
+    it("put checks expectedDigest and leaves nothing readable on mismatch", async () => {
       const store = await fresh();
       const bytes = new TextEncoder().encode("payload-a");
       const actual = sha256(bytes);
@@ -85,7 +85,7 @@ export function artifactStoreConformance(label: string, open: () => Promise<Conf
     });
 
     // Why: missing artifacts must return typed not_found, not throw or return empty bytes.
-    test("get and has on an absent digest fail cleanly", async () => {
+    it("get and has on an absent digest fail cleanly", async () => {
       const store = await fresh();
       const digest = sha256(new TextEncoder().encode("absent"));
       expect(value(await store.has(PROJECT_A, digest))).toBe(false);
@@ -97,7 +97,7 @@ export function artifactStoreConformance(label: string, open: () => Promise<Conf
     });
 
     // Why: content addressing must never become a cross-project oracle or shared store.
-    test("same digest in another project gives no access", async () => {
+    it("same digest in another project gives no access", async () => {
       const store = await fresh();
       const bytes = new TextEncoder().encode("shared-content-canary");
       const digest = sha256(bytes);
@@ -115,7 +115,7 @@ export function artifactStoreConformance(label: string, open: () => Promise<Conf
     });
 
     // Why: project IDs become path segments; traversal, absolute paths and non-UUIDs must fail before IO.
-    test("invalid project IDs are refused on put, get and has", async () => {
+    it("invalid project IDs are refused on put, get and has", async () => {
       const store = await fresh();
       const digest = sha256(new TextEncoder().encode("x"));
       const badProjects = [
@@ -141,7 +141,7 @@ export function artifactStoreConformance(label: string, open: () => Promise<Conf
     });
 
     // Why: digests become file names; malformed or traversal-shaped digests must fail before IO.
-    test("invalid digests are refused on put, get and has", async () => {
+    it("invalid digests are refused on put, get and has", async () => {
       const store = await fresh();
       const validHex = "a".repeat(64);
       const badDigests = [
@@ -166,7 +166,7 @@ export function artifactStoreConformance(label: string, open: () => Promise<Conf
     });
 
     // Why: duplicate and concurrent puts of the same artifact must converge cleanly to readable bytes.
-    test("concurrent puts of the same artifact succeed and leave intact bytes", async () => {
+    it("concurrent puts of the same artifact succeed and leave intact bytes", async () => {
       const store = await fresh();
       const bytes = new Uint8Array(64 * 1024).fill(0x5a);
       const digest = sha256(bytes);

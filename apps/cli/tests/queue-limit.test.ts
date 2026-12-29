@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
-import { cli, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
+import { cli, closeCliFixtures, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
@@ -103,60 +103,63 @@ const BY_ITSELF =
 const IF_SWITCHED_ON =
   "Order: by priority, then the oldest first. The factory takes them by itself only if the owner switched that on.";
 
-// Why: with a limit above one, an open ticket leaves room, so the queue must still offer a start.
-test("queue offers a start while there is room", async () => {
-  const { last, admissionReads } = await queue({ maxOpen: 3, open: [1] });
-  expect(last).toBe(OFFER);
-  expect(admissionReads).toBe(1);
-});
+describe("queue limit", () => {
+  afterEach(closeCliFixtures);
 
-// Why: A full project cannot start another ticket.
-test("queue says that all places are taken", async () => {
-  const { last } = await queue({ maxOpen: 3, open: [1, 2, 3] });
-  expect(last).toBe(`No other ticket can be started now: 3 of 3 places are taken. See them with: ${COMMAND} list`);
-});
+  // Why: with a limit above one, an open ticket leaves room, so the queue must still offer a start.
+  it("queue offers a start while there is room", async () => {
+    const { last, admissionReads } = await queue({ maxOpen: 3, open: [1] });
+    expect(last).toBe(OFFER);
+    expect(admissionReads).toBe(1);
+  });
 
-// Why: The owner needs a way to inspect the item using the last place.
-test("queue names the open ticket when it takes the only place", async () => {
-  const { last } = await queue({ open: [2] });
-  expect(last).toBe(`No other ticket can be started now: EX-2 is still open. See it with: ${COMMAND} status item-2`);
-});
+  // Why: A full project cannot start another ticket.
+  it("queue says that all places are taken", async () => {
+    const { last } = await queue({ maxOpen: 3, open: [1, 2, 3] });
+    expect(last).toBe(`No other ticket can be started now: 3 of 3 places are taken. See them with: ${COMMAND} list`);
+  });
 
-// Why: the place is taken even when the ticket in it can't be read, so a start would be refused.
-test("queue says that the only place is taken when the open ticket can't be read", async () => {
-  const { last } = await queue({ open: [2], work: "fails" });
-  expect(last).toBe(`No other ticket can be started now: the only place is taken. See it with: ${COMMAND} list`);
-});
+  // Why: The owner needs a way to inspect the item using the last place.
+  it("queue names the open ticket when it takes the only place", async () => {
+    const { last } = await queue({ open: [2] });
+    expect(last).toBe(`No other ticket can be started now: EX-2 is still open. See it with: ${COMMAND} status item-2`);
+  });
 
-// Why: closed starts refuse every ticket, whether there is room or not.
-test("queue says that new starts are closed, with room and without", async () => {
-  const closed = `No ticket can be started now: new starts are closed. Open them again with: ${COMMAND} admission abort`;
-  expect((await queue({ maxOpen: 3, draining: true })).last).toBe(closed);
-  expect((await queue({ draining: true, open: [1] })).last).toBe(closed);
-});
+  // Why: the place is taken even when the ticket in it can't be read, so a start would be refused.
+  it("queue says that the only place is taken when the open ticket can't be read", async () => {
+    const { last } = await queue({ open: [2], work: "fails" });
+    expect(last).toBe(`No other ticket can be started now: the only place is taken. See it with: ${COMMAND} list`);
+  });
 
-// Why: The next action depends on whether starts are automatic.
-test("queue says whether the factory starts the ready tickets by itself", async () => {
-  expect((await queue({ mode: "auto" })).order).toBe(BY_ITSELF);
-  expect((await queue({ mode: "auto", draining: true })).order).toBe(BY_ITSELF);
-  expect((await queue({ mode: "manual" })).order).toBe(IF_SWITCHED_ON);
-});
+  // Why: closed starts refuse every ticket, whether there is room or not.
+  it("queue says that new starts are closed, with room and without", async () => {
+    const closed = `No ticket can be started now: new starts are closed. Open them again with: ${COMMAND} admission abort`;
+    expect((await queue({ maxOpen: 3, draining: true })).last).toBe(closed);
+    expect((await queue({ draining: true, open: [1] })).last).toBe(closed);
+  });
 
-// Why: A partial list cannot establish that capacity is free.
-test("queue explains once why an incomplete list stops automatic starts", async () => {
-  const { order, text } = await queue({ mode: "auto", complete: false });
-  expect(order).toBe(
-    "Order: by priority, then the oldest first. No ticket starts by itself because the factory could not read all the open tickets. If this continues, move tickets that can wait to the backlog.",
-  );
-  expect(text).not.toMatch(/The list is not complete/);
-});
+  // Why: The next action depends on whether starts are automatic.
+  it("queue says whether the factory starts the ready tickets by itself", async () => {
+    expect((await queue({ mode: "auto" })).order).toBe(BY_ITSELF);
+    expect((await queue({ mode: "auto", draining: true })).order).toBe(BY_ITSELF);
+    expect((await queue({ mode: "manual" })).order).toBe(IF_SWITCHED_ON);
+  });
 
-// Why: the admission state only adds to the queue, so without it nothing may change or fail.
-test("queue stays as it was when the admission state can't be read or isn't offered", async () => {
-  for (const admission of ["fails", "not offered"] as const) {
-    const scenario = { admission, maxOpen: 3, draining: true, mode: "auto" } as const;
-    const { text, admissionReads } = await queue({ ...scenario, open: [2] });
-    expect(text).toBe(`Tickets in tracker, as of then. Ask again now with: ${COMMAND} queue --refresh
+  // Why: A partial list cannot establish that capacity is free.
+  it("queue explains once why an incomplete list stops automatic starts", async () => {
+    const { order, text } = await queue({ mode: "auto", complete: false });
+    expect(order).toBe(
+      "Order: by priority, then the oldest first. No ticket starts by itself because the factory could not read all the open tickets. If this continues, move tickets that can wait to the backlog.",
+    );
+    expect(text).not.toMatch(/The list is not complete/);
+  });
+
+  // Why: the admission state only adds to the queue, so without it nothing may change or fail.
+  it("queue stays as it was when the admission state can't be read or isn't offered", async () => {
+    for (const admission of ["fails", "not offered"] as const) {
+      const scenario = { admission, maxOpen: 3, draining: true, mode: "auto" } as const;
+      const { text, admissionReads } = await queue({ ...scenario, open: [2] });
+      expect(text).toBe(`Tickets in tracker, as of then. Ask again now with: ${COMMAND} queue --refresh
 ${IF_SWITCHED_ON}
 Ready: 1
   EX-9: "Title of EX-9"
@@ -166,19 +169,20 @@ Already in progress, in the tracker or this factory: None
 Not marked as to do (backlog and triage): None
 No other ticket can be started now: EX-2 is still open. See it with: ${COMMAND} status item-2
 `);
-    if (admission === "not offered") expect(admissionReads).toBe(0);
-    expect((await queue({ admission })).last).toBe(OFFER);
-  }
-});
+      if (admission === "not offered") expect(admissionReads).toBe(0);
+      expect((await queue({ admission })).last).toBe(OFFER);
+    }
+  });
 
-// Why: A copied command must act on the project the owner selected.
-test("queue names the project that the caller named in its commands", async () => {
-  const named = `${COMMAND} --project proj-1`;
-  const args = ["--project", "proj-1"];
-  const full = await queue({ maxOpen: 3, open: [1, 2, 3] }, ...args);
-  expect(full.last?.endsWith(`See them with: ${named} list`), full.last).toBeTruthy();
-  const closed = await queue({ draining: true }, ...args);
-  expect(closed.last?.endsWith(`Open them again with: ${named} admission abort`), closed.last).toBeTruthy();
-  const unread = await queue({ open: [2], work: "fails" }, ...args);
-  expect(unread.last?.endsWith(`See it with: ${named} list`), unread.last).toBeTruthy();
+  // Why: A copied command must act on the project the owner selected.
+  it("queue names the project that the caller named in its commands", async () => {
+    const named = `${COMMAND} --project proj-1`;
+    const args = ["--project", "proj-1"];
+    const full = await queue({ maxOpen: 3, open: [1, 2, 3] }, ...args);
+    expect(full.last?.endsWith(`See them with: ${named} list`), full.last).toBeTruthy();
+    const closed = await queue({ draining: true }, ...args);
+    expect(closed.last?.endsWith(`Open them again with: ${named} admission abort`), closed.last).toBeTruthy();
+    const unread = await queue({ open: [2], work: "fails" }, ...args);
+    expect(unread.last?.endsWith(`See it with: ${named} list`), unread.last).toBeTruthy();
+  });
 });

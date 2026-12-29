@@ -1,7 +1,7 @@
-import { expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { cli, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
+import { cli, closeCliFixtures, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 import { toolClient } from "./tool-client.ts";
 
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
@@ -51,35 +51,39 @@ async function factory(outcome: object) {
   };
 }
 
-// Why: otherwise the owner learns about the hosts from a first ticket that couldn't install its packages.
-test("a ready project is said to reach no network host yet, by the command and by the tool", async () => {
-  const { run, add } = await factory({ state: "ready", projectId: PROJECT });
-  const stdout = `docs: The project is ready. Its tickets can be started.\n${NOTE}\n`;
-  expect(await run(...ADD)).toStrictEqual({ status: 0, stdout, stderr: "" });
-  const { isError, json } = await add();
-  expect(isError).toBe(false);
-  expect([json.note, json.settled]).toStrictEqual([NOTE, true]);
-});
+describe("project network", () => {
+  afterEach(closeCliFixtures);
 
-// Why: A pending project has no usable network policy yet.
-test("a request that is still under way ends its message with the hosts", async () => {
-  const { run } = await factory({ state: "setting_up", projectId: PROJECT });
-  const { status, stdout, stderr } = await run(...ADD, "--json");
-  expect(status, stderr).toBe(3);
-  const { message } = JSON.parse(stdout);
-  // The command puts its advice on asking again after the message.
-  expect(message.includes(` ${NOTE} To ask again,`), message).toBeTruthy();
-});
+  // Why: otherwise the owner learns about the hosts from a first ticket that couldn't install its packages.
+  it("a ready project is said to reach no network host yet, by the command and by the tool", async () => {
+    const { run, add } = await factory({ state: "ready", projectId: PROJECT });
+    const stdout = `docs: The project is ready. Its tickets can be started.\n${NOTE}\n`;
+    expect(await run(...ADD)).toStrictEqual({ status: 0, stdout, stderr: "" });
+    const { isError, json } = await add();
+    expect(isError).toBe(false);
+    expect([json.note, json.settled]).toStrictEqual([NOTE, true]);
+  });
 
-// Why: Network instructions for a refused project would imply that setup succeeded.
-test("a refused request says nothing about hosts", async () => {
-  const problem = { step: "checking", code: "repository_empty" };
-  const { run, add } = await factory({ state: "refused", problem });
-  const { status, stdout, stderr } = await run(...ADD);
-  expect([status, stdout]).toStrictEqual([1, ""]);
-  expect(stderr).toMatch(/has no commit/);
-  expect(stderr).not.toMatch(/network host/);
-  const { isError, json } = await add();
-  expect(isError).toBe(true);
-  expect(JSON.stringify(json)).not.toMatch(/network host/);
+  // Why: A pending project has no usable network policy yet.
+  it("a request that is still under way ends its message with the hosts", async () => {
+    const { run } = await factory({ state: "setting_up", projectId: PROJECT });
+    const { status, stdout, stderr } = await run(...ADD, "--json");
+    expect(status, stderr).toBe(3);
+    const { message } = JSON.parse(stdout);
+    // The command puts its advice on asking again after the message.
+    expect(message.includes(` ${NOTE} To ask again,`), message).toBeTruthy();
+  });
+
+  // Why: Network instructions for a refused project would imply that setup succeeded.
+  it("a refused request says nothing about hosts", async () => {
+    const problem = { step: "checking", code: "repository_empty" };
+    const { run, add } = await factory({ state: "refused", problem });
+    const { status, stdout, stderr } = await run(...ADD);
+    expect([status, stdout]).toStrictEqual([1, ""]);
+    expect(stderr).toMatch(/has no commit/);
+    expect(stderr).not.toMatch(/network host/);
+    const { isError, json } = await add();
+    expect(isError).toBe(true);
+    expect(JSON.stringify(json)).not.toMatch(/network host/);
+  });
 });

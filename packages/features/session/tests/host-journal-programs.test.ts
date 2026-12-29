@@ -1,8 +1,8 @@
 import "@acharapakha/factory-testkit-processes";
-import { expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import fs from "node:fs/promises";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
-import { execution, fixtureHost, lookup, teardown } from "./host-fixture.ts";
+import { closeHostFixtures, execution, fixtureHost, lookup, teardown } from "./host-fixture.ts";
 
 const measurement = {
   type: "usage",
@@ -40,45 +40,6 @@ function leftBehind(f: ReturnType<typeof fixtureHost>, operationId: string) {
     });
 }
 
-test("a failed crash-test child leaves the parent folder alone and runs only its own test", async () => {
-  const parent = fixtureHost();
-  const before = (await fs.readdir(parent.root)).sort();
-  const failure = new Error("stopped before the turn");
-  const scenario = async () => {
-    fixtureHost(parent.root);
-    throw failure;
-  };
-  await expect(scenario()).rejects.toBe(failure);
-  expect((await fs.stat(parent.root)).isDirectory()).toBe(true);
-  expect((await fs.readdir(parent.root)).sort()).toStrictEqual(before);
-  expect(parent.steps).toStrictEqual([]);
-});
-
-// Recovery must still empty the folders after the agent's container is proved gone.
-test("a killed host leaves both failed removals for the next worker before provision", async () => {
-  const original = fixtureHost();
-  const host = await original.open();
-  await host.ready();
-  const operationId = original.sandboxes[0]?.operationId;
-  if (!operationId) expect.unreachable();
-  leftBehind(original, operationId);
-  original.options.containers.remove = async () => err({ kind: "unavailable", reason: "busy" });
-  await expect(host.end()).rejects.toMatchObject({ type: "cleanup_failed" });
-  Object.assign(original.receipt, lookup.fence);
-  const refused = await host.calls["session.provision.v1"](original.receipt);
-  expect(refused.variant).toBe("provision_failed");
-  expect(original.errors).toStrictEqual(["container_remove_failed", "container_remove_failed"]);
-  expect(original.steps).toStrictEqual(["sandbox"]);
-
-  const f = fixtureHost(original.root);
-  leftBehind(f, operationId);
-  const next = await f.open();
-  Object.assign(f.receipt, lookup.fence);
-  await next.ready();
-  expect(f.steps).toStrictEqual(["remove-sandbox", "empty", "remove-empty", "network", "workspace", "sandbox"]);
-  await next.calls["session.teardown.v1"]({ ...teardown, fence: lookup.fence });
-});
-
 type Phase = "started" | "completed";
 
 async function withPausedTurn(phase: Phase, inspect: (root: string) => Promise<void>) {
@@ -111,34 +72,76 @@ async function withPausedTurn(phase: Phase, inspect: (root: string) => Promise<v
   }
 }
 
-test("run until the host is killed", async () => {
-  await withPausedTurn("started", async (root) => {
-    const reader = fixtureHost(root);
-    reader.options.hostId = "read-only-host";
-    const journal = await (await reader.open(false)).read();
-    expect(journal.variant).toBe("found");
-    if (journal.variant !== "found") expect.unreachable();
-    expect(journal.phase).toBe("started");
+describe("host journal programs", () => {
+  afterEach(closeHostFixtures);
+  it("a failed crash-test child leaves the parent folder alone and runs only its own test", async () => {
+    const parent = fixtureHost();
+    const before = (await fs.readdir(parent.root)).sort();
+    const failure = new Error("stopped before the turn");
+    const scenario = async () => {
+      fixtureHost(parent.root);
+      throw failure;
+    };
+    await expect(scenario()).rejects.toBe(failure);
+    expect((await fs.stat(parent.root)).isDirectory()).toBe(true);
+    expect((await fs.readdir(parent.root)).sort()).toStrictEqual(before);
+    expect(parent.steps).toStrictEqual([]);
   });
-});
 
-for (const phase of ["started", "completed"] as const) {
-  test(`a killed host recovers counts once and keeps the ${phase} turn`, async () => {
-    await withPausedTurn(phase, async (root) => {
-      const f = fixtureHost(root);
-      const recovered: unknown[] = [];
-      f.options.used = async (used) => {
-        recovered.push(used);
-        return true;
-      };
-      const host = await f.open(false);
-      const journal = await host.read();
-      if (journal.variant !== "found" || journal.phase !== phase) expect.unreachable();
-      if (phase === "completed") expect<unknown>(await host.run(execution)).toStrictEqual(journal.result);
-      await host.retryUsage();
-      expect(recovered).toStrictEqual([counts]);
-      await (await f.open(false)).retryUsage();
-      expect(recovered).toStrictEqual([counts]);
+  // Recovery must still empty the folders after the agent's container is proved gone.
+  it("a killed host leaves both failed removals for the next worker before provision", async () => {
+    const original = fixtureHost();
+    const host = await original.open();
+    await host.ready();
+    const operationId = original.sandboxes[0]?.operationId;
+    if (!operationId) expect.unreachable();
+    leftBehind(original, operationId);
+    original.options.containers.remove = async () => err({ kind: "unavailable", reason: "busy" });
+    await expect(host.end()).rejects.toMatchObject({ type: "cleanup_failed" });
+    Object.assign(original.receipt, lookup.fence);
+    const refused = await host.calls["session.provision.v1"](original.receipt);
+    expect(refused.variant).toBe("provision_failed");
+    expect(original.errors).toStrictEqual(["container_remove_failed", "container_remove_failed"]);
+    expect(original.steps).toStrictEqual(["sandbox"]);
+
+    const f = fixtureHost(original.root);
+    leftBehind(f, operationId);
+    const next = await f.open();
+    Object.assign(f.receipt, lookup.fence);
+    await next.ready();
+    expect(f.steps).toStrictEqual(["remove-sandbox", "empty", "remove-empty", "network", "workspace", "sandbox"]);
+    await next.calls["session.teardown.v1"]({ ...teardown, fence: lookup.fence });
+  });
+
+  it("run until the host is killed", async () => {
+    await withPausedTurn("started", async (root) => {
+      const reader = fixtureHost(root);
+      reader.options.hostId = "read-only-host";
+      const journal = await (await reader.open(false)).read();
+      expect(journal.variant).toBe("found");
+      if (journal.variant !== "found") expect.unreachable();
+      expect(journal.phase).toBe("started");
     });
   });
-}
+
+  for (const phase of ["started", "completed"] as const) {
+    it(`a killed host recovers counts once and keeps the ${phase} turn`, async () => {
+      await withPausedTurn(phase, async (root) => {
+        const f = fixtureHost(root);
+        const recovered: unknown[] = [];
+        f.options.used = async (used) => {
+          recovered.push(used);
+          return true;
+        };
+        const host = await f.open(false);
+        const journal = await host.read();
+        if (journal.variant !== "found" || journal.phase !== phase) expect.unreachable();
+        if (phase === "completed") expect<unknown>(await host.run(execution)).toStrictEqual(journal.result);
+        await host.retryUsage();
+        expect(recovered).toStrictEqual([counts]);
+        await (await f.open(false)).retryUsage();
+        expect(recovered).toStrictEqual([counts]);
+      });
+    });
+  }
+});

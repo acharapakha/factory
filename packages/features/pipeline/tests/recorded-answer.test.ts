@@ -1,6 +1,6 @@
 // The owner's answer as storage has it. Its signal can be late or lost, so each of these tests sends none. In a process
 // of its own for the reason that ship-stage.test.ts gives.
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { ApprovalAnswer, ReleaseRevoked } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
@@ -39,7 +39,7 @@ describe("the stored answer of the owner", () => {
     ["during a join that fails", () => Promise.reject(ApplicationFailure.nonRetryable("no", "invalid_request")), 1],
   ] as const satisfies readonly (readonly [string, Fakes["gate.joinBase.v1"], number])[])
     for (const [name, no] of NOS)
-      test(`a ${name} ${moment} goes before what the stage found`, async () => {
+      it(`a ${name} ${moment} goes before what the stage found`, async () => {
         const reached = Promise.withResolvers<void>();
         const answered = Promise.withResolvers<void>();
         const { host, main, fakes } = restless(0, "gate", async () => {
@@ -83,7 +83,7 @@ describe("the stored answer of the owner", () => {
       });
 
   // Why: the relay gives a signal up after a day without the workflow server. The ticket would then wait for ever.
-  test("an answer whose signal was lost is found while the stage waits", async () => {
+  it("an answer whose signal was lost is found while the stage waits", async () => {
     const { host, fakes } = codeHost(["green"]);
     await lab.item(given, fakes, async (item) => {
       await item.until("asked", approvalPending);
@@ -102,7 +102,7 @@ describe("the stored answer of the owner", () => {
     ["a withdrawal", "voided", { voidCause: "revoked" }, null],
     ["no answer", null, {}, "approval_mismatch"],
   ] as const)
-    test(`a request that is refused after ${name} goes on as the owner said`, async () => {
+    it(`a request that is refused after ${name} goes on as the owner said`, async () => {
       const { host, fakes } = codeHost(["green"]);
       const { "approval.request.v1": request } = fakes;
       if (!request) expect.unreachable();
@@ -145,7 +145,7 @@ describe("the stored answer of the owner", () => {
     ["a return", { sentBack: true }, "runtime_revoked:sent_back"],
     ["a rejection", {}, "runtime_revoked:rejected"],
   ] as const)
-    test(`a revoked runtime without another one ends the ticket with ${name}`, async () => {
+    it(`a revoked runtime without another one ends the ticket with ${name}`, async () => {
       const { host, fakes } = codeHost(["green"]);
       await lab.item(given, fakes, async (item) => {
         await item.until("asked", approvalPending);
@@ -157,7 +157,7 @@ describe("the stored answer of the owner", () => {
     });
 
   // Why: a stopped ticket stays stopped. A revocation ends the wait for the resume, but it is no resume.
-  test("a join that fails under a revoked runtime waits for the resume of a stopped ticket", async () => {
+  it("a join that fails under a revoked runtime waits for the resume of a stopped ticket", async () => {
     const working = Promise.withResolvers<void>();
     const { fakes } = restless(1, "gate", async () => {
       await working.promise;
@@ -183,7 +183,7 @@ describe("the stored answer of the owner", () => {
     ["a push that nobody can tell of", false, false, "operation_needs_owner"],
     ["a change that was pushed", true, true, "base_moved"],
   ] as const)
-    test(`${name} is not joined when the target branch ${pushed ? "disappears" : "moves"}`, async () => {
+    it(`${name} is not joined when the target branch ${pushed ? "disappears" : "moves"}`, async () => {
       // A join that must not happen would end the ticket with this.
       const wrong = async () => ({ variant: "refused", reason: "joined_anyway" }) as const;
       const { host, main, fakes } = restless(0, "broker", wrong);
@@ -217,7 +217,7 @@ describe("the stored answer of the owner", () => {
     ["fails for good", () => ApplicationFailure.nonRetryable("no", "access_denied")],
     ["fails for a day", () => new Error("storage is away")],
   ] as const)
-    test(`a read of the answer that ${name} ends the ticket with that reason`, async () => {
+    it(`a read of the answer that ${name} ends the ticket with that reason`, async () => {
       const { host, fakes } = codeHost(["green"]);
       const blind: Fakes = { ...fakes, "approval.readAnswer.v1": () => Promise.reject(failure()) };
       await lab.item(given, blind, async (item) => {
@@ -252,7 +252,7 @@ describe("the stored answer of the owner", () => {
     ["a revoked runtime", false, "runtime_revoked:sent_back"],
     ["a failed join", true, "rejected"],
   ] as const)
-    test(`an answer given during a stop counts after ${name}`, async () => {
+    it(`an answer given during a stop counts after ${name}`, async () => {
       const { main, fakes } = restless(0, "gate", () =>
         Promise.reject(ApplicationFailure.nonRetryable("no", "invalid_request")),
       );
@@ -286,7 +286,7 @@ describe("the stored answer of the owner", () => {
     });
 
   // Why: the owner can be done with all of that before the read ends. Its answer is then as old as if they were still at it.
-  test("an answer given during a stop counts, also when the read ends after the resume", async () => {
+  it("an answer given during a stop counts, also when the read ends after the resume", async () => {
     const { fakes } = codeHost(["green"]);
     const { held, fakes: reads } = heldRead();
     await lab.item(given, { ...fakes, ...reads }, async (item) => {
@@ -307,7 +307,7 @@ describe("the stored answer of the owner", () => {
     ["a withdrawal", "voided", { voidCause: "revoked" }, "asked again"],
     ["an approval", "approved", {}, "shipped"],
   ] as const)
-    test(`${name} whose signal comes while storage can't be read counts`, async () => {
+    it(`${name} whose signal comes while storage can't be read counts`, async () => {
       const { host, fakes } = codeHost(["green"]);
       const reading = Promise.withResolvers<void>();
       const told = Promise.withResolvers<void>();
@@ -340,7 +340,7 @@ describe("the stored answer of the owner", () => {
   // Why: a new runtime leaves the first request open beside the second. Each read takes a while, so what a signal told of
   // one during the read of the other is known, too.
   for (const told of ["the first", "the second"] as const)
-    test(`a withdrawal of ${told} of two requests counts whichever of them is being read`, async () => {
+    it(`a withdrawal of ${told} of two requests counts whichever of them is being read`, async () => {
       const { host, fakes } = codeHost(["green"]);
       const [withdrawn, other] = told === "the first" ? ["appr-1", "appr-1-next"] : ["appr-1-next", "appr-1"];
       const reading = Promise.withResolvers<void>();
@@ -383,7 +383,7 @@ describe("the stored answer of the owner", () => {
     });
 
   // Why: storage plans nothing for a stopped item, so a plan asked for then would end the ticket.
-  test("a stop while storage is asked holds the next plan back", async () => {
+  it("a stop while storage is asked holds the next plan back", async () => {
     const { host, fakes } = restless(1, "broker");
     const { held, fakes: reads } = heldRead();
     const { "gate.joinBase.v1": joinBase } = fakes;
@@ -411,7 +411,7 @@ describe("the stored answer of the owner", () => {
   });
 
   // Why: an item without a runtime waits for one, and no resume can wake it.
-  test("a runtime that is revoked while the item waits for one ends the ticket", async () => {
+  it("a runtime that is revoked while the item waits for one ends the ticket", async () => {
     let asked = 0;
     const select: Fakes["releases.resolveRuntime.v1"] = async () => {
       asked += 1;
@@ -427,7 +427,7 @@ describe("the stored answer of the owner", () => {
   });
 
   // Why: whoever takes an approval back is asked again, as often as they like. The signals can all be lost.
-  test("withdrawals that only the broker and storage know of cost nothing", async () => {
+  it("withdrawals that only the broker and storage know of cost nothing", async () => {
     const { host, fakes } = codeHost(["green"]);
     const { "effect.dispatch.v1": dispatch } = fakes;
     if (!dispatch) expect.unreachable();
@@ -459,7 +459,7 @@ describe("the stored answer of the owner", () => {
   });
 
   // Why: the owner may send the last possible request back, and the work that they asked for needs one more.
-  test("a return of the last request that an item may make gets one more", async () => {
+  it("a return of the last request that an item may make gets one more", async () => {
     const { host, fakes } = codeHost(["green"]);
     await lab.item(given, fakes, async (item) => {
       const pending = async (number: number) => {

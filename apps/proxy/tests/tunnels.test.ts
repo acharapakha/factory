@@ -1,4 +1,4 @@
-import { expect, jest, onTestFinished, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -83,7 +83,8 @@ class Wire extends Duplex {
 
 const projectFile = "00000000-0000-4000-8000-000000000002.json";
 
-async function setup(
+async function openTunnelFixture(
+  onClose: (close: () => Promise<void>) => void,
   options: {
     closeOrder?: readonly number[];
     manualPoll?: boolean;
@@ -188,12 +189,15 @@ async function setup(
     cancelPolling?.();
     for (const check of waiting) check();
   };
-  onTestFinished(async () => {
+  onClose(async () => {
     stop();
     for (const socket of sockets) socket.destroy();
-    await handlers.close();
-    jest.useRealTimers();
-    rmSync(folder, { recursive: true, force: true });
+    try {
+      await handlers.close();
+    } finally {
+      jest.useRealTimers();
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   const reported = <T>(find: () => T | undefined) =>
@@ -312,599 +316,647 @@ function withExtension(hello: Buffer, type: number, content: Buffer): Buffer {
   return out;
 }
 
-test("a listed host is reached with the bytes unchanged, and only host, size and answer are logged", async () => {
-  const { ask, answers, dialled, lines } = await setup();
-  const { socket, status } = await ask();
-  if (status !== 200) expect.unreachable();
-  const sent = Buffer.concat([await greeting(host), Buffer.from("private body")]);
-  // In pieces, since a network may split a greeting anywhere.
-  for (const part of [sent.subarray(0, 3), sent.subarray(3, 90), sent.subarray(90)]) socket.write(part);
-  let echo = Buffer.alloc(0);
-  for await (const chunk of socket) {
-    echo = Buffer.concat([echo, chunk]);
-    if (echo.length === sent.length) break;
-  }
-  expect(echo).toStrictEqual(sent);
-  expect(await answers(1)).toStrictEqual(["done"]);
-  expect(dialled()).toStrictEqual([publicAddress]);
-  expect(lines()).toStrictEqual([
-    { settings: "applied", runs: 1, closed: 0, ready: true },
-    { host, sent: sent.length, received: sent.length, answer: "done" },
-  ]);
-});
-
-// Why: these are the ways out that aren't on the list; none may cause a lookup or a connection.
-test("everything but a listed host on port 443 is refused before a lookup", async () => {
-  const { ask, answers, dialled, resolved } = await setup();
-  const targets = [
-    "example.com:443",
-    `sub.${host}:443`,
-    `${host}.:443`,
-    `${host}:80`,
-    "93.184.215.14:443",
-    "[::1]:443",
-    "localhost:443",
-    host,
-  ];
-  for (const target of targets) expect((await ask(target)).status, target).toBe(403);
-  if ((await ask("/", null, "GET")).status !== 405) expect.unreachable();
-  await answers(targets.length + 1);
-  expect([resolved(), dialled()]).toStrictEqual([[], []]);
-});
-
-// Why: the token alone must not work from another run's network, nor the network without the token.
-test("a connection without this run's token or from another run's network is refused", async () => {
-  const other = "another-run-token";
-  const { ask, answers, resolved } = await setup({
-    runs: [run([host]), run([host], { tokenSha256: sha256(other), proxyAddress: "192.168.97.2" })],
+describe("tunnels", () => {
+  const cleanup: (() => void | Promise<void>)[] = [];
+  afterEach(async () => {
+    const errors: unknown[] = [];
+    for (const close of cleanup.splice(0).reverse()) {
+      try {
+        await close();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
   });
-  const logins = [null, ":", "wrong:", `:${token}`, `${token}:password`, token, `${other}:`];
-  for (const login of logins) expect((await ask(undefined, login)).status, String(login)).toBe(407);
-  await answers(logins.length);
-  await expect(ask(undefined, `${token}:`, "CONNECT", "192.168.97.3")).rejects.toMatchObject({ code: "ABORT_ERR" });
-  expect(resolved()).toStrictEqual([]);
-  if ((await ask()).status !== 200) expect.unreachable();
-});
+  const setup = (options?: Parameters<typeof openTunnelFixture>[1]) =>
+    openTunnelFixture((close) => cleanup.push(close), options);
 
-// Why: a listed name whose owner points it at this machine or its network would open the inside.
-test("a host with any private address is refused", async () => {
-  const inside = [
-    "127.0.0.1",
-    "10.1.2.3",
-    "172.31.0.1",
-    "192.168.1.1",
-    "169.254.169.254",
-    "100.64.0.1",
-    "0.0.0.0",
-    "224.0.0.1",
-    "255.255.255.255",
-    "::1",
-    "::ffff:10.0.0.1",
-  ];
-  const addresses = Object.fromEntries(inside.map((address, i) => [`h${i}.example.com`, [publicAddress, address]]));
-  const { ask, answers, dialled } = await setup({
-    runs: [run([...Object.keys(addresses), "none.example.com"])],
-    addresses: { ...addresses, "none.example.com": [] },
-  });
-  for (const [name, [, address]] of Object.entries(addresses))
-    expect((await ask(`${name}:443`)).status, address).toBe(403);
-  if ((await ask("none.example.com:443")).status !== 502) expect.unreachable();
-  await answers(inside.length + 1);
-  expect(dialled()).toStrictEqual([]);
-});
-
-// Why: many hosts share one address, so the name in the greeting decides who really answers.
-test("a greeting that doesn't name exactly the requested host never leaves", async () => {
-  const { ask, answers, dialled, reached } = await setup();
-  const good = await greeting(host);
-  const name = Buffer.from(host);
-  const second = Buffer.concat([Buffer.from([0, name.length + 3, 0, 0, name.length]), name]);
-  const cases: Record<string, Buffer> = {
-    "another name": await greeting("example.com"),
-    "no name": await greeting(undefined),
-    "a second name": withExtension(await greeting("example.com"), 0, second),
-    "an encrypted greeting": withExtension(good, 0xfe0d, Buffer.alloc(8)),
-    "not TLS": Buffer.from("GET / HTTP/1.1\r\n\r\n"),
-    "a field that is too long": Buffer.concat([good.subarray(0, 43), Buffer.from([255]), good.subarray(44)]),
-  };
-  for (const bytes of Object.values(cases)) {
-    const { socket } = await ask();
-    socket.write(bytes);
-    await once(socket, "close");
-  }
-  const names = Object.keys(cases);
-  const found = await answers(names.length);
-  expect(Object.fromEntries(names.map((name, i) => [name, found[i]]))).toStrictEqual(
-    Object.fromEntries(names.map((name) => [name, "wrong_greeting"])),
-  );
-  expect(dialled()).toStrictEqual([]);
-  // The same change with a harmless extension passes, so the cases above fail for their own reason.
-  const { socket } = await ask();
-  socket.write(withExtension(good, 0xabcd, Buffer.alloc(8)));
-  await once(socket, "data");
-  if (reached.length !== 1) expect.unreachable();
-});
-
-// Why: such connections would add up until no other run gets one.
-test("a caller that never sends its greeting is closed", async () => {
-  const { ask, answers, advance } = await setup({ openingMs: 50 });
-  const { socket } = await ask();
-  const closed = once(socket, "close");
-  advance(50);
-  await closed;
-  expect(await answers(1)).toStrictEqual(["timed_out"]);
-});
-
-// Why: a connection that stays open would keep a way out that the settings already took away. With each end once as the
-// last to close, a log line that waits for only some of them comes too early.
-for (const order of [
-  [0, 1, 2, 3],
-  [3, 2, 1, 0],
-])
-  test(`taking a host off the list closes its open connections before the log says so, order ${order}`, async () => {
-    const kept = "kept.example.com";
-    const { tunnel, ask, write, line, lines, reached, advance } = await setup({
-      runs: [run([host, kept])],
-      closeOrder: order,
+  describe("host allowlist", () => {
+    let fixture: Awaited<ReturnType<typeof openTunnelFixture>>;
+    let close: (() => Promise<void>) | undefined;
+    beforeEach(async () => {
+      fixture = await openTunnelFixture((dispose) => {
+        close = dispose;
+      });
     });
-    const sockets = [await tunnel(), await tunnel()];
-    const other = await ask(`${kept}:443`);
-    if (reached.length !== 2) expect.unreachable();
-    const closed = [...sockets, ...reached].map((socket) => once(socket, "close"));
-    write([run([kept])]);
-    advance(500);
-    const applied = await line({ settings: "applied", closed: 2 });
-    expect(applied?.closing, "the log said so while a connection was still closing").toBe(0);
-    expect(lines().map(({ answer, settings }) => answer ?? settings)).toStrictEqual([
-      "applied",
-      "host_removed",
-      "host_removed",
-      "applied",
-    ]);
-    await Promise.all(closed);
-    if ((await ask()).status !== 403) expect.unreachable();
-    if (other.socket.destroyed !== false) expect.unreachable();
-    const ended = once(other.socket, "close");
-    write([]);
-    advance(500);
-    await line({ settings: "applied", runs: 0, closed: 1 });
-    await ended;
+    afterEach(async () => {
+      const dispose = close;
+      close = undefined;
+      await dispose?.();
+    });
+
+    it("a listed host is reached with the bytes unchanged, and only host, size and answer are logged", async () => {
+      const { ask, answers, dialled, lines } = fixture;
+      const { socket, status } = await ask();
+      if (status !== 200) expect.unreachable();
+      const sent = Buffer.concat([await greeting(host), Buffer.from("private body")]);
+      // In pieces, since a network may split a greeting anywhere.
+      for (const part of [sent.subarray(0, 3), sent.subarray(3, 90), sent.subarray(90)]) socket.write(part);
+      let echo = Buffer.alloc(0);
+      for await (const chunk of socket) {
+        echo = Buffer.concat([echo, chunk]);
+        if (echo.length === sent.length) break;
+      }
+      expect(echo).toStrictEqual(sent);
+      expect(await answers(1)).toStrictEqual(["done"]);
+      expect(dialled()).toStrictEqual([publicAddress]);
+      expect(lines()).toStrictEqual([
+        { settings: "applied", runs: 1, closed: 0, ready: true },
+        { host, sent: sent.length, received: sent.length, answer: "done" },
+      ]);
+    });
+
+    // Why: these are the ways out that aren't on the list; none may cause a lookup or a connection.
+    it("everything but a listed host on port 443 is refused before a lookup", async () => {
+      const { ask, answers, dialled, resolved } = fixture;
+      const targets = [
+        "example.com:443",
+        `sub.${host}:443`,
+        `${host}.:443`,
+        `${host}:80`,
+        "93.184.215.14:443",
+        "[::1]:443",
+        "localhost:443",
+        host,
+      ];
+      for (const target of targets) expect((await ask(target)).status, target).toBe(403);
+      if ((await ask("/", null, "GET")).status !== 405) expect.unreachable();
+      await answers(targets.length + 1);
+      expect([resolved(), dialled()]).toStrictEqual([[], []]);
+    });
   });
 
-// Why: a typing mistake must close the way out, not keep or widen the old one.
-test("settings that can't be read allow nothing", async () => {
-  const { tunnel, write, line, ask, changed, advance } = await setup();
-  const socket = await tunnel();
-  const closed = once(socket, "close");
-  write("{");
-  advance(500);
-  await line({ settings: "refused", runs: 0, closed: 1 });
-  await closed;
-  for (const bad of [
-    "",
-    [run(["*.example.com"])],
-    [run(["REGISTRY.example.com"])],
-    [run(["93.184.215.14"])],
-    [run([host], { note: "" })],
-    [run([host], { tokenSha256: token })],
-    [run([host], { proxyAddress: "" })],
-    [run([host], { hosts: host })],
-  ]) {
-    await changed(() => write([run([host])]));
+  // Why: the token alone must not work from another run's network, nor the network without the token.
+  it("a connection without this run's token or from another run's network is refused", async () => {
+    const other = "another-run-token";
+    const { ask, answers, resolved } = await setup({
+      runs: [run([host]), run([host], { tokenSha256: sha256(other), proxyAddress: "192.168.97.2" })],
+    });
+    const logins = [null, ":", "wrong:", `:${token}`, `${token}:password`, token, `${other}:`];
+    for (const login of logins) expect((await ask(undefined, login)).status, String(login)).toBe(407);
+    await answers(logins.length);
+    await expect(ask(undefined, `${token}:`, "CONNECT", "192.168.97.3")).rejects.toMatchObject({ code: "ABORT_ERR" });
+    expect(resolved()).toStrictEqual([]);
     if ((await ask()).status !== 200) expect.unreachable();
-    await changed(() => write(bad));
-    expect((await ask()).status, JSON.stringify(bad)).toBe(407);
-  }
-});
+  });
 
-// Why: a wrong start must be seen at once, since the runs only notice that nothing gets out.
-test("the process says why it doesn't start", async () => {
-  const start = async (args: string[], settings: string) => {
-    let stderr = "";
-    let status: number | undefined;
-    await runProxy(
-      args,
-      { FACTORY_PROXY_SETTINGS: settings },
-      {
-        stdout: () => expect.unreachable(),
-        stderr: (line) => {
-          stderr += line;
-        },
-        exit: (code) => {
-          status = code;
-        },
-        start: () => expect.unreachable(),
-      },
+  // Why: a listed name whose owner points it at this machine or its network would open the inside.
+  it("a host with any private address is refused", async () => {
+    const inside = [
+      "127.0.0.1",
+      "10.1.2.3",
+      "172.31.0.1",
+      "192.168.1.1",
+      "169.254.169.254",
+      "100.64.0.1",
+      "0.0.0.0",
+      "224.0.0.1",
+      "255.255.255.255",
+      "::1",
+      "::ffff:10.0.0.1",
+    ];
+    const addresses = Object.fromEntries(inside.map((address, i) => [`h${i}.example.com`, [publicAddress, address]]));
+    const { ask, answers, dialled } = await setup({
+      runs: [run([...Object.keys(addresses), "none.example.com"])],
+      addresses: { ...addresses, "none.example.com": [] },
+    });
+    for (const [name, [, address]] of Object.entries(addresses))
+      expect((await ask(`${name}:443`)).status, address).toBe(403);
+    if ((await ask("none.example.com:443")).status !== 502) expect.unreachable();
+    await answers(inside.length + 1);
+    expect(dialled()).toStrictEqual([]);
+  });
+
+  // Why: many hosts share one address, so the name in the greeting decides who really answers.
+  it("a greeting that doesn't name exactly the requested host never leaves", async () => {
+    const { ask, answers, dialled, reached } = await setup();
+    const good = await greeting(host);
+    const name = Buffer.from(host);
+    const second = Buffer.concat([Buffer.from([0, name.length + 3, 0, 0, name.length]), name]);
+    const cases: Record<string, Buffer> = {
+      "another name": await greeting("example.com"),
+      "no name": await greeting(undefined),
+      "a second name": withExtension(await greeting("example.com"), 0, second),
+      "an encrypted greeting": withExtension(good, 0xfe0d, Buffer.alloc(8)),
+      "not TLS": Buffer.from("GET / HTTP/1.1\r\n\r\n"),
+      "a field that is too long": Buffer.concat([good.subarray(0, 43), Buffer.from([255]), good.subarray(44)]),
+    };
+    for (const bytes of Object.values(cases)) {
+      const { socket } = await ask();
+      socket.write(bytes);
+      await once(socket, "close");
+    }
+    const names = Object.keys(cases);
+    const found = await answers(names.length);
+    expect(Object.fromEntries(names.map((name, i) => [name, found[i]]))).toStrictEqual(
+      Object.fromEntries(names.map((name) => [name, "wrong_greeting"])),
     );
-    return { status, stderr };
-  };
-  expect(await start([], "settings.json")).toStrictEqual({
-    status: 1,
-    stderr: "Proxy stopped: FACTORY_PROXY_SETTINGS must be an absolute path\n",
+    expect(dialled()).toStrictEqual([]);
+    // The same change with a harmless extension passes, so the cases above fail for their own reason.
+    const { socket } = await ask();
+    socket.write(withExtension(good, 0xabcd, Buffer.alloc(8)));
+    await once(socket, "data");
+    if (reached.length !== 1) expect.unreachable();
   });
-  expect(await start(["/settings/other.json"], "/settings")).toStrictEqual({
-    status: 1,
-    stderr: "Proxy stopped: Unexpected arguments\n",
-  });
-});
 
-// A run can fill its share without ever sending a request.
-test("idle connections count against the run before CONNECT", async () => {
-  const { connection, ask } = await setup();
-  const idle = Array.from({ length: 256 }, () => connection().socket);
-  const { socket: extra } = connection();
-  const closed = once(extra, "close");
-  const [reply] = await once(extra, "data");
-  expect(String(reply)).toMatch(/X-Proxy-Answer: too_many/);
-  await closed;
-  await Promise.all(
-    idle.map(async (socket) => {
-      const closed = once(socket, "close");
-      socket.destroy();
-      await closed;
-    }),
-  );
-  expect((await ask()).status).toBe(200);
-});
-
-// More callers than a run has places, and each with a login that would wait in the queue on a run's address.
-test("a connection to a closed address ends at once, without an answer or a log line", async () => {
-  const { ask, lines, changed, write } = await setup({ closedAddresses: ["127.0.0.1"] });
-  const before = lines().length;
-  await Promise.all(
-    Array.from({ length: 300 }, async () => {
-      await expect(ask(undefined, "unknown:")).rejects.toMatchObject({ code: "ABORT_ERR" });
-    }),
-  );
-  const last = await changed(() => write([]));
-  expect(lines().slice(before)).toStrictEqual([last]);
-});
-
-// Even a valid greeting can be split into thousands of tiny records.
-test("a greeting may span at most 16 TLS records", async () => {
-  const { ask, answers, dialled } = await setup();
-  const hello = await greeting(host);
-  const split = (count: number) => {
-    const records: Buffer[] = [];
-    for (let i = 0; i < count; i++) {
-      const part = hello.subarray(5 + i, i === count - 1 ? undefined : 6 + i);
-      const header = Buffer.from(hello.subarray(0, 5));
-      header.writeUInt16BE(part.length, 3);
-      records.push(header, part);
-    }
-    return Buffer.concat(records);
-  };
-  const { socket } = await ask();
-  const closed = once(socket, "close");
-  const received: Buffer[] = [];
-  socket.on("data", (chunk: Buffer) => received.push(chunk));
-  socket.write(split(17));
-  await closed;
-  expect(received).toStrictEqual([]);
-  expect(await answers(1)).toStrictEqual(["wrong_greeting"]);
-  expect(dialled()).toStrictEqual([]);
-  const allowed = await ask();
-  allowed.socket.write(split(16));
-  await once(allowed.socket, "data");
-});
-
-// Why: one runner's broken, half-written, foreign or unreadable file must withdraw only its own runs and close only its tunnels.
-test("a broken, half-written, unreadable or foreign project file closes only its own tunnels", async () => {
-  const { ask, tunnel, write, folder, line, lines, changed, advance } = await setup({ second: true });
-  const peer = await tunnel();
-  const victim = await tunnel("other:");
-  const target = join(folder, projectFile);
-
-  // Half-written JSON closes the second project's open tunnel without disturbing the first.
-  const closed = once(victim, "close");
-  const mark = lines().length;
-  write('{"version":1,"runs":[{"tokenSha256":', projectFile);
-  advance(500);
-  await line({ settings: "refused", runs: 1, closed: 1 }, mark);
-  await closed;
-  if ((await ask(undefined, "other:")).status !== 407) expect.unreachable();
-  if (peer.destroyed !== false) expect.unreachable();
-  if ((await ask()).status !== 200) expect.unreachable();
-
-  // Foreign JSON content is refused for that project only.
-  await changed(() => write('{"projectId":"00000000-0000-4000-8000-000000000002"}', projectFile));
-  if ((await ask(undefined, "other:")).status !== 407) expect.unreachable();
-  if ((await ask()).status !== 200) expect.unreachable();
-
-  // Restoring the project file reopens it.
-  await changed(() => write([run([host], { tokenSha256: sha256("other") })], projectFile));
-  if ((await ask(undefined, "other:")).status !== 200) expect.unreachable();
-
-  // Unreadable permissions (when non-root) and a non-regular entry both withdraw only that project.
-  if (process.getuid?.() !== 0) {
-    await changed(() => chmodSync(target, 0o000));
-    try {
-      if ((await ask(undefined, "other:")).status !== 407) expect.unreachable();
-      if ((await ask()).status !== 200) expect.unreachable();
-    } finally {
-      await changed(() => chmodSync(target, 0o600));
-    }
-    if ((await ask(undefined, "other:")).status !== 200) expect.unreachable();
-  }
-  await changed(() => {
-    unlinkSync(target);
-    mkdirSync(target);
-  });
-  if ((await ask(undefined, "other:")).status !== 407) expect.unreachable();
-  if (peer.destroyed !== false) expect.unreachable();
-  if ((await ask()).status !== 200) expect.unreachable();
-});
-
-// Why: adding a project while the factory runs must open its host promptly, and removing its file must close its tunnels.
-test("a new project file opens its host within a second, and removing it closes its open tunnels", async () => {
-  const { ask, tunnel, write, folder, line, lines, advance } = await setup();
-  const peer = await tunnel();
-
-  const beforeAdd = lines().length;
-  const started = Date.now();
-  write([run([host], { tokenSha256: sha256("added") })], projectFile);
-  advance(500);
-  await line({ settings: "applied", runs: 2, closed: 0 }, beforeAdd);
-  if (!(Date.now() - started < 1_000)) expect.unreachable("new project file took at least a second");
-  const added = await tunnel("added:");
-
-  const closed = once(added, "close");
-  const beforeRemove = lines().length;
-  const removed = Date.now();
-  unlinkSync(join(folder, projectFile));
-  advance(500);
-  await line({ settings: "applied", runs: 1, closed: 1 }, beforeRemove);
-  await closed;
-  if (!(Date.now() - removed < 1_000)) expect.unreachable("removal took at least a second");
-  if ((await ask(undefined, "added:")).status !== 407) expect.unreachable();
-  if (peer.destroyed !== false) expect.unreachable();
-  if ((await ask()).status !== 200) expect.unreachable();
-});
-
-// Why: the folder is a trust boundary; symbolic links and non-project filenames must never open a host.
-test("symbolic links and names that aren't a project's file are refused", async () => {
-  const away = mkdtempSync(join(tmpdir(), "proxy-away-"));
-  onTestFinished(() => rmSync(away, { recursive: true, force: true }));
-  const sneaky = JSON.stringify({ version: 1, runs: [run([host], { tokenSha256: sha256("sneaky") })] });
-  const linkedRun = JSON.stringify({ version: 1, runs: [run([host], { tokenSha256: sha256("linked") })] });
-  const outsideFile = join(away, "valid.json");
-  writeFileSync(outsideFile, linkedRun);
-
-  const { ask, folder, line, lines, advance } = await setup();
-  for (const foreign of [
-    "other.json",
-    "00000000-0000-4000-8000-00000000000A.json",
-    `${projectFile}.partial`,
-    ".settings.json",
-  ]) {
-    writeFileSync(join(folder, foreign), sneaky);
-  }
-  if ((await ask(undefined, "sneaky:")).status !== 407) expect.unreachable();
-
-  const mark = lines().length;
-  symlinkSync(outsideFile, join(folder, projectFile));
-  advance(500);
-  await line({ settings: "refused", runs: 1, closed: 0 }, mark);
-  if ((await ask(undefined, "linked:")).status !== 407) expect.unreachable();
-  if ((await ask()).status !== 200) expect.unreachable();
-
-  // A symlinked settings folder itself is also refused.
-  const linked = await setup({
-    settingsPath: (real) => {
-      const link = join(away, "folder-link");
-      symlinkSync(real, link);
-      return link;
-    },
-  });
-  if ((await linked.line({ settings: "refused", runs: 0, closed: 0 })).ready !== undefined) expect.unreachable();
-  if ((await linked.ask()).status !== 407) expect.unreachable();
-});
-
-// Why: standalone callers may still point FACTORY_PROXY_SETTINGS at a single file created after start.
-test("a single settings file created after start is applied when written and refused if replaced by a link", async () => {
-  const away = mkdtempSync(join(tmpdir(), "proxy-file-"));
-  onTestFinished(() => rmSync(away, { recursive: true, force: true }));
-  const { ask, write, folder, line, lines, advance } = await setup({ singleFile: true, empty: true });
-  await line({ settings: "refused", runs: 0, closed: 0 });
-  if ((await ask()).status !== 407) expect.unreachable();
-
-  const mark = lines().length;
-  write([run([host])]);
-  advance(500);
-  await line({ settings: "applied", runs: 1, closed: 0 }, mark);
-  if ((await ask()).status !== 200) expect.unreachable();
-
-  const outsideFile = join(away, "settings.json");
-  writeFileSync(outsideFile, JSON.stringify({ version: 1, runs: [run([host])] }));
-  const before = lines().length;
-  unlinkSync(join(folder, "settings.json"));
-  symlinkSync(outsideFile, join(folder, "settings.json"));
-  advance(500);
-  await line({ settings: "refused" }, before);
-  if ((await ask()).status !== 407) expect.unreachable();
-});
-
-// A move must not transfer a live tunnel, even if a new connection would be allowed.
-test("moving a run to another file closes its old tunnel", async () => {
-  const { folder, tunnel, ask, changed } = await setup();
-  const closed = once(await tunnel(), "close");
-  const report = await changed(() => renameSync(join(folder, "settings.json"), join(folder, projectFile)));
-  if (report.closed !== 1) expect.unreachable();
-  await closed;
-  if ((await ask()).status !== 200) expect.unreachable();
-});
-
-// File order must never choose between two host lists for the same login and network.
-test("a duplicate run in two files loses both lists and its tunnel", async () => {
-  const { write, tunnel, ask, line, lines, advance } = await setup();
-  const closed = once(await tunnel(), "close");
-  const mark = lines().length;
-  write([run(["other.example.org"]), run([host], { tokenSha256: sha256("peer") })], projectFile);
-  advance(500);
-  if ((await line({ settings: "refused", closed: 1 }, mark)).runs !== 1) expect.unreachable();
-  if ((await ask()).status !== 407) expect.unreachable();
-  if ((await ask("other.example.org:443")).status !== 407) expect.unreachable();
-  if ((await ask(undefined, "peer:")).status !== 200) expect.unreachable();
-  await closed;
-});
-
-for (const singleFile of [true, false]) {
-  test(`replacing the settings ${singleFile ? "file" : "folder"} with the other kind withdraws access`, async () => {
-    const { ask, folder, tunnel, line, lines, advance } = await setup({ singleFile });
-    const closed = once(await tunnel(), "close");
-    const mark = lines().length;
-    const file = join(folder, "settings.json");
-    const data = JSON.stringify({ version: 1, runs: [run([host])] });
-    if (singleFile) {
-      unlinkSync(file);
-      mkdirSync(file);
-      writeFileSync(join(file, "settings.json"), data);
-    } else {
-      rmSync(folder, { recursive: true });
-      writeFileSync(folder, data);
-    }
-    advance(500);
-    if ((await line({ settings: "refused", closed: 1 }, mark)).runs !== 0) expect.unreachable();
-    if ((await ask()).status !== 407) expect.unreachable();
+  // Why: such connections would add up until no other run gets one.
+  it("a caller that never sends its greeting is closed", async () => {
+    const { ask, answers, advance } = await setup({ openingMs: 50 });
+    const { socket } = await ask();
+    const closed = once(socket, "close");
+    advance(50);
     await closed;
+    expect(await answers(1)).toStrictEqual(["timed_out"]);
   });
-}
 
-// A partial scan could miss a duplicate in the last file.
-for (const [limit, count, size] of [
-  ["64 files", 63, 24],
-  ["4 MiB", 3, 1 << 20],
-  ["128 entries", 127, 0],
-] as const) {
-  test(`the proxy refuses a folder when adding a file exceeds ${limit}`, async () => {
-    const data = '{"version":1,"runs":[]}'.padEnd(size);
-    const { ask, write, changed } = await setup({
-      settingsPath: (folder) => {
-        for (let i = 0; i < count; i++) writeFileSync(join(folder, size ? `${randomUUID()}.json` : randomUUID()), data);
-        return folder;
+  // Why: a connection that stays open would keep a way out that the settings already took away. With each end once as the
+  // last to close, a log line that waits for only some of them comes too early.
+  for (const order of [
+    [0, 1, 2, 3],
+    [3, 2, 1, 0],
+  ])
+    it(`taking a host off the list closes its open connections before the log says so, order ${order}`, async () => {
+      const kept = "kept.example.com";
+      const { tunnel, ask, write, line, lines, reached, advance } = await setup({
+        runs: [run([host, kept])],
+        closeOrder: order,
+      });
+      const sockets = [await tunnel(), await tunnel()];
+      const other = await ask(`${kept}:443`);
+      if (reached.length !== 2) expect.unreachable();
+      const closed = [...sockets, ...reached].map((socket) => once(socket, "close"));
+      write([run([kept])]);
+      advance(500);
+      const applied = await line({ settings: "applied", closed: 2 });
+      expect(applied?.closing, "the log said so while a connection was still closing").toBe(0);
+      expect(lines().map(({ answer, settings }) => answer ?? settings)).toStrictEqual([
+        "applied",
+        "host_removed",
+        "host_removed",
+        "applied",
+      ]);
+      await Promise.all(closed);
+      if ((await ask()).status !== 403) expect.unreachable();
+      if (other.socket.destroyed !== false) expect.unreachable();
+      const ended = once(other.socket, "close");
+      write([]);
+      advance(500);
+      await line({ settings: "applied", runs: 0, closed: 1 });
+      await ended;
+    });
+
+  // Why: a typing mistake must close the way out, not keep or widen the old one.
+  it("settings that can't be read allow nothing", async () => {
+    const { tunnel, write, line, ask, changed, advance } = await setup();
+    const socket = await tunnel();
+    const closed = once(socket, "close");
+    write("{");
+    advance(500);
+    await line({ settings: "refused", runs: 0, closed: 1 });
+    await closed;
+    for (const bad of [
+      "",
+      [run(["*.example.com"])],
+      [run(["REGISTRY.example.com"])],
+      [run(["93.184.215.14"])],
+      [run([host], { note: "" })],
+      [run([host], { tokenSha256: token })],
+      [run([host], { proxyAddress: "" })],
+      [run([host], { hosts: host })],
+    ]) {
+      await changed(() => write([run([host])]));
+      if ((await ask()).status !== 200) expect.unreachable();
+      await changed(() => write(bad));
+      expect((await ask()).status, JSON.stringify(bad)).toBe(407);
+    }
+  });
+
+  // Why: a wrong start must be seen at once, since the runs only notice that nothing gets out.
+  it("the process says why it doesn't start", async () => {
+    const start = async (args: string[], settings: string) => {
+      let stderr = "";
+      let status: number | undefined;
+      await runProxy(
+        args,
+        { FACTORY_PROXY_SETTINGS: settings },
+        {
+          stdout: () => expect.unreachable(),
+          stderr: (line) => {
+            stderr += line;
+          },
+          exit: (code) => {
+            status = code;
+          },
+          start: () => expect.unreachable(),
+        },
+      );
+      return { status, stderr };
+    };
+    expect(await start([], "settings.json")).toStrictEqual({
+      status: 1,
+      stderr: "Proxy stopped: FACTORY_PROXY_SETTINGS must be an absolute path\n",
+    });
+    expect(await start(["/settings/other.json"], "/settings")).toStrictEqual({
+      status: 1,
+      stderr: "Proxy stopped: Unexpected arguments\n",
+    });
+  });
+
+  // A run can fill its share without ever sending a request.
+  it("idle connections count against the run before CONNECT", async () => {
+    const { connection, ask } = await setup();
+    const idle = Array.from({ length: 256 }, () => connection().socket);
+    const { socket: extra } = connection();
+    const closed = once(extra, "close");
+    const [reply] = await once(extra, "data");
+    expect(String(reply)).toMatch(/X-Proxy-Answer: too_many/);
+    await closed;
+    await Promise.all(
+      idle.map(async (socket) => {
+        const closed = once(socket, "close");
+        socket.destroy();
+        await closed;
+      }),
+    );
+    expect((await ask()).status).toBe(200);
+  });
+
+  // More callers than a run has places, and each with a login that would wait in the queue on a run's address.
+  it("a connection to a closed address ends at once, without an answer or a log line", async () => {
+    const { ask, lines, changed, write } = await setup({ closedAddresses: ["127.0.0.1"] });
+    const before = lines().length;
+    await Promise.all(
+      Array.from({ length: 300 }, async () => {
+        await expect(ask(undefined, "unknown:")).rejects.toMatchObject({ code: "ABORT_ERR" });
+      }),
+    );
+    const last = await changed(() => write([]));
+    expect(lines().slice(before)).toStrictEqual([last]);
+  });
+
+  // Even a valid greeting can be split into thousands of tiny records.
+  it("a greeting may span at most 16 TLS records", async () => {
+    const { ask, answers, dialled } = await setup();
+    const hello = await greeting(host);
+    const split = (count: number) => {
+      const records: Buffer[] = [];
+      for (let i = 0; i < count; i++) {
+        const part = hello.subarray(5 + i, i === count - 1 ? undefined : 6 + i);
+        const header = Buffer.from(hello.subarray(0, 5));
+        header.writeUInt16BE(part.length, 3);
+        records.push(header, part);
+      }
+      return Buffer.concat(records);
+    };
+    const { socket } = await ask();
+    const closed = once(socket, "close");
+    const received: Buffer[] = [];
+    socket.on("data", (chunk: Buffer) => received.push(chunk));
+    socket.write(split(17));
+    await closed;
+    expect(received).toStrictEqual([]);
+    expect(await answers(1)).toStrictEqual(["wrong_greeting"]);
+    expect(dialled()).toStrictEqual([]);
+    const allowed = await ask();
+    allowed.socket.write(split(16));
+    await once(allowed.socket, "data");
+  });
+
+  // Why: one runner's broken, half-written, foreign or unreadable file must withdraw only its own runs and close only its tunnels.
+  it("a broken, half-written, unreadable or foreign project file closes only its own tunnels", async () => {
+    const { ask, tunnel, write, folder, line, lines, changed, advance } = await setup({ second: true });
+    const peer = await tunnel();
+    const victim = await tunnel("other:");
+    const target = join(folder, projectFile);
+
+    // Half-written JSON closes the second project's open tunnel without disturbing the first.
+    const closed = once(victim, "close");
+    const mark = lines().length;
+    write('{"version":1,"runs":[{"tokenSha256":', projectFile);
+    advance(500);
+    await line({ settings: "refused", runs: 1, closed: 1 }, mark);
+    await closed;
+    if ((await ask(undefined, "other:")).status !== 407) expect.unreachable();
+    if (peer.destroyed !== false) expect.unreachable();
+    if ((await ask()).status !== 200) expect.unreachable();
+
+    // Foreign JSON content is refused for that project only.
+    await changed(() => write('{"projectId":"00000000-0000-4000-8000-000000000002"}', projectFile));
+    if ((await ask(undefined, "other:")).status !== 407) expect.unreachable();
+    if ((await ask()).status !== 200) expect.unreachable();
+
+    // Restoring the project file reopens it.
+    await changed(() => write([run([host], { tokenSha256: sha256("other") })], projectFile));
+    if ((await ask(undefined, "other:")).status !== 200) expect.unreachable();
+
+    // Unreadable permissions (when non-root) and a non-regular entry both withdraw only that project.
+    if (process.getuid?.() !== 0) {
+      await changed(() => chmodSync(target, 0o000));
+      try {
+        if ((await ask(undefined, "other:")).status !== 407) expect.unreachable();
+        if ((await ask()).status !== 200) expect.unreachable();
+      } finally {
+        await changed(() => chmodSync(target, 0o600));
+      }
+      if ((await ask(undefined, "other:")).status !== 200) expect.unreachable();
+    }
+    await changed(() => {
+      unlinkSync(target);
+      mkdirSync(target);
+    });
+    if ((await ask(undefined, "other:")).status !== 407) expect.unreachable();
+    if (peer.destroyed !== false) expect.unreachable();
+    if ((await ask()).status !== 200) expect.unreachable();
+  });
+
+  // Why: adding a project while the factory runs must open its host promptly, and removing its file must close its tunnels.
+  it("a new project file opens its host within a second, and removing it closes its open tunnels", async () => {
+    const { ask, tunnel, write, folder, line, lines, advance } = await setup();
+    const peer = await tunnel();
+
+    const beforeAdd = lines().length;
+    const started = Date.now();
+    write([run([host], { tokenSha256: sha256("added") })], projectFile);
+    advance(500);
+    await line({ settings: "applied", runs: 2, closed: 0 }, beforeAdd);
+    if (!(Date.now() - started < 1_000)) expect.unreachable("new project file took at least a second");
+    const added = await tunnel("added:");
+
+    const closed = once(added, "close");
+    const beforeRemove = lines().length;
+    const removed = Date.now();
+    unlinkSync(join(folder, projectFile));
+    advance(500);
+    await line({ settings: "applied", runs: 1, closed: 1 }, beforeRemove);
+    await closed;
+    if (!(Date.now() - removed < 1_000)) expect.unreachable("removal took at least a second");
+    if ((await ask(undefined, "added:")).status !== 407) expect.unreachable();
+    if (peer.destroyed !== false) expect.unreachable();
+    if ((await ask()).status !== 200) expect.unreachable();
+  });
+
+  // Why: the folder is a trust boundary; symbolic links and non-project filenames must never open a host.
+  it("symbolic links and names that aren't a project's file are refused", async () => {
+    const away = mkdtempSync(join(tmpdir(), "proxy-away-"));
+    cleanup.push(() => rmSync(away, { recursive: true, force: true }));
+    const sneaky = JSON.stringify({ version: 1, runs: [run([host], { tokenSha256: sha256("sneaky") })] });
+    const linkedRun = JSON.stringify({ version: 1, runs: [run([host], { tokenSha256: sha256("linked") })] });
+    const outsideFile = join(away, "valid.json");
+    writeFileSync(outsideFile, linkedRun);
+
+    const { ask, folder, line, lines, advance } = await setup();
+    for (const foreign of [
+      "other.json",
+      "00000000-0000-4000-8000-00000000000A.json",
+      `${projectFile}.partial`,
+      ".settings.json",
+    ]) {
+      writeFileSync(join(folder, foreign), sneaky);
+    }
+    if ((await ask(undefined, "sneaky:")).status !== 407) expect.unreachable();
+
+    const mark = lines().length;
+    symlinkSync(outsideFile, join(folder, projectFile));
+    advance(500);
+    await line({ settings: "refused", runs: 1, closed: 0 }, mark);
+    if ((await ask(undefined, "linked:")).status !== 407) expect.unreachable();
+    if ((await ask()).status !== 200) expect.unreachable();
+
+    // A symlinked settings folder itself is also refused.
+    const linked = await setup({
+      settingsPath: (real) => {
+        const link = join(away, "folder-link");
+        symlinkSync(real, link);
+        return link;
       },
     });
+    if ((await linked.line({ settings: "refused", runs: 0, closed: 0 })).ready !== undefined) expect.unreachable();
+    if ((await linked.ask()).status !== 407) expect.unreachable();
+  });
+
+  // Why: standalone callers may still point FACTORY_PROXY_SETTINGS at a single file created after start.
+  it("a single settings file created after start is applied when written and refused if replaced by a link", async () => {
+    const away = mkdtempSync(join(tmpdir(), "proxy-file-"));
+    cleanup.push(() => rmSync(away, { recursive: true, force: true }));
+    const { ask, write, folder, line, lines, advance } = await setup({ singleFile: true, empty: true });
+    await line({ settings: "refused", runs: 0, closed: 0 });
+    if ((await ask()).status !== 407) expect.unreachable();
+
+    const mark = lines().length;
+    write([run([host])]);
+    advance(500);
+    await line({ settings: "applied", runs: 1, closed: 0 }, mark);
     if ((await ask()).status !== 200) expect.unreachable();
-    if ((await changed(() => write(data, projectFile))).runs !== 0) expect.unreachable();
+
+    const outsideFile = join(away, "settings.json");
+    writeFileSync(outsideFile, JSON.stringify({ version: 1, runs: [run([host])] }));
+    const before = lines().length;
+    unlinkSync(join(folder, "settings.json"));
+    symlinkSync(outsideFile, join(folder, "settings.json"));
+    advance(500);
+    await line({ settings: "refused" }, before);
     if ((await ask()).status !== 407) expect.unreachable();
   });
-}
 
-test("missing reports time out and a stopped child ends the wait", async () => {
-  const { stop, line, advance } = await setup();
-  const missing = line({ runs: 23 });
-  advance(1_000);
-  await expect(missing).rejects.toThrow(/timed out/);
-  const stopped = line({ runs: 23 });
-  stop();
-  await expect(stopped).rejects.toThrow(/exited/);
-});
+  describe("run ownership", () => {
+    let fixture: Awaited<ReturnType<typeof openTunnelFixture>>;
+    let close: (() => Promise<void>) | undefined;
+    beforeEach(async () => {
+      fixture = await openTunnelFixture((dispose) => {
+        close = dispose;
+      });
+    });
+    afterEach(async () => {
+      const dispose = close;
+      close = undefined;
+      await dispose?.();
+    });
 
-// Simulate growth between fstat and read. An unbounded read would consume a complete valid document.
-test("a file that outgrows its measured size is refused", async () => {
-  const { ask } = await setup({
-    files: {
-      measure: (fd) => {
-        const info = fstatSync(fd, { bigint: true });
-        info.size--;
-        return info;
-      },
-    },
+    // A move must not transfer a live tunnel, even if a new connection would be allowed.
+    it("moving a run to another file closes its old tunnel", async () => {
+      const { folder, tunnel, ask, changed } = fixture;
+      const closed = once(await tunnel(), "close");
+      const report = await changed(() => renameSync(join(folder, "settings.json"), join(folder, projectFile)));
+      if (report.closed !== 1) expect.unreachable();
+      await closed;
+      if ((await ask()).status !== 200) expect.unreachable();
+    });
+
+    // File order must never choose between two host lists for the same login and network.
+    it("a duplicate run in two files loses both lists and its tunnel", async () => {
+      const { write, tunnel, ask, line, lines, advance } = fixture;
+      const closed = once(await tunnel(), "close");
+      const mark = lines().length;
+      write([run(["other.example.org"]), run([host], { tokenSha256: sha256("peer") })], projectFile);
+      advance(500);
+      if ((await line({ settings: "refused", closed: 1 }, mark)).runs !== 1) expect.unreachable();
+      if ((await ask()).status !== 407) expect.unreachable();
+      if ((await ask("other.example.org:443")).status !== 407) expect.unreachable();
+      if ((await ask(undefined, "peer:")).status !== 200) expect.unreachable();
+      await closed;
+    });
   });
-  if ((await ask()).status !== 407) expect.unreachable();
-});
 
-test("unchanged settings are read once across polls and unknown connections", async () => {
-  const reads: string[] = [];
-  const { ask, answers, poll } = await setup({
-    manualPoll: true,
-    files: {
-      read: (fd, bytes) => {
-        reads.push("readSync");
-        return readSync(fd, bytes);
-      },
-      open: (path, flags) => {
-        reads.push("openSync");
-        return openSync(path, flags);
-      },
-    },
+  for (const singleFile of [true, false]) {
+    it(`replacing the settings ${singleFile ? "file" : "folder"} with the other kind withdraws access`, async () => {
+      const { ask, folder, tunnel, line, lines, advance } = await setup({ singleFile });
+      const closed = once(await tunnel(), "close");
+      const mark = lines().length;
+      const file = join(folder, "settings.json");
+      const data = JSON.stringify({ version: 1, runs: [run([host])] });
+      if (singleFile) {
+        unlinkSync(file);
+        mkdirSync(file);
+        writeFileSync(join(file, "settings.json"), data);
+      } else {
+        rmSync(folder, { recursive: true });
+        writeFileSync(folder, data);
+      }
+      advance(500);
+      if ((await line({ settings: "refused", closed: 1 }, mark)).runs !== 0) expect.unreachable();
+      if ((await ask()).status !== 407) expect.unreachable();
+      await closed;
+    });
+  }
+
+  // A partial scan could miss a duplicate in the last file.
+  for (const [limit, count, size] of [
+    ["64 files", 63, 24],
+    ["4 MiB", 3, 1 << 20],
+    ["128 entries", 127, 0],
+  ] as const) {
+    it(`the proxy refuses a folder when adding a file exceeds ${limit}`, async () => {
+      const data = '{"version":1,"runs":[]}'.padEnd(size);
+      const { ask, write, changed } = await setup({
+        settingsPath: (folder) => {
+          for (let i = 0; i < count; i++)
+            writeFileSync(join(folder, size ? `${randomUUID()}.json` : randomUUID()), data);
+          return folder;
+        },
+      });
+      if ((await ask()).status !== 200) expect.unreachable();
+      if ((await changed(() => write(data, projectFile))).runs !== 0) expect.unreachable();
+      if ((await ask()).status !== 407) expect.unreachable();
+    });
+  }
+
+  it("missing reports time out and a stopped child ends the wait", async () => {
+    const { stop, line, advance } = await setup();
+    const missing = line({ runs: 23 });
+    advance(1_000);
+    await expect(missing).rejects.toThrow(/timed out/);
+    const stopped = line({ runs: 23 });
+    stop();
+    await expect(stopped).rejects.toThrow(/exited/);
   });
-  poll(500);
-  expect(reads).toStrictEqual(["openSync", "readSync", "openSync"]);
-  const reply = ask(undefined, "unknown:");
-  expect(reads).toStrictEqual(["openSync", "readSync", "openSync"]);
-  poll(500);
-  if ((await reply).status !== 407) expect.unreachable();
-  expect(await answers(1)).toStrictEqual(["no_run"]);
-  expect(reads.filter((method) => method === "readSync")).toHaveLength(1);
-});
 
-// A run's container may connect before the next poll has read its settings, and tools don't ask twice.
-test("a run that connects right after its settings were written waits for one poll", async () => {
-  const { ask, poll, line, resolved, write } = await setup({ runs: [], manualPoll: true });
-  write([run([host])]);
-  const reply = ask();
-  if ((await line({ request: 1 })).written !== 0) expect.unreachable();
-  expect(resolved()).toStrictEqual([]);
-  poll(0);
-  if ((await reply).status !== 200) expect.unreachable();
-});
+  // Simulate growth between fstat and read. An unbounded read would consume a complete valid document.
+  it("a file that outgrows its measured size is refused", async () => {
+    const { ask } = await setup({
+      files: {
+        measure: (fd) => {
+          const info = fstatSync(fd, { bigint: true });
+          info.size--;
+          return info;
+        },
+      },
+    });
+    if ((await ask()).status !== 407) expect.unreachable();
+  });
 
-test("a full login queue refuses overflow, leaves room for known runs and frees a slot on close", async () => {
-  const { ask, poll, closeFirst, line, write } = await setup({ manualPoll: true });
-  const unknown = () => ask(undefined, "added:");
-  const first = unknown();
-  await line({ request: 1 });
-  const limit = 32;
-  const waiting = Array.from({ length: limit - 1 }, unknown);
-  await line({ request: limit });
-  const overflow = unknown();
-  await line({ answer: "no_run" });
-  if ((await overflow).status !== 407) expect.unreachable();
-  if ((await ask()).status !== 200) expect.unreachable();
+  it("unchanged settings are read once across polls and unknown connections", async () => {
+    const reads: string[] = [];
+    const { ask, answers, poll } = await setup({
+      manualPoll: true,
+      files: {
+        read: (fd, bytes) => {
+          reads.push("readSync");
+          return readSync(fd, bytes);
+        },
+        open: (path, flags) => {
+          reads.push("openSync");
+          return openSync(path, flags);
+        },
+      },
+    });
+    poll(500);
+    expect(reads).toStrictEqual(["openSync", "readSync", "openSync"]);
+    const reply = ask(undefined, "unknown:");
+    expect(reads).toStrictEqual(["openSync", "readSync", "openSync"]);
+    poll(500);
+    if ((await reply).status !== 407) expect.unreachable();
+    expect(await answers(1)).toStrictEqual(["no_run"]);
+    expect(reads.filter((method) => method === "readSync")).toHaveLength(1);
+  });
 
-  closeFirst();
-  await expect(first).rejects.toMatchObject({ code: "ABORT_ERR" });
-  await line({ answer: "broken" });
-  write([run([host], { tokenSha256: sha256("added") })], projectFile);
-  waiting.push(unknown());
-  await line({ request: limit + 3 }); // Overflow, known run, replacement.
-  poll(0);
-  for (const reply of waiting) if ((await reply).status !== 200) expect.unreachable();
-});
+  // A run's container may connect before the next poll has read its settings, and tools don't ask twice.
+  it("a run that connects right after its settings were written waits for one poll", async () => {
+    const { ask, poll, line, resolved, write } = await setup({ runs: [], manualPoll: true });
+    write([run([host])]);
+    const reply = ask();
+    if ((await line({ request: 1 })).written !== 0) expect.unreachable();
+    expect(resolved()).toStrictEqual([]);
+    poll(0);
+    if ((await reply).status !== 200) expect.unreachable();
+  });
 
-test("each unknown login times out after a second even without a poll", async () => {
-  const { ask, poll, advance, line, write } = await setup({ runs: [], manualPoll: true });
-  const first = ask();
-  await line({ request: 1 });
-  advance(1);
-  const second = ask();
-  await line({ request: 2 });
-  advance(999);
-  await line({ answer: "no_run" });
-  if ((await first).status !== 407) expect.unreachable();
-  write([run([host])]);
-  poll(0);
-  if ((await second).status !== 200) expect.unreachable();
-});
+  it("a full login queue refuses overflow, leaves room for known runs and frees a slot on close", async () => {
+    const { ask, poll, closeFirst, line, write } = await setup({ manualPoll: true });
+    const unknown = () => ask(undefined, "added:");
+    const first = unknown();
+    await line({ request: 1 });
+    const limit = 32;
+    const waiting = Array.from({ length: limit - 1 }, unknown);
+    await line({ request: limit });
+    const overflow = unknown();
+    await line({ answer: "no_run" });
+    if ((await overflow).status !== 407) expect.unreachable();
+    if ((await ask()).status !== 200) expect.unreachable();
 
-// A slow synchronous scan can finish before the refusal timer gets to run.
-test("a poll that finishes at the login deadline cannot admit the run", async () => {
-  const { ask, poll, line, resolved, write } = await setup({ runs: [], manualPoll: true });
-  const reply = ask();
-  await line({ request: 1 });
-  write([run([host])]);
-  poll(1000);
-  if ((await reply).status !== 407) expect.unreachable();
-  expect(resolved()).toStrictEqual([]);
-});
+    closeFirst();
+    await expect(first).rejects.toMatchObject({ code: "ABORT_ERR" });
+    await line({ answer: "broken" });
+    write([run([host], { tokenSha256: sha256("added") })], projectFile);
+    waiting.push(unknown());
+    await line({ request: limit + 3 }); // Overflow, known run, replacement.
+    poll(0);
+    for (const reply of waiting) if ((await reply).status !== 200) expect.unreachable();
+  });
 
-// Why: polls come every 500 ms and take time. A login that arrives just after one is older than that at the next.
-test("a login that came right after a poll is still there when the next one ends late", async () => {
-  const { ask, poll, line, write } = await setup({ runs: [], manualPoll: true });
-  const reply = ask();
-  await line({ request: 1 });
-  write([run([host])]);
-  poll(510);
-  if ((await reply).status !== 200) expect.unreachable();
+  it("each unknown login times out after a second even without a poll", async () => {
+    const { ask, poll, advance, line, write } = await setup({ runs: [], manualPoll: true });
+    const first = ask();
+    await line({ request: 1 });
+    advance(1);
+    const second = ask();
+    await line({ request: 2 });
+    advance(999);
+    await line({ answer: "no_run" });
+    if ((await first).status !== 407) expect.unreachable();
+    write([run([host])]);
+    poll(0);
+    if ((await second).status !== 200) expect.unreachable();
+  });
+
+  // A slow synchronous scan can finish before the refusal timer gets to run.
+  it("a poll that finishes at the login deadline cannot admit the run", async () => {
+    const { ask, poll, line, resolved, write } = await setup({ runs: [], manualPoll: true });
+    const reply = ask();
+    await line({ request: 1 });
+    write([run([host])]);
+    poll(1000);
+    if ((await reply).status !== 407) expect.unreachable();
+    expect(resolved()).toStrictEqual([]);
+  });
+
+  // Why: polls come every 500 ms and take time. A login that arrives just after one is older than that at the next.
+  it("a login that came right after a poll is still there when the next one ends late", async () => {
+    const { ask, poll, line, write } = await setup({ runs: [], manualPoll: true });
+    const reply = ask();
+    await line({ request: 1 });
+    write([run([host])]);
+    poll(510);
+    if ((await reply).status !== 200) expect.unreachable();
+  });
 });

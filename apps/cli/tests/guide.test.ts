@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { cli } from "./cli-fixture.ts";
 
 const guide = async (...args: string[]) => (await cli({}, ["guide", ...args])).stdout;
@@ -18,11 +18,13 @@ const SECTION = `## A ticket that the factory can build
 const RULE =
   "- When the user wants a ticket written: one change per ticket, with the files, the exact texts and numbers, and a checkbox for each result. Put each test command in backticks into a checkbox.";
 
-// Why: a ticket without exact files, texts and commands comes back or fails.
-test("the guide says how to write a ticket, in a section and in its last rule", async () => {
-  const text = await guide();
-  expect(text.includes(`\n\n${SECTION}`), text).toBeTruthy();
-  const [, rules] = text.split("\n## Rules\n");
-  expect(rules?.split("\n\n")[0]?.split("\n").at(-1)).toBe(RULE);
-  expect(JSON.parse(await guide("--json")).guide).toBe(text.trimEnd());
+describe("guide", () => {
+  // Why: a ticket without exact files, texts and commands comes back or fails.
+  it("the guide says how to write a ticket, in a section and in its last rule", async () => {
+    const text = await guide();
+    expect(text.includes(`\n\n${SECTION}`), text).toBeTruthy();
+    const [, rules] = text.split("\n## Rules\n");
+    expect(rules?.split("\n\n")[0]?.split("\n").at(-1)).toBe(RULE);
+    expect(JSON.parse(await guide("--json")).guide).toBe(text.trimEnd());
+  });
 });

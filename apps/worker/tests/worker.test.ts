@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { startWorker } from "../src/bindings/start.ts";
 
 const P1 = "11111111-aaaa-4111-8111-111111111111";
@@ -25,12 +25,12 @@ async function refused(env: NodeJS.ProcessEnv, reason: RegExp) {
 
 describe("apps/worker process startup", () => {
   // Shared namespace mode is deferred and must fail closed before connecting.
-  test("refuses shared namespace mode at startup", async () => {
+  it("refuses shared namespace mode at startup", async () => {
     await refused({ FACTORY_PROJECTS: P1, FACTORY_NAMESPACE_MODE: "shared" }, /shared.*not supported/i);
   });
 
   // The switch that kills a process at a chosen point must never pass into a real one.
-  test("refuses the test switch for faults", async () => {
+  it("refuses the test switch for faults", async () => {
     for (const NODE_ENV of ["production", "test"]) {
       await refused(
         { FACTORY_PROJECTS: P1, FACTORY_FAULTS: "commit-turn.before-commit", NODE_ENV },
@@ -39,7 +39,7 @@ describe("apps/worker process startup", () => {
     }
   });
 
-  test("refuses missing, several or invalid projects at startup", async () => {
+  it("refuses missing, several or invalid projects at startup", async () => {
     for (const [projects, reason] of [
       ["", /FACTORY_PROJECTS/],
       [`${P1},${P1}`, /exactly one project/],
@@ -50,7 +50,7 @@ describe("apps/worker process startup", () => {
   });
 
   // Under another name than the runner's, scheduling would send runs to a machine that never answers.
-  test("refuses to start without the name of its machine", async () => {
+  it("refuses to start without the name of its machine", async () => {
     await refused(
       { FACTORY_PROJECTS: P1, FACTORY_WORKFLOW_BUILD: "build", FACTORY_INSTANCE_ID: "local" },
       /Set FACTORY_HOST_ID/,
@@ -68,13 +68,13 @@ describe("apps/worker process startup", () => {
     FACTORY_ACCOUNT_FILE: "/nowhere/account",
   };
 
-  test("requires an absolute account file before opening the database", async () => {
+  it("requires an absolute account file before opening the database", async () => {
     for (const FACTORY_ACCOUNT_FILE of ["", "relative"]) {
       await refused({ ...own, FACTORY_ACCOUNT_FILE }, /FACTORY_ACCOUNT_FILE/);
     }
   });
 
-  test("refuses to let programs approve for another project, or where a code is needed", async () => {
+  it("refuses to let programs approve for another project, or where a code is needed", async () => {
     const other = "22222222-aaaa-4222-8222-222222222222";
     for (const [settings, reason] of [
       [{ FACTORY_REVIEW_APPROVAL: other, FACTORY_APPROVAL_CODE: "false" }, /FACTORY_REVIEW_APPROVAL must be false or/],

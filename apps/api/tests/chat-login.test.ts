@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { validateProjectId } from "@acharapakha/factory-contracts";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { chatOf, principal } from "./fixtures/client-sessions.ts";
+import { closeFixtures } from "./fixtures/folder.ts";
 import { baseUrl as base, service } from "./fixtures/http.ts";
 
 /** What the owner's chats may do. A new operation belongs here or below, or the first test fails. */
@@ -107,18 +108,6 @@ const REFUSED = [
 ];
 const ALLOWED = [...READS, ...WRITES];
 
-// A newly registered operation needs an explicit chat access decision.
-test("every operation has a decision about the login for chats, and it writes only a start and a request for a project", () => {
-  // GetVersions is public and never sees a login.
-  const known = operations.filter(({ operationId }) => operationId !== "GetVersions");
-  expect(
-    [...ALLOWED, ...REFUSED].sort(),
-    "decide in this file whether the login for chats may call the operation",
-  ).toStrictEqual(known.map(({ operationId }) => operationId).sort());
-  const writes = known.filter(({ method, operationId }) => method !== "GET" && ALLOWED.includes(operationId));
-  expect<unknown>(writes.map(({ operationId }) => operationId).sort()).toStrictEqual(WRITES);
-});
-
 /** The HTTP service with a handler behind every operation of the contract. Each handler only says that it was reached. */
 function serve() {
   const own = ["GetVersions", "GetCapabilities", "GetProjectCapabilities"];
@@ -146,26 +135,41 @@ function serve() {
   };
 }
 
-// Why: a handler that forgets to ask who calls must still be out of reach. The bodies are invalid on purpose: a refusal
-// comes before the input is read, and an allowed command gets as far as its input.
-test("the service refuses a chat's login every operation that is not on the list", async () => {
-  const call = await serve();
-  const refused: string[] = [];
-  for (const operation of operations) {
-    if (operation.operationId === "GetVersions") continue;
-    expect((await call("owner", operation)).code, operation.operationId).not.toBe("access_denied");
-    if ((await call("chat", operation)).code === "access_denied") refused.push(operation.operationId);
-  }
-  expect(refused.sort()).toStrictEqual([...REFUSED].sort());
-  // Clients offer what is listed, so a chat's list must omit owner commands.
-  const listed = async (who: "owner" | "chat") => {
-    const project = await call(who, { method: "GET", path: "/v1/projects/p/capabilities" });
-    const all = await call(who, { method: "GET", path: "/v1/capabilities" });
-    return [...(project.operations ?? []), ...(all.operations ?? [])];
-  };
-  for (const operation of ["AnswerAsk", "SubmitApprovalDecision", "ControlProjectLifecycle"]) {
-    if (!(await listed("owner")).includes(operation)) expect.unreachable();
-    if ((await listed("chat")).includes(operation)) expect.unreachable();
-  }
-  expect((await listed("chat")).filter((name) => name !== "GetVersions").sort()).toStrictEqual([...ALLOWED].sort());
+describe("chat login", () => {
+  afterEach(() => closeFixtures());
+  // A newly registered operation needs an explicit chat access decision.
+  it("every operation has a decision about the login for chats, and it writes only a start and a request for a project", () => {
+    // GetVersions is public and never sees a login.
+    const known = operations.filter(({ operationId }) => operationId !== "GetVersions");
+    expect(
+      [...ALLOWED, ...REFUSED].sort(),
+      "decide in this file whether the login for chats may call the operation",
+    ).toStrictEqual(known.map(({ operationId }) => operationId).sort());
+    const writes = known.filter(({ method, operationId }) => method !== "GET" && ALLOWED.includes(operationId));
+    expect<unknown>(writes.map(({ operationId }) => operationId).sort()).toStrictEqual(WRITES);
+  });
+
+  // Why: a handler that forgets to ask who calls must still be out of reach. The bodies are invalid on purpose: a refusal
+  // comes before the input is read, and an allowed command gets as far as its input.
+  it("the service refuses a chat's login every operation that is not on the list", async () => {
+    const call = await serve();
+    const refused: string[] = [];
+    for (const operation of operations) {
+      if (operation.operationId === "GetVersions") continue;
+      expect((await call("owner", operation)).code, operation.operationId).not.toBe("access_denied");
+      if ((await call("chat", operation)).code === "access_denied") refused.push(operation.operationId);
+    }
+    expect(refused.sort()).toStrictEqual([...REFUSED].sort());
+    // Clients offer what is listed, so a chat's list must omit owner commands.
+    const listed = async (who: "owner" | "chat") => {
+      const project = await call(who, { method: "GET", path: "/v1/projects/p/capabilities" });
+      const all = await call(who, { method: "GET", path: "/v1/capabilities" });
+      return [...(project.operations ?? []), ...(all.operations ?? [])];
+    };
+    for (const operation of ["AnswerAsk", "SubmitApprovalDecision", "ControlProjectLifecycle"]) {
+      if (!(await listed("owner")).includes(operation)) expect.unreachable();
+      if ((await listed("chat")).includes(operation)) expect.unreachable();
+    }
+    expect((await listed("chat")).filter((name) => name !== "GetVersions").sort()).toStrictEqual([...ALLOWED].sort());
+  });
 });

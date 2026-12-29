@@ -1,4 +1,4 @@
-import { expect, jest, onTestFinished, test } from "bun:test";
+import { afterEach, describe, expect, it, jest } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -6,6 +6,7 @@ import { MemoryTemporal, workflowBundle } from "@acharapakha/factory-testkit/mem
 import { standInFor } from "@acharapakha/factory-testkit-processes";
 import { findProject } from "../apps/api/src/bindings/project-find.ts";
 import { requestKey, requestPaths, store } from "../apps/api/src/bindings/project-requests.ts";
+import { closeFixtures, fixtureCleanups } from "../apps/api/tests/fixtures/folder.ts";
 import { baseUrl, service } from "../apps/api/tests/fixtures/http.ts";
 import { createCommands } from "../apps/cli/src/commands.ts";
 import { shownProject } from "../apps/cli/src/project-text.ts";
@@ -23,7 +24,7 @@ import { commit, World } from "../apps/worker/tests/whole-path/world.ts";
 import { writePrivate } from "../deploy/local/factory.ts";
 import { freezeUpdate, readAdditionHold } from "../deploy/local/maintenance.ts";
 import { PROJECT, recoveryHome, repository } from "../deploy/local/test/home.ts";
-import { advance, assertRunning, factory, until } from "../deploy/local/test/launcher.ts";
+import { advance, assertRunning, cleanLaunchers, factory, until } from "../deploy/local/test/launcher.ts";
 import { updateCommand } from "../deploy/local/update.ts";
 import { deviceLogins } from "../packages/connectors/client-auth-file/src/index.ts";
 import { fileSecretStore } from "../packages/connectors/secrets-file/src/index.ts";
@@ -36,6 +37,10 @@ import { submitIntake } from "../packages/platform-db/src/repositories/intakes.t
 import { admissionPolicy, lockStarts } from "../packages/platform-db/src/statements/intakes.ts";
 import { projectActive } from "../packages/platform-db/src/statements/project-active.ts";
 import type { ProjectTx } from "../packages/platform-db/src/transaction.ts";
+
+function registerTestCleanup(cleanup: () => unknown): void {
+  fixtureCleanups.push(cleanup);
+}
 
 type Home = Awaited<ReturnType<typeof factory>>;
 type Launch = Awaited<ReturnType<Home["launch"]>>;
@@ -63,7 +68,7 @@ async function work(project: string, number: number) {
   const env = new MemoryTemporal(await workflowBundle(entry), activityNames, {
     namespace: projectNamespace(projectId),
   });
-  onTestFinished(() => env.teardown());
+  registerTestCleanup(() => env.teardown());
   const world = new World(projectId);
   const writes: string[] = [];
   const observed = standIn("effect.dispatch.v1", (world) => async (input) => {
@@ -196,10 +201,6 @@ async function lookupRefusals(home: Home) {
     );
   }
 }
-
-test("project lookup explains a missing repository or Linear team without writing a draft", async () => {
-  await lookupRefusals(await factory());
-});
 
 async function duplicate(home: Home, launch: Launch, repository: string, linearTeam: string) {
   const attempt = await home.leave({ name: "other", repository, linearTeam });
@@ -334,111 +335,6 @@ async function addThroughTool(home: Home, launch: Launch, ownerToken: string, ch
     await tool.close();
   }
 }
-
-test("a chat adds a project to the running factory, and tickets of both projects are delivered side by side", async () => {
-  const home = await factory();
-  const launch = await home.launch();
-  const firstFile = join(home.at.home, "project.yaml");
-  const original = readFileSync(firstFile, "utf8");
-  const before = home.lines("started");
-  const programs = () => {
-    const running: { name: string; pid: number }[] = JSON.parse(readFileSync(home.at.running, "utf8"));
-    return new Map(running.map(({ name, pid }) => [name, pid]));
-  };
-  const running = programs();
-  expect(before).toHaveLength(2);
-  const first = await work(PROJECT, 1);
-  const logins = deviceLogins(home.at.logins, fileSecretStore);
-  const ownerToken = (await logins.create("project-test"))();
-  const chatToken = (await logins.create("project-chat", undefined, undefined, true))();
-  const secondId = await addThroughTool(home, launch, ownerToken, chatToken);
-  const second = await work(secondId, 1);
-  const items = [first, second];
-  expect(readFileSync(firstFile, "utf8")).toBe(original);
-  expect(home.files()).toStrictEqual(["docs.yaml"]);
-  expect(statSync(docsFile(home)).mode & 0o777).toBe(0o600);
-  expect(home.lines("started").slice(0, 2)).toStrictEqual(before);
-  for (const record of before) assertRunning(Number(record.split(" ")[2]));
-  const after = programs();
-  for (const [name, pid] of running) expect(after.get(name), name).toBe(pid);
-  const written = readFileSync(docsFile(home), "utf8");
-  for (const [repository, team] of [
-    ["octo/repo2", "Docs"],
-    ["Octo/Repo2", "doc"],
-  ] as const) {
-    expect((await duplicate(home, launch, repository, team)).message).toMatch(/already belongs to the project docs\./);
-  }
-  expect(home.files()).toStrictEqual(["docs.yaml"]);
-  expect(readFileSync(docsFile(home), "utf8")).toBe(written);
-
-  const privateFile = join(home.at.home, "projects/private-plans.yaml");
-  home.put("draft", home.get("draft").replace("octo:repo2", "octo:repo3").replace("team2", "team4"));
-  writePrivate(
-    privateFile,
-    original.replace(PROJECT, randomUUID()).replace("octo:repo1", "octo:repo3").replace("team1", "team3"),
-  );
-  const hidden = await duplicate(home, launch, "octo/repo3", "Private");
-  rmSync(privateFile);
-  expect(hidden.message).toMatch(/^The repository octo\/repo3 already belongs to another project\.$/);
-  expect(JSON.stringify(hidden)).not.toContain("private-plans");
-
-  const codes = ["287082", "359152"];
-  const codeStore = memoryStepUpStore();
-  await approvalAccess(home, ownerToken, chatToken, items);
-  await deliver(items, async ({ scope }, index) => {
-    const clock = () => 59_000 + index * 30_000;
-    const stepUp = localStepUp({
-      seed: Buffer.from("12345678901234567890"),
-      recoveryHashes: [],
-      store: codeStore,
-      now: clock,
-      monotonicNow: clock,
-    });
-    const challenge = await stepUp.challenge(scope.approvalId, scope.scopeDigest);
-    if (!challenge.ok) expect.unreachable();
-    expect(await stepUp.verify(challenge.value, codes[index] ?? "", scope.scopeDigest)).toMatchObject({
-      ok: true,
-      value: { method: "totp", timeStep: index + 1 },
-    });
-  });
-
-  await launch.stop();
-  const restarted = await home.launch();
-  expect(restarted.text()).toMatch(/The factory runs/);
-  const { projects } = await home.client.listInstanceProjects();
-  expect(projects.map(({ projectId, state }) => [projectId ?? "", state]).sort()).toStrictEqual(
-    [[PROJECT, "ready"], [secondId, "ready"], ...Array.from({ length: 3 }, () => ["", "refused"])].sort(),
-  );
-  await restarted.stop();
-  for (const token of [ownerToken, chatToken]) expect(launch.text() + restarted.text()).not.toContain(token);
-});
-
-test("a request goes on after the launcher dies in each of its steps", async () => {
-  const home = await factory();
-  home.put("crash-find", "");
-  let launch = await home.launch();
-  const request = await home.askInChat();
-  const ids = new Set<string>();
-  const steps = ["find", "setup", "inventory", "worker"] as const;
-  for (const [index, step] of steps.entries()) {
-    await until(launch.ended, launch.text);
-    expect(() => home.remove(`crash-${step}`)).toThrow(/ENOENT/);
-    const state = request.read() ?? expect.unreachable();
-    ids.add(state.projectId);
-    await home.clean();
-    const next = steps[index + 1];
-    if (next) home.put(`crash-${next}`, "");
-    launch = await home.launch();
-  }
-  const { projectId } = await request.to("ready", launch.text);
-  expect([...ids]).toStrictEqual([projectId]);
-  expect(home.files()).toStrictEqual(["docs.yaml"]);
-  expect((await home.client.listInstanceProjects()).projects).toHaveLength(2);
-  const { approval, world } = await work(projectId, 1);
-  expect(world.approvals.get(approval.scope.approvalId)?.state).toBe("pending");
-  expect(world.problems).toStrictEqual([]);
-  await launch.stop();
-});
 
 function additionFiles(home: Home) {
   const requestFiles = readdirSync(queue(home))
@@ -602,80 +498,200 @@ async function startWhileDraining(project: string, draining: ReadonlySet<string>
   });
 }
 
-test("an added project outlives a restored backup and an ended update", async () => {
-  const { home, second, items, files, update, draining } = await withAddedProject();
-  const backup = new Map(files);
-  for (const relative of ["project.yaml", "installation.json", "project-requests/hold.json"]) {
-    const path = join(home.at.home, relative);
-    backup.set(path, readFileSync(path, "utf8"));
-  }
-  const rows = home.get("rows");
-  const history = structuredClone(await Promise.all(items.map(({ ticket }) => ticket.end())));
-  for (const path of backup.keys()) rmSync(path);
-  home.remove("rows");
-  expect(existsSync(docsFile(home))).toBe(false);
-  expect(home.get("rows")).toBe("");
-  for (const [path, text] of backup) writePrivate(path, text);
-  home.put("rows", rows);
-  const launch = await home.launch();
-  expect(launch.text()).toMatch(/The update is not finished, so no project can be added\./);
-  expect(history.map(({ item }) => item.tag)).toStrictEqual(["closed", "closed"]);
-  await bothServed(home, second, files, false);
-  expect(await startWhileDraining(second, draining)).toStrictEqual({
-    variant: "refused",
-    reason: "admission_draining",
+describe("projects", () => {
+  afterEach(async () => {
+    try {
+      await closeFixtures();
+    } finally {
+      await cleanLaunchers();
+    }
   });
-  expect(await update("abort")).toMatch(/Admission is open\./);
-  expect(draining.size).toBe(0);
-  expect(existsSync(hold(home))).toBe(false);
-  await until(() => home.readiness().additions.open, launch.text);
-  await bothServed(home, second, files, true);
-  await launch.stop();
-});
+  it("project lookup explains a missing repository or Linear team without writing a draft", async () => {
+    await lookupRefusals(await factory());
+  });
 
-test("an added project outlives an update and takes work again", async () => {
-  const { home, second, items, files, inventory, draining, update } = await withAddedProject();
-  const updated = recoveryHome(undefined, standInFor);
-  updated.putJson("inventory", inventory);
-  mkdirSync(join(updated.at.home, "projects"), { mode: 0o700 });
-  mkdirSync(join(updated.at.home, "project-requests"), { mode: 0o700, recursive: true });
-  for (const [path, text] of files) writePrivate(path.replace(home.at.home, updated.at.home), text);
-  freezeUpdate(updated.at, [PROJECT, second]);
-  const recorded: string[] = [];
-  updated.onProgram("runner", (env) => ({
-    line: `Runner ready for ${env.FACTORY_PROJECTS} on host ${env.FACTORY_HOST_ID}`,
-  }));
-  updated.onProgram("close admission", (env) => {
-    recorded.push(`close ${env.FACTORY_PROJECTS}`);
-  });
-  updated.onProgram("reopen admission", (env) => {
-    recorded.push(`reopen ${env.FACTORY_PROJECTS}`);
-    return { line: "Starting to reopen admission." };
-  });
-  const next = await updated.start(
-    "up",
-    async () => {
-      expect(await update("abort", updated.env)).toMatch(/Admission is open\./);
-      expect(draining.size).toBe(0);
-    },
-    "--after-update",
-  );
-  expect(next.text).toMatch(/Starting to reopen admission\./);
-  expect(recorded).toStrictEqual([`close ${PROJECT},${second}`, `reopen ${PROJECT},${second}`]);
-  expect(updated.read("admission").ready).toStrictEqual([PROJECT, second]);
-  expect(existsSync(join(updated.at.home, "project-requests/hold.json"))).toBe(false);
-  for (const [path, text] of files)
-    expect(readFileSync(path.replace(home.at.home, updated.at.home), "utf8")).toBe(text);
-  expect(await update("abort")).toMatch(/Admission is open\./);
+  it("a chat adds a project to the running factory, and tickets of both projects are delivered side by side", async () => {
+    const home = await factory();
+    const launch = await home.launch();
+    const firstFile = join(home.at.home, "project.yaml");
+    const original = readFileSync(firstFile, "utf8");
+    const before = home.lines("started");
+    const programs = () => {
+      const running: { name: string; pid: number }[] = JSON.parse(readFileSync(home.at.running, "utf8"));
+      return new Map(running.map(({ name, pid }) => [name, pid]));
+    };
+    const running = programs();
+    expect(before).toHaveLength(2);
+    const first = await work(PROJECT, 1);
+    const logins = deviceLogins(home.at.logins, fileSecretStore);
+    const ownerToken = (await logins.create("project-test"))();
+    const chatToken = (await logins.create("project-chat", undefined, undefined, true))();
+    const secondId = await addThroughTool(home, launch, ownerToken, chatToken);
+    const second = await work(secondId, 1);
+    const items = [first, second];
+    expect(readFileSync(firstFile, "utf8")).toBe(original);
+    expect(home.files()).toStrictEqual(["docs.yaml"]);
+    expect(statSync(docsFile(home)).mode & 0o777).toBe(0o600);
+    expect(home.lines("started").slice(0, 2)).toStrictEqual(before);
+    for (const record of before) assertRunning(Number(record.split(" ")[2]));
+    const after = programs();
+    for (const [name, pid] of running) expect(after.get(name), name).toBe(pid);
+    const written = readFileSync(docsFile(home), "utf8");
+    for (const [repository, team] of [
+      ["octo/repo2", "Docs"],
+      ["Octo/Repo2", "doc"],
+    ] as const) {
+      expect((await duplicate(home, launch, repository, team)).message).toMatch(
+        /already belongs to the project docs\./,
+      );
+    }
+    expect(home.files()).toStrictEqual(["docs.yaml"]);
+    expect(readFileSync(docsFile(home), "utf8")).toBe(written);
 
-  const launch = await home.launch();
-  await bothServed(home, second, files, true);
-  for (const { ticket } of items) expect((await ticket.end()).item.tag).toBe("closed");
-  expect((await duplicate(home, launch, "octo/repo2", "Docs")).message).toMatch(
-    /already belongs to the project docs\./,
-  );
-  const { approval, world } = await work(second, 2);
-  expect(world.approvals.get(approval.scope.approvalId)?.state).toBe("pending");
-  expect(world.problems).toStrictEqual([]);
-  await launch.stop();
+    const privateFile = join(home.at.home, "projects/private-plans.yaml");
+    home.put("draft", home.get("draft").replace("octo:repo2", "octo:repo3").replace("team2", "team4"));
+    writePrivate(
+      privateFile,
+      original.replace(PROJECT, randomUUID()).replace("octo:repo1", "octo:repo3").replace("team1", "team3"),
+    );
+    const hidden = await duplicate(home, launch, "octo/repo3", "Private");
+    rmSync(privateFile);
+    expect(hidden.message).toMatch(/^The repository octo\/repo3 already belongs to another project\.$/);
+    expect(JSON.stringify(hidden)).not.toContain("private-plans");
+
+    const codes = ["287082", "359152"];
+    const codeStore = memoryStepUpStore();
+    await approvalAccess(home, ownerToken, chatToken, items);
+    await deliver(items, async ({ scope }, index) => {
+      const clock = () => 59_000 + index * 30_000;
+      const stepUp = localStepUp({
+        seed: Buffer.from("12345678901234567890"),
+        recoveryHashes: [],
+        store: codeStore,
+        now: clock,
+        monotonicNow: clock,
+      });
+      const challenge = await stepUp.challenge(scope.approvalId, scope.scopeDigest);
+      if (!challenge.ok) expect.unreachable();
+      expect(await stepUp.verify(challenge.value, codes[index] ?? "", scope.scopeDigest)).toMatchObject({
+        ok: true,
+        value: { method: "totp", timeStep: index + 1 },
+      });
+    });
+
+    await launch.stop();
+    const restarted = await home.launch();
+    expect(restarted.text()).toMatch(/The factory runs/);
+    const { projects } = await home.client.listInstanceProjects();
+    expect(projects.map(({ projectId, state }) => [projectId ?? "", state]).sort()).toStrictEqual(
+      [[PROJECT, "ready"], [secondId, "ready"], ...Array.from({ length: 3 }, () => ["", "refused"])].sort(),
+    );
+    await restarted.stop();
+    for (const token of [ownerToken, chatToken]) expect(launch.text() + restarted.text()).not.toContain(token);
+  });
+
+  it("a request goes on after the launcher dies in each of its steps", async () => {
+    const home = await factory();
+    home.put("crash-find", "");
+    let launch = await home.launch();
+    const request = await home.askInChat();
+    const ids = new Set<string>();
+    const steps = ["find", "setup", "inventory", "worker"] as const;
+    for (const [index, step] of steps.entries()) {
+      await until(launch.ended, launch.text);
+      expect(() => home.remove(`crash-${step}`)).toThrow(/ENOENT/);
+      const state = request.read() ?? expect.unreachable();
+      ids.add(state.projectId);
+      await home.clean();
+      const next = steps[index + 1];
+      if (next) home.put(`crash-${next}`, "");
+      launch = await home.launch();
+    }
+    const { projectId } = await request.to("ready", launch.text);
+    expect([...ids]).toStrictEqual([projectId]);
+    expect(home.files()).toStrictEqual(["docs.yaml"]);
+    expect((await home.client.listInstanceProjects()).projects).toHaveLength(2);
+    const { approval, world } = await work(projectId, 1);
+    expect(world.approvals.get(approval.scope.approvalId)?.state).toBe("pending");
+    expect(world.problems).toStrictEqual([]);
+    await launch.stop();
+  });
+
+  it("an added project outlives a restored backup and an ended update", async () => {
+    const { home, second, items, files, update, draining } = await withAddedProject();
+    const backup = new Map(files);
+    for (const relative of ["project.yaml", "installation.json", "project-requests/hold.json"]) {
+      const path = join(home.at.home, relative);
+      backup.set(path, readFileSync(path, "utf8"));
+    }
+    const rows = home.get("rows");
+    const history = structuredClone(await Promise.all(items.map(({ ticket }) => ticket.end())));
+    for (const path of backup.keys()) rmSync(path);
+    home.remove("rows");
+    expect(existsSync(docsFile(home))).toBe(false);
+    expect(home.get("rows")).toBe("");
+    for (const [path, text] of backup) writePrivate(path, text);
+    home.put("rows", rows);
+    const launch = await home.launch();
+    expect(launch.text()).toMatch(/The update is not finished, so no project can be added\./);
+    expect(history.map(({ item }) => item.tag)).toStrictEqual(["closed", "closed"]);
+    await bothServed(home, second, files, false);
+    expect(await startWhileDraining(second, draining)).toStrictEqual({
+      variant: "refused",
+      reason: "admission_draining",
+    });
+    expect(await update("abort")).toMatch(/Admission is open\./);
+    expect(draining.size).toBe(0);
+    expect(existsSync(hold(home))).toBe(false);
+    await until(() => home.readiness().additions.open, launch.text);
+    await bothServed(home, second, files, true);
+    await launch.stop();
+  });
+
+  it("an added project outlives an update and takes work again", async () => {
+    const { home, second, items, files, inventory, draining, update } = await withAddedProject();
+    const updated = recoveryHome(undefined, standInFor);
+    updated.putJson("inventory", inventory);
+    mkdirSync(join(updated.at.home, "projects"), { mode: 0o700 });
+    mkdirSync(join(updated.at.home, "project-requests"), { mode: 0o700, recursive: true });
+    for (const [path, text] of files) writePrivate(path.replace(home.at.home, updated.at.home), text);
+    freezeUpdate(updated.at, [PROJECT, second]);
+    const recorded: string[] = [];
+    updated.onProgram("runner", (env) => ({
+      line: `Runner ready for ${env.FACTORY_PROJECTS} on host ${env.FACTORY_HOST_ID}`,
+    }));
+    updated.onProgram("close admission", (env) => {
+      recorded.push(`close ${env.FACTORY_PROJECTS}`);
+    });
+    updated.onProgram("reopen admission", (env) => {
+      recorded.push(`reopen ${env.FACTORY_PROJECTS}`);
+      return { line: "Starting to reopen admission." };
+    });
+    const next = await updated.start(
+      "up",
+      async () => {
+        expect(await update("abort", updated.env)).toMatch(/Admission is open\./);
+        expect(draining.size).toBe(0);
+      },
+      "--after-update",
+    );
+    expect(next.text).toMatch(/Starting to reopen admission\./);
+    expect(recorded).toStrictEqual([`close ${PROJECT},${second}`, `reopen ${PROJECT},${second}`]);
+    expect(updated.read("admission").ready).toStrictEqual([PROJECT, second]);
+    expect(existsSync(join(updated.at.home, "project-requests/hold.json"))).toBe(false);
+    for (const [path, text] of files)
+      expect(readFileSync(path.replace(home.at.home, updated.at.home), "utf8")).toBe(text);
+    expect(await update("abort")).toMatch(/Admission is open\./);
+
+    const launch = await home.launch();
+    await bothServed(home, second, files, true);
+    for (const { ticket } of items) expect((await ticket.end()).item.tag).toBe("closed");
+    expect((await duplicate(home, launch, "octo/repo2", "Docs")).message).toMatch(
+      /already belongs to the project docs\./,
+    );
+    const { approval, world } = await work(second, 2);
+    expect(world.approvals.get(approval.scope.approvalId)?.state).toBe("pending");
+    expect(world.problems).toStrictEqual([]);
+    await launch.stop();
+  });
 });

@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
-import { cli, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
+import { cli, closeCliFixtures, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
@@ -96,12 +96,15 @@ const ENDED = [
 
 const OPEN = ["item-1", "running"] as const;
 
-// Why: the inbox adds nothing to finished tickets, so a connection lost there must not take the list with it.
-test("list without an open ticket never reads the inbox", async () => {
-  const { page, run, inboxReads } = await listOf(ENDED);
-  expect(await run()).toStrictEqual({
-    status: 0,
-    stdout: `Ended:
+describe("list verb", () => {
+  afterEach(closeCliFixtures);
+
+  // Why: the inbox adds nothing to finished tickets, so a connection lost there must not take the list with it.
+  it("list without an open ticket never reads the inbox", async () => {
+    const { page, run, inboxReads } = await listOf(ENDED);
+    expect(await run()).toStrictEqual({
+      status: 0,
+      stdout: `Ended:
   ITEM-DELIVERED "Title of item-delivered": Delivered. Item: item-delivered
   ITEM-CLOSED "Title of item-closed": Delivered. Item: item-closed
   ITEM-FAILED "Title of item-failed": Failed. Item: item-failed
@@ -109,52 +112,53 @@ test("list without an open ticket never reads the inbox", async () => {
 
 Older items: node apps/cli/src/main.ts list --after aXRlbS0x
 `,
-    stderr: "",
+      stderr: "",
+    });
+    // The command adds what goes on now and what comes next to each row.
+    const { items, ...rest } = JSON.parse((await run("--json")).stdout);
+    const rows = items.map(({ now: _, next: __, ...row }: Record<string, unknown>) => row);
+    expect({ ...rest, items: rows }).toStrictEqual(page);
+    const again = "nothing more happens with this item. A new start of the ticket makes a new one.";
+    const done = ["Delivered.", "nothing. The work on this ticket is done."];
+    expect(items.map(({ now, next }: Record<string, unknown>) => [now, next])).toStrictEqual([
+      done,
+      done,
+      ["Failed. The reason is unknown.", again],
+      ["Cancelled. The reason is unknown.", again],
+    ]);
+    expect(inboxReads()).toBe(0);
   });
-  // The command adds what goes on now and what comes next to each row.
-  const { items, ...rest } = JSON.parse((await run("--json")).stdout);
-  const rows = items.map(({ now: _, next: __, ...row }: Record<string, unknown>) => row);
-  expect({ ...rest, items: rows }).toStrictEqual(page);
-  const again = "nothing more happens with this item. A new start of the ticket makes a new one.";
-  const done = ["Delivered.", "nothing. The work on this ticket is done."];
-  expect(items.map(({ now, next }: Record<string, unknown>) => [now, next])).toStrictEqual([
-    done,
-    done,
-    ["Failed. The reason is unknown.", again],
-    ["Cancelled. The reason is unknown.", again],
-  ]);
-  expect(inboxReads()).toBe(0);
-});
 
-// Why: a cursor comes from an earlier ticket, so "none was started" would be wrong behind it.
-test("an empty list says whether there are no tickets or only no older ones", async () => {
-  const { run, inboxReads, cursors } = await listOf([]);
-  expect((await run()).stdout).toBe(
-    "No ticket of this project was started yet. Start one: node apps/cli/src/main.ts start <ticket>\n",
-  );
-  expect((await run("--after", "aXRlbS0x")).stdout).toBe("There are no older items.\n");
-  expect(cursors).toStrictEqual([null, "aXRlbS0x"]);
-  expect(inboxReads()).toBe(0);
-});
+  // Why: a cursor comes from an earlier ticket, so "none was started" would be wrong behind it.
+  it("an empty list says whether there are no tickets or only no older ones", async () => {
+    const { run, inboxReads, cursors } = await listOf([]);
+    expect((await run()).stdout).toBe(
+      "No ticket of this project was started yet. Start one: node apps/cli/src/main.ts start <ticket>\n",
+    );
+    expect((await run("--after", "aXRlbS0x")).stdout).toBe("There are no older items.\n");
+    expect(cursors).toStrictEqual([null, "aXRlbS0x"]);
+    expect(inboxReads()).toBe(0);
+  });
 
-// Why: Each open ticket needs its own next action.
-test("list with several open tickets reads the inbox once and shows its approvals", async () => {
-  const { run, inboxReads } = await listOf([...ENDED, OPEN, ["item-2", "running"]], "answers");
-  const { status, stdout, stderr } = await run();
-  expect(status, stderr).toBe(0);
-  // Each approval stands under its own ticket.
-  const [, one = "", two = ""] = stdout.split(/^ITEM-[12] /m);
-  expect(one).toMatch(/approval-of-item-1/);
-  expect(two).toMatch(/approval-of-item-2/);
-  expect(one).not.toMatch(/approval-of-item-2/);
-  expect(inboxReads()).toBe(1);
-});
+  // Why: Each open ticket needs its own next action.
+  it("list with several open tickets reads the inbox once and shows its approvals", async () => {
+    const { run, inboxReads } = await listOf([...ENDED, OPEN, ["item-2", "running"]], "answers");
+    const { status, stdout, stderr } = await run();
+    expect(status, stderr).toBe(0);
+    // Each approval stands under its own ticket.
+    const [, one = "", two = ""] = stdout.split(/^ITEM-[12] /m);
+    expect(one).toMatch(/approval-of-item-1/);
+    expect(two).toMatch(/approval-of-item-2/);
+    expect(one).not.toMatch(/approval-of-item-2/);
+    expect(inboxReads()).toBe(1);
+  });
 
-// Why: A failed inbox read must not imply that nobody needs to act.
-test("a connection lost at the inbox still fails a list with an open ticket", async () => {
-  const { run, inboxReads } = await listOf([...ENDED, OPEN]);
-  const { status, stdout, stderr } = await run("--json");
-  expect({ status, stdout }).toStrictEqual({ status: 1, stdout: "" });
-  expect(JSON.parse(stderr).code).toBe("request_failed");
-  expect(inboxReads()).toBe(1);
+  // Why: A failed inbox read must not imply that nobody needs to act.
+  it("a connection lost at the inbox still fails a list with an open ticket", async () => {
+    const { run, inboxReads } = await listOf([...ENDED, OPEN]);
+    const { status, stdout, stderr } = await run("--json");
+    expect({ status, stdout }).toStrictEqual({ status: 1, stdout: "" });
+    expect(JSON.parse(stderr).code).toBe("request_failed");
+    expect(inboxReads()).toBe(1);
+  });
 });

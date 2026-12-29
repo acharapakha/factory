@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import {
   chmod,
   link,
@@ -62,7 +62,7 @@ describe("connector-artifacts-fs layout, integrity and isolation", () => {
   }
 
   // Why: callers and operators depend on the exact on-disk layout projects/<uuid>/artifacts/sha256/<hex>.
-  test("stores files at projects/<uuid>/artifacts/sha256/<hex> with 0700 dirs and 0600 file", async () => {
+  it("stores files at projects/<uuid>/artifacts/sha256/<hex> with 0700 dirs and 0600 file", async () => {
     const { root } = await setup();
     const store = fsArtifactStore({ root });
     const bytes = new TextEncoder().encode("artifact-layout-check");
@@ -76,7 +76,7 @@ describe("connector-artifacts-fs layout, integrity and isolation", () => {
   });
 
   // Why: bit-rot or tampering after publish must never be returned as valid artifact bytes.
-  test("get re-verifies the digest and refuses tampered bytes", async () => {
+  it("get re-verifies the digest and refuses tampered bytes", async () => {
     const { root } = await setup();
     const store = fsArtifactStore({ root });
     const bytes = new TextEncoder().encode("original-bytes");
@@ -90,7 +90,7 @@ describe("connector-artifacts-fs layout, integrity and isolation", () => {
   });
 
   // Why: symlinks anywhere along the project path could redirect reads or writes to another project.
-  test("refuses symlinks on parent folders and target files on read and create, leaving P2 unchanged", async () => {
+  it("refuses symlinks on parent folders and target files on read and create, leaving P2 unchanged", async () => {
     const { root } = await setup();
     const store = fsArtifactStore({ root });
     const p2Bytes = new TextEncoder().encode("p2-canary-secret");
@@ -123,7 +123,7 @@ describe("connector-artifacts-fs layout, integrity and isolation", () => {
   });
 
   // Why: a hard link shares the inode with another project or untrusted location; nlink > 1 must fail.
-  test("refuses hard links on read, has, and create, leaving P2 unchanged", async () => {
+  it("refuses hard links on read, has, and create, leaving P2 unchanged", async () => {
     const { root } = await setup();
     const store = fsArtifactStore({ root });
     const p2Bytes = new TextEncoder().encode("p2-hardlink-canary");
@@ -147,7 +147,7 @@ describe("connector-artifacts-fs layout, integrity and isolation", () => {
   });
 
   // Why: sibling-prefix paths (e.g. <root>-sibling or <project>-sibling) must never pass containment.
-  test("refuses sibling-prefix roots and sandbox-writable roots", async () => {
+  it("refuses sibling-prefix roots and sandbox-writable roots", async () => {
     const { root, base } = await setup();
     const sandboxDir = join(base, "sandbox");
     await mkdir(sandboxDir, { mode: 0o700 });
@@ -187,7 +187,7 @@ describe("connector-artifacts-fs layout, integrity and isolation", () => {
   const ioError = () => Object.assign(new Error("injected"), { code: "EIO" });
 
   // Why: after a power loss a name that was never synced is gone, although put had reported success.
-  test("put reports a failed sync of any folder up to the root", async () => {
+  it("put reports a failed sync of any folder up to the root", async () => {
     const { root } = await setup();
     const bytes = new TextEncoder().encode("durable");
     const shaDir = join(root, "projects", P1, "artifacts", "sha256");
@@ -211,7 +211,7 @@ describe("connector-artifacts-fs layout, integrity and isolation", () => {
   });
 
   // Why: the name of a published file is a promise about its bytes.
-  test("put publishes nothing when the staged bytes differ from the digest", async () => {
+  it("put publishes nothing when the staged bytes differ from the digest", async () => {
     const { root } = await setup();
     const bytes = new TextEncoder().encode("expected");
     const store = faulty(root, {
@@ -231,7 +231,7 @@ describe("connector-artifacts-fs layout, integrity and isolation", () => {
   });
 
   // Why: changing rights by path follows a link, so a link in place of a new folder would open up what it points to.
-  test("a link in place of a new folder is refused and its target keeps its rights", async () => {
+  it("a link in place of a new folder is refused and its target keeps its rights", async () => {
     const { root, base } = await setup();
     const outside = join(base, "outside");
     await mkdir(outside);
@@ -242,7 +242,7 @@ describe("connector-artifacts-fs layout, integrity and isolation", () => {
   });
 
   // Why: when the store can't tell whether it sits in a sandbox folder, it must not serve.
-  test("is unavailable when a forbidden folder can't be resolved, but not when it is absent", async () => {
+  it("is unavailable when a forbidden folder can't be resolved, but not when it is absent", async () => {
     const { root, base } = await setup();
     const forbidden = join(base, "sandbox");
     expect(await fsArtifactStore({ root, forbiddenRoots: [forbidden] }).health()).toStrictEqual({ status: "ok" });
@@ -255,7 +255,7 @@ describe("connector-artifacts-fs layout, integrity and isolation", () => {
   });
 
   // Why: whoever can write a folder above the root can replace the root.
-  test("refuses a folder above the root that other users can write", async () => {
+  it("refuses a folder above the root that other users can write", async () => {
     const { root, base } = await setup();
     for (const mode of [0o770, 0o707]) {
       await chmod(base, mode);

@@ -1,5 +1,5 @@
 // The owner's own layer over HTTP, with a real folder and synthetic Git history.
-import { expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import { acceptOwn, listOwn } from "@acharapakha/factory-platform/own";
 
 import { ownBindings } from "../src/bindings/own.ts";
 import { principal } from "./fixtures/client-sessions.ts";
-import { privateRoot } from "./fixtures/folder.ts";
+import { closeFixtures, privateRoot } from "./fixtures/folder.ts";
 import { baseUrl, serveSdk } from "./fixtures/http.ts";
 import { clientAuth } from "./fixtures/items-service.ts";
 
@@ -114,76 +114,81 @@ async function service() {
 
 const problem = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
 
-// Why: what stands here is added to the rules of every agent, so whoever may write it steers all of them.
-test("only the owner's login may add, list and undo", async () => {
-  const { root, as, add } = await service();
-  for (const who of ["chat", "program", "stranger"]) {
-    await expect(add(who, "Say hello."), who).rejects.toSatisfy(problem("access_denied"));
-    await expect(as(who).listOwn(), who).rejects.toSatisfy(problem("access_denied"));
-    await expect(as(who).undoOwn({ requestId: randomUUID(), commit: "abcd" }), who).rejects.toSatisfy(
-      problem("access_denied"),
+describe("own", () => {
+  afterEach(() => closeFixtures());
+  // Why: what stands here is added to the rules of every agent, so whoever may write it steers all of them.
+  it("only the owner's login may add, list and undo", async () => {
+    const { root, as, add } = await service();
+    for (const who of ["chat", "program", "stranger"]) {
+      await expect(add(who, "Say hello."), who).rejects.toSatisfy(problem("access_denied"));
+      await expect(as(who).listOwn(), who).rejects.toSatisfy(problem("access_denied"));
+      await expect(as(who).undoOwn({ requestId: randomUUID(), commit: "abcd" }), who).rejects.toSatisfy(
+        problem("access_denied"),
+      );
+    }
+    await expect(add("leaving", "Say hello.")).rejects.toSatisfy(problem("unauthenticated"));
+    if (existsSync(root)) expect.unreachable();
+
+    const { answer } = await add("owner", "Say hello.");
+    if (answer.variant !== "changed") expect.unreachable();
+    expect(readFileSync(join(root, "skills/greeting/SKILL.md"), "utf8")).toBe("Say hello.");
+    const listed = await as("owner").listOwn();
+    if (listed.answer.variant !== "listed") expect.unreachable(JSON.stringify(listed.answer));
+    const [{ time, ...entry } = expect.unreachable("nothing is listed"), ...others] = listed.answer.entries;
+    const { commit } = answer;
+    expect(entry).toStrictEqual({ kind: "skill", name: "greeting", state: "on", commit, why: "Greet people" });
+    if (!(Math.abs(Date.now() - Date.parse(time)) < 60_000)) expect.unreachable();
+    expect(others).toStrictEqual([]);
+  });
+
+  // Why: the list must not call a connector or tool on whose code the owner hasn't accepted, or still ask for a yes already given.
+  it("a connector or tool is on only while its files are the ones that the owner accepted", async () => {
+    const { root, as, add, git } = await service();
+    const files = [{ path: "connector.yaml", content: "kind: work-source\n" }];
+    const connector = { kind: "connector", name: "tracker", files };
+    await add("owner", "", connector);
+    await add("owner", "", { kind: "tool", name: "lookup" });
+    const states = async () => {
+      const { answer } = await as("owner").listOwn();
+      if (answer.variant !== "listed") expect.unreachable(JSON.stringify(answer));
+      return answer.entries.map(({ name, state }) => [name, state]);
+    };
+    const waiting = [
+      ["lookup", "waiting"],
+      ["tracker", "waiting"],
+    ];
+    expect(await states()).toStrictEqual(waiting);
+    const accept = async (kind: "connector" | "tool", name: string) => {
+      const digest =
+        (await listOwn(root, git)).find((entry) => entry.name === name)?.digest ?? expect.unreachable(`no ${name}`);
+      expect(await acceptOwn(root, name, digest, kind, git)).toBe(true);
+    };
+    await accept("connector", "tracker");
+    expect(await states()).toStrictEqual([
+      ["lookup", "waiting"],
+      ["tracker", "on"],
+    ]);
+    await accept("tool", "lookup");
+    expect(await states()).toStrictEqual([
+      ["lookup", "on"],
+      ["tracker", "on"],
+    ]);
+    await add("owner", "", { ...connector, files: [...files, { path: "index.ts", content: "export {};\n" }] });
+    expect(await states()).toStrictEqual([
+      ["lookup", "on"],
+      ["tracker", "waiting"],
+    ]);
+  });
+
+  // Why: the folder's history keeps a key for good, and every agent would read it.
+  it("a key in the content or the reason is refused before anything is written", async () => {
+    const { root, add } = await service();
+    await expect(add("owner", 'first line\nkey = "synthetic-key"\n')).rejects.toSatisfy(problem("quarantined"));
+    await expect(add("owner", "It is protected-value.")).rejects.toSatisfy(problem("quarantined"));
+    await expect(add("owner", "Say hello.", { why: "Uses protected-value" })).rejects.toSatisfy(problem("quarantined"));
+    await expect(add("owner", "Say hello.", { why: 'key = "synthetic-key"' })).rejects.toSatisfy(
+      problem("quarantined"),
     );
-  }
-  await expect(add("leaving", "Say hello.")).rejects.toSatisfy(problem("unauthenticated"));
-  if (existsSync(root)) expect.unreachable();
-
-  const { answer } = await add("owner", "Say hello.");
-  if (answer.variant !== "changed") expect.unreachable();
-  expect(readFileSync(join(root, "skills/greeting/SKILL.md"), "utf8")).toBe("Say hello.");
-  const listed = await as("owner").listOwn();
-  if (listed.answer.variant !== "listed") expect.unreachable(JSON.stringify(listed.answer));
-  const [{ time, ...entry } = expect.unreachable("nothing is listed"), ...others] = listed.answer.entries;
-  const { commit } = answer;
-  expect(entry).toStrictEqual({ kind: "skill", name: "greeting", state: "on", commit, why: "Greet people" });
-  if (!(Math.abs(Date.now() - Date.parse(time)) < 60_000)) expect.unreachable();
-  expect(others).toStrictEqual([]);
-});
-
-// Why: the list must not call a connector or tool on whose code the owner hasn't accepted, or still ask for a yes already given.
-test("a connector or tool is on only while its files are the ones that the owner accepted", async () => {
-  const { root, as, add, git } = await service();
-  const files = [{ path: "connector.yaml", content: "kind: work-source\n" }];
-  const connector = { kind: "connector", name: "tracker", files };
-  await add("owner", "", connector);
-  await add("owner", "", { kind: "tool", name: "lookup" });
-  const states = async () => {
-    const { answer } = await as("owner").listOwn();
-    if (answer.variant !== "listed") expect.unreachable(JSON.stringify(answer));
-    return answer.entries.map(({ name, state }) => [name, state]);
-  };
-  const waiting = [
-    ["lookup", "waiting"],
-    ["tracker", "waiting"],
-  ];
-  expect(await states()).toStrictEqual(waiting);
-  const accept = async (kind: "connector" | "tool", name: string) => {
-    const digest =
-      (await listOwn(root, git)).find((entry) => entry.name === name)?.digest ?? expect.unreachable(`no ${name}`);
-    expect(await acceptOwn(root, name, digest, kind, git)).toBe(true);
-  };
-  await accept("connector", "tracker");
-  expect(await states()).toStrictEqual([
-    ["lookup", "waiting"],
-    ["tracker", "on"],
-  ]);
-  await accept("tool", "lookup");
-  expect(await states()).toStrictEqual([
-    ["lookup", "on"],
-    ["tracker", "on"],
-  ]);
-  await add("owner", "", { ...connector, files: [...files, { path: "index.ts", content: "export {};\n" }] });
-  expect(await states()).toStrictEqual([
-    ["lookup", "on"],
-    ["tracker", "waiting"],
-  ]);
-});
-
-// Why: the folder's history keeps a key for good, and every agent would read it.
-test("a key in the content or the reason is refused before anything is written", async () => {
-  const { root, add } = await service();
-  await expect(add("owner", 'first line\nkey = "synthetic-key"\n')).rejects.toSatisfy(problem("quarantined"));
-  await expect(add("owner", "It is protected-value.")).rejects.toSatisfy(problem("quarantined"));
-  await expect(add("owner", "Say hello.", { why: "Uses protected-value" })).rejects.toSatisfy(problem("quarantined"));
-  await expect(add("owner", "Say hello.", { why: 'key = "synthetic-key"' })).rejects.toSatisfy(problem("quarantined"));
-  if (existsSync(root)) expect.unreachable();
+    if (existsSync(root)) expect.unreachable();
+  });
 });

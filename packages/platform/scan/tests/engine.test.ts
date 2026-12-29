@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import { type EngineRun, runEngine } from "@acharapakha/factory-platform/scan/engine";
@@ -31,23 +31,25 @@ function standIn(report: Buffer, code: number, closeEarly = false): NonNullable<
   };
 }
 
-test("an engine that stops reading stdin and exits 0 fails the run", async () => {
-  const result = await runEngine(run(new Uint8Array(4 * 1024 * 1024)), standIn(Buffer.from("[]\n"), 0, true));
-  expect(result).toStrictEqual({ ok: false, error: { kind: "stdin-failed", code: "EPIPE" } });
-});
+describe("engine", () => {
+  it("an engine that stops reading stdin and exits 0 fails the run", async () => {
+    const result = await runEngine(run(new Uint8Array(4 * 1024 * 1024)), standIn(Buffer.from("[]\n"), 0, true));
+    expect(result).toStrictEqual({ ok: false, error: { kind: "stdin-failed", code: "EPIPE" } });
+  });
 
-test("the engine returns a private report and clears the stdout chunks", async () => {
-  const chunk = Buffer.from("[]\n");
-  const result = await runEngine(run(new Uint8Array(4 * 1024 * 1024)), standIn(chunk, 0));
-  if (!result.ok) expect.unreachable();
-  expect(result.value.toString("utf8")).toBe("[]\n");
-  expect(result.value.buffer.byteLength).toBe(result.value.byteLength);
-  expect(chunk).toStrictEqual(Buffer.alloc(result.value.byteLength));
-});
+  it("the engine returns a private report and clears the stdout chunks", async () => {
+    const chunk = Buffer.from("[]\n");
+    const result = await runEngine(run(new Uint8Array(4 * 1024 * 1024)), standIn(chunk, 0));
+    if (!result.ok) expect.unreachable();
+    expect(result.value.toString("utf8")).toBe("[]\n");
+    expect(result.value.buffer.byteLength).toBe(result.value.byteLength);
+    expect(chunk).toStrictEqual(Buffer.alloc(result.value.byteLength));
+  });
 
-test("a non-zero exit fails the run", async () => {
-  expect(await runEngine(run(new Uint8Array(16)), standIn(Buffer.alloc(0), 3))).toStrictEqual({
-    ok: false,
-    error: { kind: "engine-failed", exitCode: 3, signal: null },
+  it("a non-zero exit fails the run", async () => {
+    expect(await runEngine(run(new Uint8Array(16)), standIn(Buffer.alloc(0), 3))).toStrictEqual({
+      ok: false,
+      error: { kind: "engine-failed", exitCode: 3, signal: null },
+    });
   });
 });

@@ -1,6 +1,6 @@
 // A change that gets its pull request before anybody decides about the merge.
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { BaseJoinRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approve, restless } from "./code-host.ts";
@@ -42,7 +42,7 @@ describe("a change that is published first", () => {
   const turns = (item: Item) => item.inputs("pipeline.takeTurn.v1").length;
 
   // Why: everybody can read the change and its checks before the merge is decided, and publishing holds up no other item.
-  test("the pull request is open before the merge asks for its own approval and turn", async () => {
+  it("the pull request is open before the merge asks for its own approval and turn", async () => {
     const { host, fakes } = publishing();
     await lab.item(given, fakes, async (item) => {
       const beforeAll = turns(item);
@@ -69,7 +69,7 @@ describe("a change that is published first", () => {
 
   // Why: a busy host says nothing about the change, and an owner can pause at any time. Neither may cost the ticket or
   // bring back the one approval for everything.
-  test("a busy host and a pause during the planning only delay the publication and the merge", async () => {
+  it("a busy host and a pause during the planning only delay the publication and the merge", async () => {
     const { host, fakes } = publishing();
     const { "gate.planPublication.v1": publication, "gate.planShip.v1": merge } = fakes;
     if (!(publication && merge)) expect.unreachable();
@@ -109,7 +109,7 @@ describe("a change that is published first", () => {
 
   // Why: main moves many times while a merge waits. No such move may end an approved change.
   for (const waits of [false, true]) {
-    test(`a base that moved ${waits ? "during the wait for checks" : "before the merge"} publishes the joined change`, async () => {
+    it(`a base that moved ${waits ? "during the wait for checks" : "before the merge"} publishes the joined change`, async () => {
       const { host, fakes } = publishing();
       const dispatch = fakes["effect.dispatch.v1"];
       if (!dispatch) expect.unreachable();
@@ -144,7 +144,7 @@ describe("a change that is published first", () => {
   }
 
   // Why: a red check is the usual reason to correct a change, and its correction belongs on the same pull request.
-  test("a change that goes back after a red check is published again before the next merge", async () => {
+  it("a change that goes back after a red check is published again before the next merge", async () => {
     const { host, fakes } = publishing("red");
     const returning: Fakes = {
       ...fakes,

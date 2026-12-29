@@ -1,6 +1,6 @@
 // Black-box tests for the pure RateLimitState guard and rate-limit header parser.
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import {
   initialRateLimitState,
   parseRateLimitHeaders,
@@ -9,7 +9,7 @@ import {
 
 describe("RateLimitState guard", () => {
   // Why: open state allows requests and throttles when remaining reaches zero with a future reset.
-  test("open allows requests, throttles on remaining=0, and reopens at resetAtMs", () => {
+  it("open allows requests, throttles on remaining=0, and reopens at resetAtMs", () => {
     const s0 = initialRateLimitState();
     const c0 = transitionRateLimitState(s0, { type: "check", nowMs: 10_000 });
     expect(c0.allowed).toBe(true);
@@ -47,7 +47,7 @@ describe("RateLimitState guard", () => {
   });
 
   // Why: concurrent responses arriving while throttled must extend the window if later and never error.
-  test("throttled state extends resetAtMs on later headers or 429 and clamps minimum retryAfterMs", () => {
+  it("throttled state extends resetAtMs on later headers or 429 and clamps minimum retryAfterMs", () => {
     const s0 = initialRateLimitState();
     const r1 = transitionRateLimitState(s0, {
       type: "rate_limited",
@@ -88,7 +88,7 @@ describe("RateLimitState guard", () => {
   });
 
   // Why: Linear sends request and complexity rate-limit headers as epoch ms or seconds; parsing must handle both and ignore garbage.
-  test("parseRateLimitHeaders extracts request and complexity quotas safely", () => {
+  it("parseRateLimitHeaders extracts request and complexity quotas safely", () => {
     const parsed = parseRateLimitHeaders(
       {
         "x-ratelimit-requests-remaining": "42",

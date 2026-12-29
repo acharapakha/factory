@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { ReviewReturn, ReviewReturnRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approve, codeHost } from "./code-host.ts";
@@ -17,7 +17,7 @@ describe("a review before approval", () => {
   const returned = { variant: "returned", ref: "finding-1", number: 1 } as const;
 
   for (const outcome of ["approve", "object", "old definition"] as const) {
-    test(`an unsure review before approval, second look: ${outcome}`, async () => {
+    it(`an unsure review before approval, second look: ${outcome}`, async () => {
       const { fakes } = codeHost(["green"]);
       const assess = fakes["gate.assess.v1"];
       const open = fakes["approval.request.v1"];
@@ -80,7 +80,7 @@ describe("a review before approval", () => {
   }
 
   // Why: two reviewers can object at once, and the writer still has only so many returns.
-  test("two reviewers look at a big change at once, and their objection uses one return", async () => {
+  it("two reviewers look at a big change at once, and their objection uses one return", async () => {
     const { host, fakes } = codeHost(["green"]);
     const gate: Fakes = {
       ...fakes,
@@ -102,7 +102,7 @@ describe("a review before approval", () => {
   });
 
   for (const corrections of [1, 2]) {
-    test(
+    it(
       corrections === 1 ? "the correction is reviewed and approved" : "a third objection goes straight to approval",
       async () => {
         const { host, fakes } = codeHost(["green"]);
@@ -141,7 +141,7 @@ describe("a review before approval", () => {
     );
   }
 
-  test("a review after a failed check spends the last return and keeps the push proof", async () => {
+  it("a review after a failed check spends the last return and keeps the push proof", async () => {
     const { host, fakes } = codeHost(["red", "green"]);
     const gate: Fakes = {
       ...fakes,
@@ -175,7 +175,7 @@ describe("a review before approval", () => {
     });
   });
 
-  test("a final failure leaves the change for approval, even after a withdrawal", async () => {
+  it("a final failure leaves the change for approval, even after a withdrawal", async () => {
     await lab.item(
       ticket,
       {
@@ -194,7 +194,7 @@ describe("a review before approval", () => {
   });
 
   for (const sentBack of [true, false]) {
-    test(`a revocation during the call keeps the ${sentBack ? "return" : "refusal"}`, async () => {
+    it(`a revocation during the call keeps the ${sentBack ? "return" : "refusal"}`, async () => {
       const { host, fakes } = codeHost(["green"]);
       const gate = Promise.withResolvers<ReviewReturn>();
       const slow: Fakes = {
@@ -225,7 +225,7 @@ describe("a review before approval", () => {
     });
   }
 
-  test("a change without a review right before shipping is never sent back by one", async () => {
+  it("a change without a review right before shipping is never sent back by one", async () => {
     const alone = shippedType("ticket-first");
     const { fakes } = codeHost(["green"]);
     await lab.item({ stagePlans: alone.stagePlans, workDefinition: alone.entry.definition }, fakes, async (item) => {
@@ -235,7 +235,7 @@ describe("a review before approval", () => {
     });
   });
 
-  test("a return survives a new run of the workflow between the review and the gate", async () => {
+  it("a return survives a new run of the workflow between the review and the gate", async () => {
     const { host, fakes } = codeHost(["green"]);
     const gate: Fakes = {
       ...fakes,

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { AutomaticReturn, AutomaticReturnRequest, StepDispatchRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approve, codeHost, restless, sendBack, withdraw } from "./code-host.ts";
@@ -17,7 +17,7 @@ describe("a merge denied for a failed check", () => {
   const returned = { variant: "returned", ref: "finding-1", number: 1 } as const;
 
   // Why: a lost answer can hide a committed finding. Both attempts must name the same denied merge.
-  test("a retry recovers one return, followed by a fresh review and approval", async () => {
+  it("a retry recovers one return, followed by a fresh review and approval", async () => {
     const reviewed = shippedType("ticket-with-review");
     const { host, fakes } = codeHost(["pending", "red", "green"]);
     let calls = 0;
@@ -75,7 +75,7 @@ describe("a merge denied for a failed check", () => {
 
   // Why: storage takes a finding back only while the item waits for CI, and a hold isn't that wait. A check that failed for
   // good during a hold would end the ticket, although the agent can repair it.
-  test("a check that fails for good during a hold sends the change back", async () => {
+  it("a check that fails for good during a hold sends the change back", async () => {
     const { host, fakes } = codeHost(["pending", "green"]);
     const { "effect.dispatch.v1": dispatch } = fakes;
     if (!dispatch) expect.unreachable();
@@ -108,7 +108,7 @@ describe("a merge denied for a failed check", () => {
   });
 
   // Why: the cap's fallback edge rejects an owner's no. A failed check is never an owner's rejection.
-  test("an owner can send the correction back and the next failure spends no third return", async () => {
+  it("an owner can send the correction back and the next failure spends no third return", async () => {
     const back = restless(0, "gate");
     back.host.checks = ["red"];
     const fakes: Fakes = {
@@ -141,7 +141,7 @@ describe("a merge denied for a failed check", () => {
     ["merge", false],
     ["merge", true],
   ] as const) {
-    test(`a move found at the ${found} after a return ${unproved ? "ends the item when the push is unproved" : "is joined and merged under a new approval"}`, async () => {
+    it(`a move found at the ${found} after a return ${unproved ? "ends the item when the push is unproved" : "is joined and merged under a new approval"}`, async () => {
       const back = restless(0, "gate");
       back.host.checks = ["red"];
       const { "effect.dispatch.v1": dispatch, "gate.joinBase.v1": join } = back.fakes;
@@ -191,7 +191,7 @@ describe("a merge denied for a failed check", () => {
   }
 
   // Why: the return already allowed one more approval for the one it ended. The join of the correction must not add another.
-  test("a joined correction allows no more withdrawals than any other change", async () => {
+  it("a joined correction allows no more withdrawals than any other change", async () => {
     const { host, fakes } = restless(0, "gate");
     host.checks = ["red"];
     const back: Fakes = {
@@ -212,7 +212,7 @@ describe("a merge denied for a failed check", () => {
 
   // Why: the answer is stored. Asked for again it would use up another of the joins.
   for (const answer of ["unmoved", "joined"] as const)
-    test(`a runtime revoked while the correction is joined keeps the answer ${answer}`, async () => {
+    it(`a runtime revoked while the correction is joined keeps the answer ${answer}`, async () => {
       const { host, fakes } = restless(0, "gate");
       const { "gate.joinBase.v1": joinBase } = fakes;
       if (!joinBase) expect.unreachable();
@@ -252,7 +252,7 @@ describe("a merge denied for a failed check", () => {
     });
 
   // Why: the correction and main can change the same lines. The owner needs the files, and nothing more may be sent.
-  test("a correction that clashes with the target branch ends the item with the files", async () => {
+  it("a correction that clashes with the target branch ends the item with the files", async () => {
     const { host, fakes } = codeHost(["red"]);
     const clash: Fakes = {
       ...fakes,
@@ -268,7 +268,7 @@ describe("a merge denied for a failed check", () => {
   });
 
   for (const command of ["pause", "cancel"] as const) {
-    test(`a ${command} during the return holds back the next writer`, async () => {
+    it(`a ${command} during the return holds back the next writer`, async () => {
       const { host, fakes } = codeHost(["red", "green"]);
       const gate = Promise.withResolvers<AutomaticReturn>();
       await lab.item(ticket, { ...fakes, "gate.returnCi.v1": () => gate.promise }, async (item) => {
@@ -293,7 +293,7 @@ describe("a merge denied for a failed check", () => {
   }
 
   // The broker can recover a lost denial after the original wait has run out.
-  test("a late dispatch answer gets no new time for a return", async () => {
+  it("a late dispatch answer gets no new time for a return", async () => {
     const { fakes } = codeHost(["pending", "red"]);
     const dispatch = fakes["effect.dispatch.v1"];
     if (!dispatch) expect.unreachable();
@@ -322,7 +322,7 @@ describe("a merge denied for a failed check", () => {
     ["ci_wait_exhausted", { variant: "ineligible", reason: "ci_wait_exhausted" }],
     ["ci_return_unconfirmed", null],
   ] as const) {
-    test(`${reason} starts no run and only an unanswered call escalates`, async () => {
+    it(`${reason} starts no run and only an unanswered call escalates`, async () => {
       const { fakes } = codeHost(["red"]);
       const ask = async () => {
         if (!reply) throw new Error("no answer");

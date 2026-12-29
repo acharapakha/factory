@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -12,7 +12,6 @@ import { openInMemoryWorkSource as open } from "./fixtures/work-source-stub.ts";
 
 const FIXTURES = join(import.meta.dirname, "fixtures");
 const temporary = realpathSync(mkdtempSync(join(tmpdir(), "check-connector-")));
-afterAll(() => rmSync(temporary, { recursive: true, force: true }));
 
 function connectorFolder(hasSuite = true): string {
   const folder = mkdtempSync(join(temporary, "connector-"));
@@ -24,146 +23,150 @@ const entryFor = (folder: string) => ({
   connector: { id: basename(folder), title: "Tracker", open() {} },
 });
 
-test("a connector that passes ends with 0", async () => {
-  const run = await check("work-source", join(FIXTURES, "connector-passing"), (file) =>
-    basename(file) === "index.ts" ? passingEntry : passingSuite,
-  );
-  expect(run.status, run.output).toBe(0);
-});
+describe("check connector", () => {
+  afterAll(() => rmSync(temporary, { recursive: true, force: true }));
 
-test("a fault ends with 1 and names its case", async () => {
-  const run = await check("work-source", join(FIXTURES, "connector-faulty"), (file) =>
-    basename(file) === "index.ts" ? faultyEntry : faultySuite,
-  );
-  expect(run.status, run.output).toBe(1);
-  expect(run.output).toMatch(/listQueue gives .*connector violated the port contract/);
-});
+  it("a connector that passes ends with 0", async () => {
+    const run = await check("work-source", join(FIXTURES, "connector-passing"), (file) =>
+      basename(file) === "index.ts" ? passingEntry : passingSuite,
+    );
+    expect(run.status, run.output).toBe(0);
+  });
 
-test("a work-source without a plain connector export is refused before the suite", async () => {
-  const folder = connectorFolder();
-  class Tracker {
-    id = "tracker";
-    title = "Tracker";
-    open() {}
-  }
-  for (const entry of [{ open }, { connector: { id: "tracker", title: "Tracker" } }, { connector: new Tracker() }]) {
+  it("a fault ends with 1 and names its case", async () => {
+    const run = await check("work-source", join(FIXTURES, "connector-faulty"), (file) =>
+      basename(file) === "index.ts" ? faultyEntry : faultySuite,
+    );
+    expect(run.status, run.output).toBe(1);
+    expect(run.output).toMatch(/listQueue gives .*connector violated the port contract/);
+  });
+
+  it("a work-source without a plain connector export is refused before the suite", async () => {
+    const folder = connectorFolder();
+    class Tracker {
+      id = "tracker";
+      title = "Tracker";
+      open() {}
+    }
+    for (const entry of [{ open }, { connector: { id: "tracker", title: "Tracker" } }, { connector: new Tracker() }]) {
+      const loaded: string[] = [];
+      const run = await check("work-source", folder, (file) => {
+        loaded.push(basename(file));
+        return basename(file) === "index.ts" ? entry : { open };
+      });
+      expect(run.status, run.output).toBe(1);
+      expect(run.output).toBe(
+        `${join(folder, "index.ts")} must export a plain object \`connector\` with id, title and open.\n`,
+      );
+      expect(loaded).toEqual(["index.ts"]);
+    }
+  });
+
+  it("a work-source with a different connector id is refused before the suite", async () => {
+    const folder = connectorFolder();
+    const entry = entryFor("another-tracker");
     const loaded: string[] = [];
     const run = await check("work-source", folder, (file) => {
       loaded.push(basename(file));
       return basename(file) === "index.ts" ? entry : { open };
     });
     expect(run.status, run.output).toBe(1);
-    expect(run.output).toBe(
-      `${join(folder, "index.ts")} must export a plain object \`connector\` with id, title and open.\n`,
-    );
+    expect(run.output).toBe(`${join(folder, "index.ts")} must use the folder name as its connector id.\n`);
     expect(loaded).toEqual(["index.ts"]);
-  }
-});
-
-test("a work-source with a different connector id is refused before the suite", async () => {
-  const folder = connectorFolder();
-  const entry = entryFor("another-tracker");
-  const loaded: string[] = [];
-  const run = await check("work-source", folder, (file) => {
-    loaded.push(basename(file));
-    return basename(file) === "index.ts" ? entry : { open };
   });
-  expect(run.status, run.output).toBe(1);
-  expect(run.output).toBe(`${join(folder, "index.ts")} must use the folder name as its connector id.\n`);
-  expect(loaded).toEqual(["index.ts"]);
-});
 
-test("a worker runtime is checked against its own suite", async () => {
-  const run = await check("worker-runtime", connectorFolder(), (file) => {
-    expect(basename(file)).toBe("conformance.ts");
-    return { open: async () => openStandIn("lines") };
+  it("a worker runtime is checked against its own suite", async () => {
+    const run = await check("worker-runtime", connectorFolder(), (file) => {
+      expect(basename(file)).toBe("conformance.ts");
+      return { open: async () => openStandIn("lines") };
+    });
+    expect(run.status, run.output).toBe(0);
   });
-  expect(run.status, run.output).toBe(0);
-});
 
-test("an unknown kind is refused with the known ones", async () => {
-  const run = await check("code-host", join(FIXTURES, "connector-passing"), () => expect.unreachable());
-  expect(run.status).toBe(1);
-  expect(run.output).toMatch(/known kinds are: work-source, worker-runtime\./);
-});
-
-test("a missing or unloadable conformance.ts is one sentence", async () => {
-  const missing = await check("work-source", connectorFolder(false), () => expect.unreachable());
-  expect(missing.status).toBe(1);
-  expect(missing.output).toMatch(/^There is no conformance\.ts in .*\.\n$/);
-
-  const folder = connectorFolder();
-  const unloadable = await check("work-source", folder, (file) => {
-    if (basename(file) === "index.ts") return entryFor(folder);
-    throw new Error(`Cannot find package 'left-pad' imported from ${file}`);
+  it("an unknown kind is refused with the known ones", async () => {
+    const run = await check("code-host", join(FIXTURES, "connector-passing"), () => expect.unreachable());
+    expect(run.status).toBe(1);
+    expect(run.output).toMatch(/known kinds are: work-source, worker-runtime\./);
   });
-  expect(unloadable.status).toBe(1);
-  expect(unloadable.output).toMatch(/^Could not load .*: Cannot find package 'left-pad' imported from .*\n$/);
 
-  const lines = await check("work-source", folder, (file) => {
-    if (basename(file) === "index.ts") return entryFor(folder);
-    throw new Error("first line\n  second line");
+  it("a missing or unloadable conformance.ts is one sentence", async () => {
+    const missing = await check("work-source", connectorFolder(false), () => expect.unreachable());
+    expect(missing.status).toBe(1);
+    expect(missing.output).toMatch(/^There is no conformance\.ts in .*\.\n$/);
+
+    const folder = connectorFolder();
+    const unloadable = await check("work-source", folder, (file) => {
+      if (basename(file) === "index.ts") return entryFor(folder);
+      throw new Error(`Cannot find package 'left-pad' imported from ${file}`);
+    });
+    expect(unloadable.status).toBe(1);
+    expect(unloadable.output).toMatch(/^Could not load .*: Cannot find package 'left-pad' imported from .*\n$/);
+
+    const lines = await check("work-source", folder, (file) => {
+      if (basename(file) === "index.ts") return entryFor(folder);
+      throw new Error("first line\n  second line");
+    });
+    expect(lines.status).toBe(1);
+    expect(lines.output).toMatch(/^Could not load .*: first line second line\n$/);
   });
-  expect(lines.status).toBe(1);
-  expect(lines.output).toMatch(/^Could not load .*: first line second line\n$/);
-});
 
-test("a connector can't read another file, not even through a link", async () => {
-  const other = join(temporary, "other.txt");
-  writeFileSync(other, "not for the connector");
-  const reader = connectorFolder();
-  const read = await check("work-source", reader, (file, locked) => {
-    if (basename(file) === "index.ts") return entryFor(reader);
-    locked.assertReadable(other);
-    return { open };
+  it("a connector can't read another file, not even through a link", async () => {
+    const other = join(temporary, "other.txt");
+    writeFileSync(other, "not for the connector");
+    const reader = connectorFolder();
+    const read = await check("work-source", reader, (file, locked) => {
+      if (basename(file) === "index.ts") return entryFor(reader);
+      locked.assertReadable(other);
+      return { open };
+    });
+    expect(read.status).toBe(1);
+    expect(read.output).toMatch(/Could not load .*restricted/);
+
+    symlinkSync(other, join(reader, "link"));
+    const linked = await check("work-source", reader, () => expect.unreachable());
+    expect(linked.status).toBe(1);
+    expect(linked.output).toMatch(/link is a symbolic link/);
   });
-  expect(read.status).toBe(1);
-  expect(read.output).toMatch(/Could not load .*restricted/);
 
-  symlinkSync(other, join(reader, "link"));
-  const linked = await check("work-source", reader, () => expect.unreachable());
-  expect(linked.status).toBe(1);
-  expect(linked.output).toMatch(/link is a symbolic link/);
-});
+  it("a caller's own --permission doesn't stand in for the locked process", async () => {
+    const reader = connectorFolder();
+    const flags = ["--permission", "--allow-fs-read=*"];
+    const env = { CALLER_VARIABLE: "not for the connector" };
 
-test("a caller's own --permission doesn't stand in for the locked process", async () => {
-  const reader = connectorFolder();
-  const flags = ["--permission", "--allow-fs-read=*"];
-  const env = { CALLER_VARIABLE: "not for the connector" };
+    const run = await check(
+      "work-source",
+      reader,
+      (file, locked) => {
+        if (locked.env.CALLER_VARIABLE !== undefined) throw new Error("the variable is visible");
+        return basename(file) === "index.ts" ? entryFor(reader) : { open };
+      },
+      { flags: [...flags, "--allow-child-process"], env },
+    );
+    expect(run.status, run.output).toBe(0);
 
-  const run = await check(
-    "work-source",
-    reader,
-    (file, locked) => {
-      if (locked.env.CALLER_VARIABLE !== undefined) throw new Error("the variable is visible");
-      return basename(file) === "index.ts" ? entryFor(reader) : { open };
-    },
-    { flags: [...flags, "--allow-child-process"], env },
-  );
-  expect(run.status, run.output).toBe(0);
+    const forbidden = await check("work-source", reader, () => expect.unreachable(), { flags, env });
+    expect(forbidden.status, forbidden.output).toBe(1);
+    expect(forbidden.output).toMatch(/^Node's permissions don't let this script start its locked process\.\n$/);
+  });
 
-  const forbidden = await check("work-source", reader, () => expect.unreachable(), { flags, env });
-  expect(forbidden.status, forbidden.output).toBe(1);
-  expect(forbidden.output).toMatch(/^Node's permissions don't let this script start its locked process\.\n$/);
-});
+  it("a folder whose path holds a * is refused", async () => {
+    const folder = join(connectorFolder(false), "any*");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "conformance.ts"), "export const open = () => {};");
 
-test("a folder whose path holds a * is refused", async () => {
-  const folder = join(connectorFolder(false), "any*");
-  mkdirSync(folder);
-  writeFileSync(join(folder, "conformance.ts"), "export const open = () => {};");
+    const run = await check("work-source", folder, () => expect.unreachable());
+    expect(run.status, run.output).toBe(1);
+    expect(run.output).toMatch(/^.*any\* can't be locked: .*\.\n$/);
+  });
 
-  const run = await check("work-source", folder, () => expect.unreachable());
-  expect(run.status, run.output).toBe(1);
-  expect(run.output).toMatch(/^.*any\* can't be locked: .*\.\n$/);
-});
+  it("a connector with a package in its own node_modules is refused", async () => {
+    const folder = connectorFolder();
+    const installed = join(folder, "node_modules", "left-pad");
+    mkdirSync(installed, { recursive: true });
+    writeFileSync(join(installed, "index.js"), "");
 
-test("a connector with a package in its own node_modules is refused", async () => {
-  const folder = connectorFolder();
-  const installed = join(folder, "node_modules", "left-pad");
-  mkdirSync(installed, { recursive: true });
-  writeFileSync(join(installed, "index.js"), "");
-
-  const run = await check("work-source", folder, () => expect.unreachable());
-  expect(run.status, run.output).toBe(1);
-  expect(run.output).toMatch(/^.*node_modules can't be there: .*\.\n$/);
+    const run = await check("work-source", folder, () => expect.unreachable());
+    expect(run.status, run.output).toBe(1);
+    expect(run.output).toMatch(/^.*node_modules can't be there: .*\.\n$/);
+  });
 });

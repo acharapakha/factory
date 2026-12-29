@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { RunId } from "@acharapakha/factory-contracts/kernel";
 import { approve, codeHost } from "./code-host.ts";
 import { AT, DIGEST, type Item, Lab, PROJECT, resolved, shippedType, stage, task } from "./harness.ts";
@@ -26,7 +26,7 @@ describe("replacing a run within its role binding", () => {
     ["stop", "item"],
     ["stop", "run"],
   ] as const)
-    test(`a ${variant} holds the replacement until the ${resume} is resumed`, async () => {
+    it(`a ${variant} holds the replacement until the ${resume} is resumed`, async () => {
       await lab.item(build, {}, async (item) => {
         const runId = await running(item);
         const target = variant === "pause" ? {} : { runId };
@@ -70,7 +70,7 @@ describe("replacing a run within its role binding", () => {
       });
     });
 
-  test("resuming the item leaves a separate stop on an open run alone", async () => {
+  it("resuming the item leaves a separate stop on an open run alone", async () => {
     const plan = stage(...build.stagePlans.build.tasks, task("other", "held"));
     await lab.item({ stagePlans: { build: plan } }, {}, async (item) => {
       const { runs } = await item.until("both runs", (s) => s.heldTurnSlots === 2);
@@ -90,7 +90,7 @@ describe("replacing a run within its role binding", () => {
   });
 
   // Even a child already closing with a normal outcome must not undo the owner's cancellation.
-  test("a cancel of one run wins over its failover", async () => {
+  it("a cancel of one run wins over its failover", async () => {
     await lab.item(build, {}, async (item) => {
       await item.command({ variant: "cancel", runId: await running(item) });
       expect((await item.result()).item).toMatchObject({
@@ -101,7 +101,7 @@ describe("replacing a run within its role binding", () => {
     });
   });
 
-  test("a cancel of the stopped assignment also counts after the child has closed", async () => {
+  it("a cancel of the stopped assignment also counts after the child has closed", async () => {
     await lab.item(build, {}, async (item) => {
       const runId = await running(item);
       await item.command({ variant: "stop", runId });
@@ -116,7 +116,7 @@ describe("replacing a run within its role binding", () => {
     });
   });
 
-  test("a revocation replaces the runtime but does not lift a stop", async () => {
+  it("a revocation replaces the runtime but does not lift a stop", async () => {
     let count = 0;
     const runtime = async () => resolved(`rt-${++count}`, count);
     await lab.item(build, { "releases.resolveRuntime.v1": runtime }, async (item) => {
@@ -148,7 +148,7 @@ describe("replacing a run within its role binding", () => {
     stagePlans: { ...stagePlans, review: { ...bound(role, "review-1"), timeLimitMs: 30 * 60_000 } },
   });
 
-  test("ten replacements cover all tasks, even across continue-as-new", async () => {
+  it("ten replacements cover all tasks, even across continue-as-new", async () => {
     const plan = { stagePlans: { build: bound("moves"), check: bound("keeps_moving", "check") }, historySoftLimit: 1 };
     await lab.item(plan, {}, async (item) => {
       await item.called("lease.release.v1", 3);
@@ -161,7 +161,7 @@ describe("replacing a run within its role binding", () => {
     });
   });
 
-  test("a review that exhausts the replacements fails and leads on to shipping", async () => {
+  it("a review that exhausts the replacements fails and leads on to shipping", async () => {
     await lab.item(reviewed("keeps_moving"), {}, async (item) => {
       await item.until("shipping", (s) => s.approval !== null || item.inputs("lease.release.v1").length > 12);
       if ((await item.runStarts()).length !== 12) expect.unreachable();
@@ -172,7 +172,7 @@ describe("replacing a run within its role binding", () => {
 
   // An unsafe review must not be skipped on the way to an approval.
   for (const role of ["unproven_moves", "other", "claimed"])
-    test(`no new run or approval for a supersession reported as ${role}`, async () => {
+    it(`no new run or approval for a supersession reported as ${role}`, async () => {
       await lab.item(reviewed(role), {}, async (item) => {
         const end = await item.until("failure or approval", (s) => s.item.tag === "failed" || s.approval !== null);
         expect(end.item).toMatchObject({ tag: "failed", reasonRef: "run_end_unproven" });
@@ -181,7 +181,7 @@ describe("replacing a run within its role binding", () => {
       });
     });
 
-  test("the replacement has only the time left in this review", async () => {
+  it("the replacement has only the time left in this review", async () => {
     await lab.item(reviewed("validator"), {}, async (item) => {
       const { runs } = await item.until("review", (s) => Object.values(s.runs).includes(task("review-1").taskId));
       await item.sleep("29 minutes");
@@ -200,7 +200,7 @@ describe("replacing a run within its role binding", () => {
   });
 
   // The replacement stays in the same pass, including after a failed check sent the change back.
-  test("each pass gets its own review and approval, and failover spends no return or join", async () => {
+  it("each pass gets its own review and approval, and failover spends no return or join", async () => {
     const { host, fakes } = codeHost(["red", "green"]);
     const plan = {
       workDefinition: entry.definition,

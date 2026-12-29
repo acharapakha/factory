@@ -1,10 +1,11 @@
-import { afterEach, expect, mock, onTestFinished, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { Pool } from "pg";
 import * as db from "../src/index.ts";
 
-afterEach(() => {
-  mock.restore();
-});
+const testCleanups: (() => unknown)[] = [];
+function registerTestCleanup(cleanup: () => unknown): void {
+  testCleanups.push(cleanup);
+}
 
 const projectId = "10000000-0000-4000-8000-000000000001";
 const stage = (itemId: string) => ({ itemId, traversalId: "publish" });
@@ -106,7 +107,7 @@ async function session() {
     ready: { open: true },
     max: 1,
   });
-  onTestFinished(() => store.close());
+  registerTestCleanup(() => store.close());
   const scope = await store.resolveScope(
     {
       kind: "client",
@@ -163,93 +164,111 @@ async function session() {
   };
 }
 
-// A published change can need days of review on a project with a single place.
-test("a second ticket starts while the first waits", async () => {
-  const { ctx, start, wait, places } = await session();
-  expect(await places()).toBe(0);
-  expect<unknown>(await wait()).toStrictEqual(waiting);
-  expect(await places()).toBe(1);
-  if ((await start("two")).disposition !== "applied") expect.unreachable();
-  expect((await start("three")).decline?.recovery).toStrictEqual({ variant: "ref", recoveryRef: "open_item:two" });
-  expect((await db.readAdmission(ctx)).activeItemIds).toStrictEqual(["one", "two"]);
+describe("waiting pull request", () => {
+  afterEach(() => {
+    mock.restore();
+  });
+
+  // A published change can need days of review on a project with a single place.
+  it("a second ticket starts while the first waits", async () => {
+    const { ctx, start, wait, places } = await session();
+    expect(await places()).toBe(0);
+    expect<unknown>(await wait()).toStrictEqual(waiting);
+    expect(await places()).toBe(1);
+    if ((await start("two")).disposition !== "applied") expect.unreachable();
+    expect((await start("three")).decline?.recovery).toStrictEqual({ variant: "ref", recoveryRef: "open_item:two" });
+    expect((await db.readAdmission(ctx)).activeItemIds).toStrictEqual(["one", "two"]);
+  });
+
+  // The relay must not receive another start of the same ticket while its workflow is alive.
+  it("a waiting ticket is still the running item", async () => {
+    const { ctx, start, wait } = await session();
+    await wait();
+    if ((await start("one")).resultingRef?.kind !== "running_item") expect.unreachable();
+    if ((await db.readOpenIntake(ctx))?.itemId !== "one") expect.unreachable();
+    expect((await db.readTogether(ctx, (read) => read.ticketsAtWork("tracker"))).get("one")).toBe("one");
+  });
+
+  // A completed publication cannot settle another write whose result is still unknown.
+  it("an uncertain push keeps the delivery in place", async () => {
+    const { wait, effects, places } = await session();
+    effects.uncertain = true;
+    expect<unknown>(await wait()).toStrictEqual(refused);
+    expect(await places()).toBe(0);
+  });
+
+  // A delivery claim alone says nothing about whether a pull request exists.
+  it("waiting needs a completed publication", async () => {
+    const { wait, effects } = await session();
+    effects.published = false;
+    expect<unknown>(await wait()).toStrictEqual(refused);
+  });
+
+  // A target branch can break before anything of the change was sent. What was sent must still be known first.
+  it("a wait for the target branch needs no publication, only settled writes", async () => {
+    const { wait, effects, places } = await session();
+    effects.published = false;
+    effects.uncertain = true;
+    expect<unknown>(await wait("one", null)).toStrictEqual(refused);
+    effects.uncertain = false;
+    expect<unknown>(await wait("one", null)).toStrictEqual(waiting);
+    expect(await places()).toBe(1);
+  });
+
+  // An unreadable observation cannot decide whether a publication is complete.
+  it("missing publication evidence fails the read", async () => {
+    const { wait, effects } = await session();
+    effects.published = null;
+    await expect(wait()).rejects.toBeInstanceOf(db.TransactionError);
+  });
+
+  // The next place must survive the gap between a departure and the next poll.
+  it("a request to go on keeps new starts out until withdrawn", async () => {
+    const { start, wait, resume, places } = await session();
+    await wait();
+    await start("two");
+    expect(await resume()).toBe("waiting");
+    await wait("two");
+    expect(await places()).toBe(0);
+    if ((await start("three")).disposition !== "declined") expect.unreachable();
+    await wait();
+    expect(await places()).toBe(1);
+  });
+
+  // Retrying a lost answer cannot move a ticket behind a later request.
+  it("requests take places in first request order", async () => {
+    const { start, wait, resume } = await session();
+    await wait();
+    await start("two");
+    await wait("two");
+    await start("three");
+    expect(await resume("two")).toBe("waiting");
+    expect(await resume()).toBe("waiting");
+    expect(await resume("two")).toBe("waiting");
+    await wait("three");
+    expect(await resume()).toBe("waiting");
+    expect(await resume("two")).toBe("granted");
+    expect(await resume("two")).toBe("granted");
+    expect(await resume()).toBe("waiting");
+    await wait("two");
+    expect(await resume()).toBe("granted");
+  });
+
+  // A lost grant may be retried after both times have already been cleared.
+  it("a current delivery outside a wait already has its place", async () => {
+    const { resume } = await session();
+    expect(await resume()).toBe("granted");
+  });
 });
 
-// The relay must not receive another start of the same ticket while its workflow is alive.
-test("a waiting ticket is still the running item", async () => {
-  const { ctx, start, wait } = await session();
-  await wait();
-  if ((await start("one")).resultingRef?.kind !== "running_item") expect.unreachable();
-  if ((await db.readOpenIntake(ctx))?.itemId !== "one") expect.unreachable();
-  expect((await db.readTogether(ctx, (read) => read.ticketsAtWork("tracker"))).get("one")).toBe("one");
-});
-
-// A completed publication cannot settle another write whose result is still unknown.
-test("an uncertain push keeps the delivery in place", async () => {
-  const { wait, effects, places } = await session();
-  effects.uncertain = true;
-  expect<unknown>(await wait()).toStrictEqual(refused);
-  expect(await places()).toBe(0);
-});
-
-// A delivery claim alone says nothing about whether a pull request exists.
-test("waiting needs a completed publication", async () => {
-  const { wait, effects } = await session();
-  effects.published = false;
-  expect<unknown>(await wait()).toStrictEqual(refused);
-});
-
-// A target branch can break before anything of the change was sent. What was sent must still be known first.
-test("a wait for the target branch needs no publication, only settled writes", async () => {
-  const { wait, effects, places } = await session();
-  effects.published = false;
-  effects.uncertain = true;
-  expect<unknown>(await wait("one", null)).toStrictEqual(refused);
-  effects.uncertain = false;
-  expect<unknown>(await wait("one", null)).toStrictEqual(waiting);
-  expect(await places()).toBe(1);
-});
-
-// An unreadable observation cannot decide whether a publication is complete.
-test("missing publication evidence fails the read", async () => {
-  const { wait, effects } = await session();
-  effects.published = null;
-  await expect(wait()).rejects.toBeInstanceOf(db.TransactionError);
-});
-
-// The next place must survive the gap between a departure and the next poll.
-test("a request to go on keeps new starts out until withdrawn", async () => {
-  const { start, wait, resume, places } = await session();
-  await wait();
-  await start("two");
-  expect(await resume()).toBe("waiting");
-  await wait("two");
-  expect(await places()).toBe(0);
-  if ((await start("three")).disposition !== "declined") expect.unreachable();
-  await wait();
-  expect(await places()).toBe(1);
-});
-
-// Retrying a lost answer cannot move a ticket behind a later request.
-test("requests take places in first request order", async () => {
-  const { start, wait, resume } = await session();
-  await wait();
-  await start("two");
-  await wait("two");
-  await start("three");
-  expect(await resume("two")).toBe("waiting");
-  expect(await resume()).toBe("waiting");
-  expect(await resume("two")).toBe("waiting");
-  await wait("three");
-  expect(await resume()).toBe("waiting");
-  expect(await resume("two")).toBe("granted");
-  expect(await resume("two")).toBe("granted");
-  expect(await resume()).toBe("waiting");
-  await wait("two");
-  expect(await resume()).toBe("granted");
-});
-
-// A lost grant may be retried after both times have already been cleared.
-test("a current delivery outside a wait already has its place", async () => {
-  const { resume } = await session();
-  expect(await resume()).toBe("granted");
+afterEach(async () => {
+  const errors: unknown[] = [];
+  for (const cleanup of testCleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
 });

@@ -1,7 +1,7 @@
 // WorkItemWorkflow through a Temporal client. Every request, answer, child and signal is checked against its
 // contract, in every history (harness.ts, contract-checks.ts).
 
-import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { inspect } from "node:util";
 import type {
   LeaseReleaseActivityInput,
@@ -58,7 +58,7 @@ describe("WorkItemWorkflow", () => {
   afterAll(() => lab.env.teardown());
 
   // Temporal applies each child's close policy even if a terminated item cannot run its cleanup.
-  test("parent close conformance for admission, shared steps and task runs", async () => {
+  it("parent close conformance for admission, shared steps and task runs", async () => {
     const plan = { stagePlans: { build: stage(task("t1", "held")) } };
     const expected = [
       ["admission step", "TERMINATED"],
@@ -102,7 +102,7 @@ describe("WorkItemWorkflow", () => {
   });
 
   // A signal only prompts a read. The stored choice must still reach the next stage if its signal is lost.
-  test("research checks on signal and recovers a lost direction signal without shipping", async () => {
+  it("research checks on signal and recovers a lost direction signal without shipping", async () => {
     const { entry } = shippedType("research");
     const plan = (id: string) =>
       stage({ taskId: id as AssignmentId, provider: "codex", profileId: "default", roleMode: "code" });
@@ -158,7 +158,7 @@ describe("WorkItemWorkflow", () => {
 
   // The host runs between two assessments. Only its matching report may open the writer stage.
   for (const end of ["non_bug", "refused", "red"] as const)
-    test(`bug route ends after ${end} without shipping`, async () => {
+    it(`bug route ends after ${end} without shipping`, async () => {
       const { entry } = shippedType("bug");
       const plan = (id: string) =>
         stage({ taskId: id as AssignmentId, provider: "codex", profileId: "default", roleMode: "code" });
@@ -246,7 +246,7 @@ describe("WorkItemWorkflow", () => {
     });
 
   // Why: a closed item gives its place to the next one, while the test's sandbox would still run on the host.
-  test("a cancelled bug closes only after its reproduction is over", async () => {
+  it("a cancelled bug closes only after its reproduction is over", async () => {
     const { entry } = shippedType("bug");
     const plan = (id: string) =>
       stage({ taskId: id as AssignmentId, provider: "codex", profileId: "default", roleMode: "code" });
@@ -312,7 +312,7 @@ describe("WorkItemWorkflow", () => {
 
   describe("intake", () => {
     // Why: a held record must not start work, and its next signal must be able to admit it.
-    test("a held record waits for its next signal, then runs to the end", async () => {
+    it("a held record waits for its next signal, then runs to the end", async () => {
       const held = async ({ intakeId }: { intakeId: string }) =>
         intakeId === "intake-1"
           ? ({ variant: "held", reasonRef: "barrier" } as const)
@@ -344,7 +344,7 @@ describe("WorkItemWorkflow", () => {
     const plan = { stagePlans: { build: stage(task("t1")) } };
 
     // The desk can have stored the step even though its reply is still on the way.
-    test("cancel during creation drains the late step without starting a task", async () => {
+    it("cancel during creation drains the late step without starting a task", async () => {
       const release = Promise.withResolvers<void>();
       const stepId = "late-access";
       await lab.item(
@@ -371,7 +371,7 @@ describe("WorkItemWorkflow", () => {
       );
     }, 30000);
 
-    test("a refused setup dismisses the intake even without an item transition", async () => {
+    it("a refused setup dismisses the intake even without an item transition", async () => {
       await lab.item(plan, { "intake.prepareAdmission.v1": blocked }, async (item) => {
         if ((await item.result()).intake.tag !== "dismissed") expect.unreachable();
         expect(item.inputs("intake.dismissAdmission.v1")).toStrictEqual([
@@ -382,7 +382,7 @@ describe("WorkItemWorkflow", () => {
     }, 30000);
 
     // Why: intake owns the depth decision; the workflow must report it and start nothing.
-    test("a refusal for depth is assessed and starts nothing", async () => {
+    it("a refusal for depth is assessed and starts nothing", async () => {
       const refused = async () => ({ variant: "refused_depth", reasonRef: "depth", triggerId: "due-1" }) as const;
       await lab.item(
         { stagePlans: { build: stage(task("t1")) } },
@@ -400,7 +400,7 @@ describe("WorkItemWorkflow", () => {
     });
 
     // Why: a plan the workflow cannot finish must be refused before any run is paid for.
-    test("a gate this workflow does not carry is refused at the start", async () => {
+    it("a gate this workflow does not carry is refused at the start", async () => {
       await lab.item({ stagePlans: { build: { gates: ["validator"], tasks: [task("t1")] } } }, {}, async (item) => {
         await expect(item.result()).rejects.toThrow();
         expect(records(item)).toMatchObject([NEVER_RAN]);
@@ -410,7 +410,7 @@ describe("WorkItemWorkflow", () => {
 
     // Why: a first copy of a large repository takes many minutes. A try that is given up meanwhile starts it again and
     // again, and without a heartbeat a killed worker would be noticed only when all that time is over.
-    test("the admission has the time that two Git steps take, and shows that it is alive", async () => {
+    it("the admission has the time that two Git steps take, and shows that it is alive", async () => {
       let given: { total: number; silent: number | undefined } | undefined;
       const admit = async () => {
         const { startToCloseTimeoutMs, heartbeatTimeoutMs } = activityInfo();
@@ -429,7 +429,7 @@ describe("WorkItemWorkflow", () => {
 
     // Why: one item is open in a project at a time. One that failed before it ran would keep every ticket from starting.
     for (const call of ["intake.prepareAdmission.v1", "releases.resolveItemManifest.v1"] as const) {
-      test(`an item that fails at ${call} is stored as failed`, async () => {
+      it(`an item that fails at ${call} is stored as failed`, async () => {
         const refused = () => Promise.reject(ApplicationFailure.nonRetryable("refused", "invalid_request"));
         await lab.item({ stagePlans: { build: stage(task("t1")) } }, { [call]: refused }, async (item) => {
           await expect(item.result()).rejects.toThrow();
@@ -441,7 +441,7 @@ describe("WorkItemWorkflow", () => {
 
   describe("tasks", () => {
     // Why: a join must wait for its last dependency, and each run must give its leases back once.
-    test("six tasks fan out, and the join starts after the last of them", async () => {
+    it("six tasks fan out, and the join starts after the last of them", async () => {
       const fan = ["a", "b", "c", "d", "e", "f"];
       const plan = { ...stage(...fan.map((id) => task(id, "held")), task("join", "default", fan)), fanOut: true };
       await lab.item({ stagePlans: { build: plan } }, {}, async (item) => {
@@ -458,7 +458,7 @@ describe("WorkItemWorkflow", () => {
     // Why: a run that fails, or a child that dies without an answer, must end its task and stop its siblings,
     // never strand them or deliver. Both are one rule over the run's end, seen through the two ways it arrives.
     for (const profile of ["gives_up", "breaks"]) {
-      test(`a run that ${profile} fails the item and closes its siblings`, async () => {
+      it(`a run that ${profile} fails the item and closes its siblings`, async () => {
         await lab.item({ stagePlans: { build: stage(task("t1", "held"), task("t2", profile)) } }, {}, async (item) => {
           const { item: end, lastEscalation } = await item.result();
           if (end.tag !== "failed") expect.unreachable();
@@ -469,7 +469,7 @@ describe("WorkItemWorkflow", () => {
     }
 
     // Why: a journal the host couldn't read needs a different explanation from a task that failed.
-    test("a journal outage reaches the owner as the reason the item failed", async () => {
+    it("a journal outage reaches the owner as the reason the item failed", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "journal_unread")) } }, {}, async (item) => {
         expect((await item.result()).item).toMatchObject({ tag: "failed", reasonRef: "journal_unread" });
         expect(records(item).at(-1)).toMatchObject({ toState: "failed", reasonRef: "journal_unread" });
@@ -477,7 +477,7 @@ describe("WorkItemWorkflow", () => {
     });
 
     // Why: a person may take days. The wait must hold no slot or lease, keep its run, and give each back once.
-    test("a two-day human step holds no slot and no lease", async () => {
+    it("a two-day human step holds no slot and no lease", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
         const beforeAll = await item.until("running", running(1));
         await item.signal("pipeline.humanStepRequested.v1", { projectId: PROJECT, stepId: "hs-1", assignmentId: "t1" });
@@ -498,7 +498,7 @@ describe("WorkItemWorkflow", () => {
     });
 
     // Why: signals have no order between senders. A closure that comes before its request must end the wait at once.
-    test("a step closed before it was requested does not leave its task waiting", async () => {
+    it("a step closed before it was requested does not leave its task waiting", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
         await item.until("running", running(1));
         await item.closeStep("hs-early", "t1");
@@ -513,7 +513,7 @@ describe("WorkItemWorkflow", () => {
     });
 
     // Why: a run may end before the desk answers its setup request. Its task must still wait for the human.
-    test("a run that ends during its setup request does not skip the human step", async () => {
+    it("a run that ends during its setup request does not skip the human step", async () => {
       const desk = Promise.withResolvers<{ stepId: string; state: "with_human" }>();
       const setup = { ...task("t1"), humanSetup: SETUP };
       await lab.item(
@@ -532,7 +532,7 @@ describe("WorkItemWorkflow", () => {
     });
 
     // Why: when the workflow itself fails, one task's failed cleanup must not leave another's leases held or be hidden.
-    test("a failed cleanup of one task does not stop the others and is reported", async () => {
+    it("a failed cleanup of one task does not stop the others and is reported", async () => {
       const refuse = (type: string) => ApplicationFailure.nonRetryable(`${type} happened`, type);
       let released = 0;
       const fakes: Fakes = {
@@ -553,7 +553,7 @@ describe("WorkItemWorkflow", () => {
     });
 
     // Why: a run can push until it has closed. The item's end lets the next ticket start, so it must come after that.
-    test("an item that fails is stored as failed only when its runs have closed", async () => {
+    it("an item that fails is stored as failed only when its runs have closed", async () => {
       const refused = () => Promise.reject(ApplicationFailure.nonRetryable("refused", "invalid_request"));
       const plan = stage(task("t1", "lingers"), task("t2"));
       await lab.item({ stagePlans: { build: plan } }, { "lease.release.v1": refused }, async (item) => {
@@ -573,7 +573,7 @@ describe("WorkItemWorkflow", () => {
       [["closed"], "closed", /refused/],
       [["delivered", "failed"], "failed", /the end of the item is not stored/],
     ] as const) {
-      test(`an item whose move to ${refused.join(" and ")} is refused goes to ${end}`, async () => {
+      it(`an item whose move to ${refused.join(" and ")} is refused goes to ${end}`, async () => {
         const left: string[] = [...refused];
         let revision = 0;
         const record: Fakes["pipeline.recordTransition.v1"] = async ({ itemId, toState }) => {
@@ -594,7 +594,7 @@ describe("WorkItemWorkflow", () => {
     }
 
     // Why: the desk may refuse a setup step; that must be visible and must not become a wait nobody ends.
-    test("a refused setup step is kept and the task goes on", async () => {
+    it("a refused setup step is kept and the task goes on", async () => {
       const setup = {
         ...task("t1"),
         humanSetup: SETUP,
@@ -608,7 +608,7 @@ describe("WorkItemWorkflow", () => {
 
   describe("owner commands", () => {
     // Why: two clients can deliver one command at the same moment; it must still happen once.
-    test("concurrent Updates with one key pause once and share the answer", async () => {
+    it("concurrent Updates with one key pause once and share the answer", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
         await item.until("running", running(1));
         const key = crypto.randomUUID();
@@ -626,7 +626,7 @@ describe("WorkItemWorkflow", () => {
     });
 
     // Why: cancel must reach everything the item owns: runs, leases, and each waiter of a shared human step.
-    test("cancel closes runs, releases once and withdraws every waiter", async () => {
+    it("cancel closes runs, releases once and withdraws every waiter", async () => {
       const plan = stage(task("t1", "held"), task("t2", "held"), task("t3", "held"), task("t4", "default", ["t1"]));
       await lab.item({ stagePlans: { build: plan } }, {}, async (item) => {
         const { runs } = await item.until("running", running(3));
@@ -645,7 +645,7 @@ describe("WorkItemWorkflow", () => {
     });
 
     // Why: a cancelled run can push until it has closed. Until then no other ticket may start, and the owner sees why.
-    test("a cancelled item is stopping until its runs have closed", async () => {
+    it("a cancelled item is stopping until its runs have closed", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "lingers")) } }, {}, async (item) => {
         await item.until("running", running(1));
         const commandKey = crypto.randomUUID();
@@ -662,7 +662,7 @@ describe("WorkItemWorkflow", () => {
     });
 
     // Why: a paused item's run goes on. If it asks for another step then, the item must still wait for that step.
-    test("a run that asks again while the item is paused gets its wait", async () => {
+    it("a run that asks again while the item is paused gets its wait", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
         await item.until("running", running(1));
         await item.signal("pipeline.humanStepRequested.v1", { projectId: PROJECT, stepId: "hs-a", assignmentId: "t1" });
@@ -682,7 +682,7 @@ describe("WorkItemWorkflow", () => {
     });
 
     // Why: a command for one run must not touch the item or the other runs.
-    test("a stop for one run leaves the item running, and an unknown run is refused", async () => {
+    it("a stop for one run leaves the item running, and an unknown run is refused", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
         const { runs } = await item.until("running", running(1));
         const [runId] = Object.keys(runs) as RunStart["runId"][];
@@ -696,7 +696,7 @@ describe("WorkItemWorkflow", () => {
     });
 
     // Why: the stop is the owner's latest word. A resume that was sent before it, but comes later, must not undo it.
-    test("a resume decided before the latest stop is refused", async () => {
+    it("a resume decided before the latest stop is refused", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
         const { runs } = await item.until("running", running(1));
         const [runId] = Object.keys(runs) as RunStart["runId"][];
@@ -714,7 +714,7 @@ describe("WorkItemWorkflow", () => {
     });
 
     // Why: letting the run go on withdraws the choice to end it from the same view.
-    test("a cancel decided before a run went on is refused", async () => {
+    it("a cancel decided before a run went on is refused", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
         const { runs } = await item.until("running", running(1));
         const [runId] = Object.keys(runs) as RunStart["runId"][];
@@ -739,7 +739,7 @@ describe("WorkItemWorkflow", () => {
     });
 
     // Why: whoever sees the run stopping may answer with a resume at once. With the revision from before, it is refused.
-    test("a stop and a resume each store their new revision before the run hears of them", async () => {
+    it("a stop and a resume each store their new revision before the run hears of them", async () => {
       const sent: string[][] = [];
       let seen: Item | undefined;
       let revision = 0;
@@ -766,7 +766,7 @@ describe("WorkItemWorkflow", () => {
     });
 
     // Why: an outage behind a call must not hold up the owner's cancel.
-    test("cancel works while a call keeps failing", async () => {
+    it("cancel works while a call keeps failing", async () => {
       const down = async () => Promise.reject(new Error("the store is down"));
       await lab.item({ stagePlans: { build: stage(task("t1")) } }, { "settings.snapshot.v1": down }, async (item) => {
         await item.until("selecting", ({ stage: at }) => at?.tag === "resolving_runtime");
@@ -778,7 +778,7 @@ describe("WorkItemWorkflow", () => {
 
   // Why: what a run asks of its item and waits for must be answered, or the run and the item wait for ever.
   describe("what a run waits for", () => {
-    test("a due check-in is released, and that nobody looked is recorded", async () => {
+    it("a due check-in is released, and that nobody looked is recorded", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "checks_in")) } }, {}, async (item) => {
         const { runs } = await item.until("running", running(1));
         const [runId] = Object.keys(runs);
@@ -818,7 +818,7 @@ describe("WorkItemWorkflow", () => {
       ["progress_loop", "progress_loop"],
       ["stays_down", "run_not_resumed:provision_failed"],
     ] as const)
-      test(`a run that ends by ${reason} ends the item with that reason`, async () => {
+      it(`a run that ends by ${reason} ends the item with that reason`, async () => {
         await lab.item({ stagePlans: { build: stage(task("t1", profile), task("t2", "held")) } }, {}, async (item) => {
           const { item: end, lastEscalation } = await item.result();
           expect([end.tag, lastEscalation]).toStrictEqual(["failed", reason]);
@@ -827,7 +827,7 @@ describe("WorkItemWorkflow", () => {
       });
 
     // Why: while the item is paused, both ends are only noted. The later one must not hide what the owner has to see.
-    test("a run that gets no session afterwards doesn't hide a protected value that another one showed", async () => {
+    it("a run that gets no session afterwards doesn't hide a protected value that another one showed", async () => {
       const build = stage(task("t1", "shows_late"), task("t2", "stays_down_late"));
       await lab.item({ stagePlans: { build } }, {}, async (item) => {
         const { runs } = await item.until("running", running(2));
@@ -843,7 +843,7 @@ describe("WorkItemWorkflow", () => {
       });
     });
 
-    test("a stopped run that asks for a successor is ended with its item", async () => {
+    it("a stopped run that asks for a successor is ended with its item", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
         const { runs } = await item.until("running", running(1));
         const [runId = ""] = Object.keys(runs);
@@ -860,7 +860,7 @@ describe("WorkItemWorkflow", () => {
     });
 
     // Why: a revision that is gone stays gone, so asking for ever would hide the failure.
-    test("a stale revision fails the call instead of repeating it", async () => {
+    it("a stale revision fails the call instead of repeating it", async () => {
       const stale = () => Promise.reject(ApplicationFailure.create({ message: "moved on", type: "stale_revision" }));
       await lab.item(
         { stagePlans: { build: stage(task("t1")) } },
@@ -877,7 +877,7 @@ describe("WorkItemWorkflow", () => {
   });
 
   // Why: the role decides what a run may do, so it has to be the one its task was planned with.
-  test("a run starts in its task's role, for its task alone", async () => {
+  it("a run starts in its task's role, for its task alone", async () => {
     const plan = stage({ ...task("t1"), roleMode: "web" }, task("t2"));
     await lab.item({ stagePlans: { build: plan } }, {}, async (item) => {
       await item.result();
@@ -891,7 +891,7 @@ describe("WorkItemWorkflow", () => {
   });
 
   // Why: what arrives in one run of the workflow must hold in the next: the count, the commands and a migration.
-  test("continue-as-new carries the state, the command keys and a pending migration", async () => {
+  it("continue-as-new carries the state, the command keys and a pending migration", async () => {
     const stagePlans = { build: stage(task("t1", "held")), check: stage(task("t2")) };
 
     const own = await Lab.open();
@@ -924,7 +924,7 @@ describe("WorkItemWorkflow", () => {
   });
 
   // Why: a migration without a plan cannot be checked, so it must park the item rather than be lost.
-  test("a migration signal without a target parks the item at the next stage", async () => {
+  it("a migration signal without a target parks the item at the next stage", async () => {
     await lab.item({ stagePlans: { build: stage(task("t1", "held")), check: stage(task("t2")) } }, {}, async (item) => {
       await item.until("running", running(1));
       await item.signal("pipeline.migrationRequired.v1", {
@@ -941,7 +941,7 @@ describe("WorkItemWorkflow", () => {
   });
 
   // Why: work on a revoked runtime must stop, give back what it holds, and restart on another as its successor.
-  test("a revocation of the stage's runtime restarts its unfinished tasks on a new one", async () => {
+  it("a revocation of the stage's runtime restarts its unfinished tasks on a new one", async () => {
     let selections = 0;
     const resolve = async () => {
       selections += 1;
@@ -975,7 +975,7 @@ describe("WorkItemWorkflow", () => {
   });
 
   // Why: a pause must not let a revoked run's result count: it is fenced and ended at once, not after the resume.
-  test("a revocation while paused rejects the result of the revoked run", async () => {
+  it("a revocation while paused rejects the result of the revoked run", async () => {
     await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, ANOTHER_RUNTIME, async (item) => {
       await item.until("running", running(1));
       await item.command({ variant: "pause" });
@@ -991,7 +991,7 @@ describe("WorkItemWorkflow", () => {
   });
 
   // Why: a setup only a human can do is owed by the task. A replacement run must not finish the task without it.
-  test("a revocation keeps an open setup step owed by the replacement run", async () => {
+  it("a revocation keeps an open setup step owed by the replacement run", async () => {
     let asked = 0;
     const desk = async () => {
       asked += 1;
@@ -1016,7 +1016,7 @@ describe("WorkItemWorkflow", () => {
   });
 
   // Why: a person can finish the step just as a revocation withdraws it. They must not be asked to do it twice.
-  test("a setup step done while its waiter was withdrawn is not asked for again", async () => {
+  it("a setup step done while its waiter was withdrawn is not asked for again", async () => {
     const desk = async () => ({ stepId: "hs-done", state: "with_human" }) as const;
     const plan = stage({ ...task("t1"), humanSetup: SETUP });
     await lab.item(
@@ -1036,7 +1036,7 @@ describe("WorkItemWorkflow", () => {
   });
 
   // Why: the desk owes a withdrawn waiter no closure, so a wait started by its late request would never end.
-  test("a late request for a step withdrawn by a revocation starts no wait", async () => {
+  it("a late request for a step withdrawn by a revocation starts no wait", async () => {
     await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, ANOTHER_RUNTIME, async (item) => {
       const { runs } = await item.until("running", running(1));
       const request = { projectId: PROJECT, stepId: "hs-withdrawn", assignmentId: "t1" };
@@ -1055,40 +1055,48 @@ describe("WorkItemWorkflow", () => {
   });
 
   // Why: the desk can answer after the item let go of the task. Its step must be withdrawn, not left with a dead waiter.
-  for (const end of ["revocation", "cancel"] as const) {
-    test(`a setup step the desk opens after a ${end} is withdrawn`, async () => {
-      const own = await Lab.open();
-      onTestFinished(() => own.env.teardown());
-      const first = Promise.withResolvers<{ stepId: string; state: "with_human" }>();
-      let asked = 0;
-      const desk = () => {
-        asked += 1;
-        return asked === 1 ? first.promise : Promise.resolve({ refused: true, reason: "declined_by_owner" } as const);
-      };
-      const plan = stage({ ...task("t1", "held"), humanSetup: SETUP });
-      await own.item(
-        { stagePlans: { build: plan } },
-        { ...ANOTHER_RUNTIME, "humanDesk.requestStep.v1": desk },
-        async (item) => {
-          await item.until("asked", () => asked === 1);
-          if (end === "cancel") await item.command({ variant: "cancel" });
-          else await item.signal("pipeline.runtimeRevoked.v1", revocation);
-          await item.until("let go", ({ tasks }) => JSON.stringify(tasks).includes("cancelled"));
-          const stepId = `hs-late-${end}`;
-          first.resolve({ stepId, state: "with_human" });
-          if (end === "revocation") {
-            await item.until("restarted", (s) => asked === 2 && s.lastRefusal !== null && running(1)(s));
-            await item.finishRun("t1");
-          }
-          expect((await item.result()).item.tag).toBe(end === "cancel" ? "cancelled" : "closed");
-          await item.withdrawn(stepId);
-        },
-      );
+  describe("late setup replies", () => {
+    let own: Lab;
+    beforeEach(async () => {
+      own = await Lab.open();
     });
-  }
+    afterEach(async () => {
+      await own?.env.teardown();
+    });
+
+    for (const end of ["revocation", "cancel"] as const) {
+      it(`a setup step the desk opens after a ${end} is withdrawn`, async () => {
+        const first = Promise.withResolvers<{ stepId: string; state: "with_human" }>();
+        let asked = 0;
+        const desk = () => {
+          asked += 1;
+          return asked === 1 ? first.promise : Promise.resolve({ refused: true, reason: "declined_by_owner" } as const);
+        };
+        const plan = stage({ ...task("t1", "held"), humanSetup: SETUP });
+        await own.item(
+          { stagePlans: { build: plan } },
+          { ...ANOTHER_RUNTIME, "humanDesk.requestStep.v1": desk },
+          async (item) => {
+            await item.until("asked", () => asked === 1);
+            if (end === "cancel") await item.command({ variant: "cancel" });
+            else await item.signal("pipeline.runtimeRevoked.v1", revocation);
+            await item.until("let go", ({ tasks }) => JSON.stringify(tasks).includes("cancelled"));
+            const stepId = `hs-late-${end}`;
+            first.resolve({ stepId, state: "with_human" });
+            if (end === "revocation") {
+              await item.until("restarted", (s) => asked === 2 && s.lastRefusal !== null && running(1)(s));
+              await item.finishRun("t1");
+            }
+            expect((await item.result()).item.tag).toBe(end === "cancel" ? "cancelled" : "closed");
+            await item.withdrawn(stepId);
+          },
+        );
+      });
+    }
+  });
 
   // Why: a run can ask for a step of its own first. The setup then has to be asked for again, not dropped.
-  test("a setup step answered while the task waits for another is asked for again", async () => {
+  it("a setup step answered while the task waits for another is asked for again", async () => {
     const first = Promise.withResolvers<{ stepId: string; state: "with_human" }>();
     let asked = 0;
     const desk = () => {
@@ -1114,7 +1122,7 @@ describe("WorkItemWorkflow", () => {
   });
 
   // Why: with every runtime revoked the item must park without failing, and go on by itself once there is one.
-  test("an item without a usable runtime parks until there is one", async () => {
+  it("an item without a usable runtime parks until there is one", async () => {
     let tries = 0;
     const resolve = async () => {
       tries += 1;
@@ -1134,7 +1142,7 @@ describe("WorkItemWorkflow", () => {
   });
 
   // Why: no eligible runtime is a wait like a revoked one, and a revocation that turns out not to matter is no runtime.
-  test("a missing runtime and a revocation that changes nothing both lead to another selection", async () => {
+  it("a missing runtime and a revocation that changes nothing both lead to another selection", async () => {
     const answers = [resolved("rt-1"), { variant: "revocation_not_affecting", evidenceRef: "ev-1" } as const];
     const missing = { variant: "unavailable", reason: "no_eligible_runtime", evidenceRef: "ev-1" } as const;
     let promoted = false;
@@ -1158,7 +1166,7 @@ describe("WorkItemWorkflow", () => {
   });
 
   // Why: a migration must not wait for a stage to run on the old release, and no closed traversal exists to name yet.
-  test("a migration asked for before the first stage is checked before it", async () => {
+  it("a migration asked for before the first stage is checked before it", async () => {
     const stagePlans = { build: stage(task("t1", "held")) };
     const allowed: MigrationDisposition = {
       variant: "authorized",
@@ -1203,7 +1211,7 @@ describe("WorkItemWorkflow", () => {
     };
     const stagePlans = { build: stage(task("t1")) };
 
-    test("pending evidence is shown and asked for again, and the delivery names the pass", async () => {
+    it("pending evidence is shown and asked for again, and the delivery names the pass", async () => {
       const arrived = Promise.withResolvers<void>();
       const assess: Assess = async (input) => {
         if (asks++ === 0) return { variant: "pending", evidenceRef: "ev-ci" };
@@ -1225,7 +1233,7 @@ describe("WorkItemWorkflow", () => {
       });
     });
 
-    test("a finding without a way back ends the item with the finding's reason", async () => {
+    it("a finding without a way back ends the item with the finding's reason", async () => {
       const assess: Assess = async () => ({
         variant: "finding",
         findingId: "find-1",
@@ -1239,7 +1247,7 @@ describe("WorkItemWorkflow", () => {
       });
     });
 
-    test("an escalated assessment stops the item", async () => {
+    it("an escalated assessment stops the item", async () => {
       const assess: Assess = async () => ({ variant: "escalated", findingId: "find-1" });
       await lab.item({ stagePlans }, { "pipeline.assessStage.v1": assess }, async (item) => {
         const { item: end, lastEscalation } = await item.result();

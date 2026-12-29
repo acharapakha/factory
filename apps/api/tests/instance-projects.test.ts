@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -13,7 +13,7 @@ import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import { instanceProjects } from "../src/bindings/instance-projects.ts";
 import { projectReadiness } from "../src/bindings/readiness.ts";
 import { chatOf, principal } from "./fixtures/client-sessions.ts";
-import { privateRoot } from "./fixtures/folder.ts";
+import { closeFixtures, privateRoot } from "./fixtures/folder.ts";
 import { baseUrl, serveSdk } from "./fixtures/http.ts";
 
 // Asking for a project and listing projects, over HTTP. The database is a stand-in, the files are real.
@@ -156,331 +156,6 @@ async function setup(extra: NodeJS.ProcessEnv = {}) {
 const problem = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
 const row = (list: InstanceProjects, name: string) => list.projects.filter((project) => project.name === name);
 
-// Why: whoever may ask can bring the factory to a repository. The answer must also be true after a crash.
-test("the owner and their chat ask for a project, and nobody else can", async () => {
-  const { ask, as, files, folder } = await setup();
-  for (const who of ["program", "elsewhere", "stranger", "chat-of-stranger", "unverified"]) {
-    await expect(ask(who), who).rejects.toMatchObject({ problem: { code: "access_denied" } });
-    await expect(as(who).listInstanceProjects(), who).rejects.toMatchObject({ problem: { code: "access_denied" } });
-  }
-  await expect(ask("revoked")).rejects.toMatchObject({ problem: { code: "unauthenticated" } });
-  expect(files()).toStrictEqual([]);
-
-  const requestId = randomUUID();
-  const answer = await ask("owner", { requestId });
-  expect(files().length, "stored before the answer").toBe(1);
-  expect({ ...answer, since: "" }).toStrictEqual({ requestId, name: "docs", state: "checking", since: "" });
-  // The same ID from another login is another request, and the file says who asked.
-  await ask("chat", { requestId, name: "site" });
-  const stored = files().map((file) => JSON.parse(readFileSync(join(folder, file), "utf8")));
-  expect(stored.map(({ name, principalScopeId }) => [name, principalScopeId]).sort()).toStrictEqual([
-    ["docs", "holder"],
-    ["site", "chat-of-holder"],
-  ]);
-});
-
-// Retrying after a lost reply must not enqueue a second setup.
-test("the same request gives the same answer, also while the queue is closed, and other content is a conflict", async () => {
-  const { ask, files, publish, endLauncher } = await setup();
-  const requestId = randomUUID();
-  const answer = await ask("chat", { requestId });
-  expect(await ask("chat", { requestId })).toStrictEqual(answer);
-  expect(await ask("chat", { requestId, name: "docs" })).toStrictEqual(answer);
-  publish({ open: false, because: "maintenance", busy: false });
-  expect(await ask("chat", { requestId })).toStrictEqual(answer);
-  for (const change of [{ repository: "octo/site" }, { linearTeam: "Site" }, { name: "site" }])
-    await expect(ask("chat", { requestId, ...change })).rejects.toMatchObject({
-      problem: { code: "IDEMPOTENCY_CONFLICT" },
-    });
-  await endLauncher();
-  expect(await ask("chat", { requestId })).toStrictEqual(answer);
-  if (files().length !== 1) expect.unreachable();
-});
-
-// Why: a request can stand in line behind others. Whoever withdraws a login meanwhile must not find a project added.
-// Why: without the launcher's word a finished project can be running. "down" would send its owner after a fault.
-test("a finished request isn't called down while the launcher's word is missing", async () => {
-  const { ask, publish, unpublish, progress, endLauncher } = await setup();
-  const requestId = randomUUID();
-  await ask("chat", { requestId });
-  progress("docs", { state: "ready", projectId: second });
-  publish({ open: true }, { served: [first, second] });
-  if ((await ask("chat", { requestId })).state !== "ready") expect.unreachable();
-  unpublish();
-  await expect(ask("chat", { requestId })).rejects.toMatchObject({ problem: { code: "POLICY_STORE_UNAVAILABLE" } });
-  // How far an unfinished one has come is in its own file.
-  progress("docs", { state: "setting_up", projectId: second });
-  if ((await ask("chat", { requestId })).state !== "setting_up") expect.unreachable();
-  // What the launcher started can outlive it.
-  progress("docs", { state: "ready", projectId: second });
-  await endLauncher();
-  await expect(ask("chat", { requestId })).rejects.toMatchObject({ problem: { code: "POLICY_STORE_UNAVAILABLE" } });
-  publish({ open: true });
-  if ((await ask("chat", { requestId })).state !== "down") expect.unreachable();
-});
-
-// A login can end while the request waits for the queue.
-test("a login withdrawn after its request began asks for nothing and learns nothing", async () => {
-  const { ask, files } = await setup();
-  await expect(ask("leaving")).rejects.toMatchObject({ problem: { code: "unauthenticated" } });
-  expect(files()).toStrictEqual([]);
-  // A repeat would tell it how far the project has come.
-  const requestId = randomUUID();
-  await ask("chat", { requestId });
-  await expect(ask("leaving-chat", { requestId })).rejects.toMatchObject({ problem: { code: "unauthenticated" } });
-});
-
-// Neither a secret nor an invalid repository may reach the launcher.
-test("a secret or an unusable name stores nothing", async () => {
-  const { ask, files } = await setup();
-  for (const linearTeam of ["synthetic-secret", "protected-value", "token-chat"])
-    await expect(ask("chat", { linearTeam }), linearTeam).rejects.toMatchObject({ problem: { code: "quarantined" } });
-  await expect(ask("chat", { repository: "octo/123" })).rejects.toMatchObject({ problem: { code: "invalid_request" } });
-  if ((await ask("chat", { repository: "octo/123", name: "numbers" })).name !== "numbers") expect.unreachable();
-  if (files().length !== 1) expect.unreachable();
-});
-
-// Why: a request that nobody takes up must not look accepted.
-test("a closed queue says why and takes nothing", async () => {
-  const { ask, as, files, folder, publish, endLauncher } = await setup();
-  const closed = async (because: string) => {
-    const { acceptsProjects, closedBecause } = await as("chat").listInstanceProjects();
-    expect([acceptsProjects, closedBecause]).toStrictEqual([false, because]);
-    await expect(ask("owner"), because).rejects.toMatchObject({ problem: { code: "POLICY_STORE_UNAVAILABLE" } });
-  };
-  for (const because of ["maintenance", "restart_needed"]) {
-    publish({ open: false, because, busy: true });
-    await closed(because);
-  }
-  // A launcher that knows no additions takes none.
-  publish(undefined);
-  await closed("restart_needed");
-  publish({ open: true });
-  // An update or backup holds the queue before the launcher has said so. An unreadable hold counts too.
-  const hold = join(folder, "hold.json");
-  for (const text of [JSON.stringify({ kind: "update", since }), JSON.stringify({ kind: "backup", since }), "{"]) {
-    writeFileSync(hold, text, { mode: 0o600 });
-    await closed("maintenance");
-  }
-  rmSync(hold);
-  if ((await as("chat").listInstanceProjects()).acceptsProjects !== true) expect.unreachable();
-  await endLauncher();
-  await closed("launcher_gone");
-  expect(files()).toStrictEqual([]);
-});
-
-// Project discovery remains useful when the launcher is offline.
-test("without a folder for requests the list still works and says that nobody takes them", async () => {
-  const { as, ask } = await setup({ FACTORY_PROJECT_REQUESTS: undefined });
-  expect<unknown>(await as("owner").listInstanceProjects()).toStrictEqual({
-    acceptsProjects: false,
-    closedBecause: "launcher_gone",
-    projects: [{ name: "factory", projectId: first, state: "ready" }],
-  });
-  await expect(ask("owner")).rejects.toMatchObject({ problem: { code: "POLICY_STORE_UNAVAILABLE" } });
-});
-
-// Concurrent additions must respect the same queue limit.
-test("at most ten requests are unfinished, also when they come at once", async () => {
-  const { ask, files, progress } = await setup();
-  const all = await Promise.allSettled(Array.from({ length: 12 }, (_, i) => ask("chat", { name: `docs-${i}` })));
-  const taken = all.flatMap((result) => (result.status === "fulfilled" ? [result.value.name] : []));
-  if (taken.length !== 10) expect.unreachable();
-  for (const result of all)
-    if (result.status === "rejected") if (!problem("POLICY_STORE_UNAVAILABLE")(result.reason)) expect.unreachable();
-  if (files().length !== 10) expect.unreachable();
-  const [one, two] = taken;
-  if (!(one && two)) expect.unreachable();
-  progress(one, { projectId: second, state: "setting_up" });
-  await expect(ask("owner")).rejects.toMatchObject({ problem: { code: "POLICY_STORE_UNAVAILABLE" } });
-  progress(two, { projectId: second, state: "refused", problem: { step: "checking", code: "team_not_found" } });
-  await ask("owner");
-});
-
-// Why: a chat could take another one's request for its own, or repeat to its reader what it was never told.
-test("the list shows each caller their own requests and only the projects they can open", async () => {
-  const { ask, as, publish, progress } = await setup();
-  const mine = await ask("chat");
-  await ask("owner", { name: "site" });
-  progress("docs", { projectId: second, state: "checking", found });
-  const listed = await as("chat").listInstanceProjects();
-  expect<unknown>(listed).toStrictEqual({
-    acceptsProjects: true,
-    projects: [
-      { name: "factory", projectId: first, state: "ready" },
-      { name: "docs", requestId: mine.requestId, projectId: second, state: "checking", since, ...docs },
-    ],
-  });
-  const other = await as("second-chat").listInstanceProjects();
-  expect(other.projects).toStrictEqual(listed.projects.slice(0, 1));
-  // The chats act for the owner, who sees what they asked for. The ID still belongs to the one who sent it.
-  const owners = await as("owner").listInstanceProjects();
-  expect<unknown>(row(owners, "docs")).toStrictEqual([
-    { name: "docs", projectId: second, state: "checking", since, found, ...docs },
-  ]);
-  if (!row(owners, "site")[0]?.requestId) expect.unreachable();
-
-  // Once it is served, it is one entry. Others see the project and nothing of the request.
-  const served = [first, second];
-  progress("docs", { projectId: second, state: "starting", found });
-  publish({ open: true }, { served, ready: [first] });
-  expect<unknown>(row(await as("chat").listInstanceProjects(), "docs")).toStrictEqual([
-    { name: "docs", requestId: mine.requestId, projectId: second, state: "starting", since, ...docs },
-  ]);
-  expect<unknown>(row(await as("second-chat").listInstanceProjects(), "docs")).toStrictEqual([
-    { name: "docs", projectId: second, state: "starting" },
-  ]);
-  progress("docs", { projectId: second, state: "ready", found });
-  if (row(await as("chat").listInstanceProjects(), "docs")[0]?.state !== "down") expect.unreachable();
-  publish({ open: true }, { served });
-  if ((await ask("chat", { requestId: mine.requestId })).state !== "ready") expect.unreachable();
-  if (row(await as("chat").listInstanceProjects(), "docs")[0]?.state !== "ready") expect.unreachable();
-});
-
-// Why: a chat took a project that had just become ready for one that doesn't run, and gave up.
-test("a project that becomes ready while the list is read is not down", async () => {
-  const { ask, as, publish, progress } = await setup();
-  await ask("chat");
-  const served = [first, second];
-  progress("docs", { projectId: second, state: "starting", found });
-  publish({ open: true }, { served, ready: [first] });
-  publish({ open: true }, { served, file: ".next" });
-  progress("docs", { projectId: second, state: "ready", found }, ".next");
-  const state = async () => row(await as("chat").listInstanceProjects(), "docs")[0]?.state;
-  expect(await state()).toBe("starting");
-  expect(await state()).toBe("ready");
-});
-
-// Even a project name can disclose a private repository.
-test("a project the caller can't open isn't named", async () => {
-  const { ask, as, publish, progress } = await setup({ HIDDEN: second });
-  publish({ open: true }, { served: [first, second] });
-  expect(row(await as("owner").listInstanceProjects(), "docs")).toStrictEqual([]);
-  // Also when they asked for it themselves.
-  await ask("owner");
-  progress("docs", { projectId: second, state: "ready", found });
-  expect(row(await as("owner").listInstanceProjects(), "docs")).toStrictEqual([]);
-});
-
-// A conflict must not reveal a project outside the caller's grants.
-test("a refusal names the project in the way only to a login that can open it", async () => {
-  // The second project isn't served, as after it was archived. The login's own list decides, not the launcher's.
-  for (const [visible, subject] of [
-    [[first, second], "docs"],
-    [[first], undefined],
-  ] as const) {
-    const { ask, as, progress } = await setup({ VISIBLE: visible.join() });
-    await ask("chat", { name: "site" });
-    const refuse = async (problem: object) => {
-      progress("site", { projectId: randomUUID(), state: "refused", problem: { step: "checking", ...problem } });
-      return row(await as("chat").listInstanceProjects(), "site")[0]?.problem;
-    };
-    for (const code of ["repository_in_use", "team_in_use"]) {
-      const answer = await refuse({ code, subject: "docs", subjectId: second });
-      expect(answer).toStrictEqual({ step: "checking", code, ...(subject && { subject }) });
-      // Whose name it is isn't known, so nobody gets it.
-      expect(await refuse({ code, subject: "docs" })).toStrictEqual({ step: "checking", code });
-    }
-    const taken = { step: "checking", code: "name_in_use", subject: "site" };
-    expect(await refuse({ ...taken, subject: "docs", subjectId: second })).toStrictEqual(taken);
-    expect(await refuse({ code: "team_in_use", subject: "docs", subjectId: "no ID" })).toBe(undefined);
-  }
-});
-
-// Why: clients pass over what they don't know, so nothing would stop a private field on its way to them.
-test("a launcher's record with a field, a step or a reason of its own is not shown", async () => {
-  const { ask, as, progress } = await setup();
-  await ask("chat");
-  const shown = async (state: object) => {
-    progress("docs", { projectId: second, ...state });
-    const list = await as("owner").listInstanceProjects();
-    if (JSON.stringify(list).includes("private")) expect.unreachable();
-    return row(list, "docs")[0];
-  };
-  const refused = (problem: object) => shown({ state: "refused", problem: { step: "checking", ...problem } });
-  const match = { key: "DOC", name: "Docs" };
-  const matches = [match, { ...match, key: "DOC2" }];
-  expect((await shown({ state: "checking", found }))?.found).toStrictEqual(found);
-  expect((await refused({ code: "team_ambiguous", matches }))?.problem?.matches).toStrictEqual(matches);
-  const noted = { note: "private" };
-  for (const state of [
-    { state: "checking", found: { ...found, ...noted } },
-    { state: "checking", found: { ...found, team: { ...match, ...noted } } },
-  ])
-    if ((await shown(state))?.found !== undefined) expect.unreachable();
-  for (const problem of [
-    { code: "team_ambiguous", matches: matches.map((each) => ({ ...each, ...noted })) },
-    { code: "team_not_found", ...noted },
-    { code: "private" },
-    { code: "setup_failed", step: "private" },
-  ])
-    if ((await refused(problem))?.state !== "checking") expect.unreachable();
-
-  // Each reason and each step that the contract names is still passed on.
-  const contract = new URL("../../../packages/contracts/documents/openapi.instance.v1.json", import.meta.url);
-  const { ProjectRequestProblemCode_v1: codes, InstanceProjects_v1: list } = JSON.parse(readFileSync(contract, "utf8"))
-    .components.schemas;
-  const { step: steps } = list.properties.projects.items.properties.problem.properties;
-  for (const code of codes["x-extensible-enum"]) {
-    if (code === "database_unavailable") continue;
-    const more = code === "team_ambiguous" ? { matches } : code === "name_in_use" ? { subject: "docs" } : {};
-    if ((await refused({ code, ...more }))?.problem?.code !== code) expect.unreachable();
-  }
-  for (const step of steps["x-extensible-enum"])
-    if ((await refused({ code: "setup_failed", step }))?.problem?.step !== step) expect.unreachable();
-});
-
-// Why: clients refuse a whole list for one bad row, so one odd file would hide every project.
-test("the list stays readable when files and launcher disagree", async () => {
-  const { ask, as, publish, progress, folder } = await setup();
-  await ask("chat");
-  await ask("chat", { name: "site" });
-  for (const name of ["docs", "site"]) progress(name, { projectId: second, state: "setting_up" });
-  const withId = async () => {
-    const { projects } = await as("chat").listInstanceProjects();
-    return projects.filter(({ projectId }) => projectId === second).length;
-  };
-  expect(await withId(), "two requests name one project").toBe(1);
-  publish({ open: true }, { served: [first, second], ready: [first] });
-  expect(await withId(), "and it is served").toBe(1);
-
-  // Served already, while its request still says that it is checked. This chat didn't ask for it.
-  for (const name of ["docs", "site"]) progress(name, { projectId: second, state: "checking" });
-  const other = await as("second-chat").listInstanceProjects();
-  expect<unknown>(row(other, "docs")).toStrictEqual([{ name: "docs", projectId: second, state: "starting" }]);
-
-  chmodSync(folder, 0o755);
-  await expect(as("chat").listInstanceProjects()).rejects.toMatchObject({
-    problem: { code: "POLICY_STORE_UNAVAILABLE" },
-  });
-});
-
-// Only verified launcher data can explain a refusal.
-test("a refusal gives its reason, and a file that can't be read gives nothing away", async () => {
-  const { ask, as, folder, files, progress, publish } = await setup();
-  await ask("chat");
-  const refusal = { step: "checking", code: "team_in_use", subject: "factory" };
-  progress("docs", { projectId: second, state: "refused", problem: { ...refusal, subjectId: first } });
-  const [refused] = row(await as("chat").listInstanceProjects(), "docs");
-  expect([refused?.state, refused?.problem, refused?.projectId]).toStrictEqual(["refused", refusal, undefined]);
-  // Shortly before the launcher says that it starts, the project is served: the earlier wait is over.
-  const waits = { step: "access", code: "database_unavailable" };
-  progress("docs", { projectId: second, state: "setting_up", problem: waits });
-  expect(row(await as("chat").listInstanceProjects(), "docs")[0]?.problem).toStrictEqual(waits);
-  publish({ open: true }, { served: [first, second], ready: [first] });
-  const [starting] = row(await as("chat").listInstanceProjects(), "docs");
-  expect([starting?.state, starting?.problem, starting?.linearTeam]).toStrictEqual(["starting", undefined, "Docs"]);
-  publish({ open: true });
-  progress("docs", `{"path":"${folder}"`);
-  const text = JSON.stringify(await as("chat").listInstanceProjects());
-  if (!(!text.includes(folder) && !text.includes("chat-of-holder") && !text.includes("holder"))) expect.unreachable();
-  if (row(JSON.parse(text), "docs")[0]?.state !== "checking") expect.unreachable();
-  const [file] = files();
-  if (!file) expect.unreachable();
-  chmodSync(join(folder, file), 0o644);
-  expect(row(await as("chat").listInstanceProjects(), "docs")).toStrictEqual([]);
-});
-
 /** A change as the API keeps it. Only a database can take one in over HTTP, so that is proved with PostgreSQL. */
 function changes(folder: string) {
   let number = 0;
@@ -499,113 +174,444 @@ function changes(folder: string) {
   };
 }
 
-// Why: the receipt says only that the change was taken in, so the list is the one place that tells how it ended.
-test("the list follows a change, also while its setup closes the project", async () => {
-  const { as, ask, progress, publish, folder } = await setup({ VISIBLE: first });
-  const change = changes(folder);
-  await ask("chat");
-  progress("docs", { projectId: second, state: "ready", found });
-  publish({ open: true }, { served: [first, second], ready: [first] });
-  const listed = async (who = "owner") => row(await as(who).listInstanceProjects(), "docs");
-  const base = { name: "docs", projectId: second };
-  expect(await listed()).toStrictEqual([]);
-  for (const [state, shown] of [
-    [undefined, { state: "checking" }],
-    [{ state: "setting_up" }, { state: "setting_up", since }],
-    // Why it goes back is told once it is over.
-    [
-      { state: "setting_up", restoring: true, problem: { step: "repository_copy", code: "setup_failed" } },
-      { state: "setting_up", since },
-    ],
-    [{ state: "starting" }, { state: "starting", since }],
-  ] as const) {
-    const { requestId, done } = change(state);
-    expect<unknown>(await listed()).toStrictEqual([{ ...base, requestId, changeOf: second, ...shown }]);
-    expect(await listed("chat")).toStrictEqual([]);
-    done();
-  }
-});
+describe("instance projects", () => {
+  afterEach(() => closeFixtures());
+  // Why: whoever may ask can bring the factory to a repository. The answer must also be true after a crash.
+  it("the owner and their chat ask for a project, and nobody else can", async () => {
+    const { ask, as, files, folder } = await setup();
+    for (const who of ["program", "elsewhere", "stranger", "chat-of-stranger", "unverified"]) {
+      await expect(ask(who), who).rejects.toMatchObject({ problem: { code: "access_denied" } });
+      await expect(as(who).listInstanceProjects(), who).rejects.toMatchObject({ problem: { code: "access_denied" } });
+    }
+    await expect(ask("revoked")).rejects.toMatchObject({ problem: { code: "unauthenticated" } });
+    expect(files()).toStrictEqual([]);
 
-// Why: one row that breaks the contract hides every project. And what the owner does isn't the chat's own request.
-test("a chat doesn't take the owner's change of the project it added for its own addition", async () => {
-  const { as, ask, progress, publish, folder } = await setup();
-  const { requestId } = await ask("chat");
-  const taken = { step: "checking", code: "name_in_use", subject: "docs" };
-  progress("docs", { projectId: second, state: "down", problem: taken });
-  publish({ open: true }, { served: [first, second], ready: [first] });
-  const listed = async () => row(await as("chat").listInstanceProjects(), "docs");
-  expect((await listed())[0]?.problem).toStrictEqual(taken);
-  const { done } = changes(folder)({ state: "setting_up" });
-  expect<unknown>(await listed()).toStrictEqual([
-    { name: "docs", projectId: second, changeOf: second, state: "setting_up" },
-  ]);
-  done();
-  if ((await listed())[0]?.requestId !== requestId) expect.unreachable();
-});
+    const requestId = randomUUID();
+    const answer = await ask("owner", { requestId });
+    expect(files().length, "stored before the answer").toBe(1);
+    expect({ ...answer, since: "" }).toStrictEqual({ requestId, name: "docs", state: "checking", since: "" });
+    // The same ID from another login is another request, and the file says who asked.
+    await ask("chat", { requestId, name: "site" });
+    const stored = files().map((file) => JSON.parse(readFileSync(join(folder, file), "utf8")));
+    expect(stored.map(({ name, principalScopeId }) => [name, principalScopeId]).sort()).toStrictEqual([
+      ["docs", "holder"],
+      ["site", "chat-of-holder"],
+    ]);
+  });
 
-// A failed change must not replace the identity of the last successful one.
-test("a finished change leaves its ID on the project, and a refused one is a row of its own", async () => {
-  const { as, publish, folder } = await setup();
-  const change = changes(folder);
-  publish({ open: true }, { served: [first, second] });
-  const listed = async (who = "owner") => row(await as(who).listInstanceProjects(), "docs");
-  change({ state: "ready" });
-  const { requestId } = change({ state: "ready" });
-  const problem = { step: "checking", code: "ticket_open", ticket: "DOC-12" };
-  const refused = change({ state: "refused", problem });
-  expect<unknown>(await listed()).toStrictEqual([
-    { name: "docs", projectId: second, requestId, state: "ready", since },
-    { name: "docs", requestId: refused.requestId, changeOf: second, state: "refused", since, problem },
-  ]);
-  publish({ open: true }, { served: [first, second], ready: [first] });
-  if ((await listed())[0]?.state !== "down") expect.unreachable();
-  // A chat asks for no change. It sees the project and nothing of what the owner asked for.
-  expect<unknown>(await listed("chat")).toStrictEqual([{ name: "docs", projectId: second, state: "down" }]);
-});
+  // Retrying after a lost reply must not enqueue a second setup.
+  it("the same request gives the same answer, also while the queue is closed, and other content is a conflict", async () => {
+    const { ask, files, publish, endLauncher } = await setup();
+    const requestId = randomUUID();
+    const answer = await ask("chat", { requestId });
+    expect(await ask("chat", { requestId })).toStrictEqual(answer);
+    expect(await ask("chat", { requestId, name: "docs" })).toStrictEqual(answer);
+    publish({ open: false, because: "maintenance", busy: false });
+    expect(await ask("chat", { requestId })).toStrictEqual(answer);
+    for (const change of [{ repository: "octo/site" }, { linearTeam: "Site" }, { name: "site" }])
+      await expect(ask("chat", { requestId, ...change })).rejects.toMatchObject({
+        problem: { code: "IDEMPOTENCY_CONFLICT" },
+      });
+    await endLauncher();
+    expect(await ask("chat", { requestId })).toStrictEqual(answer);
+    if (files().length !== 1) expect.unreachable();
+  });
 
-// Why: a refusal that differs would tell a chat which projects exist.
-test("a chat that asks for a change learns nothing about the project it names", async () => {
-  const { as, publish, files } = await setup({ VISIBLE: first });
-  publish({ open: true }, { served: [first, second] });
-  const refusal = async (projectId: string) => {
-    const commandId = randomUUID();
-    if (!validateCommandId(commandId)) throw new Error();
-    const command = {
-      commandId,
-      schemaId: "urn:factory:projects:ChangeProjectCommand:1",
-      expectedRevision: "1",
-      payload: { effort: "low" },
-    } as const;
-    const error: unknown = await as("chat", projectId)
-      .changeProject(command)
-      .catch((reason) => reason);
-    if (!(error instanceof ApiError)) expect.unreachable();
-    return {
-      ...error.problem,
-      traceId: undefined,
-      instance: undefined,
-      requestId: undefined,
-      correlationId: undefined,
+  // Why: a request can stand in line behind others. Whoever withdraws a login meanwhile must not find a project added.
+  // Why: without the launcher's word a finished project can be running. "down" would send its owner after a fault.
+  it("a finished request isn't called down while the launcher's word is missing", async () => {
+    const { ask, publish, unpublish, progress, endLauncher } = await setup();
+    const requestId = randomUUID();
+    await ask("chat", { requestId });
+    progress("docs", { state: "ready", projectId: second });
+    publish({ open: true }, { served: [first, second] });
+    if ((await ask("chat", { requestId })).state !== "ready") expect.unreachable();
+    unpublish();
+    await expect(ask("chat", { requestId })).rejects.toMatchObject({ problem: { code: "POLICY_STORE_UNAVAILABLE" } });
+    // How far an unfinished one has come is in its own file.
+    progress("docs", { state: "setting_up", projectId: second });
+    if ((await ask("chat", { requestId })).state !== "setting_up") expect.unreachable();
+    // What the launcher started can outlive it.
+    progress("docs", { state: "ready", projectId: second });
+    await endLauncher();
+    await expect(ask("chat", { requestId })).rejects.toMatchObject({ problem: { code: "POLICY_STORE_UNAVAILABLE" } });
+    publish({ open: true });
+    if ((await ask("chat", { requestId })).state !== "down") expect.unreachable();
+  });
+
+  // A login can end while the request waits for the queue.
+  it("a login withdrawn after its request began asks for nothing and learns nothing", async () => {
+    const { ask, files } = await setup();
+    await expect(ask("leaving")).rejects.toMatchObject({ problem: { code: "unauthenticated" } });
+    expect(files()).toStrictEqual([]);
+    // A repeat would tell it how far the project has come.
+    const requestId = randomUUID();
+    await ask("chat", { requestId });
+    await expect(ask("leaving-chat", { requestId })).rejects.toMatchObject({ problem: { code: "unauthenticated" } });
+  });
+
+  // Neither a secret nor an invalid repository may reach the launcher.
+  it("a secret or an unusable name stores nothing", async () => {
+    const { ask, files } = await setup();
+    for (const linearTeam of ["synthetic-secret", "protected-value", "token-chat"])
+      await expect(ask("chat", { linearTeam }), linearTeam).rejects.toMatchObject({ problem: { code: "quarantined" } });
+    await expect(ask("chat", { repository: "octo/123" })).rejects.toMatchObject({
+      problem: { code: "invalid_request" },
+    });
+    if ((await ask("chat", { repository: "octo/123", name: "numbers" })).name !== "numbers") expect.unreachable();
+    if (files().length !== 1) expect.unreachable();
+  });
+
+  // Why: a request that nobody takes up must not look accepted.
+  it("a closed queue says why and takes nothing", async () => {
+    const { ask, as, files, folder, publish, endLauncher } = await setup();
+    const closed = async (because: string) => {
+      const { acceptsProjects, closedBecause } = await as("chat").listInstanceProjects();
+      expect([acceptsProjects, closedBecause]).toStrictEqual([false, because]);
+      await expect(ask("owner"), because).rejects.toMatchObject({ problem: { code: "POLICY_STORE_UNAVAILABLE" } });
     };
-  };
-  const open = await refusal(first);
-  if (open.code !== "access_denied") expect.unreachable();
-  // One that this chat can't open, and one that doesn't exist.
-  expect(await refusal(second)).toStrictEqual(open);
-  expect(await refusal(randomUUID())).toStrictEqual(open);
-  expect(files()).toStrictEqual([]);
-});
+    for (const because of ["maintenance", "restart_needed"]) {
+      publish({ open: false, because, busy: true });
+      await closed(because);
+    }
+    // A launcher that knows no additions takes none.
+    publish(undefined);
+    await closed("restart_needed");
+    publish({ open: true });
+    // An update or backup holds the queue before the launcher has said so. An unreadable hold counts too.
+    const hold = join(folder, "hold.json");
+    for (const text of [JSON.stringify({ kind: "update", since }), JSON.stringify({ kind: "backup", since }), "{"]) {
+      writeFileSync(hold, text, { mode: 0o600 });
+      await closed("maintenance");
+    }
+    rmSync(hold);
+    if ((await as("chat").listInstanceProjects()).acceptsProjects !== true) expect.unreachable();
+    await endLauncher();
+    await closed("launcher_gone");
+    expect(files()).toStrictEqual([]);
+  });
 
-// Why: a ticket's key tells what somebody works on. Whoever lost the project must not learn it from an old request.
-test("a login that can't open the project learns no ticket", async () => {
-  const { as, folder } = await setup({ VISIBLE: first });
-  const change = changes(folder);
-  const problem = { step: "checking", code: "ticket_open", ticket: "DOC-12" };
-  const { requestId } = change({ state: "refused", problem });
-  change({ state: "refused", problem }, { by: "somebody" });
-  const refused = { name: "docs", requestId, state: "refused", since } as const;
-  expect<unknown>(row(await as("owner").listInstanceProjects(), "docs")).toStrictEqual([
-    // The project's ID is the one that this login sent itself.
-    { ...refused, changeOf: second, problem: { step: "checking", code: "ticket_open" } },
-  ]);
+  // Project discovery remains useful when the launcher is offline.
+  it("without a folder for requests the list still works and says that nobody takes them", async () => {
+    const { as, ask } = await setup({ FACTORY_PROJECT_REQUESTS: undefined });
+    expect<unknown>(await as("owner").listInstanceProjects()).toStrictEqual({
+      acceptsProjects: false,
+      closedBecause: "launcher_gone",
+      projects: [{ name: "factory", projectId: first, state: "ready" }],
+    });
+    await expect(ask("owner")).rejects.toMatchObject({ problem: { code: "POLICY_STORE_UNAVAILABLE" } });
+  });
+
+  // Concurrent additions must respect the same queue limit.
+  it("at most ten requests are unfinished, also when they come at once", async () => {
+    const { ask, files, progress } = await setup();
+    const all = await Promise.allSettled(Array.from({ length: 12 }, (_, i) => ask("chat", { name: `docs-${i}` })));
+    const taken = all.flatMap((result) => (result.status === "fulfilled" ? [result.value.name] : []));
+    if (taken.length !== 10) expect.unreachable();
+    for (const result of all)
+      if (result.status === "rejected") if (!problem("POLICY_STORE_UNAVAILABLE")(result.reason)) expect.unreachable();
+    if (files().length !== 10) expect.unreachable();
+    const [one, two] = taken;
+    if (!(one && two)) expect.unreachable();
+    progress(one, { projectId: second, state: "setting_up" });
+    await expect(ask("owner")).rejects.toMatchObject({ problem: { code: "POLICY_STORE_UNAVAILABLE" } });
+    progress(two, { projectId: second, state: "refused", problem: { step: "checking", code: "team_not_found" } });
+    await ask("owner");
+  });
+
+  // Why: a chat could take another one's request for its own, or repeat to its reader what it was never told.
+  it("the list shows each caller their own requests and only the projects they can open", async () => {
+    const { ask, as, publish, progress } = await setup();
+    const mine = await ask("chat");
+    await ask("owner", { name: "site" });
+    progress("docs", { projectId: second, state: "checking", found });
+    const listed = await as("chat").listInstanceProjects();
+    expect<unknown>(listed).toStrictEqual({
+      acceptsProjects: true,
+      projects: [
+        { name: "factory", projectId: first, state: "ready" },
+        { name: "docs", requestId: mine.requestId, projectId: second, state: "checking", since, ...docs },
+      ],
+    });
+    const other = await as("second-chat").listInstanceProjects();
+    expect(other.projects).toStrictEqual(listed.projects.slice(0, 1));
+    // The chats act for the owner, who sees what they asked for. The ID still belongs to the one who sent it.
+    const owners = await as("owner").listInstanceProjects();
+    expect<unknown>(row(owners, "docs")).toStrictEqual([
+      { name: "docs", projectId: second, state: "checking", since, found, ...docs },
+    ]);
+    if (!row(owners, "site")[0]?.requestId) expect.unreachable();
+
+    // Once it is served, it is one entry. Others see the project and nothing of the request.
+    const served = [first, second];
+    progress("docs", { projectId: second, state: "starting", found });
+    publish({ open: true }, { served, ready: [first] });
+    expect<unknown>(row(await as("chat").listInstanceProjects(), "docs")).toStrictEqual([
+      { name: "docs", requestId: mine.requestId, projectId: second, state: "starting", since, ...docs },
+    ]);
+    expect<unknown>(row(await as("second-chat").listInstanceProjects(), "docs")).toStrictEqual([
+      { name: "docs", projectId: second, state: "starting" },
+    ]);
+    progress("docs", { projectId: second, state: "ready", found });
+    if (row(await as("chat").listInstanceProjects(), "docs")[0]?.state !== "down") expect.unreachable();
+    publish({ open: true }, { served });
+    if ((await ask("chat", { requestId: mine.requestId })).state !== "ready") expect.unreachable();
+    if (row(await as("chat").listInstanceProjects(), "docs")[0]?.state !== "ready") expect.unreachable();
+  });
+
+  // Why: a chat took a project that had just become ready for one that doesn't run, and gave up.
+  it("a project that becomes ready while the list is read is not down", async () => {
+    const { ask, as, publish, progress } = await setup();
+    await ask("chat");
+    const served = [first, second];
+    progress("docs", { projectId: second, state: "starting", found });
+    publish({ open: true }, { served, ready: [first] });
+    publish({ open: true }, { served, file: ".next" });
+    progress("docs", { projectId: second, state: "ready", found }, ".next");
+    const state = async () => row(await as("chat").listInstanceProjects(), "docs")[0]?.state;
+    expect(await state()).toBe("starting");
+    expect(await state()).toBe("ready");
+  });
+
+  // Even a project name can disclose a private repository.
+  it("a project the caller can't open isn't named", async () => {
+    const { ask, as, publish, progress } = await setup({ HIDDEN: second });
+    publish({ open: true }, { served: [first, second] });
+    expect(row(await as("owner").listInstanceProjects(), "docs")).toStrictEqual([]);
+    // Also when they asked for it themselves.
+    await ask("owner");
+    progress("docs", { projectId: second, state: "ready", found });
+    expect(row(await as("owner").listInstanceProjects(), "docs")).toStrictEqual([]);
+  });
+
+  // A conflict must not reveal a project outside the caller's grants.
+  it("a refusal names the project in the way only to a login that can open it", async () => {
+    // The second project isn't served, as after it was archived. The login's own list decides, not the launcher's.
+    for (const [visible, subject] of [
+      [[first, second], "docs"],
+      [[first], undefined],
+    ] as const) {
+      const { ask, as, progress } = await setup({ VISIBLE: visible.join() });
+      await ask("chat", { name: "site" });
+      const refuse = async (problem: object) => {
+        progress("site", { projectId: randomUUID(), state: "refused", problem: { step: "checking", ...problem } });
+        return row(await as("chat").listInstanceProjects(), "site")[0]?.problem;
+      };
+      for (const code of ["repository_in_use", "team_in_use"]) {
+        const answer = await refuse({ code, subject: "docs", subjectId: second });
+        expect(answer).toStrictEqual({ step: "checking", code, ...(subject && { subject }) });
+        // Whose name it is isn't known, so nobody gets it.
+        expect(await refuse({ code, subject: "docs" })).toStrictEqual({ step: "checking", code });
+      }
+      const taken = { step: "checking", code: "name_in_use", subject: "site" };
+      expect(await refuse({ ...taken, subject: "docs", subjectId: second })).toStrictEqual(taken);
+      expect(await refuse({ code: "team_in_use", subject: "docs", subjectId: "no ID" })).toBe(undefined);
+    }
+  });
+
+  // Why: clients pass over what they don't know, so nothing would stop a private field on its way to them.
+  it("a launcher's record with a field, a step or a reason of its own is not shown", async () => {
+    const { ask, as, progress } = await setup();
+    await ask("chat");
+    const shown = async (state: object) => {
+      progress("docs", { projectId: second, ...state });
+      const list = await as("owner").listInstanceProjects();
+      if (JSON.stringify(list).includes("private")) expect.unreachable();
+      return row(list, "docs")[0];
+    };
+    const refused = (problem: object) => shown({ state: "refused", problem: { step: "checking", ...problem } });
+    const match = { key: "DOC", name: "Docs" };
+    const matches = [match, { ...match, key: "DOC2" }];
+    expect((await shown({ state: "checking", found }))?.found).toStrictEqual(found);
+    expect((await refused({ code: "team_ambiguous", matches }))?.problem?.matches).toStrictEqual(matches);
+    const noted = { note: "private" };
+    for (const state of [
+      { state: "checking", found: { ...found, ...noted } },
+      { state: "checking", found: { ...found, team: { ...match, ...noted } } },
+    ])
+      if ((await shown(state))?.found !== undefined) expect.unreachable();
+    for (const problem of [
+      { code: "team_ambiguous", matches: matches.map((each) => ({ ...each, ...noted })) },
+      { code: "team_not_found", ...noted },
+      { code: "private" },
+      { code: "setup_failed", step: "private" },
+    ])
+      if ((await refused(problem))?.state !== "checking") expect.unreachable();
+
+    // Each reason and each step that the contract names is still passed on.
+    const contract = new URL("../../../packages/contracts/documents/openapi.instance.v1.json", import.meta.url);
+    const { ProjectRequestProblemCode_v1: codes, InstanceProjects_v1: list } = JSON.parse(
+      readFileSync(contract, "utf8"),
+    ).components.schemas;
+    const { step: steps } = list.properties.projects.items.properties.problem.properties;
+    for (const code of codes["x-extensible-enum"]) {
+      if (code === "database_unavailable") continue;
+      const more = code === "team_ambiguous" ? { matches } : code === "name_in_use" ? { subject: "docs" } : {};
+      if ((await refused({ code, ...more }))?.problem?.code !== code) expect.unreachable();
+    }
+    for (const step of steps["x-extensible-enum"])
+      if ((await refused({ code: "setup_failed", step }))?.problem?.step !== step) expect.unreachable();
+  });
+
+  // Why: clients refuse a whole list for one bad row, so one odd file would hide every project.
+  it("the list stays readable when files and launcher disagree", async () => {
+    const { ask, as, publish, progress, folder } = await setup();
+    await ask("chat");
+    await ask("chat", { name: "site" });
+    for (const name of ["docs", "site"]) progress(name, { projectId: second, state: "setting_up" });
+    const withId = async () => {
+      const { projects } = await as("chat").listInstanceProjects();
+      return projects.filter(({ projectId }) => projectId === second).length;
+    };
+    expect(await withId(), "two requests name one project").toBe(1);
+    publish({ open: true }, { served: [first, second], ready: [first] });
+    expect(await withId(), "and it is served").toBe(1);
+
+    // Served already, while its request still says that it is checked. This chat didn't ask for it.
+    for (const name of ["docs", "site"]) progress(name, { projectId: second, state: "checking" });
+    const other = await as("second-chat").listInstanceProjects();
+    expect<unknown>(row(other, "docs")).toStrictEqual([{ name: "docs", projectId: second, state: "starting" }]);
+
+    chmodSync(folder, 0o755);
+    await expect(as("chat").listInstanceProjects()).rejects.toMatchObject({
+      problem: { code: "POLICY_STORE_UNAVAILABLE" },
+    });
+  });
+
+  // Only verified launcher data can explain a refusal.
+  it("a refusal gives its reason, and a file that can't be read gives nothing away", async () => {
+    const { ask, as, folder, files, progress, publish } = await setup();
+    await ask("chat");
+    const refusal = { step: "checking", code: "team_in_use", subject: "factory" };
+    progress("docs", { projectId: second, state: "refused", problem: { ...refusal, subjectId: first } });
+    const [refused] = row(await as("chat").listInstanceProjects(), "docs");
+    expect([refused?.state, refused?.problem, refused?.projectId]).toStrictEqual(["refused", refusal, undefined]);
+    // Shortly before the launcher says that it starts, the project is served: the earlier wait is over.
+    const waits = { step: "access", code: "database_unavailable" };
+    progress("docs", { projectId: second, state: "setting_up", problem: waits });
+    expect(row(await as("chat").listInstanceProjects(), "docs")[0]?.problem).toStrictEqual(waits);
+    publish({ open: true }, { served: [first, second], ready: [first] });
+    const [starting] = row(await as("chat").listInstanceProjects(), "docs");
+    expect([starting?.state, starting?.problem, starting?.linearTeam]).toStrictEqual(["starting", undefined, "Docs"]);
+    publish({ open: true });
+    progress("docs", `{"path":"${folder}"`);
+    const text = JSON.stringify(await as("chat").listInstanceProjects());
+    if (!(!text.includes(folder) && !text.includes("chat-of-holder") && !text.includes("holder"))) expect.unreachable();
+    if (row(JSON.parse(text), "docs")[0]?.state !== "checking") expect.unreachable();
+    const [file] = files();
+    if (!file) expect.unreachable();
+    chmodSync(join(folder, file), 0o644);
+    expect(row(await as("chat").listInstanceProjects(), "docs")).toStrictEqual([]);
+  });
+
+  // Why: the receipt says only that the change was taken in, so the list is the one place that tells how it ended.
+  it("the list follows a change, also while its setup closes the project", async () => {
+    const { as, ask, progress, publish, folder } = await setup({ VISIBLE: first });
+    const change = changes(folder);
+    await ask("chat");
+    progress("docs", { projectId: second, state: "ready", found });
+    publish({ open: true }, { served: [first, second], ready: [first] });
+    const listed = async (who = "owner") => row(await as(who).listInstanceProjects(), "docs");
+    const base = { name: "docs", projectId: second };
+    expect(await listed()).toStrictEqual([]);
+    for (const [state, shown] of [
+      [undefined, { state: "checking" }],
+      [{ state: "setting_up" }, { state: "setting_up", since }],
+      // Why it goes back is told once it is over.
+      [
+        { state: "setting_up", restoring: true, problem: { step: "repository_copy", code: "setup_failed" } },
+        { state: "setting_up", since },
+      ],
+      [{ state: "starting" }, { state: "starting", since }],
+    ] as const) {
+      const { requestId, done } = change(state);
+      expect<unknown>(await listed()).toStrictEqual([{ ...base, requestId, changeOf: second, ...shown }]);
+      expect(await listed("chat")).toStrictEqual([]);
+      done();
+    }
+  });
+
+  // Why: one row that breaks the contract hides every project. And what the owner does isn't the chat's own request.
+  it("a chat doesn't take the owner's change of the project it added for its own addition", async () => {
+    const { as, ask, progress, publish, folder } = await setup();
+    const { requestId } = await ask("chat");
+    const taken = { step: "checking", code: "name_in_use", subject: "docs" };
+    progress("docs", { projectId: second, state: "down", problem: taken });
+    publish({ open: true }, { served: [first, second], ready: [first] });
+    const listed = async () => row(await as("chat").listInstanceProjects(), "docs");
+    expect((await listed())[0]?.problem).toStrictEqual(taken);
+    const { done } = changes(folder)({ state: "setting_up" });
+    expect<unknown>(await listed()).toStrictEqual([
+      { name: "docs", projectId: second, changeOf: second, state: "setting_up" },
+    ]);
+    done();
+    if ((await listed())[0]?.requestId !== requestId) expect.unreachable();
+  });
+
+  // A failed change must not replace the identity of the last successful one.
+  it("a finished change leaves its ID on the project, and a refused one is a row of its own", async () => {
+    const { as, publish, folder } = await setup();
+    const change = changes(folder);
+    publish({ open: true }, { served: [first, second] });
+    const listed = async (who = "owner") => row(await as(who).listInstanceProjects(), "docs");
+    change({ state: "ready" });
+    const { requestId } = change({ state: "ready" });
+    const problem = { step: "checking", code: "ticket_open", ticket: "DOC-12" };
+    const refused = change({ state: "refused", problem });
+    expect<unknown>(await listed()).toStrictEqual([
+      { name: "docs", projectId: second, requestId, state: "ready", since },
+      { name: "docs", requestId: refused.requestId, changeOf: second, state: "refused", since, problem },
+    ]);
+    publish({ open: true }, { served: [first, second], ready: [first] });
+    if ((await listed())[0]?.state !== "down") expect.unreachable();
+    // A chat asks for no change. It sees the project and nothing of what the owner asked for.
+    expect<unknown>(await listed("chat")).toStrictEqual([{ name: "docs", projectId: second, state: "down" }]);
+  });
+
+  // Why: a refusal that differs would tell a chat which projects exist.
+  it("a chat that asks for a change learns nothing about the project it names", async () => {
+    const { as, publish, files } = await setup({ VISIBLE: first });
+    publish({ open: true }, { served: [first, second] });
+    const refusal = async (projectId: string) => {
+      const commandId = randomUUID();
+      if (!validateCommandId(commandId)) throw new Error();
+      const command = {
+        commandId,
+        schemaId: "urn:factory:projects:ChangeProjectCommand:1",
+        expectedRevision: "1",
+        payload: { effort: "low" },
+      } as const;
+      const error: unknown = await as("chat", projectId)
+        .changeProject(command)
+        .catch((reason) => reason);
+      if (!(error instanceof ApiError)) expect.unreachable();
+      return {
+        ...error.problem,
+        traceId: undefined,
+        instance: undefined,
+        requestId: undefined,
+        correlationId: undefined,
+      };
+    };
+    const open = await refusal(first);
+    if (open.code !== "access_denied") expect.unreachable();
+    // One that this chat can't open, and one that doesn't exist.
+    expect(await refusal(second)).toStrictEqual(open);
+    expect(await refusal(randomUUID())).toStrictEqual(open);
+    expect(files()).toStrictEqual([]);
+  });
+
+  // Why: a ticket's key tells what somebody works on. Whoever lost the project must not learn it from an old request.
+  it("a login that can't open the project learns no ticket", async () => {
+    const { as, folder } = await setup({ VISIBLE: first });
+    const change = changes(folder);
+    const problem = { step: "checking", code: "ticket_open", ticket: "DOC-12" };
+    const { requestId } = change({ state: "refused", problem });
+    change({ state: "refused", problem }, { by: "somebody" });
+    const refused = { name: "docs", requestId, state: "refused", since } as const;
+    expect<unknown>(row(await as("owner").listInstanceProjects(), "docs")).toStrictEqual([
+      // The project's ID is the one that this login sent itself.
+      { ...refused, changeOf: second, problem: { step: "checking", code: "ticket_open" } },
+    ]);
+  });
 });

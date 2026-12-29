@@ -1,6 +1,6 @@
 // What each answer of the owner to a finished change leads to.
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { codeHost } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
 import { approvalScope, Lab, scopeDigest, shippedType } from "./harness.ts";
@@ -25,7 +25,7 @@ describe("the owner's answer to a finished change", () => {
     // The desk refuses the third before it gets here. The work type holds without it.
     [["sent back", "sent back", "sent back"], "sent_back"],
   ] as const) {
-    test(`${answers.join(", then ")}: ${end} after ${answers.length} of the agent's runs`, async () => {
+    it(`${answers.join(", then ")}: ${end} after ${answers.length} of the agent's runs`, async () => {
       const { host, fakes: hosted } = codeHost(["green"]);
       const fakes: Fakes = {
         ...hosted,

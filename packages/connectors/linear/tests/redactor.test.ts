@@ -1,11 +1,11 @@
 // Black-box tests for request-scoped secret detection across encodings and rotations.
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { createSecretRedactor } from "@acharapakha/factory-connectors/linear";
 
 describe("SecretRedactor", () => {
   // Why: active client secrets and tokens must be detected in raw, encoded, Basic-auth, and binary forms.
-  test("detects raw, encoded, Basic-auth, and binary forms of active credentials", () => {
+  it("detects raw, encoded, Basic-auth, and binary forms of active credentials", () => {
     const redactor = createSecretRedactor();
     const clientId = "linear-client-id-123";
     const clientSecret = ["lin-secret-canary", "9a4e2b8c1d"].join("-");
@@ -34,7 +34,7 @@ describe("SecretRedactor", () => {
   });
 
   // Why: rotating credentials must keep both the current generation and any generation still in use by an active request.
-  test("keeps only current credentials and those still in use across rotation", () => {
+  it("keeps only current credentials and those still in use across rotation", () => {
     const redactor = createSecretRedactor();
     const sec1 = "lin-secret-gen-1-canary-aaaa";
     const sec2 = "lin-secret-gen-2-canary-bbbb";

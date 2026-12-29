@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, it } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -123,7 +123,7 @@ function createHost(
 
 describe("connector-github mirror headIncludesBase proof", () => {
   // Why: invalid mirrors, alternates, and symlinks inside the object store must fail closed to unknown before Git runs.
-  test("returns unknown for invalid mirrors without invoking Git", async () => {
+  it("returns unknown for invalid mirrors without invoking Git", async () => {
     const fixture = createRepoFixture("invalid-base", "sha1");
     let gitCalls = 0;
     const { factsFor } = createHost(fixture.baseSha, {
@@ -168,7 +168,7 @@ describe("connector-github mirror headIncludesBase proof", () => {
   });
 
   // Why: git errors, unexpected output, and timeouts during mirror ancestry verification must fail closed to unknown.
-  test("returns unknown on Git failures, unexpected output and timeouts", async () => {
+  it("returns unknown on Git failures, unexpected output and timeouts", async () => {
     const fixture = createRepoFixture("failures", "sha1");
 
     const initFailed = createHost(fixture.baseSha, {
@@ -225,7 +225,7 @@ describe("connector-github mirror headIncludesBase proof", () => {
   });
 
   // Why: if the remote base branch moves, disappears, or times out while the mirror check runs, headIncludesBase must be unknown and never true.
-  test("returns unknown when the remote base branch moves or fails re-verification during the check", async () => {
+  it("returns unknown when the remote base branch moves or fails re-verification during the check", async () => {
     const fixture = createRepoFixture("moved-base", "sha1");
 
     let movedCalls = 0;
@@ -255,7 +255,7 @@ describe("connector-github mirror headIncludesBase proof", () => {
   });
 
   // Why: the proof must not depend on which login reads GitHub, and a mirror must not open a repository off the list.
-  test("proves ancestry with a gh login, only for a repository on its list", async () => {
+  it("proves ancestry with a gh login, only for a repository on its list", async () => {
     const fixture = createRepoFixture("gh-login", "sha1");
     const requests: string[] = [];
     const url = "https://api.github.com/repos/acme/widget";

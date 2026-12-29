@@ -1,5 +1,5 @@
 import "@acharapakha/factory-testkit-processes";
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -8,7 +8,7 @@ import * as timers from "node:timers/promises";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 
 import { createRegistry, environmentBinding } from "../src/index.ts";
-import { api, runRegistry } from "./cli-fixture.ts";
+import { api, closeCliFixtures, runRegistry } from "./cli-fixture.ts";
 
 const fixture: Record<"gap" | "denial" | "replacement" | "overlap", object> = JSON.parse(
   readFileSync(new URL("../../../packages/contracts/fixtures/clients/watch.json", import.meta.url), "utf8"),
@@ -198,64 +198,68 @@ async function attach(scenario: Scenario) {
   }
 }
 
-test("attach reports a slow access check before tmux gives up", async () => {
-  const { code, output } = await attach("timeout");
-  expect(code, output).toBe(1);
-  expect(output).toMatch(/request_failed/);
-});
+describe("attach programs", () => {
+  afterEach(closeCliFixtures);
 
-for (const signal of signals) {
-  test(`attach closes cleanly on ${signal}`, async () => {
-    const { code, output } = await attach(signal);
-    expect(code, output).toBe(0);
-    expect(output).toMatch(/View closed/);
-    expect(output).not.toMatch(/Warning:|viewer_unavailable/);
-  });
-}
-
-test("attach shows a gap and the next turn, hides unfamiliar names and detaches with Ctrl-B d", async () => {
-  const { code, output } = await attach("detach");
-  expect(code, output).toBe(0);
-  expect(output).toMatch(/role=reviewer turn=1/);
-  expect(output).toMatch(/status=gap after=1 before=3/);
-  expect(output).toMatch(/tool=read_file status=finished call=1/);
-  expect(output).toMatch(/role=unknown turn=2/);
-  expect(output).toMatch(/Unknown tool/);
-  expect(output).toMatch(/View closed/);
-});
-
-test("attach refuses an unsupported terminal without showing activity", async () => {
-  const { code, reads, output } = await attach("unsupported");
-  expect(code, output).toBe(1);
-  expect(reads).toBe(0);
-  expect(output).toMatch(/viewer_unavailable/);
-});
-
-test("attach refuses a replacement between opening and the first display", async () => {
-  const { code, output, reads } = await attach("race");
-  expect(reads).toBeGreaterThanOrEqual(3);
-  expect(code, output).toBe(1);
-  expect(output).toMatch(/attempt_superseded/);
-  expect(output).not.toMatch(/read_file|provisioning/);
-});
-
-for (const [scenario, refusal] of [
-  ["revoke", "access_denied"],
-  ["replace", "attempt_superseded"],
-  ["death", "viewer_ended"],
-  ["lost", "viewer_ended"],
-] as const) {
-  test(`attach releases the terminal on ${scenario}`, async () => {
-    const { code, output, waited } = await attach(scenario);
+  it("attach reports a slow access check before tmux gives up", async () => {
+    const { code, output } = await attach("timeout");
     expect(code, output).toBe(1);
-    expect(output).toMatch(/read_file/);
-    expect(output).toContain(refusal);
-    if (scenario === "death") expect(waited).toBeLessThan(2_000);
-    expect(output).not.toMatch(/Unknown tool/);
+    expect(output).toMatch(/request_failed/);
   });
-}
 
-test("a signal ends the wait for a tmux that no longer answers", async () => {
-  const { waited } = await attach("stuck");
-  expect(waited).toBeLessThan(2_000);
+  for (const signal of signals) {
+    it(`attach closes cleanly on ${signal}`, async () => {
+      const { code, output } = await attach(signal);
+      expect(code, output).toBe(0);
+      expect(output).toMatch(/View closed/);
+      expect(output).not.toMatch(/Warning:|viewer_unavailable/);
+    });
+  }
+
+  it("attach shows a gap and the next turn, hides unfamiliar names and detaches with Ctrl-B d", async () => {
+    const { code, output } = await attach("detach");
+    expect(code, output).toBe(0);
+    expect(output).toMatch(/role=reviewer turn=1/);
+    expect(output).toMatch(/status=gap after=1 before=3/);
+    expect(output).toMatch(/tool=read_file status=finished call=1/);
+    expect(output).toMatch(/role=unknown turn=2/);
+    expect(output).toMatch(/Unknown tool/);
+    expect(output).toMatch(/View closed/);
+  });
+
+  it("attach refuses an unsupported terminal without showing activity", async () => {
+    const { code, reads, output } = await attach("unsupported");
+    expect(code, output).toBe(1);
+    expect(reads).toBe(0);
+    expect(output).toMatch(/viewer_unavailable/);
+  });
+
+  it("attach refuses a replacement between opening and the first display", async () => {
+    const { code, output, reads } = await attach("race");
+    expect(reads).toBeGreaterThanOrEqual(3);
+    expect(code, output).toBe(1);
+    expect(output).toMatch(/attempt_superseded/);
+    expect(output).not.toMatch(/read_file|provisioning/);
+  });
+
+  for (const [scenario, refusal] of [
+    ["revoke", "access_denied"],
+    ["replace", "attempt_superseded"],
+    ["death", "viewer_ended"],
+    ["lost", "viewer_ended"],
+  ] as const) {
+    it(`attach releases the terminal on ${scenario}`, async () => {
+      const { code, output, waited } = await attach(scenario);
+      expect(code, output).toBe(1);
+      expect(output).toMatch(/read_file/);
+      expect(output).toContain(refusal);
+      if (scenario === "death") expect(waited).toBeLessThan(2_000);
+      expect(output).not.toMatch(/Unknown tool/);
+    });
+  }
+
+  it("a signal ends the wait for a tmux that no longer answers", async () => {
+    const { waited } = await attach("stuck");
+    expect(waited).toBeLessThan(2_000);
+  });
 });

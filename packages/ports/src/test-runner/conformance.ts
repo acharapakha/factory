@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
@@ -44,7 +44,7 @@ export function testRunnerConformance(
   }
 
   describe(`test runner: ${label}`, () => {
-    test("the same named assertion fails on the base and passes on the committed fix", async () => {
+    it("the same named assertion fails on the base and passes on the committed fix", async () => {
       const { runner, base, commit } = await fixture();
       const text =
         source(call) +
@@ -80,7 +80,7 @@ writeFileSync("/home/sandbox/first-run", "", { flag: "wx" });
       });
     });
 
-    test("only a new file under a real tests folder with the sealed bytes may run", async () => {
+    it("only a new file under a real tests folder with the sealed bytes may run", async () => {
       const { runner, base } = await fixture();
       const file = sealed(source(call));
       for (const bad of ["/tests/x.test.mjs", "tests/../tests/x.test.mjs", "alias/tests/x.test.mjs"]) {
@@ -103,7 +103,7 @@ writeFileSync("/home/sandbox/first-run", "", { flag: "wx" });
       });
     });
 
-    test("a changed file, a changed runner or a different passing assertion cannot supply green", async () => {
+    it("a changed file, a changed runner or a different passing assertion cannot supply green", async () => {
       const { runner, base, commit } = await fixture();
       const text = source(`if (total([1, 2]) === 3) { ${call}; } else { ${call}; }`);
       const red = await runner.red(base, sealed(text));
@@ -120,7 +120,7 @@ writeFileSync("/home/sandbox/first-run", "", { flag: "wx" });
       });
     });
 
-    test("checkout conversion cannot hide a change to the committed blob", async () => {
+    it("checkout conversion cannot hide a change to the committed blob", async () => {
       const { runner, base, commit, repository } = await fixture();
       const text = source(call).replaceAll("\n", "\r\n");
       const red = await runner.red(base, sealed(text));
@@ -130,7 +130,7 @@ writeFileSync("/home/sandbox/first-run", "", { flag: "wx" });
       expect(await runner.green(red, head)).toStrictEqual({ kind: "refused", reason: "test_changed" });
     });
 
-    test("protected test bytes and names assembled at run time are withheld", async () => {
+    it("protected test bytes and names assembled at run time are withheld", async () => {
       const { runner, base } = await fixture();
       const file = source(call);
       for (const text of [
@@ -142,7 +142,7 @@ writeFileSync("/home/sandbox/first-run", "", { flag: "wx" });
       }
     });
 
-    test("skips, build errors and printed results cannot stand in for an assertion", async () => {
+    it("skips, build errors and printed results cannot stand in for an assertion", async () => {
       const { runner, base } = await fixture();
       for (const body of ["t.skip()", "const =", `console.log("not ok 1"); ${call}`, "throw Error()", ""]) {
         expect(await runner.red(base, sealed(source(body)))).toStrictEqual({ kind: "refused", reason: "inconclusive" });
@@ -153,7 +153,7 @@ writeFileSync("/home/sandbox/first-run", "", { flag: "wx" });
       });
     });
 
-    test("a tag object is not the base commit", async () => {
+    it("a tag object is not the base commit", async () => {
       const { runner, git } = await fixture();
       git("tag", "-a", "base", "-m", "Base");
       expect(await runner.red(git("rev-parse", "base"), sealed(source(call)))).toStrictEqual({
@@ -162,7 +162,7 @@ writeFileSync("/home/sandbox/first-run", "", { flag: "wx" });
       });
     });
 
-    test("green lists changes beside the sealed test even when only a helper fixes the result", async () => {
+    it("green lists changes beside the sealed test even when only a helper fixes the result", async () => {
       const { runner, repository, git } = await fixture();
       const put = (file: string, value: string) => writeFileSync(join(repository, file), value);
       const save = () => {
@@ -197,7 +197,7 @@ writeFileSync("/home/sandbox/first-run", "", { flag: "wx" });
       expect(await runner.green(red, save())).toStrictEqual({ kind: "refused", reason: "withheld" });
     });
 
-    test("the assertion must come from the sealed file even at a matching position", async () => {
+    it("the assertion must come from the sealed file even at a matching position", async () => {
       const { runner, repository, commit } = await fixture();
       const helper = "export function check(t) { t.assert.strictEqual(1, 3) }";
       writeFileSync(join(repository, "tests/helper.mjs"), helper);
@@ -206,7 +206,7 @@ writeFileSync("/home/sandbox/first-run", "", { flag: "wx" });
       expect(await runner.red(base, sealed(text))).toStrictEqual({ kind: "refused", reason: "inconclusive" });
     });
 
-    test("the reported position must point to strictEqual in the sealed bytes", async () => {
+    it("the reported position must point to strictEqual in the sealed bytes", async () => {
       const { runner, base } = await fixture();
       for (const lineOffset of [998, 0]) {
         const text =
@@ -218,13 +218,13 @@ writeFileSync("/home/sandbox/first-run", "", { flag: "wx" });
       }
     });
 
-    test("two tests with the same name cannot supply a single result", async () => {
+    it("two tests with the same name cannot supply a single result", async () => {
       const { runner, base } = await fixture();
       const text = source(call) + source(call).slice(header.length);
       expect(await runner.red(base, sealed(text))).toStrictEqual({ kind: "refused", reason: "inconclusive" });
     });
 
-    test("a hung test ends at the deadline", async () => {
+    it("a hung test ends at the deadline", async () => {
       const { runner, base } = await fixture(1000);
       expect(await runner.red(base, sealed(source("while (true) {}")))).toStrictEqual({
         kind: "refused",

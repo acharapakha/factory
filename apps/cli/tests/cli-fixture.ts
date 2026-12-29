@@ -1,10 +1,28 @@
-import { onTestFinished, spyOn } from "bun:test";
+import { spyOn } from "bun:test";
 import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { createRegistry, environmentBinding } from "../src/index.ts";
+
+const cleanups: (() => unknown)[] = [];
+
+export function registerCliCleanup(cleanup: () => unknown) {
+  cleanups.push(cleanup);
+}
+
+export async function closeCliFixtures() {
+  const errors: unknown[] = [];
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Fixture cleanup failed");
+}
 
 // A fixture sends plain strings. The SDK assigns identifier brands after reading the response.
 export type Wire<T> = T extends string
@@ -27,7 +45,7 @@ export function clock() {
 
 export async function factoryEnvironment(baseUrl: string) {
   const state = await mkdtemp(join(tmpdir(), "factory-cli-"));
-  onTestFinished(() => rm(state, { recursive: true, force: true }));
+  registerCliCleanup(() => rm(state, { recursive: true, force: true }));
   return { FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: state, FACTORY_TOKEN: "synthetic-alice" };
 }
 
@@ -142,12 +160,12 @@ export function api(handler: Handler) {
         { preconnect: fetch.preconnect },
       ),
     );
-    onTestFinished(() => {
+    registerCliCleanup(() => {
       network.mockRestore();
     });
   }
   routes.set(origin, handler);
-  onTestFinished(() => {
+  registerCliCleanup(() => {
     routes.delete(origin);
   });
   return origin;

@@ -1,6 +1,6 @@
 // A change whose target branch moved, from the first question to the end.
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { ApprovalScope, BaseJoinRequest, ReleaseRevoked } from "@acharapakha/factory-contracts";
 import { activityInfo, CompleteAsyncError, heartbeat } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/workflow";
@@ -45,7 +45,7 @@ describe("a target branch that moved", () => {
     ["often", "a sixth move at merge ships under a seventh approval", 7, [1, 2, 3, 4, 5, 6], true],
     ["uncertain", "a push that could land late rules out another join", 2, [1], false],
   ] as const) {
-    test(name, async () => {
+    it(name, async () => {
       const { host, fakes } = restless(0, "broker");
       const dispatch = fakes["effect.dispatch.v1"];
       const plan = fakes["gate.planShip.v1"];
@@ -122,7 +122,7 @@ describe("a target branch that moved", () => {
 
   // Why: the owner's yes was for a commit that no longer fits. The joined one is another, so only a new yes ships it,
   // and the gate must hear of the last approval, or an earlier no would be forgotten.
-  test("a change is joined with a target branch that moved, and ships after a new approval", async () => {
+  it("a change is joined with a target branch that moved, and ships after a new approval", async () => {
     const { host, fakes } = restless(1, "broker");
     await lab.item(given, fakes, async (item) => {
       await approve(item, "appr-1");
@@ -154,7 +154,7 @@ describe("a target branch that moved", () => {
     });
   });
 
-  test("a target branch that moved before the owner is asked costs no question", async () => {
+  it("a target branch that moved before the owner is asked costs no question", async () => {
     const { host, fakes } = restless(1, "gate");
     await lab.item(given, fakes, async (item) => {
       await approve(item, "appr-1.2");
@@ -166,7 +166,7 @@ describe("a target branch that moved", () => {
 
   // Why: a branch moves with every other merge, and that is no fault of this change. A low limit would lose approved work.
   // Each join needs a new approval, so the limit of approvals must not end the item either.
-  test("a change is joined and asked about as often as its target branch moves", async () => {
+  it("a change is joined and asked about as often as its target branch moves", async () => {
     const moves = 22;
     const { host, fakes } = restless(moves, "broker");
     await lab.item(given, fakes, async (item) => {
@@ -183,7 +183,7 @@ describe("a target branch that moved", () => {
   });
 
   // Why: all joins of a pass are in one history, and the server ends a run whose history is too long without a reason.
-  test("a target branch that never rests ends the item after 25 joins", async () => {
+  it("a target branch that never rests ends the item after 25 joins", async () => {
     const { host, fakes } = restless(Number.POSITIVE_INFINITY, "gate");
     await lab.item(given, fakes, async (item) => {
       await endsWith(item, "head_moved");
@@ -197,7 +197,7 @@ describe("a target branch that moved", () => {
     ["gate", 20],
     ["broker", 21],
   ] as const)
-    test(`a join found by the ${found} allows ${asked} approvals`, async () => {
+    it(`a join found by the ${found} allows ${asked} approvals`, async () => {
       const { fakes } = restless(1, found);
       await lab.item(given, fakes, async (item) => {
         if (found === "broker") await approve(item, "appr-1");
@@ -212,7 +212,7 @@ describe("a target branch that moved", () => {
 
   // Why: a revoked runtime starts the stage again. What the owner said before a join must not be forgotten there, and
   // the numbers must go on, or two joins would share one.
-  test("a runtime that is revoked after a join leaves neither the last approval nor the number behind", async () => {
+  it("a runtime that is revoked after a join leaves neither the last approval nor the number behind", async () => {
     const { host, fakes } = restless(2, "broker");
     await lab.item(given, { ...fakes, ...ANOTHER_RUNTIME }, async (item) => {
       await approve(item, "appr-1");
@@ -231,7 +231,7 @@ describe("a target branch that moved", () => {
 
   // Why: a pass that starts beside a join that isn't done plans the old commit and asks for another join. That one finds
   // nothing to do, because the first one was stored meanwhile, and the ticket would end.
-  test("a runtime that is revoked during a join waits for it, and the next pass ships what it made", async () => {
+  it("a runtime that is revoked during a join waits for it, and the next pass ships what it made", async () => {
     const working = Promise.withResolvers<void>();
     const { host, fakes } = restless(1, "gate", async () => {
       await working.promise;
@@ -254,7 +254,7 @@ describe("a target branch that moved", () => {
 
   // Why: a join of a large repository takes minutes, and giving it up only starts it again. The owner of a killed one
   // waits until somebody notices.
-  test("a join longer than its heartbeat limit goes on, and one whose worker died is taken over", async () => {
+  it("a join longer than its heartbeat limit goes on, and one whose worker died is taken over", async () => {
     async function ships(tries: number, takes: number) {
       let attempt = 0;
       const joined = Promise.withResolvers<void>();
@@ -288,7 +288,7 @@ describe("a target branch that moved", () => {
   });
 
   // Why: a join that failed by time can still be at work and store what it made. A new pass could then ship it unseen.
-  test("a join that fails after its runtime was revoked ends the ticket and plans nothing", async () => {
+  it("a join that fails after its runtime was revoked ends the ticket and plans nothing", async () => {
     const working = Promise.withResolvers<void>();
     const { host, fakes } = restless(1, "gate", async () => {
       await working.promise;
@@ -307,7 +307,7 @@ describe("a target branch that moved", () => {
 
   // Why: once something was pushed, another pass would send it again under another approval. A revoked runtime changes
   // nothing about what the owner approved, so the stage goes on to its end.
-  test("a runtime that is revoked while the merge waits for its checks changes nothing", async () => {
+  it("a runtime that is revoked while the merge waits for its checks changes nothing", async () => {
     const { host, fakes } = codeHost(["pending", "pending", "green"]);
     await lab.item(given, fakes, async (item) => {
       await approve(item, "appr-1");
@@ -322,7 +322,7 @@ describe("a target branch that moved", () => {
   });
 
   // Why: the old operation goes on under its runtime, but the join closes it. The next one must not start under that.
-  test("a runtime that is revoked before a pushed change is joined is selected again for the next push", async () => {
+  it("a runtime that is revoked before a pushed change is joined is selected again for the next push", async () => {
     const working = Promise.withResolvers<void>();
     const { host, fakes } = restless(0, "broker", async () => {
       await working.promise;
@@ -356,7 +356,7 @@ describe("a target branch that moved", () => {
     });
   });
 
-  test("a runtime that is revoked while a denied merge is looked into changes nothing", async () => {
+  it("a runtime that is revoked while a denied merge is looked into changes nothing", async () => {
     const looking = Promise.withResolvers<void>();
     const { host, fakes } = codeHost(["green"]);
     const { "effect.dispatch.v1": dispatch, "gate.assess.v1": assess } = fakes;
@@ -388,7 +388,7 @@ describe("a target branch that moved", () => {
   });
 
   // Why: the workflow doesn't know yet that this push left, so a revocation that took hold now would plan a second one.
-  test("a runtime that is revoked while the first push is on its way changes nothing", async () => {
+  it("a runtime that is revoked while the first push is on its way changes nothing", async () => {
     const pushing = Promise.withResolvers<void>();
     const { host, fakes } = codeHost(["green"]);
     const { "effect.dispatch.v1": dispatch } = fakes;
@@ -414,7 +414,7 @@ describe("a target branch that moved", () => {
   });
 
   // Why: the first push can wait too, while the code host can't be read. Nothing was sent, so the stage starts again.
-  test("a runtime that is revoked while the first push waits for the code host asks again", async () => {
+  it("a runtime that is revoked while the first push waits for the code host asks again", async () => {
     const { host, fakes } = codeHost(["green"]);
     const { "effect.dispatch.v1": dispatch } = fakes;
     if (!dispatch) expect.unreachable();
@@ -443,7 +443,7 @@ describe("a target branch that moved", () => {
   });
 
   // Why: main can go back to where it was. The first approval of that commit already has one that followed it.
-  test("a target branch that goes back names the newest approval, not the one of the same commit", async () => {
+  it("a target branch that goes back names the newest approval, not the one of the same commit", async () => {
     const { host, fakes } = restless(2, "broker", async () => {
       host.base = host.base === 1 ? 2 : 1;
       return { variant: "joined", headRevision: "3".repeat(40), baseRevision: "2".repeat(40) };
@@ -461,7 +461,7 @@ describe("a target branch that moved", () => {
     ["goes on", false],
     ["ends", true],
   ] as const) {
-    test(`a ticket that is stopped during the join ${name} after the resume`, async () => {
+    it(`a ticket that is stopped during the join ${name} after the resume`, async () => {
       const working = Promise.withResolvers<void>();
       const { host, fakes } = restless(1, "gate", async () => {
         await working.promise;
@@ -490,7 +490,7 @@ describe("a target branch that moved", () => {
     ["clashes", async () => ({ variant: "refused", reason: "base_clash:src_a.ts" }), "base_clash:src_a.ts"],
     ["fails for good", () => Promise.reject(ApplicationFailure.nonRetryable("no", "invalid_request")), "join_failed"],
   ] as const satisfies readonly (readonly [string, Fakes["gate.joinBase.v1"], string])[]) {
-    test(`a join that ${name} ends it with that reason`, async () => {
+    it(`a join that ${name} ends it with that reason`, async () => {
       const { host, fakes } = restless(1, "broker", answer);
       await lab.item(given, fakes, async (item) => {
         await approve(item, "appr-1");

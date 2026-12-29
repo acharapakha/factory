@@ -1,9 +1,17 @@
 import "@acharapakha/factory-testkit-processes";
-import { onTestFinished, spyOn } from "bun:test";
+import { spyOn } from "bun:test";
 import * as childProcess from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+let cleanups = new AsyncDisposableStack();
+
+export function closeMachineFiles() {
+  const pending = cleanups.move();
+  cleanups = new AsyncDisposableStack();
+  return pending.disposeAsync();
+}
 
 export const PROJECT = "11111111-aaaa-4111-8111-111111111111";
 export const ACCOUNT = "owner@example.invalid";
@@ -12,9 +20,9 @@ export const MAIN = {
   profile: { provider: "claude", model: "claude-haiku-5-5", effort: "low", modelClass: "coding" },
 };
 
-export function machineFiles() {
+export function machineFiles(cleanup = cleanups) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "runner-")));
-  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  cleanup.defer(() => rmSync(home, { recursive: true, force: true }));
   const data = join(home, "data");
   mkdirSync(join(data, "artifacts"), { recursive: true, mode: 0o700 });
   const file = (name: string, value: string, mode = 0o600) => {

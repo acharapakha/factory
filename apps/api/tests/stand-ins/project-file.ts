@@ -1,5 +1,6 @@
-import { mock, onTestFinished } from "bun:test";
+import { mock } from "bun:test";
 import * as fs from "node:fs/promises";
+import { fixtureCleanups } from "../fixtures/folder.ts";
 
 export function shortReads(path: string) {
   const seen = { bytes: 0, wholeReads: 0, opened: 0, closed: 0 };
@@ -33,7 +34,7 @@ export function shortReads(path: string) {
       return original.readFile(...args);
     },
   }));
-  onTestFinished(() => {
+  fixtureCleanups.push(() => {
     mock.module("node:fs/promises", () => original);
   });
   return () => {

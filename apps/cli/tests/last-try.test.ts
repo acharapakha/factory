@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
-import { cli, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
+import { cli, closeCliFixtures, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
@@ -77,43 +77,47 @@ const first = "The last try of this ticket ended 2 h 5 min ago: Failed. CI faile
 const more = "  See more with: node apps/cli/src/main.ts status item-1";
 const advice = "If the ticket should be done differently now, change its text before you start it again.";
 
-// Why: A retry should take account of how the previous attempt ended.
-test("ticket and start name how the last try ended, above the lines about the commands", async () => {
-  const { ticket, json, start } = await factory([row("failed", known)]);
-  const block = [first, `  Its pull request: ${PULL_REQUEST}`, more, advice];
-  const lines = await ticket();
-  expect(lines.slice(-6, -2)).toStrictEqual(block);
-  expect(lines.at(-1)).toBe(DIGEST);
-  expect((await json()).lastTry).toStrictEqual({
-    itemId: "item-1",
-    now: "Failed. CI failed. Nothing was merged. (ci_failed)",
-    pullRequest: PULL_REQUEST,
-  });
-  const started = await start();
-  const { stderr } = started;
-  expect(stderr.includes(block.join("\n")), stderr).toBeTruthy();
-  expect(stderr.indexOf(advice) < stderr.indexOf("Type yes to start this ticket:"), stderr).toBeTruthy();
-});
+describe("last try", () => {
+  afterEach(closeCliFixtures);
 
-// Why: A missing pull request must not be offered as a link.
-test("without a pull request its line is missing", async () => {
-  const { ticket, json } = await factory([row("failed")]);
-  expect((await ticket()).slice(-5, -2)).toStrictEqual([first, more, advice]);
-  expect("pullRequest" in (await json()).lastTry).toBe(false);
-});
-
-for (const [name, work] of [
-  ["a ticket without a try", []],
-  ["a newest try that is running", [row("running"), row("failed", known)]],
-  ["a failed read of the work", "error"],
-] as const) {
-  // Why: A missing or active attempt cannot explain a previous failure.
-  test(`${name} gives no lines`, async () => {
-    const { ticket, json, workReads } = await factory(work === "error" ? work : [...work]);
+  // Why: A retry should take account of how the previous attempt ended.
+  it("ticket and start name how the last try ended, above the lines about the commands", async () => {
+    const { ticket, json, start } = await factory([row("failed", known)]);
+    const block = [first, `  Its pull request: ${PULL_REQUEST}`, more, advice];
     const lines = await ticket();
-    expect(lines.join("\n")).not.toMatch(/last try|See more with|Its pull request|done differently/);
+    expect(lines.slice(-6, -2)).toStrictEqual(block);
     expect(lines.at(-1)).toBe(DIGEST);
-    expect("lastTry" in (await json())).toBe(false);
-    expect(workReads() > 0).toBeTruthy();
+    expect((await json()).lastTry).toStrictEqual({
+      itemId: "item-1",
+      now: "Failed. CI failed. Nothing was merged. (ci_failed)",
+      pullRequest: PULL_REQUEST,
+    });
+    const started = await start();
+    const { stderr } = started;
+    expect(stderr.includes(block.join("\n")), stderr).toBeTruthy();
+    expect(stderr.indexOf(advice) < stderr.indexOf("Type yes to start this ticket:"), stderr).toBeTruthy();
   });
-}
+
+  // Why: A missing pull request must not be offered as a link.
+  it("without a pull request its line is missing", async () => {
+    const { ticket, json } = await factory([row("failed")]);
+    expect((await ticket()).slice(-5, -2)).toStrictEqual([first, more, advice]);
+    expect("pullRequest" in (await json()).lastTry).toBe(false);
+  });
+
+  for (const [name, work] of [
+    ["a ticket without a try", []],
+    ["a newest try that is running", [row("running"), row("failed", known)]],
+    ["a failed read of the work", "error"],
+  ] as const) {
+    // Why: A missing or active attempt cannot explain a previous failure.
+    it(`${name} gives no lines`, async () => {
+      const { ticket, json, workReads } = await factory(work === "error" ? work : [...work]);
+      const lines = await ticket();
+      expect(lines.join("\n")).not.toMatch(/last try|See more with|Its pull request|done differently/);
+      expect(lines.at(-1)).toBe(DIGEST);
+      expect("lastTry" in (await json())).toBe(false);
+      expect(workReads() > 0).toBeTruthy();
+    });
+  }
+});

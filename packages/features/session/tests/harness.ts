@@ -1,4 +1,4 @@
-import { expect, onTestFinished } from "bun:test";
+import { expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { RunCommandSignal, TurnExecution } from "@acharapakha/factory-contracts";
@@ -14,6 +14,14 @@ import type { RunInterval } from "@acharapakha/factory-features/session/workflow
 import { MemoryTemporal, workflowBundle } from "@acharapakha/factory-testkit/memory-temporal";
 import type { WorkerOptions } from "@temporalio/worker";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
+
+let cleanups = new AsyncDisposableStack();
+
+export function closeOwnLabs() {
+  const pending = cleanups.move();
+  cleanups = new AsyncDisposableStack();
+  return pending.disposeAsync();
+}
 
 export const at = "2026-01-01T00:00:00.000Z";
 const digest: wire.Digest = `sha256:${"a".repeat(64)}`;
@@ -392,7 +400,7 @@ export const lab = new Lab();
 export async function ownLab() {
   const own = new Lab();
   await own.open();
-  onTestFinished(() => own.env.teardown());
+  cleanups.defer(() => own.env.teardown());
   return own;
 }
 

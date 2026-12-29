@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { channel } from "node:diagnostics_channel";
 import { EventEmitter } from "node:events";
 import { runInNewContext } from "node:vm";
@@ -93,20 +93,22 @@ function expectDetachedProgramToEnd() {
   ]);
 }
 
-// Why: a killed run can't clean up, and its programs would keep their ports and memory for days.
-for (const killed of ["the test's process", "only the runner", "the launcher, then the test's process"])
-  test(`nothing that a test started is left once a kill ends ${killed}`, async () => {
-    const launcher = startLauncher();
-    const call = await guard.promise;
-    expect(launcher.pid).toBeGreaterThan(1);
-    const registration = `+ ${launcher.pid}\n`;
-    expect(call.input.endsWith(registration)).toBe(true);
-    if (killed === "only the runner") endRunner();
-    if (killed.startsWith("the launcher")) {
-      launcher.emit("exit", null, "SIGKILL");
-      expect(call.input.endsWith(`${registration}- ${launcher.pid}\n`)).toBe(true);
-    } else {
-      expect(call.input).not.toContain(`- ${launcher.pid}\n`);
-    }
-    expectDetachedProgramToEnd();
-  });
+describe("leftovers", () => {
+  // Why: a killed run can't clean up, and its programs would keep their ports and memory for days.
+  for (const killed of ["the test's process", "only the runner", "the launcher, then the test's process"])
+    it(`nothing that a test started is left once a kill ends ${killed}`, async () => {
+      const launcher = startLauncher();
+      const call = await guard.promise;
+      expect(launcher.pid).toBeGreaterThan(1);
+      const registration = `+ ${launcher.pid}\n`;
+      expect(call.input.endsWith(registration)).toBe(true);
+      if (killed === "only the runner") endRunner();
+      if (killed.startsWith("the launcher")) {
+        launcher.emit("exit", null, "SIGKILL");
+        expect(call.input.endsWith(`${registration}- ${launcher.pid}\n`)).toBe(true);
+      } else {
+        expect(call.input).not.toContain(`- ${launcher.pid}\n`);
+      }
+      expectDetachedProgramToEnd();
+    });
+});

@@ -1,4 +1,4 @@
-import { describe, expect, jest, onTestFinished, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from "bun:test";
 import { chmodSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,6 +35,7 @@ import { ticketBindings } from "../src/bindings/tickets.ts";
 import { watchBindings } from "../src/bindings/watch.ts";
 import { workBindings } from "../src/bindings/work.ts";
 import { chatOf, principal } from "./fixtures/client-sessions.ts";
+import { closeFixtures, fixtureCleanups } from "./fixtures/folder.ts";
 import { baseUrl, service } from "./fixtures/http.ts";
 import { boot } from "./fixtures/readiness.ts";
 
@@ -67,7 +68,7 @@ export function startedServiceTests(cli: {
     others: readonly Project[] = [],
   ) {
     const home = realpathSync(mkdtempSync(join(tmpdir(), "factory-started-")));
-    onTestFinished(() => rmSync(home, { recursive: true }));
+    fixtureCleanups.push(() => rmSync(home, { recursive: true }));
     const project = openMemoryProject();
     const { database, grant, grantInstance } = memoryRepositories(ownerPrincipal.actor.actorId, project, others);
     const env: NodeJS.ProcessEnv = { FACTORY_PROJECTS: project.projectId, ...settings(project.projectId) };
@@ -193,7 +194,7 @@ export function startedServiceTests(cli: {
         { preconnect: fetch.preconnect },
       ),
     );
-    onTestFinished(() => fetchStub.mockRestore());
+    fixtureCleanups.push(() => fetchStub.mockRestore());
     const cliEnv = (token: string) => ({ FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: home, FACTORY_TOKEN: token });
     const terminalOf = async (token: string, ...args: string[]) => {
       const env = cliEnv(token);
@@ -395,7 +396,7 @@ export function startedServiceTests(cli: {
   async function projectRequests() {
     const { env, publish } = boot();
     const folder = realpathSync(mkdtempSync(join(tmpdir(), "factory-requests-")));
-    onTestFinished(() => rmSync(folder, { recursive: true }));
+    fixtureCleanups.push(() => rmSync(folder, { recursive: true }));
     const service = await setup(() => ({ ...env, FACTORY_PROJECT_REQUESTS: folder }));
     const { grant, grantInstance, owner, asProgram, projectId } = service;
     publish([projectId], undefined, undefined, { names: { [projectId]: "first" }, additions: { open: true } });
@@ -420,13 +421,13 @@ export function startedServiceTests(cli: {
     // The agents' tool refuses a login that opens no project. A chat's login has to open what its owner's does.
     const credentialPath = join(folder, "..", `started-chat-${projectId}`);
     writeFileSync(credentialPath, chatToken, { mode: 0o600 });
-    onTestFinished(() => rmSync(credentialPath));
+    fixtureCleanups.push(() => rmSync(credentialPath));
     const tools = await cli.tools({
       ...service.cliEnv(chatToken),
       FACTORY_TOKEN: undefined,
       FACTORY_TOKEN_FILE: credentialPath,
     });
-    onTestFinished(() => tools.close());
+    fixtureCleanups.push(() => tools.close());
     const opened = await tools.call("projects");
     expect(opened.isError, JSON.stringify(opened.json)).toBe(false);
     expect(opened.json).toMatchObject({ projects: [{ name: "first" }] });
@@ -445,23 +446,9 @@ export function startedServiceTests(cli: {
     await expect(ask(chat)).rejects.toThrow(expect.toSatisfy(refused("unauthenticated")));
   }
 
-  // Each service gets its own project, store and client sessions.
-  describe("started service", () => {
-    test("the owner starts, sees and cancels work through the terminal program", ownerCommands);
-    test("commands with protected values or secret patterns leave no receipt without MCP", protectedValues);
-    test("secret patterns in stored command identifiers are quarantined", protectedIdentifiers);
-    test("a program's login opens approvals and no work, and nothing with the mode off", programLogin);
-    test("a chat's login starts and reads for the owner and gives no other command", chatLogin);
-    test("the owner and their chat ask for a project once the owner owns the installation", projectRequests);
-    test("the API serves only FACTORY_PROJECTS and drains each project separately", separateDrains);
-    test("the API follows only the current boot’s published projects for reads and commands", publishedProjects);
-    test("the terminal drains, reads and reopens without changing the manual policy", terminalDrain);
-  });
-
   // Why: everything else tests parts. Here one missing connection, such as the list of projects, leaves the owner with a
   // service that starts and refuses each command.
-  async function ownerCommands() {
-    const subject = await setup();
+  async function ownerCommands(subject: Awaited<ReturnType<typeof setup>>) {
     const { factory, grant } = subject;
     const start = (commandId: string) => factory("start", "EX-1", "--command-id", commandId);
     const none = await start("by-nobody");
@@ -552,8 +539,7 @@ export function startedServiceTests(cli: {
   }
 
   // Why: the API stores the owner's reason even when there is no tool server.
-  async function protectedValues() {
-    const subject = await setup();
+  async function protectedValues(subject: Awaited<ReturnType<typeof setup>>) {
     const { owner, grant, factory } = subject;
     const itemId = "item-private";
     await subject.seedItem(itemId);
@@ -605,8 +591,7 @@ export function startedServiceTests(cli: {
   }
 
   // Why: receipts and queued work commands keep these strings before any workflow can check them.
-  async function protectedIdentifiers() {
-    const subject = await setup();
+  async function protectedIdentifiers(subject: Awaited<ReturnType<typeof setup>>) {
     const { owner, grant } = subject;
     const itemId = "item-private";
     await subject.seedItem(itemId);
@@ -799,156 +784,178 @@ export function startedServiceTests(cli: {
     return { ...project, ...run, publish, say, rows, startedAtMs };
   }
 
-  // Two viewers can share rows, but closing one login or withdrawing the owner grant takes effect on the next poll.
-  test("live activity checks the login and owner grant again for each read", async () => {
-    const watched = await watchService();
-    const { owner, asProgram, grant, client, runId, phase, publish, rows, enableDesk, revokeDesk } = watched;
-    const denied = (error: unknown) => error instanceof ApiError && error.problem.code === "access_denied";
-    await phase("in_turn");
-    await grant(2);
-    await expect(owner.getRunActivity(runId)).rejects.toThrow(expect.toSatisfy(denied));
-    await grant(1);
-    if (!(await owner.getProjectCapabilities()).operations.includes("GetRunActivity")) expect.unreachable();
-    await expect(owner.getRunActivity("missing")).rejects.toThrow(expect.toSatisfy(denied));
-    const other = openMemoryProject();
-    await grant(1, other);
-    startRun(other);
-    const unserved = client(undefined, other.projectId);
-    // The API serves nothing of a project outside FACTORY_PROJECTS, also not the list of its operations.
-    await expect(unserved.getProjectCapabilities()).rejects.toThrow(expect.toSatisfy(denied));
-    await expect(unserved.getRunActivity(runId)).rejects.toThrow(expect.toSatisfy(denied));
-    const program = await asProgram();
-    const desk = enableDesk();
-    await publish();
-    await expect(program.getRunActivity(runId)).rejects.toThrow(expect.toSatisfy(denied));
-    for (const viewer of [owner, desk]) expect((await viewer.getRunActivity(runId)).rows).toStrictEqual(rows);
-    revokeDesk();
-    await expect(desk.getRunActivity(runId)).rejects.toThrow(
-      expect.toSatisfy((error) => error instanceof ApiError && error.problem.code === "unauthenticated"),
-    );
-    expect((await owner.getRunActivity(runId)).rows).toStrictEqual(rows);
-    watched.grants.delete(ownerPrincipal.actor.actorId);
-    await expect(owner.getRunActivity(runId)).rejects.toThrow(expect.toSatisfy(denied));
-  });
+  // Each service gets its own project, store and client sessions.
+  describe("started service", () => {
+    afterEach(() => closeFixtures());
+    describe("", () => {
+      let subject: Awaited<ReturnType<typeof setup>>;
+      beforeEach(async () => {
+        subject = await setup();
+      });
 
-  // Run IDs are only unique within a project. The window is shared by all projects that this API serves.
-  test("two served projects with the same run ID never share live activity", async () => {
-    const other = openMemoryProject();
-    const { owner, ownerFor, grant, phase, publish, runId, rows } = await watchService(other);
-    const twin = startRun(other);
-    if (twin.runId !== runId) expect.unreachable();
-    twin.phase("in_turn");
-    await phase("in_turn");
-    await grant(1);
-    await publish();
-    const theirs = ownerFor(other.projectId);
-    await expect(theirs.getRunActivity(runId)).rejects.toThrow(
-      expect.toSatisfy((error) => error instanceof ApiError && error.problem.code === "access_denied"),
-    );
-    await grant(1, other);
-    const seen = await theirs.getRunActivity(runId);
-    expect([seen.projectId, seen.turn, seen.freshness, seen.rows]).toStrictEqual([
-      other.projectId,
-      twin.logicalTurn.logicalTurnSeq,
-      "absent",
-      [],
-    ]);
-    expect((await owner.getRunActivity(runId)).rows).toStrictEqual(rows);
-  });
+      it("the owner starts, sees and cancels work through the terminal program", () => ownerCommands(subject));
+      it("commands with protected values or secret patterns leave no receipt without MCP", () =>
+        protectedValues(subject));
+      it("secret patterns in stored command identifiers are quarantined", () => protectedIdentifiers(subject));
+    });
+    it("a program's login opens approvals and no work, and nothing with the mode off", programLogin);
+    it("a chat's login starts and reads for the owner and gives no other command", chatLogin);
+    it("the owner and their chat ask for a project once the owner owns the installation", projectRequests);
+    it("the API serves only FACTORY_PROJECTS and drains each project separately", separateDrains);
+    it("the API follows only the current boot’s published projects for reads and commands", publishedProjects);
+    it("the terminal drains, reads and reopens without changing the manual policy", terminalDrain);
 
-  // A second scan at the public address protects values known only to the API.
-  test("live output needs the owner's own login and stays with the served project", async () => {
-    const other = openMemoryProject();
-    const { owner, ownerFor, enableChat, client, asProgram, grant, phase, say, runId, replace } =
-      await watchService(other);
-    const twin = startRun(other);
-    twin.phase("in_turn");
-    await phase("in_turn");
-    await grant(1);
-    const text = "I will run the tests.";
-    await say(text);
-    if (!(await owner.getProjectCapabilities()).operations.includes("GetRunOutput")) expect.unreachable();
-    expect((await owner.getRunOutput(runId)).messages.map((m) => m.text)).toStrictEqual([text]);
-    const chat = client(enableChat());
-    const theirs = ownerFor(other.projectId);
-    for (const viewer of [chat, await asProgram(), theirs])
-      await expect(viewer.getRunOutput(runId)).rejects.toThrow(
-        expect.toSatisfy((e) => e instanceof ApiError && e.problem.code === "access_denied"),
+    // Two viewers can share rows, but closing one login or withdrawing the owner grant takes effect on the next poll.
+    it("live activity checks the login and owner grant again for each read", async () => {
+      const watched = await watchService();
+      const { owner, asProgram, grant, client, runId, phase, publish, rows, enableDesk, revokeDesk } = watched;
+      const denied = (error: unknown) => error instanceof ApiError && error.problem.code === "access_denied";
+      await phase("in_turn");
+      await grant(2);
+      await expect(owner.getRunActivity(runId)).rejects.toThrow(expect.toSatisfy(denied));
+      await grant(1);
+      if (!(await owner.getProjectCapabilities()).operations.includes("GetRunActivity")) expect.unreachable();
+      await expect(owner.getRunActivity("missing")).rejects.toThrow(expect.toSatisfy(denied));
+      const other = openMemoryProject();
+      await grant(1, other);
+      startRun(other);
+      const unserved = client(undefined, other.projectId);
+      // The API serves nothing of a project outside FACTORY_PROJECTS, also not the list of its operations.
+      await expect(unserved.getProjectCapabilities()).rejects.toThrow(expect.toSatisfy(denied));
+      await expect(unserved.getRunActivity(runId)).rejects.toThrow(expect.toSatisfy(denied));
+      const program = await asProgram();
+      const desk = enableDesk();
+      await publish();
+      await expect(program.getRunActivity(runId)).rejects.toThrow(expect.toSatisfy(denied));
+      for (const viewer of [owner, desk]) expect((await viewer.getRunActivity(runId)).rows).toStrictEqual(rows);
+      revokeDesk();
+      await expect(desk.getRunActivity(runId)).rejects.toThrow(
+        expect.toSatisfy((error) => error instanceof ApiError && error.problem.code === "unauthenticated"),
       );
-    await grant(1, other);
-    expect((await theirs.getRunOutput(runId)).messages).toStrictEqual([]);
-    await say(runnerKey, 2);
-    await expect(owner.getRunOutput(runId)).rejects.toThrow(
-      expect.toSatisfy((e) => e instanceof ApiError && e.problem.code === "POLICY_STORE_UNAVAILABLE"),
-    );
-    await replace();
-    const ended = await owner.getRunOutput(runId);
-    expect([ended.turn, ended.state, ended.messages]).toStrictEqual([null, "none", []]);
-  });
+      expect((await owner.getRunActivity(runId)).rows).toStrictEqual(rows);
+      watched.grants.delete(ownerPrincipal.actor.actorId);
+      await expect(owner.getRunActivity(runId)).rejects.toThrow(expect.toSatisfy(denied));
+    });
 
-  // A new process has no observations. A turn held by an old attempt must not lend its rows to the new one.
-  test("live activity follows the stored phase and only the current reservation across an API restart", async () => {
-    const service = await watchService();
-    const { owner, grant, projectId, launch } = service;
-    const { phase, runId, logicalTurn, fence, publish, startedAtMs, rows, replace } = service;
-    await grant(1);
-    const early = "early";
-    if (!validateRunId(early)) expect.unreachable();
-    const firstFence = { runId: early, generation: 0, attemptId: "none" };
-    if (!validateFence(firstFence)) expect.unreachable();
-    service.runs.set(early, {
-      fence: firstFence,
-      state: { runId: early, tag: "requested" },
+    // Run IDs are only unique within a project. The window is shared by all projects that this API serves.
+    it("two served projects with the same run ID never share live activity", async () => {
+      const other = openMemoryProject();
+      const { owner, ownerFor, grant, phase, publish, runId, rows } = await watchService(other);
+      const twin = startRun(other);
+      if (twin.runId !== runId) expect.unreachable();
+      twin.phase("in_turn");
+      await phase("in_turn");
+      await grant(1);
+      await publish();
+      const theirs = ownerFor(other.projectId);
+      await expect(theirs.getRunActivity(runId)).rejects.toThrow(
+        expect.toSatisfy((error) => error instanceof ApiError && error.problem.code === "access_denied"),
+      );
+      await grant(1, other);
+      const seen = await theirs.getRunActivity(runId);
+      expect([seen.projectId, seen.turn, seen.freshness, seen.rows]).toStrictEqual([
+        other.projectId,
+        twin.logicalTurn.logicalTurnSeq,
+        "absent",
+        [],
+      ]);
+      expect((await owner.getRunActivity(runId)).rows).toStrictEqual(rows);
     });
-    if ((await owner.getRunActivity("early")).attemptId !== null) expect.unreachable();
-    const empty = { role: null, startedAt: null, freshness: "absent", rows: [] };
-    const header = { projectId, ...fence };
-    const read = async (viewer = owner) => {
-      const { asOf, ...snapshot } = await viewer.getRunActivity(runId);
-      if (!(Date.parse(asOf) >= startedAtMs)) expect.unreachable();
-      return snapshot;
-    };
-    await phase("provisioning");
-    expect<unknown>(await read()).toStrictEqual({ ...header, phase: "provisioning", turn: null, ...empty });
-    await phase("in_turn");
-    const current = { ...header, phase: "in_turn", turn: logicalTurn.logicalTurnSeq };
-    await publish();
-    expect(await read()).toStrictEqual({
-      ...current,
-      role: "writer",
-      startedAt: new Date(startedAtMs).toISOString(),
-      freshness: "running",
-      rows,
+
+    // A second scan at the public address protects values known only to the API.
+    it("live output needs the owner's own login and stays with the served project", async () => {
+      const other = openMemoryProject();
+      const { owner, ownerFor, enableChat, client, asProgram, grant, phase, say, runId, replace } =
+        await watchService(other);
+      const twin = startRun(other);
+      twin.phase("in_turn");
+      await phase("in_turn");
+      await grant(1);
+      const text = "I will run the tests.";
+      await say(text);
+      if (!(await owner.getProjectCapabilities()).operations.includes("GetRunOutput")) expect.unreachable();
+      expect((await owner.getRunOutput(runId)).messages.map((m) => m.text)).toStrictEqual([text]);
+      const chat = client(enableChat());
+      const theirs = ownerFor(other.projectId);
+      for (const viewer of [chat, await asProgram(), theirs])
+        await expect(viewer.getRunOutput(runId)).rejects.toThrow(
+          expect.toSatisfy((e) => e instanceof ApiError && e.problem.code === "access_denied"),
+        );
+      await grant(1, other);
+      expect((await theirs.getRunOutput(runId)).messages).toStrictEqual([]);
+      await say(runnerKey, 2);
+      await expect(owner.getRunOutput(runId)).rejects.toThrow(
+        expect.toSatisfy((e) => e instanceof ApiError && e.problem.code === "POLICY_STORE_UNAVAILABLE"),
+      );
+      await replace();
+      const ended = await owner.getRunOutput(runId);
+      expect([ended.turn, ended.state, ended.messages]).toStrictEqual([null, "none", []]);
     });
-    const restarted = await launch();
-    expect<unknown>(await read(restarted.owner)).toStrictEqual({ ...current, ...empty });
-    await publish();
-    expect((await read(restarted.owner)).rows).toStrictEqual(rows);
-    // The turn can commit before the workflow leaves in_turn.
-    const { setReserved } = service;
-    await setReserved(false);
-    expect<unknown>(await read(restarted.owner)).toStrictEqual({ ...header, phase: "in_turn", turn: null, ...empty });
-    await setReserved(true);
-    await phase("in_turn", 99);
-    expect<unknown>(await read(restarted.owner)).toStrictEqual({ ...header, phase: "in_turn", turn: null, ...empty });
-    await phase("idle");
-    expect<unknown>(await read(restarted.owner)).toStrictEqual({ ...header, phase: "idle", turn: null, ...empty });
-    await phase("in_turn");
-    const next = await replace();
-    expect<unknown>(await read(restarted.owner)).toStrictEqual({
-      projectId,
-      ...next,
-      phase: "in_turn",
-      turn: null,
-      ...empty,
-    });
-    await phase("completed");
-    expect<unknown>(await read(restarted.owner)).toStrictEqual({
-      projectId,
-      ...next,
-      phase: "completed",
-      turn: null,
-      ...empty,
+
+    // A new process has no observations. A turn held by an old attempt must not lend its rows to the new one.
+    it("live activity follows the stored phase and only the current reservation across an API restart", async () => {
+      const service = await watchService();
+      const { owner, grant, projectId, launch } = service;
+      const { phase, runId, logicalTurn, fence, publish, startedAtMs, rows, replace } = service;
+      await grant(1);
+      const early = "early";
+      if (!validateRunId(early)) expect.unreachable();
+      const firstFence = { runId: early, generation: 0, attemptId: "none" };
+      if (!validateFence(firstFence)) expect.unreachable();
+      service.runs.set(early, {
+        fence: firstFence,
+        state: { runId: early, tag: "requested" },
+      });
+      if ((await owner.getRunActivity("early")).attemptId !== null) expect.unreachable();
+      const empty = { role: null, startedAt: null, freshness: "absent", rows: [] };
+      const header = { projectId, ...fence };
+      const read = async (viewer = owner) => {
+        const { asOf, ...snapshot } = await viewer.getRunActivity(runId);
+        if (!(Date.parse(asOf) >= startedAtMs)) expect.unreachable();
+        return snapshot;
+      };
+      await phase("provisioning");
+      expect<unknown>(await read()).toStrictEqual({ ...header, phase: "provisioning", turn: null, ...empty });
+      await phase("in_turn");
+      const current = { ...header, phase: "in_turn", turn: logicalTurn.logicalTurnSeq };
+      await publish();
+      expect(await read()).toStrictEqual({
+        ...current,
+        role: "writer",
+        startedAt: new Date(startedAtMs).toISOString(),
+        freshness: "running",
+        rows,
+      });
+      const restarted = await launch();
+      expect<unknown>(await read(restarted.owner)).toStrictEqual({ ...current, ...empty });
+      await publish();
+      expect((await read(restarted.owner)).rows).toStrictEqual(rows);
+      // The turn can commit before the workflow leaves in_turn.
+      const { setReserved } = service;
+      await setReserved(false);
+      expect<unknown>(await read(restarted.owner)).toStrictEqual({ ...header, phase: "in_turn", turn: null, ...empty });
+      await setReserved(true);
+      await phase("in_turn", 99);
+      expect<unknown>(await read(restarted.owner)).toStrictEqual({ ...header, phase: "in_turn", turn: null, ...empty });
+      await phase("idle");
+      expect<unknown>(await read(restarted.owner)).toStrictEqual({ ...header, phase: "idle", turn: null, ...empty });
+      await phase("in_turn");
+      const next = await replace();
+      expect<unknown>(await read(restarted.owner)).toStrictEqual({
+        projectId,
+        ...next,
+        phase: "in_turn",
+        turn: null,
+        ...empty,
+      });
+      await phase("completed");
+      expect<unknown>(await read(restarted.owner)).toStrictEqual({
+        projectId,
+        ...next,
+        phase: "completed",
+        turn: null,
+        ...empty,
+      });
     });
   });
 }

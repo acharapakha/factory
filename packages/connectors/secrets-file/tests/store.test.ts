@@ -1,7 +1,7 @@
 // Black-box tests of connector-secrets-file through its entry point, on real files in a
 // fresh temporary directory per test. No real credential store is ever touched.
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import {
   chmodSync,
   linkSync,
@@ -95,7 +95,7 @@ describe("connector-secrets-file", () => {
   });
 
   // Why: other local users must never be able to read a secret, whatever the process umask.
-  test("put writes files 0600 and folders 0700, and leaves no temporary file", async () => {
+  it("put writes files 0600 and folders 0700, and leaves no temporary file", async () => {
     const dir = root();
     const store = fileSecretStore({ root: dir });
     // A umask that strips owner bits: modes must be exact anyway.
@@ -114,7 +114,7 @@ describe("connector-secrets-file", () => {
   });
 
   // Why: two processes (each its own store) may create the same new folder at once; both puts must succeed.
-  test("stores on one root create the same folders concurrently", async () => {
+  it("stores on one root create the same folders concurrently", async () => {
     const dir = root();
     const stores = Array.from({ length: 4 }, () => fileSecretStore({ root: dir }));
     const results = await Promise.all(stores.map((store, n) => store.put("x/y/z", `value-${n}`)));
@@ -122,7 +122,7 @@ describe("connector-secrets-file", () => {
   });
 
   // Why: a root others can enter or read exposes every secret; the store refuses it rather than use it.
-  test("a root whose mode is not 0700 is refused", async () => {
+  it("a root whose mode is not 0700 is refused", async () => {
     for (const mode of [0o755, 0o750, 0o711, 0o500, 0o1700]) {
       const dir = root();
       chmodSync(dir, mode);
@@ -132,7 +132,7 @@ describe("connector-secrets-file", () => {
   });
 
   // Why: a secret file or folder that became readable by others must not be served or written through.
-  test("a file not 0600 or a folder not 0700 below the root is refused", async () => {
+  it("a file not 0600 or a folder not 0700 below the root is refused", async () => {
     const dir = root();
     const store = fileSecretStore({ root: dir });
     succeeded(await store.put("a/b", "v"));
@@ -151,7 +151,7 @@ describe("connector-secrets-file", () => {
 
   // Why: files owned by another user may have been planted or be readable by them; only the service user's are trusted.
   // Changing an owner needs the superuser, so the file system reports another owner through the test seam.
-  test("storage owned by another user is refused", async () => {
+  it("storage owned by another user is refused", async () => {
     const dir = root();
     succeeded(await fileSecretStore({ root: dir }).put("a/b", "v"));
     const other = (process.geteuid?.() ?? 0) + 1;
@@ -178,7 +178,7 @@ describe("connector-secrets-file", () => {
   });
 
   // Why: health is the factory's pre-run check; a store it would refuse to use must not report healthy.
-  test("health reports an insecure root as unavailable, naming no value", async () => {
+  it("health reports an insecure root as unavailable, naming no value", async () => {
     const dir = root();
     chmodSync(dir, 0o755);
     expect(await fileSecretStore({ root: dir }).health()).toStrictEqual({
@@ -189,7 +189,7 @@ describe("connector-secrets-file", () => {
   });
 
   // Why: the mode passed at creation is what protects a file or folder before its chmod; without it others could open it.
-  test("files and folders are created private, before their mode is set again", async () => {
+  it("files and folders are created private, before their mode is set again", async () => {
     const dir = root();
     const created: Record<string, number> = {};
     const fs = seam({
@@ -213,7 +213,7 @@ describe("connector-secrets-file", () => {
   });
 
   // Why: a put acknowledged before its data, its rename or a new folder reach the disk can be lost in a crash.
-  test("put syncs the data, then renames, then syncs every folder on the path", async () => {
+  it("put syncs the data, then renames, then syncs every folder on the path", async () => {
     const dir = root();
     const events: string[] = [];
     let failSync: string | null = null;
@@ -270,7 +270,7 @@ describe("connector-secrets-file", () => {
   });
 
   // Why: a failed put must not leave a copy of the value behind, and must never remove a file it did not create.
-  test("a failed put removes its own temporary file and nothing else", async () => {
+  it("a failed put removes its own temporary file and nothing else", async () => {
     const dir = root();
     const unlinked: string[] = [];
     const failing = (fault: "write" | "rename" | "create") =>
@@ -314,7 +314,7 @@ describe("connector-secrets-file", () => {
   });
 
   // Why: a folder or file swapped after its check (by a process that can write the root) must not redirect a read or a write.
-  test("a folder or file replaced between its check and its use is refused", async () => {
+  it("a folder or file replaced between its check and its use is refused", async () => {
     const dir = root();
     succeeded(await fileSecretStore({ root: dir }).put("a/b", "real"));
     const replaced = { kind: "insecure", reason: "was replaced while in use" };
@@ -370,7 +370,7 @@ describe("connector-secrets-file", () => {
   });
 
   // Why: whoever can write a folder above the root can swap the root for a link between checks; only a sticky folder is safe.
-  test("a root below a folder others can write is refused, unless that folder is sticky", async () => {
+  it("a root below a folder others can write is refused, unless that folder is sticky", async () => {
     const dir = root();
     const parent = join(dir, "..");
     chmodSync(parent, 0o777);
@@ -381,7 +381,7 @@ describe("connector-secrets-file", () => {
   });
 
   // Why: a link lets whoever controls its target redirect reads and writes; links are refused anywhere on the path.
-  test("a link anywhere on the path is refused", async () => {
+  it("a link anywhere on the path is refused", async () => {
     const dir = root();
     const store = fileSecretStore({ root: dir });
     succeeded(await store.put("real/value", "v"));

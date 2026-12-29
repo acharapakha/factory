@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { type ChangeSummary, validateItemId, validateSettingsSnapshot } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { Reads } from "@acharapakha/factory-platform-db";
@@ -99,51 +99,53 @@ function record(from: string) {
   };
 }
 
-test("a returned change goes on from the agent's own commit, and its next pass begins without a join", async () => {
-  const resolver = shipping(options);
-  const read = store(own, { shipRecords: async () => [record(own.headRevision)] });
-  expect(await resolver.earlier(request, read)).toEqual({ headRevision: own.headRevision, journalId: "journal" });
-  const work = await resolver.join(
-    { itemId, traversalId: "ship", stageId: "ship", projectId: ids.projectId, number: 1, requestId: "join" },
-    read,
-  );
-  if (typeof work !== "function") return expect.unreachable();
-  expect(await work()).toEqual({ variant: "unmoved" });
-});
-
-test("an automatic return resumes only the writer's own commit, also when a stored join was pushed", async () => {
-  const resolver = shipping(options);
-  const read = (change = own, pushed = change, from?: string) =>
-    store(change, {
-      returns: async () => [{ kind: "automatic_return", approvalId: "yes", number: 1, recordId: "red" }],
-      shipRecords: async () => (from ? [record(from)] : []),
-      shipRecord: async () => ({
-        body: {
-          ...request,
-          projectId: ids.projectId,
-          approvalId: "yes",
-          number: 1,
-          repo,
-          branch: "factory/item",
-          baseBranch: "main",
-          prNumber: 7,
-          representationDigest: digest("previous"),
-          ...pushed,
-        },
-      }),
-    });
-  expect(await resolver.earlier(request, read())).toEqual({ headRevision: own.headRevision, journalId: "journal" });
-  for (const traversalId of ["reader", "reporter"])
-    expect(await resolver.earlier({ ...request, traversalId }, read())).toBeUndefined();
-  await expect(resolver.earlier(request, read(own, joined))).rejects.toThrow(/writer's own commit and base/);
-  expect(await resolver.earlier(request, read(own, joined, own.headRevision))).toMatchObject({
-    headRevision: own.headRevision,
-  });
-  await expect(resolver.earlier(request, read(own, joined, "e".repeat(40)))).rejects.toThrow(
-    /writer's own commit and base/,
-  );
-  for (const field of ["baseRevision", "headRevision"])
-    await expect(resolver.earlier(request, read({ ...own, [field]: "not-a-commit" }))).rejects.toThrow(
-      /returned pull request/,
+describe("joining", () => {
+  it("a returned change goes on from the agent's own commit, and its next pass begins without a join", async () => {
+    const resolver = shipping(options);
+    const read = store(own, { shipRecords: async () => [record(own.headRevision)] });
+    expect(await resolver.earlier(request, read)).toEqual({ headRevision: own.headRevision, journalId: "journal" });
+    const work = await resolver.join(
+      { itemId, traversalId: "ship", stageId: "ship", projectId: ids.projectId, number: 1, requestId: "join" },
+      read,
     );
+    if (typeof work !== "function") return expect.unreachable();
+    expect(await work()).toEqual({ variant: "unmoved" });
+  });
+
+  it("an automatic return resumes only the writer's own commit, also when a stored join was pushed", async () => {
+    const resolver = shipping(options);
+    const read = (change = own, pushed = change, from?: string) =>
+      store(change, {
+        returns: async () => [{ kind: "automatic_return", approvalId: "yes", number: 1, recordId: "red" }],
+        shipRecords: async () => (from ? [record(from)] : []),
+        shipRecord: async () => ({
+          body: {
+            ...request,
+            projectId: ids.projectId,
+            approvalId: "yes",
+            number: 1,
+            repo,
+            branch: "factory/item",
+            baseBranch: "main",
+            prNumber: 7,
+            representationDigest: digest("previous"),
+            ...pushed,
+          },
+        }),
+      });
+    expect(await resolver.earlier(request, read())).toEqual({ headRevision: own.headRevision, journalId: "journal" });
+    for (const traversalId of ["reader", "reporter"])
+      expect(await resolver.earlier({ ...request, traversalId }, read())).toBeUndefined();
+    await expect(resolver.earlier(request, read(own, joined))).rejects.toThrow(/writer's own commit and base/);
+    expect(await resolver.earlier(request, read(own, joined, own.headRevision))).toMatchObject({
+      headRevision: own.headRevision,
+    });
+    await expect(resolver.earlier(request, read(own, joined, "e".repeat(40)))).rejects.toThrow(
+      /writer's own commit and base/,
+    );
+    for (const field of ["baseRevision", "headRevision"])
+      await expect(resolver.earlier(request, read({ ...own, [field]: "not-a-commit" }))).rejects.toThrow(
+        /returned pull request/,
+      );
+  });
 });

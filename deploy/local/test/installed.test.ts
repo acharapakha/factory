@@ -1,13 +1,18 @@
-import { expect, onTestFinished, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { runInstalled } from "../installed.ts";
 
+const testCleanups: (() => unknown)[] = [];
+function registerTestCleanup(cleanup: () => unknown): void {
+  testCleanups.push(cleanup);
+}
+
 function installation() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-installed-")));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  registerTestCleanup(() => rmSync(root, { recursive: true, force: true }));
   const local = join(root, "checkout", "deploy", "local");
   const cli = join(root, "checkout", "apps", "cli", "src");
   const cwd = join(root, "user project");
@@ -50,39 +55,53 @@ function installation() {
   return { cwd, run };
 }
 
-test("the installed link keeps the caller's folder, arguments, streams and exit code", async () => {
-  const { cwd, run } = installation();
-  const args = ["up", "two words", "", "--literal=$(false)"];
-  const result = await run(...args);
-  expect(result.status).toBe(23);
-  expect(result.stderr).toBe("stand-in stderr\n");
-  expect(result.response).toStrictEqual({ program: "launcher", cwd, args, input: "piped input\n" });
-});
-
-test("launcher commands go to the launcher and other arguments go to the terminal", async () => {
-  const { run } = installation();
-  for (const command of ["up", "resume", "recovery", "secrets", "board", "connector", "project", "own"]) {
-    expect((await run(command)).response?.program, command).toBe("launcher");
-  }
-  for (const args of [
-    ["other-command", "--json"],
-    ["--project", "project-id", "resume", "item"],
-  ]) {
-    const result = (await run(...args)).response;
-    if (!result) expect.unreachable();
-    expect(result.program).toBe("terminal");
-    expect(result.args).toStrictEqual(args);
-  }
-});
-
-test("bare invocation and help show both command sets", async () => {
-  const { run } = installation();
-  for (const args of [[], ["help"]]) {
+describe("installed", () => {
+  it("the installed link keeps the caller's folder, arguments, streams and exit code", async () => {
+    const { cwd, run } = installation();
+    const args = ["up", "two words", "", "--literal=$(false)"];
     const result = await run(...args);
-    expect(result.status, result.stderr).toBe(0);
+    expect(result.status).toBe(23);
+    expect(result.stderr).toBe("stand-in stderr\n");
+    expect(result.response).toStrictEqual({ program: "launcher", cwd, args, input: "piped input\n" });
+  });
+
+  it("launcher commands go to the launcher and other arguments go to the terminal", async () => {
+    const { run } = installation();
     for (const command of ["up", "resume", "recovery", "secrets", "board", "connector", "project", "own"]) {
-      expect(result.stdout).toMatch(new RegExp(`\\b${command}\\b`));
+      expect((await run(command)).response?.program, command).toBe("launcher");
     }
-    expect(result.stdout).toMatch(/Terminal commands: status, queue/);
+    for (const args of [
+      ["other-command", "--json"],
+      ["--project", "project-id", "resume", "item"],
+    ]) {
+      const result = (await run(...args)).response;
+      if (!result) expect.unreachable();
+      expect(result.program).toBe("terminal");
+      expect(result.args).toStrictEqual(args);
+    }
+  });
+
+  it("bare invocation and help show both command sets", async () => {
+    const { run } = installation();
+    for (const args of [[], ["help"]]) {
+      const result = await run(...args);
+      expect(result.status, result.stderr).toBe(0);
+      for (const command of ["up", "resume", "recovery", "secrets", "board", "connector", "project", "own"]) {
+        expect(result.stdout).toMatch(new RegExp(`\\b${command}\\b`));
+      }
+      expect(result.stdout).toMatch(/Terminal commands: status, queue/);
+    }
+  });
+});
+
+afterEach(async () => {
+  const errors: unknown[] = [];
+  for (const cleanup of testCleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
   }
+  if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
 });

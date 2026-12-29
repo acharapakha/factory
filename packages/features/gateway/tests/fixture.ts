@@ -1,4 +1,4 @@
-import { expect, onTestFinished } from "bun:test";
+import { expect } from "bun:test";
 import { randomBytes } from "node:crypto";
 import {
   type RegisteredSchemaId,
@@ -21,6 +21,14 @@ function identity() {
   return { projectId, itemId, fence };
 }
 const { projectId, itemId, fence } = identity();
+let cleanups = new AsyncDisposableStack();
+
+export function closeGatewayFixtures() {
+  const pending = cleanups.move();
+  cleanups = new AsyncDisposableStack();
+  return pending.disposeAsync();
+}
+
 export const token = randomBytes(32).toString("base64url");
 const hash = digestBytes(Buffer.from(token));
 /** Stands for the runner's key and the address of the account. */
@@ -144,14 +152,14 @@ export function options(current = run()) {
 
 export async function listen(opts: GatewayOptions = options()) {
   const server = await serveGateway(opts);
-  onTestFinished(() => server.close());
+  cleanups.defer(() => server.close());
   return server.url;
 }
 
 export async function connect(opts: GatewayOptions = options()) {
   const url = await listen(opts);
   const client = new Client({ name: "test-host", version: "1.0.0" });
-  onTestFinished(() => client.close());
+  cleanups.defer(() => client.close());
   await client.connect(
     new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }),
   );

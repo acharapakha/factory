@@ -1,6 +1,6 @@
 // Projects that are asked for while the factory runs: the real launcher, queue and files, with small programs in place
 // of the real ones. The API's part is its own handlers over HTTP, with a stand-in for the database.
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -19,14 +19,16 @@ import { writePrivate } from "../factory.ts";
 import { additionProblem } from "../recovery.ts";
 import { id, PROJECT } from "./home.ts";
 
-import { assertRunning, factory, advance as pause, type Readiness, until } from "./launcher.ts";
+import { assertRunning, cleanLaunchers, factory, advance as pause, type Readiness, until } from "./launcher.ts";
 
 const running = (started: readonly string[]) => {
   for (const line of started) assertRunning(Number(line.split(" ")[2]));
 };
 
 describe("projects that are asked for later", () => {
-  test("the last project stays readable across a stop and reboot, then starts with fresh checks", async () => {
+  afterEach(cleanLaunchers);
+
+  it("the last project stays readable across a stop and reboot, then starts with fresh checks", async () => {
     const { launch, readiness, lines, rows, read, put, putJson, control } = await factory();
     const up = await launch();
     const before = lines("started");
@@ -56,7 +58,7 @@ describe("projects that are asked for later", () => {
   });
 
   // Why: the projects share the API, the proxy and the launcher. A stop may cost only the project that it names.
-  test("another project's programs stay up while the first one is stopped and started", async () => {
+  it("another project's programs stay up while the first one is stopped and started", async () => {
     const { at, launch, readiness, lines, ask, control, put, putJson, snapshot } = await factory();
     const up = await launch();
     const { projectId } = await (await ask()).to("ready", up.text);
@@ -91,7 +93,7 @@ describe("projects that are asked for later", () => {
   });
 
   // Why: the command is stored by then. Forgetting it would leave the programs running and say that all is well.
-  test("a stop whose checkout changes meanwhile asks for a restart, which follows what was stored", async () => {
+  it("a stop whose checkout changes meanwhile asks for a restart, which follows what was stored", async () => {
     const { launch, readiness, lines, put, control } = await factory();
     const up = await launch();
     put("new-checkout", "");
@@ -104,7 +106,7 @@ describe("projects that are asked for later", () => {
   });
 
   // Each project has its own worker, so both reviews can approve, and the owner must hear about both.
-  test("startup names every project where a passed review approves", async () => {
+  it("startup names every project where a passed review approves", async () => {
     const { launch, projectFile } = await factory();
     projectFile(2);
     const up = await launch();
@@ -120,7 +122,7 @@ describe("projects that are asked for later", () => {
   });
 
   // Why: the switch stands in the file of one project, and the API must learn which one, wherever it stands in the list.
-  test("one project may let a program approve beside others, and two may not", async () => {
+  it("one project may let a program approve beside others, and two may not", async () => {
     const { root, launch, projectFile, putJson, claims, lines, readiness } = await factory();
     const on = (text: string) => text.replace("passthrough: false", "passthrough: true");
     projectFile(1);
@@ -142,7 +144,7 @@ describe("projects that are asked for later", () => {
   });
 
   // Why: the first look at what was stored can fail too. By the second one the checkout may be another.
-  test("a stop that is looked at again only follows what was stored", async () => {
+  it("a stop that is looked at again only follows what was stored", async () => {
     const { launch, readiness, put, control } = await factory();
     const up = await launch();
     put("no-inventory", "");
@@ -155,7 +157,7 @@ describe("projects that are asked for later", () => {
   });
 
   // Why: its programs run by then. Without the second try nobody could start a ticket before the next full start.
-  test("a started project becomes ready once its readiness can be written again", async () => {
+  it("a started project becomes ready once its readiness can be written again", async () => {
     const { launch, readiness, lines, put, remove, control } = await factory();
     const up = await launch();
     await control(PROJECT, "suspend", up.text);
@@ -172,7 +174,7 @@ describe("projects that are asked for later", () => {
   });
 
   // Why: once the stop is stored, the API may not go on calling the project ready.
-  test("a stop is carried out although the disk is full by then", async () => {
+  it("a stop is carried out although the disk is full by then", async () => {
     const { launch, readiness, lines, put, remove, control } = await factory();
     const up = await launch();
     put("fill-disk", "");
@@ -184,7 +186,7 @@ describe("projects that are asked for later", () => {
   });
 
   // Why: a resume starts what the record names. A project whose setup failed was not checked with this build.
-  test("a start whose setup fails stays out of the record", async () => {
+  it("a start whose setup fails stays out of the record", async () => {
     const { at, launch, readiness, put, control } = await factory();
     // An earlier start left it, and it isn't even readable.
     const stale = join(at.home, "project-requests", `${PROJECT}.control.json`);
@@ -204,7 +206,7 @@ describe("projects that are asked for later", () => {
   });
 
   // Why: this is what the queue is for. The owner asks once, and nobody edits a file or starts anything again.
-  test("a request becomes a served project while the open one goes on, and a resume accepts both", async () => {
+  it("a request becomes a served project while the open one goes on, and a resume accepts both", async () => {
     const { at, put, putJson, snapshot, lines, readiness, launch, client, askInChat, ask, leave, files, read } =
       await factory();
     put("late-failure", "");
@@ -276,7 +278,7 @@ describe("projects that are asked for later", () => {
 
   // Why: a crash can come between any two steps. The queue must finish what it began, under the ID it chose first.
   for (const effects of [["find", "checkSet", "setup", "inventory", "place"], ["worker"], ["runner"]])
-    test(`one project is left after a launcher was killed at ${effects.join(", then ")}`, async () => {
+    it(`one project is left after a launcher was killed at ${effects.join(", then ")}`, async () => {
       const { put, lines, readiness, clean, launch, ask, files, stored, remove } = await factory();
       // A program takes the launcher away only while the queue is open, so never during the start.
       put(`crash-${effects[0]}`, "");
@@ -305,7 +307,7 @@ describe("projects that are asked for later", () => {
     });
 
   // Why: a refusal is an answer, not a half-made project that the next start would trip over.
-  test("a refused request leaves no project, and the next one is taken", async () => {
+  it("a refused request leaves no project, and the next one is taken", async () => {
     const { at, put, draft, lines, readiness, launch, ask, files, stored, remove, projectFile } = await factory();
     projectFile(1, (text) => text.replace("passthrough: false", "passthrough: true"));
     const up = await launch();
@@ -350,7 +352,7 @@ describe("projects that are asked for later", () => {
   });
 
   // Why: an update or a backup looks at a set of projects and must not get another one meanwhile.
-  test("a held queue says so and takes nothing until the hold is gone", async () => {
+  it("a held queue says so and takes nothing until the hold is gone", async () => {
     const { at, readiness, launch, client, ask, leave } = await factory();
     const up = await launch();
     const since = new Date().toISOString();
@@ -371,7 +373,7 @@ describe("projects that are asked for later", () => {
   });
 
   // Why: setup can take a quarter of an hour. A stop may neither wait for it nor leave its program behind.
-  test("a stop ends a running setup and leaves its request to the next start", async () => {
+  it("a stop ends a running setup and leaves its request to the next start", async () => {
     const { put, lines, readiness, launch, ask, files, remove } = await factory();
     put("slow-setup", "");
     const up = await launch();
@@ -395,7 +397,7 @@ describe("projects that are asked for later", () => {
   // Why: the next start and a backup go ahead as soon as the lock is free. Nothing may still be written then.
   // The launcher still does everything else, however long a program takes to answer.
   for (const program of ["git", "docker"])
-    test(`a stop closes the factory at once and waits until the new project is recorded, with a slow ${program}`, async () => {
+    it(`a stop closes the factory at once and waits until the new project is recorded, with a slow ${program}`, async () => {
       const { at, root, put, readiness, launch, ask, remove } = await factory();
       put(`slow-${program}`, "");
       const up = await launch();
@@ -412,7 +414,7 @@ describe("projects that are asked for later", () => {
 
   // Why: a new project is the least proven one. Its end may cost its own readiness and its grants, nothing else.
   for (const full of [false, true])
-    test(`the end of a later runner withdraws its project and its grants${full ? " on a full disk" : ""}, and the factory goes on`, async () => {
+    it(`the end of a later runner withdraws its project and its grants${full ? " on a full disk" : ""}, and the factory goes on`, async () => {
       const { at, put, lines, readiness, launch, ask, root, remove } = await factory();
       const up = await launch();
       const { projectId } = await (await ask()).to("ready", up.text);
@@ -438,7 +440,7 @@ describe("projects that are asked for later", () => {
     });
 
   // Why: with one project at the start, its end used to be the end of the factory. Now another one can depend on it.
-  test("the end of the first project leaves a later one running", async () => {
+  it("the end of the first project leaves a later one running", async () => {
     const { put, readiness, launch, ask } = await factory();
     const up = await launch();
     const { projectId } = await (await ask()).to("ready", up.text);
@@ -451,7 +453,7 @@ describe("projects that are asked for later", () => {
   });
 
   // Why: one request at a time. One that never ends would keep every later one waiting.
-  test("a projects folder that turns into a file ends the request, and the next one gets its turn", async () => {
+  it("a projects folder that turns into a file ends the request, and the next one gets its turn", async () => {
     const { at, put, lines, launch, ask, remove } = await factory();
     put("slow-setup", "");
     const up = await launch();
@@ -469,7 +471,7 @@ describe("projects that are asked for later", () => {
 
   // Why: the owner's own files come first. An addition never replaces one, whenever it appeared.
   for (const mode of [0o600, 0])
-    test(`a file with mode ${mode.toString(8)} that appears during setup is kept, and the project keeps its repository`, async () => {
+    it(`a file with mode ${mode.toString(8)} that appears during setup is kept, and the project keeps its repository`, async () => {
       const { at, put, lines, readiness, launch, ask, stored, remove } = await factory();
       put("slow-setup", "");
       const up = await launch();
@@ -494,7 +496,7 @@ describe("projects that are asked for later", () => {
     });
 
   // Why: the API refuses a list of projects that don't fit together, so a wrong one would take the first one along.
-  test("a project that no longer fits after a crash stays out, and the first one is served", async () => {
+  it("a project that no longer fits after a crash stays out, and the first one is served", async () => {
     const { at, put, draft, projectFile, readiness, clean, launch, ask, files, stored } = await factory();
     const on = (text: string) => text.replace("passthrough: false", "passthrough: true");
     draft(on);
@@ -522,7 +524,7 @@ describe("projects that are asked for later", () => {
   });
 
   // Why: what runs was started with the old file. The new project would be checked against settings that don't run.
-  test("a running project's file that changes during setup keeps the new project out", async () => {
+  it("a running project's file that changes during setup keeps the new project out", async () => {
     const { put, lines, projectFile, readiness, launch, ask, files, remove } = await factory();
     put("slow-setup", "");
     const up = await launch();
@@ -536,7 +538,7 @@ describe("projects that are asked for later", () => {
   });
 
   // Why: two projects would push to one repository or take the tickets of one team, also when one has no file now.
-  test("what any project ever worked on is refused, and what never came to life is not in the way", async () => {
+  it("what any project ever worked on is refused, and what never came to life is not in the way", async () => {
     const { putJson, rows, claims, launch, ask, stored } = await factory();
     const up = await launch();
     const first = rows();
@@ -568,7 +570,7 @@ describe("projects that are asked for later", () => {
   });
 
   // Why: a project in provisioning holds up every update and recovery, and nobody would ever finish this one.
-  test("an interrupted setup that can't be finished is marked as failed", async () => {
+  it("an interrupted setup that can't be finished is marked as failed", async () => {
     const { at, put, lines, launch, ask, rows, remove } = await factory();
     for (const name of ["slow-setup", "unfinished-setup"]) put(name, "");
     const up = await launch();
@@ -584,7 +586,7 @@ describe("projects that are asked for later", () => {
 
   // Why: a setup that is repeated opens the project. Two would then work on one repository.
   for (const began of [true, false])
-    test(`a repository taken while the launcher was away is refused, ${began ? "with" : "without"} a row of its own`, async () => {
+    it(`a repository taken while the launcher was away is refused, ${began ? "with" : "without"} a row of its own`, async () => {
       const { put, putJson, lines, rows, claims, clean, launch, ask, remove } = await factory();
       for (const name of ["unfinished-setup", "crash-setup"]) put(name, "");
       const up = await launch();
@@ -605,7 +607,7 @@ describe("projects that are asked for later", () => {
     });
 
   // Why: the name belongs to project.yaml. In provisioning it would hold up every update and backup, and no start could finish it.
-  test("an interrupted setup whose name was taken meanwhile is given up", async () => {
+  it("an interrupted setup whose name was taken meanwhile is given up", async () => {
     const { at, put, rows, clean, launch, ask, remove } = await factory();
     const own = join(at.home, "project.yaml");
     const named = join(at.home, "projects/first.yaml");
@@ -627,7 +629,7 @@ describe("projects that are asked for later", () => {
 
   // Why: "ready" tells the owner that tickets can start, and the API takes none before the checks are confirmed.
   for (const checks of ["no-checks", "silent-checks"])
-    test(`a project with ${checks} is down, and its programs are gone`, async () => {
+    it(`a project with ${checks} is down, and its programs are gone`, async () => {
       const { put, lines, readiness, launch, ask, stored } = await factory();
       const up = await launch();
       put(checks, "");
@@ -641,7 +643,7 @@ describe("projects that are asked for later", () => {
     });
 
   // Why: the next start publishes readiness before its runners have checks. The request still says ready only after them.
-  test("a project whose checks stay silent after a crash is down, and its programs are gone", async () => {
+  it("a project whose checks stay silent after a crash is down, and its programs are gone", async () => {
     const { put, lines, readiness, clean, launch, ask } = await factory();
     put("crash-worker", "");
     const up = await launch();
@@ -662,7 +664,7 @@ describe("projects that are asked for later", () => {
 
   // Why: the programs come from the checkout. Those of another build may not join the ones that run.
   for (const during of ["setup", "record"])
-    test(`a checkout that changes during ${during} starts no program of the new project`, async () => {
+    it(`a checkout that changes during ${during} starts no program of the new project`, async () => {
       const { root, put, lines, readiness, launch, ask, remove } = await factory();
       const slow = during === "record" ? "slow-git" : "slow-setup";
       put(slow, "");
@@ -685,6 +687,8 @@ describe("projects that are asked for later", () => {
 });
 
 describe("a change of a project's settings", () => {
+  afterEach(cleanLaunchers);
+
   async function two() {
     const f = await factory();
     f.projectFile(2);
@@ -705,7 +709,7 @@ describe("a change of a project's settings", () => {
   const pair = [`worker ${id(2)}`, `runner ${id(2)}`];
 
   // Why: this is what the owner asks for. No file to edit, nothing to start again, and no other project notices.
-  test("takes effect without a restart, and the other project's programs stay up", async () => {
+  it("takes effect without a restart, and the other project's programs stay up", async () => {
     const { at, up, change, readiness, lines, rows, putJson, text, gone, since } = await two();
     putJson(
       "rows",
@@ -728,7 +732,7 @@ describe("a change of a project's settings", () => {
   });
 
   // Why: a ticket goes on with the settings that it began with, and the owner must know which one is in the way.
-  test("is refused before anything is touched", async () => {
+  it("is refused before anything is touched", async () => {
     const { up, change, rows, putJson, readiness, lines, text, before, gone, since, control } = await two();
     const setups = lines("setups");
     const refused = async (problem: object, more?: Partial<ProjectSettingsChange>) => {
@@ -754,7 +758,7 @@ describe("a change of a project's settings", () => {
   });
 
   // Why: a wrong model must cost minutes, not the project.
-  test("that fails in setup leaves the earlier settings in force", async () => {
+  it("that fails in setup leaves the earlier settings in force", async () => {
     const { up, change, put, readiness, text, before, gone, since } = await two();
     put("fail-low", "");
     const asked = await change();
@@ -769,7 +773,7 @@ describe("a change of a project's settings", () => {
   });
 
   // Why: GitHub can be away for hours. That is one project's trouble, and the owner must be told whose.
-  test("that can't be taken back yet holds up neither other projects nor a stop", async () => {
+  it("that can't be taken back yet holds up neither other projects nor a stop", async () => {
     const { at, up, ask, change, put, readiness, remove, launch, text, before, gone } = await two();
     const third = before.replace("octo:repo2", "octo:repo3").replace("team2", "team3");
     put("draft", third);
@@ -795,7 +799,7 @@ describe("a change of a project's settings", () => {
     await next.stop();
   });
 
-  test("that can't be taken back is tried again a minute later", async () => {
+  it("that can't be taken back is tried again a minute later", async () => {
     const { up, change, put, readiness, remove, text, before } = await two();
     put("fail-low", "");
     put("fail-high", "");
@@ -810,7 +814,7 @@ describe("a change of a project's settings", () => {
   });
 
   // Why: nobody tries it again before the next start, so the owner must learn which file counts then.
-  test("that can't be taken back by the next start either names the file that counts", async () => {
+  it("that can't be taken back by the next start either names the file that counts", async () => {
     const { up, change, put, launch, readiness, file, text, before } = await two();
     put("fail-low", "");
     put("fail-high", "");
@@ -826,7 +830,7 @@ describe("a change of a project's settings", () => {
   });
 
   // Why: the API refuses a list that names a project twice, and then takes no ticket for any project.
-  test("that couldn't be published at once is published once", async () => {
+  it("that couldn't be published at once is published once", async () => {
     const { up, change, put, remove, readiness, lines } = await two();
     put("slow-setup", "");
     const count = lines("setups").length;
@@ -844,7 +848,7 @@ describe("a change of a project's settings", () => {
   });
 
   // Why: what the owner writes by hand wins, always.
-  test("never overwrites an edit that was made meanwhile", async () => {
+  it("never overwrites an edit that was made meanwhile", async () => {
     const { up, change, put, remove, file, text, before, lines } = await two();
     put("slow-setup", "");
     const count = lines("setups").length;
@@ -864,7 +868,7 @@ describe("a change of a project's settings", () => {
 
   // Why: the same holds when the launcher was killed in between. The start has taken the edited file by then.
   for (const step of ["setup", "worker"])
-    test(`gives way to an edit that was made after the launcher was killed in ${step}`, async () => {
+    it(`gives way to an edit that was made after the launcher was killed in ${step}`, async () => {
       const { up, change, put, clean, launch, readiness, file, text, before } = await two();
       put(`crash-${step}`, "");
       const asked = await change();
@@ -886,7 +890,7 @@ describe("a change of a project's settings", () => {
     ["setup", "ready"],
     ["worker", "ready"],
   ] as const)
-    test(`goes on after the launcher was killed in ${step}`, async () => {
+    it(`goes on after the launcher was killed in ${step}`, async () => {
       const { up, change, put, clean, launch, readiness, text, gone } = await two();
       put(`crash-${step}`, "");
       const asked = await change();

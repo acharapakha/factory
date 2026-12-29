@@ -1,15 +1,11 @@
 // Exercise discovery through the published OpenAPI document and the SDK.
-import { afterEach, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, it, mock } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { checkRules } from "../src/index.ts";
 import { createClient } from "../src/sdk.ts";
 import { fakeFetch } from "./network.ts";
-
-afterEach(() => {
-  mock.restore();
-});
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -90,62 +86,68 @@ function assertPublishedOperations() {
   }
 }
 
-// Why: independent consumers need the same choices, operation IDs and binding capabilities across project selection.
-test("capabilities round-trip through OpenAPI and the SDK", async () => {
-  const { value: discovery } = fixture("valid", "Capabilities/no-choices");
-  expect(get(discovery, "authorizedChoices")).toStrictEqual([]);
-  expect(get(discovery, "operations")).toStrictEqual(["GetMachineCommand"]);
-  if (!decodeDiscovery(discovery)) expect.unreachable();
-  reply(discovery, discoveryPath);
-  const instance = (await createClient(options).getCapabilities()) satisfies { operations: string[] };
-  expect<unknown>(instance).toStrictEqual(discovery);
+describe("capabilities", () => {
+  afterEach(() => {
+    mock.restore();
+  });
 
-  const { value } = fixture("valid", "ProjectCapabilities/available");
-  const { value: create } = fixture("valid", "CreateProjectRequest/base");
-  if (!(record(value) && Array.isArray(value.channels) && Array.isArray(value.operations))) expect.unreachable();
-  expect(value.name).toBe(get(create, "name"));
-  expect(value.channels.map((channel: unknown) => get(channel, "delivery"))).toStrictEqual([
-    "available",
-    "unavailable",
-  ]);
-  if (
-    !value.channels.some((channel: unknown) =>
-      ["buttons", "threads", "richContent", "push"].every((flag) => get(channel, flag) === true),
+  // Why: independent consumers need the same choices, operation IDs and binding capabilities across project selection.
+  it("capabilities round-trip through OpenAPI and the SDK", async () => {
+    const { value: discovery } = fixture("valid", "Capabilities/no-choices");
+    expect(get(discovery, "authorizedChoices")).toStrictEqual([]);
+    expect(get(discovery, "operations")).toStrictEqual(["GetMachineCommand"]);
+    if (!decodeDiscovery(discovery)) expect.unreachable();
+    reply(discovery, discoveryPath);
+    const instance = (await createClient(options).getCapabilities()) satisfies { operations: string[] };
+    expect<unknown>(instance).toStrictEqual(discovery);
+
+    const { value } = fixture("valid", "ProjectCapabilities/available");
+    const { value: create } = fixture("valid", "CreateProjectRequest/base");
+    if (!(record(value) && Array.isArray(value.channels) && Array.isArray(value.operations))) expect.unreachable();
+    expect(value.name).toBe(get(create, "name"));
+    expect(value.channels.map((channel: unknown) => get(channel, "delivery"))).toStrictEqual([
+      "available",
+      "unavailable",
+    ]);
+    if (
+      !value.channels.some((channel: unknown) =>
+        ["buttons", "threads", "richContent", "push"].every((flag) => get(channel, flag) === true),
+      )
     )
-  )
-    expect.unreachable();
-  const project = { ...value, operations: [...value.operations, "GetFutureProjectView"] };
-  if (!decodeProject(project)) expect.unreachable();
-  reply(project, projectPath.replace("{projectId}", "proj-1"));
-  const selected = (await createClient({ ...options, projectId: "proj-1" }).getProjectCapabilities()) satisfies {
-    operations: string[];
-  };
-  expect<unknown>(selected).toStrictEqual(project);
-  assertPublishedOperations();
-});
+      expect.unreachable();
+    const project = { ...value, operations: [...value.operations, "GetFutureProjectView"] };
+    if (!decodeProject(project)) expect.unreachable();
+    reply(project, projectPath.replace("{projectId}", "proj-1"));
+    const selected = (await createClient({ ...options, projectId: "proj-1" }).getProjectCapabilities()) satisfies {
+      operations: string[];
+    };
+    expect<unknown>(selected).toStrictEqual(project);
+    assertPublishedOperations();
+  });
 
-// Why: scope and binding identity still need checks on responses that satisfy JSON Schema.
-test("the SDK rejects the wrong project and duplicate bindings", async () => {
-  for (const name of ["wrong-project", "duplicate-binding"]) {
-    const { value, projectId = "proj-1", rejectedBy } = fixture("invalid", `ProjectCapabilities/${name}`);
-    if (!(typeof projectId === "string")) expect.unreachable();
-    if (!decodeProject(value)) expect.unreachable();
-    expect<unknown>(checkRules(value, { projectId }).map(({ rule }) => rule)).toStrictEqual([rejectedBy]);
-    reply(value, projectPath.replace("{projectId}", projectId));
-    await expect(createClient({ ...options, projectId }).getProjectCapabilities()).rejects.toThrow(
-      /Invalid API response/,
-    );
-  }
-});
+  // Why: scope and binding identity still need checks on responses that satisfy JSON Schema.
+  it("the SDK rejects the wrong project and duplicate bindings", async () => {
+    for (const name of ["wrong-project", "duplicate-binding"]) {
+      const { value, projectId = "proj-1", rejectedBy } = fixture("invalid", `ProjectCapabilities/${name}`);
+      if (!(typeof projectId === "string")) expect.unreachable();
+      if (!decodeProject(value)) expect.unreachable();
+      expect<unknown>(checkRules(value, { projectId }).map(({ rule }) => rule)).toStrictEqual([rejectedBy]);
+      reply(value, projectPath.replace("{projectId}", projectId));
+      await expect(createClient({ ...options, projectId }).getProjectCapabilities()).rejects.toThrow(
+        /Invalid API response/,
+      );
+    }
+  });
 
-// Why: a similarly named list in another contract cannot acquire a binding identity constraint.
-test("keys-distinct leaves unrelated channels alone", () => {
-  const { value } = fixture("invalid", "ProjectCapabilities/duplicate-binding");
-  if (!record(value)) expect.unreachable();
-  const other = { schemaId: "urn:factory:other:Wrapper:1" };
-  const unrelated = { ...value, channels: ["a", "b"], extra: 42 };
-  expect(checkRules({ wrapper: unrelated }, other)).toStrictEqual([]);
-  expect(checkRules(unrelated)).toStrictEqual([]);
-  expect(checkRules(value, other)).toStrictEqual([]);
-  expect(checkRules({ wrapper: value }, { schemaId: projectSchemaId })).toStrictEqual([]);
+  // Why: a similarly named list in another contract cannot acquire a binding identity constraint.
+  it("keys-distinct leaves unrelated channels alone", () => {
+    const { value } = fixture("invalid", "ProjectCapabilities/duplicate-binding");
+    if (!record(value)) expect.unreachable();
+    const other = { schemaId: "urn:factory:other:Wrapper:1" };
+    const unrelated = { ...value, channels: ["a", "b"], extra: 42 };
+    expect(checkRules({ wrapper: unrelated }, other)).toStrictEqual([]);
+    expect(checkRules(unrelated)).toStrictEqual([]);
+    expect(checkRules(value, other)).toStrictEqual([]);
+    expect(checkRules({ wrapper: value }, { schemaId: projectSchemaId })).toStrictEqual([]);
+  });
 });

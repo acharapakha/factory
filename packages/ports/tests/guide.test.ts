@@ -1,6 +1,6 @@
 // The guide's example is a connector that the check passes, from a folder outside the repository, as a user has it.
 
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, describe, expect, it } from "bun:test";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,13 +9,6 @@ import { check } from "./fixtures/check-connector.ts";
 
 const temporary = mkdtempSync(join(tmpdir(), "guide-"));
 const folder = join(temporary, "connector-example");
-afterAll(() => rmSync(temporary, { recursive: true, force: true }));
-
-test("the example work-source connector passes the check", async () => {
-  cpSync(join(import.meta.dirname, "../guide/work-source"), folder, { recursive: true });
-  const run = await check("work-source", folder);
-  expect(run.status, run.output).toBe(0);
-});
 
 const NO_SECRETS = {
   clientId: "",
@@ -45,24 +38,34 @@ async function twoTickets() {
   return { source, approved, other, title, render, rendered: rendered.value, writes: mutationDispatchCount };
 }
 
-test("the example renders and writes nothing for another target or effect than the approved one", async () => {
-  const { source, other, render, rendered, writes } = await twoTickets();
-  const refused = { ok: false, error: { kind: "invalid_input" } };
-  expect(render(other)).toMatchObject(refused);
-  const elsewhere = render(other, other);
-  if (!elsewhere.ok) expect.unreachable();
-  for (const changed of [
-    { ...elsewhere.value, targetRef: rendered.targetRef },
-    { ...rendered, effectClass: "work_source_comment" as const },
-  ])
-    expect(await source.updateIssue({ rendered: changed })).toMatchObject(refused);
-  expect(writes()).toBe(0);
-});
+describe("guide", () => {
+  afterAll(() => rmSync(temporary, { recursive: true, force: true }));
 
-test("the example writes what was approved, also when the caller changes its object meanwhile", async () => {
-  const { source, approved, other, title, rendered } = await twoTickets();
-  const writing = source.updateIssue({ rendered });
-  Object.assign(rendered.renderedFields, { issueId: other, title: "Changed" });
-  if (!(await writing).ok) expect.unreachable();
-  expect([await title(approved), await title(other)]).toStrictEqual(["After", "Before"]);
+  it("the example work-source connector passes the check", async () => {
+    cpSync(join(import.meta.dirname, "../guide/work-source"), folder, { recursive: true });
+    const run = await check("work-source", folder);
+    expect(run.status, run.output).toBe(0);
+  });
+
+  it("the example renders and writes nothing for another target or effect than the approved one", async () => {
+    const { source, other, render, rendered, writes } = await twoTickets();
+    const refused = { ok: false, error: { kind: "invalid_input" } };
+    expect(render(other)).toMatchObject(refused);
+    const elsewhere = render(other, other);
+    if (!elsewhere.ok) expect.unreachable();
+    for (const changed of [
+      { ...elsewhere.value, targetRef: rendered.targetRef },
+      { ...rendered, effectClass: "work_source_comment" as const },
+    ])
+      expect(await source.updateIssue({ rendered: changed })).toMatchObject(refused);
+    expect(writes()).toBe(0);
+  });
+
+  it("the example writes what was approved, also when the caller changes its object meanwhile", async () => {
+    const { source, approved, other, title, rendered } = await twoTickets();
+    const writing = source.updateIssue({ rendered });
+    Object.assign(rendered.renderedFields, { issueId: other, title: "Changed" });
+    if (!(await writing).ok) expect.unreachable();
+    expect([await title(approved), await title(other)]).toStrictEqual(["After", "Before"]);
+  });
 });

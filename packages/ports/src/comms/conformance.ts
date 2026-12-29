@@ -2,7 +2,7 @@
 // fixture for any target; every case goes through the port and holds for every channel.
 // Dev-only: it registers Bun test cases, so it runs only inside a test process.
 
-import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
 import { inspect } from "node:util";
 import {
@@ -503,7 +503,7 @@ export function commsConformance<Body>(label: string, open: OpenComms<Body>): vo
       mock.restore();
     });
     for (const { name, run } of commsCases(open)) {
-      test(name, async () => {
+      it(name, async () => {
         await run();
       });
     }

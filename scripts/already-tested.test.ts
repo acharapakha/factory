@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { decision, releaseAllowed, verify } from "./already-tested.ts";
 
 const sha = "a".repeat(64);
@@ -78,143 +78,147 @@ const latest = (changes: Partial<typeof full>) => ({
   [finished]: runs({ ...full, ...changes }),
 });
 
-// Why: every missing fact must cost time, never coverage.
-test("only a green run of the same files can shorten main", async () => {
-  const decide = (changes: Record<string, unknown>) => decision(get(changes), sha, before, now);
-  expect(await decide({})).toBe(5);
-  expect(await decision(get({}), sha, head, now)).toBe(undefined);
-  for (const [reason, changes] of Object.entries({
-    direct: { [`commits/${sha}`]: { parents: [{ sha: before }] } },
-    pullRequest,
-    fork: queued({ head_repository: { id: 2 } }),
-    branch: queued({ head_branch: "other" }),
-    red: queued({ conclusion: "failure" }),
-    waiting: queued({ status: "queued" }),
-    missing: { [checks]: runs(push) },
-    second: { [checks]: runs(push, run, { ...run, id: 10, conclusion: "failure" }) },
-    truncated: { [checks]: { ...runs(push, run), total_count: 101 } },
-    error: { "actions/runs/5/jobs?per_page=100": undefined },
-    partial: { "actions/runs/5/jobs?per_page=100": { ...jobs(...tested), total_count: 3 } },
-    gate: { "actions/runs/5/jobs?per_page=100": jobs(job("prepare (queue for main)"), job("ci-ok", "cancelled")) },
-    target: { "actions/runs/5/jobs?per_page=100": jobs(job("prepare"), job("ci-ok")) },
-    none: { [finished]: runs() },
-    stale: latest({ created_at: "2025-12-31T23:59:59Z" }),
-    cancelled: latest({ conclusion: "cancelled" }),
-    pending: latest({ status: "in_progress" }),
-    wrongEvent: latest({ event: "push" }),
-    wrongBranch: latest({ head_branch: "other" }),
-    failedGate: { "actions/runs/6/jobs?per_page=100": jobs(job("prepare"), job("ci-ok", "failure"), job("full-run")) },
-    unprepared: {
-      ...latest({ conclusion: "failure" }),
-      "actions/runs/6/jobs?per_page=100": jobs(job("prepare", "failure"), job("ci-ok", "failure"), job("full-run")),
-    },
-    incomplete: { "actions/runs/6/jobs?per_page=100": jobs(job("ci-ok")) },
-  }))
-    expect(await decide(changes), reason).toBe(undefined);
-});
+describe("already tested", () => {
+  // Why: every missing fact must cost time, never coverage.
+  it("only a green run of the same files can shorten main", async () => {
+    const decide = (changes: Record<string, unknown>) => decision(get(changes), sha, before, now);
+    expect(await decide({})).toBe(5);
+    expect(await decision(get({}), sha, head, now)).toBe(undefined);
+    for (const [reason, changes] of Object.entries({
+      direct: { [`commits/${sha}`]: { parents: [{ sha: before }] } },
+      pullRequest,
+      fork: queued({ head_repository: { id: 2 } }),
+      branch: queued({ head_branch: "other" }),
+      red: queued({ conclusion: "failure" }),
+      waiting: queued({ status: "queued" }),
+      missing: { [checks]: runs(push) },
+      second: { [checks]: runs(push, run, { ...run, id: 10, conclusion: "failure" }) },
+      truncated: { [checks]: { ...runs(push, run), total_count: 101 } },
+      error: { "actions/runs/5/jobs?per_page=100": undefined },
+      partial: { "actions/runs/5/jobs?per_page=100": { ...jobs(...tested), total_count: 3 } },
+      gate: { "actions/runs/5/jobs?per_page=100": jobs(job("prepare (queue for main)"), job("ci-ok", "cancelled")) },
+      target: { "actions/runs/5/jobs?per_page=100": jobs(job("prepare"), job("ci-ok")) },
+      none: { [finished]: runs() },
+      stale: latest({ created_at: "2025-12-31T23:59:59Z" }),
+      cancelled: latest({ conclusion: "cancelled" }),
+      pending: latest({ status: "in_progress" }),
+      wrongEvent: latest({ event: "push" }),
+      wrongBranch: latest({ head_branch: "other" }),
+      failedGate: {
+        "actions/runs/6/jobs?per_page=100": jobs(job("prepare"), job("ci-ok", "failure"), job("full-run")),
+      },
+      unprepared: {
+        ...latest({ conclusion: "failure" }),
+        "actions/runs/6/jobs?per_page=100": jobs(job("prepare", "failure"), job("ci-ok", "failure"), job("full-run")),
+      },
+      incomplete: { "actions/runs/6/jobs?per_page=100": jobs(job("ci-ok")) },
+    }))
+      expect(await decide(changes), reason).toBe(undefined);
+  });
 
-// Why: the release must still have both halves of a short push when it starts.
-test("the client needs main's green push and its proof", async () => {
-  expect(await releaseAllowed(get({}), sha)).toBeTruthy();
-  expect(!(await releaseAllowed(get(pullRequest), sha))).toBeTruthy();
-  expect(!(await releaseAllowed(get(queued({ conclusion: "failure" })), sha))).toBeTruthy();
-  expect(!(await releaseAllowed(get({ [checks]: runs() }), sha))).toBeTruthy();
-  expect(
-    await releaseAllowed(
-      get({
-        ...queued({ conclusion: "failure" }),
-        "actions/runs/7/jobs?per_page=100": jobs(job("ci-ok"), job("images")),
-      }),
-      sha,
-    ),
-  ).toBeTruthy();
-});
+  // Why: the release must still have both halves of a short push when it starts.
+  it("the client needs main's green push and its proof", async () => {
+    expect(await releaseAllowed(get({}), sha)).toBeTruthy();
+    expect(!(await releaseAllowed(get(pullRequest), sha))).toBeTruthy();
+    expect(!(await releaseAllowed(get(queued({ conclusion: "failure" })), sha))).toBeTruthy();
+    expect(!(await releaseAllowed(get({ [checks]: runs() }), sha))).toBeTruthy();
+    expect(
+      await releaseAllowed(
+        get({
+          ...queued({ conclusion: "failure" }),
+          "actions/runs/7/jobs?per_page=100": jobs(job("ci-ok"), job("images")),
+        }),
+        sha,
+      ),
+    ).toBeTruthy();
+  });
 
-// Why: cancelling a run must neither hide a failure nor erase a recent success.
-test("only a complete green full run makes main short again", async () => {
-  const red = { ...full, id: 8, conclusion: "failure" };
-  const cancelled = { ...full, id: 9, conclusion: "cancelled" };
-  const decide = (...history: (typeof full)[]) =>
-    decision(
-      get({
-        [finished]: runs(...history),
-        "actions/runs/8/jobs?per_page=100": jobs(
-          job("prepare"),
-          job("images", "cancelled"),
-          job("ci-ok", "failure"),
-          job("full-run"),
-        ),
-      }),
-      sha,
-      before,
-      now,
-    );
-  expect(await decide(red, full)).toBe(undefined);
-  expect(await decide(cancelled, red, full)).toBe(undefined);
-  expect(await decide(cancelled, full)).toBe(5);
-  expect(await decide({ ...full, id: 10 }, red)).toBe(undefined);
-  expect(await decide(full, red)).toBe(5);
-  // GitHub forgets how a run ended while it is repeated. A first attempt that still runs hides nothing.
-  const running = { ...full, id: 11, status: "in_progress" };
-  expect(await decide({ ...running, run_attempt: 2 }, full)).toBe(undefined);
-  expect(await decide(running, full)).toBe(5);
-  expect(await decide(running, red, full)).toBe(undefined);
-  expect(await decide({ ...cancelled, run_attempt: 2 }, full)).toBe(undefined);
-  expect(await decide({ ...full, id: 6, run_attempt: 2 })).toBe(5);
-  // A run that leaves the list between two pages moves the red one out of sight.
-  const page = Array.from({ length: 100 }, (_, i) => ({ ...cancelled, id: 100 + i }));
-  const paged = (second: number) =>
-    decision(
-      get({
-        [finished]: { total_count: 101, workflow_runs: page },
-        [`${finished}&page=2`]: { total_count: second, workflow_runs: [full] },
-      }),
-      sha,
-      before,
-      now,
-    );
-  expect(await paged(101)).toBe(5);
-  expect(await paged(100)).toBe(undefined);
-});
+  // Why: cancelling a run must neither hide a failure nor erase a recent success.
+  it("only a complete green full run makes main short again", async () => {
+    const red = { ...full, id: 8, conclusion: "failure" };
+    const cancelled = { ...full, id: 9, conclusion: "cancelled" };
+    const decide = (...history: (typeof full)[]) =>
+      decision(
+        get({
+          [finished]: runs(...history),
+          "actions/runs/8/jobs?per_page=100": jobs(
+            job("prepare"),
+            job("images", "cancelled"),
+            job("ci-ok", "failure"),
+            job("full-run"),
+          ),
+        }),
+        sha,
+        before,
+        now,
+      );
+    expect(await decide(red, full)).toBe(undefined);
+    expect(await decide(cancelled, red, full)).toBe(undefined);
+    expect(await decide(cancelled, full)).toBe(5);
+    expect(await decide({ ...full, id: 10 }, red)).toBe(undefined);
+    expect(await decide(full, red)).toBe(5);
+    // GitHub forgets how a run ended while it is repeated. A first attempt that still runs hides nothing.
+    const running = { ...full, id: 11, status: "in_progress" };
+    expect(await decide({ ...running, run_attempt: 2 }, full)).toBe(undefined);
+    expect(await decide(running, full)).toBe(5);
+    expect(await decide(running, red, full)).toBe(undefined);
+    expect(await decide({ ...cancelled, run_attempt: 2 }, full)).toBe(undefined);
+    expect(await decide({ ...full, id: 6, run_attempt: 2 })).toBe(5);
+    // A run that leaves the list between two pages moves the red one out of sight.
+    const page = Array.from({ length: 100 }, (_, i) => ({ ...cancelled, id: 100 + i }));
+    const paged = (second: number) =>
+      decision(
+        get({
+          [finished]: { total_count: 101, workflow_runs: page },
+          [`${finished}&page=2`]: { total_count: second, workflow_runs: [full] },
+        }),
+        sha,
+        before,
+        now,
+      );
+    expect(await paged(101)).toBe(5);
+    expect(await paged(100)).toBe(undefined);
+  });
 
-// Why: a full run can expire or a new one start while the push runs.
-test("verify needs only the same proof, even without full run history", async () => {
-  const lookup = get(answers);
-  const proofOnly: typeof lookup = async (path) => {
-    if (path.includes("branch=main")) throw Error("full run checked twice");
-    return lookup(path);
-  };
-  await expect(verify(proofOnly, sha, before, "5")).resolves.toBeUndefined();
-  await expect(verify(proofOnly, sha, before, "6")).rejects.toThrow("Could not confirm the same green run");
-});
+  // Why: a full run can expire or a new one start while the push runs.
+  it("verify needs only the same proof, even without full run history", async () => {
+    const lookup = get(answers);
+    const proofOnly: typeof lookup = async (path) => {
+      if (path.includes("branch=main")) throw Error("full run checked twice");
+      return lookup(path);
+    };
+    await expect(verify(proofOnly, sha, before, "5")).resolves.toBeUndefined();
+    await expect(verify(proofOnly, sha, before, "6")).rejects.toThrow("Could not confirm the same green run");
+  });
 
-// Why: a short push can miss a regression already found on main.
-test("a short push needs a complete green full run and no later red run on main", async () => {
-  const red = { ...push, id: 9, head_sha: before, conclusion: "failure" };
-  const allow = (history: unknown) => releaseAllowed(get({ [since]: history }), sha);
-  expect(await allow(runs(push, red, full))).toBe(false);
-  expect(await allow(runs(push, { ...red, event: "workflow_dispatch" }, full))).toBe(false);
-  expect(await allow(runs(push, { ...red, event: "workflow_dispatch", conclusion: "cancelled" }, full))).toBe(true);
-  expect(await allow(runs(push))).toBe(false);
-  expect(await allow(runs(full))).toBe(false);
-  expect(await allow(runs(push, push, full))).toBe(false);
-  expect(await allow(runs(push, { ...red, conclusion: "cancelled" }, full))).toBe(false);
-  expect(await allow({ ...runs(push, full), total_count: 101 })).toBe(false);
-  const running = { ...red, status: "in_progress" };
-  expect(await allow(runs(push, { ...running, run_attempt: 2 }, full))).toBe(false);
-  expect(await allow(runs(push, running, full))).toBe(true);
-  const repeated = { ...red, event: "workflow_dispatch", conclusion: "cancelled", run_attempt: 2 };
-  expect(await allow(runs(push, repeated, full))).toBe(false);
-  expect(await allow(runs(push, { ...repeated, conclusion: "success" }, full))).toBe(true);
-  // A pull request from a branch called main says nothing about main.
-  expect(await allow(runs(push, { ...red, event: "pull_request" }, full))).toBe(true);
-  const long = { total_count: 3, workflow_runs: [push, full] };
-  expect(
-    await releaseAllowed(get({ [since]: long, [`${since}&page=2`]: { total_count: 3, workflow_runs: [red] } }), sha),
-  ).toBe(false);
-  expect(await allow(undefined)).toBe(false);
-  expect(
-    await releaseAllowed(get({ "actions/runs/6/jobs?per_page=100": jobs(job("ci-ok"), job("full-run")) }), sha),
-  ).toBe(false);
-  expect(await releaseAllowed(get({ [green]: runs() }), sha)).toBe(false);
+  // Why: a short push can miss a regression already found on main.
+  it("a short push needs a complete green full run and no later red run on main", async () => {
+    const red = { ...push, id: 9, head_sha: before, conclusion: "failure" };
+    const allow = (history: unknown) => releaseAllowed(get({ [since]: history }), sha);
+    expect(await allow(runs(push, red, full))).toBe(false);
+    expect(await allow(runs(push, { ...red, event: "workflow_dispatch" }, full))).toBe(false);
+    expect(await allow(runs(push, { ...red, event: "workflow_dispatch", conclusion: "cancelled" }, full))).toBe(true);
+    expect(await allow(runs(push))).toBe(false);
+    expect(await allow(runs(full))).toBe(false);
+    expect(await allow(runs(push, push, full))).toBe(false);
+    expect(await allow(runs(push, { ...red, conclusion: "cancelled" }, full))).toBe(false);
+    expect(await allow({ ...runs(push, full), total_count: 101 })).toBe(false);
+    const running = { ...red, status: "in_progress" };
+    expect(await allow(runs(push, { ...running, run_attempt: 2 }, full))).toBe(false);
+    expect(await allow(runs(push, running, full))).toBe(true);
+    const repeated = { ...red, event: "workflow_dispatch", conclusion: "cancelled", run_attempt: 2 };
+    expect(await allow(runs(push, repeated, full))).toBe(false);
+    expect(await allow(runs(push, { ...repeated, conclusion: "success" }, full))).toBe(true);
+    // A pull request from a branch called main says nothing about main.
+    expect(await allow(runs(push, { ...red, event: "pull_request" }, full))).toBe(true);
+    const long = { total_count: 3, workflow_runs: [push, full] };
+    expect(
+      await releaseAllowed(get({ [since]: long, [`${since}&page=2`]: { total_count: 3, workflow_runs: [red] } }), sha),
+    ).toBe(false);
+    expect(await allow(undefined)).toBe(false);
+    expect(
+      await releaseAllowed(get({ "actions/runs/6/jobs?per_page=100": jobs(job("ci-ok"), job("full-run")) }), sha),
+    ).toBe(false);
+    expect(await releaseAllowed(get({ [green]: runs() }), sha)).toBe(false);
+  });
 });

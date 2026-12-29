@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { checkProject } from "./find-project.ts";
 
 const files = new Map([
@@ -29,30 +29,32 @@ function invoke(repo: string, team = "docs", plugin = files) {
   return { lines, result };
 }
 
-test("the project lookup script emits only yes, no and refusal codes", async () => {
-  for (const [repo, team, ok, expected] of [
-    ["example/docs", "docs", true, ["yes", "yes"]],
-    ["example/missing", "docs", false, ["no repository_not_found", "yes"]],
-    ["example/docs", "missing", false, ["yes", "no team_not_found"]],
-  ] as const) {
-    const { result, lines } = invoke(repo, team);
-    expect(await result).toBe(ok);
-    expect(lines).toEqual([...expected]);
-  }
-});
+describe("find project", () => {
+  it("the project lookup script emits only yes, no and refusal codes", async () => {
+    for (const [repo, team, ok, expected] of [
+      ["example/docs", "docs", true, ["yes", "yes"]],
+      ["example/missing", "docs", false, ["no repository_not_found", "yes"]],
+      ["example/docs", "missing", false, ["yes", "no team_not_found"]],
+    ] as const) {
+      const { result, lines } = invoke(repo, team);
+      expect(await result).toBe(ok);
+      expect(lines).toEqual([...expected]);
+    }
+  });
 
-test("the project lookup requires exactly one trusted Linear server", async () => {
-  const plugin = new Map(files);
-  plugin.set(
-    "/plugin/.mcp.json",
-    JSON.stringify({
-      mcpServers: {
-        first: { url: "https://mcp.linear.app/mcp" },
-        second: { url: "https://mcp.linear.app/mcp" },
-      },
-    }),
-  );
-  const { result, lines } = invoke("example/docs", "docs", plugin);
-  await expect(result).rejects.toThrow("Invalid Linear plugin");
-  expect(lines).toEqual(["yes"]);
+  it("the project lookup requires exactly one trusted Linear server", async () => {
+    const plugin = new Map(files);
+    plugin.set(
+      "/plugin/.mcp.json",
+      JSON.stringify({
+        mcpServers: {
+          first: { url: "https://mcp.linear.app/mcp" },
+          second: { url: "https://mcp.linear.app/mcp" },
+        },
+      }),
+    );
+    const { result, lines } = invoke("example/docs", "docs", plugin);
+    await expect(result).rejects.toThrow("Invalid Linear plugin");
+    expect(lines).toEqual(["yes"]);
+  });
 });

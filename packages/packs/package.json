@@ -6,6 +6,6 @@
   "type": "module",
   "description": "The packs that ship with the factory, one folder each: data only.",
   "scripts": {
-    "test": "bun test --test-name-pattern='^core |^real pack-core |^both shipped ticket kinds |^the shipped ticket pack ' ../domain/work/tests/pack-parity.test.ts ../domain/work/tests/kind.test.ts ../contracts/tests/packs.test.ts ../contracts/tests/pack-ticket.test.ts"
+    "test": "bun test --test-name-pattern='^(pack parity core |packs real pack-core |kind both shipped ticket kinds |pack ticket the shipped ticket pack )' ../domain/work/tests/pack-parity.test.ts ../domain/work/tests/kind.test.ts ../contracts/tests/packs.test.ts ../contracts/tests/pack-ticket.test.ts"
   }
 }

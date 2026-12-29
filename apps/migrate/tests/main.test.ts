@@ -1,4 +1,4 @@
-import { expect, onTestFinished, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { once } from "node:events";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer, type Server } from "node:net";
@@ -7,6 +7,11 @@ import { join } from "node:path";
 import "@acharapakha/factory-testkit/leftovers";
 
 import { migrate as runMigration } from "../src/bindings/migration.ts";
+
+const testCleanups: (() => unknown)[] = [];
+function registerTestCleanup(cleanup: () => unknown): void {
+  testCleanups.push(cleanup);
+}
 
 async function migrate(env: Record<string, string>, ...args: string[]) {
   const result = await runMigration(args, { PGPASSWORD: "private-canary", ...env });
@@ -26,7 +31,7 @@ const stopped = (reason?: string) => ({
 
 function secretsRoot(password?: string) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "migrate-")));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  registerTestCleanup(() => rmSync(root, { recursive: true, force: true }));
   chmodSync(root, 0o700);
   if (password !== undefined) {
     const folder = join(root, "postgres");
@@ -57,7 +62,7 @@ async function refusing(code: string) {
       socket.end(Buffer.concat([head, fields]));
     });
   });
-  onTestFinished(() => void server.close());
+  registerTestCleanup(() => void server.close());
   return listen(server);
 }
 
@@ -68,52 +73,66 @@ const database = (root: string, port: number) => ({
   PGDATABASE: "factory",
 });
 
-// A missing credential must stop startup without falling back to ambient driver credentials or logging them.
-test("says that the secrets folder can't be used", async () => {
-  const open = secretsRoot();
-  chmodSync(open, 0o755);
-  for (const root of ["relative-canary", join(secretsRoot(), "missing-canary"), open]) {
-    expect(await migrate({ FACTORY_SECRETS_ROOT: root })).toStrictEqual(
-      stopped("FACTORY_SECRETS_ROOT must be an absolute folder of this user with mode 0700, without links."),
+describe("main", () => {
+  // A missing credential must stop startup without falling back to ambient driver credentials or logging them.
+  it("says that the secrets folder can't be used", async () => {
+    const open = secretsRoot();
+    chmodSync(open, 0o755);
+    for (const root of ["relative-canary", join(secretsRoot(), "missing-canary"), open]) {
+      expect(await migrate({ FACTORY_SECRETS_ROOT: root })).toStrictEqual(
+        stopped("FACTORY_SECRETS_ROOT must be an absolute folder of this user with mode 0700, without links."),
+      );
+    }
+  });
+
+  it("names the role without a usable password", async () => {
+    for (const password of [undefined, ""]) {
+      expect(await migrate(database(secretsRoot(password), 5432))).toStrictEqual(
+        stopped("No usable password for factory_migrator in FACTORY_SECRETS_ROOT."),
+      );
+    }
+  });
+
+  it("says that the database can't be reached", async () => {
+    const server = createServer();
+    const port = await listen(server);
+    server.close();
+    await once(server, "close");
+    expect(await migrate(database(secretsRoot("password-canary"), port))).toStrictEqual(
+      stopped("The database at PGHOST and PGPORT can't be reached."),
     );
+  });
+
+  it("says that the database refused the password", async () => {
+    const root = secretsRoot("password-canary");
+    for (const code of ["28P01", "28000"]) {
+      expect(await migrate(database(root, await refusing(code)))).toStrictEqual(
+        stopped("The database refused the password of factory_migrator."),
+      );
+    }
+  });
+
+  it("gives no reason for any other failure", async () => {
+    const root = secretsRoot("password-canary");
+    expect(await migrate(database(root, await refusing("53300")))).toStrictEqual(stopped());
+  });
+
+  it("refuses an unrecognized command before binding migration credentials", async () => {
+    const error = stopped("Expected no arguments, verify, inventory, directory or check.");
+    expect(await migrate({}, "verfiy")).toStrictEqual(error);
+    for (const command of ["verify", "inventory", "directory", "check"])
+      expect(await migrate({}, command, "extra")).toStrictEqual(error);
+  });
+});
+
+afterEach(async () => {
+  const errors: unknown[] = [];
+  for (const cleanup of testCleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
   }
-});
-
-test("names the role without a usable password", async () => {
-  for (const password of [undefined, ""]) {
-    expect(await migrate(database(secretsRoot(password), 5432))).toStrictEqual(
-      stopped("No usable password for factory_migrator in FACTORY_SECRETS_ROOT."),
-    );
-  }
-});
-
-test("says that the database can't be reached", async () => {
-  const server = createServer();
-  const port = await listen(server);
-  server.close();
-  await once(server, "close");
-  expect(await migrate(database(secretsRoot("password-canary"), port))).toStrictEqual(
-    stopped("The database at PGHOST and PGPORT can't be reached."),
-  );
-});
-
-test("says that the database refused the password", async () => {
-  const root = secretsRoot("password-canary");
-  for (const code of ["28P01", "28000"]) {
-    expect(await migrate(database(root, await refusing(code)))).toStrictEqual(
-      stopped("The database refused the password of factory_migrator."),
-    );
-  }
-});
-
-test("gives no reason for any other failure", async () => {
-  const root = secretsRoot("password-canary");
-  expect(await migrate(database(root, await refusing("53300")))).toStrictEqual(stopped());
-});
-
-test("refuses an unrecognized command before binding migration credentials", async () => {
-  const error = stopped("Expected no arguments, verify, inventory, directory or check.");
-  expect(await migrate({}, "verfiy")).toStrictEqual(error);
-  for (const command of ["verify", "inventory", "directory", "check"])
-    expect(await migrate({}, command, "extra")).toStrictEqual(error);
+  if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
 });

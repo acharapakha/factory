@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { githubReadGuide } from "@acharapakha/factory-connectors/github";
 import { type ActivityName, activities } from "@acharapakha/factory-contracts/temporal";
@@ -31,22 +31,25 @@ function declared(): ActivityName[] {
   return [...calls].filter((name) => activities[name].execution === "control").sort();
 }
 
-// Why: a workflow that calls an activity nobody answers waits for ever and says nothing. The worker refuses to start
-// while a name on its list has no entry, so a call that the list doesn't have would be the one that is never noticed.
-test("the worker's list holds exactly what the features' workflows call", () => {
-  expect(calledActivities).toEqual(declared());
-});
-// Projects without an owner layer still need the default reminders.
-test("a settings snapshot supplies step reminders without an owner settings layer", () => {
-  const guide = githubReadGuide({
-    hostname: "github.com",
-    account: "reader",
-    repo: { owner: "example", name: "shop" },
+describe("activities", () => {
+  // Why: a workflow that calls an activity nobody answers waits for ever and says nothing. The worker refuses to start
+  // while a name on its list has no entry, so a call that the list doesn't have would be the one that is never noticed.
+  it("the worker's list holds exactly what the features' workflows call", () => {
+    expect(calledActivities).toEqual(declared());
   });
-  expect(
-    stepReader(guide, "shop", {
-      digest: "setup",
-      snapshot: { ...snapshot, values: { ...snapshot.values, "human_step.remind_schedule": ["1h"] } },
-    })?.reminders,
-  ).toEqual(["1h"]);
+
+  // Projects without an owner layer still need the default reminders.
+  it("a settings snapshot supplies step reminders without an owner settings layer", () => {
+    const guide = githubReadGuide({
+      hostname: "github.com",
+      account: "reader",
+      repo: { owner: "example", name: "shop" },
+    });
+    expect(
+      stepReader(guide, "shop", {
+        digest: "setup",
+        snapshot: { ...snapshot, values: { ...snapshot.values, "human_step.remind_schedule": ["1h"] } },
+      })?.reminders,
+    ).toEqual(["1h"]);
+  });
 });

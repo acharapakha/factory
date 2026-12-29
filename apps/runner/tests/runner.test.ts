@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 
 import { run as runRunner } from "./workers.ts";
@@ -8,7 +8,7 @@ const P1 = "11111111-aaaa-4111-8111-111111111111";
 describe("apps/runner process isolation and startup", () => {
   // Why: the runner must not reach the database, NATS or the secret store. The names are those the local deployment
   // sets, and one nobody has thought of: only an allowlist refuses that.
-  test("refuses every variable that is not on the allowlist, without showing its value", async () => {
+  it("refuses every variable that is not on the allowlist, without showing its value", async () => {
     const canary = "synthetic-credential-value";
     const compose = readFileSync(new URL("../../../deploy/local/compose.yaml", import.meta.url), "utf8");
     const deployed = [...compose.matchAll(/^\s+(\w*(?:PASSWORD|PWD|USER))\s*:/gm)].flatMap((match) => match[1] ?? []);
@@ -27,7 +27,7 @@ describe("apps/runner process isolation and startup", () => {
   });
 
   // Why: the runner must refuse shared namespace mode and missing or invalid host IDs before connecting.
-  test("refuses shared namespace mode and missing or invalid FACTORY_HOST_ID", async () => {
+  it("refuses shared namespace mode and missing or invalid FACTORY_HOST_ID", async () => {
     const shared = await runRunner({
       FACTORY_HOST_ID: "mac-1",
       FACTORY_PROJECTS: P1,
@@ -55,7 +55,7 @@ describe("apps/runner process isolation and startup", () => {
     });
 
   // Why: one wrong name makes the proxy refuse all its settings, so no sandbox would reach any host.
-  test("refuses an entry of FACTORY_ALLOWED_HOSTS that is not a host name, by its number only", async () => {
+  it("refuses an entry of FACTORY_ALLOWED_HOSTS that is not a host name, by its number only", async () => {
     const wrong = ["https://b.example", "b.example:443", "b.example/x", "B.example", "*.b.example", "192.0.2.1", "b"];
     for (const entry of wrong) {
       const out = await startWithHosts(` ,a.example,, ${entry},`);
@@ -67,14 +67,14 @@ describe("apps/runner process isolation and startup", () => {
     }
   });
 
-  test("accepts plain names, spaces around them, empty entries and no list", async () => {
+  it("accepts plain names, spaces around them, empty entries and no list", async () => {
     for (const list of ["a.example", " a.example , b.example,c.example ", "a.example,", "", undefined]) {
       expect((await startWithHosts(list)).stderr, list).toBe("Runner stopped: Set FACTORY_DATA_ROOT\n");
     }
   });
 
   // Why: the launcher always gives the user's own folder, so a runner that refuses it never starts.
-  test("accepts the user's own folder", async () => {
+  it("accepts the user's own folder", async () => {
     const out = await runRunner({
       FACTORY_HOST_ID: "mac-1",
       FACTORY_PROJECTS: P1,
@@ -85,7 +85,7 @@ describe("apps/runner process isolation and startup", () => {
   });
 
   // Why: with a shared list, a sandbox of one project reaches the hosts that were meant for another.
-  test("refuses one list of hosts for several projects", async () => {
+  it("refuses one list of hosts for several projects", async () => {
     const both = `${P1},22222222-aaaa-4222-8222-222222222222`;
     const refused = await startWithHosts("a.example", both);
     expect(refused.status).toBe(1);

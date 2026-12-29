@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { type Builders, type Each, type EachType, machine } from "@acharapakha/factory-contracts/kernel";
 
 type Tag = "idle" | "running" | "paused";
@@ -21,32 +21,34 @@ const builders = {
 const transition = machine<State, Event, string, Tag, EventType, never, Id>(step, {}, builders);
 const idle = { tag: "idle", id: 1 } as const;
 
-test("machine accepts a transition in the table", () => {
-  expect(transition(idle, { type: "start" })).toStrictEqual({
-    ok: true,
-    value: { state: { tag: "running", id: 1 }, effects: ["start", "record"] },
+describe("machine", () => {
+  it("machine accepts a transition in the table", () => {
+    expect(transition(idle, { type: "start" })).toStrictEqual({
+      ok: true,
+      value: { state: { tag: "running", id: 1 }, effects: ["start", "record"] },
+    });
   });
-});
 
-test("machine rejects an event with no matching transition", () => {
-  const event = { type: "stop" } as const;
-  expect(transition(idle, event)).toStrictEqual({
-    ok: false,
-    error: { rejected: "invalid_transition", state: idle, event },
+  it("machine rejects an event with no matching transition", () => {
+    const event = { type: "stop" } as const;
+    expect(transition(idle, event)).toStrictEqual({
+      ok: false,
+      error: { rejected: "invalid_transition", state: idle, event },
+    });
   });
-});
 
-test("machine appends after effects to the builder's effects", () => {
-  const withAfter = machine<State, Event, string, Tag, EventType, never, Id>(step, {}, builders, (from, to) => [
-    `${from.tag} -> ${to.tag}`,
-    "notify",
-  ]);
-  expect(withAfter(idle, { type: "start" })).toStrictEqual({
-    ok: true,
-    value: {
-      state: { tag: "running", id: 1 },
-      effects: ["start", "record", "idle -> running", "notify"],
-    },
+  it("machine appends after effects to the builder's effects", () => {
+    const withAfter = machine<State, Event, string, Tag, EventType, never, Id>(step, {}, builders, (from, to) => [
+      `${from.tag} -> ${to.tag}`,
+      "notify",
+    ]);
+    expect(withAfter(idle, { type: "start" })).toStrictEqual({
+      ok: true,
+      value: {
+        state: { tag: "running", id: 1 },
+        effects: ["start", "record", "idle -> running", "notify"],
+      },
+    });
   });
 });
 

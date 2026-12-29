@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
 import { digest as contractsDigest } from "@acharapakha/factory-contracts/digest";
@@ -100,7 +100,7 @@ function assertPlainTextInGfm(markdown: string, label: string): string {
 
 describe("connector-github render", () => {
   // Why: approvals bind to the rendered representation digest, which must normalize line endings/trailing spaces and match contracts/digest over { head, base, title, body }.
-  test("normalizes line endings and trailing whitespace deterministically and matches contracts/digest", () => {
+  it("normalizes line endings and trailing whitespace deterministically and matches contracts/digest", () => {
     const host = createHost();
     const clean: ProposerLabels = { untrusted: false, sensitive: false };
 
@@ -157,7 +157,7 @@ describe("connector-github render", () => {
   });
 
   // Why: missing trust labels, Destination.targetRef contract Id violations, or extra Destination fields must fail closed so sanitization is never silently skipped.
-  test("rejects missing or malformed proposerLabels, strict Destination violations, and invalid PR payloads", () => {
+  it("rejects missing or malformed proposerLabels, strict Destination violations, and invalid PR payloads", () => {
     const host = createHost();
     const validPayload = { kind: "pr" as const, head: "feat/a", base: "main", title: "Title", body: "Body" };
 
@@ -243,7 +243,7 @@ describe("connector-github render", () => {
   });
 
   // Why: caller-supplied factory step markers could spoof control-plane annotations and must always be rejected regardless of trust labels.
-  test("refuses caller-supplied factory step markers in body or title", () => {
+  it("refuses caller-supplied factory step markers in body or title", () => {
     const host = createHost();
     for (const labels of [
       { untrusted: false, sensitive: false },
@@ -284,7 +284,7 @@ describe("connector-github render", () => {
   });
 
   // Why: untrusted-and-sensitive PR text must be escaped to plain text so no GFM image, link, HTML, mention, issue ref or bare URL can survive even under escaped or mixed attacks.
-  test("renders untrusted and sensitive attacks as plain text verified by a real GFM parser", () => {
+  it("renders untrusted and sensitive attacks as plain text verified by a real GFM parser", () => {
     const host = createHost();
     const attacks: readonly {
       readonly name: string;
@@ -416,7 +416,7 @@ describe("connector-github render", () => {
   });
 
   // Why: trusted or non-sensitive PR text should not be needlessly mangled when the proposer is not both untrusted and sensitive.
-  test("preserves links and images when proposer is not both untrusted and sensitive", () => {
+  it("preserves links and images when proposer is not both untrusted and sensitive", () => {
     const host = createHost();
     const body = "See [docs](https://example.org/docs) and ![logo](https://example.org/logo.png)";
     for (const labels of [

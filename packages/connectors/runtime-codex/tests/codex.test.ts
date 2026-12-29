@@ -1,10 +1,10 @@
-import { expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CodexValues } from "@acharapakha/factory-connectors/runtime-codex";
 import type { RuntimeEvent, SessionSpec } from "@acharapakha/factory-ports/worker-runtime";
 import { input, TOKEN, TOOLS } from "./fake.ts";
-import { replayCodex } from "./replay.ts";
+import { closeCodexReplays, replayCodex } from "./replay.ts";
 
 const lines = (...frames: object[]) => frames.map((frame) => `${JSON.stringify(frame)}\n`).join("");
 const thread = "01a2b44f-0000-7000-8000-00000000000a";
@@ -159,7 +159,14 @@ async function quota(alternate: boolean) {
   expect(readFileSync(join(home, "config.toml"), "utf8")).toBe(config);
 }
 
-test("the installed program works, stops and refuses a wrong token", () => turns(false));
-test("the installed program works, stops and refuses a wrong token with an alternate installation", () => turns(true));
-test("quota reads leave user commands and services alone", () => quota(false));
-test("quota reads leave user commands and services alone with an alternate installation", () => quota(true));
+describe("codex", () => {
+  afterEach(closeCodexReplays);
+
+  it("the installed program works, stops and refuses a wrong token", () => turns(false));
+
+  it("the installed program works, stops and refuses a wrong token with an alternate installation", () => turns(true));
+
+  it("quota reads leave user commands and services alone", () => quota(false));
+
+  it("quota reads leave user commands and services alone with an alternate installation", () => quota(true));
+});

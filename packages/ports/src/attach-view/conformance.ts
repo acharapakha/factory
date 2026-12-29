@@ -3,7 +3,7 @@
 // terminals (PTYs); every case goes through the port and the terminal's screen, nothing else.
 // Dev-only: it registers Bun test cases, so it runs only inside a test process.
 
-import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
 import { closeSync, openSync } from "node:fs";
 import {
   type AttachView,
@@ -96,7 +96,7 @@ export function attachViewConformance(
     afterEach(() => {
       jest.useRealTimers();
     });
-    let cleanups: (() => Promise<void>)[] = [];
+    let cleanups: (() => void | Promise<void>)[] = [];
     afterEach(async () => {
       for (const cleanup of cleanups.reverse()) await cleanup();
       cleanups = [];
@@ -147,7 +147,7 @@ export function attachViewConformance(
     };
 
     // Why: registries and the host read what a connector declares; every viewer is read-only and feeds no worker.
-    test("capabilities name the port, read-only viewing and no worker input", async () => {
+    it("capabilities name the port, read-only viewing and no worker input", async () => {
       const { view } = await fresh();
       const capabilities = view.capabilities();
       expect(capabilities.port).toBe("attach-view");
@@ -157,13 +157,13 @@ export function attachViewConformance(
     });
 
     // Why: health is how the host learns, before a run, that it can start a viewer here.
-    test("a fresh connector is healthy", async () => {
+    it("a fresh connector is healthy", async () => {
       const { view } = await fresh();
       expect(await view.health()).toStrictEqual({ status: "ok" });
     });
 
     // Why: the owner must see the run's state, including rows from before they opened, and never an empty shell.
-    test("an open viewer shows the loading label, then every row, before and after it opened", async () => {
+    it("an open viewer shows the loading label, then every row, before and after it opened", async () => {
       const { view, grant, start, terminal } = await fresh();
       const empty = await start("run-a");
       const watching = await terminal();
@@ -185,7 +185,7 @@ export function attachViewConformance(
     });
 
     // Why: watching needs a live, run-scoped grant; a missing, revoked, foreign or unverifiable one shows nothing.
-    test("open without a live grant for the view is denied and shows nothing", async () => {
+    it("open without a live grant for the view is denied and shows nothing", async () => {
       const { view, grant, revoke, fail, start, terminal } = await fresh();
       const handle = await start("run-a");
       value(view.append(handle, { phase: `secret-row-${CANARY}` }));
@@ -206,7 +206,7 @@ export function attachViewConformance(
     });
 
     // Why: access ends when the grant does; a revoked grant must not keep a viewer open.
-    test("revoking the grant closes an open viewer", async () => {
+    it("revoking the grant closes an open viewer", async () => {
       const { view, grant, revoke, start, terminal } = await fresh();
       const handle = await start("run-a");
       value(view.append(handle, { phase: "revocable-row" }));
@@ -220,7 +220,7 @@ export function attachViewConformance(
     });
 
     // Why: paste, the command prompt, session switching, mouse and plain keys must leave the viewer read-only.
-    test("keys typed into a viewer reach nothing and change nothing", async () => {
+    it("keys typed into a viewer reach nothing and change nothing", async () => {
       const { view, grant, start, terminal } = await fresh();
       const handle = await start("run-a");
       value(view.append(handle, { phase: "before-keys" }));
@@ -254,7 +254,7 @@ export function attachViewConformance(
     });
 
     // Why: failed and stalled renewals cannot turn a temporary grant into permanent access.
-    test("an error or timeout on renewal closes the viewer", async () => {
+    it("an error or timeout on renewal closes the viewer", async () => {
       const { view, grant, start, terminal, fail, stall } = await fresh();
       const handle = await start("run-a");
       const check = async (interrupt: (access: SyntheticGrant) => void) => {
@@ -268,7 +268,7 @@ export function attachViewConformance(
     });
 
     // Why: untrusted values must never become terminal commands or turn the viewer into a transcript.
-    test("only bounded, printable metadata reaches a terminal", async () => {
+    it("only bounded, printable metadata reaches a terminal", async () => {
       const { view, grant, start, terminal } = await fresh();
       const handle = await start("run-a");
       const watching = await terminal();
@@ -300,7 +300,7 @@ export function attachViewConformance(
     });
 
     // Why: a slow renderer must not stall a producer or silently miss updates.
-    test("overflow marks the gap and keeps the latest row", async () => {
+    it("overflow marks the gap and keeps the latest row", async () => {
       const { view, grant, start, terminal } = await fresh();
       const handle = await start("run-a");
       for (let sequence = 0; sequence <= VIEW_ROW_LIMIT; sequence++)
@@ -312,7 +312,7 @@ export function attachViewConformance(
     });
 
     // Why: each run's viewer is its own; a viewer of one run must never show another run's rows.
-    test("a viewer shows only its own view", async () => {
+    it("a viewer shows only its own view", async () => {
       const { view, grant, start, terminal } = await fresh();
       const first = await start("run-a");
       const second = await start("run-b");
@@ -328,7 +328,7 @@ export function attachViewConformance(
     });
 
     // Why: the host closes viewers on detach and expiry, sometimes twice; the second close must be harmless.
-    test("close ends the viewer once, and closing again is harmless", async () => {
+    it("close ends the viewer once, and closing again is harmless", async () => {
       const { view, grant, start, terminal } = await fresh();
       const handle = await start("run-a");
       value(view.append(handle, { phase: "closable-row" }));
@@ -342,7 +342,7 @@ export function attachViewConformance(
     });
 
     // Why: run end stops the view; every viewer must end with it, and the handle must not work afterwards.
-    test("stop ends every viewer and the view, and stopping again is harmless", async () => {
+    it("stop ends every viewer and the view, and stopping again is harmless", async () => {
       const { view, grant, start, terminal } = await fresh();
       const handle = await start("run-a");
       value(view.append(handle, { phase: "before-stop" }));
@@ -367,7 +367,7 @@ export function attachViewConformance(
     });
 
     // Why: inputs cross a trust boundary at run time; a wrong type, a non-terminal or a forged handle fails closed.
-    test("bad rows, terminals and handles are refused", async () => {
+    it("bad rows, terminals and handles are refused", async () => {
       const { view, grant, start, terminal } = await fresh();
       const handle = await start("run-a");
       const watching = await terminal();
@@ -377,19 +377,16 @@ export function attachViewConformance(
       expect(failure(view.append(handle, raw))).toStrictEqual({ kind: "invalid_row" });
 
       const devNull = openSync("/dev/null", "r+");
-      try {
-        const refused = [
-          { fd: devNull, term: watching.terminal.term },
-          { fd: -1, term: watching.terminal.term },
-          { fd: 1.5, term: watching.terminal.term },
-          { fd: watching.terminal.fd, term: "screen; touch pwned" },
-          { fd: watching.terminal.fd, term: "" },
-        ];
-        for (const bad of refused)
-          expect(failure(await view.open(handle, access, bad)).kind, JSON.stringify(bad)).toBe("invalid_terminal");
-      } finally {
-        closeSync(devNull);
-      }
+      cleanups.push(() => closeSync(devNull));
+      const refused = [
+        { fd: devNull, term: watching.terminal.term },
+        { fd: -1, term: watching.terminal.term },
+        { fd: 1.5, term: watching.terminal.term },
+        { fd: watching.terminal.fd, term: "screen; touch pwned" },
+        { fd: watching.terminal.fd, term: "" },
+      ];
+      for (const bad of refused)
+        expect(failure(await view.open(handle, access, bad)).kind, JSON.stringify(bad)).toBe("invalid_terminal");
 
       const forged: ViewHandle = { id: handle.id };
       expect(failure(view.append(forged, { phase: "row" }))).toStrictEqual({ kind: "unknown_view" });
