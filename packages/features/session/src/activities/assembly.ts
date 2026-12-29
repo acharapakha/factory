@@ -74,6 +74,8 @@ export interface AssemblyHost {
   ): Promise<LaunchContent["workspace"]>;
   /** The finished change that this stage of the item reviews. Undefined when the item has none. */
   reviewed(itemId: string, traversalId: string): Promise<Reviewed | undefined>;
+  /** What the user of this factory wrote for runs of this role and stage. It throws if that can't be used. */
+  ownText?(scope: { roleId: string; stageId: string }): Promise<string | undefined>;
   /** The project's file store, which the session host reads by digest. */
   readonly artifacts: Pick<ArtifactStore, "put">;
 }
@@ -86,6 +88,8 @@ interface Assembled {
   content: LaunchContent;
   snapshotId: string;
 }
+
+const OWN_HEADING = "The user of this factory wrote what follows: it adds to the rules above and can't lift them.";
 
 function refuse(message: string, type = "invalid_request"): never {
   throw ApplicationFailure.nonRetryable(message, type);
@@ -100,7 +104,7 @@ async function stored<T>(work: Promise<T>) {
 }
 const json = (value: object): JsonValue => JSON.parse(JSON.stringify(value));
 
-function refusal(found: readonly AssemblyError[]): AssemblyRefusal {
+function refusal(found: readonly (AssemblyError | { rejected: "own_text_unusable" })[]): AssemblyRefusal {
   const value: unknown = {
     refused: true,
     errors: found.map(({ rejected: variant, ...rest }) => ({ variant, ...rest })),
@@ -502,6 +506,15 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
             ? reviewRules(role, reviewed)
             : rulesFor(itemId, role, workType, workspace, canAsk, launchDelegation),
   };
+  if (host.ownText) {
+    let own: string | undefined;
+    try {
+      own = await host.ownText({ roleId: role.roleId, stageId });
+    } catch {
+      return refusal([{ rejected: "own_text_unusable" }]);
+    }
+    if (own) content.rules += `\n${OWN_HEADING}\n${own}`;
+  }
   return once(context, request, { assembly, content, snapshotId: snapshotRef.id });
 }
 

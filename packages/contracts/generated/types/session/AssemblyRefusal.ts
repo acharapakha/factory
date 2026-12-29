@@ -32,6 +32,9 @@ export interface AssemblyRefusal {
         variant: "auth_isolation_unsupported";
       }
     | {
+        variant: "own_text_unusable";
+      }
+    | {
         variant: "missing_component";
         kind: "skill" | "tool" | "profile";
         name: Id;

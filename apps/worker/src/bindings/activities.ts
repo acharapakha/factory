@@ -48,6 +48,7 @@ import {
   shipActivities,
   shipStore,
 } from "@acharapakha/factory-features/ship/activities";
+import { readOwnText } from "@acharapakha/factory-platform/own";
 import type { loadPacks } from "@acharapakha/factory-platform/packs";
 import { type ProjectContext, readQuotaAccount, readTogether } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
@@ -70,6 +71,8 @@ export interface ControlOptions extends Omit<ShippingOptions, "workTypes" | "wri
   readonly reader: StepOptions["reader"];
   readonly build: string;
   readonly helpers?: boolean;
+  /** The user's own folder. Without it no run gets own instructions. */
+  readonly ownRoot?: string | undefined;
   readonly packs: Packs;
   readonly defaults: Parameters<typeof takeSnapshot>[0]["defaults"];
   readonly files: ArtifactStore;
@@ -158,7 +161,7 @@ export function approvalDeps({
 /** Every control activity of one project, bound to its storage, its files and its code host. */
 export function controlActivities(options: ControlOptions): readonly ImplementedActivity[] {
   const { context, brokerContext, machineId, build, packs, defaults, files, host, repository, service } = options;
-  const { helpers = false } = options;
+  const { helpers = false, ownRoot, report } = options;
   const { catalogue, common, roles, workTypes, shippedPacks } = packs;
   const settings = { context, machineId, workTypes, defaults };
   const snapshot: AssemblyHost["snapshot"] = (identity, request) => takeSnapshot(settings, identity, request);
@@ -221,6 +224,13 @@ export function controlActivities(options: ControlOptions): readonly Implemented
           return { repository, baseRevision, ...(start && { start }), ...(continueFrom && { continueFrom }) };
         }),
       reviewed: (itemId, traversalId) => readTogether(context, (read) => resolver.reviewed(itemId, traversalId, read)),
+      ...(ownRoot && {
+        ownText: (scope) =>
+          readOwnText(ownRoot, scope).catch((error: Error) => {
+            report(error.message);
+            throw error;
+          }),
+      }),
       artifacts: files,
     }),
     ...listed(

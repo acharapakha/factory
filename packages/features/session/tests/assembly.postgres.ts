@@ -418,6 +418,27 @@ test("the tools of a session are exactly those the gateway serves, and any other
   });
 });
 
+// Why: the user's text counts from the next run on, and must not change the rules under a run that goes on.
+test("the stored rules end with the user's own text, and a resumed run keeps the first one", async (t) => {
+  const { attempt, host, files } = await setup(t);
+  let text = "first own text";
+  const { run } = recordAssembly({ ...host, ownText: async ({ roleId, stageId }) => `${text} ${roleId} ${stageId}` });
+  const rules = (receipt: AssemblyReceipt) =>
+    verifyLaunchContent(receipt, files.get(receipt.launchContentDigest))?.rules ?? assert.fail();
+  const receipt = assembled(await run(await attempt("session")));
+  assert.match(rules(receipt), /Commit the finished change[\s\S]*can't lift them\.\nfirst own text lead implement$/);
+  text = "second own text";
+  const second = await attempt("session", "second");
+  const resumed = assembled(await run({ ...second, resumeFromDigest: receipt.assemblyDigest }));
+  assert.equal(resumed.launchContentDigest, receipt.launchContentDigest);
+  assert.match(rules(assembled(await run(await attempt("fresh")))), /second own text lead implement$/);
+  const unusable = recordAssembly({ ...host, ownText: () => Promise.reject(new Error("unusable")) });
+  assert.deepEqual(await unusable.run(await attempt("unusable")), {
+    refused: true,
+    errors: [{ variant: "own_text_unusable" }],
+  });
+});
+
 // A resumed session holds files made from the first assembly, and a revocation has to stop it all the same.
 test("a resumed session keeps its first assembly until the release is revoked", async (t) => {
   const { attempt, assemble, context, current, files } = await setup(t);
