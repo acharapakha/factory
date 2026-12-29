@@ -594,7 +594,7 @@ const globalChange = (path: string) =>
 
 /** What breaks most and is slow to find in a queue: CI, the database, the launcher, the runner and the approvals. */
 const RISKY =
-  /^(\.github|scripts|images|deploy\/local|apps\/(migrate|runner)|packages\/(platform-db|domain\/policy|features\/(human-desk|broker|ship)))\//;
+  /^(\.github|scripts|images|deploy\/local|apps\/(migrate|runner)|packages\/(platform-db|testkit|domain\/policy|features\/(human-desk|broker|ship)))\/|^apps\/api\/src\/bindings\/approvals\.ts$/;
 export const early = (changed: readonly string[]) => changed.some((path) => RISKY.test(path) && !path.endsWith(".md"));
 
 /** Packages whose full scripts discover must request. */

@@ -165,11 +165,15 @@ test("a draft runs the tests of its packages and no long job, and has no ci-ok t
 // Why: the queue tests what it merges, so an ordinary pull request needs no second full run in front of it.
 test("in front of a queue only risky files start the long jobs early", () => {
   for (const path of [
-    "packages/platform-db/schema/a.sql",
     ".github/workflows/ci.yml",
-    "packages/features/broker/src/a.ts",
-  ])
+    "apps/api/src/bindings/approvals.ts",
+    "packages/features/broker/src/activities/dispatch.ts",
+    "packages/platform-db/package.json",
+    "packages/testkit/src/isolation-manifest.ts",
+  ]) {
+    assert.ok(existsSync(path), path);
     assert.ok(early(["README.md", path]), path);
+  }
   assert.ok(!early(["packages/features/usage/src/a.ts", "packages/features/broker/CHARTER.md"]));
   const [, step = ""] = /- id: jobs\n([\s\S]*?)\n\n/.exec(readFileSync(".github/workflows/ci.yml", "utf8")) ?? [];
   const folder = mkdtempSync(join(tmpdir(), "ci-event-"));
@@ -179,7 +183,7 @@ test("in front of a queue only risky files start the long jobs early", () => {
       writeFileSync(join(folder, name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
     const git = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
     tool("git", `[ "$1" = diff ] && printf 'packages/features/usage/src/a.ts\\0' || exec ${git} "$@"`);
-    const event = (branch: string, queue: string) => {
+    const event = (branch: string, queue: string, target = "main") => {
       tool("gh", queue);
       const output = join(folder, "output");
       writeFileSync(output, "");
@@ -190,7 +194,7 @@ test("in front of a queue only risky files start the long jobs early", () => {
           PATH: `${folder}:${process.env.PATH}`,
           EVENT: "pull_request",
           BRANCH: branch,
-          TARGET: "main",
+          TARGET: target,
           BASE: "HEAD^1",
           GITHUB_REPOSITORY: "a/b",
           RUNNER_TEMP: folder,
@@ -201,6 +205,7 @@ test("in front of a queue only risky files start the long jobs early", () => {
       return /^event=(.*)$/m.exec(readFileSync(output, "utf8"))?.[1];
     };
     assert.equal(event("topic", "echo true"), "draft");
+    assert.equal(event("topic", "echo true", "other"), "pull_request");
     assert.equal(event("topic", "echo false"), "pull_request");
     assert.equal(event("topic", "exit 1"), "pull_request");
     assert.equal(event("factory/item-1", "echo true"), "pull_request");

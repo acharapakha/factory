@@ -52,6 +52,30 @@ const get =
     return value as T;
   };
 const queued = (changes: Partial<typeof run>) => ({ [checks]: runs(push, { ...run, ...changes }) });
+/** All that once let the run of a pull request stand for main's. Its ci-ok can be green without the long jobs. */
+const pullRequest = {
+  [checks]: runs(push),
+  [`commits/${sha}`]: { parents: [{ sha: before }, { sha: head }], commit: { tree: { sha: head } } },
+  [`commits/${head}`]: { commit: { tree: { sha: head } } },
+  [`compare/${before}...${head}`]: { behind_by: 0 },
+  [`commits/${sha}/pulls`]: [
+    {
+      number: 12,
+      merge_commit_sha: sha,
+      merged_at: run.created_at,
+      draft: false,
+      base: { ref: "main", repo },
+      head: { sha: head, ref: "topic", repo },
+    },
+  ],
+  [`${workflow}?head_sha=${head}&per_page=100`]: runs({
+    ...run,
+    head_sha: head,
+    event: "pull_request",
+    head_branch: "topic",
+  }),
+  "actions/runs/5/jobs?per_page=100": jobs(job("prepare (main #12)"), job("ci-ok")),
+};
 const latest = (changes: Partial<typeof full>) => ({
   [finished]: runs({ ...full, ...changes }),
 });
@@ -63,8 +87,7 @@ test("only a green run of the same files can shorten main", async () => {
   assert.equal(await decision(get({}), sha, head, now), undefined);
   for (const [reason, changes] of Object.entries({
     direct: { [`commits/${sha}`]: { parents: [{ sha: before }] } },
-    // Its ci-ok can be green without the long jobs.
-    pullRequest: queued({ event: "pull_request", head_branch: "topic" }),
+    pullRequest,
     fork: queued({ head_repository: { id: 2 } }),
     branch: queued({ head_branch: "other" }),
     red: queued({ conclusion: "failure" }),
@@ -95,6 +118,7 @@ test("only a green run of the same files can shorten main", async () => {
 // Why: the release must still have both halves of a short push when it starts.
 test("the client needs main's green push and its proof", async () => {
   assert.ok(await releaseAllowed(get({}), sha));
+  assert.ok(!(await releaseAllowed(get(pullRequest), sha)));
   assert.ok(!(await releaseAllowed(get(queued({ conclusion: "failure" })), sha)));
   assert.ok(!(await releaseAllowed(get({ [checks]: runs() }), sha)));
   assert.ok(

@@ -16,7 +16,7 @@ name: ci
 #              container-runtime (the port's conformance suite and the sandbox protections on this runner's Docker)
 #              live-path / <case> (the whole factory, with stand-ins for the model, the code host and the tracker)
 #   on a draft: no long job, and no ci-ok
-#   on a PR whose target has a merge queue: no long job either, except for risky files (ci-jobs.ts) and the factory's own PRs
+#   on a PR for main, while main has a merge queue: no long job either, except for risky files (ci-jobs.ts) and the factory's own PRs
 #   in a merge queue: the long jobs, too, compared with the base named by the queue
 #   on main only: ci-ok ── release / <each publishable package> (publishes the tarball this
 #   run built and smoke-tested, when its version is not on npm yet)
@@ -108,9 +108,9 @@ jobs:
           esac
           # The queue runs the long jobs anyway, on the commit that it merges. Without an answer from GitHub they run here.
           # After a red run in the queue the factory joins the target again and doesn't tell the writer, so its changes run them here, too.
-          if [ "$EVENT" = pull_request ] && [[ "$BRANCH" != factory/item-* ]] &&
+          if [ "$EVENT" = pull_request ] && [ "$TARGET" = main ] && [[ "$BRANCH" != factory/item-* ]] &&
             [ "$(node scripts/ci-jobs.ts early "$EVENT" "$RUNNER_TEMP/changed")" = false ] &&
-            [ "$(gh api "repos/$GITHUB_REPOSITORY/rules/branches/$TARGET" --jq 'any(.[]; .type == "merge_queue")')" = true ]; then
+            [ "$(gh api "repos/$GITHUB_REPOSITORY/rules/branches/main" --jq 'any(.[]; .type == "merge_queue")')" = true ]; then
             EVENT=draft
           fi
           echo "event=$EVENT" >> "$GITHUB_OUTPUT"
