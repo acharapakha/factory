@@ -391,14 +391,9 @@ export function mirror(cwd: string, length: number, run: RunGit = execute) {
     return id;
   }
 
-  async function changePatch(base: string, head: string) {
-    const bytes = await git([...diff, "--binary", "--full-index", "--no-indent-heuristic", "-U0", base, head, "--"]);
-    // Drop text blob IDs and hunk positions. Keep mode headers, missing-newline markers and binary blob IDs.
-    return bytes
-      .toString("latin1")
-      .replace(/(^|\n)index [0-9a-f]+\.\.[0-9a-f]+( [0-7]+)?\n(?=--- )/g, "$1index$2\n")
-      .replace(/(^|\n)@@ -\d+(,\d+)? \+\d+(,\d+)? @@[^\n]*/g, "$1@@ -$2 +$3 @@");
-  }
+  /** Each changed path with both modes and both blob IDs. */
+  const changedEntries = async (base: string, head: string) =>
+    text(await git([...diff, "--no-abbrev", "--raw", "-z", base, head, "--"]));
 
   async function ancestry(head: string) {
     const ids = text(await git(["rev-list", head, "--"]))
@@ -466,7 +461,7 @@ export function mirror(cwd: string, length: number, run: RunGit = execute) {
     changes,
     readBlobs,
     patchId,
-    changePatch,
+    changedEntries,
     ancestry,
     read: (type: "commit" | "blob", id: string) => git(["cat-file", type, id]),
   };

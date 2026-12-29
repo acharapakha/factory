@@ -152,8 +152,9 @@ export async function joinBase(
       summary.headRevision === joined &&
       summary.baseRevision === main.revision &&
       (await git.treeOf(joined)) === expected.tree &&
-      (await git.changePatch(previous?.baseRevision ?? baseRevision, approved)) ===
-        (await git.changePatch(main.revision, joined));
+      // A target that touched one of these files can give the same lines another meaning.
+      (await git.changedEntries(previous?.baseRevision ?? baseRevision, approved)) ===
+        (await git.changedEntries(main.revision, joined));
     return {
       variant: "joined",
       summary,

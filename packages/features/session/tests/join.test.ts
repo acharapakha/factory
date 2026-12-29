@@ -105,38 +105,19 @@ describe("join", () => {
     const target = "c".repeat(40);
     const joined = "d".repeat(40);
     const tree = "e".repeat(40);
-    const patch = (hunks: string, blobs = "abc..def") =>
-      `diff --git a/f b/f\nindex ${blobs} 100644\n--- a/f\n+++ b/f\n${hunks}`;
-    const first = "@@ -1 +1 @@\n-1\n+one\n";
-    const last = "@@ -9 +9 @@\n-9\n+nine\n";
-    const executable = patch(first).replace(
-      "index abc..def 100644",
-      "old mode 100644\nnew mode 100755\nindex abc..def",
-    );
-    const binary = (blob: string, literal: string) =>
-      [
-        "diff --git a/bin b/bin",
-        `index 82a60be24cca2564698a3dcb697f3a4e6ee59a39..${blob} 100644`,
-        "GIT binary patch",
-        literal,
-        "",
-        "literal 5",
-        "McmZR`&q?6|00Y+nN&o-=",
-        "\n",
-      ].join("\n");
+    const entry = (from: string, to: string, modes = "100644 100644") =>
+      `:${modes} ${from.repeat(40)} ${to.repeat(40)} M\0f\0`;
     for (const [name, before, after, valid] of [
-      ["the target absorbed one of two hunks", patch(first + last), patch(last, "f01..def"), false],
-      ["an unchanged line shifted the hunk", patch(first), patch("@@ -2 +2 @@\n-1\n+one\n", "f01..f02"), true],
-      ["the target absorbed a mode change", executable, patch(first).replace("100644", "100755"), false],
+      ["keeps the proof when the target touched only other files", entry("1", "2"), entry("1", "2"), true],
+      ["gives no proof when the target touched the same file", entry("1", "2"), entry("3", "4"), false],
       [
-        "the binary blob changed",
-        binary("843f4dc3361ee83756fe8121154cd4b9b69b9b5a", "literal 5\nMcmZR`OD*RD00ZO!RR910") + patch(first),
-        binary("7ffbf0db2db859d66fa8533dd04572ebfb6709e0", "literal 9\nQcmZQb&PdElPfg(h01g5I)c^nh") + patch(first),
+        "gives no proof when the target took the change of a mode",
+        entry("1", "2", "100644 100755"),
+        entry("1", "2"),
         false,
       ],
-      ["the change removed the final newline", patch(first), patch(`${first}\\ No newline at end of file\n`), false],
     ] as const) {
-      it(`checks whether ${name}`, async () => {
+      it(name, async () => {
         const root = mkdtempSync(join(tmpdir(), "join-proof-"));
         registerTestCleanup(() => rmSync(root, { recursive: true, force: true }));
         const change = join(root, "change");
@@ -165,17 +146,14 @@ describe("join", () => {
               };
               let output: string;
               if (args.includes("diff")) {
-                if (args.includes("--raw")) output = `:100644 100644 ${target} ${joined} M\0f\0${1}\t1\tf\0`;
-                else {
-                  expect(args).toContain("--binary");
-                  const range = args.slice(-3, -1);
-                  if (args.includes("-U0") && range[0] === base) {
-                    expect(range).toEqual([base, approved]);
-                    output = before;
-                  } else {
-                    expect(range).toEqual([target, joined]);
-                    output = after;
-                  }
+                const range = args.slice(-3, -1);
+                if (args.includes("--numstat")) output = `:100644 100644 ${target} ${joined} M\0f\0${1}\t1\tf\0`;
+                else if (args.includes("--raw") && range[0] === base) {
+                  expect(range).toEqual([base, approved]);
+                  output = before;
+                } else {
+                  expect(range).toEqual([target, joined]);
+                  output = args.includes("--raw") ? after : "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-1\n+one\n";
                 }
               } else {
                 const step = args.find((arg) => Object.hasOwn(outputs, arg));
