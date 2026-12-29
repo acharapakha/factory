@@ -2231,7 +2231,7 @@
       "family": "session",
       "name": "AssemblyRefusal",
       "major": 1,
-      "digest": "sha256:31c345027b6e6f73eabbe4b910e000e32e4984c06885be84d3bd225846b395d0"
+      "digest": "sha256:668410476f0e5a34bf6dfe9717842196c79daf0b21e6143509622d6eccfdc2d7"
     },
     "urn:factory:session:AssemblyRequest:1": {
       "family": "session",
@@ -5778,7 +5778,7 @@
       "output": ["urn:factory:session:AssemblyReceipt:1", "urn:factory:session:AssemblyRefusal:1"],
       "outputDigests": {
         "urn:factory:session:AssemblyReceipt:1": "sha256:38b065e0e967731220732da2f8cf0b99e342ffee57349b4acc4ac5a2816f32e4",
-        "urn:factory:session:AssemblyRefusal:1": "sha256:31c345027b6e6f73eabbe4b910e000e32e4984c06885be84d3bd225846b395d0"
+        "urn:factory:session:AssemblyRefusal:1": "sha256:668410476f0e5a34bf6dfe9717842196c79daf0b21e6143509622d6eccfdc2d7"
       },
       "identity": "fence",
       "authority": "activeAttempt",

@@ -1312,6 +1312,8 @@ test("only the setup gets the owner's login, and the programs agree on what the 
   assert.equal(env("worker").FACTORY_ACCOUNT_FILE, env("runner").FACTORY_ACCOUNT_FILE);
   // The runner stores there what the API shows before an approval.
   assert.equal(env("API").FACTORY_DATA_ROOT, env("runner").FACTORY_DATA_ROOT);
+  // An own folder in another place would leave out the user's instructions without a word.
+  assert.equal(env("worker").FACTORY_OWN_ROOT, "/home/x/.factory/own");
   assert.equal(env("worker").FACTORY_WORKFLOW_BUILD, "build-1");
   assert.equal(env("project setup").FACTORY_WORKFLOW_BUILD, "build-1");
   assert.equal(env("project setup").FACTORY_CODEX_PROGRAM, "/bin/codex");
