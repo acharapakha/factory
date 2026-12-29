@@ -41,6 +41,7 @@ describe("entries", () => {
       "answerSuggestion",
       "bindBatch",
       "bindRunToken",
+      "carriedApproval",
       "changeAdmission",
       "checkRunTokenBinding",
       "commitTurn",

@@ -4,7 +4,8 @@ import { ApplicationFailure } from "@temporalio/workflow";
 import { decisions, END_REASONS } from "../src/workflows/index.ts";
 
 import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
-import { healthy, Lab, SHIP, shippedType, stage, stepDigest, task } from "./harness.ts";
+import type { Fakes } from "./contract-checks.ts";
+import { approvalScope, healthy, Lab, SHIP, shippedType, stage, stepDigest, task } from "./harness.ts";
 
 const { nextRound } = decisions;
 const writer = stage(task("writer"));
@@ -80,6 +81,40 @@ describe("ticket rounds", () => {
       expect(item.inputs("effect.dispatch.v1").length).toBe(0);
     });
   });
+
+  for (const moves of [1, 2]) {
+    it(`one review and one approval cover ${moves} clean joins`, async () => {
+      const { host, fakes } = restless(moves, "broker");
+      const dispatch = fakes["effect.dispatch.v1"];
+      if (!dispatch) expect.unreachable();
+      const calls: Fakes = {
+        ...fakes,
+        "gate.assess.v1": async ({ operationKey }) => ({
+          variant: "owner_required",
+          assessmentRef: operationKey,
+          reasons: ["evidence_missing"],
+          approvalScope: approvalScope("appr-1", undefined, operationKey),
+        }),
+        "effect.dispatch.v1": async (request) => {
+          if (host.base <= moves) return dispatch(request);
+          const { operationId, operationKey, stepId, approval } = request;
+          if (approval?.approvalId !== "appr-1") expect.unreachable();
+          expect(approval.stepScopeDigest).toBe(stepDigest(stepId, operationKey));
+          host.sent.push(`${operationKey} ${stepId}`);
+          return { operationId, stepId, receiptState: "observed", observationRefs: [] };
+        },
+      };
+      const { entry, stagePlans } = shippedType("ticket-with-review");
+      await lab.item({ stagePlans, workDefinition: entry.definition }, calls, async (item) => {
+        await approve(item, "appr-1");
+        const end = await item.result();
+        expect(end.item.tag).toBe("closed");
+        expect(end.edgeCounters.review_passed).toBe(1);
+        expect(item.inputs("approval.request.v1")).toHaveLength(1);
+        expect(host.sent).toStrictEqual(["push", "pr", "merge"].map((step) => `op-key-1.${moves + 1} ${step}`));
+      });
+    });
+  }
 
   it("a confirmed merge stays delivered when recording acceptance fails", async () => {
     await lab.item(

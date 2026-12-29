@@ -82,7 +82,7 @@ describe("the ship stage", () => {
     });
   });
 
-  // Why: when the base moves the approval is void; the gate must be asked again and only the new one counts.
+  // Why: a void decision stays void even when the target moves.
   it("a void before dispatch goes back to the gate with the old approval named", async () => {
     await lab.item({ stagePlans }, {}, async (item) => {
       await item.until("approval pending", approvalPending);
@@ -132,7 +132,7 @@ describe("the ship stage", () => {
     });
   });
 
-  // Why: the contract only bars the last approval. An older void one must not come back to life either.
+  // Why: an older void approval must never come back to life.
   it("an approval that was void once is never asked for again", async () => {
     const ids = ["appr-1", "appr-2", "appr-1"];
     const assess = async () =>
@@ -301,8 +301,8 @@ describe("the ship stage", () => {
     });
   });
 
-  // Why: the same commit on another base is another merge, so the approval of the first must not carry it.
-  it("a base that moved before anything was sent needs a new operation and approval", async () => {
+  // Why: a target move without a proof cannot carry a void approval.
+  it("a void approval before anything was sent needs a new decision on the moved base", async () => {
     const { host, fakes } = codeHost(["green"]);
     await lab.item({ stagePlans }, fakes, async (item) => {
       await item.until("approval pending", approvalPending);

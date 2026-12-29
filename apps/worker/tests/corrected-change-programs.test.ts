@@ -140,7 +140,7 @@ function scenario() {
   const joins: {
     writerTraversalId: string;
     request: { traversalId: string; number: number };
-    result: { variant: "joined" };
+    result: { variant: "joined"; headRevision: string; baseRevision: string };
     joined: Joined & { headRevision: string; baseRevision: string; pushed: Evidence };
   }[] = [];
   const history: {
@@ -208,7 +208,7 @@ function scenario() {
     joins.push({
       writerTraversalId: writerVisit,
       request,
-      result: { variant: "joined" },
+      result: { variant: "joined", headRevision, baseRevision },
       joined: { ...made, headRevision, baseRevision, pushed },
     });
     // Neither what the owner reads nor what is scanned names a file that only main changed.
@@ -600,10 +600,10 @@ describe("corrected change programs", () => {
     assert.equal(join(root, ids.projectId, "joined", required(review?.joinedMirror)), first.mirror?.path);
     Object.assign(answer, { headRevision: first.headRevision, diffDigest: review?.diffDigest });
     assert.match((await resolves()).body, /A second agent reviewed this change/);
-    // Another join takes a yes away, but never an objection to the join before it.
+    // A clean join keeps the review of the previous, unsent head.
     state.main = mains[1];
     await joined();
-    assert.match((await resolves()).body, /No valid second review/);
+    assert.match((await resolves()).body, /A second agent reviewed this change/);
     answer.answer = "ask_owner";
     assert.match((await resolves()).body, /A second agent raised an objection/);
   });
@@ -634,7 +634,7 @@ describe("corrected change programs", () => {
     });
     const second = await joined();
     updates(second, first);
-    assert.match(second.body, /before the join.*FAILED with exit code 1: `pnpm one`/s);
+    assert.match(second.body, /Sandbox results on the agent's commit.*FAILED with exit code 1: `pnpm one`/s);
     assert.doesNotMatch(second.body, /pnpm two/);
     assert.deepEqual(
       second.published?.commits.map(({ message }) => message),

@@ -251,7 +251,7 @@ describe("corrected change", () => {
       {
         writerTraversalId: writer,
         request: { traversalId: pass, number: 1 },
-        result: { variant: "joined" },
+        result: { variant: "joined", headRevision, baseRevision },
         joined: { ...made, headRevision, baseRevision },
       },
     ];

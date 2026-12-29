@@ -1033,7 +1033,7 @@ describe("shipped commit", () => {
     const input = { ...proposal, scope: { ...proposal.scope, ...stage() } };
     const result = await ship.resolve(input, db);
     expect(result.body).toContain("No valid second review");
-    expect(result.body).toMatch(/before the join.*FAILED with exit code 1: `pnpm one`/s);
+    expect(result.body).toMatch(/Sandbox results on the agent's commit.*FAILED with exit code 1: `pnpm one`/s);
     expect((await ship.resolve(input, store("ask_owner"))).body).toContain("raised an objection");
   });
 

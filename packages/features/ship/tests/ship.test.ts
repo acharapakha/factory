@@ -972,7 +972,7 @@ describe("ship", () => {
     if (record?.questions.find((q) => q.question === "reversibility")?.answer !== "one_way") expect.unreachable();
   });
 
-  // Why: a join changes the commit, and a return can reproduce the very same diff. Neither can inherit a favourable review.
+  // Why: an unproved join or a return can reproduce the same diff. Neither can inherit a favourable review.
   it("only a completed answer for this review pass, head and diff counts", async () => {
     const { snapshot, assess, store } = await fixture();
     for (const item of snapshot.evidence)
@@ -1013,7 +1013,7 @@ describe("ship", () => {
     ]) {
       const { verdict, record, named } = await check({ traversalId, run: other });
       if (!verdict.reasons.includes("abstention")) expect.unreachable();
-      // The review of a commit before a join is made again. No other missing one is.
+      // An unproved join needs review again. No other missing one is.
       const joined = other.traversalId === traversalId && other.headRevision === merged;
       expect(verdict.reviewAfterJoin).toBe(joined || undefined);
       if (!record.mark?.hits.some((hit) => hit.rule === "missing_review")) expect.unreachable();

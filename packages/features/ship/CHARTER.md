@@ -42,7 +42,8 @@ The broker renders and dispatches steps and checks their conditions again before
 
 For a route with review, the gate requires a completed answer for the current review traversal.
 The answer binds the full diff and head even when the reviewer compared against a previous round.
-A favourable answer on a parent can request review of a join and cannot approve it.
+A review follows a join only through stored proof from the reviewed head to the current head.
+The gate checks the original diff digest and records the review and the proof with the new diff.
 
 `./activities` exports `shipActivities(store, host, ci?, reviews?, main?)` and the storage types.
 `shipStore(context, { source, join, closeForJoin, facts, privateText, shipment })` is the store on the project's database.
@@ -73,28 +74,42 @@ The gate accepts GitHub's proof that the pull request merged exactly the approve
   An item that the owner stopped meanwhile keeps its join for the resume.
   `lastJoin(read, { itemId, traversalId })` gives the commit that ships instead of the finished one.
   The pipeline numbers the joins over the whole item, and a pass uses only its own and those since the writer finished, so a joined commit that was reviewed again still ships.
-  A joined commit is a new change.
-  Whatever spoke for the earlier commit, its own tests, a favourable review or an approval, does not count for it.
-  Bind any such answer to the head revision.
-  A reviewer's objection goes on as a warning with its reasons, because the join didn't answer it.
-  A clash names its files in the reason as far as they fit; the record has all of them.
-- `gate.assess.v1` commits the assessment before returning a failure or a single gate
-  scope for owner review. Publication and merge each require their own assessment and approval. The stored findings name unresolved inputs. With the scope it
-  stores whether the change is critical, by the rules of `domain/policy`, and the evidence
-  that the approval covers names that mark. Every assessment binds the item's owner citations and
-  their digests, including the question and option IDs for answers. A remark stays open for O6
-  after delivery. Either a remark or an answer is a reason to check on every later head.
-  A review counts only for its pass, commit and diff. The evidence names the completed answer.
-  A missing answer or an objection is a reason to check, and an objection about private text is the owner's. A recorded refusal names why the review stopped.
-  Once the owner sent a change of the item back, every
-  later one is critical (`sent_back`). Only a verified program return is exempt. Its citation counts
-  as untrusted input from this ticket. Earlier rejections and withdrawals still count. After an automatic return, the gate asks the app to compare
-  the new head with the first failed head, without what only the target branch changed. A missing comparison prevents approval. The first hit
-  is `changed_after_red_check` even if the trees match. A changed file that the rules did not see leaves
-  the inputs unresolved. `contentMatters` tells the app which files need their texts, and `matchProtected` which of them the project's own paths name.
-  The record also says whether the work type can take the change back (`mayReturn`, from the
-  app). The desk offers that way only then. A `review_return` records a finding before approval
-  and counts toward the return limit. It proves neither an owner decision nor a push.
+  A join can record the input commit, target and joined commit that the host proved by comparing Git trees and the base-relative changes.
+  The gate follows those proofs on this pass and asks for another review when a link is missing.
+  A reviewer's objection retains its reasons.
+  A clash names its files in the reason as far as they fit.
+  The record has all of them.
+- A clean join can carry an approved, unused decision of this traversal if the scope, policy, evidence outside the diff and pull request text still agree.
+  A denial or a void ends eligibility to carry the decision.
+  The new assessment names the original scope digest and the proofs and binds fresh steps to the joined commit.
+  Acceptance uses the assessment pinned when the broker reserves the first use of the carried decision.
+  Its subject is the new operation key, so the approval ID still identifies the assessment that the owner saw.
+  Updating an already published pull request requires the publication rule to pass again and leaves the merge use available.
+  The broker still checks the exact joined head before merge.
+- `gate.assess.v1` commits the assessment before returning a failure or a single gate scope for owner review.
+  Publication and merge each require their own assessment and approval.
+  The stored findings name unresolved inputs.
+  With the scope it stores whether the change is critical, by the rules of `domain/policy`, and the evidence that the approval covers names that mark.
+  Every assessment binds the item's owner citations and their digests, including the question and option IDs for answers.
+  A remark stays open for O6 after delivery.
+  Either a remark or an answer is a reason to check on every later head.
+  A review counts only for its pass, commit and diff and their proved joins.
+  The evidence names the completed answer.
+  A missing answer or an objection is a reason to check, and an objection about private text is the owner's.
+  A recorded refusal names why the review stopped.
+  Once the owner sent a change of the item back, every later one is critical (`sent_back`).
+  Only a verified program return is exempt.
+  Its citation counts as untrusted input from this ticket.
+  Earlier rejections and withdrawals still count.
+  After an automatic return, the gate asks the app to compare the new head with the first failed head, without what only the target branch changed.
+  A missing comparison prevents approval.
+  The first hit is `changed_after_red_check` even if the trees match.
+  A changed file that the rules did not see leaves the inputs unresolved.
+  `contentMatters` tells the app which files need their texts, and `matchProtected` which of them the project's own paths name.
+  The record also says whether the work type can take the change back (`mayReturn`, from the app).
+  The desk offers that way only then.
+  A `review_return` records a finding before approval and counts toward the return limit.
+  It proves neither an owner decision nor a push.
 - `gate.outsideReview.v1` answers `go_on` without a host read so a workflow already waiting for review can resume.
 - `gate.recordAccepted.v1` binds a verified merge to its decision and carries forward
   labels from the approved change and accepted first parent. An approval that a cancel

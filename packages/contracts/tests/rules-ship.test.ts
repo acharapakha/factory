@@ -838,9 +838,8 @@ describe("rules ship", () => {
       expect.unreachable("gate ApprovalScope whose steps name different artifactRevisions must fail merge-step-bound");
   });
 
-  // Why: a gate verdict may only grant operations requested by its own input, and must never reuse
-  // the input's previousApprovalId.
-  it("checkGateVerdict rejects cross-operation grants and reused previousApprovalId", () => {
+  // Why: a gate verdict may only grant operations requested by its own input, including after a proved join.
+  it("checkGateVerdict rejects cross-operation grants even for a previous approval", () => {
     const input: GateAssessmentInput = {
       gateKind: "ship",
       scope: {
@@ -874,7 +873,11 @@ describe("rules ship", () => {
       ...validVerdict,
       approvalScope: { ...validVerdict.approvalScope, approvalId: "appr-prev" },
     };
-    expect(checkGateVerdict(input, reusedPrev).map((v) => v.rule)).toStrictEqual(["gate-approval-bound"]);
+    expect(checkGateVerdict(input, reusedPrev)).toStrictEqual([]);
+    expect(
+      checkGateVerdict(input, { ...wrongOp, approvalScope: { ...wrongOp.approvalScope, approvalId: "appr-prev" } })
+        .length,
+    ).toBe(1);
 
     // Unsupported gateKind (deploy) must fail with unsupported_gate_kind and never accept an approval.
     const deployInput: GateAssessmentInput = {

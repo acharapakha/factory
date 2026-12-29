@@ -101,6 +101,8 @@ export interface ShipSource {
 }
 
 export interface BrokerApproval {
+  /** The publication rule pays for the update, leaving the merge decision open. */
+  republish?: boolean;
   state: ApprovalState;
   rows: InvocationRow[];
   notifications: ApprovalEffect[];
@@ -131,7 +133,7 @@ export interface BrokerTransaction {
    * `recorded` is the text of the operation that is being carried out. It is kept, whatever a new proposal would say. */
   resolve(proposal: EffectProposal, recorded?: PullRequestText): Promise<ShipSource>;
   /** Only the approval linked to this operation, under the same lock used for withdrawal. */
-  lockApproval(approvalId: string): Promise<BrokerApproval | null>;
+  lockApproval(approvalId: string, stepScopeDigest?: Digest): Promise<BrokerApproval | null>;
   /** Check current identity, fence, ACL, policy, cancellation and approver eligibility under lock. */
   access(request: StepDispatchRequest, decision: Decision): Promise<BrokerAccess>;
   /** Until when the item waits, as stored with it, or null while it doesn't wait. */

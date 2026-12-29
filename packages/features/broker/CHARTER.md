@@ -53,8 +53,10 @@ It reads the broker's own calls and probes, never the title or text of the chang
 - `effect.propose.v1` records a plan and refreshes facts while planned. Only gate assessment may follow.
 - `effect.dispatch.v1` sends heartbeats while it checks one approved step, commits its reservation and calls the host.
   Before reserving each push the broker reads only the target branch tip, even for a merge queue.
-  A moved or missing target voids the approval with `base_moved` before anything is sent.
-  If every earlier push attempt was released before sending, a moved target also closes the operation as `refused`.
+  A moved or missing target stops the push with `base_moved`.
+  A missing target voids the approval.
+  A moved target leaves an unused approval available for a proved join.
+  If an earlier push was attempted but every attempt was released before sending, a moved target closes the operation as `refused`.
   An unreadable target leaves the push proposed under the same approval.
   The push uses the approved lease.
   A new pull request uses the approved text and operation ID without a preliminary host read.
@@ -63,6 +65,7 @@ It reads the broker's own calls and probes, never the title or text of the chang
 - `effect.probe.v1` checks the recorded target.
   A matching observation verifies a reported success.
 - `effect.settleRound.v1` reconciles the old traversal at a round boundary, leaving an inconclusive receipt open for another probe.
+  When settlement closes an incomplete shipment, the operation closes and its approval is voided in the same transaction.
 - `effect.reconcile.v1` verifies an uncertain call using the broker's own matching probe evidence.
   The workflow cannot make an owner decision.
 - `closeForJoin` closes a delivery whose merge was denied because the target moved, after checking the verified push and matching open, unmerged pull request. A retry reads the stored evidence. After the new push, a pull request still showing the previous base waits for the host to catch up.
@@ -128,7 +131,7 @@ A merge that already landed can still be adopted by a matching probe without ano
 
 A fact that can't be read says nothing about the target.
 The step is then `proposed` with `host_unreadable`, whatever its action, and the approval stays.
-When the broker reads the target, a known change voids the approval even if another fact is unavailable.
+A known change stops the step even when another fact is unavailable.
 
 The approval covers the repository even if its readers, integrations or upstream workflows change.
 The broker does not list them or predict which jobs will run.
@@ -140,7 +143,16 @@ After shipping has begun it returns `approval_outdated` for a new write.
 
 Before a direct merge or queue entry the broker requires green checks on the approved head, including those required by the target branch.
 One query gives the pull request identity, branches, head, normalized text digest, current target tip and queue information.
-A missing target or a moved direct target voids the approval with `base_moved`.
+
+A missing target branch voids the approval with `base_moved`.
+A different target commit stops a push or direct merge unless a required queue permits the push.
+Before the operation spends any use the decision stays available for a proved join.
+The broker checks the joined assessment under the original approval lock and still requires the current binding, step digest, live conditions and green checks for the exact joined head.
+The request's step digest selects the assessment for the first reservation, and later steps use that assessment.
+The publication rule can cover an update of the same pull request without spending the merge use.
+Once the operation's own push is verified, it can open or update its pull request even if the head lacks the new target commit.
+An update may also show the target commit read in the same look.
+
 For a direct merge the approved head must contain the approved base in the mirror.
 A queue can advance its target.
 The host compares the approved head at the write.

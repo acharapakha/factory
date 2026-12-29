@@ -216,7 +216,9 @@ with fixed kinds and carry no turn content or decision evidence.
   After the push a required merge queue can test the approved head against a newer target, so advancement alone does not require a join.
   A confirmed conflict on an open pull request takes the moved-target route without waiting for checks.
   An incomplete publication or a refused merge can end the round.
-- **What ships is planned when it ships.** `gate.planShip.v1` is asked at every pass, so a new head has a new operation key and needs a new approval. Without a head no approval is asked for.
+- **What ships is planned when it ships.**
+  Each new head has its own operation key, assessment and step digests.
+  Without a head no approval is asked for.
 - **Before admission**, a missing GitHub login or read permission holds the ticket without a task.
   One child per access round checks access under a request ID that stays fixed on replay.
   Its success lets the same intake fetch once more.
@@ -236,14 +238,18 @@ with fixed kinds and carry no turn content or decision evidence.
 - **A killed worker is noticed within 30 seconds in a join**, because the owner may wait for it. The ship gate sends a heartbeat every ten seconds, so no step of a join may hold up the worker for long.
 - A target move can join the change with the new target before the first send.
   A push that could still land rules out this join.
-  Each join needs its own review where required and its own approval.
-  The previous approval remains known to the gate so a denial still counts.
+  When the gate returns the same approval ID after a proved join, the workflow keeps the original answer and listens for withdrawals under its original digest.
+  A withdrawal received during assessment sends the joined change back through the usual reassessment before any step is sent.
+  It checks for a stored denial before dispatch and uses the new step digests for the joined commit.
+  A further clean join can keep the same approval.
+  With no approval yet, the workflow asks once for the joined commit.
   The workflow numbers joins across the item and allows 25 per round.
   A revoked runtime waits for the join to finish.
 - **Moves after a push count toward the same 25 joins.**
   At each move found at merge the broker must prove the push, the open pull request and the absence of a merge, then close the operation.
   If the target moves again before the joined commit is sent, the next join uses the same proved push.
-  Each joined commit has the last proved push and the new target as parents and needs a new approval.
+  Each joined commit has the last proved push and the new target as parents.
+  A decision already spent on the earlier operation cannot authorize another push.
   A runtime revoked while the old operation was under way is selected again before the new one is planned.
   If the broker refuses the pull request itself with `base_moved`, for example when the target branch is missing, the round ends without a join.
 - **A review can send a change back before approval.**
@@ -318,9 +324,9 @@ with fixed kinds and carry no turn content or decision evidence.
   A review that failed, cannot switch providers or met an unknown program leads on to shipping, if its run showed that.
 - **A big change has two reviewers at once.** When the selected runtime says `bigChange`, the review stage gets a second assignment, `secondReviewer`, for security and design beside the first one for correctness. If one of them ends without an answer, the stage fails like any review, and the owner decides. An objection of either uses one return.
 - A review judges one commit.
-  A join that changes the reviewed head requires another review.
+  The gate requests another review when a join lacks proof that Git alone updated the reviewed change.
   Without a usable edge the round ends.
-  No exhausted allowance permits an approval on a different commit.
+  Exhausting the allowance never substitutes for proof.
 - **A stage is given up as a whole:** when its time is over, or when it may fail and a run asks for a successor while stopped. Its runs are cancelled first. What they were doing when the cancel came decides. Only the run can tell, and it does: Temporal takes no end of a run that hasn't seen a cancel sent before it.
 
   | The run                                                 | It answers                                                | The stage                                                               |

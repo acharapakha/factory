@@ -34,6 +34,7 @@ export interface FinishedChange {
   readonly headRevision: string;
   /** Where the target branch stood when the change was last joined, or when it began. */
   readonly latestBase: string;
+  readonly previous?: JoinRequest["previous"];
   /** Whether this pass has joined the change already. */
   readonly joined?: boolean;
   readonly labels: Labels;
@@ -155,6 +156,7 @@ export async function joinChange(
       repository: repoId,
       branch,
       pushed: change.pushed,
+      ...(change.previous && { previous: change.previous }),
       change: { path: change.mirrorPath, baseRevision, headRevision },
       main: { path: repositoryPath(dataRoot, projectId, repoId), revision },
       labels,
@@ -171,6 +173,7 @@ export async function joinChange(
         previousBase: change.latestBase,
         mirror,
         summary: made.summary,
+        ...(made.proof && { proof: made.proof }),
         // The other try's commit counts already. A copy that stays is removed with the next join.
         discard: () => rm(join(folder, mirror), { recursive: true, force: true }).catch(() => {}),
       };

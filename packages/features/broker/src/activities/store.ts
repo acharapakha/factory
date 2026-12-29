@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
+  type Digest,
   type EffectProposal,
   type Scope,
   type StepDispatchRequest,
@@ -11,7 +12,7 @@ import { finalCheckEvent } from "@acharapakha/factory-domain/effects";
 import type { Decision } from "@acharapakha/factory-domain/policy";
 import { effectTransaction, type ProjectContext, type Reads, StorageError } from "@acharapakha/factory-platform-db";
 import { isOperation, redUntil } from "../stored-operation.ts";
-import { fingerprint, isBoundOperation } from "./facts.ts";
+import { fingerprint, isBoundOperation, mergeDigest } from "./facts.ts";
 import { answered, Refusal } from "./records.ts";
 import type { PullRequestText } from "./request-text.ts";
 import { publicationFindings } from "./ticket-named.ts";
@@ -63,8 +64,8 @@ function store(context: ProjectContext, resolver: BrokerResolver | "recovery"): 
               waitsUntil: async ({ itemId }: Scope) =>
                 itemId === undefined ? null : ((await read.item(itemId))?.ciWaitUntil ?? null),
               // Nothing receives a notification yet, so none is stored. The approval keeps its cause and time.
-              lockApproval: async (approvalId: string) => {
-                const grant = await lock(approvalId);
+              lockApproval: async (approvalId: string, stepScopeDigest?: Digest) => {
+                const grant = await lock(approvalId, stepScopeDigest);
                 return grant && Object.assign(grant, { notifications: [] });
               },
             }),
@@ -78,9 +79,22 @@ function store(context: ProjectContext, resolver: BrokerResolver | "recovery"): 
   };
 }
 
+// Everything the broker binds except the commits and diff that the join replaces.
+// The published text of a merge alone is the host's verified representation.
+function unchanged(body: BrokerOperation) {
+  const { source, steps, proposal } = body;
+  const { headRevision, baseRevision, previousBaseSha, provenanceDigest, published, expectedOldRevision, ...fixed } =
+    source;
+  const merge = steps.find((s) => s.action === "merge");
+  const text = merge ? mergeDigest(proposal, source, merge.rendered) : steps[1]?.rendered?.digest;
+  if (!text) return;
+  return fingerprint([fixed, text, steps.at(-1)?.facts.audience]);
+}
+
 /** What the ship gate needs from a stored operation, read from the broker's private body. */
 export function readShipment(body: unknown) {
-  const { attempts, observations, plan, source, proposal, approvalId, viaQueue, verifiedPrNumber } = decode(body);
+  const operation = decode(body);
+  const { attempts, observations, plan, source, proposal, approvalId, viaQueue, verifiedPrNumber } = operation;
   const mergeStep = proposal.steps.find((s) => s.actionContract === "merge");
   const proved = (stepId: string) => plan.steps.find((s) => s.stepKey === stepId)?.receipt.tag === "verified";
   const last = attempts.findLast((a) => a.request.stepId === mergeStep?.stepId);
@@ -91,6 +105,7 @@ export function readShipment(body: unknown) {
     seen?.variant === "present_matching" && seen.evidence.probe === "pr_merged_at_sha" ? seen.evidence : null;
   return {
     ...publicationFindings(source),
+    unchanged: unchanged(operation),
     prNumber: verifiedPrNumber,
     /**
      * A merge call of the factory's own may have left at some time. It stays so, because a call whose absence was proved

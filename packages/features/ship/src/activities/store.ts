@@ -3,6 +3,7 @@ import {
   ActivityContractError,
   type BaseJoin,
   type BaseJoinRequest,
+  type Digest,
   type EffectProposal,
   type GateAssessmentInput,
   type PublicationPlan,
@@ -12,6 +13,7 @@ import {
   validateAcceptedRevision,
   validateBaseJoin,
   validateBaseJoinRequest,
+  validateDigest,
   validateGateAssessment,
   validatePublicationPlan,
   validateShipPlan,
@@ -19,6 +21,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import {
+  carriedApproval,
   keepShipRecord,
   type ProjectContext,
   REPAIR_SOURCE,
@@ -29,7 +32,16 @@ import {
 import { GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { branchTarget } from "./accept.ts";
 import { fingerprint, IDEMPOTENCY_CONFLICT, recordId } from "./identity.ts";
-import { beforeJoin, type JoinOutcome, joinId, joinRecord, type PushedChange, writerOf } from "./join.ts";
+import {
+  beforeJoin,
+  cleanJoins,
+  type JoinOutcome,
+  joinId,
+  joinRecord,
+  type PushedChange,
+  proofFrom,
+  writerOf,
+} from "./join.ts";
 import { takenBack } from "./mark.ts";
 import { planShip, shipKey } from "./plan.ts";
 import type { GateInputs, MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
@@ -70,6 +82,7 @@ export interface ShipResolver {
   /** The broker's reader of its own operation record. */
   shipment(body: unknown): PublicationFindings & {
     prNumber?: number | undefined;
+    unchanged?: Digest | undefined;
     mergeTried: boolean;
     mergeDenied: boolean;
     completion: MergeSnapshot["completion"] | null;
@@ -136,6 +149,67 @@ function asProposed(source: ShipSource, before: ShipSource | undefined): ShipSou
   return { ...source, destinations: { push: keep("push"), pr: keep("pr"), merge: keep("merge") } };
 }
 
+export async function reviewedBeforeJoin(
+  read: Reads,
+  itemId: string,
+  traversalId: string | undefined,
+  source: Pick<ShipSource, "headRevision" | "baseRevision">,
+  headRevision: string,
+  diffDigest: Digest,
+) {
+  if (!traversalId) return;
+  const proofs = proofFrom(
+    await cleanJoins(read, itemId, traversalId, source.headRevision, source.baseRevision),
+    headRevision,
+  );
+  if (!proofs || (await read.changeSummary(itemId, headRevision))?.diffDigest !== diffDigest) return;
+  return { headRevision, diffDigest, proofs };
+}
+
+async function previousApproval(read: Reads, input: GateAssessmentInput, source: ShipSource) {
+  const {
+    previousApprovalId: id,
+    scope: { itemId, traversalId },
+  } = input;
+  if (!id || !itemId || !traversalId || (await read.latestApprovalId(itemId)) !== id) return;
+  const given = await read.approval(id);
+  if (
+    given?.state.tag !== "approved" ||
+    given.waiter.itemId !== itemId ||
+    given.successorApprovalId ||
+    !given.bundle ||
+    !given.approver
+  )
+    return;
+  const { scope } = given.state;
+  const [recorded] = await read.shipRecords("assessment", id);
+  if (
+    !record(recorded) ||
+    !validateGateAssessment(recorded.assessment) ||
+    !validateDigest(recorded.unchanged) ||
+    recorded.assessment.approvalId !== id ||
+    recorded.assessment.scopeDigest !== scope.scopeDigest ||
+    recorded.bindingDigest !== given.bindingDigest ||
+    fingerprint(recorded.assessment.scope) !== fingerprint(input.scope) ||
+    fingerprint(given.bundle) !== scope.evidenceDigest
+  )
+    return;
+  const approved = recorded.assessment.headRevision;
+  if (
+    !approved ||
+    scope.steps.some((step) => step.artifactRevision !== approved || given.startedSteps.includes(step.stepId))
+  )
+    return;
+  const proofs = proofFrom(
+    await cleanJoins(read, itemId, traversalId, source.headRevision, source.baseRevision),
+    approved,
+  );
+  if (!proofs) return;
+  const original = await shipped(read, recorded.assessment.operationKey);
+  if (!original || original.effect.bindingDigest !== given.bindingDigest) return;
+  return { scope, proofs, unchanged: recorded.unchanged, prDigest: original.source.prDigest };
+}
+
 /** Binds the gate's store to the project's database. */
 export function shipStore(
   context: ProjectContext,
@@ -191,9 +265,29 @@ export function shipStore(
     const item = await read.item(itemId);
     if (!item || item.route.at(-1)?.traversalId !== input.scope.traversalId) return null;
     const previous = item.route.at(-2);
-    const reviewer =
+    const reviewer: ShipSnapshot["reviewer"] =
       previous?.stageId === "review" ? { traversalId: previous.traversalId, run: await read.review(itemId) } : null;
     if (!reviewer && item.workType === "ticket_with_review") return null;
+    const summary = await read.changeSummary(itemId, source.headRevision);
+    if (
+      reviewer &&
+      reviewer.run?.traversalId === reviewer.traversalId &&
+      reviewer.run.phase === "completed" &&
+      reviewer.run.answer?.headRevision === reviewer.run.headRevision &&
+      reviewer.run.headRevision !== source.headRevision &&
+      !reviewer.run.refusal
+    ) {
+      const { headRevision, diffDigest } = reviewer.run.answer;
+      const original = await reviewedBeforeJoin(
+        read,
+        itemId,
+        input.scope.traversalId,
+        source,
+        headRevision,
+        diffDigest,
+      );
+      if (original) reviewer.original = original;
+    }
     const { firstFailed, sentBack, returned, programs } = await returnHistory(read, itemId);
     const { critical: observed, ...facts } = await resolver.facts(input, source, read, firstFailed, reviewer);
     const critical = observed?.afterRed?.headRevision === firstFailed?.headRevision ? observed : null;
@@ -212,7 +306,7 @@ export function shipStore(
       source,
       reviewer,
       ownerInput: await read.ownerInput(itemId),
-      summary: await read.changeSummary(itemId, source.headRevision),
+      summary,
     };
   }
   /** The item is at work on the stage that the request names. */
@@ -246,7 +340,10 @@ export function shipStore(
     if (!found || !approval?.approver || !approval.bundle || !record(assessed)) return null;
     const { effect, source } = found;
     const { completion, prNumber, mergeTried } = shipment("gate.recordAccepted.v1", effect.body);
-    const { assessment } = assessed;
+    const direct = approval.bundle.operationKey === input.operationKey;
+    const carried = direct ? null : await carriedApproval(read, approval, effect, undefined);
+    if (!direct && !carried) return null;
+    const assessment = carried?.assessment ?? assessed.assessment;
     if (!validateGateAssessment(assessment)) return null;
     const onto = completion?.firstParent ?? firstParent;
     const target = onto ? branchTarget(source, onto) : null;
@@ -256,10 +353,10 @@ export function shipStore(
       proposal: effect.proposal,
       source,
       state: effect.state,
-      approval: approval.state,
+      approval: carried ? { ...approval.state, scope: carried.scope } : approval.state,
       approver: approval.approver,
       assessment,
-      bundle: approval.bundle,
+      bundle: carried?.bundle ?? approval.bundle,
       prNumber,
       mergeTried,
       completion,
@@ -418,9 +515,21 @@ export function shipStore(
           const { proposal, state, bindingDigest, steps } = effect;
           const stored = shipment("gate.assess.v1", effect.body);
           const data = await inputs(read, input, source, stored);
-          return (
-            data && { ...data, operation: { proposal, state, bindingDigest, mergeDenied: stored.mergeDenied }, steps }
-          );
+          if (!data) return null;
+          const previous = await previousApproval(read, input, source);
+          const { unchanged, mergeDenied } = stored;
+          return {
+            ...data,
+            operation: {
+              proposal,
+              state,
+              bindingDigest,
+              mergeDenied,
+              ...(unchanged && { unchanged }),
+              ...(previous && { previous }),
+            },
+            steps,
+          };
         }),
       );
     },
@@ -431,7 +540,9 @@ export function shipStore(
         "gate.assess.v1",
         keepShipRecord(context, "assessment", assessmentId, async () => ({
           body: record,
-          ...(approvalId === undefined ? {} : { subjectId: approvalId }),
+          ...(approvalId === undefined
+            ? {}
+            : { subjectId: record.carried ? record.assessment.operationKey : approvalId }),
         })),
       );
       if (fingerprint(stored) !== fingerprint(record))

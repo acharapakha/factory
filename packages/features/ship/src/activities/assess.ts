@@ -10,13 +10,13 @@ import {
 } from "@acharapakha/factory-contracts";
 import { approvalScopeDigest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import { assessGate } from "@acharapakha/factory-domain/decisions";
-import { criticalKind } from "@acharapakha/factory-domain/policy";
+import { criticalKind, mayPublish } from "@acharapakha/factory-domain/policy";
 import { type Bound, bind, type GateHost, unknownLabels } from "./bind.ts";
 import { fingerprint, recordId } from "./identity.ts";
 import { markEvidence, markOf } from "./mark.ts";
-import type { AssessmentRecord, ShipStore } from "./types.ts";
+import type { AssessmentRecord, ShipSnapshot, ShipStore } from "./types.ts";
 
-function review(bound: Bound, assessment: GateAssessment, mark: CriticalMark) {
+function review(bound: Bound, assessment: GateAssessment, mark: CriticalMark, approvalId?: string) {
   const { assessmentId, scope } = assessment;
   const { bundle, steps, actor, settingsId, policyVersion } = bound;
   const evidence: ApprovalEvidenceBundle = {
@@ -40,7 +40,7 @@ function review(bound: Bound, assessment: GateAssessment, mark: CriticalMark) {
   };
   const evidenceDigest = fingerprint(evidence);
   const approval: Omit<ApprovalScope, "scopeDigest"> = {
-    approvalId: recordId([assessmentId, "approval"]),
+    approvalId: approvalId ?? recordId([assessmentId, "approval"]),
     kind: "gate",
     riskTier: "T3",
     actorRef: actor,
@@ -101,44 +101,120 @@ async function unavailable(store: ShipStore, input: GateAssessmentInput, source:
   return { variant: "failed", assessmentRef: core.assessmentId, reasonCode };
 }
 
+// A clean tree replaces the revisions and the diff. All other authority and evidence must still agree.
+function unchangedInputs(data: ShipSnapshot, bound: Bound, mark: CriticalMark) {
+  const { source, operation, settings, policy, declaredScope, mayReturn } = data;
+  if (!operation?.unchanged) return;
+  const { repo, repository, branch, baseBranch, mergeMethod, requiredChecks, openPr, textVisibility, destinations } =
+    source;
+  const { headRevision, branch: observed, ci, evidenceRefs, ...facts } = bound.facts;
+  return fingerprint({
+    broker: operation.unchanged,
+    repo,
+    repository,
+    branch,
+    baseBranch,
+    mergeMethod,
+    checks: requiredChecks ?? null,
+    openPr,
+    textVisibility,
+    destinations: [destinations.push, destinations.pr, destinations.merge].map(({ checkedAt, ...fixed }) => fixed),
+    settings,
+    policy,
+    declaredScope,
+    mayReturn,
+    actor: bound.actor,
+    facts,
+    mark,
+    critical: bound.critical,
+    labels: bound.bundle.labels,
+    evidence: bound.bundle.items.filter(
+      (item) => item.variant !== "diff" && item.ref.kind !== "review_after_clean_join",
+    ),
+  });
+}
+
+function carry(data: ShipSnapshot, bound: Bound, mark: CriticalMark, unchanged: string | undefined) {
+  const prior = data.operation?.previous;
+  if (!prior || prior.unchanged !== unchanged || bound.facts.review === "joined") return;
+  const { scope, proofs } = prior;
+  // A published PR must be updated before the merge can run. The publication rule alone
+  // authorizes this update, leaving the original merge use unspent.
+  const republish = scope.steps.length === 1 && scope.steps[0]?.action === "merge" && bound.steps.length === 2;
+  if (republish) {
+    if (
+      data.source.openPr === null ||
+      !mayPublish(
+        mark.hits,
+        bound.bundle.labels,
+        bound.steps.map((s) => s.action),
+      ).allowed
+    )
+      return;
+  } else if (
+    prior.prDigest !== data.source.prDigest ||
+    scope.steps.length !== bound.steps.length ||
+    scope.steps.some((step, index) => {
+      const current = bound.steps[index];
+      return (
+        !current ||
+        current.stepId !== step.stepId ||
+        current.action !== step.action ||
+        current.audience !== step.audience ||
+        current.targetRef.system !== step.targetRef.system ||
+        current.targetRef.object !== step.targetRef.object ||
+        (step.action === "git_push" && current.targetRef.revision !== step.targetRef.revision)
+      );
+    })
+  )
+    return;
+  return { scopeDigest: scope.scopeDigest, proofs, republish };
+}
+
 export async function assess(store: ShipStore, host: GateHost, input: GateAssessmentInput): Promise<GateVerdict> {
   if (input.gateKind !== "ship") return unavailable(store, input, "gateKind");
   const data = await store.readGate(input);
   const bound = await bind(input, data, host);
   if (typeof bound === "string") return unavailable(store, input, bound);
+  if (!data) return unavailable(store, input, "operation");
   const { facts, baseRevision, policyVersion, bindingDigest } = bound;
-  const finding = assessGate(facts);
-  if (bound.diagnosis && finding.verdict !== "failed") return unavailable(store, input, "operationState");
-  const assessment: GateAssessment = {
-    ...envelope(input, bound),
+  const assessment = assessGate(facts);
+  if (bound.diagnosis && assessment.verdict !== "failed") return unavailable(store, input, "operationState");
+  const mark = markOf(bound.critical, assessment.findings, bound.bundle.labels, facts.ownerInput);
+  const unchanged = unchangedInputs(data, bound, mark);
+  const carried = carry(data, bound, mark, unchanged);
+  const reviewProof = data.reviewer?.original;
+  const context = { ...(unchanged && { unchanged }), ...(carried && { carried }), ...(reviewProof && { reviewProof }) };
+  const recorded: GateAssessment = {
+    ...envelope(input, { ...bound, ...context }),
     baseRevision,
     headRevision: facts.headRevision,
     policyVersion,
     labels: facts.labels,
-    questions: finding.questions,
-    findings: finding.findings,
-    ci: finding.ci,
-    verdict: finding.verdict,
+    questions: assessment.questions,
+    findings: assessment.findings,
+    ci: assessment.ci,
+    verdict: assessment.verdict,
   };
-  const assessmentRef = assessment.assessmentId;
-  if (finding.verdict === "failed") {
-    await commit(store, { assessment, facts, bindingDigest });
-    return { variant: "failed", assessmentRef, reasonCode: finding.reasonCode };
+  const assessmentRef = recorded.assessmentId;
+  if (assessment.verdict === "failed") {
+    await commit(store, { assessment: recorded, facts, bindingDigest });
+    return { variant: "failed", assessmentRef, reasonCode: assessment.reasonCode };
   }
-  const mark = markOf(bound.critical, assessment.findings, bound.bundle.labels, facts.ownerInput);
-  const { bundle, approvalScope } = review(bound, assessment, mark);
+  const { bundle, approvalScope } = review(bound, recorded, mark, carried ? input.previousApprovalId : undefined);
   await commit(store, {
-    assessment: { ...assessment, approvalId: approvalScope.approvalId, scopeDigest: approvalScope.scopeDigest },
-    review: assessment,
+    assessment: { ...recorded, approvalId: approvalScope.approvalId, scopeDigest: approvalScope.scopeDigest },
+    ...context,
+    review: recorded,
     facts,
     bindingDigest,
     bundle,
     approvalScope,
     mark,
-    ...(data?.mayReturn && { mayReturn: true }),
+    ...(data.mayReturn && { mayReturn: true }),
   });
   const secondLook =
-    data?.canReviewAgain &&
+    data.canReviewAgain &&
     facts.review === "ask_owner" &&
     !facts.reviewReasons?.includes("instructions_in_data") &&
     !data.reviewer?.run?.refusal &&
@@ -148,7 +224,7 @@ export async function assess(store: ShipStore, host: GateHost, input: GateAssess
     variant: "owner_required",
     ...(secondLook && { secondLook: true }),
     assessmentRef,
-    reasons: finding.reasons,
+    reasons: assessment.reasons,
     approvalScope,
     ...(facts.review === "joined" && { reviewAfterJoin: true }),
   };

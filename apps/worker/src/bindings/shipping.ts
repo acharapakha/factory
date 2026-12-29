@@ -38,12 +38,13 @@ import {
   joinLabels,
   joinsOf,
   lastJoin,
+  reviewedBeforeJoin,
   reviewFinding,
   type ShipResolver,
   shipKey,
 } from "@acharapakha/factory-features/ship/activities";
 import { scanExact } from "@acharapakha/factory-platform/scan";
-import { REPAIR_SOURCE, type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
+import { carriedApproval, REPAIR_SOURCE, type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
 import type { Place } from "./code-hosts.ts";
 import { approverStillCounts, criticalFacts } from "./critical.ts";
 import { copies, copiesOf, type JoiningOptions, joinChange } from "./joining.ts";
@@ -498,7 +499,7 @@ export function shipping(
       throw new ActivityContractError("invalid_request", activity, [NON_FAST_FORWARD]);
     return texts.value;
   }
-  // A join keeps the warning about the commit before it, never its approval.
+
   async function reviewOf({ item, itemId, headRevision, summary, joined }: Change, read: Reads) {
     const stage = item.route.at(-2);
     if (stage?.stageId !== "review") return "none" as const;
@@ -510,6 +511,13 @@ export function shipping(
     )
       return "missing" as const;
     if (joined && run.answer.answer === "ask_owner") return "ask_owner" as const;
+    const traversalId = item.route.at(-1)?.traversalId;
+    if (
+      joined &&
+      !run.refusal &&
+      (await reviewedBeforeJoin(read, itemId, traversalId, summary, run.headRevision, run.answer.diffDigest))
+    )
+      return run.answer.answer;
     return run.headRevision === headRevision && run.answer.diffDigest === summary.diffDigest
       ? run.answer.answer
       : ("missing" as const);
@@ -544,7 +552,9 @@ export function shipping(
     const text = pullRequestText(writer.commits, {
       files: change.summary.files,
       checks: (quote) => {
-        const lines = checkLines(ordered, (command) => (hidden.has(command) ? "" : quote(command)), !!change.joined);
+        const lines = checkLines(ordered, (command) => (hidden.has(command) ? "" : quote(command)));
+        // A join does not rerun sandbox commands. Describe their origin correctly on either head.
+        if (ordered.length) lines[0] = "Sandbox results on the agent's commit";
         for (const [index, { command, end }] of ordered.entries()) {
           if (!hidden.has(command)) continue;
           const result =
@@ -770,6 +780,14 @@ export function shipping(
         baseRevision,
         headRevision,
         latestBase: last?.baseRevision ?? baseRevision,
+        ...(last &&
+          last.headRevision !== headRevision && {
+            previous: {
+              path: join(copiesOf(dataRoot, projectId), last.mirror),
+              headRevision: last.headRevision,
+              baseRevision: last.baseRevision,
+            },
+          }),
         joined: !!last,
         labels: finished.summary.labels,
         joins: joins.map((join) => join.headRevision),
@@ -940,7 +958,7 @@ export function shipping(
         mirror: { path: mirrorPath, headSha: headRevision },
       };
     },
-    async access({ scope: { itemId }, approval }, _decision, read) {
+    async access({ scope: { itemId }, approval, operationKey, stepId }, _decision, read) {
       const given = approval ? await read.approval(approval.approvalId) : null;
       const item = itemId ? await read.item(itemId) : null;
       const { snapshot } = await settingsNow(read);
@@ -961,9 +979,23 @@ export function shipping(
         const holds = byReview ? reviewApprovalHolds : programApprovalHolds;
         programAllowed = await holds(read, given, criticalPaths);
       }
+      // An update before a carried merge must still qualify for automatic publication at dispatch.
+      let publicationAllowed = true;
+      if (approval && given && !given.state.scope.steps.some((step) => step.stepId === stepId)) {
+        const effect = await read.effect({ operationKey });
+        const carried = effect && (await carriedApproval(read, given, effect, approval.stepScopeDigest));
+        publicationAllowed =
+          !!carried?.republish &&
+          (await publicationApprovalHolds(read, {
+            ...given,
+            state: { ...given.state, scope: carried.scope },
+            bindingDigest: carried.bindingDigest,
+            bundle: carried.bundle,
+          }));
+      }
       return {
         identity: "valid",
-        access: "allow",
+        access: publicationAllowed ? "allow" : "hard_deny",
         policyRevision: String(snapshot.policyVersion),
         // Whoever stops or cancels the item takes the work back.
         revocationClear: item?.status === "running",

@@ -119,10 +119,14 @@ function decode(r: Readonly<Record<string, unknown>>): StoredApproval {
   };
 }
 const ms = "floor(extract(epoch from clock_timestamp())*1000)::bigint";
-// A released use counts, too: an attempt that seemed not to have left can still land.
+// A released use counts because an attempt can still land. A finished rule-funded publication spends no merge use.
 const columns = `a.*, (select approval_id from public.approvals where previous_approval_id=a.approval_id) as successor,
  (select coalesce(jsonb_agg(i.step_id order by i.step_id),'[]') from public.step_invocations i
-  where i.approval_id=a.approval_id) as started`;
+  where i.approval_id=a.approval_id and not exists (
+    select from public.operations o where (o.project_id,o.operation_id)=(i.project_id,i.operation_id)
+      and o.state='complete' and o.proposal->>'effectClass'='open_pr' and o.body ? 'carriedAssessmentId'
+      and a.scope#>>'{steps,0,action}'='merge' and a.scope#>'{steps,1}' is null
+  )) as started`;
 const lookup = `select ${columns}
  from public.approvals a where a.approval_id=$1`;
 export const read = declare<[string], StoredApproval>("callback", lookup, decode);
@@ -193,7 +197,9 @@ export const update = declare<[string, string, string | null, string | null, str
   `update public.approvals set changed_at=${ms},voided_at=case when $2::varchar='voided' then ${ms} end,
  state=$2,void_cause=$3,approver=coalesce(approver,$4),decision=coalesce(decision,$5),challenge_id=coalesce(challenge_id,$6)
  where approval_id=$1 and ($2::varchar<>'consumed' or
- (select count(*) from public.step_invocations i where i.approval_id=$1 and i.state='consumed')=jsonb_array_length(scope->'steps'))
+ not exists(select from jsonb_array_elements(scope->'steps') step
+   where not exists(select from public.step_invocations i where i.approval_id=$1
+     and i.state='consumed' and i.step_id=step->>'stepId')))
  returning item_id,run_id,assignment_id`,
   (r) => waiter(r.item_id, r.run_id, r.assignment_id),
 );

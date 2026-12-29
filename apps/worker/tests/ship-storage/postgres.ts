@@ -1,5 +1,6 @@
 // The real broker and gate activities on PostgreSQL with a fake code host. Run by packages/platform-db/tests/postgres.sh.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -27,11 +28,13 @@ import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import {
   answerFoundPush,
   type BrokerDependencies,
+  type BrokerResolver,
   type BrokerStore,
   brokerActivities,
   brokerStore,
   closeForJoin,
   readFailedMerge,
+  readPublication,
   readRecovery,
   readShipment,
   recoverShipment,
@@ -71,6 +74,8 @@ import { startRun } from "@acharapakha/factory-platform-db/live-run";
 import { openDirectory } from "@acharapakha/factory-platform-db/provision";
 import { approvalPolicy, resolveTestSettings } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
+import { shipping } from "../../src/bindings/shipping.ts";
+import { options as shippingOptions } from "../shipping-fixture.ts";
 
 describe("ship storage", () => {
   const cleanups: (() => unknown)[] = [];
@@ -155,7 +160,7 @@ describe("ship storage", () => {
     let landed: ReturnType<typeof digest> | null = null;
     let isMerged = false;
     let isClosed = false;
-    const checks = { failed: false, at };
+    const checks = { failed: false, pending: false, at };
     const pull = { head: pushed, base: undefined as string | undefined };
     const absent = (probe: "ref_equals_sha" | "pr_exists_matching" | "pr_merged_at_sha") =>
       ({
@@ -177,7 +182,7 @@ describe("ship storage", () => {
         status: "known",
         checks: {
           headSha: tip.head,
-          overall: checks.failed ? "failed" : ref ? "green" : "none",
+          overall: checks.pending ? "pending" : checks.failed ? "failed" : ref ? "green" : "none",
           entries: ref
             ? [
                 {
@@ -457,6 +462,19 @@ describe("ship storage", () => {
         "item-objection",
         "item-favourable",
         "item-outlives",
+        "item-carry",
+        "item-retry-assessment",
+        "item-scope",
+        "item-used",
+        "item-late-withdraw",
+        "item-before",
+        "item-republish",
+        "item-republish-withdrawal",
+        "item-text",
+        "item-policy",
+        "item-withdraw",
+        "item-resolved",
+        "item-denied",
         "item-first-line",
         "red",
         "returned",
@@ -592,6 +610,9 @@ describe("ship storage", () => {
       body?: object;
       access?: "acl_deny";
       published?: boolean;
+      bodyText?: string;
+      policy?: string;
+      glob?: string;
       updatedFrom?: { expectedOldRevision: string; expectedPreviousRepresentationDigest: ReturnType<typeof digest> };
       waited: number;
     } = { waited: 0 };
@@ -632,10 +653,14 @@ describe("ship storage", () => {
         return {
           mirrorPath: "/checked/mirror",
           changeSet: { headRevision: source.headRevision, labels },
-          policy: { version: String(settings.snapshot.policyVersion), protectedPaths: [], oneWayPaths: [] },
+          policy: {
+            version: after.policy ?? String(settings.snapshot.policyVersion),
+            protectedPaths: [],
+            oneWayPaths: [],
+          },
           settings: { snapshotId: settings.snapshotId, policy: "always_ask", mergePolicy: "ship_gate" },
           validation: { status: "missing" },
-          declaredScope: { globs: ["src/**"], contractTests: [], evidenceRefs: [] },
+          declaredScope: { globs: [after.glob ?? "src/**"], contractTests: [], evidenceRefs: [] },
           mayReturn: itemId.startsWith("ci-") || itemId === "item-program" || itemId === "item-review-return",
           amendments: [],
           justifications: [],
@@ -661,7 +686,7 @@ describe("ship storage", () => {
         return { ok: true, value: { headSha: sha, overall: "green", entries: [] } };
       },
     });
-    const stored = brokerStore(service, {
+    const resolver: BrokerResolver = {
       async resolve(proposal, read) {
         // Proves that a resolver can read the item on the operation's own transaction.
         const { traversalId } = proposal.scope;
@@ -672,7 +697,7 @@ describe("ship storage", () => {
           ...source,
           destination: "inside",
           title: "Title",
-          body: "Body",
+          body: after.bodyText ?? "Body",
           ...(itemId.startsWith("item-") && {
             published: { commits: [{ id: tip.head, message: "Change" }], ticketNamed: [], privatePaths: [] },
           }),
@@ -688,7 +713,8 @@ describe("ship storage", () => {
         const { access = "allow" } = after;
         return { identity: "valid", access, policyRevision, revocationClear: true, approverEligible: true };
       },
-    });
+    };
+    const stored = brokerStore(service, resolver);
     const store: BrokerStore = {
       async transaction(id, work) {
         const answer = await stored.transaction(id, work);
@@ -815,6 +841,7 @@ describe("ship storage", () => {
         dispatch,
         gate,
         gateStore,
+        resolver,
       },
       ...{ host, joins, tip, checks, pull, comparison },
       ...{ mergeStepId, operation, operationId, probe, proposal, ready, request, sent, service, verdict },
@@ -2632,6 +2659,41 @@ describe("ship storage", () => {
     expect(f.sent).toStrictEqual(["push", "pr", "push", "update", "merge"]);
   });
 
+  it("a second move at the push joins from the last proved push", async () => {
+    const { f, finished, joined, operationId, approvalId, send } = await joinPushed("joined-twice-push");
+    const { itemId } = f.request;
+    const joinBase = f.gate["gate.joinBase.v1"];
+    const request = { ...f.request, requestId: "again", number: 2 };
+    const first = await readTogether(f.service, (read) => lastJoin(read, request));
+    assert.ok(first?.pushed);
+    f.tip.base = foreign;
+    assert.equal((await send("push")).recoveryRef, "base_moved");
+    const summary = await readTogether(f.service, (read) => read.changeSummary(itemId, joined.head));
+    assert.ok(summary);
+    const headRevision = "7".repeat(40);
+    f.joins.outcome = () => ({
+      variant: "joined",
+      from: finished.head,
+      previousBase: joined.base,
+      mirror: "second.copy",
+      proof: { approved: joined.head, target: foreign, joined: headRevision },
+      summary: { ...summary, headRevision, baseRevision: foreign },
+      discard: async () => assert.fail("the copy is in use"),
+    });
+    const input = request;
+    const answer = { variant: "joined", headRevision, baseRevision: foreign };
+    assert.deepEqual(await joinBase(input), answer);
+    assert.deepEqual(await joinBase(input), answer);
+    const last = await readTogether(f.service, (read) => lastJoin(read, request));
+    assert.equal(last?.from, finished.head);
+    assert.deepEqual(last?.pushed, first.pushed);
+    assert.equal(f.joins.closed, 1);
+    assert.equal(f.joins.made, 2);
+    assert.equal((await readApproval(f.service, approvalId))?.state.tag, "approved");
+    const operation = await readTogether(f.service, (read) => read.effect(operationId));
+    assert.equal(operation?.state, "planned");
+  });
+
   it("a second move at merge joins from the last proved push", async () => {
     const { f, finished, joined, operationId, approvalId, send } = await joinPushed("joined-twice-merge");
     const { itemId } = f.request;
@@ -2654,6 +2716,7 @@ describe("ship storage", () => {
       from: finished.head,
       previousBase: joined.base,
       mirror: "second.copy",
+      proof: { approved: joined.head, target: foreign, joined: headRevision },
       summary: { ...summary, headRevision, baseRevision: foreign },
       discard: async () => expect.unreachable("the copy is in use"),
     });
@@ -2755,6 +2818,9 @@ describe("ship storage", () => {
       };
       const { body } = (await readTogether(f.service, (read) => read.shipRecord("assessment", authorizationRef))) ?? {};
       return {
+        verdict,
+        operationId,
+        proposal,
         id: approvalScope.approvalId,
         mark: Object(body).mark,
         ask: () => activity.run(input as Parameters<typeof activity.run>[0]),
@@ -2904,7 +2970,7 @@ describe("ship storage", () => {
           };
           await asOperator(
             `update public.turns set reserved=false,checkpoint_id='checkpoint-'||run_id,command_digest=$2,checkpoint=$3
-       where run_id=$1`,
+          where run_id=$1`,
             [runId, Buffer.alloc(32), { review }],
           );
         }
@@ -2955,7 +3021,7 @@ describe("ship storage", () => {
           body: {
             request: { traversalId: "pass", number: 1 },
             result: { variant: "joined", headRevision: merged, baseRevision: base },
-            joined: { from: head, previousBase: base, baseRevision: base, headRevision: merged },
+            joined: { from: head, previousBase: base, baseRevision: base, headRevision: merged, mirror: "review.copy" },
           },
         }));
       } else await route("another");
@@ -3153,9 +3219,14 @@ describe("ship storage", () => {
     });
 
   /** An item at its ship step whose completed review of the head gave `reasons`, or none. */
-  async function reviewed(name: string, reasons: readonly { code: string; text: string; paths: string[] }[]) {
+  async function reviewed(
+    name: string,
+    reasons: readonly { code: string; text: string; paths: string[] }[],
+    open = true,
+    lateMerge?: string,
+  ) {
     const itemId = `item-${name}`;
-    const f = await factory(itemId);
+    const f = await factory(itemId, lateMerge);
     const diffDigest = digestBytes(Buffer.from("diff"));
     const { runId, logicalTurn } = await startRun(
       { projectId: f.service.projectId, context: f.service, asOwner: asOperator },
@@ -3177,7 +3248,7 @@ describe("ship storage", () => {
     const answers = (value: object) =>
       asOperator(
         `update public.turns set reserved=false,checkpoint_id='checkpoint-'||run_id,command_digest=$2,checkpoint=$3
-       where run_id=$1`,
+      where run_id=$1`,
         [runId, Buffer.alloc(32), { review: value }],
       );
     await answers(review);
@@ -3189,10 +3260,12 @@ describe("ship storage", () => {
         { stageId: "ship", traversalId: "pass" },
       ]),
     ]);
-    const approval = await asking(f)(f.tip);
-    await approval.ask();
+    const assess = asking(f);
+    const approval = await assess(f.tip);
+    if (open) await approval.ask();
     return {
       f,
+      assess,
       itemId,
       runId,
       logicalTurnSeq: logicalTurn.logicalTurnSeq,
@@ -3202,6 +3275,291 @@ describe("ship storage", () => {
       ...deskCallers(f),
     };
   }
+
+  it("a clean join before the first approval keeps the review and asks for the joined head", async () => {
+    const { f, assess, itemId } = await reviewed("before", [], false);
+    const summary = await readTogether(f.service, (read) => read.changeSummary(itemId, head));
+    assert.ok(summary);
+    const joined = "7".repeat(40),
+      target = "5".repeat(40);
+    f.joins.outcome = () => ({
+      variant: "joined",
+      from: head,
+      previousBase: f.tip.base,
+      mirror: "joined.before",
+      summary: { ...summary, headRevision: joined, baseRevision: target },
+      proof: { approved: head, target, joined },
+      discard: async () => {},
+    });
+    await f.gate["gate.joinBase.v1"]({ ...f.request, requestId: "join-before", number: 1 });
+    const pass = await assess({ head: joined, base: target });
+    assert.equal(pass.verdict.reviewAfterJoin, undefined);
+    await pass.ask();
+    const stored = await readApproval(f.service, pass.id);
+    assert.ok(stored);
+    assert.equal(stored.state.scope.steps.at(-1)?.artifactRevision, joined);
+    assert.equal(await readTogether(f.service, (read) => programApprovalHolds(read, stored, [])), true);
+  });
+
+  for (const name of [
+    "carry",
+    "retry-assessment",
+    "resolved",
+    "denied",
+    "text",
+    "scope",
+    "policy",
+    "withdraw",
+    "late-withdraw",
+    "used",
+  ]) {
+    it(`review and approval after the target moves: ${name}`, async () => {
+      const { f, approval, itemId, assess } = await reviewed(
+        name,
+        [],
+        true,
+        (name === "retry-assessment" ? "be" : "b").repeat(40).slice(0, 40),
+      );
+      const { id, verdict } = approval;
+      const expectedDigest = verdict.approvalScope.scopeDigest;
+      const commandId = `answer-${name}`;
+      assert.ok(validateCommandId(commandId));
+      const stepUpEvidenceRef = `challenge-${name}`;
+      await f.atDesk(async ({ area }) => {
+        await area.issue(stepUpEvidenceRef, { variant: "approval", approvalId: id, expectedDigest });
+        return { result: true };
+      });
+      await f.atDesk(async ({ area }) => ({
+        result: await area.decide(
+          {
+            commandId,
+            approvalId: id,
+            decision: name === "denied" ? "deny" : "approve",
+            expectedDigest,
+            stepUpEvidenceRef,
+          },
+          true,
+          { challengeId: stepUpEvidenceRef, approvalId: id, aggregateDigest: expectedDigest, method: "recovery" },
+        ),
+      }));
+      const summary = await readTogether(f.service, (read) => read.changeSummary(itemId, head));
+      assert.ok(summary);
+      let pass = approval;
+      for (const number of [1, 2]) {
+        const target = String(4 + number).repeat(40);
+        const joined = String(6 + number).repeat(40);
+        const approved = f.tip.head;
+        const previousBase = f.tip.base;
+        const live = f.host.liveFacts;
+        const { probeRef } = f.host;
+        // The target branch moves before the push.
+        f.host.probeRef = async (asked) => (asked.branch === "main" ? targetAt(target) : probeRef(asked));
+        if (name !== "denied" && name !== "used")
+          assert.equal((await f.dispatch("push", pass.verdict, pass.operationId)).recoveryRef, "base_moved");
+        f.host.probeRef = probeRef;
+        if (name === "used") {
+          assert.equal((await f.dispatch("push", pass.verdict, pass.operationId)).receiptState, "observed");
+          await f.probe("push", "observed", pass.operationId);
+          // Even if the branch disappears and the same push would fit again, its use is spent.
+          f.host.liveFacts = async (request) => {
+            const facts = await live(request);
+            return facts.ok
+              ? { ok: true, value: { ...facts.value, ref_state: { status: "known", state: "absent" } } }
+              : facts;
+          };
+        }
+        f.joins.outcome = () => ({
+          variant: "joined",
+          from: head,
+          previousBase,
+          mirror: `joined.${name}.${number}`,
+          summary: { ...summary, headRevision: joined, baseRevision: target },
+          ...(name !== "resolved" && { proof: { approved, target, joined } }),
+          discard: async () => {},
+        });
+        await f.gate["gate.joinBase.v1"]({ ...f.request, requestId: `join-${name}-${number}`, number });
+        if (name === "withdraw")
+          await f.atDesk(async ({ area }) => ({ result: await area.withdraw(id, expectedDigest) }));
+        if (name === "scope") f.after.glob = "**";
+        if (name === "policy") f.after.policy = "other";
+        if (name === "text") f.after.bodyText = "Body!";
+        pass = await assess({ head: joined, base: target }, id);
+        if (name === "resolved") {
+          assert.equal(pass.verdict.reviewAfterJoin, true);
+          assert.notEqual(pass.id, id);
+          return;
+        }
+        assert.equal(pass.verdict.reviewAfterJoin, undefined);
+        if (name === "denied") {
+          assert.notEqual(pass.id, id);
+          await assert.rejects(Promise.resolve(pass.ask()), refused("late_answer"));
+          assert.equal((await readApproval(f.service, id))?.state.tag, "denied");
+          return;
+        }
+        if (name === "late-withdraw") {
+          assert.equal(pass.id, id);
+          await f.atDesk(async ({ area }) => ({ result: await area.withdraw(id, expectedDigest) }));
+          const result = await f.dispatch("push", pass.verdict, pass.operationId);
+          assert.equal(result.recoveryRef, "approval_withdrawn");
+          assert.deepEqual(f.sent, []);
+          return;
+        }
+        if (name !== "carry" && name !== "retry-assessment") {
+          assert.notEqual(pass.id, id);
+          if (name === "used") return;
+          await pass.ask();
+          assert.equal((await readApproval(f.service, id))?.state.tag, "voided");
+          return;
+        }
+        assert.equal(pass.id, id);
+        assert.equal(pass.verdict.approvalScope.steps.at(-1)?.artifactRevision, joined);
+      }
+      if (name === "retry-assessment") {
+        // The first assessment deferred CI. The retry sees green and still carries the decision.
+        const { liveFacts } = f.host;
+        f.host.liveFacts = async (request) => {
+          const found = await liveFacts(request);
+          if (!found.ok) return found;
+          const checks_on_head = {
+            status: "known",
+            checks: { headSha: f.tip.head, overall: "green", entries: [] },
+          } as const;
+          return { ok: true, value: { ...found.value, checks_on_head } };
+        };
+        const retry = await assess(f.tip, id);
+        f.host.liveFacts = liveFacts;
+        assert.equal(retry.id, id);
+        assert.equal(retry.operationId, pass.operationId);
+        assert.notEqual(retry.verdict.assessmentRef, pass.verdict.assessmentRef);
+        // Dispatch the one that storage reads second. It must also cover the later steps and acceptance.
+        if (retry.verdict.assessmentRef > pass.verdict.assessmentRef) pass = retry;
+      }
+      const {
+        operationId,
+        proposal: { scope, operationKey },
+      } = pass;
+      const send = (step: string) => f.dispatch(step, pass.verdict, operationId);
+      assert.equal((await send("push")).receiptState, "observed");
+      await f.probe("push", "observed", operationId);
+      assert.equal((await send("pr")).receiptState, "uncertain");
+      await settle(f, "pr", operationId);
+      f.checks.pending = true;
+      assert.equal((await send("merge")).receiptState, "proposed");
+      f.checks.pending = false;
+      assert.equal((await send("merge")).receiptState, "uncertain");
+      await settle(f, "merge", operationId);
+      const accepted = await f.gate["gate.recordAccepted.v1"]({
+        scope,
+        operationKey,
+        approvalId: id,
+        mergeStepId: "merge",
+      });
+      assert.equal(accepted.integrityDecisionRef, id);
+      assert.ok(accepted.evidenceRefs.includes(pass.verdict.assessmentRef));
+      assert.equal((await readApproval(f.service, id))?.state.tag, "consumed");
+    });
+  }
+
+  const republishCases = [
+    ["the published change keeps its one merge approval through two clean updates", false],
+    ["a completed clean update leaves the merge approval withdrawable", true],
+  ] as const;
+  it.each(republishCases)("%s", async (_name, withdraw) => {
+    const f = await factory(withdraw ? "item-republish-withdrawal" : "item-republish");
+    const { itemId } = f.request;
+    const summary = await readTogether(f.service, (read) => read.changeSummary(itemId, head));
+    assert.ok(summary);
+    const plan = asking(f);
+    const publish = async (number: number, previousApprovalId?: string) => {
+      const publication = await f.gate["gate.planPublication.v1"]({
+        ...f.request,
+        requestId: `${itemId}-publish-${number}`,
+      });
+      assert.equal(publication.variant, "planned");
+      const { proposal } = publication.plan;
+      const { operationId } = await f.broker["effect.propose.v1"](proposal);
+      assert.ok(operationId);
+      const verdict = await f.gate["gate.assess.v1"]({
+        gateKind: "ship",
+        scope: proposal.scope,
+        operationKey: proposal.operationKey,
+        ...(previousApprovalId && { previousApprovalId }),
+      });
+      assert.equal(verdict.variant, "owner_required");
+      if (previousApprovalId) assert.equal(verdict.approvalScope.approvalId, previousApprovalId);
+      else await f.approve(verdict);
+      assert.equal((await f.dispatch("push", verdict, operationId)).receiptState, "observed");
+      await f.probe("push", "observed", operationId);
+      assert.equal((await f.dispatch("pr", verdict, operationId)).receiptState, "uncertain");
+      await settle(f, "pr", operationId);
+      const [latest] = await readTogether(f.service, (read) => read.publications(itemId));
+      const pr = readPublication(latest?.body);
+      assert.equal(pr?.headRevision, f.tip.head);
+      assert.ok(pr);
+      f.after.updatedFrom = {
+        expectedOldRevision: pr.headRevision,
+        expectedPreviousRepresentationDigest: pr.representationDigest,
+      };
+    };
+    await publish(0);
+    f.resolver.access = shipping({
+      ...shippingOptions,
+      projectId: f.service.projectId,
+      machineId: `machine-${itemId}`,
+      service: control,
+    }).access;
+    let merge = await plan(f.tip);
+    assert.equal(merge.proposal.steps.length, 1);
+    await f.approve(merge.verdict);
+    const { id } = merge;
+    for (const number of [1, 2]) {
+      const { head: approved, base: previousBase } = f.tip;
+      const joined = String(6 + number).repeat(40),
+        target = String(4 + number).repeat(40);
+      const live = f.host.liveFacts;
+      f.host.liveFacts = async (request) => {
+        const facts = await live(request);
+        if (facts.ok)
+          return {
+            ok: true,
+            value: { ...facts.value, base_ref: { status: "known", state: "present", sha: target } },
+          };
+        return facts;
+      };
+      assert.equal((await f.dispatch("merge", merge.verdict, merge.operationId)).recoveryRef, "base_moved");
+      f.host.liveFacts = live;
+      f.joins.outcome = () => ({
+        variant: "joined",
+        from: head,
+        previousBase,
+        mirror: `joined.split.${number}`,
+        proof: { approved, target, joined },
+        summary: { ...summary, headRevision: joined, baseRevision: target },
+        discard: async () => {},
+      });
+      await f.gate["gate.joinBase.v1"]({ ...f.request, requestId: `${itemId}-split-${number}`, number });
+      Object.assign(f.tip, { head: joined, base: target });
+      await publish(number, id);
+      if (withdraw) {
+        const { api, person } = deskCallers(f);
+        const card = await api.get(person, id);
+        const expectedDigest = merge.verdict.approvalScope.scopeDigest;
+        expect(card).toMatchObject({ ok: true, value: { withdrawal: { eligible: true, startedSteps: [] } } });
+        if (!card.ok) expect.unreachable();
+        expect(card.value.actions.map(({ operationId }) => operationId)).toContain("WithdrawApproval");
+        await f.atDesk(async ({ area }) => ({ result: await area.withdraw(id, expectedDigest) }));
+        expect((await readApproval(f.service, id))?.state.tag).toBe("voided");
+        expect(f.sent).toStrictEqual(["push", "pr", "push", "update"]);
+        return;
+      }
+      merge = await plan(f.tip, id);
+      assert.equal(merge.id, id);
+    }
+    assert.equal((await f.dispatch("merge", merge.verdict, merge.operationId)).receiptState, "observed");
+    await f.probe("merge", "observed", merge.operationId);
+    assert.equal((await readApproval(f.service, id))?.state.tag, "consumed");
+    assert.deepEqual(f.sent, ["push", "pr", "push", "update", "push", "update", "merge"]);
+  });
 
   // Why: a finished ticket ended because the reviewer's program was withdrawn while the merge waited for its checks. The
   // review that the approval is bound to still stands then. Another answer to the same change doesn't.

@@ -391,6 +391,10 @@ export function mirror(cwd: string, length: number, run: RunGit = execute) {
     return id;
   }
 
+  /** Each changed path with both modes and both blob IDs. */
+  const changedEntries = async (base: string, head: string) =>
+    text(await git([...diff, "--no-abbrev", "--raw", "-z", base, head, "--"]));
+
   async function ancestry(head: string) {
     const ids = text(await git(["rev-list", head, "--"]))
       .trim()
@@ -457,6 +461,7 @@ export function mirror(cwd: string, length: number, run: RunGit = execute) {
     changes,
     readBlobs,
     patchId,
+    changedEntries,
     ancestry,
     read: (type: "commit" | "blob", id: string) => git(["cat-file", type, id]),
   };

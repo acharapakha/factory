@@ -1851,7 +1851,7 @@ describe("temporal", () => {
     });
     if (ref.state !== "voided") expect.unreachable();
 
-    // gate.assess.v1 must reject a verdict granting another operation or reusing previousApprovalId.
+    // gate.assess.v1 must reject a verdict granting another operation.
     const ownerScope = (operationKey: string, approvalId: string) => ({
       variant: "owner_required" as const,
       assessmentRef: "assess-1",
@@ -1911,14 +1911,7 @@ describe("temporal", () => {
       }),
     );
     const reusedPrevAssess = implementActivity("gate.assess.v1", async () => ownerScope("op-1", "appr-prev"));
-    await expect((() => reusedPrevAssess.run(shipInput))()).rejects.toThrow(
-      expect.toSatisfy((err: unknown) => {
-        if (!(err instanceof ActivityContractError)) expect.unreachable();
-        if (err.code !== "contract_violation") expect.unreachable();
-        if (!err.details.some((d) => d.includes("gate-approval-bound"))) expect.unreachable();
-        return true;
-      }),
-    );
+    expect((await reusedPrevAssess.run(shipInput)).variant).toBe("owner_required");
     const validOwnerAssess = implementActivity("gate.assess.v1", async () => ownerScope("op-1", "appr-new"));
     const okVerdict = await validOwnerAssess.run(shipInput);
     if (okVerdict.variant !== "owner_required") expect.unreachable();

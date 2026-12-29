@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { inspect } from "node:util";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { type JoinRequest, joinBase, type PushHost } from "../src/activities/host/index.ts";
-import { git, runGit } from "./git.ts";
+import { git, gitInput, runGit } from "./git.ts";
 import { failRemovals, interruptGit } from "./interrupt-git.ts";
 
 const testCleanups: (() => unknown)[] = [];
@@ -48,7 +48,7 @@ function fixture(first: Files, changed: Files, moved: Files, format = "sha256") 
   async function run(
     overrides: Partial<JoinRequest> = {},
     findings: string[] = [],
-    host: Partial<Pick<PushHost, "scanner" | "stage">> = {},
+    host: Partial<Pick<PushHost, "runGit" | "scanner" | "stage">> = {},
     stays = false,
   ) {
     attempt += 1;
@@ -99,6 +99,135 @@ function fixture(first: Files, changed: Files, moved: Files, format = "sha256") 
 }
 
 describe("join", () => {
+  describe("proof of the base-relative change", () => {
+    const base = "a".repeat(40);
+    const approved = "b".repeat(40);
+    const target = "c".repeat(40);
+    const joined = "d".repeat(40);
+    const tree = "e".repeat(40);
+    const entry = (from: string, to: string, modes = "100644 100644") =>
+      `:${modes} ${from.repeat(40)} ${to.repeat(40)} M\0f\0`;
+    for (const [name, before, after, valid, previousTooLarge] of [
+      ["keeps the proof when the target touched only other files", entry("1", "2"), entry("1", "2"), true],
+      ["gives no proof when the target touched the same file", entry("1", "2"), entry("3", "4"), false],
+      [
+        "gives no proof when the target took the change of a mode",
+        entry("1", "2", "100644 100755"),
+        entry("1", "2"),
+        false,
+      ],
+      [
+        "keeps the join when the previous mirror exceeds the remaining budget",
+        entry("1", "2"),
+        entry("1", "2"),
+        false,
+        true,
+      ],
+    ] as const) {
+      it(name, async () => {
+        const root = mkdtempSync(join(tmpdir(), "join-proof-"));
+        registerTestCleanup(() => rmSync(root, { recursive: true, force: true }));
+        const change = join(root, "change");
+        const main = join(root, "main");
+        for (const repo of [change, main]) mkdirSync(join(repo, "objects"), { recursive: true });
+        const previous = join(root, "previous");
+        if (previousTooLarge) {
+          mkdirSync(join(previous, "objects"), { recursive: true });
+          writeFileSync(join(change, "objects", "object"), "a");
+          writeFileSync(join(main, "objects", "object"), "b");
+          writeFileSync(join(previous, "objects", "object"), "cd");
+        }
+        const made = await joinBase(
+          {
+            scanner: { scan: async () => ok([]) },
+            stage: async () => {},
+            runGit: ({ args, cwd }, done) => {
+              if (args.includes("init")) mkdirSync(join(cwd, "objects"));
+              const outputs: Record<string, string> = {
+                init: "",
+                "pack-objects": "",
+                fsck: "",
+                "rev-list": args.includes("--parents") ? `${joined} ${target}\n` : "",
+                "merge-tree": `${tree}\0`,
+                "rev-parse": args.includes(`${joined}^{tree}`) ? tree : target,
+                log: args.includes("--format=%ct") ? "123\n" : "A change\0",
+                "commit-tree": `${joined}\n`,
+                "cat-file": args.includes("-t") ? "commit\n" : "content\n",
+                "merge-base": "",
+                "hash-object": base,
+                "ls-tree": `100644 blob ${joined}\tf\0`,
+                "patch-id": `${tree} ${"0".repeat(40)}\n`,
+              };
+              let output: string;
+              if (args.includes("diff")) {
+                const range = args.slice(-3, -1);
+                if (args.includes("--numstat")) output = `:100644 100644 ${target} ${joined} M\0f\0${1}\t1\tf\0`;
+                else if (args.includes("--raw") && range[0] === base) {
+                  expect(range).toEqual([base, approved]);
+                  output = before;
+                } else {
+                  expect(range).toEqual([target, joined]);
+                  output = args.includes("--raw") ? after : "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-1\n+one\n";
+                }
+              } else {
+                const step = args.find((arg) => Object.hasOwn(outputs, arg));
+                output = (step && outputs[step]) ?? expect.unreachable(`Unexpected Git command: ${args}`);
+              }
+              done(null, Buffer.from(output), Buffer.alloc(0));
+            },
+          },
+          {
+            workPath: join(root, "work"),
+            mirrorPath: join(root, "mirror"),
+            repository: "repo",
+            branch: "factory/item",
+            change: { path: change, baseRevision: base, headRevision: approved },
+            main: { path: main, revision: target },
+            labels: { untrusted: true, uSources: ["run"], sensitive: false, sSources: [] },
+            protectedPaths: [".github/**"],
+            ...(previousTooLarge && {
+              previous: { path: previous, baseRevision: base, headRevision: approved },
+              maxBytes: 3,
+            }),
+          },
+        );
+        if (made.variant !== "joined") expect.unreachable(JSON.stringify(made));
+        expect(made.proof).toEqual(valid ? { approved, target, joined } : undefined);
+      });
+    }
+  });
+
+  it("only Git's clean tree proves the join, even one extra byte loses the proof", async () => {
+    const f = fixture({ f: "a" }, { f: "b" }, { g: "c" });
+    const clean = (await f.run()).made;
+    if (clean.variant !== "joined") expect.unreachable();
+    expect(clean.proof).toStrictEqual({
+      approved: f.headRevision,
+      target: f.revision,
+      joined: clean.summary.headRevision,
+    });
+
+    const altered = (
+      await f.run({}, [], {
+        runGit: (request, done) => {
+          const index = request.args.indexOf("commit-tree");
+          if (index < 0) return runGit(request, done);
+          const args = [...request.args];
+          const blob = gitInput(request.cwd, "b!", "hash-object", "-w", "--stdin");
+          const tree = git(request.cwd, "ls-tree", args[index + 1] ?? "").replace(
+            /^100644 blob [a-f0-9]+\tf$/m,
+            `100644 blob ${blob}\tf`,
+          );
+          args[index + 1] = gitInput(request.cwd, `${tree}\n`, "mktree");
+          return runGit({ ...request, args }, done);
+        },
+      })
+    ).made;
+    if (altered.variant !== "joined") expect.unreachable();
+    expect(altered.summary.headRevision).not.toBe(clean.summary.headRevision);
+    expect(altered.proof).toBeUndefined();
+  });
+
   for (const format of ["sha1", "sha256"]) {
     // Why: a crash repeats the join. The same commit must come out, or an approval could be of one that is gone. The
     // summary must be against the new main, or the owner would read other people's work as the agent's.

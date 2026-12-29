@@ -534,8 +534,8 @@ function mergeStepBound(node: Node, path: string, schemaId?: string): Violation[
 /**
  * Checks a GateVerdict against the GateAssessmentInput that requested it: an unsupported gateKind
  * must end as failed with unsupported_gate_kind, an owner_required verdict may grant only steps
- * whose operationKey equals the requested operationKey, and its approvalId must never reuse
- * input.previousApprovalId.
+ * whose operationKey equals the requested operationKey. Only storage can establish whether a
+ * previous approval covers a joined commit.
  */
 export function checkGateVerdict(input: GateAssessmentInput, verdict: GateVerdict): Violation[] {
   if (!SUPPORTED_GATE_KINDS.has(input.gateKind)) {
@@ -561,13 +561,6 @@ export function checkGateVerdict(input: GateAssessmentInput, verdict: GateVerdic
       });
     }
   });
-  if (input.previousApprovalId !== undefined && verdict.approvalScope.approvalId === input.previousApprovalId) {
-    out.push({
-      rule: "gate-approval-bound",
-      path: "/approvalScope/approvalId",
-      what: `approvalId ${verdict.approvalScope.approvalId} reuses previousApprovalId`,
-    });
-  }
   return out;
 }
 

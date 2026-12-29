@@ -1084,7 +1084,10 @@ describe("broker", () => {
     const deny = ["denied", "base_moved", "voided"] as const;
     for (const step of ["push", "merge"]) {
       for (const [base_ref, expected] of [
-        [{ status: "known", state: "present", sha: old }, deny],
+        [
+          { status: "known", state: "present", sha: old },
+          step === "push" ? ["denied", "base_moved", "approved"] : deny,
+        ],
         [{ status: "known", state: "absent" }, deny],
         [{ status: "unknown", reason: "timeout" }, wait],
       ] as const) {
