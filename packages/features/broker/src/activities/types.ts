@@ -64,11 +64,29 @@ export type BrokerHost = Pick<
   | "probeMerge"
 > &
   MergeQueue & {
+    includesCommit?(repo: CodeHostRepo, branch: string, base: string, head: string): Promise<boolean | null>;
+    prStatus?(
+      repo: CodeHostRepo,
+      number: number,
+    ): Promise<
+      CodeHostResult<
+        | { readonly state: "open" | "closed"; readonly headSha?: string; readonly mergeability?: string }
+        | {
+            readonly state: "merged";
+            readonly headSha: string;
+            readonly baseRef: string;
+            readonly mergeCommitSha: string;
+          }
+      >
+    >;
     mergeRule(
       repo: CodeHostRepo,
       branch: string,
     ): Promise<CodeHostResult<{ requiresMergeQueue: boolean | CodeHostUnknownFact }>>;
   };
+
+/** Fresh dispatch facts. The advanced base is checked again for each attempt. */
+export type DispatchSnapshot = Snapshot & { queuePushBase?: string };
 
 export interface BrokerDependencies {
   store: BrokerStore;

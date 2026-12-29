@@ -125,9 +125,10 @@ export async function prepare(
     const revision = source.repository?.baseRevision;
     const writer = content.writer && resources.plan.workspace === "isolated_clone";
     const earlier = writer && revision && workspace?.earlier;
-    const note =
-      (await fresh.take(receipt, revision, writer ? box : undefined)) ??
-      (earlier ? await fresh.goOn(box, revision, earlier.diffDigest, earlier.objection) : undefined);
+    const recoveryNote = await fresh.take(receipt, revision, writer ? box : undefined);
+    const continued =
+      !recoveryNote && earlier ? await fresh.goOn(box, revision, earlier.diffDigest, earlier.objection) : undefined;
+    const note = recoveryNote ?? continued?.note;
     resources.move("materialize");
     await resources.issued();
     resources.move("issue");
@@ -193,6 +194,7 @@ export async function prepare(
       sandboxImageDigest,
       tokenHash,
       nativeResume: !!check.sessions,
+      ...(continued && { earlierChangeResult: continued.result }),
     } satisfies ProvisionDisposition;
     async function bindingOf(presented: Fence) {
       requireHost(isCurrent(fence, presented), "attempt_superseded");

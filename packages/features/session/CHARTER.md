@@ -15,6 +15,7 @@ tables:
       turn_reservations,
       session_assemblies,
       assembly_results,
+      earlier_change_results,
       transcripts,
       change_summaries,
       run_tokens,

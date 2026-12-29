@@ -53,6 +53,7 @@ import type {
   BrokerDependencies,
   BrokerOperation,
   BrokerTransaction,
+  DispatchSnapshot,
   Snapshot,
   WriteReceipt,
 } from "./types.ts";
@@ -67,7 +68,31 @@ type Send = () => Promise<
   | "removed"
 >;
 
-function prepare(deps: BrokerDependencies, op: BrokerOperation, snapshot: Snapshot, mirrorPath: string): Send {
+async function queuePushFacts(
+  deps: BrokerDependencies,
+  { repo, baseBranch, baseRevision }: BrokerOperation["source"],
+  current: Snapshot,
+): Promise<DispatchSnapshot | null> {
+  const base = current.live?.base_ref;
+  if (current.action !== "git_push" || !base) return current;
+  if (base.status === "unknown" && unknownForNow(base)) return null;
+  if (base.status !== "known" || base.state !== "present" || base.sha === baseRevision) return current;
+  const rule = await deps.host.mergeRule(repo, baseBranch).catch(() => null);
+  const needed = rule?.ok ? rule.value.requiresMergeQueue : false;
+  if (!rule || (rule.ok ? typeof needed === "object" && unknownForNow(needed) : unreadForNow(rule, []))) return null;
+  if (needed !== true || !deps.host.includesCommit) return current;
+  const includesBase = await deps.host.includesCommit(repo, baseBranch, baseRevision, base.sha).catch(() => null);
+  if (includesBase === null) return null;
+  return includesBase ? { ...current, queuePushBase: base.sha } : current;
+}
+
+function prepare(
+  deps: BrokerDependencies,
+  op: BrokerOperation,
+  snapshot: Snapshot,
+  mirrorPath: string,
+  movedBase: boolean,
+): Send {
   const {
     repo,
     branch,
@@ -123,6 +148,14 @@ function prepare(deps: BrokerDependencies, op: BrokerOperation, snapshot: Snapsh
         if (!checks?.ok) return HOST_UNREADABLE;
         if (checks.value.overall === "pending") return CI_PENDING;
         return checks.value.overall === "failed" ? { tested: checks.value } : "removed";
+      }
+      if (movedBase && deps.host.prStatus) {
+        const pr = await deps.host.prStatus(repo, prNumber).catch(() => null);
+        if (!pr || (!pr.ok && unreadForNow(pr, []))) return HOST_UNREADABLE;
+        if (pr.ok && pr.value.state === "open" && pr.value.headSha === headRevision) {
+          if (pr.value.mergeability === "calculating") return HOST_UNREADABLE;
+          if (pr.value.mergeability === "conflict") return BASE_MOVED;
+        }
       }
       // An unclear reply can hide a successful enqueue. The next dispatch looks before trying again.
       const put = await deps.host.enqueuePr(input).catch(() => null);
@@ -289,6 +322,8 @@ async function reserve(
     noteFailed(op, attempt.snapshot);
   }
 
+  const fresh = attempt.snapshot && (await queuePushFacts(deps, op.source, attempt.snapshot));
+  const current = fresh ?? undefined;
   const grant = await tx.lockApproval(key.approvalId);
   if (grant?.state.tag === "voided" && grant.state.cause === "revoked" && op.approvalId === undefined)
     return refuse("approval_not_usable", APPROVAL_WITHDRAWN);
@@ -299,9 +334,8 @@ async function reserve(
     return refuse("digest_changed");
   }
   if (!covers(op, grant, attempt)) return refuse("scope_mismatch");
-  const current = attempt.snapshot;
   const merged = current !== undefined && hasMerged(op, planned, current);
-  if (resolved && !current) {
+  if (resolved && !attempt.snapshot) {
     invalidate(grant, "target_changed");
     return refuse(problem ?? "source_changed");
   }
@@ -345,6 +379,7 @@ async function reserve(
       reason === "final_check_reassessment_required" &&
       live &&
       (!op.viaQueue || target === CI_BASE_FAILED) &&
+      current.queuePushBase === undefined &&
       baseMoved(live, op.source.baseRevision);
     const failed = reason === "final_check_condition_unmet" && current ? failedChecks(current) : undefined;
     // A red check can end a merge before its first reservation.
@@ -353,7 +388,7 @@ async function reserve(
     if (moved && op.steps.length === 1) return rejectWrite(op, attempt, reason, BASE_MOVED);
     return refuse(reason, moved ? BASE_MOVED : failed);
   }
-  const send = prepare(deps, op, planned, required(mirror, "mirror_not_on_host").path);
+  const send = prepare(deps, op, planned, required(mirror, "mirror_not_on_host").path, overtaken === true);
   // A step has one use. The released one of an earlier attempt is taken again.
   const others = grant.rows.filter((r) => r.stepScopeDigest !== key.stepScopeDigest || r.state !== "released");
   grant.rows = [...others, { ...key, state: "reserved" }];
@@ -425,7 +460,8 @@ async function readAgain(
   const planned = step(op, stepId);
   // The host refuses a merge that an earlier call did after all.
   if (hasMerged(op, planned, current)) return receipt(op, stepId).attempts > 1 ? { landed: true } : {};
-  return afterRefusal(op, planned, current, error.reason);
+  const fresh = await queuePushFacts(deps, op.source, current);
+  return fresh ? afterRefusal(op, planned, fresh, error.reason) : { awaited: HOST_UNREADABLE };
 }
 
 /** No connector error means the broker stopped the call before send. */

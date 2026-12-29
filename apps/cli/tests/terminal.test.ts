@@ -264,6 +264,25 @@ test("status links the pull request, or says what is unknown about it", async (t
   assert.doesNotMatch(stdout, /Pull request:/);
 });
 
+for (const [scenario, outcome, line] of [
+  ["earlier-applied", { variant: "applied" }, "The finished change was applied."],
+  [
+    "earlier-refused",
+    { variant: "not_applied", reason: "does not match index" },
+    "The finished change was not applied (does not match index). The agent began anew.",
+  ],
+] as const) {
+  test(`status reports the earlier change outcome in text and JSON: ${scenario}`, async (t) => {
+    const { run } = await setup(t, scenario);
+    const plain = await run("status", "item-1");
+    assert.equal(plain.status, 0, plain.stderr);
+    assert.ok(plain.stdout.includes(`\nEarlier try: ${line}\n`), plain.stdout);
+    const json = await run("status", "item-1", "--json");
+    assert.equal(json.status, 0, json.stderr);
+    assert.deepEqual(JSON.parse(json.stdout).earlierChangeResult, outcome);
+  });
+}
+
 // Why: the owner pays with time and tokens. New and cached input together mislead, and so does a sum with a turn missing.
 test("status says what the item used and which turns are not in it", async (t) => {
   const text = async (scenario: string) => (await (await setup(t, scenario)).run("status", "item-1")).stdout;

@@ -48,8 +48,9 @@ allowed the call. A merge that runs out of attempts ends with `ci_dispatch_exhau
 waits for, after a failed check also until when. It reads the broker's own calls and probes, never the title or text of the change.
 
 - `effect.propose.v1` records a plan and refreshes facts while planned. Only gate assessment may follow.
-- `effect.dispatch.v1` sends heartbeats while it checks one approved step, commits its reservation and calls the host. A push whose
-  approved lease and head are the same can succeed by reading that exact branch and commit without writing.
+- `effect.dispatch.v1` sends heartbeats while it checks one approved step, commits its reservation and calls the host.
+  When a required queue will test the pushed head, the broker accepts a newer target that contains the approved base and still checks the branch lease, pull request identity and workflow definitions.
+  A push whose approved lease and head are the same can succeed by reading that exact branch and commit without writing.
 - `effect.probe.v1` checks the recorded target. A matching observation verifies a reported success.
 - `effect.reconcile.v1` verifies an uncertain call using the broker's own matching probe evidence.
   The workflow cannot make an owner decision.

@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { validateItemId } from "@acharapakha/factory-contracts";
-import { openRepositories, recordItemTransition, recordSettingsLayer } from "@acharapakha/factory-platform-db";
+import { type ActorRef, type ItemId, validateItemId } from "@acharapakha/factory-contracts";
+import {
+  openRepositories,
+  type ProjectContext,
+  recordItemTransition,
+  recordSettingsLayer,
+} from "@acharapakha/factory-platform-db";
 import { liveProject } from "@acharapakha/factory-testkit/postgres";
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { ApplicationFailure } from "@temporalio/activity";
@@ -61,6 +66,44 @@ test("each turn gets the settings in force and a retry gets the stored snapshot"
   );
 });
 
+/** An item of the shipped work type that works in this stage. */
+async function start(context: ProjectContext, producer: ActorRef, itemId: ItemId, stageId: string) {
+  const labels = { sensitive: false, untrusted: true, uSources: ["source"], sSources: [] };
+  const causation = { variant: "root", correlationId: "root" } as const;
+  await recordItemTransition(
+    context,
+    {
+      projectId: context.projectId,
+      itemId,
+      workflowId: `wi/${itemId}`,
+      effectSeq: 1,
+      fromState: "received",
+      toState: "running",
+      causation,
+    },
+    {
+      expectedRevision: 0,
+      workType: ticket.definition.typeId,
+      enter: { stageId, traversalId: "traversal" },
+    },
+    {
+      eventId: `started-${itemId}`,
+      contexts: [{ kind: "item", id: itemId }],
+      labels,
+      provenance: {
+        provenanceId: "source",
+        sourceKind: "unknown",
+        producer,
+        parentRefs: [],
+        observedAt: at,
+        labels,
+      },
+      causation,
+      servingBuild: "test",
+    },
+  );
+}
+
 // A deny that is stored but not read lets a session do what the owner forbade.
 test("a deny stored at any layer below the project counts", async (t) => {
   const { projectId, actor, options } = await liveProject("denies", { instance: true });
@@ -74,32 +117,7 @@ test("a deny stored at any layer below the project counts", async (t) => {
   assert.ok(validateItemId(itemId));
   const binding = ticket.stageBindings.find(({ stageId }) => stageId === "implement");
   assert.ok(binding);
-  const labels = { sensitive: false, untrusted: true, uSources: ["source"], sSources: [] };
-  const causation = { variant: "root", correlationId: "root" } as const;
-  await recordItemTransition(
-    context,
-    { projectId, itemId, workflowId: "wi/item", effectSeq: 1, fromState: "received", toState: "running", causation },
-    {
-      expectedRevision: 0,
-      workType: ticket.definition.typeId,
-      enter: { stageId: binding.stageId, traversalId: "traversal" },
-    },
-    {
-      eventId: "started",
-      contexts: [{ kind: "item", id: itemId }],
-      labels,
-      provenance: {
-        provenanceId: "source",
-        sourceKind: "unknown",
-        producer: actor,
-        parentRefs: [],
-        observedAt: at,
-        labels,
-      },
-      causation,
-      servingBuild: "test",
-    },
-  );
+  await start(context, actor, itemId, binding.stageId);
   const subjects = {
     work_type: ticket.definition.typeId,
     role: binding.primaryRole,
@@ -131,6 +149,51 @@ test("a deny stored at any layer below the project counts", async (t) => {
   // Before the item has entered the stage nothing can start in it, so only a session has to know the stage.
   await take("later", "next_stage", "ahead");
   await assert.rejects(take("later", "next_session", "unknown"), { type: "invalid_request", nonRetryable: true });
+});
+
+// Lines that the file of a work type accepts and nobody hands on would leave every stage at the same pace.
+test("the agent of each stage checks in as the file of its work type says", async (t) => {
+  const { projectId, actor, options } = await liveProject("pace", { instance: true });
+  const db = openRepositories(options);
+  t.after(() => db.close());
+  const own = await db.resolveScope(actor, projectId);
+  const shared = await db.resolveScope(actor, "_instance");
+  assert.ok(own.ok && shared.ok);
+  const context = own.value;
+  const turns: Readonly<Record<string, number>> = { implement: 4, ship: 9 };
+  const stageBindings = ticket.stageBindings.map((binding) => {
+    const everyTurns = turns[binding.stageId];
+    const lines = { everyMinutes: 20, sameFailureRepeats: 2, spendPercent: 50 };
+    return everyTurns ? { ...binding, checkInTriggers: { everyTurns, ...lines } } : binding;
+  });
+  const workTypes = [{ ...ticket, stageBindings }];
+  const host = { context, instance: shared.value, machineId: `mac-${projectId}`, workTypes, defaults };
+  const take = async (itemId: ItemId, key: string) => {
+    const scope = { projectId, itemId, traversalId: "traversal" };
+    return (await takeSnapshot(host, { workflowId: key, effectSeq: 0 }, { scope, applyPoint: "next_turn" })).values;
+  };
+  for (const [stageId, everyTurns] of Object.entries(turns)) {
+    assert.ok(validateItemId(stageId));
+    await start(context, actor, stageId, stageId);
+    const values = await take(stageId, `file/${stageId}`);
+    assert.equal(values["check_in.triggers"].every_turns, everyTurns);
+    assert.deepEqual(values["session.skills"], [...defaults.pack.common.commonSkills].sort());
+  }
+  const itemId = "implement";
+  assert.ok(validateItemId(itemId));
+  const stored = { every_turns: 30, every_minutes: 60, same_failure_repeats: 5, spend_fraction: 1 };
+  await recordSettingsLayer(
+    context,
+    { workflowId: "pace", effectSeq: 0 },
+    {
+      layer: "stage",
+      subjectId: itemId,
+      expectedRevision: 0,
+      effectiveFrom: at,
+      values: { "check_in.triggers": stored },
+    },
+  );
+  assert.deepEqual((await take(itemId, "stored"))["check_in.triggers"], stored);
 });
 
 // A worker without access to the shared layers would try for ever, or run without the machine's limits.

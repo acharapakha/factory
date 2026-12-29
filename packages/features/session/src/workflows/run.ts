@@ -722,6 +722,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       fence: current,
       assemblyDigest: receipt.assemblyDigest,
       tokenHash: result.tokenHash,
+      ...(result.earlierChangeResult && { earlierChangeResult: result.earlierChangeResult }),
     });
     return "sandbox_ready";
   }

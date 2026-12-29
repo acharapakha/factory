@@ -444,8 +444,14 @@ export function readWorkPath(ctx: ProjectContext, itemId: C.ItemId): Promise<C.W
     const byVisit = new Map(passes.map((pass) => [pass.traversalId, pass]));
     for (const { traversalId, checkpoint } of await tx.query(checkpoints, itemId))
       byVisit.get(traversalId)?.checkpoints.push(checkpoint);
-    const [given] = await tx.query(earlierChange, itemId);
-    return { projectId: ctx.projectId, itemId, ...(given && { earlierChange: given }), passes };
+    const [result] = await tx.query(earlierChange, itemId);
+    return {
+      projectId: ctx.projectId,
+      itemId,
+      ...(result !== undefined && { earlierChange: true }),
+      ...(result && { earlierChangeResult: result }),
+      passes,
+    };
   });
 }
 

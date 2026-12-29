@@ -2249,7 +2249,7 @@
       "family": "session",
       "name": "BindRunTokenRequest",
       "major": 1,
-      "digest": "sha256:c4abda436678a6d4db2d14a5a88fdd3e1833ed31e71e99f3d58fb97cc90cd77e"
+      "digest": "sha256:dfd07d8cb1145fbde22f86fbf0f945701773b2ea34f3557942323a48edde3e86"
     },
     "urn:factory:session:CheckInGateSignal:1": {
       "family": "session",
@@ -2268,6 +2268,12 @@
       "name": "CredentialIsolationEvidence",
       "major": 1,
       "digest": "sha256:47cb013f27c5102dd7ff4f5f72a1b5415c29047c115177e93d000052ea3f9de3"
+    },
+    "urn:factory:session:EarlierChangeResult:1": {
+      "family": "session",
+      "name": "EarlierChangeResult",
+      "major": 1,
+      "digest": "sha256:3b52c6ac4e54d8c8445fa053de4f58937423c552e7d2737f72acdb19035150c7"
     },
     "urn:factory:session:FailureObservations:1": {
       "family": "session",
@@ -2315,7 +2321,7 @@
       "family": "session",
       "name": "ProvisionDisposition",
       "major": 1,
-      "digest": "sha256:7f16c69a5091fec7b144a2f693b1be529bfd3deaaa168afdcde68a3148ffa512"
+      "digest": "sha256:84fc3b30ef5eca6d117c403376d24462b5cfcfc9293bed0c198f8b3d52b761b2"
     },
     "urn:factory:session:QuotaPollRequest:1": {
       "family": "session",
@@ -3425,7 +3431,7 @@
       "family": "work",
       "name": "WorkPath",
       "major": 1,
-      "digest": "sha256:ad38fda0d4f57c74e722a17776402e1f5752e252e557cdff24a34a6c7f453a89"
+      "digest": "sha256:6d97bfa1053ccf83547a27cccadad6967f39b762cd66922403d7f959c5864f3e"
     },
     "urn:factory:work:WorkProgress:1": {
       "family": "work",
@@ -5595,7 +5601,7 @@
       "callers": ["session.RunWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:BindRunTokenRequest:1",
-      "inputDigest": "sha256:c4abda436678a6d4db2d14a5a88fdd3e1833ed31e71e99f3d58fb97cc90cd77e",
+      "inputDigest": "sha256:dfd07d8cb1145fbde22f86fbf0f945701773b2ea34f3557942323a48edde3e86",
       "output": ["urn:factory:common:Fence:1"],
       "outputDigests": {
         "urn:factory:common:Fence:1": "sha256:aebc743b176233c57d9ae055a311352d1204fb8502e0387bf9d8b883b2331007"
@@ -5773,7 +5779,7 @@
       "inputDigest": "sha256:38b065e0e967731220732da2f8cf0b99e342ffee57349b4acc4ac5a2816f32e4",
       "output": ["urn:factory:session:ProvisionDisposition:1"],
       "outputDigests": {
-        "urn:factory:session:ProvisionDisposition:1": "sha256:7f16c69a5091fec7b144a2f693b1be529bfd3deaaa168afdcde68a3148ffa512"
+        "urn:factory:session:ProvisionDisposition:1": "sha256:84fc3b30ef5eca6d117c403376d24462b5cfcfc9293bed0c198f8b3d52b761b2"
       },
       "identity": "fence",
       "authority": "activeAttempt",
@@ -7707,7 +7713,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkPath:1",
-      "outputDigest": "sha256:ad38fda0d4f57c74e722a17776402e1f5752e252e557cdff24a34a6c7f453a89"
+      "outputDigest": "sha256:6d97bfa1053ccf83547a27cccadad6967f39b762cd66922403d7f959c5864f3e"
     },
     {
       "operationId": "GetWorkProgress",
