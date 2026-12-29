@@ -119,6 +119,11 @@ The machine definitions live in `machines/` and their generated tables live in `
 
 - `recoverStageTurns(context, options)` inspects active turns outside transactions. Only a recorded end, confirmed workflow and child closure, and settled operations allow release. For a claimed agent turn it commits run and approval cleanup before checking the host marker, then checks the item revision, runs and operations again under lock. A retained turn or unsettled shipment keeps the ticket, capacity slot and build in use, even after the item ends. An owner who accepts missing history with the exact cancel reason below can do so before or after the recorded end. Open workflows still block release. A merged item that already gave its delivery turn back is only inspected and reported when its workflow is gone. It takes no ticket place while it waits for the target branch or its repair, and it never asks for one again.
 
+- The same sweep passes verified opening operations of failed or cancelled items to the probe callback after their shipments settle.
+  It excludes items with a merge that may have applied.
+  A completed cleanup has an activity receipt and is excluded from subsequent sweeps.
+  This cleanup does not retain a turn.
+
 - On stage entry, pass `turnKind` in the change to `recordItemTransition` to queue an `agent` or `delivery` turn. The project label lock orders entries. A new traversal releases the previous turn in the same commit once shipments are settled. A pause or stop keeps the claim. At an outcome the worker must confirm cleanup of a claimed agent turn. A delivery turn can end as soon as its approvals and shipments are settled. Replay of a transition keeps its original receipt and leaves later claims alone.
 - `listStageTurns(context, kind)` lists queued and held turns in the order to consider them. An agent stage entered from delivery comes first, with oldest first within each group. Capacity pools govern parallelism across items.
 - In `readTogether`, `deliveryOrder()` gives the change that holds the delivery turn, its stage and claim time, and the changes that the next grants would take in order, or `undecided`. It counts a lapsed claim as none but clears and locks nothing.

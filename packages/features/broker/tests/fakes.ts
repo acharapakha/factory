@@ -365,6 +365,7 @@ export function fixture(existing = false, branch = defaultBranch) {
     },
     openPr: pr,
     updatePr: pr,
+    closePr: async () => ({ ok: true, value: undefined }),
     mergeRule: async () => ({ ok: true, value: { requiresMergeQueue: false } }),
     readQueue: noQueue,
     enqueuePr: noQueue,

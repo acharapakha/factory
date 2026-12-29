@@ -17,6 +17,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
+import { MAY_HAVE_APPLIED } from "./effects.ts";
 import { queuedMerges, shipments } from "./work.ts";
 
 export interface Traversal {
@@ -237,6 +238,29 @@ export const mergedAtWork = declare<[], string>(
 export const pendingShipment = declare<[string], string>(
   "callback",
   `select operation_id from (${shipments}) e where item_id=$1`,
+  ({ operation_id: id }) => {
+    if (!validateId(id)) throw new Error("Invalid operation");
+    return id;
+  },
+);
+
+// Completed publications no longer hold a turn. Retry cleanup separately from the release checks.
+export const endedPublications = declare<[string | null], string>(
+  "callback",
+  `select o.operation_id from public.operations o
+   join public.items_projection i on i.project_id=o.project_id and i.item_id=o.proposal->'scope'->>'itemId'
+   where ($1::text is null or o.operation_id=$1) and i.status in ('failed','cancelled')
+     and i.end_reason is distinct from 'cancelled_after_merge'
+     and o.state in ('complete','abandoned','superseded_by_route')
+     and not exists(select from public.activity_results a where a.workflow_id='publication-cleanup/'||o.operation_id and a.effect_seq=0
+       and a.operation='publication-cleanup' and a.result is not null)
+     and exists(select from public.steps s where (s.project_id,s.operation_id)=(o.project_id,o.operation_id)
+       and s.facts->>'action'='open_pr' and s.receipt->>'tag'='verified')
+     and not exists(select from (${shipments}) e where e.item_id=i.item_id)
+     and not exists(select from public.operations m join public.steps s using(project_id,operation_id)
+       where m.project_id=i.project_id and m.proposal->'scope'->>'itemId'=i.item_id
+         and s.facts->>'action'='merge' and ${MAY_HAVE_APPLIED})
+   order by o.operation_id`,
   ({ operation_id: id }) => {
     if (!validateId(id)) throw new Error("Invalid operation");
     return id;

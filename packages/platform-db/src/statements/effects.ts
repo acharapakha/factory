@@ -90,6 +90,15 @@ export const publications = declare<[string], { openedAt: number; body: unknown 
 );
 export const hasPublication = declare<[string], boolean>("callback", `select true ${published} limit 1`, () => true);
 
+export const publicationUpdates = declare<[string], unknown>(
+  "callback",
+  `select o.body from public.operations o
+   where o.proposal->'scope'->>'itemId'=$1 and o.state in ('complete','abandoned','superseded_by_route')
+     and exists(select from public.steps s where (s.project_id,s.operation_id)=(o.project_id,o.operation_id)
+       and s.facts->>'action'='update_pr' and s.receipt->>'tag'='verified')`,
+  ({ body }) => body,
+);
+
 export const lockSteps = declare<[string], void>(
   "callback",
   "select step_id from public.steps where operation_id=$1 order by step_id for update",
