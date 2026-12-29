@@ -12,6 +12,7 @@ import { read as approval, newestOfItem } from "../statements/approvals.ts";
 import {
   direction,
   earlierLabels,
+  itemReviews,
   lastReviews,
   type ReviewRow,
   recentRetros,
@@ -234,6 +235,9 @@ export function reads(tx: Tx, projectId: string) {
       const { revoked: _, launched: __, focus: ___, ...review } = first;
       return there ? review : null;
     },
+    /** Every completed review of the item with a valid answer, the oldest first. */
+    reviews: async (itemId: string) =>
+      (await tx.query(itemReviews, known(itemId))).flatMap(({ runId, answer }) => (answer ? [{ runId, answer }] : [])),
     /** The effective labels of the review run's committed turns, or null if none can be verified. */
     async reviewLabels(runId: string): Promise<Labels | null> {
       const rows = await tx.query(reviewLabels, known(runId));

@@ -70,6 +70,7 @@ export {
   type IntakeTicket,
   OPEN_ITEM,
   REPAIR_SOURCE,
+  RETRO_SOURCE,
   readAdmission,
   readIntake,
   readItemIntake,

@@ -31,7 +31,9 @@ export {
   type RetroItem,
   type RetroNumbers,
   readRetroNumbers,
+  readRetroObjective,
   retroNumbers,
+  retroObjective,
   retroSuggestions,
   shippedSummary,
 } from "./retro.ts";
