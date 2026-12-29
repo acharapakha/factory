@@ -6,6 +6,7 @@ description: >-
   Bind the host token hash once per fence. Control must match the authenticated provisioning result, stored
   assembly digest and live fence under lock. Return the bound fence on replay. A different hash or assembly
   conflicts.
+  If provisioning reported an earlier change outcome, persist it with the bound attempt.
 type: object
 additionalProperties: false
 required: [projectId, fence, assemblyDigest, tokenHash]
@@ -14,3 +15,4 @@ properties:
   fence: { $ref: "urn:factory:common:Fence:1" }
   assemblyDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
   tokenHash: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+  earlierChangeResult: { $ref: "urn:factory:session:EarlierChangeResult:1" }

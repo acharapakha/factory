@@ -472,7 +472,11 @@ export function terminalFixture(scenario: string) {
       () => ({
         projectId: "proj-1",
         itemId: "item-1",
-        ...(scenario === "slot-wait" && { earlierChange: true }),
+        ...((scenario === "slot-wait" || scenario.startsWith("earlier-")) && { earlierChange: true }),
+        ...(scenario === "earlier-applied" && { earlierChangeResult: { variant: "applied" } }),
+        ...(scenario === "earlier-refused" && {
+          earlierChangeResult: { variant: "not_applied", reason: "does not match index" },
+        }),
         passes: [],
       }),
     ],

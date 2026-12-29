@@ -97,12 +97,20 @@ export const workRuns = declare<[string], C.WorkRuns["runs"][number]>(
   },
 );
 /** Gives a row if a run of the item was started with the change of the ticket's try before. */
-export const earlierChange = declare<[string], true>(
+export const earlierChange = declare<[string], C.EarlierChangeResult | null>(
   "callback",
-  `select true from public.runs r join public.assembly_results a using(project_id,run_id)
+  `select e.outcome from public.runs r
+ join public.assembly_results a using(project_id,run_id)
  join public.visible_launch_content v using(project_id,session_id)
- where r.item_id=$1 and v.launch_content->'workspace' ? 'earlier' limit 1`,
-  () => true,
+ left join public.earlier_change_results e using(project_id,run_id,generation,attempt_id)
+ where r.item_id=$1 and v.launch_content->'workspace' ? 'earlier'
+ order by public.run_began_at(r.run_id) desc nulls last, r.run_id desc,
+   (e.outcome is not null) desc, a.generation desc limit 1`,
+  ({ outcome }) => {
+    if (outcome !== null && !C.validateEarlierChangeResult(outcome))
+      throw new Error("Invalid stored earlier change result");
+    return outcome;
+  },
 );
 /** The earlier-pass start commit pinned on a run's launch, if any. */
 export const runStart = declare<[string], { headRevision: string; journalId: string } | null>(
@@ -278,6 +286,18 @@ export const result = declare<Execution, { request: C.AssemblyRequest; result: C
       throw new Error("Invalid stored assembly result");
     return { request: r.request, result: r.result };
   },
+);
+export const saveEarlierChange = declare<[string, ...Execution, string], true>(
+  "callback",
+  `with saved as (
+   insert into public.earlier_change_results values ($1,$2,$3,$4,$5::jsonb)
+   on conflict do nothing returning true
+ )
+ select true where exists(select from saved) or exists(
+   select from public.earlier_change_results
+   where project_id=$1 and run_id=$2 and generation=$3 and attempt_id=$4 and outcome=$5::jsonb
+ )`,
+  () => true,
 );
 export const bind = declare<[...Execution, Buffer, Buffer, string], string>(
   "callback",

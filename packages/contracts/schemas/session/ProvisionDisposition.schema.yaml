@@ -36,6 +36,7 @@ oneOf:
       sandboxImageDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
       tokenHash: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
       nativeResume: { type: boolean }
+      earlierChangeResult: { $ref: "urn:factory:session:EarlierChangeResult:1" }
   - type: object
     additionalProperties: false
     required: [variant, credentialIsolationEvidenceRef]

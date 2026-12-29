@@ -114,6 +114,7 @@ tables:
   turn_reservations: { owner: session, scope: tenant }
   session_assemblies: { owner: session, scope: tenant }
   assembly_results: { owner: session, scope: tenant }
+  earlier_change_results: { owner: session, scope: tenant }
   transcripts: { owner: session, scope: tenant }
   change_summaries: { owner: session, scope: tenant }
   run_tokens: { owner: session, scope: global }
