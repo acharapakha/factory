@@ -40,7 +40,9 @@ export function resultBindings(
     const snapshot = await readTogether(context, async (read) => {
       const item = await read.item(id);
       if (!item) return (await read.intake(id)) ? null : undefined;
-      if (item.workType !== "research") return null;
+      // A stage that writes or reviews stores a result too, so the route decides.
+      const stageId = item.route.at(-1)?.stageId;
+      if (stageId !== "investigate" && !(stageId === "brief" && item.workType === "research")) return null;
       const stored = await read.researchBrief(id);
       if (!stored) return null;
       const active =
