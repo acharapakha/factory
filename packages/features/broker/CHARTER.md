@@ -51,7 +51,11 @@ It reads the broker's own calls and probes, never the title or text of the chang
 
 - `effect.propose.v1` records a plan and refreshes facts while planned. Only gate assessment may follow.
 - `effect.dispatch.v1` sends heartbeats while it checks one approved step, commits its reservation and calls the host.
-  A push uses the approved lease and a new pull request uses the approved text and operation ID without a preliminary host read.
+  Before reserving each push the broker reads the target branch again, even for a merge queue.
+  A moved or missing target voids the approval with `base_moved` before anything is sent.
+  An unreadable target leaves the push proposed under the same approval.
+  The push uses the approved lease.
+  A new pull request uses the approved text and operation ID without a preliminary host read.
   An update checks the previous text on the named pull request.
   A push whose approved lease and head are the same can succeed by reading that exact branch and commit without writing.
 - `effect.probe.v1` checks the recorded target. A matching observation verifies a reported success.
@@ -91,12 +95,15 @@ or its approval voided by then, the branch with the approved commit stays on the
 On the item's own branch, an exact read of the approved old revision after the settle time also proves the push's effect absent.
 The broker alone judges that and passes the judgment on as `authoritative`. The step is then `proposed`
 again, and a new attempt goes through the whole check.
-The code-host port judges the checks of the approved commit with `judgeChecks`.
-During the wait the broker reads only those checks, including any that the project requires.
-It records the answer as `proposed` without reserving a write.
+
+Before polling checks the broker reads the pull request on each attempt.
+A confirmed merge conflict on an open pull request voids the approval with `base_moved` at once, even for a merge queue.
+The code-host port judges the checks of the approved commit with `judgeChecks`, including any that the project requires.
+The broker records a wait as `proposed` without reserving a write.
 The reason in `recoveryRef` tells the workflow what the merge awaits unless a check simply still runs.
-The broker checks the pull request and base when the checks pass or a persistent failure needs diagnosis.
+The broker verifies the pull request and base against the approval when the checks pass or a persistent failure needs diagnosis.
 Recovery of an uncertain write and observation of an existing queue entry can still find a completed merge.
+
 The wait starts when the checks first read as failed. It lasts five minutes if every failure in the latest reading
 has the conclusion `failure`, and 30 minutes otherwise. A person can run a failed check again
 meanwhile, and `recoveryRef` names it. That time is stored with the operation, so neither a restart nor another run that

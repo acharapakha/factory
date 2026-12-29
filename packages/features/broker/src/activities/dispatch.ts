@@ -242,19 +242,25 @@ async function reserve(
   const sameSource = resolved && !problem && isDeepStrictEqual(op.source, source);
   let waiting: string | null = null;
   let observed: MergeTarget | undefined;
-  if (sameSource && resolved && planned.action !== "merge") {
+  if (sameSource && resolved && planned.action === "git_push") {
+    const { repo, branch, baseBranch } = op.source;
+    const read = await deps.host.liveFacts({ repo, branch, baseBranch, effectClass: "git_push" }).catch(() => null);
+    if (!read?.ok || read.value.base_ref.status !== "known") waiting = HOST_UNREADABLE;
+    else attempt.snapshot = snapshotOf(deps, op.proposal, planStep, resolved, read.value);
+  } else if (sameSource && resolved && planned.action !== "merge") {
     attempt.snapshot = snapshotOf(deps, op.proposal, planStep, resolved, null);
   } else if (sameSource && resolved && mirror) {
     const { repo, headRevision, baseRevision, previousBaseSha, baseBranch, requiredChecks } = op.source;
     const prNumber = required(op.verifiedPrNumber, "missing_pr_proof");
     // A queued or previously lost merge may already be done, even if a rerun is red.
     const recovering = op.queued || state.attempts > 0;
-    const readQueue = () => deps.host.readQueue({ repo, prNumber }).catch(() => null);
-    const queued = op.queued ? await readQueue() : null;
+    const readTarget = await deps.host.readQueue({ repo, prNumber }).catch(() => null);
+    if (readTarget?.ok) observed = readTarget.value;
     // A lost enqueue may never have reached the host. A retry needs fresh checks.
-    const needsChecks = !op.queued || (queued?.ok && queued.value.current.status === "not_queued");
+    const needsChecks = !op.queued || observed?.current.status === "not_queued";
     let poll: Attempt["waiting"];
-    if (needsChecks) {
+    // A conflicting pull request may never get checks.
+    if (needsChecks && !observed?.pr.conflict) {
       const read = await deps.host.getChecks(repo, headRevision, requiredChecks, baseBranch).catch(() => null);
       if (!read?.ok) waiting = HOST_UNREADABLE;
       else if (read.value.headSha !== headRevision) return refuse("final_check_condition_unmet");
@@ -268,19 +274,17 @@ async function reserve(
       }
     }
     if (!waiting || recovering) {
-      const read = op.queued ? queued : await readQueue();
-      if (read?.ok) {
-        observed = read.value;
+      if (observed) {
         const { pr, baseTip, enabled, current } = observed;
         // Preserve the route of an outstanding write for its proof.
         if (!recovering || op.viaQueue === undefined) op.viaQueue = enabled;
-        if (!needsChecks) {
+        if (!needsChecks && !pr.conflict) {
           // No new write is permitted. Retain the head evidence for a failed queue group.
           const checked = op.attempts.findLast((a) => a.request.stepId === stepId && a.check?.result === "allowed")
             ?.snapshot?.live;
           if (checked) poll = { checkedAtMs: current.observedAtMs, checks_on_head: checked.checks_on_head };
         }
-        const direct = !op.viaQueue && baseTip === baseRevision && !pr.merged;
+        const direct = !pr.conflict && !op.viaQueue && baseTip === baseRevision && !pr.merged;
         const includesBase = direct
           ? await deps.host.mirrorIncludes(mirror.path, baseRevision, headRevision).catch(() => null)
           : null;
@@ -379,8 +383,8 @@ async function reserve(
     const moved =
       reason === "final_check_reassessment_required" &&
       live &&
-      (!op.viaQueue || target === CI_BASE_FAILED) &&
-      baseMoved(live, op.source.baseRevision);
+      (observed?.pr.conflict ||
+        ((!op.viaQueue || target === CI_BASE_FAILED) && baseMoved(live, op.source.baseRevision)));
     const failed = reason === "final_check_condition_unmet" && current ? failedChecks(current) : undefined;
     // A red check can end a merge before its first reservation.
     if (failed) op.approvalId = key.approvalId;

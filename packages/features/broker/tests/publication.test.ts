@@ -152,12 +152,18 @@ test("cleanup skips existing pull requests and changed or already merged heads",
   }
 });
 
-test("a publication uses its lease after the base moves", async () => {
-  const before = publication();
-  await before.ready();
-  moveBase(before);
-  await before.send("push");
-  await finishPublication(before);
+test("a move before publication leaves the operation planned for a join", async () => {
+  for (const existing of [false, true]) {
+    const f = publication(existing);
+    await f.ready();
+    moveBase(f);
+    assert.partialDeepStrictEqual(await f.dispatch(f.request()), { receiptState: "denied", recoveryRef: "base_moved" });
+    assert.equal(f.store.op.plan.tag, "planned");
+    assert.deepEqual(f.sends, []);
+  }
+});
+
+test("a move after the push still allows publication to finish", async () => {
   const after = publication();
   await moveAfterPush(after);
   await finishPublication(after);

@@ -113,9 +113,10 @@ export function hasMerged(op: BrokerOperation, planned: Snapshot, { live }: Snap
 
 function sameTarget(op: BrokerOperation, planned: Snapshot, current: Snapshot, target: string | null) {
   if (!isDeepStrictEqual(current.facts.targetRef, planned.facts.targetRef)) return false;
-  if (current.action !== "merge" || hasMerged(op, planned, current)) return true;
   const { source } = op;
   const { live } = current;
+  if (current.action === "git_push") return live?.base_ref.status === "known" && !baseMoved(live, source.baseRevision);
+  if (current.action !== "merge" || hasMerged(op, planned, current)) return true;
   if (live?.pr_state.status !== "known" || live.base_ref.status !== "known" || live.base_ref.state !== "present")
     return false;
   const { pr } = live.pr_state;
@@ -124,6 +125,7 @@ function sameTarget(op: BrokerOperation, planned: Snapshot, current: Snapshot, t
     pr.state === "open" &&
     !pr.merged &&
     !pr.draft &&
+    !pr.conflict &&
     pr.headRef === source.branch &&
     pr.headSha === source.headRevision &&
     pr.baseRef === source.baseBranch &&

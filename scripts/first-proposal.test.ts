@@ -46,7 +46,7 @@ function change(t: TestContext, base: Files) {
     const proof = await f.probe(step);
     return ["variant" in proof && proof.variant];
   };
-  return { ...f, ...remote, baseRevision, headRevision, send };
+  return { ...f, ...remote, baseRevision, headRevision, mirror, send };
 }
 
 // Why: an agent writes the commit message. Whatever it holds, the connector has to take it, the host has to give the
@@ -94,18 +94,61 @@ for (const [sensitive, what] of [false, true].flatMap((each) =>
     );
   });
 
-// Publication uses the lease. A direct merge still needs the approved base.
+// A target move after review must leave the branch free for the joined commit.
+test("only the joined commit is pushed when the target moves after review", async (t) => {
+  const f = change(t, {});
+  await f.ready();
+  f.commitToBase("other.txt", "Another change");
+  assert.deepEqual(await f.send("push"), ["denied", "base_moved", "voided"]);
+  assert.deepEqual(f.writes, []);
+  assert.equal(f.tip(branch), undefined);
+
+  git(f.mirror, "fetch", "--quiet", f.remote, "main");
+  git(f.mirror, "merge", "--quiet", "--no-edit", "FETCH_HEAD");
+  const joined = git(f.mirror, "rev-parse", "HEAD");
+  Object.assign(f.store.source, {
+    baseRevision: f.tip("main"),
+    headRevision: joined,
+    mirror: { path: f.mirror, headSha: joined },
+  });
+  Object.assign(f.proposal, { operationKey: "joined", commandId: "joined" });
+  await f.ready();
+  assert.deepEqual(await f.send("push"), ["present_matching"]);
+  assert.equal(f.tip(branch), joined);
+  assert.deepEqual(f.writes, ["push"]);
+});
+
+test("an open pull request with a conflict never waits for checks", async (t) => {
+  const f = change(t, {});
+  await f.ready();
+  await f.send("push");
+  await f.send("pr");
+  f.checks.running = true;
+  assert.equal((await f.send("merge"))[0], "proposed");
+  f.commitToBase("README.md", "Conflicting change");
+  f.requests.length = 0;
+  assert.deepEqual(await f.send("merge"), ["denied", "base_moved", "voided"]);
+  assert.deepEqual(f.requests, ["POST /graphql"]);
+  assert.deepEqual(f.writes, ["push", "open"]);
+});
+
+// A direct merge still needs the approved base after the push.
 for (const [what, path, content] of [
   ["a file", "other.txt", "Another file"],
   ["the workflows", CI, workflow.replace("test", "another")],
 ] as const)
   for (const [sent, step] of STEPS.entries()) {
-    test(`changing ${what} on the target branch before ${step} stops the merge`, async (t) => {
+    test(`changing ${what} on the target branch before ${step} stops the ${step === "push" ? "push" : "merge"}`, async (t) => {
       const f = change(t, { [CI]: workflow });
       await f.propose();
       f.store.approve();
       for (const step of STEPS.slice(0, sent)) assert.deepEqual(await f.send(step), ["present_matching"]);
       f.commitToBase(path, content);
+      if (step === "push") {
+        assert.deepEqual(await f.send(step), ["denied", "base_moved", "voided"]);
+        assert.deepEqual(f.writes, []);
+        return;
+      }
       for (const next of STEPS.slice(sent, 2)) assert.deepEqual(await f.send(next), ["present_matching"]);
       assert.deepEqual(await f.send("merge"), ["denied", "base_moved", "voided"]);
       assert.deepEqual(f.writes, ["push", "open"]);
@@ -167,13 +210,18 @@ test("all requests from push to verified merge", async (t) => {
     assert.deepEqual(await f.send(step), ["present_matching"]);
     after.push(f.requests.length - start);
   }
-  assert.deepEqual(after, [2, 2, 11]);
+  assert.deepEqual(after, [6, 2, 11]);
   const commit = `GET /commits/${f.headRevision}`;
   assert.deepEqual(f.requests, [
+    "GET /repos/org/repo",
+    "GET /repos/org/repo",
+    "GET /git/ref/heads/main",
+    "GET /git/ref/heads/factory/item",
     "git push",
     "git ls-remote",
     "POST /pulls",
     "GET /pulls/1",
+    "POST /graphql",
     `${commit}/check-suites`,
     `${commit}/check-runs`,
     `${commit}/status`,
@@ -181,7 +229,6 @@ test("all requests from push to verified merge", async (t) => {
     "GET /rules/branches/main",
     "GET /branches/main",
     `${commit}/check-suites`,
-    "POST /graphql",
     "PUT /pulls/1/merge",
     "GET /pulls/1",
     `GET /git/commits/${f.pulls[0]?.merged?.sha}`,

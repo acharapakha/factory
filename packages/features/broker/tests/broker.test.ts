@@ -95,7 +95,7 @@ test("push, open, wait, merge and verify with one invocation per step", async ()
     headRef: "factory/item",
     mergeMethod: "merge",
   });
-  assert.equal(reads.length, 4);
+  assert.equal(reads.length, 6);
   assert.ok(
     reads
       .slice(0, 3)
@@ -418,7 +418,7 @@ test("a merge waits for its checks and passes on what for", async () => {
     assert.equal(waiting.receiptState, "proposed");
     assert.equal(waiting.recoveryRef, recoveryRef);
     assert.deepEqual(calls, [[f.store.source.repo, head, ["test", "late"], "main"]]);
-    assert.equal(f.reads.length, before);
+    assert.equal(f.reads.length, before + 1);
     assert.equal(f.sends.length, 2);
     delete f.remote.facts.checks_on_head;
     await f.send("merge");
@@ -670,7 +670,7 @@ test("a withdrawal still stops the wait for a rerun", async () => {
   assert.deepEqual(await ask(0, "failed"), red);
   f.store.access.revocationClear = false;
   assert.deepEqual(await ask(1, "failed"), ["denied", "access_withdrawn"]);
-  assert.equal(f.reads.length, before);
+  assert.equal(f.reads.length, before + 2);
   assert.equal(f.sends.length, 2);
 });
 
@@ -963,7 +963,7 @@ test("a moved or missing target is distinguished from one that cannot be read", 
   const ancestry = { status: "unknown", reason: "ancestry_unverified" } as const;
   const wait = ["proposed", "host_unreadable", "approved"] as const;
   const deny = ["denied", "base_moved", "voided"] as const;
-  for (const step of ["merge"]) {
+  for (const step of ["push", "merge"]) {
     for (const [base_ref, expected] of [
       [{ status: "known", state: "present", sha: old }, deny],
       [{ status: "known", state: "absent" }, deny],
@@ -980,6 +980,7 @@ test("a moved or missing target is distinguished from one that cannot be read", 
       const [state, reason, approval] = expected;
       assert.deepEqual([step, answer.receiptState, answer.recoveryRef], [step, state, reason]);
       assert.deepEqual(await f.dispatch(request), answer);
+      if (step === "push") assert.deepEqual(f.store.grant?.rows, []);
       assert.equal(f.store.grant?.state.tag, approval);
       if (f.store.grant?.state.tag === "voided") assert.equal(f.store.grant.state.cause, "target_changed");
       assert.equal(f.sends.length, length);
@@ -990,8 +991,8 @@ test("a moved or missing target is distinguished from one that cannot be read", 
 const unknown = { status: "unknown", reason: "upstream_error" } as const;
 // A busy host says nothing about the target. Taking that for a change would void an approval the owner has given.
 test("a step whose facts can't be read waits under its approval", async () => {
-  for (const step of ["merge"]) {
-    const facts = ["headIncludesBase"];
+  for (const step of ["push", "merge"]) {
+    const facts = step === "push" ? ["base_ref"] : ["headIncludesBase"];
     if (step === "merge") facts.push("pr_state", "checks_on_head");
     for (const fact of ["error", "exception", ...facts]) {
       const f = fixture();
@@ -1060,14 +1061,14 @@ test("a changed pull request stops the merge as soon as the checks pass", async 
     f.remote.facts.pr_state = { status: "known", pr: { ...pr, ...more } };
     const before = f.reads.length;
     assert.equal((await f.dispatch(f.request("merge"))).receiptState, "proposed", change);
-    assert.equal(f.reads.length, before);
+    assert.equal(f.reads.length, before + 1);
     f.remote.ci = "green";
     assert.partialDeepStrictEqual(
       await f.dispatch(f.request("merge")),
       { receiptState: "denied", recoveryRef: "approval_outdated" },
       change,
     );
-    assert.equal(f.reads.length, before + 1);
+    assert.equal(f.reads.length, before + 2);
     assert.equal(f.store.grant?.state.tag, "voided", change);
     f.remote.facts = {};
     assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied", change);
@@ -1348,6 +1349,20 @@ async function atQueue(alone = false, repairsTarget?: true) {
   };
 }
 
+test("a confirmed conflict before queue entry takes precedence over missing checks", async () => {
+  const f = await atQueue();
+  f.remote.ci = "none";
+  const { readQueue } = f.host;
+  f.host.readQueue = async (target) => {
+    const read = await readQueue(target);
+    assert.ok(read.ok);
+    return { ok: true, value: { ...read.value, pr: { ...read.value.pr, conflict: true } } };
+  };
+  assert.partialDeepStrictEqual(await f.ask(), { receiptState: "denied", recoveryRef: "base_moved" });
+  assert.equal(f.store.grant?.state.tag, "voided");
+  assert.deepEqual(f.calls, ["main"]);
+});
+
 // Why: the group can include a change that landed after approval. Its real parent must reach the gate.
 test("a queued merge waits behind another change and proves its real first parent", async () => {
   const f = await atQueue();
@@ -1356,12 +1371,12 @@ test("a queued merge waits behind another change and proves its real first paren
   f.remote.facts.headIncludesBase = { status: "unknown", reason: "ancestry_unverified" };
   f.remote.ci = "pending";
   assert.equal((await f.ask()).receiptState, "proposed");
-  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.calls, ["main"]);
   assert.equal(readShipment(f.store.op).mergeTried, false, "it only waited for the checks");
   f.remote.ci = "green";
   for (let i = 0; i < 4; i++)
     assert.partialDeepStrictEqual(await f.ask(), { receiptState: "proposed", recoveryRef: "in_merge_queue" });
-  assert.deepEqual(f.calls, ["main", head]);
+  assert.deepEqual(f.calls, ["main", "main", head]);
   assert.equal(f.sends.length, 2);
   // The queue can merge at any time now, and no proof says so yet.
   assert.partialDeepStrictEqual(readShipment(f.store.op), { mergeTried: true, completion: null });
@@ -1634,7 +1649,7 @@ test("a red change is joined with a moved target before it goes into a queue", a
     f.remote.baseChecks = redTarget;
     assert.deepEqual(await ask(0, "failed"), red);
     assert.deepEqual(await ask(5, "failed"), ["denied", "base_moved"]);
-    assert.deepEqual(f.calls, ["main"]);
+    assert.deepEqual(f.calls, ["main", "main"]);
   }
 });
 
@@ -1677,6 +1692,6 @@ test("without a required queue CI still leads to one direct merge", async () => 
   assert.equal((await ask()).receiptState, "proposed");
   f.remote.ci = "green";
   await f.send("merge");
-  assert.equal(reads, 2);
+  assert.equal(reads, 3);
   assert.partialDeepStrictEqual(f.sends[2], { headRef: "factory/item", expectedHeadSha: head });
 });

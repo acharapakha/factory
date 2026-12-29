@@ -17,7 +17,7 @@ const query = `query Queue($owner: String!, $name: String!, $number: Int!, $foll
   $last: Int!, $types: [PullRequestTimelineItemsItemType!]!) {
   repository(owner: $owner, name: $name, followRenames: $follow) {
     pullRequest(number: $number) {
-      id number state title body isDraft headRefName headRefOid baseRefName baseRefOid
+      id number state title body isDraft mergeable headRefName headRefOid baseRefName baseRefOid
       headRepository { full_name: nameWithOwner } baseRepository { full_name: nameWithOwner }
       baseRef { target { oid } }
       mergeCommit { oid } isInMergeQueue isMergeQueueEnabled
@@ -157,7 +157,15 @@ async function look(s: ReadSession, { repo, prNumber }: ReadQueueRequest) {
   });
   if (!current || pull.status !== "known" || baseTip === undefined || (baseTip === null && pr.baseRef !== null))
     return incomplete();
-  return ok({ current, pr: pull.pr, baseTip, pullRequestId: pr.id, enabled: pr.isMergeQueueEnabled });
+  if (pr.mergeable !== "MERGEABLE" && pr.mergeable !== "CONFLICTING" && pr.mergeable !== "UNKNOWN") return incomplete();
+  const conflict = pr.state === "OPEN" && pr.mergeable === "CONFLICTING";
+  return ok({
+    current,
+    pr: conflict ? { ...pull.pr, conflict: true as const } : pull.pr,
+    baseTip,
+    pullRequestId: pr.id,
+    enabled: pr.isMergeQueueEnabled,
+  });
 }
 
 type Mutation = { id: string } | { pullRequestId: string; expectedHeadOid: string; jump: false };
