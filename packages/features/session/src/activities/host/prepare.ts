@@ -127,7 +127,7 @@ export async function prepare(
     const earlier = writer && revision && workspace?.earlier;
     const note =
       (await fresh.take(receipt, revision, writer ? box : undefined)) ??
-      (earlier ? await fresh.goOn(box, revision, earlier.diffDigest) : undefined);
+      (earlier ? await fresh.goOn(box, revision, earlier.diffDigest, earlier.objection) : undefined);
     resources.move("materialize");
     await resources.issued();
     resources.move("issue");
