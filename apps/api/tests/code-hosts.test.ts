@@ -186,6 +186,9 @@ test("setup picks the code host whose connectorInstanceId matches the repository
       FACTORY_ACCOUNT_FILE: root + "/missing",
       FACTORY_SANDBOX_IMAGE: "example/sandbox@sha256:" + "b".repeat(64),
       FACTORY_CLAUDE_PROGRAM: root + "/missing",
+      FACTORY_MODELS: JSON.stringify({
+        main: { provider: "claude", model: "claude-test", effort: "high", modelClass: "coding" },
+      }),
       FACTORY_HOST_ID: "mac",
       FACTORY_INSTANCE_ID: "local",
       FACTORY_WORKFLOW_BUILD: "build-1",
