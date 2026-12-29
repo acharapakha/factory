@@ -16,7 +16,6 @@ const lifecycles = ["active", "archived", "provisioning", "provisioning_failed",
 type Stored = {
   readonly lifecycle: (typeof lifecycles)[number];
   readonly places?: number;
-  /** It has open tickets, so setup leaves its places as they are. */
   readonly openWork?: boolean;
   readonly step?: string;
   readonly claims?: Partial<Claims>;
@@ -151,8 +150,7 @@ export function launch(
   /** Projects of the update without a project file. */
   let lost: readonly string[] = [];
   let states = new Map<string, Stored>();
-  let planned = new Map<string, number>();
-  let wanted = new Map<string, number>();
+  let places: number | undefined;
   let reopened = false;
   let models: Models | undefined;
   const findArchived = () => {
@@ -175,9 +173,8 @@ export function launch(
     });
     const participants = projects.filter((p) => !archived.includes(p.projectId));
     if (participants.length) {
-      const kept = new Map([...states].flatMap(([id, s]) => (s.openWork ? [[id, s.places ?? 2] as const] : [])));
-      const plan = planCapacity(room, participants, kept);
-      ({ places: planned, wanted } = plan);
+      const plan = planCapacity(room);
+      places = plan.places;
       say(plan.message);
     }
     expected = selected.length;
@@ -190,7 +187,7 @@ export function launch(
     selected = known.filter((p) => !idle.has(p.projectId));
     return selected.map(
       (p): Program => ({
-        ...rehearse(withPlaces(jobs.setup(p), planned.get(p.projectId))),
+        ...rehearse(withPlaces(jobs.setup(p), places)),
         name: name("project setup", p),
         ...(several && { maySitOut: "continue", sitOutCode: 1 }),
       }),
@@ -206,8 +203,7 @@ export function launch(
       states = await inventory(rehearse(jobs.inventory));
       for (const { projectId, label } of selected) {
         const installed = states.get(projectId)?.places ?? 2;
-        const open = states.get(projectId)?.openWork;
-        if (installed !== (open ? wanted : planned).get(projectId))
+        if (installed !== places)
           say(
             `${label} keeps ${installed} ${installed === 1 ? "agent" : "agents"} until a start without open tickets.`,
           );
@@ -385,8 +381,8 @@ export function launch(
   /** What an addition may do to a running factory. Repeating a call changes nothing. */
   const added = {
     bootId,
-    /** What this start reserved for a project, if it looked at the machine. */
-    planned: (id: string) => planned.get(id),
+    /** The agent places, if this start looked at the machine. */
+    places: () => places,
     needsSetup: (id: string) => states.get(id)?.lifecycle === "suspended",
     setUp: (id: string) => states.delete(id),
     pause(id: string) {

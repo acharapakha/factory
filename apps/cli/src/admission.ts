@@ -53,7 +53,7 @@ export function admissionVerb(commands: ReturnType<typeof createCommands>): Verb
   return {
     name: "admission",
     summary:
-      "Show open items (status), start ready tickets automatically (auto) or not (manual), close new starts (drain) or reopen them (abort). In both modes --max-open counts tickets in delivery too. Agents can use only the places reserved for this project. Existing work continues.",
+      "Show open items (status), start ready tickets automatically (auto) or not (manual), close new starts (drain) or reopen them (abort). In both modes --max-open counts tickets in delivery too. All projects share the agent places of the machine. Existing work continues.",
     options: { "command-id": { type: "string" }, "max-open": { type: "string" } },
     async run({ args, options, project, show }) {
       const [action = "status"] = args;

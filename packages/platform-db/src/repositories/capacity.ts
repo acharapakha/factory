@@ -180,8 +180,10 @@ export async function admitCapacitySlot(
     // After lowering the limit, fewer turns may run at once. One that waits must not keep the next run
     // of another from starting, as long as the host has room for both.
     const residents = await tx.query(sql.residents);
-    if (!residents.includes(runId)) {
-      const occupied = [...residents, ...running.map((h) => h.runId)];
+    const returning = residents.includes(runId);
+    const active = running.map((h) => h.runId);
+    const occupied = returning ? active : [...residents, ...active];
+    if (!returning) {
       const room = occupied.length < limit;
       if (!room && (occupied.length >= installed || !(await tx.query(sql.continuesItem, runId))[0]))
         return wait(occupied);
@@ -196,6 +198,9 @@ export async function admitCapacitySlot(
           return wait(occupied);
       }
     }
+    // All projects share the places of the host. One with nothing at work gets its first even when they are full.
+    if (occupied.length && occupied.length + ((await tx.query(sql.agentsOfOthers, pool.hostId))[0] ?? 0) >= installed)
+      return wait(occupied);
     if (!(await tx.query(sql.grantSlot, requestId, reservationId, pool.poolId, grantedAt))[0]) conflict();
     return { variant: "granted", reservationIds: [reservationId], generation: fence.generation, hostId: pool.hostId };
   });
