@@ -352,13 +352,9 @@ export function buildWorkItemStart(
         chain && chain.length > 1 ? { role: primaryRole } : { provider: selected, profileId: chain?.[0] ?? profileId };
       tasks.push({ taskId, ...choice, roleMode: researching ? ("code" as const) : ("default" as const) });
     }
-    const limit =
-      own && tasks.length
-        ? { timeLimitMs: workType.defaultBudget.maxDurationMs }
-        : primaryRole === "validator"
-          ? { timeLimitMs: REVIEW_LIMIT_MS }
-          : {};
-    plans.push([stageId, { gates, tasks, ...limit }] as const);
+    const budget = own && tasks.length ? workType.defaultBudget.maxDurationMs : undefined;
+    const timeLimitMs = primaryRole === "validator" ? Math.min(budget ?? REVIEW_LIMIT_MS, REVIEW_LIMIT_MS) : budget;
+    plans.push([stageId, { gates, tasks, ...(timeLimitMs !== undefined && { timeLimitMs }) }] as const);
   }
   return ok({
     kind: "start" as const,

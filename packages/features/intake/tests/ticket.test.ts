@@ -333,6 +333,22 @@ test("only a review has a time limit", async () => {
   assert.deepEqual(limits(), [undefined, 30 * 60_000]);
 });
 
+test("an own duration budget can shorten review within its existing ceiling", async () => {
+  const ticket = await read();
+  assert(ticket.ok);
+  for (const [budget, reviewLimit] of [
+    [60 * 60_000, 30 * 60_000],
+    [2 * 60_000, 2 * 60_000],
+  ] as const) {
+    const own = structuredClone(reviewed);
+    own.defaultBudget.maxDurationMs = budget;
+    const start = buildWorkItemStart(project, own, ticket.value, 1, true);
+    assert(start.ok);
+    assert.equal(start.value.stagePlans.implement?.timeLimitMs, budget);
+    assert.equal(start.value.stagePlans.review?.timeLimitMs, reviewLimit);
+  }
+});
+
 // A shared connector and team do not grant access across projects.
 test("reject a ticket from another project", async () => {
   const ticket = await read();

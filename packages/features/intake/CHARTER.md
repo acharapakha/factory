@@ -58,7 +58,8 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
   With several, the task names the role so each new run can choose from the pinned chain.
   A missing profile or an empty choice for another role is refused.
   Each single execution stage gets one assignment.
-  A review stage has 30 minutes, because at its provider's limit a run waits for days.
+  A review stage has at most 30 minutes, because at its provider's limit a run waits for days.
+  An own work type's duration budget limits each stage with an assignment and can shorten the review.
   A ship stage gets no agent because the item workflow plans the ship step from the work.
   Apart from research and read-only kinds without required outputs, human checkpoints or completion predicates, a work type that `kindOfWork` refuses is refused with `unsupported_work_type` and its reason.
   Item identity stays stable across ticket edits within a try.
