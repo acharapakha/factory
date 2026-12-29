@@ -255,13 +255,12 @@ with fixed kinds and carry no turn content or decision evidence.
 - A stored denial or a declined direction cancels the item.
   An explicit `sentBack` asks for a correction along the work type's edge.
   The closed approval never counts again.
-- **A merge denied for access, changed settings or a spent last attempt** ends with `access_withdrawn`, `policy_changed` or `ci_dispatch_exhausted`.
+- **A merge denied for access, changed settings or a spent last attempt** ends the round with `access_withdrawn`, `policy_changed` or `ci_dispatch_exhausted`.
   No assessment could say more.
-- **Any other refused merge is assessed once more.**
-  A target that moved gives `head_moved`.
-  A later failed check cannot explain the refusal.
-  If the assessment finds no other cause or gives no answer, the round ends with the broker's `approval_outdated`, or if the broker gave no reason, with `merge_refused`, because then the code host refused, or with why there was no answer.
-  A refused step before the merge stops the operation.
+- **A definite host refusal ends the operation with the reason the broker recorded.**
+  An older denial without that diagnostic still follows the recorded workflow's assessment path.
+  A moved target can then give `head_moved`, and a later failed check cannot explain the refusal.
+  Without another cause the round ends with the broker's reason, or with `merge_refused` for an unexplained host denial.
 - **One attempt, one answer.**
   A dispatch without an answer is repeated as the same request with the same attempt ID, up to 125 times in about two hours, and then stops the round.
   So a merge that is done isn't given up while the database is away.

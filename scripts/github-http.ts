@@ -35,7 +35,8 @@ export function github(folder: string) {
   const pulls: Pull[] = [];
   const writes: string[] = [];
   const gets: string[] = [];
-  const checks = { running: false };
+  const requests: string[] = [];
+  const checks = { running: false, required: "" };
   const answer = (...args: string[]) => {
     const { status, stdout } = spawnSync("git", args, { cwd: remote, env, encoding: "utf8" });
     return status === 0 ? stdout.trim() : undefined;
@@ -66,8 +67,38 @@ export function github(folder: string) {
 
   async function respond(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    requests.push(`${request.method} ${url.pathname.replace("/repos/org/repo/", "/")}`);
     if (request.method === "GET") gets.push(url.pathname);
     if (url.pathname === "/user") return json(user);
+    if (url.pathname === "/graphql") {
+      const {
+        variables: { number },
+      } = await request.json();
+      const pull = pulls[number - 1];
+      if (!pull) return json({}, 404);
+      const { head, base, title, body } = pull;
+      const pullRequest = {
+        id: "pull",
+        number,
+        title,
+        body,
+        isDraft: false,
+        state: "OPEN",
+        headRefName: head,
+        headRefOid: tip(head),
+        headRepository: repository,
+        baseRefName: base,
+        baseRefOid: tip(base),
+        baseRepository: repository,
+        baseRef: { target: { oid: tip(base) } },
+        mergeCommit: null,
+        isInMergeQueue: false,
+        isMergeQueueEnabled: false,
+        mergeQueueEntry: null,
+        timelineItems: { nodes: [], pageInfo: { hasNextPage: false, hasPreviousPage: false } },
+      };
+      return json({ data: { repository: { pullRequest } } });
+    }
     if (!request.url.startsWith(root)) return json({}, 404);
     const path = url.pathname.slice("/repos/org/repo".length);
     if (path === "") return json(repository);
@@ -121,7 +152,15 @@ export function github(folder: string) {
     }
     if (path === "/branches/main") return json({ name: "main", protected: false, protection: { enabled: false } });
     // Rules of a private repository are not part of the free plan.
-    if (path === "/rules/branches/main") return json({}, 403);
+    if (path === "/rules/branches/main")
+      return checks.required
+        ? json([
+            {
+              type: "required_status_checks",
+              parameters: { required_status_checks: [{ context: checks.required, integration_id: 15368 }] },
+            },
+          ])
+        : json({}, 403);
     if (path === "/pulls" && request.method === "POST") {
       const input: Pull = await request.json();
       writes.push("open");
@@ -141,6 +180,7 @@ export function github(folder: string) {
     if (!pull) return json({}, 404);
     if (merge && request.method === "PUT") {
       const [headSha = "", baseSha = ""] = [tip(pull.head), tip(pull.base)];
+      if (pull.merged || (await request.json()).sha !== headSha) return json({}, 409);
       const tree = git(remote, "merge-tree", "--write-tree", baseSha, headSha);
       const made = git(remote, "commit-tree", tree, "-p", baseSha, "-p", headSha, "-m", "Merge");
       git(remote, "update-ref", `refs/heads/${pull.base}`, made, baseSha);
@@ -156,6 +196,8 @@ export function github(folder: string) {
     transport: respond,
     // Git itself is real. Only the address of the repository is another one.
     gitExec: async ({ args, env: given, cwd, onOutput, input }) => {
+      if (args.includes("push")) requests.push("git push");
+      if (args.includes("ls-remote")) requests.push("git ls-remote");
       const local = args.map((arg) => (arg === "https://github.com/org/repo.git" ? remote : arg));
       const { status, stdout } = spawnSync("git", local, { cwd, env: given, ...(input !== undefined && { input }) });
       if (args.includes("push") && status === 0) writes.push("push");
@@ -172,5 +214,5 @@ export function github(folder: string) {
     git(other, "commit", "--quiet", "--message", "Another change");
     git(other, "push", "--quiet", "origin", "main");
   }
-  return { host, gets, checks, writes, pulls, tip, commitToBase };
+  return { host, requests, gets, checks, writes, pulls, tip, commitToBase };
 }

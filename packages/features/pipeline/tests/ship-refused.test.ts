@@ -67,6 +67,19 @@ describe("replaying histories that ended before same-item rounds", () => {
       reason: "no_approval",
     },
     {
+      name: "the host refuses the push lease",
+      fakes: {
+        "effect.dispatch.v1": async ({ operationId, stepId }) => ({
+          operationId,
+          stepId,
+          receiptState: "denied",
+          recoveryRef: "operation_refused:stale_lease",
+          observationRefs: [],
+        }),
+      },
+      reason: "operation_refused:stale_lease",
+    },
+    {
       name: "the broker denies the dispatch",
       fakes: {
         "effect.dispatch.v1": async ({ operationId, stepId }) => ({

@@ -122,9 +122,6 @@ export function checkReader(open: OpenReadSession): CodeHost["getChecks"] {
     const required = [...requiredChecks];
     const checkBranch = baseBranch === undefined ? undefined : { branch: baseBranch, rulesSeen: false };
     return read(repo, async (s, target) => {
-      // Paginated rules can use the repository's numeric ID.
-      if (checkBranch && (await fetchRepoVisibility(s, target.owner, target.name)).status !== "known")
-        return unavailable("Cannot verify repository");
       const result = await fetchChecksOnHead(s, {
         repo: target,
         effectClass: "merge",
