@@ -359,8 +359,6 @@ async function checkRound(
       return { result: { code: saved.tag === "proposed" ? "pending" : "queue_unsettled", retryable: true } };
     const { current } = queue.value;
     if (current.status === "merged") queuedMerge = current.mergeCommitSha;
-    if (op.queued && saved.tag === "proposed" && current.status === "not_queued")
-      return { result: { code: "queue_unsettled", retryable: true } };
   }
 
   const attempts = op.attempts.filter(({ request }) => request.stepId === stepId);
@@ -387,7 +385,10 @@ async function checkRound(
     (saved.tag === "denied" || (saved.tag === "needs_owner" && saved.invocation === "released")) &&
     saved.applied === "not_applied";
   const savedAbsence =
-    !queuedMerge && previousType === "probe_absent_authoritative" && (saved.tag === "proposed" || released);
+    !queuedMerge &&
+    !op.queued &&
+    previousType === "probe_absent_authoritative" &&
+    (saved.tag === "proposed" || released);
   if (!savedAbsence && saved.lastDispatchAt === undefined)
     return { result: { code: "step_not_dispatched", retryable: true } };
   const { observation, type } =
