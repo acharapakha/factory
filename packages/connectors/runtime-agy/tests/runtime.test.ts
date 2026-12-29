@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -49,7 +49,10 @@ const last = [
 const call = [tool(2, "ACTIVE"), tool(2, "DONE")];
 const complete = [init, said(1, "héllo \u{1f642}"), ...call, ...last];
 const clear: Partial<Control> = { lines: undefined, split: false, latin: false, exit: undefined, scenario: "check" };
-const SCENARIOS: Readonly<Record<Exclude<RuntimeScenario, "wrong_session">, Partial<Control>>> = {
+const SCENARIOS: Readonly<Record<RuntimeScenario, Partial<Control>>> = {
+  wrong_session: {
+    lines: [JSON.stringify({ event: "init", conversation_id: "5f1c0000-0000-4000-8000-00000000000b" }), ...last],
+  },
   completed: { lines: complete },
   completed_split: { lines: complete, split: true },
   limit: { scenario: "rate-limit" },
@@ -107,6 +110,9 @@ before(async () => {
     ceiling: "ceiling-1",
   };
   shared = fake.runtime();
+  fake.set({ ...clear, lines: complete });
+  const events = await read((await shared.start(spec)).turn(input));
+  assert.equal(events.at(-1)?.type, "turn.completed");
 });
 after(() => {
   servers.close();
@@ -121,12 +127,10 @@ workerRuntimeConformance("agy", async () => {
   return {
     runtime: shared,
     spec,
-    resumes: false,
     answersLast: true,
-    ref: undefined,
+    ref: shared.sessionRef(ID),
     input,
     play: (scenario) => {
-      assert.ok(scenario !== "wrong_session");
       armed = count();
       fake.set({ ...clear, ...SCENARIOS[scenario] });
     },
@@ -137,6 +141,57 @@ workerRuntimeConformance("agy", async () => {
     },
     dispose: async () => {},
   };
+});
+
+test("a second turn continues the first conversation with its own tools and token", async () => {
+  const count = fake.turns().length;
+  const secondFence = { ...spec.fence, generation: 2 };
+  const secondToken = `${TOKEN}-second`;
+  const runtime = fake.runtime({ runToken: async (fence) => (fence.generation === 2 ? secondToken : TOKEN) });
+  const authorizations: (string | undefined)[] = [];
+  const capture = ({ headers }: IncomingMessage) => authorizations.push(headers.authorization);
+  servers.on("request", capture);
+  try {
+    fake.set({ ...clear, lines: complete });
+    const first = await read((await runtime.start(spec)).turn(input));
+    const started = first.find((event) => event.type === "session.started");
+    assert.ok(started);
+    assert.equal(first.at(-1)?.type, "turn.completed");
+
+    const next = {
+      ...spec,
+      fence: secondFence,
+      runDir: join(fake.root, "runs", "two"),
+      tools: [TOOLS[1]],
+    };
+    const ref = runtime.sessionRef(started.nativeSessionId);
+    await assert.rejects(
+      runtime.resume(ref, { ...next, assignment: "assignment-2" as AssignmentId }),
+      refusal("session_changed"),
+    );
+    const second = await read((await runtime.resume(ref, next)).turn({ ...input, sequence: 2 }));
+    assert.partialDeepStrictEqual(second[0], { type: "session.started", nativeSessionId: started.nativeSessionId });
+    assert.equal(second.at(-1)?.type, "turn.completed");
+    const [opening, resumed] = fake.turns().slice(count);
+    assert.ok(opening && resumed);
+    assert.notEqual(opening.cwd, resumed.cwd);
+    assert.equal(opening.args.includes("--conversation"), false);
+    const option = resumed.args.indexOf("--conversation");
+    assert.ok(option >= 0);
+    assert.equal(resumed.args[option + 1], started.nativeSessionId);
+    const settings = JSON.parse(resumed.args[resumed.args.indexOf("--settings") + 1] ?? "");
+    assert.deepEqual(settings.permissions.allow, ["mcp(sandbox/read_file)"]);
+    assert.deepEqual(
+      authorizations,
+      [TOKEN, TOKEN, secondToken, secondToken].map((token) => `Bearer ${token}`),
+    );
+
+    fake.set({ ...clear, ...SCENARIOS.wrong_session });
+    const wrong = await read((await runtime.resume(ref, next)).turn({ ...input, sequence: 3 }));
+    assert.partialDeepStrictEqual(wrong, [{ type: "error", detail: "session_changed" }]);
+  } finally {
+    servers.off("request", capture);
+  }
 });
 
 test("another profile, other tools or no rules start nothing", async () => {

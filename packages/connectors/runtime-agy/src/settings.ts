@@ -25,7 +25,7 @@ import {
 } from "@acharapakha/factory-platform/host-program";
 
 /** Changes when this connector starts or reads the program differently. */
-export const ADAPTER_VERSION = "agy-host-1";
+export const ADAPTER_VERSION = "agy-host-2";
 
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 /** A command may run for an hour and may wait for another one first. The program gives up after three minutes by itself. */
@@ -71,8 +71,18 @@ const closedSettings = (tools: readonly string[], more: object) => ({
   ...more,
 });
 
+/** An ID must be a UUID so the program cannot read it as an option or an alias. */
+export const isConversationId = (id: unknown): id is string =>
+  typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
+
 /** `more` are settings that only the check changes: where the model is. */
-export const programArguments = (profile: Profile, tools: readonly string[], more: object = {}): readonly string[] => [
+export const programArguments = (
+  profile: Profile,
+  tools: readonly string[],
+  more: object = {},
+  conversation?: string,
+): readonly string[] => [
+  ...(conversation === undefined ? [] : ["--conversation", conversation]),
   ...["--agent", AGENT],
   ...["--model", profile.model],
   ...["--effort", profile.effort],
