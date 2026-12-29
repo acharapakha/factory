@@ -106,7 +106,7 @@ async function play(): Promise<number> {
       await line(result);
       return 0;
     case "failed_exit":
-      await frames(complete);
+      await frames(control.list ? [...start, ...control.list, result] : complete);
       return 1;
     // Says why it doesn't start, and beside it something that nobody may store.
     case "no_start":

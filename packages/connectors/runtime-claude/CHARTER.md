@@ -27,7 +27,9 @@ Runs the Claude program that is installed and logged in on this machine, one pro
 - The tool servers are `factory` (`spec.gatewayUrl`) and `sandbox` (`spec.workspaceToolsUrl`). Both addresses must be `127.0.0.1` or `[::1]`, because they get the run token. The program skips a server named `workspace` without an error, as it keeps that name for itself.
 - `readClaudeAccount(path)` asks the program at `path` once whether it is signed in: `signed_in` with the kinds of login and subscription if the program names them, `signed_out`, or `unreadable` with a fixed code. The address of the account is in no answer and no error. It throws only when a process of the program stays behind.
 - `pollQuota(account)` asks the installed program with `/usage` what is left of the plan. That takes no model turn. An answer that can't be read, a missing login or a timeout gives `unavailable`.
-- `askClaude(path, { rules, text }, timeoutMs, signal)` gives a small model one short turn, with every tool, setting, server and stored session off, and returns what it said. A failure or a timeout gives nothing. It throws only when a process of the program stays behind.
+- `claudeProvider.ask` uses `askClaude(path, { rules, text }, timeoutMs, signal)` for one short turn on Haiku, with tools, settings, servers and session persistence off.
+  The text goes on standard input.
+  A failure or a timeout gives nothing.
 - One tool call may take two hours, also without a sign of life. The program waits for its answer: moving a long call to the background is switched off.
 
 ## The run token
