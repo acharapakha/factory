@@ -126,7 +126,8 @@ export function runtimeManifest(
   const ids = Object.keys(project.storedProfiles)
     .filter((id) => id !== project.profileId)
     .sort();
-  const profiles = [project.profileId, ...ids].map((profileId) => {
+  const first = project.storedProfiles[project.profileId] ? [project.profileId] : [];
+  const profiles = [...first, ...ids].map((profileId) => {
     const provider = project.storedProfiles[profileId]?.provider;
     if (!provider) throw new Error("Missing runtime profile");
     const pins = silent.has(provider) ? undefined : facts.pins[profileId];
@@ -228,6 +229,10 @@ export const usedProviders = (
   profiles: Readonly<Record<string, { readonly provider: string } | undefined>> | undefined,
 ): ReadonlySet<string> =>
   new Set(Object.values(bindings ?? {}).flatMap(({ chain }) => chain.flatMap((id) => profiles?.[id]?.provider ?? [])));
+
+/** The providers beside Claude that setup switched on for a project. */
+export const enabledProviders = (values: SettingsValues | undefined): ReadonlySet<string> =>
+  new Set((["codex", "agy"] as const).filter((id) => values?.[`machine.providers.${id}`].adapter === id));
 
 /**
  * What this machine sets below every stored layer. Setup and the worker resolve with the same values, so a run gets

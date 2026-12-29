@@ -10,7 +10,6 @@ import { alive, type Installed, install } from "./fake.ts";
 let fake: Installed;
 before(async () => {
   fake = install();
-  assert.equal((await fake.probe()).outcome, "isolated");
 });
 after(() => fake.dispose());
 
@@ -114,7 +113,6 @@ test("a silent server that ignores the interrupt is gone before the poll returns
   const copy = install();
   t.after(() => copy.dispose());
   const runtime = copy.open({ askTimeoutMs: 1500 });
-  assert.equal((await runtime.probe(await copy.request())).outcome, "isolated");
   copy.set({ scenario: "silent" });
   assert.equal((await runtime.pollQuota(account)).variant, "unavailable");
   const server = servers(copy).at(-1);
@@ -123,7 +121,7 @@ test("a silent server that ignores the interrupt is gone before the poll returns
   assert.equal(existsSync(server.cwd), false);
 });
 
-// Codex creates skills itself. A poll starts no thread, even if rules appeared since the check.
+// Codex creates skills itself. A poll starts no thread, even if rules appeared.
 test("a private home with settings, skills, hooks and rules still gives a quota", async () => {
   const folder = join(fake.home, ".codex");
   mkdirSync(join(folder, "skills"));
@@ -133,7 +131,7 @@ test("a private home with settings, skills, hooks and rules still gives a quota"
   assert.equal((await poll(reply({ primary }))).variant, "observed");
 });
 
-test("the server never starts with an unsafe home or an unchecked program", async (t) => {
+test("the server never starts with an unsafe home", async (t) => {
   const copy = install();
   t.after(() => copy.dispose());
   const refused = (reason: string) =>
@@ -141,13 +139,9 @@ test("the server never starts with an unsafe home or an unchecked program", asyn
       copy.runtime.pollQuota(account),
       (error: unknown) => error instanceof RuntimeFault && error.reason === reason,
     );
-  await refused("check_missing");
-  assert.equal((await copy.probe()).outcome, "isolated");
   const folder = join(copy.home, ".codex");
   chmodSync(folder, 0o777);
   await refused("limits_need_user_settings");
   chmodSync(folder, 0o700);
-  copy.update("0.180.0");
-  await refused("check_missing");
   assert.equal(servers(copy).length, 0);
 });

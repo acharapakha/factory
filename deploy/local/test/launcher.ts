@@ -98,20 +98,12 @@ const api = `${helpers}
     store({ ...rows().find((r) => r.projectId === request), lifecycle: "provisioning_failed", step: "access", unused: true });
   } else if (verb === "setup" && !added) {
     const text = readFileSync(request, "utf8");
-    const review = text.includes("codex-review-");
-    const attempt = projectOrProfile === "--attempt";
     const digest = (await import("node:crypto")).hash("sha256", text);
     const row = rows().find((r) => r.projectId === env.FACTORY_PROJECTS);
     const changed = row.digest !== digest;
-    const tracker = existsSync("tracker-down") && (attempt || changed || row.lifecycle !== "active");
-    if (review && !readFileSync(env.FACTORY_ACCOUNT_FILE, "utf8").includes("codex: ")) process.exit(1);
-    appendFileSync("first-setup", JSON.stringify({ review, attempt, draft: env.FACTORY_ACCOUNT_FILE.endsWith("account.draft") }) + "\\n");
-    if (review && once("ticket-during-setup")) {
-      store({...row, ticket: "T-2"});
-      process.exit(1);
-    }
-    const failed = tracker || once("fail-first-setup") || (review && once("fail-review"));
-    if (failed && attempt) process.exit(1);
+    const tracker = existsSync("tracker-down") && (changed || row.lifecycle !== "active");
+    writeFileSync("first-models", env.FACTORY_MODELS ?? "");
+    const failed = tracker || once("fail-first-setup");
     if (changed) store({...row, lifecycle: "provisioning", digest});
     if (failed) {
       if (changed || row.lifecycle !== "active")
@@ -119,7 +111,6 @@ const api = `${helpers}
       process.exit(1);
     }
     store({...row, digest, lifecycle: "active", step: undefined, places: Number(env.FACTORY_AGENT_PLACES)});
-    if (attempt && once("crash-trial")) kill();
   }
   else if (verb === "setup" && added) {
     appendFileSync("setups", env.FACTORY_PROJECTS + "\\n");
@@ -192,11 +183,6 @@ const conditions = `
     const full = broken || (fs.existsSync("disk-full") && !fs.existsSync(file));
     writeFileSync(file, full ? "" : text, ...args);
     if (full) throw new Error("No space left");
-  };
-  const rename = fs.renameSync;
-  fs.renameSync = (from, to) => {
-    rename(from, to);
-    if (String(to).endsWith("/runner/account") && fs.existsSync("crash-account")) process.kill(process.pid, "SIGKILL");
   };
   syncBuiltinESMExports();`;
 

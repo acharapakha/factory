@@ -3,6 +3,10 @@
 // Dev-only: it registers node:test cases, so it runs only inside a test process.
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { devNull, tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { inspect } from "node:util";
 import {
@@ -92,6 +96,8 @@ export interface ConformanceCodeHost {
   readonly injectNextWriteTimeout: (target: ConformanceWriteTimeoutTarget) => Promise<void>;
   /** Returns how many remote merge mutations executed in this harness, detecting repeated merges that reuse one SHA. */
   readonly getMergeMutationCount: () => Promise<number>;
+  /** From now on the host serves `repo` from this local Git repository, for `mirrorRepository` alone. */
+  readonly serveRepository: (folder: string) => Promise<void>;
   readonly seedPrDiscussion?: (prNumber: number) => Promise<void>;
   readonly dispose: () => Promise<void>;
 }
@@ -311,6 +317,40 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         CODE_HOST_REACH_FACTS.length,
         "manifest() must not share mutable arrays across calls",
       );
+    });
+
+    // Why: each ticket starts from this copy. An old commit given as the current one would send a run off from the wrong code.
+    test("mirrorRepository makes a bare copy, follows new commits and refuses a missing branch", async (t) => {
+      const { host, repo, serveRepository } = await fresh();
+      const root = mkdtempSync(join(tmpdir(), "code-host-copy-"));
+      t.after(() => rmSync(root, { recursive: true, force: true }));
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-c", "user.name=Tester", "-c", "user.email=test@example.com", ...args], {
+          env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" },
+          encoding: "utf8",
+        }).trim();
+      const source = join(root, "source");
+      mkdirSync(source);
+      git("-C", source, "init", "--quiet", "--template=", "--initial-branch=main", "--object-format=sha256");
+      const commit = (message: string) => {
+        git("-C", source, "commit", "--quiet", "--allow-empty", "-m", message);
+        return git("-C", source, "rev-parse", "HEAD");
+      };
+      await serveRepository(source);
+
+      const path = join(root, "copies", "widget");
+      for (const message of ["first", "second"]) {
+        const revision = commit(message);
+        assert.deepEqual(okValue(await host.mirrorRepository({ repo, branch: "main", path })), { revision });
+        assert.equal(git("--git-dir", path, "rev-parse", "refs/heads/main"), revision);
+        assert.equal(git("--git-dir", path, "rev-parse", "--is-bare-repository"), "true");
+      }
+      const missing = join(root, "copies", "missing");
+      errValue(await host.mirrorRepository({ repo, branch: "missing", path: missing }));
+      assert.equal(existsSync(missing), false);
+      // The copy still holds the last commit, but the branch is gone.
+      git("-C", source, "branch", "--move", "main", "renamed");
+      errValue(await host.mirrorRepository({ repo, branch: "main", path }));
     });
 
     // Why: approvals bind to the rendered representation digest, and untrusted-and-sensitive PR text must fail closed on missing trust context, reject spoofed markers, and strip remote images, active HTML and external links.

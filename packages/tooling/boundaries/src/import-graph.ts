@@ -138,6 +138,8 @@ function verdict(position: Position, to: Charted | undefined, pkg: string | unde
     case "ports":
       return target === "kernel" || target === "contracts" ? undefined : "import-matrix";
     case "connector":
+      // One list joins the providers. No other connector may come to depend on one.
+      if (target === "connector" && from.unit.folder === "connector-providers") return undefined;
       return ["kernel", "contracts", "ports"].includes(target) ||
         (target === "platform" && folder !== "platform-temporal")
         ? undefined

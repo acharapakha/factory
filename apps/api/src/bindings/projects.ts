@@ -10,11 +10,13 @@ import { showsText } from "@acharapakha/factory-connectors/workspace-clone";
 import { type Digest, validateDigest, validateId } from "@acharapakha/factory-contracts";
 import {
   checkWorkType,
+  choosesModels,
   githubRepository,
   machineDefaults,
   type Packs,
   ProgramFailure,
   parseProjectFileWithLaunch,
+  parseWorkerProfiles,
   type ReleaseChange,
   repositoryPath,
   type SetupHost,
@@ -23,6 +25,7 @@ import {
   servedTools,
   setUpProject,
   usedProviders,
+  withModels,
 } from "@acharapakha/factory-features/projects/api";
 import { WORKSPACE_TOOL_NAMES } from "@acharapakha/factory-features/session/activities/host";
 import { DamagedPacks, loadPacks } from "@acharapakha/factory-platform/packs";
@@ -220,7 +223,13 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
     const { code, line } = parsed.error;
     throw new SetupProblem(`Project file, line ${line}: ${fileProblems[code] ?? code}`);
   }
-  const { project, launch } = parsed.value;
+  const { launch } = parsed.value;
+  const found = env?.FACTORY_MODELS;
+  const models = found === undefined ? undefined : parseWorkerProfiles(found);
+  if (found !== undefined && !models)
+    throw new SetupProblem("FACTORY_MODELS must hold the model profiles of this machine.");
+  const project =
+    models && !choosesModels(parsed.value.project) ? withModels(parsed.value.project, models) : parsed.value.project;
   const { helpers } = launch;
   const { repos, connectors } = project.configuration;
   for (const repo of repos) github(repo);
@@ -230,9 +239,7 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
       "The work-source connector needs connectorInstanceId linear:agent:<organization ID>:<organization name>, " +
         "with the name as it stands in Linear's addresses.",
     );
-  const required = new Set<string>();
   const readers = Object.entries(project.storedProfiles).map(([id, profile]) => {
-    required.add(profile.provider);
     const { variable: name } = programOf(profile.provider);
     const program = env ? env[name]?.trim() : "/nonexistent";
     if (!program) throw new SetupProblem(`Set ${name} for profile ${id}, or remove the profile if unused.`);
@@ -246,7 +253,7 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
     for (const { id, read } of readers) entries.push([id, await read()] as const);
     return Object.fromEntries(entries);
   };
-  return { project, helpers, tracker: tracker?.connectorInstanceId, pins, required: [...required] };
+  return { project, helpers, tracker: tracker?.connectorInstanceId, pins };
 }
 
 /** The outside world of the command. A test replaces the parts it can't reach. */
@@ -277,17 +284,11 @@ async function setUp(file: string, attempt: boolean, env: Env, { namespace, copy
   const { catalogue, presets, shippedPacks, ...packs } = await loadPacks();
   const machine = { image, dataRoot: folder };
   const pack = { common: packs.common, presets };
-  const {
-    project,
-    helpers,
-    tracker: linear,
-    pins,
-    required,
-  } = readProject(text, machineDefaults(machine, pack), packs, env);
+  const { project, helpers, tracker: linear, pins } = readProject(text, machineDefaults(machine, pack), packs, env);
   // Only projects choosing another program need different defaults. These values identify stored snapshots.
-  const used = usedProviders(project.bindings, project.profiles);
+  const used = usedProviders({ ...project.bindings, main: { chain: [project.profileId] } }, project.profiles);
   const defaults = machineDefaults({ ...machine, used }, pack);
-  const addresses = await accountEmails(accountFile, required);
+  const addresses = await accountEmails(accountFile);
 
   await using closing = new AsyncDisposableStack();
   const { directory, service } = await openProjectDatabase(env, closing);
@@ -316,10 +317,10 @@ async function setUp(file: string, attempt: boolean, env: Env, { namespace, copy
           await rm(path, { recursive: true });
           await get();
         });
-        if (await showsText(path, repo.baseRef, addresses))
+        if (addresses.length > 0 && (await showsText(path, repo.baseRef, addresses)))
           throw new SetupProblem(
             "A provider account address appears in this repository, in a commit or a file. An agent that " +
-              "reads it ends its ticket. Use another account or another repository for now.",
+              `reads it ends its ticket. Take the address out of ${accountFile}. The factory works without it.`,
           );
       },
       async checkTracker() {

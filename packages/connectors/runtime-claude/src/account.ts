@@ -1,4 +1,4 @@
-// Whose login the installed program uses. Only the program is asked: no login file is read.
+// Whether the installed program is signed in. Only the program is asked: no login file is read, and no address is kept.
 
 import { tmpdir } from "node:os";
 import { faultsOf, isFields, isLeftBehind, runBounded } from "@acharapakha/factory-platform/host-program";
@@ -7,9 +7,6 @@ import { sessionEnvironment } from "./settings.ts";
 
 const ANSWER_BYTES = 64 * 1024;
 const TIMEOUT_MS = 10_000;
-/** Words joined by single dots, an `@`, and a host name of at least two parts, with the lengths that mail and DNS allow. */
-const ADDRESS =
-  /^(?=.{1,254}$)(?=[^@]{1,64}@)[\w!#$%&'*+/=?^`{|}~-]+(\.[\w!#$%&'*+/=?^`{|}~-]+)*@([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 /** A kind is a short name. Other text could hold account details. */
 const KIND = /^[A-Za-z0-9._-]{1,64}$/;
 
@@ -18,7 +15,6 @@ const faults = faultsOf(RuntimeFault);
 export type ClaudeAccount =
   | {
       readonly state: "signed_in";
-      readonly address: string;
       readonly loginKind?: string;
       readonly subscriptionKind?: string;
     }
@@ -43,14 +39,11 @@ function accountOf(text: string): ClaudeAccount {
   }
   if (!isFields(answer)) return unreadable("answer_invalid");
   if (answer.loggedIn === false) return { state: "signed_out" };
-  const { email } = answer;
-  if (answer.loggedIn !== true || typeof email !== "string" || !ADDRESS.test(email))
-    return unreadable("answer_invalid");
+  if (answer.loggedIn !== true) return unreadable("answer_invalid");
   const loginKind = kindOf(answer.authMethod);
   const subscriptionKind = kindOf(answer.subscriptionType);
   return {
     state: "signed_in",
-    address: email,
     ...(loginKind !== undefined && { loginKind }),
     ...(subscriptionKind !== undefined && { subscriptionKind }),
   };

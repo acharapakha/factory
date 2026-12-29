@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHmac, generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -155,6 +156,7 @@ function open(gh?: typeof login & { exec?: GhExec }) {
     workflow: guard,
     bypassActors: [],
   };
+  let served: string | undefined;
   const calls: string[] = [];
   const overrides = new Map<string, (r: Request) => Response | undefined>();
   function pull(number: number) {
@@ -212,8 +214,17 @@ function open(gh?: typeof login & { exec?: GhExec }) {
             getWebhookSecret: async () => credential(secret),
           },
         }),
-    gitExec: async ({ args, env }) => {
+    gitExec: async ({ args, env, cwd }) => {
       if (gh) git.push({ args, env });
+      if (served !== undefined) {
+        const local = ["-c", `url.${served}.insteadOf=https://github.com/octo/widget.git`, ...args];
+        const { status, stdout } = spawnSync("git", local, {
+          cwd,
+          env: { ...env, GIT_ALLOW_PROTOCOL: "file" },
+          encoding: "utf8",
+        });
+        return { code: status, stdout };
+      }
       if (args[0] === "init") return { code: 0, stdout: "" };
       if (args.includes("cat-file")) {
         const id = args.at(-1) ?? "";
@@ -505,6 +516,9 @@ function open(gh?: typeof login & { exec?: GhExec }) {
       timeout = target;
     },
     getMergeMutationCount: async () => mutations,
+    serveRepository: async (folder) => {
+      served = folder;
+    },
     dispose: host.dispose,
   };
   return {

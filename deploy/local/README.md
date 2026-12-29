@@ -2,7 +2,7 @@
 
 `pnpm factory:up` starts everything and keeps it running until you press Ctrl-C: the local stack, the database migration, the project's setup, the API, the proxy, the worker and the runner. If something is missing, it starts nothing, lists everything at once and says how to fix it.
 
-You do three steps. Run every command from the repository's folder.
+You do two steps. Run every command from the repository's folder.
 
 ## Before the first step
 
@@ -13,31 +13,11 @@ pnpm install
 pnpm factory:up
 ```
 
-Run `pnpm factory:up` once before writing the account address. On the first start it makes the private folders in `~/.factory` and lists what is still missing.
+On the first start it makes the private folders in `~/.factory` and lists what is still missing.
 
-At each start the launcher gives the API a private folder with just the application database password and the runner key. It points the API separately to the current authenticator file, device login records and provider account addresses. Project setup still gets the database password for creating projects. Programs running as the same macOS user can still read each other's files, including that password.
+At each start the launcher gives the API a private folder with just the application database password and the runner key. It points the API separately to the current authenticator file, device login records and any known account addresses. Project setup still gets the database password for creating projects. Programs running as the same macOS user can still read each other's files, including that password.
 
-## 1. Name the provider accounts
-
-Write the e-mail address of the account that `claude` is logged in with. The factory never shows it, and no output of an agent may contain it.
-
-```sh
-(umask 077; printf '%s\n' 'you@example.com' > ~/.factory/runner/account)
-```
-
-It prints nothing. If the file was there before, close it for others, too: `chmod 600 ~/.factory/runner/account`.
-
-For more than one provider, edit the same private file. Give each provider one line, including Claude. For example, the file can contain
-
-```text
-claude: you@example.com
-codex: other@example.com
-agy: third@example.com
-```
-
-Use plain ASCII addresses of at least eight characters. Restart after changing the file. The factory checks every listed address, ignoring letter case, even when another provider runs the ticket. Listing an address does not enable that provider.
-
-## 2. Write the project file
+## 1. Write the project file
 
 ```sh
 cp deploy/local/project.example.yaml ~/.factory/project.yaml
@@ -48,19 +28,19 @@ An existing `project.yaml` that others can read still works as the only project 
 
 Open the copy and replace every value in angle brackets. The comments say what each one is. Linear's teams and organization are named by their IDs, not by their short keys. Linear doesn't show the organization's ID. Write `linear:agent:unknown:unknown`: the first start then stops at step `ticket_tracker` and names the right value. Put it into the file and start again. The file holds no password. The first start asks Linear whether the organization and the teams are right.
 
-If you add a Codex profile yourself, put `codex` in `PATH` or set `FACTORY_CODEX_PROGRAM` to its absolute path. For an Antigravity profile (`provider: agy`) it is `agy` or `FACTORY_AGY_PROGRAM`. Setup and the runner use the same path. Include the account address of each provider in step 1. If setup cannot read a program for an unused profile, it skips that profile and warns you. Open tickets keep their original pins. The runner still runs the primary Claude profile.
+`provider`, `model` and `effort` name what the agents run with: `claude`, `codex` or `agy`. If you use Codex, there or in a profile of your own, put `codex` in `PATH` or set `FACTORY_CODEX_PROGRAM` to its absolute path. For an Antigravity profile (`provider: agy`) it is `agy` or `FACTORY_AGY_PROGRAM`. Setup and the runner use the same path. If setup cannot read a program for an unused profile, it skips that profile and warns you. Open tickets keep their original pins.
 
 An Antigravity profile takes only a model whose name begins with `gemini-`. It needs version 1.6.1 or later: with an older one, two programs that renew the login at the same moment could sign you out everywhere. Stop the factory before you log in to Antigravity with another account, or a running turn can bring the old one back. Antigravity runs your own hooks and tool servers in every session, and no setting stops that. So the factory starts it only when `~/.gemini/config` has none. Each start of the factory checks the program first, and a ticket can use the profile only after that check passed.
 
 You can always change the lines `approvalCode`, `criticalPaths`, `reviewApproval` and `passthrough`, and the rest of the file while no ticket is open. Once a first ticket was started, `configuration` and `profileId` stay as they are, and no setting that protects can be taken out or made looser. Each change counts from the next start.
 
-### Automatic review by Codex
+### Which models do the work
 
-At each full start the factory checks whether Codex is installed and signed in with a ChatGPT plan. If you have chosen no profiles or roles of your own, the factory adds Codex as a reviewer in the project file. Claude still writes the change. An open ticket keeps its settings until it ends. A resume leaves the file alone. The factory never reads the address of the Codex login. If the account file has no line for Codex, the factory adds one with the Claude address. To protect another address, write it there yourself.
+At each full start the factory asks every installed and signed-in program (Claude, Codex, Antigravity) which models it offers. Each provider gives its best fitting model for writing, for reviews and for research. A provider without a model of its own for one of these is only used for it when no other provider has one. A model that would cost extra beyond your plan is never used. All providers are equal: each ticket draws up to two of them at random, the one with more of its plan left writes, and the other one reviews. With one provider, that one does both.
 
-The check runs a short model turn. If Codex fails the check, signs out or reaches its limit, the next full start restores the previous kind of work. The factory adds the reviewer again when Codex is available.
+The start says which models it found and keeps them in `~/.factory/models.json`. A ticket that is open keeps the models it started with. If no program answers, the projects keep the models they had. The lines `provider`, `model` and `effort` of the project file count only until a program has answered once.
 
-To turn automatic review off, remove both roles under `project.bindings.{role}` and write `profiles: {}` and `workType: ticket_without_validation` in the project file. This works even while the reviewer is withdrawn.
+To choose for yourself, name the roles under `project.bindings.{role}` in the project file, for example `lead: { chain: [main] }`, and further models under `profiles`. The factory then uses exactly those.
 
 ### More than one project
 
@@ -81,7 +61,7 @@ The same queue carries changes of a project's Linear teams, model, effort and ki
 - If another project uses the same profile name, a changed model or effort gets a profile of this project's own, `p-` and the first eight characters of its ID, with a number if a copy of the project has that name too. One name means the same model everywhere.
 - A stopped project is refused, and so are model, effort and kind of work where the roles use several models or another program than Claude. Network hosts, passthrough, the repository and everything else in the file stay yours to edit, for the next start.
 
-## 3. Start
+## 2. Start
 
 The first start after setup builds the sandbox image and takes a few minutes longer.
 
@@ -96,7 +76,7 @@ The factory runs. API: http://127.0.0.1:8090. Stop it with Ctrl-C.
 Board: http://factory.localhost:8093. A new browser needs a code. Get one with: pnpm factory:board
 ```
 
-After Ctrl-C it ends with `The factory is stopped.` Your data stays. Each start checks the Claude program with two short calls to the real model.
+After Ctrl-C it ends with `The factory is stopped.` Your data stays.
 
 ## If you want a code for each approval
 
@@ -186,9 +166,8 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `there is no folder …`                                                                    | Check its disk first. Run `pnpm factory:secrets` only if you want an empty folder.   |
 | `other users can open …` or `Only you may read …`                                         | Run the `chmod` command in the line.                                                 |
-| `Write the e-mail address …` or `… must hold one e-mail address per provider …`           | Step 1.                                                                              |
 | `Set up your approval code …` or `… must say approvalCode: true or …`                     | See "If you want a code for each approval".                                          |
-| `Write the project file …`, `… still has the example's values …` or `… needs the lines …` | Step 2. The line names the places.                                                   |
+| `Write the project file …`, `… still has the example's values …` or `… needs the lines …` | Step 1. The line names the places.                                                   |
 | `… has invalid profile settings`                                                          | Run the printed `project check` command and correct the line it names.               |
 | `Docker does not answer`                                                                  | Start Docker.                                                                        |
 | `Docker has no Compose plugin`                                                            | Install Docker Compose.                                                              |
@@ -198,7 +177,7 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 | `Could not build …` or `Could not pull …`                                                 | The lines below it say why. Often it is the network or a full disk.                  |
 | `Docker gives images built here no digest`                                                | Turn on the containerd image store in Docker's settings, then build the image again. |
 | `The Claude program is not installed`                                                     | Install Claude Code, run `claude` and enter `/login`.                                |
-| `Skipped profile …` or `Codex could not confirm its settings`                             | Check the named program, model and effort. For the Codex path see step 2.            |
+| `Skipped profile …` or `Codex could not confirm its settings`                             | Check the named program, model and effort. For the Codex path see step 1.            |
 | `Antigravity runs your …`                                                                 | Remove what the line names from `~/.gemini/config`, or remove the `agy` profile.     |
 | `Antigravity before version 1.6.1 …`                                                      | Update Antigravity.                                                                  |
 | `GitHub's program gh is not installed`                                                    | Install it and run `gh auth login`.                                                  |
@@ -209,7 +188,7 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 | `An earlier start still runs …`                                                           | Run the `kill` command in the line.                                                  |
 | `The command of an earlier backup still runs …`                                           | Wait until it has ended, or run the `kill` command in the line. It may still write.  |
 | `The proxy's container of an earlier start is still there`                                | `docker rm -f factory-proxy`                                                         |
-| `… can't be used. Project file, line …`                                                   | Step 2. Correct that line.                                                           |
+| `… can't be used. Project file, line …`                                                   | Step 1. Correct that line.                                                           |
 | `The factory runs from its Git repository …`                                              | Clone with Git or install a release with its `build.json`.                           |
 | `Release file … was added`                                                                | Move that file out of the release's folder.                                          |
 | `Release file/folder …`, `The release's node_modules …` or an error about `build.json`    | Install the same release again.                                                      |
@@ -229,16 +208,14 @@ Other messages before anything starts:
 
 If one program ends, all of them stop, except for the board: see "See the board". The last line names the program and its reason. These are the likely ones:
 
-While a ticket is open, a problem with Claude stops only the runner: see the next section.
+If a login is refused or a plan runs out during a turn, the runner reports the cause. The ticket goes on with the next profile of the role, or waits, and the program is tried again later.
 
 - **`runner … Claude is not logged in …`** Run `claude`, enter `/login`, and start again.
 - **`runner … Claude's service didn't answer …`** Check the network, then start again.
 - **`runner … The Claude program was not found, or it doesn't tell its version …`** Run `claude --version`. Install or update Claude if it fails.
-- **`runner … The check failed for a reason that is not known here …`** Start again. If it fails again, run `claude` yourself and see what it says.
 - **`runner … usage limit …`** `/usage` in `claude` shows when it ends.
-- **`runner … Install the version that last passed …`** Claude updated itself, and the new version is not safe to use here.
 - **`project setup … Setup failed at step …`** The line says what to check: the login of `gh` for `repository_copy`, Linear for `ticket_tracker`, `claude --version` for `runtime_release`.
-- **`project setup … A provider account address appears in this repository …`** An agent that reads a listed address in a file or commit ends its ticket. Use another account or another repository for now.
+- **`project setup … A provider account address appears in this repository …`** An agent that reads a listed address in a file or commit ends its ticket. Take the address out of `~/.factory/runner/account` and start again. The factory works without it.
 - **`project setup … The project has another run slot …`** You changed `profileId` or `FACTORY_PORT`. Put the earlier value back. If no ticket was started yet, you can also give the file a new `projectId`.
 - **`project setup … The project file changed, and ticket … is still open …`** The ticket goes on with the earlier file. Put the earlier values back and start again. Once the ticket has ended or is cancelled, stop the factory, change the file and start it.
 - **`project setup … The project file changed configuration.repos …`** `configuration` and `profileId` are fixed once a ticket was started. Put the earlier value back. For another repository or tracker, give the file a new `projectId`.
@@ -302,7 +279,7 @@ Only the owner can answer in a terminal, with their own `FACTORY_TOKEN`. These c
 A ticket keeps the versions it started with. Claude updates itself, so a start can find another one. The factory then starts anyway, and the line `Open tickets keep what they started with …` says what is different and how to go back.
 
 - **Claude, the sandbox image or the model changed:** `status`, `approve`, `reject` and `cancel` work. An agent's next turn is refused, and that ends its ticket. This is also true after a `resume`.
-- **Claude can't be used at a start:** its new version fails the check or doesn't tell its version, it is logged out, or its plan has reached a limit. The factory says `The factory runs without its runner`, and the line above says why and what to do. `status` and `cancel` work, but no agent does: a step that needs one fails after a minute, and that can end the ticket. Stop the factory, put Claude right and start again.
+- **No profile is available at startup.** The runner needs a readable program and version for each profile it serves. The factory says `The factory runs without its runner`, and the line above says why and what to do. `status` and `cancel` work, but no agent does: a step that needs one fails after a minute, and that can end the ticket. Fix the reported program and restart the factory.
 - **The factory itself changed:** it says `The factory runs without its worker`. `status` works. Your decisions are stored, and take effect when the earlier version runs again.
 
 Once no ticket is open, the next start takes what is installed.
@@ -498,6 +475,7 @@ An earlier version of the factory can't read any login once this one exists, and
 
 ## Good to know
 
+- **Keep an account's address out of everything the factory publishes.** You don't have to: the factory works without it. If you want it, write one line for each account, at most 16, into `~/.factory/runner/account` with mode 0600, like `claude: you@example.com` or `codex: other@example.com`, with plain addresses of at least eight characters. Then restart. Every output is checked for these addresses, ignoring letter case. A line in another form is left out.
 - Set `allowedHosts: [registry.npmjs.org]` in a project file to allow that project's sandboxes to reach that host. An empty list allows no network. If the list is absent, only `project.yaml` inherits the comma-separated `FACTORY_ALLOWED_HOSTS`. Don't list an address of an agent's provider: the agents' programs run on your machine, and a sandbox never needs one.
 - A stack that already ran before the start keeps running after it.
 - `FACTORY_PORT` is the first of the four ports that the factory uses (default `8090`). Choose it before the first start and keep it: open tickets stay with it, and so does the address of the API.

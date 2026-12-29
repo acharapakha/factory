@@ -39,13 +39,11 @@ import {
   passthroughOf,
   reviewApprovalOf,
 } from "../../packages/features/projects/src/switches.ts";
-import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
 import { hostClean } from "../../packages/features/session/src/activities/host/cleanup.ts";
 import { startLimitMs } from "../../packages/features/session/src/activities/host/start-limit.ts";
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { additionEffects } from "./addition-effects.ts";
 import { additions } from "./additions.ts";
-import { checkReviewRecords } from "./auto-review.ts";
 import {
   type Board,
   boardLogin,
@@ -70,6 +68,7 @@ import {
   updateSet,
   watchIncident,
 } from "./maintenance.ts";
+import { refreshModels, withMachineModels } from "./models.ts";
 import { checkConflicts, type Draft, ProjectConflict, readProjects } from "./projects.ts";
 import { installation, lastProjects, localReport, verifiedStorage } from "./recovery.ts";
 import { type Program, type Projects, supervise } from "./supervisor.ts";
@@ -160,9 +159,9 @@ export interface Project {
   readonly file: string;
   readonly projectId: string;
   readonly profileId: string;
-  readonly model: string;
-  readonly effort: string;
-  readonly extraProfiles: WorkerProfiles;
+  readonly profiles: WorkerProfiles;
+  /** The profiles come from the models of this machine, not from the file. */
+  readonly fromModels?: boolean;
   readonly allowedHosts?: readonly string[];
   readonly trackerStatus?: { readonly connectorInstanceId: string; readonly teamIds: readonly string[] };
   /** Whether the owner confirms a merge with a code from their authenticator, or with a plain yes. */
@@ -250,8 +249,7 @@ function programs(
   const database = databaseEnv(at, stack);
   const script = join(REPOSITORY, "deploy/local/stack.sh");
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
-  const needs = ({ extraProfiles }: Project, id: string) =>
-    Object.values(extraProfiles).some(({ provider }) => provider === id);
+  const needs = ({ profiles }: Project, id: string) => Object.values(profiles).some(({ provider }) => provider === id);
   // If a program has gone from PATH, let setup check beside Claude and keep an open ticket's pins.
   const paths = (id: "codex" | "agy", needed: boolean) => {
     const name = `FACTORY_${id.toUpperCase()}_PROGRAM`;
@@ -309,6 +307,7 @@ function programs(
       ...paths("codex", needs(project, "codex")),
       // An owner without Antigravity never hears of it, even with a variable left over.
       ...(needs(project, "agy") && paths("agy", true)),
+      ...(project.fromModels && { FACTORY_MODELS: JSON.stringify(project.profiles) }),
       FACTORY_ACCOUNT_FILE: accountFile(at),
       FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
       FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
@@ -538,22 +537,19 @@ function programs(
       ready: /^Runner ready /,
       // While a ticket is open and Claude can't be used, the owner can still see, decide and cancel.
       maySitOut: true,
-      withinMs: startLimitMs(1 + Object.keys(project.extraProfiles).length),
+      withinMs: startLimitMs(
+        Object.keys(project.profiles).length,
+        Object.values(project.profiles).filter(({ provider }) => provider === "agy").length,
+      ),
     }),
   };
 }
 
 export type Programs = ReturnType<typeof programs>;
 
-function runnerProfiles(
-  { profileId, model, effort, extraProfiles, helpers, allowedHosts }: Project,
-  env: NodeJS.ProcessEnv,
-): Env {
+function runnerProfiles({ profiles, helpers, allowedHosts }: Project, env: NodeJS.ProcessEnv): Env {
   return {
-    FACTORY_PROFILE_ID: profileId,
-    FACTORY_CLAUDE_MODEL: model,
-    FACTORY_CLAUDE_EFFORT: effort,
-    ...(Object.keys(extraProfiles).length > 0 && { FACTORY_PROFILES: JSON.stringify(extraProfiles) }),
+    FACTORY_PROFILES: JSON.stringify(profiles),
     ...(helpers && { FACTORY_HELPERS: "on" }),
     ...(allowedHosts ? { FACTORY_ALLOWED_HOSTS: allowedHosts.join(",") } : pick(env, ["FACTORY_ALLOWED_HOSTS"])),
   };
@@ -599,20 +595,9 @@ export function fileProblem(path: string, info = lstatSync(path)): string | unde
   return (info.mode & 0o7777) === 0o600 ? undefined : `Only you may read ${path}. Run: chmod 600 '${path}'`;
 }
 
-/** What nobody but the owner can do. Each is asked for as long as its file is missing. */
-const OWNER_STEPS: readonly { file(at: Places): string; how(at: Places): string }[] = [
-  {
-    file: accountFile,
-    how: (at) =>
-      `Write the e-mail address of the Claude account that this machine is logged in with into ${accountFile(at)}, ` +
-      "with mode 0600. For multiple accounts, use one line per provider, like 'claude: you@example.com'.",
-  },
-  {
-    file: projectFile,
-    how: (at) =>
-      `Write the project file ${projectFile(at)}. deploy/local/project.example.yaml shows what goes into it.`,
-  },
-];
+/** What nobody but the owner can do. It is asked for as long as there is no project. */
+const projectStep = (at: Places) =>
+  `Write the project file ${projectFile(at)}. deploy/local/project.example.yaml shows what goes into it.`;
 
 /** Asked for as long as the project file wants a code and there is none. */
 const approvalCodeFile = ({ secrets }: Places) => join(secrets, "stepup/owner");
@@ -668,18 +653,12 @@ export function readProject(at: Places): Project | string[] {
   const parsed = readProfiles(input);
   if (!parsed.ok)
     return [`${file} has invalid profile settings. Run: node apps/api/src/main.ts project check '${file}'`];
-  const {
-    profileId,
-    primary,
-    profiles: { [profileId]: _, ...extraProfiles },
-  } = parsed.value;
+  const { profileId, profiles } = parsed.value;
   return {
     file,
     projectId: input.projectId,
     profileId,
-    model: primary.model,
-    effort: primary.effort,
-    extraProfiles,
+    profiles,
     approvalCode: code === "true",
     criticalPaths,
     passthrough,
@@ -727,8 +706,7 @@ export function makeSecrets(at: Places): string {
   return [
     `The secrets folder is ${at.secrets}`,
     "",
-    "Two things are yours to do before the first start:",
-    ...OWNER_STEPS.map(({ how }, index) => `\n${index + 1}. ${how(at)}`),
+    `Before the first start: ${projectStep(at)}`,
     "",
     "A plain yes approves a merge. If you want a code from an authenticator app instead, write approvalCode: true into " +
       `the project file. ${enrolment(at)}`,
@@ -960,17 +938,6 @@ async function leftOver({ running }: Places, problems?: string[]): Promise<Start
   });
 }
 
-/** Why the file with the account addresses can't be used. An address that is not exact is never found in an output. */
-export function accountProblem(at: Places, required?: readonly string[]): string | undefined {
-  const file = accountFile(at);
-  const info = lstatSync(file);
-  const problem = fileProblem(file, info);
-  if (problem !== undefined) return problem;
-  const text = info.size <= 4096 ? readFileSync(file).toString("latin1") : "";
-  const accounts = parseAccountEmails(text, required);
-  return accounts.ok ? undefined : `${file} ${accounts.error}`;
-}
-
 /** Claude keeps plugins in these folders. One of them brings the owner's Linear integration. */
 export function linearPlugin(home: string): string | undefined {
   const plugins = join(home, ".claude/plugins");
@@ -1028,15 +995,13 @@ async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: Draft) {
   const { projects, notices } = readProjects(at.home, defaults, env.FACTORY_ALLOWED_HOSTS, draft);
   return {
     notices,
-    projects: projects.map(({ project, ...launch }): LocalProject => {
-      const {
-        projectId,
-        profileId,
-        model,
-        profiles: { [profileId]: _, ...extraProfiles },
-      } = project;
-      return { ...launch, project, projectId, profileId, ...model, extraProfiles };
-    }),
+    projects: withMachineModels(
+      at.home,
+      projects.map(({ project, ...launch }): LocalProject => {
+        const { projectId, profileId, profiles } = project;
+        return { ...launch, project, projectId, profileId, profiles };
+      }),
+    ),
   };
 }
 
@@ -1096,15 +1061,13 @@ function setProblems(at: Places, projects: readonly LocalProject[], whole: boole
     if (!(error instanceof ProjectConflict)) throw error;
     return [error.message];
   }
-  // Only a set of projects needs inventory to decide which accounts and codes are required.
+  // Only a set of projects needs inventory to decide which codes are required.
   return whole || projects.length <= 1 ? projectProblems(at, projects) : [];
 }
 
 function projectProblems(at: Places, projects: readonly LocalProject[]) {
-  const providers = projects.flatMap((p) => Object.values(p.extraProfiles).map(({ provider }) => provider));
-  const account = existsSync(accountFile(at)) ? accountProblem(at, ["claude", ...providers]) : undefined;
   const code = projects.find((p) => p.approvalCode);
-  return [...listed(account), ...listed(code && !existsSync(approvalCodeFile(at)) ? codeAdvice(at, code) : undefined)];
+  return listed(code && !existsSync(approvalCodeFile(at)) ? codeAdvice(at, code) : undefined);
 }
 
 /** What this machine has for the projects, and in words that say what to do, everything that is missing. */
@@ -1114,15 +1077,12 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
   const diagnostics: string[] = [];
   const { projects, notices } = await configured(at, env, diagnostics);
   const needsFile = !projects.length && !diagnostics.length && !existsSync(join(at.home, "installation.json"));
-  for (const { file, how } of OWNER_STEPS) {
-    if (file === projectFile && !needsFile) continue;
-    if (!existsSync(file(at))) missing.push(how(at));
-  }
+  if (needsFile && !existsSync(projectFile(at))) missing.push(projectStep(at));
+  if (existsSync(accountFile(at))) missing.push(...listed(fileProblem(accountFile(at))));
   if (projects.length === 1 && projects[0]?.file === projectFile(at)) {
     const original = readProject(at);
     if (Array.isArray(original)) diagnostics.push(...original);
   }
-  if (projects.length > 1 && existsSync(accountFile(at))) missing.push(...listed(accountProblem(at)));
   missing.push(...diagnostics);
   for (const project of projects) missing.push(...(await checkProject(project, env)));
 
@@ -1400,7 +1360,6 @@ export async function up(
     if (missing.length) throw new Error(`The factory can't start yet:\n${missing.map((m) => `  - ${m}`).join("\n")}`);
   };
   if (restored) {
-    checkReviewRecords(at.home, restored, "resume", say);
     compatible(restored);
     check(restored);
   }
@@ -1435,13 +1394,7 @@ export async function up(
     afterUpdate,
     room,
     managed: !!choice.pair,
-    review: {
-      signal: stop.signal,
-      accountFile: accountFile(at),
-      program: resume ? undefined : env.FACTORY_CODEX_PROGRAM?.trim() || installed(env, "codex"),
-      read: async (draft) => (await readLocal(at, env, draft)).projects,
-      bind,
-    },
+    refresh: (open) => refreshModels(at.home, open, { env, signal: stop.signal }, say),
   });
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   for (const signal of signals) process.on(signal, ownerStop);

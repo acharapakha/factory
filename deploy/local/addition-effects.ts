@@ -289,7 +289,7 @@ export function additionEffects({
       } catch {
         return checking("project_files_invalid");
       }
-      const taken = new Set(others.flatMap((p) => [p.profileId, ...Object.keys(p.extraProfiles)]));
+      const taken = new Set(others.flatMap((p) => Object.keys(p.project.profiles)));
       const job = jobs.edit(project, requestPaths(folder, requestKey(request)).request, [...taken]);
       if ((await step(projectId, job, "edit-")) === "stopped") return "stopped";
       const edited = JSON.parse(readFileSync(found, "utf8"));
@@ -327,7 +327,8 @@ export function additionEffects({
       await programs.end(projectId);
       let failed = false;
       try {
-        if ((await step(projectId, jobs.setup({ ...project, file: draft }))) === "stopped") return "stopped";
+        if ((await step(projectId, jobs.setup({ ...(read_.get(projectId) ?? project), file: draft }))) === "stopped")
+          return "stopped";
       } catch (error) {
         if (error instanceof FactoryChanged) throw error;
         failed = true;

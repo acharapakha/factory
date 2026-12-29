@@ -26,8 +26,10 @@ import { changeFile, generatedModel, type ProjectFileChange } from "./change.ts"
 
 export type { ProjectChange } from "@acharapakha/factory-domain/policy";
 export type { MergeWay } from "../merge-way.ts";
+export { choosesModels, modelProfiles, parseWorkerProfiles, withModels } from "../models.ts";
 export {
   claimsOf,
+  enabledProviders,
   githubRepository,
   machineDefaults,
   type Packs,
@@ -142,7 +144,7 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
   for (const key of Object.keys(input)) if (!fields.includes(key)) return fail("unknown_key", key);
   // The contract allows any text without spaces. The database knows a project by this exact form only.
   if (!validateProjectId(projectId) || !UUID.test(projectId)) return fail("invalid_project", "projectId");
-  if (provider !== "claude") return fail("unsupported_provider", "provider");
+  if (typeof provider !== "string") return fail("unsupported_provider", "provider");
   if (!validateId(workType)) return fail("invalid_work_type", "workType");
   // Refuse the default before looking for bindings for a role chosen only at ticket start.
   if (workType === "research") return err({ code: "ticket_only", line: line("workType"), workType });
@@ -272,7 +274,7 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
           isNode(node) && node.range ? lines.linePos(node.range[0]).line : line("settings", "policy.hard_deny"),
       }),
       projectId,
-      provider: "claude" as const,
+      provider: primary.provider,
       profileId,
       /** What the profile runs. It belongs to the owner's settings, so it is not part of the project's own. */
       model: { model: primary.model, effort: primary.effort },

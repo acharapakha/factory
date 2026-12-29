@@ -24,7 +24,7 @@ interface Binding extends Pick<HostSettings, "image" | "dataRoot" | "dockerSocke
   readonly hostId: string;
   /** Trusted local source or the sealed mirror of a writer's turn. */
   readonly repository: string;
-  readonly protectedValues: readonly Uint8Array[];
+  readonly protectedValues: Parameters<typeof scanExact>[1];
   readonly timeoutMs?: number;
 }
 
@@ -84,7 +84,6 @@ async function stage(root: string, revision: string, test: Candidate, signal?: A
 
 export async function openTestRunner(binding: Binding): Promise<TestRunner> {
   const { dataRoot, dockerSocket, image, projectId, hostId, repository, timeoutMs = 10_000 } = binding;
-  const values = binding.protectedValues.map((value) => Buffer.from(value));
   const workspace = workspaceClone({ dataRoot });
   const docker = dockerRuntime({
     dataRoot,
@@ -99,7 +98,7 @@ export async function openTestRunner(binding: Binding): Promise<TestRunner> {
     !hostId ||
     !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(projectId) ||
     !scanner.ok ||
-    !values.length ||
+    !binding.protectedValues.length ||
     !Number.isSafeInteger(timeoutMs) ||
     timeoutMs < 1 ||
     timeoutMs > 60_000
@@ -108,7 +107,7 @@ export async function openTestRunner(binding: Binding): Promise<TestRunner> {
   const runtime = docker.value;
   const patterns = scanner.value;
   async function clean(bytes: Uint8Array) {
-    const exact = scanExact(bytes, values);
+    const exact = scanExact(bytes, binding.protectedValues);
     if (!exact.ok || exact.value.length) return false;
     const scanned = await patterns.scan(bytes);
     return scanned.ok && !scanned.value.length;

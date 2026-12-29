@@ -21,7 +21,7 @@ export { deliveries, OPEN_WORK };
 
 /** The choices of the project file that services read later. */
 export interface ProjectSetup {
-  readonly provider: "claude";
+  readonly provider: string;
   readonly profileId: string;
   readonly workType: string;
   readonly allowedTeamIds: readonly string[];
@@ -55,7 +55,7 @@ export function validSetup(value: unknown): value is ProjectSetup {
   if (!mapping(value) || Object.keys(value).length !== 5) return false;
   const { provider, profileId, workType, allowedTeamIds, configuration } = value;
   return (
-    provider === "claude" &&
+    validateId(provider) &&
     validateId(profileId) &&
     validateId(workType) &&
     Array.isArray(allowedTeamIds) &&

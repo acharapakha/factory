@@ -1,4 +1,4 @@
-import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import { readFile } from "node:fs/promises";
 import { EXACT_LIMITS, MIN_VALUE_BYTES } from "@acharapakha/factory-platform/scan";
 
 export function validAddress(value: string) {
@@ -10,23 +10,16 @@ export function validAddress(value: string) {
   );
 }
 
-/** Read the private file as latin1 so that every byte is checked. Never quote a line in an error. */
-export function parseAccountEmails(text: string, required: readonly string[] = ["claude"]) {
-  const invalid = () =>
-    err(
-      `must hold one e-mail address per provider (at least ${MIN_VALUE_BYTES} bytes each). Use a plain address for Claude alone or label each line with the provider name, a colon and a space.`,
-    );
-  if (text.length > 4096) return invalid();
-  const lines = text.replace(/\n$/, "").split("\n");
-  const addresses = new Map<string, string>();
-  for (const line of lines) {
-    const labeled = /^(claude|codex|agy): (.+)$/.exec(line);
-    if (!labeled && (lines.length !== 1 || /^[a-z]+:/i.test(line))) return invalid();
-    const provider = labeled?.[1] ?? "claude";
-    const address = labeled?.[2] ?? line;
-    if (addresses.has(provider) || !validAddress(address)) return invalid();
-    addresses.set(provider, address);
-  }
-  if (required.some((provider) => !addresses.has(provider))) return invalid();
-  return ok([...addresses.values()]);
+/**
+ * The account addresses that the scans look for, from lines like `claude: you@example.com`. They are an extra
+ * protection and never a condition: without the file, or with a line in another form, there is one address less.
+ * A file that is there but can't be read is an error, so that no known address is dropped without a word.
+ */
+export async function readAccountEmails(file: string): Promise<readonly string[]> {
+  const text = await readFile(file, "latin1").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+  const lines = text.split(/\r?\n/);
+  return [...new Set(lines.map((line) => line.replace(/^(claude|codex|agy): /, "")).filter(validAddress))];
 }
