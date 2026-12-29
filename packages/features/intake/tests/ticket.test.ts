@@ -220,12 +220,21 @@ test("a missing role or unknown profile refuses the start", async () => {
 test("research goes to the models chosen for it", async () => {
   const ticket = await read();
   assert.ok(ticket.ok);
-  const stageBindings = entry.stageBindings.map((b) => ({ ...b, primaryRole: "researcher" as const }));
+  const research: WorkTypePackEntry = {
+    ...entry,
+    definition: { ...entry.definition, typeId: "research" },
+    stageBindings: entry.stageBindings.map((b) => ({
+      ...b,
+      primaryRole: "researcher",
+      gates: [],
+      permittedEffectClasses: [],
+    })),
+  };
   const profile = { provider: "codex", model: "test", effort: "high", modelClass: "research" } as const;
   const profiles = { a: profile, b: { ...profile, provider: "claude" as const } };
   const task = (chain: string[]) => {
     const choices = { bindings: { lead: { chain: ["a"] }, researcher: { chain } }, profiles };
-    const start = buildWorkItemStart({ ...project, choices }, { ...entry, stageBindings }, ticket.value);
+    const start = buildWorkItemStart({ ...project, workType: "research", choices }, research, ticket.value);
     assert.ok(start.ok, JSON.stringify(start));
     const { taskId: _, ...rest } = start.value.stagePlans.implement?.tasks[0] ?? {};
     return rest;
