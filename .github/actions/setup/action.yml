@@ -16,8 +16,14 @@ runs:
       id: node
       with:
         node-version-file: .nvmrc
-        check-latest: true
+        # The machine brings a Node that fits. Only the full run by schedule downloads the newest one.
+        check-latest: ${{ github.event_name == 'workflow_dispatch' }}
         package-manager-cache: false
+    # The pinned gitleaks archive. A job that needs it runs fetch-gitleaks.ts, which checks it, unpacks it, and downloads it if it is missing.
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: packages/platform/scan/.cache/gitleaks-*/*.tar.gz
+        key: gitleaks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/platform/scan/src/pin.ts') }}
     - id: key
       shell: bash
       env:

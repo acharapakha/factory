@@ -26,6 +26,7 @@ import { changeFile, generatedModel, type ProjectFileChange } from "./change.ts"
 
 export type { ProjectChange } from "@acharapakha/factory-domain/policy";
 export type { MergeWay } from "../merge-way.ts";
+export { choosesModels, modelProfiles, parseWorkerProfiles, withModels } from "../models.ts";
 export {
   claimsOf,
   enabledProviders,

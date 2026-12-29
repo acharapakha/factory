@@ -26,6 +26,7 @@ import {
   publicationApprovalHolds,
   reviewApprovalHolds,
 } from "@acharapakha/factory-features/human-desk/api";
+import { sameTicket } from "@acharapakha/factory-features/intake/api";
 import { stageChange } from "@acharapakha/factory-features/pipeline/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
 import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
@@ -102,6 +103,8 @@ interface ForRuns {
     scope: { readonly itemId: string; readonly assignmentId: string; readonly traversalId: string },
     read: Reads,
   ): Promise<{ readonly headRevision: string; readonly journalId: string } | undefined>;
+  /** The stored change of the ticket's try before, if only a clash with the target branch ended it. */
+  clashed(itemId: string, read: Reads): Promise<Pick<ChangeSummary, "diffDigest" | "labels"> | undefined>;
   /** What a review in this stage is about: the agent's finished change, or its last join with the target branch. */
   reviewed(itemId: string, traversalId: string, read: Reads): ReturnType<AssemblyHost["reviewed"]>;
 }
@@ -506,6 +509,24 @@ export function shipping({
       if (moved || (pushed?.latest && pushed.from !== change.headRevision))
         throw new StorageRefusal("invalid_request", "an automatic return requires the writer's own commit and base");
       return { headRevision: change.headRevision, journalId: change.journalId };
+    },
+    async clashed(itemId, read) {
+      const [now, before] = [await read.intake(itemId), await read.tryBefore(itemId)];
+      if (
+        before?.status !== "failed" ||
+        before.endReason?.split(":")[0] !== "base_clash" ||
+        // Bug work starts from the original clone.
+        now?.workType === "bug" ||
+        now?.workType !== before.workType ||
+        !sameTicket(now.ticket.objective.text, before.ticket.objective.text)
+      )
+        return undefined;
+      const item = await read.item(before.itemId);
+      const change = await changeOf(before.itemId, item?.route.at(-1)?.traversalId, read);
+      // A run may not go on with private sources that it never read itself.
+      if (!change?.summary || change.summary.truncated || change.summary.labels.sensitive) return undefined;
+      const { diffDigest, labels } = change.summary;
+      return { diffDigest, labels };
     },
     async join({ itemId, traversalId, pushed }, read) {
       const finished = await finishedChange(itemId, traversalId, read);

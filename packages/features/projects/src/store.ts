@@ -23,6 +23,7 @@ import {
   SETUP_STEPS,
   type SetupStep,
 } from "@acharapakha/factory-domain/settings";
+import { kindOfWork } from "@acharapakha/factory-domain/work";
 import {
   hasOpenItems,
   noteSetupFile,
@@ -71,18 +72,21 @@ export class SetupRefused extends Error {
   readonly code:
     | "owner_proof"
     | "unknown_work_type"
-    | "needs_validator"
+    | "cannot_run"
     | "ticket_only"
     | "repository_ids"
     | "model_profile";
   readonly line: number | undefined;
   /** The work types that a project can have, if the file names another one. */
   readonly workTypes: readonly string[];
-  constructor(code: SetupRefused["code"], line?: number, workTypes: readonly string[] = []) {
+  /** Why the named work type can't run. */
+  readonly why: string | undefined;
+  constructor(code: SetupRefused["code"], line?: number, workTypes: readonly string[] = [], why?: string) {
     super(`Project setup refused: ${code}`);
     this.code = code;
     this.line = line;
     this.workTypes = workTypes;
+    this.why = why;
   }
 }
 
@@ -100,7 +104,7 @@ export class SetupStepFailed extends Error {
 export interface SetupInput {
   readonly attempt?: boolean;
   readonly places?: number;
-  readonly project: Parsed;
+  readonly project: Parsed & { readonly file?: Parsed };
   /** Whether the file switches helpers on. Like the other launch switches it isn't stored, but it decides the tools. */
   readonly helpers: boolean;
   readonly owner: ActorRef;
@@ -164,21 +168,18 @@ const advance = (event: ProjectEvent) => (position: ProjectPosition) => {
 const json = (value: object): JsonValue => JSON.parse(JSON.stringify(value));
 
 type WorkTypes = Pick<Packs, "workTypes">["workTypes"];
-// A validator can review a change and say what it found. Nothing records that as the output of a stage yet, so a type
-// that requires outputs from one would never finish.
-const needsValidator = ({ definition, stageBindings }: WorkTypes[number]) =>
-  definition.requiredOutputs.length > 0 && stageBindings.some(({ primaryRole }) => primaryRole === "validator");
-
-/** Refuses a work type that no pack has or that can't run yet. */
+/** Refuses a work type that no pack has or that a project can't have. */
 export function checkWorkType(name: string, workTypes: WorkTypes): void {
-  const found = workTypes.find(({ definition }) => definition.typeId === name);
+  // Only a ticket can choose research, whatever its stages are.
   const usable = workTypes
-    .filter((entry) => !needsValidator(entry))
-    .map(({ definition }) => definition.typeId)
-    .filter((id) => id === "ticket_with_review" || id === "ticket_without_validation");
-  if (usable.some((id) => id === name)) return;
-  const code = !found ? "unknown_work_type" : needsValidator(found) ? "needs_validator" : "ticket_only";
-  throw new SetupRefused(code, undefined, usable);
+    .filter((entry) => entry.definition.typeId !== "research" && kindOfWork(entry).ok)
+    .map(({ definition }) => definition.typeId);
+  if (usable.includes(name)) return;
+  const found = workTypes.find(({ definition }) => definition.typeId === name);
+  if (!found) throw new SetupRefused("unknown_work_type", undefined, usable);
+  const kind = kindOfWork(found);
+  if (name === "research" || kind.ok) throw new SetupRefused("ticket_only", undefined, usable);
+  throw new SetupRefused("cannot_run", undefined, usable, kind.error);
 }
 
 function check({ project, packs }: SetupInput) {
@@ -466,12 +467,18 @@ async function recordRelease(
   );
 }
 
-/** Each profile has one pool. Profiles of the same provider share the host login. */
+/**
+ * Each profile has one pool. Profiles of the same provider share the host login. The project's own profile always has
+ * one, which says how many agents the project may use, even if no role runs on it.
+ */
 async function planSlots({ project, machineId: hostId, places }: SetupInput, ctx: ProjectContext) {
   const changes = [];
   const main = await readCapacityPools(ctx, project.profileId);
   const totalSlots = places ?? main.find((pool) => pool.poolId === "main")?.totalSlots ?? 2;
-  for (const [profileId, { provider }] of Object.entries(project.storedProfiles)) {
+  for (const [profileId, { provider }] of Object.entries({
+    [project.profileId]: { provider: project.provider },
+    ...project.storedProfiles,
+  })) {
     const poolId = profileId === project.profileId ? "main" : `profile-${profileId}`;
     const providerAccountRef = provider === "claude" ? "host-login" : `${provider}-host-login`;
     const binding = { poolId, hostId, profileId, provider, providerAccountRef };
@@ -518,7 +525,9 @@ async function openWork({ project, owner }: SetupInput, { repositories }: SetupH
   return scope.ok && (await hasOpenItems(scope.value)) ? scope.value : undefined;
 }
 
-export function fileIdentity(project: Parsed) {
+/** What the file itself says. The models of this machine can change without it. */
+export function fileIdentity(given: Parsed & { readonly file?: Parsed }) {
+  const project = given.file ?? given;
   const { provider, profileId, workType, allowedTeamIds, configuration, merge } = project;
   const setup: ProjectSetup = { provider, profileId, workType, allowedTeamIds, configuration };
   const fileDigest = (settings: Parsed["settings"]) =>
@@ -544,7 +553,7 @@ async function runSteps(
   // The owner must always reach an open ticket. So what is new here is only judged once none is open.
   const busy = await openWork(input, host);
   const profile = busy ? undefined : check(input);
-  let file = fileDigest(project.settings);
+  let file = fileDigest((project.file ?? project).settings);
   // Leave open tickets of an earlier setup alone. The next idle setup can record that the file made no choice.
   if (busy && earlier && (await readProjectSetup(busy))?.digest === earlier) file = earlier;
   const loosened = profile && (await loosenedSetting(input, host));

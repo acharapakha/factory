@@ -44,6 +44,7 @@ import { settleDisabledUpdates } from "@acharapakha/factory-features/intake/api"
 import {
   allowQuestions,
   machineDefaults,
+  modelProfiles,
   parseProjectFileWithLaunch,
   QuestionRefusal,
   questionOffer,
@@ -55,6 +56,7 @@ import { promotionActivities } from "@acharapakha/factory-features/promotion/act
 import { schedulingActivities } from "@acharapakha/factory-features/scheduling/activities";
 import { type AssemblyHost, recordAssembly } from "@acharapakha/factory-features/session/activities";
 import { takeSnapshot } from "@acharapakha/factory-features/settings/activities";
+import { readOwnText } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import {
   bindRunToken,
@@ -865,7 +867,7 @@ test("setup refuses other logins, closed identities, changed files and loosened 
   assert.match(await refused(), /line 15: configuration\.connectors.*secret-store/);
 
   write(undefined, "secret_incident");
-  assert.match(await refused(), /needs a validator/);
+  assert.match(await refused(), /it requires outputs, which are not recorded yet/);
   assert.equal(await lifecycle(projectId), undefined);
 
   write();
@@ -1800,10 +1802,16 @@ async function runnable(t: TestContext, type: "ticket_with_review" | "ticket_wit
   const slot = { projectId, runId, assignmentId, fence, requestId: "slot", profileId: choice.profileId };
   assert.equal((await scheduling["scheduling.admit.v1"](slot)).variant, "granted");
 
+  const own = mkdtempSync(join(tmpdir(), "own-"));
+  t.after(() => rmSync(own, { recursive: true, force: true }));
+  mkdirSync(join(own, "instructions"), { recursive: true });
+  writeFileSync(join(own, "instructions", "implement.md"), "Write in plain, short sentences.\n");
+
   const files = new Map<string, unknown>();
   const host: AssemblyHost = {
     context,
     packs: { common, roles, workTypes, digests },
+    ownText: (scope) => readOwnText(own, scope),
     catalogue,
     servedTools: SERVED_TOOLS,
     snapshot,
@@ -1838,6 +1846,7 @@ async function runnable(t: TestContext, type: "ticket_with_review" | "ticket_wit
   assert.deepEqual(tools.toSorted(), SERVED_TOOLS);
   assert.deepEqual([content.model, content.effort, content.skills], ["claude-test-1", "high", []]);
   assert.equal(content.sandboxImageDigest, `sha256:${"b".repeat(64)}`);
+  assert.match(content.rules, /can't lift them\.\nWrite in plain, short sentences\.$/);
   const { values } = await snapshot(
     { workflowId: "denies", effectSeq: 0 },
     { scope: { ...stage, runId, sessionId: "session" }, applyPoint: "next_turn" },
@@ -2203,6 +2212,50 @@ test("a project with Codex as its main provider needs no Claude profile", async 
     await run({ env: { ...installCodex("1.0.0", ["test"]), ...(beside && installAgy("1.6.1")) } });
     const provider = await setting(projectId, "explain", "machine.providers.codex");
     assert.equal(provider.contributors[0].value.adapter, "codex");
+  }
+});
+
+// A new model on the machine must not look like a change of the file, and the file's own profile takes no work then.
+test("the models of this machine take every role, whatever the project file says about models", async () => {
+  const { projectId, run } = project("machine-models");
+  const digest = async () => {
+    const { db, scope } = await open("worker", projectId);
+    assert.ok(scope.ok);
+    const setup = await readProjectSetup(scope.value);
+    await db.close();
+    return setup?.digest;
+  };
+  await run();
+  const before = await digest();
+  for (const model of ["first", "second"]) {
+    const found = modelProfiles([
+      {
+        id: "codex",
+        models: [
+          {
+            model,
+            effort: "high",
+            tier: "strong",
+            strengths: ["coding", "review"],
+            description: "",
+            beyondPlan: false,
+          },
+        ],
+      },
+    ]);
+    await run({ env: { ...installCodex("1.0.0", [model]), FACTORY_MODELS: JSON.stringify(found) } });
+    const [coding, review, research] = Object.keys(found);
+    const roles = await setting(projectId, "explain", "project.bindings.{role}");
+    const chosen = roles.members.map(({ path, value }: { path: { member: string }; value: unknown }) => [
+      path.member,
+      value,
+    ]);
+    assert.deepEqual(Object.fromEntries(chosen), {
+      lead: { chain: [coding] },
+      validator: { chain: [review] },
+      researcher: { chain: [research] },
+    });
+    assert.equal(await digest(), before);
   }
 });
 

@@ -44,7 +44,6 @@ import { startLimitMs } from "../../packages/features/session/src/activities/hos
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { additionEffects } from "./addition-effects.ts";
 import { additions } from "./additions.ts";
-import { checkReviewRecords } from "./auto-review.ts";
 import {
   type Board,
   boardLogin,
@@ -69,6 +68,7 @@ import {
   updateSet,
   watchIncident,
 } from "./maintenance.ts";
+import { refreshModels, withMachineModels } from "./models.ts";
 import { checkConflicts, type Draft, ProjectConflict, readProjects } from "./projects.ts";
 import { installation, lastProjects, localReport, verifiedStorage } from "./recovery.ts";
 import { type Program, type Projects, supervise } from "./supervisor.ts";
@@ -160,6 +160,8 @@ export interface Project {
   readonly projectId: string;
   readonly profileId: string;
   readonly profiles: WorkerProfiles;
+  /** The profiles come from the models of this machine, not from the file. */
+  readonly fromModels?: boolean;
   readonly allowedHosts?: readonly string[];
   readonly trackerStatus?: { readonly connectorInstanceId: string; readonly teamIds: readonly string[] };
   /** Whether the owner confirms a merge with a code from their authenticator, or with a plain yes. */
@@ -305,6 +307,7 @@ function programs(
       ...paths("codex", needs(project, "codex")),
       // An owner without Antigravity never hears of it, even with a variable left over.
       ...(needs(project, "agy") && paths("agy", true)),
+      ...(project.fromModels && { FACTORY_MODELS: JSON.stringify(project.profiles) }),
       FACTORY_ACCOUNT_FILE: accountFile(at),
       FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
       FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
@@ -485,6 +488,7 @@ function programs(
         ...mode(project),
         FACTORY_REVIEW_APPROVAL: project.reviewApproval ? project.projectId : "false",
         ...(project.helpers && { FACTORY_HELPERS: "on" }),
+        FACTORY_OWN_ROOT: join(at.home, "own"),
         FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_SCANNER: machine.scanner,
       },
@@ -991,10 +995,13 @@ async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: Draft) {
   const { projects, notices } = readProjects(at.home, defaults, env.FACTORY_ALLOWED_HOSTS, draft);
   return {
     notices,
-    projects: projects.map(({ project, ...launch }): LocalProject => {
-      const { projectId, profileId, profiles } = project;
-      return { ...launch, project, projectId, profileId, profiles };
-    }),
+    projects: withMachineModels(
+      at.home,
+      projects.map(({ project, ...launch }): LocalProject => {
+        const { projectId, profileId, profiles } = project;
+        return { ...launch, project, projectId, profileId, profiles };
+      }),
+    ),
   };
 }
 
@@ -1353,7 +1360,6 @@ export async function up(
     if (missing.length) throw new Error(`The factory can't start yet:\n${missing.map((m) => `  - ${m}`).join("\n")}`);
   };
   if (restored) {
-    checkReviewRecords(at.home, restored, "resume", say);
     compatible(restored);
     check(restored);
   }
@@ -1388,12 +1394,7 @@ export async function up(
     afterUpdate,
     room,
     managed: !!choice.pair,
-    review: {
-      signal: stop.signal,
-      program: resume ? undefined : env.FACTORY_CODEX_PROGRAM?.trim() || installed(env, "codex"),
-      read: async (draft) => (await readLocal(at, env, draft)).projects,
-      bind,
-    },
+    refresh: (open) => refreshModels(at.home, open, { env, signal: stop.signal }, say),
   });
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   for (const signal of signals) process.on(signal, ownerStop);
@@ -1547,11 +1548,21 @@ export async function up(
   }
 }
 
+/** Ends the board of a running factory. Its supervisor then starts it again. */
+async function endBoard(at: Places) {
+  const running = await leftOver(at);
+  const board = running.find(({ name }) => name === "board");
+  if (!board || !(await Promise.all(running.map(liveLauncher))).includes(true)) return false;
+  process.kill(board.pid, "SIGTERM");
+  return true;
+}
+
 /** The board's own program makes the code, whether the factory runs or not. */
 async function boardCommand(at: Places, env: NodeJS.ProcessEnv, args: string[]): Promise<string> {
   const problem = folderProblem(at.home);
   if (problem !== undefined) throw new Error(problem);
-  if (args[0] === "install" && args.length <= 2) return installBoard(at.home, args[1]);
+  if (args[0] === "install" && args.length <= 2)
+    return installBoard(at.home, args[1], env.FACTORY_BOARD_APP ? undefined : () => endBoard(at));
   if (args.length) throw new Error("Usage: pnpm factory:board [install [version]]");
   const board = findBoard(at.home, env);
   if ("problem" in board) throw new Error(board.problem);
