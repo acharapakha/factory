@@ -13,6 +13,7 @@ import type {
   OwnerCommand,
   PipelineApprovalResolved,
   ProblemCode,
+  PublicationPlan,
   ReceiptState,
   RepairStart,
   RepairVerification,
@@ -415,6 +416,7 @@ const SHIP_STEPS = {
     operation_stopped: "escalated",
     runtime_revoked: "planning",
     all_steps_verified: "recording",
+    published: "planning",
     wait_exhausted: "escalated",
   },
   awaiting_ci: { wait_ended: "dispatching", runtime_revoked: "planning" },
@@ -449,14 +451,19 @@ export function shipTransition(phase: ShipPhase, event: ShipEvent, allowed: bool
 }
 
 /** Why a planned ship operation cannot be carried out, or null. Checked before the owner is asked for anything. */
-export function shipPlanProblem(def: ValidWorkType, { proposal, mergeStepId }: ShipPlan): EndReason | null {
+export function shipPlanProblem(
+  def: ValidWorkType,
+  { proposal, mergeStepId }: PublicationPlan & Partial<Pick<ShipPlan, "mergeStepId">>,
+): EndReason | null {
   const planned = planOperation(effectIntent(proposal), null);
   if (!planned.ok) return `ship_plan_${planned.error.problem}`;
   const classes = [proposal.effectClass, ...proposal.steps.map(({ destination }) => destination.effectClass)];
   if (!classes.every((effectClass) => def.definition.permittedEffectClasses.includes(effectClass))) {
     return "ship_plan_effect_not_permitted";
   }
-  return proposal.steps.some(({ stepId }) => stepId === mergeStepId) ? null : "ship_plan_without_merge_step";
+  return !mergeStepId || proposal.steps.some(({ stepId }) => stepId === mergeStepId)
+    ? null
+    : "ship_plan_without_merge_step";
 }
 
 export const effectIntent = ({ steps, ...operation }: EffectProposal) => ({

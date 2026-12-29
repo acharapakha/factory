@@ -113,6 +113,8 @@ export interface AskedApproval {
   answer?: Approval;
   /** A join replaced the commit it was for, so the item may ask once more. */
   joined?: true;
+  /** It was only for the push and the pull request, so the merge asks again. */
+  published?: true;
 }
 
 export type MigrationTarget = Pick<MigrationRequest, "checkKey" | "target">;

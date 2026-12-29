@@ -36,6 +36,7 @@ import {
   joinsOf,
   lastJoin,
   type ShipResolver,
+  shipKey,
 } from "@acharapakha/factory-features/ship/activities";
 import { scanExact } from "@acharapakha/factory-platform/scan";
 import { REPAIR_SOURCE, type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
@@ -517,7 +518,7 @@ export function shipping({
       const carried = pushed ? undefined : last?.pushed;
       const proved = !!(pushed || carried);
       const onHost = proved ? null : await lastPush(itemId, read);
-      // The publication itself proves what the host has. No merge was sent for it, so there is nothing to close.
+      // The publication itself proves what the host has.
       // Another pass can have made the same commit from other work, so the join has to be of this writer's commit.
       const madeAs = (head: string | undefined) =>
         joins.find((join) => join.headRevision === head && join.from === finished.headRevision);
@@ -527,6 +528,19 @@ export function shipping({
         !!onHost?.published &&
         onHost.headRevision === source.headRevision &&
         onHost.baseRevision === source.baseRevision;
+      if (published) {
+        const merge = await read.effect({
+          operationKey: shipKey(
+            { projectId, itemId, traversalId },
+            { ...source, repository: repository.repoId },
+            "merge",
+          ),
+        });
+        // A merge that the host once turned away still counts as a shipment, and would hold up every other delivery.
+        // One that failed in the merge queue was refused without a write, so the ticket goes on.
+        if (merge && merge.state !== "planned" && merge.state !== "refused")
+          return { variant: "refused", reason: "base_moved_after_push" };
+      }
       const parent = pushed ? last : published ? made : carried && madeAs(carried.headRevision);
       if (last && last.from !== finished.headRevision) return null;
       const { headRevision, baseRevision } = parent ?? finished;
