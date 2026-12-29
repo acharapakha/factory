@@ -256,7 +256,8 @@ test("the ready ticket starts first and only one retro starts that UTC day", asy
         id: "retro-2026-01-05",
         type: "retro",
         tracker: null,
-        account: { provider: "any", providerAccountRef: "any-host-login" },
+        // The account that the researcher runs on, and not the one that the project itself names.
+        account: { provider: "codex", providerAccountRef: "codex-host-login" },
       }),
     ),
   );

@@ -128,6 +128,16 @@ async function matchingRelease(context: ProjectContext, shippedPacks: IntakeSour
   return release;
 }
 
+/** The same choices, with only these profiles for the role. */
+function choicesOf(
+  choices: IntakeSource["project"]["choices"],
+  { role, profiles }: { role: string; profiles: string[] },
+): IntakeSource["project"]["choices"] {
+  const binding = choices?.bindings[role];
+  if (!choices || !binding || (role === "researcher" && !binding.chain.length)) return choices;
+  return { ...choices, bindings: { ...choices.bindings, [role]: { ...binding, chain: profiles } } };
+}
+
 function prepare(
   context: ProjectContext,
   project: IntakeSource["project"],
@@ -149,13 +159,7 @@ function prepare(
     /** Check the account's profiles for the starting role while keeping the full chain in the start. */
     build(tryNumber: number, accountProfiles?: { role: string; profiles: string[] }) {
       const start = buildWorkItemStart({ ...project, workType }, chosen, ticket, tryNumber);
-      let { choices } = project;
-      if (choices && accountProfiles) {
-        const { role, profiles } = accountProfiles;
-        const binding = choices.bindings[role];
-        if (binding && (role !== "researcher" || binding.chain.length))
-          choices = { ...choices, bindings: { ...choices.bindings, [role]: { ...binding, chain: profiles } } };
-      }
+      const choices = accountProfiles ? choicesOf(project.choices, accountProfiles) : project.choices;
       return choices || passed
         ? checkStart(start, choices, chosen, release.manifest, passed?.(context.projectId))
         : start;
@@ -199,6 +203,23 @@ const RETRY_WITH_NEXT_ACCOUNT: ReadonlySet<string> = new Set([
   "unsatisfiable_diversity",
 ]);
 
+/** Admission checks one account under its lock. The session chooses again from the whole list. */
+async function submitWith<T extends { variant: string; reason?: string }>(
+  first: RoleAccount,
+  others: readonly RoleAccount[],
+  submit: (account: RoleAccount) => Promise<T>,
+) {
+  let result = await submit(first);
+  for (const next of others) {
+    if (result.variant !== "refused" || !RETRY_WITH_NEXT_ACCOUNT.has(result.reason?.split(":", 1)[0] ?? "")) break;
+    result = await submit(next);
+  }
+  return result;
+}
+
+const startingRole = ({ definition, stageBindings }: WorkTypePackEntry) =>
+  stageBindings.find(({ stageId }) => stageId === definition.initialStage)?.primaryRole;
+
 /** Admits a daily retro without tracker state. */
 export async function admitRetro(
   context: ProjectContext,
@@ -215,39 +236,48 @@ export async function admitRetro(
   if (!chosen || others.length) return refused("invalid_work_type");
   const release = await matchingRelease(context, shippedPacks);
   if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
-  const { choices, ...own } = project;
-  const [first] = await leadAccounts(context, own);
+  const role = startingRole(chosen);
+  if (!role) return refused("invalid_bindings");
+  const [first, ...next] = await roleAccounts(context, project, role);
   if (!first) return refused("provider_unavailable");
   const scope = { ...project, workType: "retro", connectorInstanceId: RETRO_SOURCE, allowedTeamIds: [RETRO_SOURCE] };
-  return submitIntake(context, {
-    source: {
-      connectorInstanceId: RETRO_SOURCE,
-      sourceObjectId: id,
-      ticket: { identifier: id, objective },
-      workType: "retro",
-      releaseId: release.releaseId,
-      setupDigest,
-      trackerVersion: 0,
-    },
-    build: (tryNumber) => {
-      const start = buildWorkItemStart(
-        scope,
-        chosen,
-        {
-          projectId: context.projectId,
-          connectorInstanceId: RETRO_SOURCE,
-          teamId: RETRO_SOURCE,
-          id,
-        },
-        tryNumber,
-      );
-      return checkStart(start, choices, chosen, release.manifest, passed(context.projectId));
-    },
-    ready: () => ready(context.projectId),
-    blockerIds: [],
-    account: first.account,
-    deadlines: trackerDeadlines,
-  });
+  const submit = ({ account, profiles }: RoleAccount) =>
+    submitIntake(context, {
+      source: {
+        connectorInstanceId: RETRO_SOURCE,
+        sourceObjectId: id,
+        ticket: { identifier: id, objective },
+        workType: "retro",
+        releaseId: release.releaseId,
+        setupDigest,
+        trackerVersion: 0,
+      },
+      build: (tryNumber) => {
+        const start = buildWorkItemStart(
+          scope,
+          chosen,
+          {
+            projectId: context.projectId,
+            connectorInstanceId: RETRO_SOURCE,
+            teamId: RETRO_SOURCE,
+            id,
+          },
+          tryNumber,
+        );
+        return checkStart(
+          start,
+          choicesOf(project.choices, { role, profiles }),
+          chosen,
+          release.manifest,
+          passed(context.projectId),
+        );
+      },
+      ready: () => ready(context.projectId),
+      blockerIds: [],
+      account,
+      deadlines: trackerDeadlines,
+    });
+  return submitWith(first, next, submit);
 }
 
 /** Internal only. The gateway supplies the same setup used for selection and the current runner checks. */
@@ -274,7 +304,7 @@ export async function admitAuto(
   if (readOnly && !researchAvailable) return refused("result_unavailable");
   const release = await matchingRelease(context, shippedPacks);
   if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
-  const role = chosen.stageBindings.find(({ stageId }) => stageId === chosen.definition.initialStage)?.primaryRole;
+  const role = startingRole(chosen);
   if (!role) return refused("invalid_bindings");
   const [first, ...others] = await roleAccounts(context, project, role);
   if (!first) return refused("provider_unavailable");
@@ -291,13 +321,7 @@ export async function admitAuto(
       account,
       deadlines: trackerDeadlines,
     });
-  // Admission checks one account under its lock. The session chooses again from the whole list.
-  let result = await submit(first);
-  for (const next of others) {
-    if (result.variant !== "refused" || !RETRY_WITH_NEXT_ACCOUNT.has(result.reason.split(":", 1)[0] ?? "")) break;
-    result = await submit(next);
-  }
-  return result;
+  return submitWith(first, others, submit);
 }
 
 /** Starts a ticket. The receipt is stored with the start, and the relay hands the start to the workflow. */
