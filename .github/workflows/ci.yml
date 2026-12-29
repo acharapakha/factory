@@ -351,7 +351,7 @@ jobs:
           // Some tests start programs relative to their package.
           for (const [cwd, tests] of Object.entries(Object.groupBy(files, file => file.split("/").slice(0, 2).join("/")))) {
             const { status } = spawnSync(process.execPath, [
-              "--test", "--test-timeout=600000", "--test-force-exit", ...tests.map(file => file.slice(cwd.length + 1)),
+              "--test", "--test-timeout=300000", "--test-force-exit", ...tests.map(file => file.slice(cwd.length + 1)),
             ], { cwd, stdio: "inherit" });
             // The tests of the other packages still run.
             if (status !== 0) process.exitCode = 1;
