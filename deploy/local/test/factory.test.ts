@@ -1579,7 +1579,7 @@ test("the local guide explains the problems of project setup", () => {
   const guide = readFileSync(join(repository, "deploy/local/README.md"), "utf8");
   assert.match(guide, /A provider account address appears in this repository.*Take the address out/);
   assert.match(guide, /has invalid profile settings.*project check/);
-  assert.match(guide, /Skipped profile .*Codex could not confirm its settings.*step 1/);
+  assert.match(guide, /Skipped profile .*Codex could not confirm its settings.*The project file/);
 });
 
 // Why: the owner writes this one file, so the example must have every line that a start reads.
@@ -1961,6 +1961,23 @@ test("a Codex-only project can start with a tracker that has no machine requirem
     assert.equal(Object.hasOwn(settings, "FACTORY_CLAUDE_PROGRAM"), false);
     assert.equal(Object.hasOwn(settings, "FACTORY_LINEAR_PLUGIN"), false);
   }
+});
+
+// Why: a first project names no model, and setup runs before any start has written down what Claude offers.
+test("a project that names no model gives setup the installed Claude, whatever its tracker", async (t) => {
+  const { at, root, projectFile, start, read } = recoveryHome(t);
+  projectFile(1, (text) =>
+    text
+      .replace(/^(provider|profileId|model|effort): .*\n/gm, "")
+      .replace("connector: connector-linear", "connector: connector-tickets-folder")
+      .replace(/linear:agent:[^\s,}]+/, "folder:TASK"),
+  );
+  await start("up");
+  assert.equal(read("setup-programs").FACTORY_CLAUDE_PROGRAM, join(root, "bin/claude"));
+  const latest = { main: { provider: "codex", model: "gpt-6", effort: "high", modelClass: "coding" } };
+  writeFileSync(join(at.home, "models.json"), JSON.stringify({ latest, kept: {} }), { mode: 0o600 });
+  await start("up");
+  assert.equal(read("setup-programs").FACTORY_CLAUDE_PROGRAM, join(root, "bin/claude"));
 });
 
 test("a Codex-only project using Linear still needs Claude and its plugin", (t) => {

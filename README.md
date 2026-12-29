@@ -61,7 +61,7 @@ The defaults need no setup. Once it is up: Temporal UI at <http://localhost:8080
 
 ## Start the factory
 
-`pnpm factory:up` starts everything on this machine and stops it on Ctrl-C. It first says everything that is missing. [The page for the first start](deploy/local/README.md) has the two steps, what each prints and what to do for each message.
+`pnpm factory:up` starts everything on this machine and stops it on Ctrl-C. It first says everything that is missing. [The page for the first start](deploy/local/README.md) has the steps, what each prints and what to do for each message.
 
 Skills and the tools they call live in [acharapakha/skills](https://github.com/acharapakha/skills).
 
