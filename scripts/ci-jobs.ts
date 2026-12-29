@@ -3,6 +3,7 @@
 //   node scripts/ci-jobs.ts gate <event> <file>     reads the results of all jobs (`toJSON(needs)`), and prints PASSED
 //                                                   only when they are right
 //   node scripts/ci-jobs.ts readers <event> <file>  prints the cross-package tests as JSON
+//   node scripts/ci-jobs.ts early <event> <file>    prints whether the long jobs run before the merge queue, too
 // Only pull_request, draft and merge_group need the changed paths, each ended by NUL. BASE names the commit they are
 // compared with.
 // A proven push needs the release packages. Other pushes and dispatches run everything.
@@ -591,6 +592,11 @@ const globalChange = (path: string) =>
   (/(^|\/)(package|tsconfig[\w.-]*)\.json$/.test(path) && !exported(path)) ||
   !/^(?:apps\/|packages\/|docs\/|deploy\/local\/|images\/|scripts\/|[^/]+\.md$|\.github\/dependabot\.yml$)/.test(path);
 
+/** What breaks most and is slow to find in a queue: CI, the database, the launcher, the runner and the approvals. */
+const RISKY =
+  /^(\.github|scripts|images|deploy\/local|apps\/(migrate|runner)|packages\/(platform-db|testkit|domain\/policy|features\/(human-desk|broker|ship)))\/|^apps\/api\/src\/bindings\/approvals\.ts$/;
+export const early = (changed: readonly string[]) => changed.some((path) => RISKY.test(path) && !path.endsWith(".md"));
+
 /** Packages whose full scripts discover must request. */
 function packagesOf(event: string, changed: readonly string[]): string[] {
   const all = !scoped(event) || changed.some(globalChange);
@@ -742,10 +748,11 @@ if (process.argv[1] === import.meta.filename) {
   const [command, event = "", list = ""] = process.argv.slice(2);
   if (command === "select") console.log(JSON.stringify(select(event, changedFiles(event, list))));
   else if (command === "readers") console.log(JSON.stringify(readers(event, changedFiles(event, list))));
+  else if (command === "early") console.log(early(changedFiles(event, list)));
   else if (command === "gate") {
     const found = problems(JSON.parse(readFileSync(0, "utf8")), event, changedFiles(event, list));
     for (const problem of found) console.error(problem);
     if (found.length > 0) process.exitCode = 1;
     else console.log("PASSED");
-  } else throw new Error("Expected select, readers or gate");
+  } else throw new Error("Expected select, readers, early or gate");
 }
