@@ -120,7 +120,10 @@ export async function endDeliveryWait(
   });
 }
 
-/** Claims follow queue order. Pools govern parallel agent runs, but deliveries are exclusive, except for a repair. */
+/**
+ * Claims follow queue order. Pools govern parallel agent runs, but a delivery is exclusive until the host has queued its
+ * merge. A repair waits for no other.
+ */
 export async function takeStageTurn(
   ctx: ProjectContext,
   { itemId, traversalId, claimId }: { itemId: string; traversalId: string; claimId: string },
