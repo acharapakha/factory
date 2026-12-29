@@ -119,7 +119,7 @@ export function github(folder: string) {
         return json({ total_count: 1, check_runs: [{ ...result, id: 6, name: "test", url: `${root}/check-runs/6` }] });
       return json({ sha: commit, state: "pending", total_count: 0, statuses: [], repository });
     }
-    if (path === "/branches/main") return json({ name: "main", protection: { enabled: false } });
+    if (path === "/branches/main") return json({ name: "main", protected: false, protection: { enabled: false } });
     // Rules of a private repository are not part of the free plan.
     if (path === "/rules/branches/main") return json({}, 403);
     if (path === "/pulls" && request.method === "POST") {

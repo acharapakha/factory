@@ -143,7 +143,7 @@ test("one look at a waiting merge reads the checks of the approved commit", asyn
   assert.equal((await f.send("merge"))[0], "proposed");
   const start = f.gets.length;
   assert.equal((await f.send("merge"))[0], "proposed");
-  assert.equal(f.gets.length - start, 12);
+  assert.equal(f.gets.length - start, 4);
   const commit = `/repos/org/repo/commits/${f.headRevision}`;
   assert.deepEqual(
     f.gets.slice(start).filter((path) => path.startsWith(commit)),
