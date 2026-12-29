@@ -23,9 +23,14 @@ Reads a project's tickets from a folder, for a user without a tracker. The user 
 ## Interface
 
 - `ticketsFolderWorkSource({ folder, name, report })` gives the part of `WorkSource` and `QueueReader` that reading tickets needs: `instanceId`, `health`, `listQueue`, `getIssue` and `getIssueFacts`.
-  - `folder` is an absolute path without `..`. The connection is `folder:<name>` and its only team is `<name>`.
+  - `folder` is an absolute path without `..`.
+    `name` has at most 16 letters and digits and begins with a letter.
+    The connection is `folder:<name>` and its only team is `<name>`.
   - `report` gets one sentence for each file that `listQueue` can't read as a ticket, and one if the folder has more ready tickets than a queue holds. The queue and its backlog count then say that they are not complete. They say so too when a ticket file was added, removed or written while they were read.
-- Each file whose name is a number is a ticket: `12.md` is `<name>-12`. The number has at most nine digits and no zero in front. Every other `*.md` file is reported; hidden files and other files are ignored. Subfolders are not read.
+- Each file whose name is a number is a ticket: `12.md` is `<NAME>-12`, with `<name>` in capitals.
+  The number has at most nine digits and no zero in front.
+  Every other `*.md` file is reported; hidden files and other files are ignored.
+  Subfolders are not read.
 - The first heading is the title and the rest is the description.
 - A file may start with a head between two `---` lines, with these fields only:
   - `state`: `backlog`, `ready` (default) or `done`.
