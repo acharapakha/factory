@@ -12,6 +12,7 @@ imports:
   - connector-runtime-codex
   - connector-secrets-file
   - connector-stepup-local
+  - connector-tickets-folder
   - connector-workspace-clone
   - contracts
   - feature-broker
@@ -220,9 +221,11 @@ node apps/api/src/main.ts project setup project.yaml
 
 In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostname>:<account>` and the `externalRepoId` `<owner>:<name>`. The installed `gh` supplies the login. Only the remote Git calls and one read of the target branch's rules receive it. The command's answer says in one sentence that the factory merges an approved change itself, directly into the target branch, and which reviews and resolved conversations GitHub requires there. For a branch that requires a merge queue it says instead that the factory can't use one, so those merges will be refused. If GitHub doesn't require checks and an up-to-date branch there, the same line says so. If the rules can't be read, it says that. That never refuses a setup and changes nothing on GitHub.
 
-`src/bindings/trackers.ts` lists the ticket trackers. The `connector` of a project's `work-source` picks one by its name. Setup refuses each name that isn't in the list, also one that nothing uses yet. At its start the API checks only the first `work-source` of each project that it serves by then and whose setup it can read, and names a tracker that isn't in the list. Neither opens another tracker instead. Setup also refuses each code host but `connector-github`.
+`src/bindings/trackers.ts` lists the ticket trackers. The `connector` of a project's `work-source` picks one by its name. Setup refuses each name that isn't in the list, also one that nothing uses yet. At its start the API looks at the first tracker of each project and names one that isn't in the list. Neither opens another tracker instead. Setup also refuses each code host but `connector-github`.
 
 The first entry is Linear (`src/bindings/linear-tracker.ts`). Its `connectorInstanceId` is `linear:agent:<organization ID>:<organization name>`. Before a project opens, its login is asked for the organization and every team. Ordinary setup skips that call for an unchanged active project.
+
+The second is a folder of Markdown files (`src/bindings/folder-tracker.ts`). Its `connectorInstanceId` is `folder:<NAME>`, with a name in capitals because a ticket's key is `<NAME>-12`. `allowedTeamIds` holds the same name. The folder is `tickets/<NAME>` in `FACTORY_DATA_ROOT`, and setup says so if it is missing. The factory never changes a file there. A delivered ticket doesn't start again by itself, but a ticket that waits for it stays blocked until its user sets it to `done`.
 
 Linear status changes are off by default. After checking the team's automations, the owner can add its ID to `trackerStatusTeamIds` in the project file and restart. This permits To Do, In Progress and Done for that team, including outstanding work. The launcher passes only those permissions as `FACTORY_TRACKER_STATUS`, a JSON array of objects with `projectId`, `connectorInstanceId` and `teamIds`. An empty array switches off updates for every configured project. A recovery-only start omits the setting and leaves outstanding updates alone.
 

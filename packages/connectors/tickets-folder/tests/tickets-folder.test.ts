@@ -98,6 +98,10 @@ test("a file that can't be read as a ticket says why", async (t) => {
     "5.md": ["---\npriority: 1\n---\n# Title\n", "its priority is not urgent, high, medium or low"],
     "6.md": ["---\nblocked_by: shop-1\n---\n# Title\n", "its blocked_by is not a list of ticket numbers"],
     "7.md": [`# Title\n${"x".repeat(65_536)}`, "it is larger than 64 KiB"],
+    "9.md": [
+      `---\nblocked_by: [${Array.from({ length: 101 }, (_, n) => n + 10)}]\n---\n# Title\n`,
+      "its blocked_by names more than 100 tickets",
+    ],
     "notes.md": ["# Title\n", "its name is not a ticket number"],
   };
   const files = Object.fromEntries(Object.entries(broken).map(([file, [text]]) => [file, text]));
@@ -128,6 +132,15 @@ test("a queue is not complete when a ticket is added or rewritten while it is re
     assert.deepEqual([queue.complete, queue.backlog.complete], [false, false], changed);
     assert.equal(value(await source.listQueue()).complete, true, changed);
   }
+});
+
+// Why: the published answer about a queue holds 500 tickets. One more would make all of it invalid.
+test("a folder with more ready tickets than a queue holds gives a cut queue and says so", async (t) => {
+  const files = Array.from({ length: 501 }, (_, n) => [`${n + 1}.md`, "# Title\n"]);
+  const { source, said } = await open(t, Object.fromEntries(files));
+  const { tickets, complete } = value(await source.listQueue());
+  assert.deepEqual([tickets.length, complete], [500, false]);
+  assert.deepEqual(said, ["The tickets folder has more than 500 ready tickets. Give some the state backlog or done."]);
 });
 
 test("a folder that is gone is unavailable", async (t) => {

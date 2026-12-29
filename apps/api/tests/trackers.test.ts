@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -130,5 +130,36 @@ test("a project file may name each connector of the list, and another name is re
     "The factory has no ticket tracker with the name connector-other.",
     "The factory has no code host with the name connector-other.",
     [],
+  ]);
+});
+
+test("a folder of tickets needs a name in capitals, its name as team, and the folder itself", (t) => {
+  const data = mkdtempSync(join(tmpdir(), "trackers-"));
+  t.after(() => rmSync(data, { recursive: true }));
+  mkdirSync(join(data, "tickets/NOTES"), { recursive: true });
+  const [names, ...said] = answers(
+    `
+    import { trackerNamed, trackers } from "./src/bindings/trackers.ts";
+    const entry = trackerNamed(trackers({ FACTORY_DATA_ROOT: process.argv[1] }), "connector-tickets-folder");
+    const open = entry.connect();
+    const ask = async (name, team) => {
+      const reader = open({ connectorInstanceId: "folder:" + name, allowedTeamIds: [team] });
+      if (!reader) return entry.advice();
+      const health = await reader.health();
+      return health.status === "ok" ? "ok" : entry.advice(health.reason);
+    };
+    const names = ["folder:NOTES", "folder:notes", "folder:../X", "linear:agent:a:b"];
+    console.log(JSON.stringify([
+      names.filter((id) => entry.refuseId(id) === undefined),
+      await ask("NOTES", "NOTES"), await ask("NOTES", "OTHER"), await ask("GONE", "GONE"),
+    ]));
+  `,
+    data,
+  );
+  assert.deepEqual(names, ["folder:NOTES"]);
+  assert.deepEqual(said, [
+    "ok",
+    "Put the name of the tickets folder into allowedTeamIds, such as [NOTES] for folder:NOTES.",
+    `Make the folder ${join(data, "tickets/GONE")} for the tickets. It can't be a link.`,
   ]);
 });

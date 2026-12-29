@@ -24,7 +24,7 @@ Reads a project's tickets from a folder, for a user without a tracker. The user 
 
 - `ticketsFolderWorkSource({ folder, name, report })` gives the part of `WorkSource` and `QueueReader` that reading tickets needs: `instanceId`, `health`, `listQueue`, `getIssue` and `getIssueFacts`.
   - `folder` is an absolute path without `..`. The connection is `folder:<name>` and its only team is `<name>`.
-  - `report` gets one sentence for each file that `listQueue` can't read as a ticket. The queue and its backlog count then say that they are not complete. They say so too when a ticket file was added, removed or written while they were read.
+  - `report` gets one sentence for each file that `listQueue` can't read as a ticket, and one if the folder has more ready tickets than a queue holds. The queue and its backlog count then say that they are not complete. They say so too when a ticket file was added, removed or written while they were read.
 - Each file whose name is a number is a ticket: `12.md` is `<name>-12`. The number has at most nine digits and no zero in front. Every other `*.md` file is reported; hidden files and other files are ignored. Subfolders are not read.
 - The first heading is the title and the rest is the description.
 - A file may start with a head between two `---` lines, with these fields only:
@@ -37,7 +37,7 @@ Reads a project's tickets from a folder, for a user without a tracker. The user 
 
 ## Limit
 
-Symbolic links and files with a second name (hard links) are refused, also when they stay inside the folder. A file over 64 KiB is refused.
+Symbolic links and files with a second name (hard links) are refused, also when they stay inside the folder. A file over 64 KiB is refused, and so is one with more than 100 tickets in `blocked_by`. A queue holds at most 500 ready tickets. With more it says that it is not complete.
 
 A `folder` that is itself a symbolic link is refused. Links above it are followed. A process that can change these folders can swap one between two steps of a call: Node has no calls that work relative to an open folder, so the connector does not claim to stop it.
 
