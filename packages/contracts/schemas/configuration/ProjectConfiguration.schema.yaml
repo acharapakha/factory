@@ -31,7 +31,7 @@ properties:
       required: [port, connector, slot, requiredCapabilities, connectorInstanceId, enrollmentGeneration, configDigest]
       properties:
         port: { type: string, enum: [code-host, work-source, secret-store] }
-        connector: { type: string, enum: [connector-github, connector-linear, connector-secrets-file] }
+        connector: { type: string, pattern: "^connector-[a-z0-9-]+$", maxLength: 128 }
         slot: { $ref: "urn:factory:common:Id:1" }
         requiredCapabilities:
           type: array

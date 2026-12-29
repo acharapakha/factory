@@ -13,6 +13,7 @@ import {
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { isOwner, isProjectActive, readProjectSetup } from "@acharapakha/factory-platform-db";
 import { databaseLogin, openDatabase } from "./database.ts";
+import { linearAgentSettings } from "./linear-tracker.ts";
 import { type Env, ownerLogin, SetupProblem } from "./project-operator.ts";
 import {
   isChange,
@@ -25,7 +26,6 @@ import {
   requestPaths,
   stateLimit,
 } from "./project-requests.ts";
-import { linearAgentSettings } from "./project-source.ts";
 
 type Lookup = ({ ok: true } & ProjectRequestFound) | ({ ok: false } & Pick<ProjectRequestProblem, "code" | "matches">);
 

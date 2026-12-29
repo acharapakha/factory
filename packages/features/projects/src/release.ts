@@ -274,7 +274,7 @@ export function githubRepository({ codeHostInstanceId, externalRepoId }: Reposit
 }
 
 /**
- * What only one project may work on: its repositories, and its teams within one Linear organization. Spelled as they
+ * What only one project may work on: its repositories, and its teams within one tracker. Spelled as they
  * were found, not as somebody typed them. A part is undefined if the configuration names something else.
  */
 export function claimsOf({
@@ -288,11 +288,13 @@ export function claimsOf({
     const remote = githubRepository(entry);
     return remote ? [`${remote.hostname}/${remote.repo.owner}/${remote.repo.name}`.toLowerCase()] : [];
   });
-  // Setup uses the first work-source binding. Its organization ID also survives a change of Linear address.
+  // Setup uses the first work-source binding. A Linear organization's ID also survives a change of address.
   const tracker = configuration.connectors.find(({ port }) => port === "work-source");
-  const organization =
-    tracker && /^linear:agent:([A-Za-z0-9_-]{1,64}):[A-Za-z0-9_-]{1,64}$/.exec(tracker.connectorInstanceId)?.[1];
-  const teams = organization ? allowedTeamIds.map((team) => JSON.stringify([organization, team])) : undefined;
+  const scope =
+    tracker?.connector === "connector-linear"
+      ? /^linear:agent:([A-Za-z0-9_-]{1,64}):[A-Za-z0-9_-]{1,64}$/.exec(tracker.connectorInstanceId)?.[1]
+      : tracker?.connectorInstanceId;
+  const teams = scope ? allowedTeamIds.map((team) => JSON.stringify([scope, team])) : undefined;
   return {
     repositories: repositories.length === configuration.repos.length ? repositories : undefined,
     teams: tracker ? teams : [],

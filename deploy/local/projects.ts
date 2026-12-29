@@ -60,7 +60,7 @@ export class ProjectConflict extends Error {
     const descriptions = {
       name: "same project name",
       repository: "configuration.repos names the same repository",
-      team: "allowedTeamIds overlap in one Linear organization",
+      team: "allowedTeamIds overlap in one tracker",
       projectId: "projectId",
       profileId: "profileId has different provider, model, effort or modelClass",
     };
@@ -131,7 +131,8 @@ export function readProjects(
     ids.set(project.projectId, file);
     const { repositories, teams } = claimsOf(project);
     if (!repositories) throw new Error(`${file}: configuration.repos must name GitHub repositories.`);
-    if (!teams) throw new Error(`${file}: configuration.connectors must name a Linear organization.`);
+    if (!teams)
+      throw new Error(`${file}: configuration.connectors has a work-source with an invalid connectorInstanceId.`);
 
     let allowedHosts = launch.allowedHosts ?? [];
     if (file === legacy && launch.allowedHosts === undefined) {
