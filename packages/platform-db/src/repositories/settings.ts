@@ -106,13 +106,14 @@ export async function machinePointer(tx: Tx, machineId: string) {
   return (await tx.query(sql.machinePointer, machineKey(machineId)))[0];
 }
 
-/** Write a validated layer change in the caller's transaction. */
+/** Write a validated layer change in the caller's transaction. Only `setupDenials` may leave the project's denials. */
 export async function recordSettingsLayerWithin(
   tx: Tx,
   project: string,
   change: LayerChange,
   writer: C.ActorRef,
   operation?: "allow_questions" | "add_protected_path",
+  setupDenials: readonly string[] = [],
 ) {
   checkLayer(change.layer, change.values);
   await lockSettings(tx, project, change.layer === "machine" ? change.subjectId : undefined);
@@ -129,7 +130,10 @@ export async function recordSettingsLayerWithin(
         !isDeepStrictEqual(values, { ...previous?.values, [key]: held.filter((entry) => entry !== C.QUESTION_DENY) })
       )
         invalid("Invalid question change");
-    } else if (held.some((entry) => !values[key]?.includes(entry))) invalid("deny_entry_dropped");
+    } else {
+      const free = key === "policy.hard_deny" ? setupDenials : [];
+      if (held.some((entry) => !values[key]?.includes(entry) && !free.includes(entry))) invalid("deny_entry_dropped");
+    }
   }
   const args = [
     revision + 1,
@@ -227,7 +231,9 @@ async function saveSnapshot(
 
 const activity = recordActivityWith((tx, project) => ({
   async recordLayer(change: LayerChange, writer: C.ActorRef, source?: DenySource) {
-    const revision = await recordSettingsLayerWithin(tx, project, change, writer);
+    // Only a setup may take back what an earlier setup added.
+    const denials = source ? await tx.query(sql.setupDenials) : [];
+    const revision = await recordSettingsLayerWithin(tx, project, change, writer, undefined, denials);
     if (source)
       await tx.query(
         sql.recordDenySource,
@@ -267,6 +273,12 @@ export async function recordSettingsLayer(
   );
   if (typeof result !== "number" || !Number.isSafeInteger(result)) throw new Error("Invalid layer revision");
   return result;
+}
+
+/** The skill denials that setups of this project added and that no project file ever named. */
+export async function readSetupDenials(ctx: ProjectContext): Promise<readonly string[]> {
+  if (!repository(ctx).owner) invalid("Invalid setup source");
+  return repository(ctx).run((tx) => tx.query(sql.setupDenials));
 }
 
 export async function noteSetupFile(ctx: ProjectContext, revision: number, file: readonly string[]) {

@@ -39,6 +39,7 @@ import {
   readProjectSetup,
   readRuntimeRelease,
   readSettingsLayer,
+  readSetupDenials,
   recordCapacityPool,
   recordRuntimeRelease,
   recordSettingsLayer,
@@ -52,6 +53,7 @@ import {
   type RuntimeFacts,
   releaseChanges,
   runtimeManifest,
+  type ShippedSkill,
   unservedEntries,
 } from "./release.ts";
 
@@ -113,6 +115,8 @@ export interface SetupInput {
   readonly defaults: Omit<ResolutionInputs, "layers">;
   readonly packs: Packs;
   readonly catalogue: readonly ToolCatalogueEntry[];
+  /** The skills that come with the factory. Setup denies every other one. */
+  readonly skills: readonly ShippedSkill[];
 }
 
 export interface SetupHost {
@@ -229,13 +233,19 @@ function settled<T>(result: { ok: true; value: T } | { ok: false; error: readonl
 
 /**
  * The file is the whole project layer, apart from the lists that protect: an entry an earlier try stored stays, even
- * if the file no longer names it.
+ * if the file no longer names it. `takenBack` are the denials of an earlier setup that no longer hold.
  */
-function projectValues({ settings }: Parsed, stored: Values, unserved: readonly string[] = []) {
+function projectValues(
+  { settings }: Parsed,
+  stored: Values,
+  unserved: readonly string[] = [],
+  takenBack: readonly string[] = [],
+) {
   const patch = { ...settings };
   for (const key of ["policy.hard_deny", "policy.protected_paths"] as const) {
-    const added = key === "policy.hard_deny" ? unserved : [];
-    const entries = new Set([...(stored[key] ?? []), ...(settings[key] ?? []), ...added]);
+    const denials = key === "policy.hard_deny";
+    const kept = (stored[key] ?? []).filter((entry) => !denials || !takenBack.includes(entry));
+    const entries = new Set([...kept, ...(settings[key] ?? []), ...(denials ? unserved : [])]);
     if (entries.size > 0) patch[key] = [...entries].sort();
   }
   return settled(applyLayerPatch("project", {}, patch));
@@ -271,7 +281,7 @@ async function loosenedSetting({ project, owner, defaults }: SetupInput, { repos
 
 /** Reads the layers and works out their next values. Nothing is written, so everything that can refuse does it here. */
 async function planSettings(
-  { project, owner, machineId, defaults, packs }: SetupInput,
+  { project, owner, machineId, defaults, packs, skills }: SetupInput,
   profile: SettingsPatchFor<"user">,
   ctx: ProjectContext,
   instance: ProjectContext,
@@ -280,7 +290,9 @@ async function planSettings(
   const user = await readSettingsLayer(instance, { layer: "user", subjectId: owner.actorId });
   const stored = await readSettingsLayer(ctx, { layer: "project", subjectId: ctx.projectId });
   const userValues = settled(applyLayerPatch("user", user?.values ?? {}, profile));
-  const values = projectValues(project, stored?.values ?? {});
+  const shipped = new Set(skills.map(({ name }) => `skill:${name}`));
+  const takenBack = (await readSetupDenials(ctx)).filter((entry) => shipped.has(entry));
+  const values = projectValues(project, stored?.values ?? {}, [], takenBack);
   const machineValues = machine?.values ?? {};
   if (
     !validateSettingsPatchForMachine(machineValues) ||
@@ -294,7 +306,7 @@ async function planSettings(
     project: { revision: 1, values },
   };
   const effective = settled(resolve({ ...defaults, layers })).values;
-  const next = projectValues(project, stored?.values ?? {}, unservedEntries(packs, effective));
+  const next = projectValues(project, stored?.values ?? {}, unservedEntries(packs, skills, effective), takenBack);
   const file = [...(project.settings["policy.hard_deny"] ?? [])].sort();
   const added = next["policy.hard_deny"]?.filter((entry) => !values["policy.hard_deny"]?.includes(entry)) ?? [];
   return { machine, user, userValues, stored, next, source: { file, added } };
@@ -440,6 +452,7 @@ async function planRelease(input: SetupInput, host: SetupHost, ctx?: ProjectCont
     { profileId, storedProfiles, helpers: input.helpers },
     facts,
     input.catalogue,
+    input.skills,
     needed?.manifest,
   );
   if (ctx && (await readRuntimeRelease(ctx, manifest.manifestId))?.revoked) throw new Error("runtime_revoked");
