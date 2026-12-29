@@ -139,10 +139,10 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
     "text",
   ],
   ["Checks now: ….", "Checks now: failed.", "box"],
-  ["The factory ran none of the ticket's commands on this commit.", "", "box"],
-  ["The factory ran the ticket's own commands on this commit, in the agent's sandbox:", "", "box"],
+  ["The factory ran no sandbox checks on this commit.", "", "box"],
+  ["The factory ran sandbox checks on this commit, in the agent's sandbox:", "", "box"],
   [
-    "The factory ran the ticket's own commands before the join, on the agent's commit in its sandbox, and not again on this one:",
+    "The factory ran sandbox checks before the join, on the agent's commit in its sandbox, and not again on this one:",
     "",
     "box",
   ],

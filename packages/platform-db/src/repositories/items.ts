@@ -420,6 +420,7 @@ const OUTLINE_REASONS = new Set([
   "bug_shipping_unavailable",
   "cancelled_after_merge",
   "cancelled_with_ship_operation_in_progress",
+  "change_checks_failed",
   "ci_check_missing",
   "ci_failed",
   "ci_never_started",

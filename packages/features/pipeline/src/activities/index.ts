@@ -27,14 +27,14 @@ import {
   takeStageTurn,
 } from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
-import { stageChange } from "./change.ts";
+import { assessChangeCheck, failedChangeCheck, stageChange } from "./change.ts";
 import { advanceDelegation } from "./delegation.ts";
 
 export { isBigChange } from "@acharapakha/factory-domain/work";
 export { readHelperResult } from "./delegation.ts";
 export { readInterruption } from "./interruption.ts";
 export { workflowTiming } from "./timing.ts";
-export { stageChange };
+export { assessChangeCheck, failedChangeCheck, stageChange };
 
 export interface PipelineOptions {
   /** The one project this worker serves. */
@@ -241,7 +241,7 @@ export function pipelineActivities({
 
   async function judge(request: StageRequest): Promise<StageAssessment> {
     const { projectId, itemId, traversalId, stageId, requestId, acceptedRevisionRef } = request;
-    const { work, change } = await readTogether(context, async (read) => {
+    const { work, change, red } = await readTogether(context, async (read) => {
       const work = await read.work(itemId);
       if (work?.traversal?.traversalId !== traversalId || work.traversal.stageId !== stageId)
         return fail("stale_revision", "the item is not in this traversal");
@@ -250,7 +250,12 @@ export function pipelineActivities({
         stageId === "implement" && acceptedRevisionRef === undefined
           ? await stageChange(read, itemId, traversalId, work.runs, type)
           : undefined;
-      return { work, change };
+      const candidates = change ? [change.run] : [...new Map(work.runs.map((run) => [run.assignmentId, run])).values()];
+      const red =
+        acceptedRevisionRef === undefined && writes(work.item?.workType, stageId)
+          ? await assessChangeCheck(read, itemId, requestId, candidates)
+          : undefined;
+      return { work, change, red };
     });
     const evidence = {
       projectId,
@@ -369,6 +374,7 @@ export function pipelineActivities({
       return (await isAccepted?.({ ...request, acceptedRevisionRef }))
         ? { variant: "passed", evidence: { ...evidence, acceptedRevisionRef } }
         : { variant: "escalated", findingId: requestId };
+    if (red) return red;
     if (change) return { variant: "passed", evidence };
     // Only the run that began last counts: what an earlier one stored is not the result the workflow accepted.
     const last = [...new Map(work.runs.map((run) => [run.assignmentId, run])).values()];

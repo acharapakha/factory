@@ -103,6 +103,9 @@ The queue was measured on 2026-12-23 with Claude Code 2.1.357. 26 tickets and th
 
 A write takes three processes, about 20 s. Its text is also written out by the model, so a long text costs that many more output tokens. A process stops at 60 s, 4 MB of output or $0.25.
 
+- A plan describes what is wrong today and what is true afterwards.
+  The reader accepts old plans with file lists or check commands and omits those fields when it describes tickets.
+
 ## State
 
 The queue holds a local deadline without storage or after a failed save. Writes to the same target wait for each other. Running processes are held until they end. If the host is killed, the watcher ends the agent's group. The call's temporary folder may remain.

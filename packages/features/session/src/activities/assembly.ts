@@ -42,6 +42,7 @@ import {
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { ApplicationFailure } from "@temporalio/activity";
 import { isPlanTitle, PLAN_RULES } from "./plan-rules.ts";
+import { previousCheckFailure } from "./previous-check.ts";
 import { RETRO_RULES } from "./retro-rules.ts";
 
 interface OwnScope {
@@ -640,8 +641,14 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
             ? reviewRules(role, reviewed)
             : rulesFor(itemId, role, workType, workspace, canAsk, launchDelegation, secondWriter && stageId),
   };
-  if (stage.round?.traversalId === traversalId)
-    content.rules = `Previous round ended with ${stage.round.reason}.\n${content.rules}`;
+  if (stage.round?.traversalId === traversalId) {
+    const { reason, headRevision } = stage.round;
+    content.rules = `Previous round ended with ${reason}.\n${content.rules}`;
+    if (headRevision && workspace && !reviews) {
+      const note = await stored(readTogether(context, (read) => previousCheckFailure(read, itemId, headRevision)));
+      if (note) content.rules += `\n${note}`;
+    }
+  }
   const text = await ownText(host, request, {
     roleId: role.roleId,
     stageId,

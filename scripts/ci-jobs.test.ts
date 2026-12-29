@@ -107,11 +107,13 @@ describe("ci jobs", () => {
     expect(unitJob).toContain("TURBO_SCM_BASE: HEAD^1");
     expect(unitJob).toContain("TURBO_SCM_HEAD: HEAD");
     expect(unitJob).toContain("fetch-depth: 2");
-    expect(rootScripts.scripts["test:changed"]).toMatch(/turbo run test .*--affected.*--continue=always/);
+    expect(rootScripts.scripts["test:changed"]).toBe(
+      `bun test --tsconfig-override=$PWD/tsconfig.tests.json --changed=\${BASE:-origin/main} --parallel --path-ignore-patterns='**/jaeger.test.mjs' ./apps ./packages ./scripts ./deploy/local/test`,
+    );
     expect(rootScripts.scripts.test).toMatch(/turbo run test .*--continue=always/);
-    for (const script of [rootScripts.scripts.test, rootScripts.scripts["test:changed"]]) {
-      expect(script).toContain('&& turbo_status=0 || turbo_status=$?; pnpm run test:scripts && exit "$turbo_status"');
-    }
+    expect(rootScripts.scripts.test).toContain(
+      '&& turbo_status=0 || turbo_status=$?; pnpm run test:scripts && exit "$turbo_status"',
+    );
     expect(rootScripts.scripts.test).not.toContain("--affected");
   });
 

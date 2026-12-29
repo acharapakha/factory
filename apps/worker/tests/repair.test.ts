@@ -3,7 +3,6 @@ import { type Labels, type MainVerificationRequest, validateItemId } from "@acha
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { startRepair } from "@acharapakha/factory-features/intake/activities";
 import { readTicket } from "@acharapakha/factory-features/intake/api";
-import { namedCommands } from "@acharapakha/factory-features/session/activities";
 import { withheld } from "@acharapakha/factory-platform-db";
 import { repairObjectiveLabels } from "@acharapakha/factory-platform-db/live-run";
 import { repairFailure } from "../src/bindings/check-log.ts";
@@ -166,7 +165,6 @@ describe("repair", () => {
       return objective;
     }
     const checkSource = digest(["check", target]);
-    expect(namedCommands(text)).toStrictEqual(["pnpm test"]);
     for (const [first, second] of [
       ["public", true],
       ["private", false],
@@ -191,7 +189,6 @@ describe("repair", () => {
       });
       expect(withheld({ checks: [] }, objective.labels)).toBe(false);
       expect(objective.labels).toStrictEqual(repairObjectiveLabels(labels, target));
-      expect(namedCommands(objective.text)).toStrictEqual(namedCommands(text));
       expect(objective.text).not.toMatch(/@writer|@reader|https:/);
       expect(JSON.parse(objective.text.split("\n")[1] ?? "")).toStrictEqual({
         ...fields,

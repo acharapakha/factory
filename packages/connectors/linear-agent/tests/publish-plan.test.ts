@@ -53,7 +53,9 @@ const PROJECT_B = "9a000000-0000-4000-8000-00000000000b";
 
 const AMBIGUOUS = { kind: "ambiguous_uncertain", operation: "createIssue", reason: "other text" } as const;
 const shown = (fake: FakeLinear, key: string) => {
-  const issue = [...fake.issues.values()].find(({ description }) => description.includes(`src/${key}.ts`));
+  const issue = [...fake.issues.values()].find(
+    ({ description }) => description.includes("factory:key=") && description.includes(`.${key} -->`),
+  );
   if (!(issue !== undefined)) expect.unreachable(`no ticket for ${key}`);
   return issue;
 };
