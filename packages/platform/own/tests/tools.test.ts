@@ -74,6 +74,16 @@ test("a skill with more than 64 files leaves accepted tool text available", asyn
   assert.match((await readOwnToolText(root)) ?? "", /"name":"wiki"/);
 });
 
+// Why: sessions start side by side, and each once made and removed the Git folder under the other's lock.
+test("sessions that start together in an own folder with only skills don't refuse each other", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "own-skills-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "skills", "notes"), { recursive: true });
+  await writeFile(join(root, "skills", "notes", "SKILL.md"), "Take notes.");
+  for (const text of await Promise.all(Array.from({ length: 8 }, () => readOwnToolText(root)))) assert.ok(!text);
+  assert.equal(existsSync(join(root, ".git")), false);
+});
+
 test("reading accepted tool text refuses a link inside tools", async (t) => {
   const { root, accept } = await tool(t, ["wiki"]);
   assert.ok(await accept());

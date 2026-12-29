@@ -353,8 +353,9 @@ async function withRepoLock<T>(
   const gitStat = await lstatOrUndefined(gitDir);
   if (gitStat?.isSymbolicLink()) throw new Error("Symbolic links are not allowed in the own folder.");
   if (gitStat && !gitStat.isDirectory()) throw new Error("The own Git folder is damaged.");
-  if (!gitStat && !createRoot && (await readdir(root)).length === 0) {
-    return undefined;
+  if (!gitStat && !createRoot) {
+    const found = scope ? await inspectWorktree(root, scope) : (await readdir(root)).length;
+    if (found === 0) return undefined;
   }
 
   const hadGit = Boolean(gitStat);
