@@ -33,10 +33,12 @@ function programs(...answers: Awaited<ReturnType<ReturnType<typeof imageProgram>
 }
 
 describe("images", () => {
-  afterEach(cleanHomes);
-
-  afterEach(() => {
-    mock.restore();
+  afterEach(async () => {
+    try {
+      await cleanHomes();
+    } finally {
+      mock.restore();
+    }
   });
 
   // Docker can report several repositories for one image. Only the pinned reference counts.

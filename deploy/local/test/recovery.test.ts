@@ -198,10 +198,12 @@ async function confirmation() {
 }
 
 describe("recovery", () => {
-  afterEach(cleanHomes);
-
-  afterEach(() => {
-    mock.restore();
+  afterEach(async () => {
+    try {
+      await cleanHomes();
+    } finally {
+      mock.restore();
+    }
   });
 
   // Why: an ordinary start can change open work. A recovery must wait for Postgres, skip setup and let the

@@ -812,11 +812,16 @@ const harmless = { mark: none, covered: digest(none) };
 const lost = { hits: [{ rule: "stored_data", reason: "Data is lost.", subjects: ["db/1.sql"], subjectCount: 1 }] };
 
 describe("approvals", () => {
-  afterEach(closeLiveProjects);
-
-  afterEach(() => closeFixtures());
-  afterEach(() => {
-    mock.restore();
+  afterEach(async () => {
+    try {
+      await closeLiveProjects();
+    } finally {
+      try {
+        await closeFixtures();
+      } finally {
+        mock.restore();
+      }
+    }
   });
 
   // The owner must read exactly what would happen, and text from outside must never pass for a line of the card.

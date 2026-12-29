@@ -43,10 +43,11 @@ describe("host observer", () => {
   afterEach(async () => {
     const pending = testCleanups.move();
     testCleanups = new AsyncDisposableStack();
-    await pending.disposeAsync();
-  });
-  afterEach(() => {
-    mock.restore();
+    try {
+      await pending.disposeAsync();
+    } finally {
+      mock.restore();
+    }
   });
 
   // A replay must not restart observation. Only the exact tools of this execution may have names.

@@ -338,11 +338,12 @@ describe("runner telemetry", () => {
     try {
       await pending.disposeAsync();
     } finally {
-      closeSessionHostStandIns();
+      try {
+        closeSessionHostStandIns();
+      } finally {
+        jest.useRealTimers();
+      }
     }
-  });
-  afterEach(() => {
-    jest.useRealTimers();
   });
 
   // Even attempts that never get a turn must give back their exact matches. Replay must not start another span.

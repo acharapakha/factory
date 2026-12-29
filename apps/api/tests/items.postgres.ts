@@ -1,5 +1,5 @@
 // Items over HTTP on PostgreSQL. Run by packages/platform-db/tests/postgres.sh.
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, writeFileSync } from "node:fs";
@@ -599,83 +599,76 @@ describe("items", () => {
 
   afterEach(() => closeFixtures());
   // Why: a drain must account for starts beyond the first page, even while the relay still has them all.
-  describe("", () => {
-    let subject: Awaited<ReturnType<typeof setup>>;
-    beforeEach(async () => {
-      subject = await setup({ scan: true });
-    });
-
-    it("only the owner can drain and reopen admission, and a replay cannot close it again", async () => {
-      const { projectId, owner, member, unverified, stranger, start, asOwner } = subject;
-      const change = (client: typeof owner, id: string, draining: boolean, expectedRevision?: string) => {
-        if (!validateCommandId(id)) expect.unreachable();
-        return client.drainAdmission({
-          commandId: id,
-          schemaId: "urn:factory:intake:DrainAdmission:1",
-          payload: { draining },
-          ...(expectedRevision !== undefined && { expectedRevision }),
-        });
-      };
-      await expect(stranger.getAdmission()).rejects.toMatchObject(problem("access_denied"));
-      await expect(change(member, "close", true)).rejects.toMatchObject(problem("access_denied"));
-      await expect(change(unverified, "close", true)).rejects.toMatchObject(problem("access_denied"));
-      await expect(change(owner, "protected-command", true)).rejects.toMatchObject(problem("quarantined"));
-      await expect(change(owner, "close", true, "0")).rejects.toMatchObject(problem("invalid_request"));
-
-      await asOwner(
-        "insert into public.admission_policy (project_id,mode,max_open,revision,draining) values ($1,'manual',30,1,false)",
-        [projectId],
-      );
-      const ids: string[] = [];
-      for (let i = 0; i < 30; i++) {
-        const item = (await start(`start-${i}`, `EX-${100 + i}`)).resultingRef;
-        if (!(item?.kind === "item")) expect.unreachable();
-        ids.push(item.id);
-      }
-      const receipt = await change(owner, "close", true);
-      if (receipt.resultingRef?.revision !== "2") expect.unreachable();
-      expect(await owner.getCommand("close")).toStrictEqual(receipt);
-      await expect(change(owner, "close", false)).rejects.toMatchObject(problem("IDEMPOTENCY_CONFLICT"));
-      const admission = await member.getAdmission();
-      expect<readonly string[]>(admission.activeItemIds.toSorted()).toStrictEqual(ids.toSorted());
-      const policy = { projectId, mode: "manual", maxOpen: 30, activeItemIds: admission.activeItemIds };
-      expect<unknown>(admission).toStrictEqual({ ...policy, draining: true, revision: 2 });
-      expect((await start("later")).decline?.recovery).toStrictEqual({
-        variant: "ref",
-        recoveryRef: "admission_draining",
+  it("only the owner can drain and reopen admission, and a replay cannot close it again", async () => {
+    const { projectId, owner, member, unverified, stranger, start, asOwner } = await setup({ scan: true });
+    const change = (client: typeof owner, id: string, draining: boolean, expectedRevision?: string) => {
+      if (!validateCommandId(id)) expect.unreachable();
+      return client.drainAdmission({
+        commandId: id,
+        schemaId: "urn:factory:intake:DrainAdmission:1",
+        payload: { draining },
+        ...(expectedRevision !== undefined && { expectedRevision }),
       });
-      await expect(change(member, "abort", false)).rejects.toMatchObject(problem("access_denied"));
-      await change(owner, "abort", false);
-      expect(await change(owner, "close", true)).toStrictEqual(receipt);
-      expect<unknown>(await owner.getAdmission()).toStrictEqual({ ...policy, draining: false, revision: 3 });
-    });
+    };
+    await expect(stranger.getAdmission()).rejects.toMatchObject(problem("access_denied"));
+    await expect(change(member, "close", true)).rejects.toMatchObject(problem("access_denied"));
+    await expect(change(unverified, "close", true)).rejects.toMatchObject(problem("access_denied"));
+    await expect(change(owner, "protected-command", true)).rejects.toMatchObject(problem("quarantined"));
+    await expect(change(owner, "close", true, "0")).rejects.toMatchObject(problem("invalid_request"));
 
-    // Why: this command lets the factory start tickets without the owner, so nobody else may give it.
-    it("only the owner switches automatic starts on, sets how many may be open and switches them off", async () => {
-      const { projectId, owner, member, unverified, client } = subject;
-      const set = (who: typeof owner, id: string, mode: "manual" | "auto", maxOpen: number) => {
-        if (!validateCommandId(id)) expect.unreachable();
-        return who.setAdmission({
-          commandId: id,
-          schemaId: "urn:factory:intake:SetAdmission:1",
-          payload: { mode, maxOpen },
-        });
-      };
-      for (const other of [member, unverified, client("chat")])
-        await expect(set(other, "on", "auto", 3)).rejects.toMatchObject(problem("access_denied"));
-      // This login is withdrawn while its request is under way.
-      await expect(set(client("leaving"), "on", "auto", 3)).rejects.toMatchObject(problem("unauthenticated"));
-      const policy = { projectId, draining: false, activeItemIds: [] };
-      expect(await owner.getAdmission()).toStrictEqual({ ...policy, mode: "manual", maxOpen: 1, revision: 0 });
-
-      const receipt = await set(owner, "on", "auto", 3);
-      if (receipt.disposition !== "applied") expect.unreachable();
-      expect(await member.getAdmission()).toStrictEqual({ ...policy, mode: "auto", maxOpen: 3, revision: 1 });
-      await set(owner, "off", "manual", 3);
-      // A repeat gives the first receipt and doesn't switch it on again.
-      expect(await set(owner, "on", "auto", 3)).toStrictEqual(receipt);
-      expect(await owner.getAdmission()).toStrictEqual({ ...policy, mode: "manual", maxOpen: 3, revision: 2 });
+    await asOwner(
+      "insert into public.admission_policy (project_id,mode,max_open,revision,draining) values ($1,'manual',30,1,false)",
+      [projectId],
+    );
+    const ids: string[] = [];
+    for (let i = 0; i < 30; i++) {
+      const item = (await start(`start-${i}`, `EX-${100 + i}`)).resultingRef;
+      if (!(item?.kind === "item")) expect.unreachable();
+      ids.push(item.id);
+    }
+    const receipt = await change(owner, "close", true);
+    if (receipt.resultingRef?.revision !== "2") expect.unreachable();
+    expect(await owner.getCommand("close")).toStrictEqual(receipt);
+    await expect(change(owner, "close", false)).rejects.toMatchObject(problem("IDEMPOTENCY_CONFLICT"));
+    const admission = await member.getAdmission();
+    expect<readonly string[]>(admission.activeItemIds.toSorted()).toStrictEqual(ids.toSorted());
+    const policy = { projectId, mode: "manual", maxOpen: 30, activeItemIds: admission.activeItemIds };
+    expect<unknown>(admission).toStrictEqual({ ...policy, draining: true, revision: 2 });
+    expect((await start("later")).decline?.recovery).toStrictEqual({
+      variant: "ref",
+      recoveryRef: "admission_draining",
     });
+    await expect(change(member, "abort", false)).rejects.toMatchObject(problem("access_denied"));
+    await change(owner, "abort", false);
+    expect(await change(owner, "close", true)).toStrictEqual(receipt);
+    expect<unknown>(await owner.getAdmission()).toStrictEqual({ ...policy, draining: false, revision: 3 });
+  });
+
+  // Why: this command lets the factory start tickets without the owner, so nobody else may give it.
+  it("only the owner switches automatic starts on, sets how many may be open and switches them off", async () => {
+    const { projectId, owner, member, unverified, client } = await setup({ scan: true });
+    const set = (who: typeof owner, id: string, mode: "manual" | "auto", maxOpen: number) => {
+      if (!validateCommandId(id)) expect.unreachable();
+      return who.setAdmission({
+        commandId: id,
+        schemaId: "urn:factory:intake:SetAdmission:1",
+        payload: { mode, maxOpen },
+      });
+    };
+    for (const other of [member, unverified, client("chat")])
+      await expect(set(other, "on", "auto", 3)).rejects.toMatchObject(problem("access_denied"));
+    // This login is withdrawn while its request is under way.
+    await expect(set(client("leaving"), "on", "auto", 3)).rejects.toMatchObject(problem("unauthenticated"));
+    const policy = { projectId, draining: false, activeItemIds: [] };
+    expect(await owner.getAdmission()).toStrictEqual({ ...policy, mode: "manual", maxOpen: 1, revision: 0 });
+
+    const receipt = await set(owner, "on", "auto", 3);
+    if (receipt.disposition !== "applied") expect.unreachable();
+    expect(await member.getAdmission()).toStrictEqual({ ...policy, mode: "auto", maxOpen: 3, revision: 1 });
+    await set(owner, "off", "manual", 3);
+    // A repeat gives the first receipt and doesn't switch it on again.
+    expect(await set(owner, "on", "auto", 3)).toStrictEqual(receipt);
+    expect(await owner.getAdmission()).toStrictEqual({ ...policy, mode: "manual", maxOpen: 3, revision: 2 });
   });
 
   // Only the assignee may read the stored guide. The terminal must give a way forward while no task exists.
@@ -757,99 +750,85 @@ describe("items", () => {
     expect(await trackerReads()).toBe(1);
   });
 
-  describe("", () => {
-    let subject: Awaited<ReturnType<typeof setup>>;
-    beforeEach(async () => {
-      subject = await setup({ env: { ARCHIVE_ON_READ: "1" } });
+  // Archiving makes even a decline read-only. Both writes must still give the caller an HTTP answer.
+  for (const ticket of ["EX-1", "EX-3"]) {
+    it(`archiving during the tracker read returns unroutable for ${ticket}`, async () => {
+      const { start, owner } = await setup({ env: { ARCHIVE_ON_READ: "1" } });
+      await expect(start("archiving", ticket)).rejects.toMatchObject(problem("unroutable"));
+      await expect(owner.getCommand("archiving")).rejects.toMatchObject(problem("access_denied"));
     });
+  }
 
-    // Archiving makes even a decline read-only. Both writes must still give the caller an HTTP answer.
-    for (const ticket of ["EX-1", "EX-3"]) {
-      it(`archiving during the tracker read returns unroutable for ${ticket}`, async () => {
-        const { start, owner } = subject;
-        await expect(start("archiving", ticket)).rejects.toMatchObject(problem("unroutable"));
-        await expect(owner.getCommand("archiving")).rejects.toMatchObject(problem("access_denied"));
-      });
-    }
+  // Unlike the queue, a preview spends a tracker read and reveals the full text.
+  it("only the owner in person can preview a ticket", async () => {
+    const { owner, member, stranger, unverified, trackerReads } = await setup();
+    for (const client of [member, stranger, unverified])
+      await expect(client.getTicket("EX-1")).rejects.toMatchObject(problem("access_denied"));
+    expect(await trackerReads()).toBe(0);
+    expect((await owner.getTicket("EX-3")).answer).toStrictEqual({ variant: "refusal", reason: "closed_ticket" });
+    expect((await owner.getTicket("EX-4")).answer).toStrictEqual({ variant: "refusal", reason: "timeout" });
   });
 
-  describe("", () => {
-    let subject: Awaited<ReturnType<typeof setup>>;
-    beforeEach(async () => {
-      subject = await setup();
+  it("a preview is refused if its project setup was removed during the tracker read", async () => {
+    const { owner, trackerReads } = await setup();
+    expect((await owner.getTicket("EX-10")).answer).toStrictEqual({
+      variant: "refusal",
+      reason: "project_changed",
     });
+    expect(await trackerReads()).toBe(1);
+  });
 
-    // Unlike the queue, a preview spends a tracker read and reveals the full text.
-    it("only the owner in person can preview a ticket", async () => {
-      const { owner, member, stranger, unverified, trackerReads } = subject;
-      for (const client of [member, stranger, unverified])
-        await expect(client.getTicket("EX-1")).rejects.toMatchObject(problem("access_denied"));
-      expect(await trackerReads()).toBe(0);
-      expect((await owner.getTicket("EX-3")).answer).toStrictEqual({ variant: "refusal", reason: "closed_ticket" });
-      expect((await owner.getTicket("EX-4")).answer).toStrictEqual({ variant: "refusal", reason: "timeout" });
+  // A stale start must leave the project free, and its receipt must survive later edits.
+  it("a ticket that changed after it was shown is not started", async () => {
+    const { owner, start, trackerReads } = await setup();
+    const { answer } = await owner.getTicket("EX-8");
+    if (!(answer.variant === "ticket")) expect.unreachable();
+    const submit = (revision: string) => start("seen", "EX-8", "owner", undefined, revision);
+    const receipt = await submit(answer.revision);
+    if (receipt.disposition !== "declined") expect.unreachable();
+    expect(receipt.decline).toStrictEqual({
+      code: "stale_revision",
+      recovery: { variant: "ref", recoveryRef: "ticket_changed" },
     });
+    expect((await owner.listWork()).items).toStrictEqual([]);
+    const fresh = (await owner.getTicket("EX-8")).answer;
+    if (!(fresh.variant === "ticket" && fresh.description === "Edited")) expect.unreachable();
+    expect(await submit(answer.revision)).toStrictEqual(receipt);
+    await expect(submit(fresh.revision)).rejects.toMatchObject(problem("IDEMPOTENCY_CONFLICT"));
+    expect(await trackerReads()).toBe(3);
+    if ((await start("another")).disposition !== "applied") expect.unreachable();
+  });
 
-    it("a preview is refused if its project setup was removed during the tracker read", async () => {
-      const { owner, trackerReads } = subject;
-      expect((await owner.getTicket("EX-10")).answer).toStrictEqual({
-        variant: "refusal",
-        reason: "project_changed",
-      });
-      expect(await trackerReads()).toBe(1);
-    });
-
-    // A stale start must leave the project free, and its receipt must survive later edits.
-    it("a ticket that changed after it was shown is not started", async () => {
-      const { owner, start, trackerReads } = subject;
-      const { answer } = await owner.getTicket("EX-8");
-      if (!(answer.variant === "ticket")) expect.unreachable();
-      const submit = (revision: string) => start("seen", "EX-8", "owner", undefined, revision);
-      const receipt = await submit(answer.revision);
-      if (receipt.disposition !== "declined") expect.unreachable();
-      expect(receipt.decline).toStrictEqual({
-        code: "stale_revision",
-        recovery: { variant: "ref", recoveryRef: "ticket_changed" },
-      });
-      expect((await owner.listWork()).items).toStrictEqual([]);
-      const fresh = (await owner.getTicket("EX-8")).answer;
-      if (!(fresh.variant === "ticket" && fresh.description === "Edited")) expect.unreachable();
-      expect(await submit(answer.revision)).toStrictEqual(receipt);
-      await expect(submit(fresh.revision)).rejects.toMatchObject(problem("IDEMPOTENCY_CONFLICT"));
-      expect(await trackerReads()).toBe(3);
-      if ((await start("another")).disposition !== "applied") expect.unreachable();
-    });
-
-    // The list title loses the end. Intake must use the full text, also on a retry after a timeout.
-    it("start stores the shown text after a label change and replays without another read", async () => {
-      const { owner, start, trackerReads, context } = subject;
-      const submit = (revision: string) => start("same", "EX-9", "owner", undefined, revision);
-      await expect(submit("no-digest")).rejects.toMatchObject(problem("invalid_request"));
-      expect(await trackerReads()).toBe(0);
-      const { answer } = await owner.getTicket("EX-9");
-      if (!(answer.variant === "ticket")) expect.unreachable();
-      expect(answer.title).toBe("Title".repeat(110));
-      expect(answer.comments).toStrictEqual(["first", "second"]);
-      if (answer.labels.untrusted !== true) expect.unreachable();
-      await expect(submit(answer.revision)).rejects.toMatchObject(problem("POLICY_STORE_UNAVAILABLE"));
-      const receipt = await submit(answer.revision);
-      const id = receipt.resultingRef?.id;
-      if (!validateItemId(id)) expect.unreachable();
-      const stored = await readItemIntake(context, id);
-      if (!stored) expect.unreachable();
-      expect(stored.ticket.tracker).toStrictEqual({ teamId: "team-1", stateId: "state" });
-      expect(stored.ticket.objective.labels).toStrictEqual(answer.labels);
-      const { text } = stored.ticket.objective;
-      const data: { title: { text: string }; description: { text: string }; comments: { text: string }[] } = JSON.parse(
-        text.slice(text.indexOf("\n") + 1),
-      );
-      expect([data.title.text, data.description.text, data.comments.map((comment) => comment.text)]).toStrictEqual([
-        answer.title,
-        answer.description,
-        answer.comments,
-      ]);
-      expect(await submit(answer.revision)).toStrictEqual(receipt);
-      expect(await trackerReads()).toBe(3);
-    });
+  // The list title loses the end. Intake must use the full text, also on a retry after a timeout.
+  it("start stores the shown text after a label change and replays without another read", async () => {
+    const { owner, start, trackerReads, context } = await setup();
+    const submit = (revision: string) => start("same", "EX-9", "owner", undefined, revision);
+    await expect(submit("no-digest")).rejects.toMatchObject(problem("invalid_request"));
+    expect(await trackerReads()).toBe(0);
+    const { answer } = await owner.getTicket("EX-9");
+    if (!(answer.variant === "ticket")) expect.unreachable();
+    expect(answer.title).toBe("Title".repeat(110));
+    expect(answer.comments).toStrictEqual(["first", "second"]);
+    if (answer.labels.untrusted !== true) expect.unreachable();
+    await expect(submit(answer.revision)).rejects.toMatchObject(problem("POLICY_STORE_UNAVAILABLE"));
+    const receipt = await submit(answer.revision);
+    const id = receipt.resultingRef?.id;
+    if (!validateItemId(id)) expect.unreachable();
+    const stored = await readItemIntake(context, id);
+    if (!stored) expect.unreachable();
+    expect(stored.ticket.tracker).toStrictEqual({ teamId: "team-1", stateId: "state" });
+    expect(stored.ticket.objective.labels).toStrictEqual(answer.labels);
+    const { text } = stored.ticket.objective;
+    const data: { title: { text: string }; description: { text: string }; comments: { text: string }[] } = JSON.parse(
+      text.slice(text.indexOf("\n") + 1),
+    );
+    expect([data.title.text, data.description.text, data.comments.map((comment) => comment.text)]).toStrictEqual([
+      answer.title,
+      answer.description,
+      answer.comments,
+    ]);
+    expect(await submit(answer.revision)).toStrictEqual(receipt);
+    expect(await trackerReads()).toBe(3);
   });
 
   // Why: an identifier still needs the exact check. A timeout on a reason must leave the command retryable.
