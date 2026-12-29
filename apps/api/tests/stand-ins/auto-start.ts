@@ -20,7 +20,7 @@ const connectorInstanceId = mode === "folder" ? "folder:NOTES" : "linear:agent:o
 const teamId = mode === "folder" ? "NOTES" : "team";
 const { shippedPacks } = await loadPacks();
 
-mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
+mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.parse("2026-01-05T12:00:00Z") });
 
 /** A lower number is more urgent. `EX-9` is what an open dependency waits for. */
 const queued = (key: string, priority: number, blocked = false): QueueTicket => ({
@@ -35,6 +35,27 @@ const queued = (key: string, priority: number, blocked = false): QueueTicket => 
   dependsOn: blocked ? [{ key: "EX-9", sourceId: "id-EX-9", state: "open" }] : [],
 });
 let tickets = [queued("EX-2", 3), queued("EX-1", 2)];
+const retroMode = mode?.startsWith("retro") === true;
+if (retroMode) tickets = [queued("EX-1", 1)];
+const past = {
+  itemId: "past",
+  work: {
+    item: { status: "failed", endReason: "spend_limit", route: [] },
+    movedAt: new Date(Date.now() - (mode === "retro-no-new-end" ? 24 : 1) * 3_600_000),
+    intake: {
+      workType: "ticket_without_validation",
+      record: {
+        sourceObject: { connectorInstanceId, sourceObjectId: "id-EX-0" },
+        sourceEvent: { observedAt: new Date(Date.now() - 7_200_000).toISOString() },
+      },
+      ticket: {
+        identifier: "EX-0",
+        objective: { labels: { untrusted: true, sensitive: false, uSources: ["past"], sSources: [] } },
+      },
+    },
+  },
+};
+let retroStarted = mode === "retro-existing" || mode === "retro-no-new-end";
 const width = mode === "four" ? 4 : 2;
 if (mode === "two" || mode === "four") for (let i = 3; i <= width + 1; i++) tickets.push(queued(`EX-${i}`, 4));
 if (mode === "urgent") tickets.push(queued("EX-3", 1));
@@ -87,14 +108,16 @@ const gate = Promise.withResolvers<void>();
 /** What the start hands to storage. */
 interface Claim {
   readonly source: {
+    readonly connectorInstanceId: string;
     readonly sourceObjectId: string;
-    readonly ticket: { readonly identifier: string };
+    readonly ticket: { readonly identifier: string; readonly tracker?: unknown };
     readonly setupDigest: string;
     readonly releaseId: string;
     readonly workType: string;
   };
   readonly blockerIds: readonly string[];
   readonly account: unknown;
+  readonly build: (tryNumber: number) => { ok: boolean; error?: string };
 }
 
 mock.module("@acharapakha/factory-platform-db", {
@@ -122,33 +145,120 @@ mock.module("@acharapakha/factory-platform-db", {
           admission.mode === "manual" || admission.draining
             ? 0
             : Math.min(width, admission.maxOpen) - (atWork.get(projectId)?.size ?? 0) - agents,
+        startedWork: async () => {
+          if (retroMode) record("retro history");
+          if (mode === "retro-empty" || !retroMode) return [];
+          if (!retroStarted) return [past];
+          return [
+            {
+              itemId: "retro-item",
+              work: {
+                intake: {
+                  workType: "retro",
+                  record: {
+                    sourceObject: {
+                      connectorInstanceId: "factory-retro",
+                      sourceObjectId: mode === "retro-no-new-end" ? "retro-2026-01-04" : "retro-2026-01-05",
+                    },
+                    sourceEvent: {
+                      observedAt: mode === "retro-no-new-end" ? "2026-01-04T23:59:00Z" : "2026-01-05T12:01:00Z",
+                    },
+                  },
+                },
+              },
+            },
+            past,
+          ];
+        },
+        itemTiming: async () => ({ intervals: [], turns: [] }),
+        itemAttemptUsage: async () => [],
+        returns: async () => [],
+        shipRecords: async () => [],
         ticketsAtWork: async () => new Map(atWork.get(projectId)),
         clashedTickets: async () => new Set(mode === "clashed" ? ["id-EX-1"] : []),
       }),
-    readProjectSetup: async () => ({
-      digest: "setup",
-      snapshot: { values: { "project.bindings.{role}": {}, "item.history_soft_limit": 10_000 } },
-      setup: {
-        provider: "claude",
-        profileId: "profile",
-        workType: queueLabels ? "ticket_with_review" : "ticket_without_validation",
-        allowedTeamIds: [teamId],
-        configuration: { connectors: [{ port: "work-source", connector, connectorInstanceId }] },
-      },
-    }),
-    readRuntimeRelease: async () => ({
-      releaseId: "release",
-      manifest: {
-        components: shippedPacks.map(({ packId, digest }) => ({ kind: "work_type_pack", family: packId, digest })),
-      },
-    }),
+    readProjectSetup: async () => {
+      const machine = mode === "retro";
+      const profile = { provider: "codex", model: "model", effort: "high" };
+      return {
+        digest: "setup",
+        snapshot: {
+          values: {
+            "project.bindings.{role}": machine
+              ? {
+                  lead: { chain: ["machine-lead"] },
+                  validator: { chain: ["machine-review"] },
+                  researcher: { chain: ["machine-research"] },
+                }
+              : {},
+            ...(machine && {
+              "user.model_profiles.{id}": {
+                "machine-lead": { ...profile, modelClass: "coding" },
+                "machine-review": { ...profile, modelClass: "review" },
+                "machine-research": { ...profile, modelClass: "research" },
+              },
+            }),
+            "item.history_soft_limit": 10_000,
+          },
+        },
+        setup: {
+          provider: machine ? "any" : "claude",
+          profileId: machine ? "main" : "profile",
+          workType: queueLabels ? "ticket_with_review" : "ticket_without_validation",
+          allowedTeamIds: [teamId],
+          configuration: { connectors: [{ port: "work-source", connector, connectorInstanceId }] },
+        },
+      };
+    },
+    readRuntimeRelease: async () => {
+      const adapter = { version: "1", digest: `sha256:${"a".repeat(64)}` };
+      return {
+        releaseId: "release",
+        manifest: {
+          profiles:
+            mode === "retro"
+              ? ["machine-lead", "machine-review", "machine-research"].map((profileId) => ({
+                  profileId,
+                  provider: "codex",
+                  adapter,
+                  cli: adapter,
+                }))
+              : [],
+          components: shippedPacks.map(({ packId, digest }) => ({ kind: "work_type_pack", family: packId, digest })),
+        },
+      };
+    },
     readTrackerVersion: async () => 0,
-    readCapacityPools: async () => [{ provider: "claude", providerAccountRef: "account" }],
-    submitIntake: async ({ projectId }: database.ProjectContext, { source, blockerIds, account }: Claim) => {
+    readCapacityPools: async (_: unknown, id: string) => [
+      mode === "retro"
+        ? id === "main"
+          ? { provider: "any", providerAccountRef: "any-host-login" }
+          : { provider: "codex", providerAccountRef: "codex-host-login" }
+        : { provider: "claude", providerAccountRef: "account" },
+    ],
+    submitIntake: async ({ projectId }: database.ProjectContext, { source, blockerIds, account, build }: Claim) => {
       const { sourceObjectId, ticket, setupDigest, releaseId } = source;
       const { identifier } = ticket;
       submitted.resolve();
       record(planned || labeled || refusedLabel ? `submit ${identifier} ${source.workType}` : `submit ${identifier}`);
+      if (source.connectorInstanceId === "factory-retro") {
+        // Without a runner in this stand-in, a valid retro plan stops only at checkStart's check or profile lookup.
+        const start = build(1);
+        const expected = mode === "retro" ? "profile_not_checked:machine-research" : "profile_missing:profile";
+        if (start.error !== expected) throw new Error(`Invalid retro start plan: ${String(start.error)}`);
+        record(
+          JSON.stringify({
+            connector: source.connectorInstanceId,
+            id: sourceObjectId,
+            type: source.workType,
+            tracker: ticket.tracker ?? null,
+            account,
+          }),
+        );
+        if (mode === "retro-refused") return { variant: "refused", reason: "quota_limited" };
+        retroStarted = true;
+        return { variant: "applied", resultingRef: { id: "retro-item" } };
+      }
       if (
         (mode === "plan-unchecked" && source.workType === "research") ||
         (refusedLabel && source.workType === "retro")
@@ -309,6 +419,11 @@ async function play(baseUrl: string) {
     await minutes(1);
     agents = 0;
     await minutes(1);
+  } else if (retroMode) {
+    await minutes(1);
+    if (mode === "retro-refused") tickets = [queued("EX-2", 1)];
+    atWork.get(first)?.clear();
+    await minutes(5);
   } else if (mode === "nothing" || mode === "all-earlier" || mode === "incomplete") await minutes(11);
   else if (mode === "folder") {
     // The files are read from the disk, which takes longer than a turn of the clock.

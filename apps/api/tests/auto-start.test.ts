@@ -242,3 +242,47 @@ test("a refusal specific to a labeled kind leaves the next ticket its place", as
   assert.deepEqual(events, ["minute", "queue", "submit EX-1 retro", "submit EX-2 ticket_without_validation", ...end]);
   assert.deepEqual(lines, [refused(first, "profile_not_checked"), started("EX-2")]);
 });
+
+test("the ready ticket starts first and only one retro starts that UTC day", async (t) => {
+  const { events, lines } = await run(t, "retro", [first], true);
+  assert.deepEqual(
+    events.filter((event) => event.startsWith("submit ")),
+    ["submit EX-1", "submit retro-2026-01-05", "submit EX-1"],
+  );
+  assert.ok(
+    events.includes(
+      JSON.stringify({
+        connector: "factory-retro",
+        id: "retro-2026-01-05",
+        type: "retro",
+        tracker: null,
+        account: { provider: "any", providerAccountRef: "any-host-login" },
+      }),
+    ),
+  );
+  assert.deepEqual(lines, [started("EX-1"), started("EX-1")]);
+});
+
+for (const [mode, title] of [
+  ["retro-empty", "a retro needs an ended ticket"],
+  ["retro-existing", "a stored retro takes the day's turn even after the starter has restarted"],
+  ["retro-no-new-end", "a new day needs a ticket that ended after the last retro started"],
+] as const) {
+  test(title, async (t) => {
+    const { events } = await run(t, mode, [first], true);
+    assert.ok(events.includes("retro history"));
+    assert.deepEqual(
+      events.filter((event) => event.startsWith("submit ")),
+      ["submit EX-1", "submit EX-1"],
+    );
+  });
+}
+
+test("a refused retro is offered once and leaves the next ticket its turn", async (t) => {
+  const { events, lines } = await run(t, "retro-refused", [first], true);
+  assert.deepEqual(
+    events.filter((event) => event.startsWith("submit ")),
+    ["submit EX-1", "submit retro-2026-01-05", "submit EX-2"],
+  );
+  assert.deepEqual(lines, [started("EX-1"), refused(first, "quota_limited"), started("EX-2")]);
+});

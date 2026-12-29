@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   type CommandReceipt,
+  type Labels,
   type ProblemCode,
   type ProjectId,
   type QuotaQuery,
@@ -25,6 +26,7 @@ import {
   declineCommand,
   isProjectActive,
   type ProjectContext,
+  RETRO_SOURCE,
   readCapacityPools,
   readRuntimeRelease,
   readTogether,
@@ -188,6 +190,57 @@ const NOT_THIS_WRITER: ReadonlySet<string> = new Set([
   "profile_not_checked",
   "unsatisfiable_diversity",
 ]);
+
+/** Admits a daily retro without tracker state. */
+export async function admitRetro(
+  context: ProjectContext,
+  { project, workTypes, setupDigest, shippedPacks }: IntakeSource,
+  id: string,
+  objective: { text: string; labels: Labels },
+  ready: ProjectReady,
+  passed: NonNullable<Options["passed"]>,
+) {
+  const refused = (reason: string) => ({ variant: "refused", reason }) as const;
+  if (!setupDigest || context.projectId !== project.projectId || !ready(context.projectId))
+    return refused("project_not_ready");
+  const [chosen, ...others] = workTypes.filter(({ definition }) => definition.typeId === "retro");
+  if (!chosen || others.length) return refused("invalid_work_type");
+  const release = await matchingRelease(context, shippedPacks);
+  if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
+  const { choices, ...own } = project;
+  const [first] = await leadAccounts(context, own);
+  if (!first) return refused("provider_unavailable");
+  const scope = { ...project, workType: "retro", connectorInstanceId: RETRO_SOURCE, allowedTeamIds: [RETRO_SOURCE] };
+  return submitIntake(context, {
+    source: {
+      connectorInstanceId: RETRO_SOURCE,
+      sourceObjectId: id,
+      ticket: { identifier: id, objective },
+      workType: "retro",
+      releaseId: release.releaseId,
+      setupDigest,
+      trackerVersion: 0,
+    },
+    build: (tryNumber) => {
+      const start = buildWorkItemStart(
+        scope,
+        chosen,
+        {
+          projectId: context.projectId,
+          connectorInstanceId: RETRO_SOURCE,
+          teamId: RETRO_SOURCE,
+          id,
+        },
+        tryNumber,
+      );
+      return checkStart(start, choices, chosen, release.manifest, passed(context.projectId));
+    },
+    ready: () => ready(context.projectId),
+    blockerIds: [],
+    account: first.account,
+    deadlines: trackerDeadlines,
+  });
+}
 
 /** Internal only. The gateway supplies the same setup used for selection and the current runner checks. */
 export async function admitAuto(
