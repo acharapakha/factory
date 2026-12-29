@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
 
@@ -29,6 +29,11 @@ const review = (id: number, user: typeof alice | null, state: string, at = `2026
   pull_request_url: `${root}/pulls/7`,
 });
 
+const hosts: ReturnType<typeof githubCodeHost>[] = [];
+afterEach(async () => {
+  await Promise.all(hosts.splice(0).map((host) => host.dispose()));
+});
+
 function pull(change: Record<string, unknown> = {}, sha = head) {
   const side = (ref: string, sha: string) => ({ ref, sha, repo: repository });
   return {
@@ -52,9 +57,9 @@ function pull(change: Record<string, unknown> = {}, sha = head) {
 }
 
 /** Each read of the pull request takes the next answer, and the last one stays. */
-function open(answers: readonly unknown[], reviews: (page: number) => Response = () => json([])) {
+function open(answers: readonly unknown[], reviews: (page: number, request: Request) => Response = () => json([])) {
   let reads = 0;
-  return githubCodeHost({
+  const host = githubCodeHost({
     appId: "12",
     installationId: "34",
     now: () => Date.parse("2026-01-01T00:00:00Z"),
@@ -74,21 +79,18 @@ function open(answers: readonly unknown[], reviews: (page: number) => Response =
           201,
         );
       }
-      if (r.url === root) return json({ ...repository, id: 99 });
-      if (url.pathname.endsWith("/pulls/7/reviews")) return reviews(Number(url.searchParams.get("page") ?? 1));
+      if (r.url.toLowerCase() === root) return json({ ...repository, id: 99 });
+      if (url.pathname.endsWith("/pulls/7/reviews")) return reviews(Number(url.searchParams.get("page") ?? 1), r);
       if (url.pathname.endsWith("/pulls/7")) return json(answers[Math.min(reads++, answers.length - 1)]);
       return json({}, 404);
     },
   });
+  hosts.push(host);
+  return host;
 }
 
-async function status(answers: readonly unknown[], reviews?: (page: number) => Response) {
-  const host = open(answers, reviews);
-  try {
-    return await host.prStatus(repo, 7);
-  } finally {
-    await host.dispose();
-  }
+function status(answers: readonly unknown[], reviews?: (page: number) => Response) {
+  return open(answers, reviews).prStatus(repo, 7);
 }
 
 async function value(change: Record<string, unknown> = {}, rows: readonly unknown[] = []) {
@@ -102,6 +104,45 @@ const mergedPull = { ...closedPull, merged: true, merged_at: "2026-01-01T00:00:0
 const calculating = { mergeable: null, mergeable_state: "unknown" };
 
 describe("pr status", () => {
+  // Why: GitHub can return canonical repository casing in REST URLs.
+  it("accepts lower-case REST URLs for a mixed-case repository name", async () => {
+    const host = open([pull()], () => json([review(1, alice, "APPROVED")]));
+    const result = await host.prStatus({ owner: "Octo", name: "Widget" }, 7);
+    expect(result.ok && result.value.reviewDecision).toBe("approved");
+  });
+
+  // Why: A caller can change its repository object while the CLI loads a token.
+  it("keeps the original repository while gh authentication is pending", async () => {
+    const target = { ...repo };
+    const other = { ...repo, owner: "other" };
+    const reviewsUrl = `${root}/pulls/7/reviews?per_page=100`;
+    const reads: string[] = [];
+    const host = githubCodeHost({
+      gh: {
+        hostname: "github.com",
+        account: "owner",
+        allowedRepos: [repo, other],
+        exec: async () => {
+          target.owner = other.owner;
+          return "synthetic-token";
+        },
+      },
+      transport: async ({ url }) => {
+        if (url === "https://api.github.com/user") return json({ login: "owner" });
+        reads.push(url);
+        if (url === root) return json({ ...repository, id: 99, permissions: { pull: true } });
+        if (url === `${root}/pulls/7`) return json(pull());
+        if (url === reviewsUrl) return json([]);
+        return json({}, 404);
+      },
+    });
+    hosts.push(host);
+    const result = await host.prStatus(target, 7);
+    expect(target.owner).toBe(other.owner);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(reads).toEqual([root, root, `${root}/pulls/7`, reviewsUrl, `${root}/pulls/7`, reviewsUrl]);
+  });
+
   it("says whether an open pull request can be merged", async () => {
     for (const [mergeable, mergeable_state, expected, draft = false] of [
       [true, "clean", "mergeable"],
@@ -167,6 +208,36 @@ describe("pr status", () => {
         : json([review(2, alice, "CHANGES_REQUESTED")]),
     );
     expect(result.ok && result.value.reviewDecision).toBe("changes_requested");
+  });
+
+  // Why: A Link header or a full plain-list page prevents ETag reuse on later reads.
+  it("does not reuse ETags for linked or full review pages", async () => {
+    const full = Array.from({ length: 100 }, (_, i) => review(i + 1, null, "PENDING"));
+    const answers = [
+      Response.json([], { headers: { etag: '"short"' } }),
+      Response.json([], { headers: { etag: '"linked"', link: '<?per_page=100&page=1>; rel="last"' } }),
+      Response.json(full, { headers: { etag: '"full"' } }),
+      json([]),
+    ];
+    const tags: (string | null)[] = [];
+    const host = open([pull()], (_, request) => {
+      tags.push(request.headers.get("if-none-match"));
+      return answers.shift() ?? expect.unreachable();
+    });
+    expect((await host.prStatus(repo, 7)).ok).toBe(true);
+    expect((await host.prStatus(repo, 7)).ok).toBe(true);
+    expect(tags).toEqual([null, '"short"', null, null]);
+  });
+
+  // Why: Deciding reviews require a numeric GitHub account ID.
+  it("makes status unavailable for a review with a string user ID", async () => {
+    const result = await status([pull()], () => json([{ ...review(1, alice, "APPROVED"), user: { id: "123" } }]));
+    expect(!result.ok && result.error.kind).toBe("unavailable");
+  });
+
+  // Why: GitHub review states are normalized before they are counted.
+  it("counts a lower-case approved review", async () => {
+    expect((await value({}, [review(1, alice, "approved")])).reviewDecision).toBe("approved");
   });
 
   it("refuses an empty further page", async () => {

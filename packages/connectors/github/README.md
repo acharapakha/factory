@@ -46,7 +46,7 @@ Existing App callers keep passing `appId`, `installationId` and `auth.getPrivate
 
 ## Identity compatibility
 
-Revision provenance uses `github:gh:<hostname>:<account>` for a CLI login and `github:installation:<id>` for an App. Revision authorship remains unknown for both.
+Revision provenance uses `github:gh:<hostname>:<account>` for a CLI login and `github:installation:<id>` for an App. With either binding, `listReviewThreads` can verify revision authorship for an unedited review comment or one whose complete edit history shows only the original author as editor.
 
 ## Tests
 
