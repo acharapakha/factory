@@ -9,10 +9,10 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import { checkDeclaration, confidentialityCell, decide, integrityCell } from "@acharapakha/factory-domain/policy";
-import { GIT_BRANCH_NAME, GIT_OBJECT_ID, unreadForNow } from "@acharapakha/factory-ports/code-host";
+import { GIT_BRANCH_NAME, GIT_OBJECT_ID, host_unreadable, unreadForNow } from "@acharapakha/factory-ports/code-host";
 import { isOperation, matchesPlan } from "../stored-operation.ts";
 import { Refusal, required } from "./records.ts";
-import type { BrokerDependencies, BrokerOperation, DispatchSnapshot, ShipSource, Snapshot } from "./types.ts";
+import type { BrokerDependencies, BrokerOperation, ShipSource, Snapshot } from "./types.ts";
 
 function json(value: unknown): value is JsonValue {
   return (
@@ -109,40 +109,6 @@ export function sourceProblem(deps: BrokerDependencies, source: ShipSource) {
 
 const CHECK_STATUS = { green: "green", failed: "red", pending: "running", none: "missing" } as const;
 
-/** After a push the pull request can still name the old commit even though the branch proves the new one. */
-export function laggingHead({ action, facts, live }: Snapshot) {
-  return (
-    action === "update_pr" &&
-    facts.branchHead === facts.artifactRevision &&
-    live?.pr_state.status === "known" &&
-    live.pr_state.pr.headSha !== facts.branchHead
-  );
-}
-
-export function laggingBase({ action, live }: Snapshot, { previousBaseSha, baseRevision }: Omit<ShipSource, "mirror">) {
-  return (
-    action !== "git_push" &&
-    previousBaseSha !== undefined &&
-    previousBaseSha !== baseRevision &&
-    live?.pr_state.status === "known" &&
-    live.pr_state.pr.baseSha === previousBaseSha
-  );
-}
-
-export function unread(current: DispatchSnapshot, { source, viaQueue }: BrokerOperation) {
-  const { live, action } = current;
-  if (!live || laggingHead(current) || (!viaQueue && laggingBase(current, source))) return true;
-  const { repo_visibility, ref_state, headIncludesBase, pr_state, checks_on_head } = live;
-  const needed = [
-    repo_visibility,
-    ref_state,
-    ...(viaQueue || current.queuePushBase !== undefined ? [] : [headIncludesBase]),
-    pr_state,
-    ...(action === "merge" ? [checks_on_head] : []),
-  ];
-  return needed.some(({ status }) => status === "unknown");
-}
-
 const BOUND = ["repo_visibility", "ref_state", "headIncludesBase", "pr_state"] as const;
 
 export async function inspect(
@@ -150,10 +116,33 @@ export async function inspect(
   proposal: EffectProposal,
   step: EffectStepPlan,
   source: ShipSource,
-  prNumber = source.openPr,
-  /** Called instead of going on without facts that may be there a moment later. */
-  onHiccup?: () => never,
 ): Promise<Snapshot> {
+  const { repo, branch, baseBranch, headRevision, openPr: prNumber } = source;
+  const action = deps.host.manifest().find((d) => d.effectClass === step.destination.effectClass)?.effectClass;
+  if (!action) throw new Refusal("unsupported_effect");
+  const read = await deps.host
+    .liveFacts({
+      repo,
+      branch,
+      baseBranch,
+      headSha: headRevision,
+      effectClass: action,
+      pushedCommitTree: { commitSha: headRevision, mirrorPath: required(source.mirror, "mirror_not_on_host").path },
+      requiredChecks: source.requiredChecks,
+      ...(prNumber === null ? {} : { prNumber }),
+    })
+    .catch(() => null);
+  if (!read || unreadForNow(read, BOUND)) throw new host_unreadable("The code host can't be read now");
+  return snapshotOf(deps, proposal, step, source, read.ok ? read.value : null);
+}
+
+export function snapshotOf(
+  deps: BrokerDependencies,
+  proposal: EffectProposal,
+  step: EffectStepPlan,
+  source: ShipSource,
+  live: Snapshot["live"],
+): Snapshot {
   const { repo, branch, baseBranch, baseRevision, headRevision, labels } = source;
   const manifest = required(
     deps.host.manifest().find((d) => d.effectClass === step.destination.effectClass),
@@ -171,20 +160,6 @@ export async function inspect(
   )
     throw new Refusal("invalid_step_contract");
   const declaration = checked.value;
-  const read = await deps.host
-    .liveFacts({
-      repo,
-      branch,
-      baseBranch,
-      headSha: headRevision,
-      effectClass: action,
-      pushedCommitTree: { commitSha: headRevision, mirrorPath: required(source.mirror, "mirror_not_on_host").path },
-      requiredChecks: source.requiredChecks,
-      ...(prNumber === null ? {} : { prNumber }),
-    })
-    .catch(() => null);
-  if (onHiccup && (!read || unreadForNow(read, BOUND))) onHiccup();
-  const live = read?.ok ? read.value : null;
   const factsRevision = fingerprint([proposal.operationKey, step.stepId, live]);
   const checkedAt = new Date(live?.checkedAtMs ?? deps.clock.now()).toISOString();
   const reach = "outside";

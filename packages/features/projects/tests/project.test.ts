@@ -150,7 +150,15 @@ test("drafts inherit skill and tool denials named in the source file", () => {
 test("projects pin checkpoint alongside the served tools", () => {
   assert.equal(
     digest([...SERVED_TOOLS]),
-    digest(["checkpoint", "evidence_read", "get_work_context", "pipeline_ask", "pipeline_read", "record_evidence"]),
+    digest([
+      "checkpoint",
+      "evidence_read",
+      "get_work_context",
+      "own_tool",
+      "pipeline_ask",
+      "pipeline_read",
+      "record_evidence",
+    ]),
   );
 });
 

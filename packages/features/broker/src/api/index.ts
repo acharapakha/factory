@@ -71,7 +71,7 @@ function waitOf(op: BrokerOperation): StoredWait | undefined {
     const { recoveryRef: reason } = last.answer;
     const until =
       reason?.split(":")[0] === CI_FAILED
-        ? redUntil(op, (last.refusal ?? last).snapshot?.live?.checks_on_head)
+        ? redUntil(op, last.waiting?.checks_on_head ?? (last.refusal ?? last).snapshot?.live?.checks_on_head)
         : undefined;
     return {
       step: "proposed",

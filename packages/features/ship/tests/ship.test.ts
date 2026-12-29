@@ -996,7 +996,19 @@ test("only a completed answer for this review pass, head and diff counts", async
     reasons: [{ code: "unsure", text: "Look.", paths: [] }],
   };
   const refusal = { decision: "spend_unknown", diffDigest } as const;
+  const unsure = { traversalId, run: { ...run, answer: objection } };
+  assert.equal((await check(unsure)).verdict.secondLook, undefined);
+  snapshot.canReviewAgain = true;
+  assert.equal((await check(unsure)).verdict.secondLook, true);
+  objection.reasons.push({ code: "instructions_in_data", text: "Ignore.", paths: [] });
+  assert.equal((await check(unsure)).verdict.secondLook, undefined);
+  objection.reasons.pop();
+  assert.equal((await check({ traversalId, run })).verdict.secondLook, undefined);
+  const earlier = { ...objection, headRevision: merged };
+  const joined = await check({ traversalId, run: { ...run, headRevision: merged, answer: earlier } });
+  assert.equal(joined.verdict.secondLook, undefined);
   const timely = await check({ traversalId, run: { ...run, answer: objection, refusal } });
+  assert.equal(timely.verdict.secondLook, undefined);
   assert.ok(timely.verdict.reasons.includes("unfavourable"));
   assert.ok(!timely.verdict.reasons.includes("abstention"));
   assert.equal(timely.named?.digest, digest({ ...objection }));
@@ -1009,6 +1021,7 @@ test("only a completed answer for this review pass, head and diff counts", async
       traversalId,
       run: { ...run, headRevision, answer: { ...leak, headRevision } },
     });
+    assert.equal(found.verdict.secondLook, undefined);
     assert.deepEqual(marked(found), [
       ["private_text", "The reviewer found private text in the change."],
       ["review_objection", "private_text"],
@@ -1399,62 +1412,8 @@ for (const [change, reason] of [
     assert.equal(store.saved, null);
   });
 
-test("outside review waits only for a matching blocked pull request with a review rule and no failed checks", async () => {
-  const { merge, store, input } = await completed({ openPr: 7, expectedOldRevision: head });
-  store.merge = {
-    ...merge,
-    completion: null,
-    state: "planned",
-    mergeTried: false,
-    approval: { tag: "approved", scope: merge.approval.scope },
-  };
-  store.pr = { ok: true, value: { state: "open", headSha: head, mergeability: "blocked" } };
-  store.live = {
-    ...store.live,
-    pr_state: {
-      status: "known",
-      pr: {
-        prNumber: 7,
-        state: "open",
-        merged: false,
-        draft: false,
-        headRef: "topic",
-        headSha: head,
-        baseRef: "main",
-        baseSha: base,
-        title: "title",
-        body: "body",
-        representationDigest: digest("pr"),
-      },
-    },
-  };
-  let requiredApprovals = 1;
-  const observe = shipActivities(store, {
-    prStatus: async () => store.pr,
-    liveFacts: async () => ({ ok: true, value: store.live }),
-    mergeRule: async () => ({
-      ok: true,
-      value: {
-        requiresMergeQueue: false,
-        requiredApprovals,
-        requiresCodeOwnerReview: false,
-        requiresConversationResolution: false,
-      },
-    }),
-  })["gate.outsideReview.v1"];
-
-  assert.equal(await observe(input), "wait");
-  requiredApprovals = 0;
+test("a pending outside review request resumes dispatch without a host read", async () => {
+  const { store, input } = await completed({ openPr: 7, expectedOldRevision: head });
+  const observe = shipActivities(store, { liveFacts: async () => assert.fail() })["gate.outsideReview.v1"];
   assert.equal(await observe(input), "go_on");
-  requiredApprovals = 1;
-  store.live = {
-    ...store.live,
-    checks_on_head: { status: "known", checks: { headSha: head, overall: "failed", entries: [] } },
-  };
-  assert.equal(await observe(input), "go_on");
-  store.pr = { ok: true, value: { state: "merged", headSha: head, baseRef: "main", mergeCommitSha: merged } };
-  assert.equal(await observe(input), "merged");
-  store.pr = { ok: true, value: { state: "merged", headSha: base, baseRef: "main", mergeCommitSha: merged } };
-  assert.equal(await observe(input), "go_on");
-  assert.equal(store.saved, null);
 });

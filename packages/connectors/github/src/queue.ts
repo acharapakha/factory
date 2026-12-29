@@ -1,19 +1,14 @@
 import {
   type CodeHostResult,
-  MERGE_QUEUE_DISABLED,
   type MergeQueue,
-  PR_CHANGED,
-  PR_NOT_OPEN,
   QUEUE_MERGE_UNCONFIRMED,
   type QueueEntry,
   type QueueStatus,
   type ReadQueueRequest,
 } from "@acharapakha/factory-ports/code-host";
-import { isNonNegativeInt, isPositiveInt, type OpenReadSession, type ReadSession } from "./facts.ts";
+import { isNonNegativeInt, isPositiveInt, type OpenReadSession, parsePr, type ReadSession } from "./facts.ts";
 import { fail, invalid, ok, record, unavailable } from "./http.ts";
-import { assessMerge } from "./merge.ts";
 import { branch, readWith, sha, timestamp, validTarget } from "./pr-read.ts";
-import { validDigest } from "./probes.ts";
 import { validPolicy } from "./pulls.ts";
 import { ambiguous, type OpenWriter, precondition, unreadable, violation, type Writer, writeWith } from "./write.ts";
 
@@ -22,7 +17,10 @@ const query = `query Queue($owner: String!, $name: String!, $number: Int!, $foll
   $last: Int!, $types: [PullRequestTimelineItemsItemType!]!) {
   repository(owner: $owner, name: $name, followRenames: $follow) {
     pullRequest(number: $number) {
-      id state headRefOid baseRefName mergeCommit { oid } isInMergeQueue isMergeQueueEnabled
+      id number state title body isDraft headRefName headRefOid baseRefName baseRefOid
+      headRepository { full_name: nameWithOwner } baseRepository { full_name: nameWithOwner }
+      baseRef { target { oid } }
+      mergeCommit { oid } isInMergeQueue isMergeQueueEnabled
       mergeQueueEntry { ${fields} }
       timelineItems(last: $last, itemTypes: $types) {
         pageInfo { hasPreviousPage hasNextPage }
@@ -146,7 +144,20 @@ async function look(s: ReadSession, { repo, prNumber }: ReadQueueRequest) {
   if (!record(pr) || !id(pr.id) || typeof pr.isMergeQueueEnabled !== "boolean") return incomplete();
   const current = status(pr, s.now());
   if (current === QUEUE_MERGE_UNCONFIRMED) return unavailable(current);
-  return current ? ok({ current, pullRequestId: pr.id, enabled: pr.isMergeQueueEnabled }) : incomplete();
+  const baseTip = pr.baseRef === null ? null : record(pr.baseRef) ? oid(pr.baseRef.target) : undefined;
+  const pull = parsePr(s, repo, prNumber, {
+    number: pr.number,
+    title: pr.title,
+    body: pr.body,
+    draft: pr.isDraft,
+    state: pr.state === "OPEN" ? "open" : "closed",
+    merged: pr.state === "MERGED",
+    head: { ref: pr.headRefName, sha: pr.headRefOid, repo: pr.headRepository },
+    base: { ref: pr.baseRefName, sha: pr.baseRefOid, repo: pr.baseRepository },
+  });
+  if (!current || pull.status !== "known" || baseTip === undefined || (baseTip === null && pr.baseRef !== null))
+    return incomplete();
+  return ok({ current, pr: pull.pr, baseTip, pullRequestId: pr.id, enabled: pr.isMergeQueueEnabled });
 }
 
 type Mutation = { id: string } | { pullRequestId: string; expectedHeadOid: string; jump: false };
@@ -181,44 +192,18 @@ export function queueOperations(open: OpenReadSession, writer: OpenWriter, now: 
     write = writeWith(writer, now);
   return {
     async enqueuePr(input) {
-      const { expectedHeadSha, expectedBaseRef, requiredChecksOnHead: checks } = input;
+      const { expectedHeadSha, headRef, pullRequestId } = input;
       if (
         !validTarget(input.repo) ||
-        !isPositiveInt(input.prNumber) ||
+        !id(pullRequestId) ||
         !sha(expectedHeadSha) ||
-        !branch(expectedBaseRef) ||
-        !validDigest(input.expectedPrRepresentationDigest) ||
-        !validPolicy(input) ||
-        !Array.isArray(checks) ||
-        !Array.from(checks).every((v) => typeof v === "string" && v.trim())
+        !branch(headRef) ||
+        !validPolicy(input)
       )
         return invalid("enqueue");
-      if (input.mergePolicy === "forbidden" || input.pocRefDetected) return violation("poc_merge_forbidden");
-      const req = { ...input, repo: { ...input.repo }, requiredChecksOnHead: [...checks] };
-      const assess = assessMerge(req);
-      return write(req.repo, "enqueue_pr", async (s, send) => {
-        let pullRequestId: string | undefined;
-        // Check membership before assessing the PR and again immediately before dispatch.
-        for (;;) {
-          const before = await look(s, req);
-          if (!before.ok) {
-            const landed = "reason" in before.error && before.error.reason === QUEUE_MERGE_UNCONFIRMED;
-            return landed ? precondition(QUEUE_MERGE_UNCONFIRMED) : unreadable();
-          }
-          const { current, enabled } = before.value;
-          if (current.headSha !== expectedHeadSha || current.baseRef !== expectedBaseRef)
-            return precondition(PR_CHANGED);
-          if (current.status === "waiting") return ok(current.entry);
-          if (current.status === "merged" || current.status === "closed") return precondition(PR_NOT_OPEN);
-          if (!enabled) return precondition(MERGE_QUEUE_DISABLED);
-          if (pullRequestId !== undefined) {
-            if (pullRequestId !== before.value.pullRequestId) return precondition(PR_CHANGED);
-            break;
-          }
-          pullRequestId = before.value.pullRequestId;
-          const checked = await assess(s);
-          if (!checked.ok) return checked;
-        }
+      if (headRef.startsWith("poc/") || input.mergePolicy === "forbidden" || input.pocRefDetected)
+        return violation("poc_merge_forbidden");
+      return write({ ...input.repo }, "enqueue_pr", async (_, send) => {
         const result = await mutate(send, { pullRequestId, expectedHeadOid: expectedHeadSha, jump: false });
         if (!result.ok) return result;
         const created = entry(result.value, expectedHeadSha);
@@ -227,10 +212,7 @@ export function queueOperations(open: OpenReadSession, writer: OpenWriter, now: 
     },
     async readQueue({ repo, prNumber }) {
       if (!isPositiveInt(prNumber)) return invalid("prNumber");
-      return read(repo, async (s, repo) => {
-        const result = await look(s, { repo, prNumber });
-        return result.ok ? ok(result.value.current) : result;
-      });
+      return read(repo, (s, repo) => look(s, { repo, prNumber }));
     },
     async dequeuePr({ repo, prNumber, entryId }) {
       if (!validTarget(repo) || !isPositiveInt(prNumber) || !id(entryId)) return invalid("dequeue");

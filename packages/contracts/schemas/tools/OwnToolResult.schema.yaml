@@ -1,0 +1,9 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:OwnToolResult:1
+title: OwnToolResult
+description: The tool's standard output as text.
+type: object
+additionalProperties: false
+required: [text]
+properties:
+  text: { type: string, maxLength: 262144 }

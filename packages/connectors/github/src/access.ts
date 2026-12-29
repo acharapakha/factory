@@ -6,7 +6,6 @@ export type PermissionSet = "read" | "push" | "pr_write" | "merge";
 export interface Access {
   readonly token: { reveal(): string };
   readonly grantedPermissions: CodeHostGrantedPermissions;
-  recheck?(): Promise<CodeHostResult<CodeHostGrantedPermissions>>;
   invalidated(): boolean;
   send(
     url: string,

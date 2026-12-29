@@ -107,6 +107,9 @@ Set `FACTORY_MCP_PORT` to serve the factory tools of running agents at `http://1
 - `runner/key` in `FACTORY_SECRETS_ROOT` can be read. This value and the database password in `postgres/factory_app` must each hold 8 to 4,096 bytes. No tool call, answer or item command may contain one of them or an address in `FACTORY_ACCOUNT_FILE`. That file may be missing.
 - `FACTORY_INSTANCE_ID` names the instance. The service identity `gateway` of that instance needs a grant on each project.
 
+With `FACTORY_OWN_ROOT` set to the absolute path of the user's own folder, the API can run an approved own tool for a run that holds `own_tool`.
+The local launcher supplies the same folder to the API and worker.
+
 While the database is down every tool call is refused. The service connects again by itself.
 
 ### Answers for the runner
@@ -147,8 +150,7 @@ Without it the three operations are not registered.
 The whole input goes through the secret scan before anything is written.
 A refusal of the own layer is no HTTP problem: the answer holds its sentence unchanged.
 `ListOwn` calls instructions, skills and kinds of work `on`.
-A connector is `on` only while its files are the ones that the owner accepted with `factory.ts own accept`, and `waiting` otherwise.
-A tool is always `waiting`, because nothing takes the owner's yes for it yet.
+A connector or tool is `on` only while its files are the ones that the owner accepted with `factory.ts own accept`, and `waiting` otherwise.
 
 ### Projects of the installation
 

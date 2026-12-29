@@ -45,16 +45,13 @@ const facts = async (host: DiskCodeHost) =>
 const push = (host: DiskCodeHost) => host.pushBranch({ repo, branch, headSha: head, expectedOldSha: null, mirrorPath });
 const openPr = (host: DiskCodeHost) =>
   host.openPr({ repo, operationId: "op-1", expectedHeadSha: head, ...texts, expectedRepresentationDigest });
-const merge = (host: DiskCodeHost, expectedBaseSha = base) =>
+const merge = (host: DiskCodeHost, expectedHeadSha = head) =>
   host.mergePr({
     repo,
     prNumber: 1,
-    expectedHeadSha: head,
-    expectedBaseRef: "main",
-    expectedBaseSha,
+    expectedHeadSha,
+    headRef: branch,
     mergeMethod: "merge",
-    requiredChecksOnHead: ["test"],
-    expectedPrRepresentationDigest: expectedRepresentationDigest,
   });
 
 beforeEach(async () => {
@@ -99,7 +96,7 @@ test("a change is pushed, waits for its checks and is merged, once", async () =>
 
   value(await push(open()));
   value(await openPr(open()));
-  assert.equal((await merge(open())).ok, false);
+  assert.equal(value(await open().getChecks(repo, head)).overall, "pending");
   const seen: string[] = [];
   for (let reading = 0; reading < 2; reading += 1) {
     const { checks_on_head: checks } = await facts(open());
@@ -113,7 +110,7 @@ test("a change is pushed, waits for its checks and is merged, once", async () =>
   const receipt = value(await merge(open()));
   const remote = join(folder, "repository.git");
   assert.equal(git(remote, "rev-parse", "main"), receipt.mergeCommitSha);
-  assert.equal(value(await open().getChecks(repo, receipt.mergeCommitSha, "main")).overall, "green");
+  assert.equal(value(await open().getChecks(repo, receipt.mergeCommitSha)).overall, "green");
   assert.equal(git(remote, "rev-parse", "main^1"), base);
   assert.equal(git(remote, "show", "main:README.md"), "Hello, reader");
   assert.equal((await merge(open())).ok, false);
@@ -159,12 +156,11 @@ test("the probes of a later process find each step, and nothing before it", asyn
   assert.deepEqual(await variants(), ["present_matching", "present_matching", "present_matching"]);
 });
 
-// Why: a base that moved is the case an approval doesn't cover, so the stand-in must refuse it like the real host.
-test("a merge onto a moved base and a push over another commit are refused", async () => {
+test("a merge of another head and a push over another commit are refused", async () => {
   value(await push(open()));
   value(await openPr(open()));
   for (let reading = 0; reading < 2; reading += 1) await facts(open());
-  const moved = await merge(open(), head);
+  const moved = await merge(open(), base);
   assert.equal(moved.ok ? "merged" : moved.error.kind, "precondition_failed");
   git(mirrorPath, "commit", "--quiet", "--amend", "--message", "Another");
   const other = git(mirrorPath, "rev-parse", "HEAD");

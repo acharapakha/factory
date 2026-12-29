@@ -93,4 +93,11 @@ export interface LaunchContent {
     digest: Digest;
   }[];
   rules: string;
+  /**
+   * Scanned JSON from the earlier review, quoted as untrusted data in the objective.
+   */
+  objections?: {
+    text: string;
+    labels: Labels;
+  };
 }

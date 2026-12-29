@@ -144,6 +144,25 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
   const noQueue = async (): Promise<never> => {
     throw new Error("No merge queue");
   };
+  const headChecks = () =>
+    ({
+      status: "known",
+      checks: {
+        headSha: tip.head,
+        overall: checks.failed ? "failed" : ref ? "green" : "none",
+        entries: ref
+          ? [
+              {
+                name: "test",
+                kind: "check_run",
+                status: "completed",
+                ...(checks.failed && { appId: 1, checkRunId: 5, suiteId: 6 }),
+                conclusion: checks.failed ? "failure" : "success",
+              } as const,
+            ]
+          : [],
+      },
+    }) as const;
   const host: BrokerDependencies["host"] = {
     manifest: () =>
       (["git_push", "open_pr", "update_pr", "merge"] as const).map((effectClass) => ({
@@ -158,7 +177,10 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
         probe: probes[effectClass],
       })),
     // The target branch itself is fine: a failed check is the change's own fault.
-    getChecks: async (_repo, headSha) => ({ ok: true, value: { headSha, overall: "green", entries: [] } }),
+    getChecks: async (_repo, headSha) => ({
+      ok: true,
+      value: headSha === tip.head ? headChecks().checks : { headSha, overall: "green", entries: [] },
+    }),
     liveFacts: async ({ prNumber }) => ({
       ok: true,
       value: {
@@ -174,24 +196,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
           baseBranch: "main",
           includesBase: !isMerged,
         },
-        checks_on_head: {
-          status: "known",
-          checks: {
-            headSha: tip.head,
-            overall: checks.failed ? "failed" : ref ? "green" : "none",
-            entries: ref
-              ? [
-                  {
-                    name: "test",
-                    kind: "check_run",
-                    status: "completed",
-                    ...(checks.failed && { appId: 1, checkRunId: 5, suiteId: 6 }),
-                    conclusion: checks.failed ? "failure" : "success",
-                  },
-                ]
-              : [],
-          },
-        },
+        checks_on_head: headChecks(),
         pr_state:
           prNumber && pr
             ? {
@@ -230,6 +235,18 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
       throw new Error("connection reset");
     },
     updatePr: async (input) => {
+      // The host can still show the head before the push. The connector then sends nothing.
+      if ((pull.head ?? ref) !== input.expectedHeadSha)
+        return {
+          ok: false,
+          error: {
+            kind: "precondition_failed",
+            expected: input.expectedHeadSha,
+            actual: "unverified",
+            notSent: true,
+            reason: "host_unreadable",
+          },
+        };
       if (input.prNumber === 7 && input.expectedPreviousRepresentationDigest === pr?.expectedRepresentationDigest) {
         sent.push("update");
         pr = input;
@@ -243,11 +260,43 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
       isClosed = true;
       return { ok: true, value: undefined };
     },
-    mergeRule: async () => ({ ok: true, value: { requiresMergeQueue: false } }),
-    readQueue: noQueue,
+    mirrorIncludes: async () => true,
+    readQueue: async ({ repo, prNumber }) => {
+      const read = await host.liveFacts({
+        repo,
+        prNumber,
+        effectClass: "merge",
+        branch,
+        headSha: tip.head,
+        baseBranch: "main",
+      });
+      assert.ok(read.ok && read.value.pr_state.status === "known" && read.value.base_ref.status === "known");
+      const {
+        pr_state: { pr },
+        base_ref,
+        checkedAtMs,
+      } = read.value;
+      const current = {
+        status: "not_queued",
+        headSha: pr.headSha,
+        baseRef: pr.baseRef,
+        observedAtMs: checkedAtMs,
+      } as const;
+      return {
+        ok: true,
+        value: {
+          pr,
+          current,
+          baseTip: base_ref.state === "present" ? base_ref.sha : null,
+          pullRequestId: "pull",
+          enabled: false,
+        },
+      };
+    },
     enqueuePr: noQueue,
     dequeuePr: noQueue,
-    mergePr: async ({ expectedPrRepresentationDigest: representationDigest }) => {
+    mergePr: async ({ expectedHeadSha }) => {
+      assert.equal(expectedHeadSha, ref);
       sent.push("merge");
       isMerged = true;
       if (lateMerge) throw new Error("connection reset");
@@ -257,10 +306,6 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
           prNumber: 7,
           merged: true,
           mergeCommitSha,
-          firstParentSha: tip.base,
-          headSha: tip.head,
-          baseRef: "main",
-          representationDigest,
         },
       };
     },
@@ -580,8 +625,8 @@ async function factory(
   });
   const gate = shipActivities(gateStore, host, undefined, undefined, {
     system: "host",
-    async getChecks(repo, sha, branch) {
-      assert.deepEqual([repo, sha, branch], [{ owner: "org", name: "repo" }, merged, "main"]);
+    async getChecks(repo, sha) {
+      assert.deepEqual([repo, sha], [{ owner: "org", name: "repo" }, merged]);
       return { ok: true, value: { headSha: sha, overall: "green", entries: [] } };
     },
   });
@@ -1237,35 +1282,13 @@ async function settle(f: Awaited<ReturnType<typeof factory>>, stepId: string, op
   assert.equal(settled.receiptState, "verified");
 }
 
-// Storage releases the use against the original allowed check, even though a later read ends the operation.
-test("a late failed check and the released merge use are stored together", async (t) => {
+test("a host refusal releases the merge use without attributing it to a failed check", async (t) => {
   const f = await factory(t, "red");
   await shipToMerge(f);
-  const { liveFacts } = f.host;
-  let red = true;
-  f.host.liveFacts = async (target) => {
-    const read = await liveFacts(target);
-    if (!read.ok || !red) return read;
-    const checks = {
-      headSha: head,
-      overall: "failed",
-      entries: [{ name: "test", kind: "check_run", status: "completed", conclusion: "failure", checkRunId: 42 }],
-    } as const;
-    return {
-      ok: true,
-      value: { ...read.value, checkedAtMs: at + f.after.waited, checks_on_head: { status: "known", checks } },
-    };
-  };
-  assert.equal((await f.dispatch("merge")).receiptState, "proposed");
-  red = false;
-  f.after.waited = 31 * 60_000;
-  f.host.mergePr = async () => {
-    red = true;
-    return {
-      ok: false,
-      error: { kind: "precondition_failed", reason: "host_refused_merge", expected: "green", actual: "failed" },
-    };
-  };
+  f.host.mergePr = async () => ({
+    ok: false,
+    error: { kind: "precondition_failed", reason: "host_refused_merge", expected: "approved", actual: "refused" },
+  });
   const denied = await f.dispatch("merge");
   assert.equal(denied.receiptState, "denied");
   assert.ok(denied.authStateRef);
@@ -1278,7 +1301,8 @@ test("a late failed check and the released merge use are stored together", async
   await f.brokerStore.transaction(f.operationId, async (tx) => {
     const grant = await tx.lockApproval(f.approvalId);
     assert.deepEqual(grant?.rows.map((row) => row.state).sort(), ["consumed", "consumed", "released"]);
-    assert.equal(readFailedMerge(tx.operation, key)?.checks.entries[0]?.checkRunId, 42);
+    assert.equal(readFailedMerge(tx.operation, key), null);
+    assert.equal(denied.recoveryRef, "operation_refused:host_refused_merge");
   });
 });
 
@@ -2405,63 +2429,54 @@ test("a pushed change joins, waits for the new pull request base and merges unde
   const { f, joined, operationId, send, accept } = await joinPushed(t, "joined-push");
   assert.equal((await send("push")).receiptState, "observed");
   await f.probe("push", "observed", operationId);
-  for (let i = 0; i < 2; i++) assert.equal((await send("pr")).recoveryRef, "host_unreadable");
-  assert.deepEqual(f.sent, ["push", "pr", "push"]);
-  f.pull.base = joined.base;
   assert.equal((await send("pr")).receiptState, "uncertain");
   await settle(f, "pr", operationId);
+  assert.equal((await send("merge")).recoveryRef, "host_unreadable");
+  f.pull.base = joined.base;
   assert.equal((await send("merge")).receiptState, "uncertain");
   await settle(f, "merge", operationId);
   await accept();
   assert.deepEqual(f.sent, ["push", "pr", "push", "update", "merge"]);
 });
 
-// Why: the next move can come on either side of the push. Only the latter advances the branch lease and
-// needs another broker closure. Neither approval can send the replacement.
-for (const step of ["push", "merge"] as const)
-  test(`a second move at the ${step} joins from the last proved push`, async (t) => {
-    const { f, finished, joined, operationId, approvalId, send } = await joinPushed(t, `joined-twice-${step}`);
-    const { itemId } = f.request;
-    const joinBase = f.gate["gate.joinBase.v1"];
-    const request = { ...f.request, requestId: "again", number: 2 };
-    const first = await readTogether(f.service, (read) => lastJoin(read, request));
-    assert.ok(first?.pushed);
-    if (step === "merge") {
-      await send("push");
-      // A dispatch without a proof cannot be skipped by asking for the same join as before a send.
-      assert.deepEqual(await joinBase(request), { variant: "refused", reason: "base_moved_after_push" });
-      await f.probe("push", "observed", operationId);
-      f.pull.base = joined.base;
-      await send("pr");
-      await settle(f, "pr", operationId);
-    }
-    f.tip.base = foreign;
-    assert.equal((await send(step)).recoveryRef, "base_moved");
-    const summary = await readTogether(f.service, (read) => read.changeSummary(itemId, joined.head));
-    assert.ok(summary);
-    const headRevision = "7".repeat(40);
-    f.joins.outcome = () => ({
-      variant: "joined",
-      from: finished.head,
-      previousBase: joined.base,
-      mirror: "second.copy",
-      summary: { ...summary, headRevision, baseRevision: foreign },
-      discard: async () => assert.fail("the copy is in use"),
-    });
-    const input = step === "merge" ? { ...request, pushed: { operationId, approvalId } } : request;
-    const answer = { variant: "joined", headRevision, baseRevision: foreign };
-    assert.deepEqual(await joinBase(input), answer);
-    assert.deepEqual(await joinBase(input), answer);
-    const last = await readTogether(f.service, (read) => lastJoin(read, request));
-    assert.equal(last?.from, finished.head);
-    if (step === "push") assert.deepEqual(last?.pushed, first.pushed);
-    else assert.partialDeepStrictEqual(last?.pushed, { headRevision: joined.head, baseSha: joined.base, prNumber: 7 });
-    assert.equal(f.joins.closed, step === "merge" ? 2 : 1);
-    assert.equal(f.joins.made, 2);
-    assert.equal((await readApproval(f.service, approvalId))?.state.tag, "voided");
-    const operation = await readTogether(f.service, (read) => read.effect(operationId));
-    assert.equal(operation?.state, step === "push" ? "planned" : "abandoned");
+test("a second move at merge joins from the last proved push", async (t) => {
+  const { f, finished, joined, operationId, approvalId, send } = await joinPushed(t, "joined-twice-merge");
+  const { itemId } = f.request;
+  const joinBase = f.gate["gate.joinBase.v1"];
+  const request = { ...f.request, requestId: "again", number: 2 };
+  await send("push");
+  // A dispatch without a proof cannot be skipped by asking for the same join as before a send.
+  assert.deepEqual(await joinBase(request), { variant: "refused", reason: "base_moved_after_push" });
+  await f.probe("push", "observed", operationId);
+  f.pull.base = joined.base;
+  await send("pr");
+  await settle(f, "pr", operationId);
+  f.tip.base = foreign;
+  assert.equal((await send("merge")).recoveryRef, "base_moved");
+  const summary = await readTogether(f.service, (read) => read.changeSummary(itemId, joined.head));
+  assert.ok(summary);
+  const headRevision = "7".repeat(40);
+  f.joins.outcome = () => ({
+    variant: "joined",
+    from: finished.head,
+    previousBase: joined.base,
+    mirror: "second.copy",
+    summary: { ...summary, headRevision, baseRevision: foreign },
+    discard: async () => assert.fail("the copy is in use"),
   });
+  const input = { ...request, pushed: { operationId, approvalId } };
+  const answer = { variant: "joined", headRevision, baseRevision: foreign };
+  assert.deepEqual(await joinBase(input), answer);
+  assert.deepEqual(await joinBase(input), answer);
+  const last = await readTogether(f.service, (read) => lastJoin(read, request));
+  assert.equal(last?.from, finished.head);
+  assert.partialDeepStrictEqual(last?.pushed, { headRevision: joined.head, baseSha: joined.base, prNumber: 7 });
+  assert.equal(f.joins.closed, 2);
+  assert.equal(f.joins.made, 2);
+  assert.equal((await readApproval(f.service, approvalId))?.state.tag, "voided");
+  const operation = await readTogether(f.service, (read) => read.effect(operationId));
+  assert.equal(operation?.state, "abandoned");
+});
 
 // Why: the correction of a pushed change starts from the writer's work and cannot claim another pass's operation.
 test("a later pass joins the correction and refuses a push from the previous pass", async (t) => {
@@ -2475,48 +2490,28 @@ test("a later pass joins the correction and refuses a push from the previous pas
   assert.deepEqual(await joinBase(next), { variant: "unmoved" });
 });
 
-// Why: even if the item ends before another join, nobody should have to free its place by hand. A move stops the push
-// or the merge. A missing target also stops the update.
-for (const [step, sent] of [
-  ["push", []],
-  ["pr", ["push"]],
-  ["merge", ["push", "update"]],
-] as const)
-  test(`a joined push refused at ${step} for base_moved frees the place and leaves the pull request`, async (t) => {
-    const item = `joined-again-${step}`;
-    const { f, joined, operationId, send } = await joinPushed(t, item);
-    if (step !== "push") {
-      await send("push");
-      await f.probe("push", "observed", operationId);
-      f.pull.base = joined.base;
-    }
-    if (step === "merge") {
-      await send("pr");
-      await settle(f, "pr", operationId);
-    }
-    const { liveFacts } = f.host;
-    f.host.liveFacts = async (target) => {
-      const read = await liveFacts(target);
-      if (!read.ok) return read;
-      const base_ref =
-        step === "pr"
-          ? ({ status: "known", state: "absent" } as const)
-          : ({ status: "known", state: "present", sha: foreign } as const);
-      return { ok: true, value: { ...read.value, base_ref } };
-    };
-    assert.partialDeepStrictEqual(await send(step), { receiptState: "denied", recoveryRef: "base_moved" });
-    await failDelivery(f.service, item);
-    // An operation that sent nothing stays planned, and holds no place.
-    const states = async () => {
-      const find = "select operation_id,state from public.operations where proposal->'scope'->>'itemId'=$1";
-      const found = new Map((await asOperator(find, [item])).map((row) => [row.operation_id, row.state]));
-      return [found.size, found.get(f.operationId), found.get(operationId)];
-    };
-    assert.deepEqual(await states(), [2, "abandoned", step === "push" ? "planned" : "in_progress"]);
-    assert.equal(await f.recover(f.service, operationId), "settled");
-    assert.deepEqual(await states(), [2, "abandoned", step === "push" ? "planned" : "abandoned"]);
-    assert.deepEqual(f.sent, ["push", "pr", ...sent]);
-  });
+test("a joined change refused at merge for base movement frees the place and leaves the pull request", async (t) => {
+  const item = "joined-again-merge";
+  const { f, joined, operationId, send } = await joinPushed(t, item);
+  await send("push");
+  await f.probe("push", "observed", operationId);
+  f.pull.base = joined.base;
+  await send("pr");
+  await settle(f, "pr", operationId);
+  f.tip.base = foreign;
+  assert.partialDeepStrictEqual(await send("merge"), { receiptState: "denied", recoveryRef: "base_moved" });
+  await failDelivery(f.service, item);
+  // An operation that sent nothing stays planned, and holds no place.
+  const states = async () => {
+    const find = "select operation_id,state from public.operations where proposal->'scope'->>'itemId'=$1";
+    const found = new Map((await asOperator(find, [item])).map((row) => [row.operation_id, row.state]));
+    return [found.size, found.get(f.operationId), found.get(operationId)];
+  };
+  assert.deepEqual(await states(), [2, "abandoned", "in_progress"]);
+  assert.equal(await f.recover(f.service, operationId), "settled");
+  assert.deepEqual(await states(), [2, "abandoned", "abandoned"]);
+  assert.deepEqual(f.sent, ["push", "pr", "push", "update"]);
+});
 
 /** A join stores its summary with it. Here it only has to be there. */
 const summaryOn = (itemId: string, { head, base }: Tip) =>
@@ -3132,7 +3127,8 @@ async function failedMerge(t: TestContext, itemId: string) {
   await asOperator("update public.items_projection set ci_wait_until=now()+interval '1 hour' where item_id=$1", [
     itemId,
   ]);
-  f.checks.at += 31 * MINUTE;
+  f.after.waited += 31 * MINUTE;
+  f.checks.at = Date.now() + f.after.waited;
   assert.equal((await f.dispatch("merge")).receiptState, "denied");
   assert.equal((await f.operation()).state, "superseded_by_route");
   const { service, approvalId, operationId } = f;

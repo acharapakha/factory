@@ -2,7 +2,6 @@
 
 /** Namespace for tests, so the worker registers none of these functions as a workflow. */
 export * as decisions from "./decisions.ts";
-export * as prWatch from "./pr-watch.ts";
 export { END_REASONS } from "./reasons.ts";
 export {
   type Approval,

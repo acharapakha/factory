@@ -117,6 +117,7 @@ const REASONS = [
   "rejected",
   "sent_back",
   "review_after_join",
+  "second_look",
   "review_objected",
   "ship_condition_unmet",
   "still_active",

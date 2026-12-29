@@ -1,7 +1,8 @@
+const shellHome = process.env.FACTORY_HOME === undefined ? "$HOME/.factory" : "$FACTORY_HOME";
 const MESSAGES = new Map<string, string>([
   [
     "unauthenticated",
-    'FACTORY_TOKEN holds no valid login. It is unset, more than 30 days old, revoked or replaced. In the repository\'s folder, make a new one with: export FACTORY_TOKEN="$(FACTORY_TOKEN= FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create terminal)"',
+    `FACTORY_TOKEN holds no valid login. It is unset, more than 30 days old, revoked or replaced. In the repository's folder, make a new one with: export FACTORY_TOKEN="$(FACTORY_TOKEN= FACTORY_LOGIN_ROOT="${shellHome}/logins" node apps/api/src/main.ts login create terminal)"`,
   ],
   ["writer_finished", "There is no active writer. To change finished work, use send-back at approval."],
   ["invalid_request", "The request is invalid."],
@@ -48,6 +49,7 @@ const MESSAGES = new Map<string, string>([
   ["UNVERIFIED_CLOSING_EVIDENCE", "The closing evidence needs verification."],
   ["rate_limited", "The server is limiting requests."],
   ["client_unconfigured", "Set FACTORY_API_URL to the API address."],
+  ["invalid_factory_home", "FACTORY_HOME must be an absolute path."],
   ["spend_unavailable", "This factory does not offer a cost report. Update the factory to see estimated costs."],
   ["operation_unavailable", "This operation is unavailable in the selected project."],
   ["viewer_ended", "The viewer ended unexpectedly."],

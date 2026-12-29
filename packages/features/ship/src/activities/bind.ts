@@ -51,9 +51,6 @@ export type GateHost = Pick<CodeHost, "liveFacts"> & {
     CodeHostResult<{
       readonly requiresMergeQueue: boolean | CodeHostUnknownFact;
       readonly requiresUpToDate?: boolean | null;
-      readonly requiredApprovals?: number | CodeHostUnknownFact;
-      readonly requiresCodeOwnerReview?: boolean | CodeHostUnknownFact;
-      readonly requiresConversationResolution?: boolean | CodeHostUnknownFact;
     }>
   >;
   firstParent?(repo: CodeHostRepo, revision: string): Promise<string | null>;

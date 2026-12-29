@@ -216,7 +216,7 @@ export type ReviewRow = StoredReview & {
   readonly focus: string | null;
 };
 /** The last review of the item by each assignment, the one that began last first. */
-export const lastReviews = declare<[string], ReviewRow>(
+export const lastReviews = declare<[string, string | null], ReviewRow>(
   "callback",
   `select * from (select distinct on (r.assignment_id) public.run_began_at(r.run_id) as began,
  v.launch_content->'review'->>'focus' as focus,r.run_id,r.traversal_id,f.run_state->>'tag' as phase,v.launch_content->'workspace'->>'baseRevision' as head_revision,
@@ -233,7 +233,7 @@ export const lastReviews = declare<[string], ReviewRow>(
  from public.runs r join public.run_fences f on (f.project_id,f.run_id)=(r.project_id,r.run_id)
  join public.session_assemblies a on (a.project_id,a.run_id)=(r.project_id,r.run_id)
  join public.visible_launch_content v on (v.project_id,v.session_id)=(a.project_id,a.session_id)
- where r.item_id=$1 and v.launch_content->'review' is not null
+ where r.item_id=$1 and ($2::text is null or r.traversal_id=$2) and v.launch_content->'review' is not null
  order by r.assignment_id,public.run_began_at(r.run_id) desc nulls last,r.run_id desc,a.generation desc
  ) reviews order by began desc nulls last,run_id desc`,
   ({

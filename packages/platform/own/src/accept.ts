@@ -3,11 +3,12 @@ import fs from "node:fs/promises";
 import { join } from "node:path";
 import {
   filesDigest,
+  type ListedOwn,
   lstatOrUndefined,
   NAME,
   type NormalizedFile,
-  readConnectorDigest,
   readDiskFiles,
+  readOwnDigest,
   withOwnListing,
   withOwnLock,
 } from "./store.ts";
@@ -31,12 +32,12 @@ const connectorKind = async (folder: string) => kindFromText(await readText(join
 
 const acceptedFile = (root: string) => join(root, "accepted.yaml");
 
-/** The digest that the user said yes to, by the name of the connector. A damaged line counts as no yes. */
+/** The digest that the user said yes to, keyed by entry. A damaged line counts as no yes. */
 async function readAccepted(root: string): Promise<Map<string, string>> {
   const file = acceptedFile(root);
   const stat = await lstatOrUndefined(file);
   if (stat && !stat.isFile()) throw new Error("The own approvals must be a regular file.");
-  const lines = (await readText(file)).matchAll(/^([a-z0-9-]+): (sha256:[0-9a-f]{64})$/gm);
+  const lines = (await readText(file)).matchAll(/^((?:tool\/)?[a-z0-9-]+): (sha256:[0-9a-f]{64})$/gm);
   return new Map(Array.from(lines, ([, name = "", digest = ""]) => [name, digest]));
 }
 
@@ -54,12 +55,19 @@ export async function findOwnConnector(root: string, name: string, copyTo?: stri
   });
 }
 
+const approvalKey = (kind: "connector" | "tool", name: string) => (kind === "tool" ? `tool/${name}` : name);
+
 /** Stores the user's yes to the files with this digest. False, and nothing is stored, if the files have another one. */
-export async function acceptOwn(root: string, name: string, digest: string): Promise<boolean> {
+export async function acceptOwn(
+  root: string,
+  name: string,
+  digest: string,
+  kind: "connector" | "tool" = "connector",
+): Promise<boolean> {
   const stored = await withOwnLock(
     root,
     async () => {
-      const accepted = (await readAccepted(root)).set(name, digest);
+      const accepted = (await readAccepted(root)).set(approvalKey(kind, name), digest);
       const file = acceptedFile(root);
       const temporary = `${file}.${randomUUID()}.tmp`;
       try {
@@ -67,7 +75,7 @@ export async function acceptOwn(root: string, name: string, digest: string): Pro
           flag: "wx",
           mode: 0o600,
         });
-        if ((await readConnectorDigest(root, name)) !== digest) return false;
+        if ((await readOwnDigest(root, kind, name)) !== digest) return false;
         await fs.rename(temporary, file);
         return true;
       } finally {
@@ -80,10 +88,20 @@ export async function acceptOwn(root: string, name: string, digest: string): Pro
 }
 
 /**
- * The connectors of this kind whose files are the ones that the user accepted, and the names of those that wait for a
- * yes. Whatever runs own code takes it only from `accepted`.
+ * The entries of this kind whose files are the ones that the user accepted, and the names of those that wait for a
+ * yes. Whatever runs own code takes it only from `accepted`. Only tools wait for the lock.
  */
-export async function acceptedOwn(root: string, kind: ConnectorKind) {
+export function acceptedOwn(root: string, kind: ConnectorKind): ReturnType<typeof acceptedConnectors>;
+export function acceptedOwn(root: string, kind: "tool"): ReturnType<typeof acceptedTools>;
+export function acceptedOwn(
+  root: string,
+  kind: ConnectorKind | "tool",
+): ReturnType<typeof acceptedConnectors | typeof acceptedTools>;
+export function acceptedOwn(root: string, kind: ConnectorKind | "tool") {
+  return kind === "tool" ? acceptedTools(root) : acceptedConnectors(root, kind);
+}
+
+async function acceptedConnectors(root: string, kind: ConnectorKind) {
   const accepted: { name: string; digest: string; files: NormalizedFile[] }[] = [];
   const waiting: string[] = [];
   const refused: string[] = [];
@@ -111,4 +129,26 @@ export async function acceptedOwn(root: string, kind: ConnectorKind) {
     }
   }
   return result;
+}
+
+async function acceptedTools(
+  root: string,
+): Promise<{ readonly accepted: readonly ListedOwn[]; readonly waiting: readonly string[] }> {
+  return (
+    (await withOwnListing(
+      root,
+      async (entries) => {
+        const digests = await readAccepted(root);
+        const accepted: ListedOwn[] = [];
+        const waiting: string[] = [];
+        for (const entry of entries) {
+          if (entry.kind !== "tool") continue;
+          if (digests.get(approvalKey("tool", entry.name)) === entry.digest) accepted.push(entry);
+          else waiting.push(entry.name);
+        }
+        return { accepted, waiting };
+      },
+      true,
+    )) ?? { accepted: [], waiting: [] }
+  );
 }

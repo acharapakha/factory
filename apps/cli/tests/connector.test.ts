@@ -97,6 +97,14 @@ throw new Error("broken at the end");
   assert.equal((await agent.call("connector_check", next)).json.code, "no_report");
 });
 
+test("connector checks look under FACTORY_HOME", async (t) => {
+  const trial = join(home, "trial");
+  const client = await toolClient({ HOME: home, FACTORY_HOME: trial });
+  t.after(() => client.close());
+  const { json } = await client.call("connector_check", { id: "absent" });
+  assert.equal(json.message, `There is no folder ${join(trial, "own/connectors/absent")}.`);
+});
+
 test("what can't be checked is one sentence", async () => {
   const said = async (id: string) => (await agent.call("connector_check", { id })).json.message;
   assert.equal(await said("absent"), `There is no folder ${join(own, "absent")}.`);

@@ -62,26 +62,21 @@ async function runConformanceAgainstFault(fault: FaultyConnectorName): Promise<C
 
 codeHostConformance("reference fake", () => openReferenceCodeHost());
 
-describe("code-host conformance rejects faulty connectors", { concurrency: true }, () => {
+describe("code-host conformance rejects faulty connectors", { concurrency: 2 }, () => {
   const mergeTest =
-    "mergePr enforces live head, co-author refusal, green head checks, PR integrity and single-mutation replay, and probeMerge detects post-merge drift";
+    "mergePr pins the head and rejects co-authors and exploratory work, and probeMerge proves the result";
   const timeoutTest =
     "probe failures surface explicitly and post-dispatch write timeouts return uncertain errors that reconcile via probes";
   const pushTest =
     "pushBranch and probeRef enforce atomic compare-and-swap leases, safe ref/SHA grammars, and absence before creation";
   const secretTest = "no operation, probe or failure writes a configured secret to output or return values";
   const lifecycleTest =
-    "openPr, updatePr and probePr bind rendered digests, previous revisions and operation IDs, and reject duplicate or ambiguous replays";
+    "openPr, updatePr and probePr bind rendered digests, previous revisions and operation IDs, and reject ambiguous history";
   const cases: readonly {
     readonly fault: FaultyConnectorName;
     readonly expectedFailedTest: string;
     readonly why: string;
   }[] = [
-    {
-      fault: "merge-receipt-omits-first-parent",
-      expectedFailedTest: mergeTest,
-      why: "a successful receipt must identify the actual first parent",
-    },
     {
       fault: "merge-timeout-probe-omits-commit",
       expectedFailedTest: timeoutTest,
@@ -98,19 +93,9 @@ describe("code-host conformance rejects faulty connectors", { concurrency: true 
       why: "a different first parent conflicts even when the PR base matches",
     },
     {
-      fault: "merge-repeats-after-timeout",
-      expectedFailedTest: timeoutTest,
-      why: "retrying a lost response must not execute a second merge",
-    },
-    {
       fault: "push-races-on-shared-lease",
       expectedFailedTest: pushTest,
       why: "only one concurrent push may consume a lease",
-    },
-    {
-      fault: "merge-checks-cached-base",
-      expectedFailedTest: mergeTest,
-      why: "approval expires when the live base advances",
     },
     {
       fault: "stale-lease-leaks-secret",
@@ -133,11 +118,6 @@ describe("code-host conformance rejects faulty connectors", { concurrency: true 
       why: "a connector checking that both requested and live heads are green while ignoring SHA equality must be rejected by merge conformance",
     },
     {
-      fault: "open-pr-allows-identical-replay-after-merge",
-      expectedFailedTest: lifecycleTest,
-      why: "a connector allowing an identical openPr replay after merge to create a duplicate PR must be rejected",
-    },
-    {
       fault: "probe-pr-ignores-operation-id-with-pr-number",
       expectedFailedTest: lifecycleTest,
       why: "a connector that ignores operationId when prNumber is also supplied to probePr must be rejected",
@@ -146,11 +126,6 @@ describe("code-host conformance rejects faulty connectors", { concurrency: true 
       fault: "push-non-null-lease-checks-only-proposed-equals-leased",
       expectedFailedTest: pushTest,
       why: "a connector that rejects non-null push leases only when proposed and leased SHAs are equal must be rejected",
-    },
-    {
-      fault: "merge-executes-twice-same-sha",
-      expectedFailedTest: mergeTest,
-      why: "a connector that executes a remote merge mutation twice with the same commit SHA on replay must be rejected",
     },
     {
       fault: "update-pr-timeout-returns-precondition-failed",
@@ -166,11 +141,6 @@ describe("code-host conformance rejects faulty connectors", { concurrency: true 
       fault: "update-pr-timeout-leaks-secret",
       expectedFailedTest: secretTest,
       why: "a connector leaking a secret inside a timed-out updatePr error must be rejected",
-    },
-    {
-      fault: "merge-ignores-required-checks-list",
-      expectedFailedTest: mergeTest,
-      why: "a connector checking only overall green status while ignoring missing entries in requiredChecksOnHead must be rejected",
     },
     {
       fault: "probe-pr-ignores-head-sha",

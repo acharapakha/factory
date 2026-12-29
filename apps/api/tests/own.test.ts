@@ -95,8 +95,8 @@ test("only the owner's login may add, list and undo", async (t) => {
   assert.deepEqual(others, []);
 });
 
-// Why: the list must not call a connector on whose code the owner hasn't accepted, or still ask for a yes already given.
-test("a connector is on only while its files are the ones that the owner accepted", async (t) => {
+// Why: the list must not call a connector or tool on whose code the owner hasn't accepted, or still ask for a yes already given.
+test("a connector or tool is on only while its files are the ones that the owner accepted", async (t) => {
   const { root, as, add } = await service(t);
   const files = [{ path: "connector.yaml", content: "kind: work-source\n" }];
   const connector = { kind: "connector", name: "tracker", files };
@@ -112,14 +112,25 @@ test("a connector is on only while its files are the ones that the owner accepte
     ["tracker", "waiting"],
   ];
   assert.deepEqual(await states(), waiting);
-  const digest = (await listOwn(root)).find(({ name }) => name === "tracker")?.digest ?? assert.fail("no connector");
-  assert.equal(await acceptOwn(root, "tracker", digest), true);
+  const accept = async (kind: "connector" | "tool", name: string) => {
+    const digest = (await listOwn(root)).find((entry) => entry.name === name)?.digest ?? assert.fail(`no ${name}`);
+    assert.equal(await acceptOwn(root, name, digest, kind), true);
+  };
+  await accept("connector", "tracker");
   assert.deepEqual(await states(), [
     ["lookup", "waiting"],
     ["tracker", "on"],
   ]);
+  await accept("tool", "lookup");
+  assert.deepEqual(await states(), [
+    ["lookup", "on"],
+    ["tracker", "on"],
+  ]);
   await add("owner", "", { ...connector, files: [...files, { path: "index.ts", content: "export {};\n" }] });
-  assert.deepEqual(await states(), waiting);
+  assert.deepEqual(await states(), [
+    ["lookup", "on"],
+    ["tracker", "waiting"],
+  ]);
 });
 
 // Why: the folder's history keeps a key for good, and every agent would read it.

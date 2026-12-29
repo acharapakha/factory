@@ -90,7 +90,7 @@ export async function repairFailure(
     target.object !== `${repo.owner}/${repo.name}:refs/heads/${repository.baseRef}`
   )
     return null;
-  const current = await host.getChecks(repo, headSha, repository.baseRef);
+  const current = await host.getChecks(repo, headSha);
   if (!current.ok || current.value.headSha !== headSha) return null;
   const checks = current.value;
   if (checks.overall !== "failed") return "evidence_changed" as const;
