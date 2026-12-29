@@ -15,15 +15,21 @@ function admit(
   failed: string[] = [],
   /** The profiles that the release of the runner does not know. */
   missing: string[] = [],
+  researcherChain?: string[],
 ): { result: unknown; reads: number; tried: string[] } {
   const code = `
+    import assert from "node:assert/strict";
     import { mock } from "node:test";
     import * as db from "@acharapakha/factory-platform-db";
     import { profileCheck } from "@acharapakha/factory-features/session/api";
     import { itemSource } from "./tests/fixtures/items-service.ts";
     const source = await itemSource("demo");
     const { project, shippedPacks } = source;
+    const workType = ${JSON.stringify(workType)};
+    const chosen = source.workTypes.find(({ definition }) => definition.typeId === workType);
+    assert.ok(chosen);
     const chain = ${JSON.stringify(chain)};
+    const researcherChain = ${JSON.stringify(researcherChain)};
     const refusals = ${JSON.stringify(refusals)};
     const tried = [];
     const profiles = {
@@ -33,7 +39,8 @@ function admit(
     const accounts = { "profile-1": "host-login", other: "other-login" };
     if (chain) project.choices = { profiles: Object.fromEntries(Object.entries(profiles).map(([id, { provider }]) =>
       [id, { provider, model: "model", effort: "high", modelClass: "coding" }])), bindings: {
-      lead: { chain }, validator: { chain: ["writer"], distinct_provider_from: "lead" } } };
+      lead: { chain }, validator: { chain: ["writer"], distinct_provider_from: "lead" },
+      ...(researcherChain && { researcher: { chain: researcherChain } }) } };
     const adapter = { version: "1", digest: "sha256:" + "a".repeat(64) };
     const pins = Object.entries(profiles).filter(([id]) => !${JSON.stringify(missing)}.includes(id)).map(([profileId, { provider }]) =>
       ({ profileId, provider, adapter, cli: adapter }));
@@ -62,12 +69,21 @@ function admit(
         const start = build(1);
         if (!start.ok) return { variant: "refused", reason: start.error };
         // Every task of a writer names its role. With a profile instead, the session would be held to that one.
-        const { stageBindings } = source.workTypes.find(({ definition }) => definition.typeId === "${workType}");
+        const { stageBindings } = chosen;
         const writing = stageBindings.filter(({ primaryRole }) => primaryRole === "lead");
         const tasks = writing.flatMap(({ stageId }) => start.value.stagePlans[stageId]?.tasks ?? []);
         const free = tasks.length && tasks.every((task) => task.role === "lead" && task.profileId === undefined);
         if (chain && writing.length && !free) throw new Error("The start names one writer");
-        if ("${workType}" === "retro") return { ...account, objective: ticket.objective.text };
+        if (researcherChain?.length) {
+          const researchers = stageBindings.filter(({ primaryRole }) => primaryRole === "researcher")
+            .flatMap(({ stageId }) => start.value.stagePlans[stageId]?.tasks ?? []);
+          assert.ok(researchers.length);
+          for (const task of researchers) {
+            assert.equal(task.role, "researcher");
+            assert.equal(task.profileId, undefined);
+          }
+        }
+        if (workType === "retro") return { ...account, objective: ticket.objective.text };
         return account;
       },
     } });
@@ -75,9 +91,9 @@ function admit(
     const { chooseLabeledWorkType } = await import("@acharapakha/factory-features/intake/api");
     const { projectId, connectorInstanceId } = project;
     const ticket = { projectId, connectorInstanceId, teamId: "team-1", identifier: "EX-1", id: "id-EX-1",
-      sourceRevision: "rev-1", blockerIds: [], workType: "${workType}" };
+      sourceRevision: "rev-1", blockerIds: [], workType };
     const own = source.workTypes.find(({ definition }) => definition.typeId === project.workType);
-    const label = "${workType}" === "retro" ? chooseLabeledWorkType(["retro"], own, source.workTypes) : undefined;
+    const label = workType === "retro" ? chooseLabeledWorkType(["retro"], own, source.workTypes) : undefined;
     if (label && (!label.ok || !label.value)) throw new Error("The report label was not selected");
     const result = await admitAuto({ projectId }, { ...source, setupDigest: "setup" }, ticket, () => true,
       () => new Set(checks), ${researchAvailable}, label?.value);
@@ -184,10 +200,28 @@ test("a profile without exactly one pool refuses the start before the ticket is 
     });
 });
 
+const research = (refusals: Record<string, string>) =>
+  admit(true, ["profile-1"], "research", true, refusals, [], [], ["writer", "other"]);
+
+test("research tries its accounts in order and starts with its full profile chain", () => {
+  assert.deepEqual(research({ [CODEX]: "quota_limited" }), {
+    result: other,
+    reads: 1,
+    tried: [CODEX, OTHER],
+  });
+});
+
+test("research waits when all its accounts are out of quota", () => {
+  assert.deepEqual(research({ [CODEX]: "quota_limited", [OTHER]: "quota_limited" }), {
+    result: refused("quota_limited"),
+    reads: 1,
+    tried: [CODEX, OTHER],
+  });
+});
+
 test("research uses the account of the project's own profile, not the lead's", () => {
-  const own = { provider: "claude", providerAccountRef: "host-login" };
-  assert.deepEqual(admit(true, ["writer"], "research").result, own);
-  assert.deepEqual(admit(true, ["writer", "profile-1"], "research").result, own);
+  assert.deepEqual(admit(true, ["writer"], "research"), { result: claude, reads: 1, tried: [CLAUDE] });
+  assert.deepEqual(admit(true, ["writer"], "research", true, {}, [], [], []).result, claude);
   assert.deepEqual(admit(true, ["writer"], "research", false), {
     result: { variant: "refused", reason: "result_unavailable" },
     reads: 0,
@@ -199,4 +233,20 @@ test("a report selected by a label starts with a read-only objective", () => {
   const { result } = admit(true, ["writer"], "retro");
   assert.ok(result && typeof result === "object" && "objective" in result && typeof result.objective === "string");
   assert.match(result.objective, /^Work on the ticket without changing anything\./);
+});
+
+test("a labeled retro uses the accounts of its initial stage's researcher", () => {
+  const { result, reads, tried } = admit(
+    true,
+    ["profile-1"],
+    "retro",
+    true,
+    { [CODEX]: "quota_limited" },
+    [],
+    [],
+    ["writer", "other"],
+  );
+  assert.ok(result && typeof result === "object" && "objective" in result);
+  const { objective: _, ...account } = result;
+  assert.deepEqual({ result: account, reads, tried }, { result: other, reads: 1, tried: [CODEX, OTHER] });
 });
