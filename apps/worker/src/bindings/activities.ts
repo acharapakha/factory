@@ -218,7 +218,15 @@ export function controlActivities(options: ControlOptions): readonly Implemented
             ? await read.runStart(scope.delegation.parentRunId)
             : await resolver.earlier(scope, read);
           const continueFrom = await read.continuation(scope.runId);
-          return { repository, baseRevision, ...(start && { start }), ...(continueFrom && { continueFrom }) };
+          const earlier =
+            start || continueFrom || scope.delegation ? undefined : await resolver.clashed(scope.itemId, read);
+          return {
+            repository,
+            baseRevision,
+            ...(start && { start }),
+            ...(continueFrom && { continueFrom }),
+            ...(earlier && { earlier }),
+          };
         }),
       reviewed: (itemId, traversalId) => readTogether(context, (read) => resolver.reviewed(itemId, traversalId, read)),
       artifacts: files,

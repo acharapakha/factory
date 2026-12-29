@@ -23,6 +23,7 @@ import {
   openRepositories,
   readRunEvidence,
   readTogether,
+  readWorkPath,
   recordDelegationDecision,
   recordDelegationEnd,
   recordItemManifest,
@@ -35,6 +36,7 @@ import {
   revokeRuntimeRelease,
   stageDelegation,
 } from "@acharapakha/factory-platform-db";
+import { openOwner } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aLogicalTurn, aRelease, resolveTestSettings, testRunRules } from "@acharapakha/factory-testkit";
 import { liveProject } from "@acharapakha/factory-testkit/postgres";
 import { parse } from "yaml";
@@ -87,6 +89,8 @@ const workspace = { repository: "repo", baseRevision: "a".repeat(40) };
 interface Facts {
   /** An earlier change that this attempt goes on from. */
   start?: { headRevision: string; journalId: string };
+  /** The change of the ticket's try before. */
+  earlier?: NonNullable<LaunchContent["workspace"]>["earlier"];
   model?: string;
   image?: string;
   skill?: string;
@@ -101,7 +105,8 @@ interface Facts {
 async function setup(t: TestContext, facts: Facts = {}) {
   const { model = "model", image = "image", skill = "first", deny = unserved, servedTools = served } = facts;
   const [workType, stageId] = facts.at ?? [ticket.definition.typeId, "implement"];
-  const { projectId, actor, options, asOwner } = await liveProject("assembly");
+  const live = await liveProject("assembly");
+  const { projectId, actor, options, asOwner } = live;
   const db = openRepositories(options);
   t.after(() => db.close());
   const scope = await db.resolveScope(actor, projectId);
@@ -234,7 +239,11 @@ async function setup(t: TestContext, facts: Facts = {}) {
     packs,
     catalogue,
     servedTools,
-    workspace: async () => ({ ...workspace, ...(facts.start && { start: facts.start }) }),
+    workspace: async () => ({
+      ...workspace,
+      ...(facts.start && { start: facts.start }),
+      ...(facts.earlier && { earlier: facts.earlier }),
+    }),
     reviewed: async (id, traversalId) => (id === itemId && traversalId === "stage" ? current.reviewed : undefined),
     snapshot(identity, request) {
       assert.ok(request.scope.sessionId, "a deny stored for the session needs its ID");
@@ -290,7 +299,8 @@ async function setup(t: TestContext, facts: Facts = {}) {
       purpose: "standard",
     };
   };
-  return { context, asOwner, host, files, current, attempt, assemble: recordAssembly(host).run };
+  const project = { ...live, db };
+  return { context, asOwner, project, host, files, current, attempt, assemble: recordAssembly(host).run };
 }
 
 function assembled(result: AssemblyReceipt | AssemblyRefusal) {
@@ -348,6 +358,20 @@ test("a second attempt is told where its earlier change is, and to keep the owne
   assert.match(content.rules, /The workspace already holds your earlier change to this ticket/);
   assert.match(content.rules, new RegExp(`git diff ${workspace.baseRevision} HEAD`));
   assert.match(content.rules, /Don't quote it or speak of it in a commit message/);
+});
+
+// Why: the new run has not read what the earlier one did. Without these labels its change would ship as if it had no source.
+test("a run that is given the change of the try before takes over its labels", async (t) => {
+  const earlier = { diffDigest: digest("diff"), labels: { ...labels, untrusted: true, uSources: ["website"] } };
+  const { attempt, assemble, files, context, project } = await setup(t, { earlier });
+  const request = await attempt("session");
+  const receipt = assembled(await assemble(request));
+  const content = verifyLaunchContent(receipt, files.get(receipt.launchContentDigest));
+  assert.deepEqual(content?.workspace, { ...workspace, earlier });
+  const taken = await readRunEvidence(context, request.fence, ({ labels }) => ({ value: labels, labels }));
+  assert.ok(taken.untrusted && taken.uSources.includes("website"));
+  const owner = await openOwner(project);
+  assert.equal((await readWorkPath(owner.context, request.itemId))?.earlierChange, true);
 });
 
 // Why: the reviewer gets the commit that would be shipped and nothing that the writer said about it.
