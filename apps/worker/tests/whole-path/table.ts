@@ -47,6 +47,7 @@ export const TABLE: readonly Line[] = [
   standIn("approval.readAnswer.v1", item.readAnswer),
   standIn("effect.dispatch.v1", item.dispatch),
   standIn("effect.probe.v1", item.probe),
+  standIn("gate.outsideReview.v1", () => async () => "go_on"),
   standIn("gate.recordAccepted.v1", item.recordAccepted),
   standIn("gate.verifyMain.v1", item.verifyMain),
   offThePath("pipeline.startWait.v1"),

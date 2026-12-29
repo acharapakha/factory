@@ -17,6 +17,7 @@ import {
   type CodeHost,
   type CodeHostRepo,
   type CodeHostResult,
+  type CodeHostUnknownFact,
   host_unreadable,
   unreadForNow,
 } from "@acharapakha/factory-ports/code-host";
@@ -26,13 +27,12 @@ import { matchMerge, matchPlan, stepProblem } from "./plan.ts";
 import type { AssessmentFacts, GateInputs, ShipSnapshot } from "./types.ts";
 
 export type GateHost = Pick<CodeHost, "liveFacts"> & {
-  /** Both are read only for a merge that the factory has no proof of. */
   prStatus?(
     repo: CodeHostRepo,
     number: number,
   ): Promise<
     CodeHostResult<
-      | { readonly state: "open" | "closed" }
+      | { readonly state: "open" | "closed"; readonly headSha?: string; readonly mergeability?: string }
       | {
           readonly state: "merged";
           readonly headSha: string;
@@ -40,6 +40,17 @@ export type GateHost = Pick<CodeHost, "liveFacts"> & {
           readonly mergeCommitSha: string;
         }
     >
+  >;
+  mergeRule?(
+    repo: CodeHostRepo,
+    branch: string,
+  ): Promise<
+    CodeHostResult<{
+      readonly requiresMergeQueue: boolean | CodeHostUnknownFact;
+      readonly requiredApprovals?: number | CodeHostUnknownFact;
+      readonly requiresCodeOwnerReview?: boolean | CodeHostUnknownFact;
+      readonly requiresConversationResolution?: boolean | CodeHostUnknownFact;
+    }>
   >;
   firstParent?(repo: CodeHostRepo, revision: string): Promise<string | null>;
 };

@@ -219,7 +219,12 @@ async function work(run: ItemRun, def: ValidWorkType): Promise<boolean> {
     await migrate(run);
     const next = await traverse(run, def);
     state.edgeCounters = next.counters;
-    const merged = state.operation?.tag === "complete" && next.to !== "stage";
+    const merged =
+      next.to !== "stage" &&
+      (run.outsideMerged ||
+        state.operation?.tag === "complete" ||
+        state.shipPhase === "shipped" ||
+        (next.to === "stopped" && next.afterMerge));
     await (merged ? run.runningAfterMerge() : run.running());
     if (next.to === "stopped") {
       if (next.afterMerge && state.item.tag === "stopping") {

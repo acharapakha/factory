@@ -2827,6 +2827,12 @@
       "major": 1,
       "digest": "sha256:b91fe026f974c5c9eea7515dc7c380f15756989f8a2c75d2f539b107239e9d1b"
     },
+    "urn:factory:ship:OutsideReview:1": {
+      "family": "ship",
+      "name": "OutsideReview",
+      "major": 1,
+      "digest": "sha256:e26aeaae8def3b82b77f65dd31cf44b33fda323b2aad3afddee1cc022705a814"
+    },
     "urn:factory:ship:PublicationAnswer:1": {
       "family": "ship",
       "name": "PublicationAnswer",
@@ -3676,6 +3682,26 @@
       "authority": "workflowControl",
       "evidence": ["BaseJoined"],
       "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "stale_revision"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "gate.outsideReview.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "ship",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:ship:RecordAcceptedInput:1",
+      "inputDigest": "sha256:1063589efb4575bd410ffc788e536ce878169698a049fa87ec061f1a735b78ae",
+      "output": ["urn:factory:ship:OutsideReview:1"],
+      "outputDigests": {
+        "urn:factory:ship:OutsideReview:1": "sha256:e26aeaae8def3b82b77f65dd31cf44b33fda323b2aad3afddee1cc022705a814"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": ["invalid_request"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },

@@ -194,6 +194,8 @@ export function declaredCalls(workflowId: string, count: () => number) {
     verifyRepair: counted(((i) =>
       callActivity("gate.verifyRepair.v1", VERIFY_MAIN, i)) as Activity<"gate.verifyRepair.v1">),
     verifyMain: counted(((i) => callActivity("gate.verifyMain.v1", VERIFY_MAIN, i)) as Activity<"gate.verifyMain.v1">),
+    outsideReview: counted(((i) =>
+      callActivity("gate.outsideReview.v1", VERIFY_MAIN, i)) as Activity<"gate.outsideReview.v1">),
     recordAccepted: counted(((i) =>
       callActivity("gate.recordAccepted.v1", ACCEPTANCE, i)) as Activity<"gate.recordAccepted.v1">),
   };
