@@ -163,6 +163,10 @@ const projectFile = ({ home }: Places) => join(home, "project.yaml");
 const requestFolder = ({ home }: Places) => join(home, "project-requests");
 const accountFile = ({ runner }: Places) => join(runner, "account");
 const apiSecrets = ({ home }: Places) => join(home, "api-secrets");
+const ownEnv = ({ home, secrets }: Places) => ({
+  FACTORY_OWN_ROOT: join(home, "own"),
+  FACTORY_OWN_SECRETS_ROOT: join(secrets, "own"),
+});
 const proxyIdFile = ({ home }: Places) => join(home, "proxy.id");
 
 /** What the project file says to the programs. Setup reads all of it and checks it. */
@@ -320,9 +324,9 @@ function programs(
       // An owner without Antigravity never hears of it, even with a variable left over.
       ...(needs(project, "agy") && paths("agy", true)),
       ...(project.fromModels && { FACTORY_MODELS: JSON.stringify(project.profiles) }),
-      FACTORY_OWN_ROOT: join(at.home, "own"),
       FACTORY_ACCOUNT_FILE: accountFile(at),
       ...machine.apiEnv,
+      ...ownEnv(at),
       FACTORY_LOGIN_ROOT: logins,
       FACTORY_TOKEN: token,
     },
@@ -426,7 +430,7 @@ function programs(
           FACTORY_DATA_ROOT: data,
           FACTORY_LOGIN_ROOT: logins,
           FACTORY_PROJECT_REQUESTS: requestFolder(at),
-          FACTORY_OWN_ROOT: join(at.home, "own"),
+          ...ownEnv(at),
           ...database,
           FACTORY_SECRETS_ROOT: apiSecrets(at),
           // Enrollment replaces this file while the API is running.
@@ -944,12 +948,10 @@ async function leftOver({ running }: Places, problems?: string[]): Promise<Start
 /** Asks the setup command whether the file is well formed, so its rules are written once. */
 function checkProject(at: Places, { file }: Project, env: NodeJS.ProcessEnv): Promise<string[]> {
   const args = [join(REPOSITORY, "apps/api/src/main.ts"), "project", "check", file];
+  const plain = { ...pick(env, PLAIN), FACTORY_OWN_ROOT: ownEnv(at).FACTORY_OWN_ROOT };
   return new Promise((done) => {
-    execFile(
-      process.execPath,
-      args,
-      { env: { ...pick(env, PLAIN), FACTORY_OWN_ROOT: join(at.home, "own") }, timeout: 30_000 },
-      (error, _, said) => done(error ? [`${file} can't be used. ${said.trim() || "It could not be checked."}`] : []),
+    execFile(process.execPath, args, { env: plain, timeout: 30_000 }, (error, _, said) =>
+      done(error ? [`${file} can't be used. ${said.trim() || "It could not be checked."}`] : []),
     );
   });
 }

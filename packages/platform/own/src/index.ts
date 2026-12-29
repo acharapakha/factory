@@ -4,6 +4,7 @@ import { buffer } from "node:stream/consumers";
 import { decodeInstruction, MAX_INSTRUCTION_BYTES, ROLES, STAGES } from "./store.ts";
 
 export { acceptedOwn, acceptOwn, type ConnectorKind, findOwnConnector } from "./accept.ts";
+export { loadOwnConnectors } from "./connectors.ts";
 export {
   addOwn,
   type ListedOwn,

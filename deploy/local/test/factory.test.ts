@@ -27,6 +27,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
 import { machineDefaults, parseProjectFile } from "../../../packages/features/projects/src/api/index.ts";
+import { acceptOwn, addOwn, findOwnConnector } from "../../../packages/platform/own/src/index.ts";
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
 import { findBoard, installBoard, installNewestBoard } from "../board.ts";
 import { readBuild } from "../build.ts";
@@ -1319,6 +1320,61 @@ test("only the setup gets the owner's login, and the programs agree on what the 
   assert.equal(env("project setup").FACTORY_CODEX_PROGRAM, "/bin/codex");
   assert.equal(env("runner").FACTORY_CODEX_PROGRAM, undefined);
   assert.deepEqual(JSON.parse(env("runner").FACTORY_PROFILES ?? ""), machine.project.profiles);
+});
+
+test("the launcher checks projects with own trackers and gives the API only the own login subtree", async (t) => {
+  const user = home(t);
+  assert.equal(factory("secrets", user).status, 0);
+  const at = places(join(user, ".factory"));
+  const root = join(at.home, "own");
+  const name = "connector-jira";
+  await addOwn(root, {
+    kind: "connector",
+    name,
+    why: "Install tracker",
+    files: [
+      { path: "connector.yaml", bytes: "kind: work-source\n" },
+      { path: "index.ts", bytes: 'export const connector = { id: "connector-jira", title: "Jira", open() {} };' },
+    ],
+  });
+  const file = join(at.home, "project.yaml");
+  const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8")
+    .replace("<uuid>", PROJECT)
+    .replaceAll(/<[^>]+>/g, "value")
+    .replace("connector-linear", name);
+  writeFileSync(file, example, { mode: 0o600 });
+  // Without Docker the start ends at its checks, also on a machine that has it.
+  const tools = join(user, "tools");
+  mkdirSync(tools);
+  writeFileSync(join(tools, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const up = () => factory("up", user, `${tools}:/bin:/usr/bin`, { FACTORY_OWN_ROOT: "/unrelated" }).stderr;
+  assert.match(up(), /factory\.ts own accept connector-jira/);
+  const found = await findOwnConnector(root, name);
+  assert.ok(found);
+  assert.ok(await acceptOwn(root, name, found.digest));
+  const stderr = up();
+  assert.doesNotMatch(stderr, /project\.yaml can't be used|has no ticket tracker/, stderr);
+  assert.match(stderr, /can't start yet/);
+
+  const stack = readStack(config);
+  prepare(at, stack);
+  mkdirSync(join(at.secrets, "own", name), { recursive: true, mode: 0o700 });
+  writeFileSync(join(at.secrets, "own", name, "token"), "own-login", { mode: 0o600 });
+  writeFileSync(join(at.secrets, "unrelated"), "other-login", { mode: 0o600 });
+  const programs = plan(at, stack, machine, {}, { stackRuns: true, token: "", boardToken: "board-login" });
+  const setup = programs.find((program) => program.name === "project setup")?.env;
+  const api = programs.find((program) => program.name === "API")?.env;
+  assert.equal(setup?.FACTORY_OWN_ROOT, root);
+  assert.equal(api?.FACTORY_OWN_ROOT, root);
+  assert.equal(api?.FACTORY_OWN_SECRETS_ROOT, join(at.secrets, "own"));
+  assert.deepEqual(readdirSync(api.FACTORY_OWN_SECRETS_ROOT, { recursive: true }).sort(), [name, `${name}/token`]);
+  assert.equal(api.FACTORY_SECRETS_ROOT, join(at.home, "api-secrets"));
+  assert.deepEqual(readdirSync(api.FACTORY_SECRETS_ROOT, { recursive: true }).sort(), [
+    "postgres",
+    "postgres/factory_app",
+    "runner",
+    "runner/key",
+  ]);
 });
 
 // Why: the first upgrade creates an open policy. Even a brief API start before closing it would admit work.

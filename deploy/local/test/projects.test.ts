@@ -125,6 +125,7 @@ test("the API gets only its own secrets while project setup keeps the operator l
     FACTORY_DATA_ROOT: at.data,
     FACTORY_PROJECT_REQUESTS: join(home, "project-requests"),
     FACTORY_OWN_ROOT: join(home, "own"),
+    FACTORY_OWN_SECRETS_ROOT: join(at.secrets, "own"),
     FACTORY_INSTANCE_ID: "local",
     FACTORY_PROJECTS: project.projectId,
     FACTORY_API_HOST: "127.0.0.1",
