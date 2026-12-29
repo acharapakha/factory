@@ -2,7 +2,7 @@ import type { Expansion } from "../schema.ts";
 import { admission } from "./admission.ts";
 import { allowQuestions } from "./allow-questions.ts";
 import { approvals } from "./approvals.ts";
-import { assemblies } from "./assemblies.ts";
+import { assemblies, earlierChangeResult } from "./assemblies.ts";
 import { capacity } from "./capacity.ts";
 import { channel } from "./channel.ts";
 import { checkpoints } from "./checkpoints.ts";
@@ -91,4 +91,5 @@ export const migrations: readonly Expansion[] = [
   allowQuestions,
   sharedPlaces,
   suggestions,
+  earlierChangeResult,
 ];
