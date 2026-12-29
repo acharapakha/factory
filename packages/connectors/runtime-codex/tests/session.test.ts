@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, st
 import { join } from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { CodexValues } from "@acharapakha/factory-connectors/runtime-codex";
+import type { AssignmentId } from "@acharapakha/factory-contracts";
 import {
   type RuntimeEvent,
   RuntimeFault,
@@ -39,14 +40,14 @@ test("the runtime allows 30 minutes, far more than the 544 seconds of the longes
 workerRuntimeConformance("codex", async () => {
   const installed = shared ?? assert.fail("no installation");
   installed.set({ scenario: "completed", text: DECEPTIVE_TEXT });
+  const ref = await startedRef(installed);
   const count = () => installed.launches().length;
   const opened = count();
   let armed = opened;
   return {
     runtime: installed.runtime,
     spec: installed.spec,
-    resumes: false,
-    ref: undefined,
+    ref,
     input,
     play: (scenario) => {
       armed = count();
@@ -73,6 +74,13 @@ async function read(handle: SessionHandle<CodexValues>, given: TurnInput<CodexVa
   const events: Events = [];
   for await (const event of handle.turn(given)) events.push(event);
   return events;
+}
+
+/** Runs a first turn and gives the reference to its conversation. */
+async function startedRef({ runtime, spec }: Installed) {
+  const [first] = await read(await runtime.start(spec));
+  assert.ok(first?.type === "session.started");
+  return runtime.sessionRef(first.nativeSessionId);
 }
 
 async function play(control: Partial<Control>, spec: SessionSpec<CodexValues> = fake.spec): Promise<Events> {
@@ -247,7 +255,7 @@ describe("the start", () => {
       args.filter((arg, at) => arg !== "--disable" && args[at - 1] !== "--disable" && arg !== "-c"),
       [
         ...["exec", "--json", "--strict-config", "--ignore-user-config", "--ignore-rules"],
-        ...["--skip-git-repo-check", "--no-subagents", "--ephemeral", "--model", PROFILE.model],
+        ...["--skip-git-repo-check", "--no-subagents", "--model", PROFILE.model],
         'model_reasoning_effort="low"',
         'approval_policy="never"',
         'web_search="disabled"',
@@ -344,6 +352,86 @@ describe("the start", () => {
     assert.ok(last?.type === "error" && last.detail === "program_changed");
     assert.equal(fake.launches().length, launched);
   });
+});
+
+describe("resume", () => {
+  test("continues the thread of the first turn in another folder, with its own token and tools", async () => {
+    fake.set({ scenario: "completed" });
+    const tokens = [TOKEN, `second-${TOKEN}`];
+    const runtime = fake.open({ runToken: async () => tokens.shift() ?? assert.fail("a third token") });
+    const ref = await startedRef({ ...fake, runtime });
+    const first = lastLaunch();
+    const spec = { ...fake.spec, runDir: join(fake.root, "runs", "run-2"), tools: [TOOLS[1]] };
+    const events = await read(await runtime.resume(ref, spec));
+    const { args, env, cwd } = lastLaunch();
+    assert.deepEqual(args.slice(-3), ["resume", ref.nativeSessionId, "-"]);
+    assert.ok(!first.args.includes("--ephemeral"));
+    assert.ok(!args.includes("--ephemeral") && !args.includes("--no-subagents"));
+    assert.deepEqual([first.env.FACTORY_RUN_TOKEN, env.FACTORY_RUN_TOKEN], [TOKEN, `second-${TOKEN}`]);
+    assert.deepEqual([first.cwd, cwd], [join(fake.spec.runDir, "work"), join(spec.runDir, "work")]);
+    assert.ok(args.some((arg) => arg.startsWith("mcp_servers.factory=") && arg.includes("enabled_tools=[]")));
+    // Why: the program's count includes the first turn, which must not be paid for twice.
+    assert.deepEqual(
+      events.find((event) => event.type === "usage"),
+      { type: "usage", inputTokens: 5, outputTokens: 3, cachedTokens: 2, quality: "exact" },
+    );
+  });
+
+  test("fails when the program answers with another thread", async () => {
+    fake.set({ scenario: "completed" });
+    const ref = await startedRef(fake);
+    fake.set({ scenario: "wrong_session" });
+    assert.deepEqual(await read(await fake.runtime.resume(ref, fake.spec)), [
+      { type: "error", errorClass: "fatal", detail: "session_changed" },
+    ]);
+    await assert.rejects(fake.runtime.resume(ref, fake.spec), refusal("session_unknown"));
+  });
+
+  test("rejects a thread ID that could be interpreted as a CLI option", async () => {
+    assert.deepEqual(await play({ scenario: "invalid_session" }), [
+      { type: "error", errorClass: "fatal", detail: "session_id_invalid" },
+    ]);
+  });
+
+  test("cannot move a thread to another assignment by editing a returned reference", async () => {
+    fake.set({ scenario: "completed" });
+    const ref = await startedRef(fake);
+    const assignment = "assignment-2" as AssignmentId;
+    Object.assign(ref, { assignment });
+    await assert.rejects(fake.runtime.resume(ref, { ...fake.spec, assignment }), refusal("session_changed"));
+    assert.equal(fake.runtime.sessionRef(ref.nativeSessionId).assignment, fake.spec.assignment);
+  });
+
+  // Why: the thread began with these rules for this assignment, and its ID must come from a turn that ran here.
+  test("is refused for other rules, another assignment and an unknown thread", async () => {
+    fake.set({ scenario: "completed" });
+    const ref = await startedRef(fake);
+    for (const change of [{ prompt: "Other rules." }, { assignment: "assignment-2" as AssignmentId }])
+      await assert.rejects(fake.runtime.resume(ref, { ...fake.spec, ...change }), refusal("session_changed"));
+    await assert.rejects(fake.runtime.resume({ ...ref, cliVersion: "1.0.0" }, fake.spec), refusal("session_changed"));
+    await assert.rejects(
+      fake.runtime.resume({ ...ref, nativeSessionId: "--last" }, fake.spec),
+      refusal("session_unknown"),
+    );
+    await assert.rejects(fake.open().resume(ref, fake.spec), refusal("session_unknown"));
+  });
+
+  // Why: the host starts a new conversation only when a resume is refused. Otherwise every try would fail the same way.
+  for (const [control, detail] of [
+    [{ scenario: "conversation-full" }, "conversation_too_long"],
+    [
+      { scenario: "no_start", text: "Error: thread/resume: thread/resume failed: no rollout found for thread id x" },
+      "session_unknown",
+    ],
+  ] as const)
+    test(`isn't tried again after ${detail}`, async () => {
+      fake.set({ scenario: "completed" });
+      const ref = await startedRef(fake);
+      fake.set(control);
+      const last = (await read(await fake.runtime.resume(ref, fake.spec))).at(-1);
+      assert.deepEqual(last, { type: "error", errorClass: "transient", detail });
+      await assert.rejects(fake.runtime.resume(ref, fake.spec), refusal("session_unknown"));
+    });
 });
 
 describe("the run folder", () => {
