@@ -41,7 +41,16 @@ It returns the four validated activity handlers.
 `brokerStore(context, { resolve, access })` is the store on the project's database. Both functions read
 storage only through the `read` they receive. `publishedChange(texts, ticket, { title, body, branch }, home)` lists where a change names its ticket or a private path, for the resolver's `published`, which the approval covers.
 A private path is the home folder of whoever runs the worker, as that exact text. Other spellings and other people's folders aren't searched for.
-`publicationFindings(source)` gives the gate both searches. A missing path search stays unknown. `pullRequestText(commits, facts)` makes the title and summary from the commits and reports changed files, sandbox evidence, review and known file risks. A dispatch gives `resolve` the text its operation was approved with, to keep it. `readShipment(body)` gives the ship gate the merge proof, the verified pull request and whether the factory ever began to send a merge of its own.
+`publicationFindings(source)` gives the gate both searches.
+A missing path search stays unknown.
+`pullRequestText(commits, facts)` makes the title from the first subject and takes the explanation from the last commit.
+When that body has level-two headings, the sections lead in order and the Summary lists changed files.
+The formatter keeps paragraphs, lists one level deep under their parent items and safe Mermaid diagrams, turns diagrams with links, click handlers, directives or HTML into plain code, and withholds private paths.
+It shortens sections at block boundaries within 80 lines, 6,000 characters and the approval display budget, and signals the cut.
+A body without sections keeps the quoted summary.
+The text also reports sandbox evidence, review and known file risks.
+A dispatch gives `resolve` the text its operation was approved with, to keep it.
+`readShipment(body)` gives the ship gate the merge proof, the verified pull request and whether the factory ever began to send a merge of its own.
 `readFailedMerge(body, request)` gives the checks and verified pull request of the exact attempt that ended
 the operation for a failed check. After a refused call the broker keeps the new reading beside the one that
 allowed the call. A merge that runs out of attempts ends with `ci_dispatch_exhausted` and gives no such proof.

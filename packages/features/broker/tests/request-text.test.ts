@@ -92,6 +92,68 @@ test("paragraphs and simple bullets stay in the quote and stop at six lines", ()
   );
 });
 
+test("the last commit’s sections lead the pull request in writer order", () => {
+  const sections = [
+    "## Motivation",
+    "",
+    "The writer needs room to explain the change.",
+    "",
+    "## Scope",
+    "",
+    "- Broker",
+    "  - Format the text",
+    "- Session",
+    "",
+    "1. Read the commit",
+    "   1. Find its sections",
+    "2. Format the pull request",
+    "",
+    "```mermaid",
+    "flowchart LR",
+    "  Writer --> Broker",
+    "```",
+  ].join("\n");
+  const { body } = pullRequestText(
+    [
+      { id: "a", message: "Format requests\n\n## Earlier\n\nOld text." },
+      { id: "b", message: `Finish formatting\n\n${sections}` },
+    ],
+    { files: [{ path: "format.ts", status: "added", additions: 2, deletions: 0, binary: false }] },
+  );
+  assert.equal(body, `${sections}\n\n## Summary\n\n- \`format.ts\` +2 -0\n\n${MADE}`);
+});
+
+test("section text is inert and diagrams with active markup become plain code", () => {
+  for (const unsafe of [
+    "click A callback",
+    "A[https://example.test]",
+    'A@{ img: "/image" }',
+    "sequenceDiagram\nparticipant A\nlink A: Details @ /details",
+    "%%{init: {}}%%",
+    "A[<b>Label</b>]",
+  ]) {
+    const { body } = said(
+      `Fix\n\n## Scope\n\n@team #12 <img> https://example.test\nSee /home/agent/private\n\n\`\`\`mermaid\n${unsafe}\n\`\`\``,
+    );
+    assert.ok(body.startsWith("## Scope\n\n`@team` `#12` `<img>` `https://example.test`\n`[private` path withheld]"));
+    assert.match(body, /\n```text\n/);
+    assert.ok(body.includes(`\n${unsafe}\n`));
+    assert.doesNotMatch(body, /```mermaid/);
+  }
+  const { body } = said("Fix\n\n## Scope\n\n```mermaid\nA[/home/agent/private]\n```");
+  assert.ok(body.includes("```text\n[private path withheld]\n```"));
+  assert.doesNotMatch(body, /\/home\/agent/);
+});
+
+test("section limits cut before a whole diagram and report the cut", () => {
+  for (const diagram of ["  A --> B\n".repeat(80), `  A["${"x".repeat(6_000)}"]\n`]) {
+    const { body } = said(`Fix\n\n## Scope\n\nKeep this.\n\n\`\`\`mermaid\n${diagram}\`\`\`\n\nOmit this.`);
+    assert.ok(body.startsWith("## Scope\n\nKeep this.\n\nThe summary was shortened."));
+    assert.doesNotMatch(body, /```|Omit this/);
+    assert.ok(body.endsWith(`## Summary\n\n${MADE}`));
+  }
+});
+
 test("an escaped closing bracket cannot start a link definition across lines", () => {
   const { body } = said("Fix\n\n[foo \\]\nbar]: /org/repo/issues/12\nSee [foo \\] bar]");
   assert.equal(body, summary("`[foo` `\\]`\n> bar]: /org/repo/issues/12\n> See [foo `\\]` bar]"));

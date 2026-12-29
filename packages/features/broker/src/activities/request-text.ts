@@ -17,6 +17,7 @@ const TITLE = { characters: 100, room: 256 };
 // Leave space for the headings, review, file warnings and footer, even on a full card.
 const MESSAGES = { characters: 8_500, room: 18_000 };
 const SUMMARY = { lines: 6, characters: 2_500, room: 8_000 };
+const SECTIONS = { lines: 80, characters: 6_000 };
 
 /** The most that a character can become: `&` is escaped to five, and the card's quotes make no other one longer. */
 const grown = (sign: string) => (/[!-/:-@[-`{-~]/.test(sign) ? 5 : sign === "\n" ? 2 : sign.length);
@@ -81,23 +82,126 @@ function code(text: string) {
   return length === 1 ? `\`${line}\`` : `${fence} ${line} ${fence}`;
 }
 
-// Only the quote and a single bullet are ours. Guard the start again inside a bullet.
+// Guard the start of prose, including the text inside a list item.
 const BLOCK = /^(?:\+|:?-+:?|=+|\d+[.)]|\[.*)$/;
 const MARKUP = /[\\`@#<>&*~|$]|!\[|\[[!^]|\]\(|:[\w+-]+:|(?<!\w)_|_(?!\w)/;
 const LINK = /:\/\/|www\.\S|\.[\p{L}\p{N}]|\bgh-\d|\b[0-9a-f]{7,}\b/iu;
 
-function prose(line: string) {
-  if (!line) return ">";
-  const bullet = line.startsWith("- ");
-  const text = bullet ? line.slice(2).trimStart() : line;
+function safeWords(text: string) {
   // Keep a single-backtick span together even when it contains spaces. Check its surroundings too.
-  const words = text.replace(/(?:`[^`]+`|\S)+/g, (word, offset: number) => {
+  return text.replace(/(?:`[^`]+`|\S)+/g, (word, offset: number) => {
     const outside = word.replace(/`[^`]+`/g, " ");
     if (offset === 0 && BLOCK.test(word)) return code(word);
     if (word.includes("``") || MARKUP.test(outside) || LINK.test(outside)) return code(word);
     return word;
   });
-  return bullet ? `> - ${words}` : `> ${words}`;
+}
+
+function prose(line: string) {
+  if (!line) return ">";
+  if (line.startsWith("- ")) return `> - ${safeWords(line.slice(2).trimStart())}`;
+  return `> ${safeWords(line)}`;
+}
+
+const HEADING = /^## +\S/m;
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+// Mermaid supports Markdown labels, entity escapes and its own link and image syntax.
+const UNSAFE_DIAGRAM =
+  /\b(?:click|links?)\b|%%\{|<[/!?a-z]|\]\s*[([]|&(?:#|[a-z]+;)|#(?:\d+|[a-z]+);|\b(?:href|img|src)\s*[:(]/i;
+
+function sectionProse(lines: string[]) {
+  let indent = "";
+  return lines
+    .map((line) => {
+      const clean = publicLine(line);
+      const list = /^([ \t]*)([-+*]|\d{1,9}[.)])[ \t]+(\S.*)$/.exec(line);
+      if (!list || clean === WITHHELD) return safeWords(clean);
+
+      const [, leading, marker = "-", text = ""] = list;
+      const prefix = /^\d/.test(marker) ? marker : "-";
+      if (leading && indent) return `${indent}${prefix} ${safeWords(publicLine(text))}`;
+      indent = " ".repeat(prefix.length + 1);
+      return `${prefix} ${safeWords(publicLine(text))}`;
+    })
+    .join("\n");
+}
+
+function sectionParts(body: string) {
+  if (!HEADING.test(body)) return undefined;
+  const lines = body.split("\n");
+  const parts: string[] = [];
+  let found = false;
+  let usedLines = 0;
+  let usedCharacters = 0;
+  let cut = false;
+  for (let index = 0; index < lines.length; ) {
+    const line = lines[index] ?? "";
+    const start = index++;
+    const fence = FENCE.exec(line);
+    const heading = HEADING.test(line);
+    let closed = false;
+    if (fence) {
+      const marker = fence[1] ?? "";
+      while (index < lines.length) {
+        const end = FENCE.exec(lines[index++] ?? "");
+        if (end?.[1]?.startsWith(marker) && !end[2]?.trim()) {
+          closed = true;
+          break;
+        }
+      }
+    } else if (heading) {
+      found = true;
+    } else if (!found || !line.trim()) {
+      continue;
+    } else {
+      while (index < lines.length) {
+        const next = lines[index] ?? "";
+        if (!next.trim() || HEADING.test(next) || FENCE.test(next)) break;
+        index++;
+      }
+    }
+    if (!found) continue;
+
+    const block = lines.slice(start, index);
+    const gap = parts.length ? 2 : 0;
+    usedLines += block.length + (gap ? 1 : 0);
+    usedCharacters += block.join("\n").length + gap;
+    if (usedLines > SECTIONS.lines || usedCharacters > SECTIONS.characters) {
+      cut = true;
+      break;
+    }
+
+    let rendered: string;
+    if (heading) {
+      rendered = `## ${safeWords(publicLine(line.slice(3)))}`;
+    } else if (fence) {
+      const marker = fence[1] ?? "";
+      const diagram = block
+        .slice(1, closed ? -1 : undefined)
+        .map((row) => (publicLine(row) === WITHHELD ? WITHHELD : row.trimEnd()))
+        .join("\n");
+      const safe =
+        closed &&
+        fence[2]?.trim() === "mermaid" &&
+        !LINK.test(diagram) &&
+        !UNSAFE_DIAGRAM.test(diagram) &&
+        !diagram.includes(WITHHELD);
+      rendered = `${marker}${safe ? "mermaid" : "text"}\n${diagram}\n${marker}`;
+    } else {
+      rendered = sectionProse(block);
+    }
+    const next = [...parts, rendered].join("\n\n");
+    if (
+      next.length > SECTIONS.characters ||
+      startOf(next, MESSAGES, grown) !== next ||
+      next.split("\n").length > SECTIONS.lines
+    ) {
+      cut = true;
+      break;
+    }
+    parts.push(rendered);
+  }
+  return found ? (cut ? [...parts, CUT] : parts) : undefined;
 }
 
 /** The first subject names the change. The last writer explains the whole result, including corrections. */
@@ -112,12 +216,17 @@ export function pullRequestText(commits: PublishedChange["commits"], facts: Fact
       .replace(/\b[0-9a-f]{7,}\b/gi, (id) => id.replace(/.{6}(?=.)/g, "$& ")),
   );
   const last = messages.at(-1) ?? NO_SUBJECT;
-  const summary = last.slice(last.indexOf("\n") + 1);
-  const lines = summary.trim().split("\n", SUMMARY.lines + 1);
-  const words = lines.slice(0, SUMMARY.lines).map(publicLine).join("\n");
-  const shown = startOf(words, SUMMARY, inSummary);
-  const parts = ["## Summary", shown.trimEnd().split("\n").map(prose).join("\n")];
-  if (shown !== words || lines.length > SUMMARY.lines) parts.push(CUT);
+  const subjectEnd = last.indexOf("\n");
+  const summary = last.slice(subjectEnd + 1);
+  const sections = subjectEnd >= 0 ? sectionParts(summary) : undefined;
+  const parts = [...(sections ?? []), "## Summary"];
+  if (!sections) {
+    const lines = summary.trim().split("\n", SUMMARY.lines + 1);
+    const words = lines.slice(0, SUMMARY.lines).map(publicLine).join("\n");
+    const shown = startOf(words, SUMMARY, inSummary);
+    parts.push(shown.trimEnd().split("\n").map(prose).join("\n"));
+    if (shown !== words || lines.length > SUMMARY.lines) parts.push(CUT);
+  }
   // Never cut inside a file or command, where the end of a code span could be lost.
   const append = (rows: string[], total: number, failedOrUnfinished = 0) => {
     const kept: string[] = [];
