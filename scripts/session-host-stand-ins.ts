@@ -1,4 +1,4 @@
-import { expect, onTestFinished, spyOn } from "bun:test";
+import { expect, spyOn } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import { dirname, join } from "node:path";
@@ -10,6 +10,14 @@ import { validateDigest } from "../packages/contracts/src/index.ts";
 import { gitCommand, runGit, workspaceCommand } from "../packages/features/session/tests/git.ts";
 import * as scan from "../packages/platform/scan/src/index.ts";
 import type { ContainerRuntime } from "../packages/ports/src/container-runtime/index.ts";
+
+const cleanups: (() => void)[] = [];
+
+export function closeSessionHostStandIns() {
+  const cleanup = new DisposableStack();
+  for (const close of cleanups.splice(0)) cleanup.defer(close);
+  cleanup.dispose();
+}
 
 export function memoryHttp() {
   const servers = new Map<number, http.Server>();
@@ -31,6 +39,7 @@ export function memoryHttp() {
     if (typeof callback === "function") callback();
     return this;
   });
+  cleanups.push(() => listen.mockRestore());
   const inMemory = async (...[input, init]: Parameters<typeof globalThis.fetch>) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
@@ -69,10 +78,7 @@ export function memoryHttp() {
     return answer.promise;
   };
   const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(inMemory, { preconnect: () => {} }));
-  onTestFinished(() => {
-    listen.mockRestore();
-    fetch.mockRestore();
-  });
+  cleanups.push(() => fetch.mockRestore());
 }
 
 export function gitPrograms() {
@@ -284,7 +290,7 @@ export function reproductionPrograms() {
       extractSecret: async () => expect.unreachable(),
     }),
   );
-  onTestFinished(() => scanner.mockRestore());
+  cleanups.push(() => scanner.mockRestore());
 }
 
 export async function nodeReport(text: string, file: string, workspace: string) {

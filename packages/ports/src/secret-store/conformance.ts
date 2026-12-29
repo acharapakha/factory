@@ -2,7 +2,7 @@
 // with a factory for a fresh, empty store; every case goes through the port and nothing else.
 // Dev-only: it registers Bun test cases, so it runs only inside a test process.
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { inspect } from "node:util";
 import {
   SECRET_PLACEHOLDER,
@@ -123,7 +123,7 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
     });
 
     // Why: the port's core promise; a caller gets back exactly the bytes it stored, string or binary.
-    test("get returns exactly what put stored", async () => {
+    it("get returns exactly what put stored", async () => {
       const store = await fresh();
       const bytes = Uint8Array.from([0, 1, 2, 255, 10, 13]);
       value(await store.put("provider/x/binary", bytes));
@@ -133,7 +133,7 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
     });
 
     // Why: put replaces; a rotated credential must not leave the old value readable.
-    test("put replaces an earlier value", async () => {
+    it("put replaces an earlier value", async () => {
       const store = await fresh();
       value(await store.put("token", "old-value-that-is-longer"));
       value(await store.put("token", "new"));
@@ -141,13 +141,13 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
     });
 
     // Why: a missing secret is a typed answer the caller can act on, not a crash or an empty value.
-    test("get of an unknown name fails as not_found", async () => {
+    it("get of an unknown name fails as not_found", async () => {
       const store = await fresh();
       expect(failure(await store.get("nothing/here"))).toStrictEqual({ kind: "not_found", name: "nothing/here" });
     });
 
     // Why: list is how callers enumerate credentials; it must hold names and nothing that is a value.
-    test("list returns every stored name, sorted, and no value", async () => {
+    it("list returns every stored name, sorted, and no value", async () => {
       const store = await fresh();
       expect(value(await store.list())).toStrictEqual([]);
       value(await store.put("b", CANARY));
@@ -159,7 +159,7 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
     });
 
     // Why: a name is a path inside the store; one that escapes it, or hides, must never be used.
-    test("a name outside the grammar is refused before any read or write", async () => {
+    it("a name outside the grammar is refused before any read or write", async () => {
       const store = await fresh();
       const long = "x".repeat(129);
       const names = ["", "/abs", "../up", "a/../b", "a//b", ".hidden", "a/.hidden", "a/", "Upper", "a b"];
@@ -171,7 +171,7 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
     });
 
     // Why: two writers racing (a refresh and a re-enrol) must leave one whole value, never a mix or a stray name.
-    test("concurrent puts end with exactly one complete value", async () => {
+    it("concurrent puts end with exactly one complete value", async () => {
       const store = await fresh();
       const size = 256 * 1024;
       const candidates = Array.from({ length: 8 }, (_, index) => new Uint8Array(size).fill(index + 1));
@@ -187,7 +187,7 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
     });
 
     // Why: a reader racing a writer (the proxy reading a token while it is refreshed) must get a whole value, old or new.
-    test("a get during a put sees the old value or the new one, never part of either", async () => {
+    it("a get during a put sees the old value or the new one, never part of either", async () => {
       const store = await fresh();
       const size = 1024 * 1024;
       const older = new Uint8Array(size).fill(1);
@@ -212,7 +212,7 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
     });
 
     // Why: a secret that reaches a log line, an error or a serialised object must show the placeholder, not the value.
-    test("a secret renders as exactly the placeholder, text or binary", async () => {
+    it("a secret renders as exactly the placeholder, text or binary", async () => {
       const store = await fresh();
       value(await store.put("canary", CANARY));
       value(await store.put("binary", BINARY));
@@ -228,7 +228,7 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
     });
 
     // Why: callers and registries read what a connector declares; every secret-store connector puts atomically.
-    test("capabilities name the port and atomic put", async () => {
+    it("capabilities name the port and atomic put", async () => {
       const store = await fresh();
       const capabilities = store.capabilities();
       if (capabilities.port !== "secret-store") expect.unreachable();
@@ -237,13 +237,13 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
     });
 
     // Why: health is how the factory learns, before a run, that the store can serve; a fresh store can.
-    test("a fresh store is healthy", async () => {
+    it("a fresh store is healthy", async () => {
       const store = await fresh();
       expect(await store.health()).toStrictEqual({ status: "ok" });
     });
 
     // Why: logs leave the process; no operation, failed or not, may write a value to them or into an error.
-    test("no operation writes a value to the output or into an error", async () => {
+    it("no operation writes a value to the output or into an error", async () => {
       const store = await fresh();
       const seen: unknown[] = [];
       const output = await captureOutput(async () => {

@@ -1,6 +1,6 @@
 // A change that is reviewed, and then joined with a target branch that moved or sent back by the owner.
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";
 import { approvalPending, approve, restless, sendBack } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -37,7 +37,7 @@ describe("the shipped type with a review, beside a join and a return", () => {
     ).length;
 
   // Why: only the gate knows whether the review was of an earlier commit. Without its word nothing is reviewed again.
-  test("reviewed, joined, approved and shipped: the join starts no second review", async () => {
+  it("reviewed, joined, approved and shipped: the join starts no second review", async () => {
     const { host, fakes } = restless(1, "gate");
     await lab.item(reviewed(), fakes, async (item) => {
       await approve(item, "appr-1.2");
@@ -85,7 +85,7 @@ describe("the shipped type with a review, beside a join and a return", () => {
 
   // Why: a new review spends neither a writer return nor an approval. A proved push survives the stage boundary.
   for (const pushed of [false, true])
-    test(`the joined change is reviewed and approved automatically, push before join ${pushed}`, async () => {
+    it(`the joined change is reviewed and approved automatically, push before join ${pushed}`, async () => {
       const { host, calls } = moving(1, pushed ? "after push" : undefined);
       const open = calls["approval.request.v1"];
       if (!open) expect.unreachable();
@@ -131,7 +131,7 @@ describe("the shipped type with a review, beside a join and a return", () => {
     });
 
   // Why: only a failed ticket is tried again by itself. An open request would leave the objection to a person.
-  test("an objection to the joined change ends the ticket without asking for an approval", async () => {
+  it("an objection to the joined change ends the ticket without asking for an approval", async () => {
     const { host, calls } = moving(1, "doubt");
     await lab.item(reviewed(), calls, async (item) => {
       const end = await item.result();
@@ -147,7 +147,7 @@ describe("the shipped type with a review, beside a join and a return", () => {
     ["old definition", 1, 0],
     ["limit", 4, 3],
   ] as const)
-    test(`approval waits after a join with ${why}`, async () => {
+    it(`approval waits after a join with ${why}`, async () => {
       const { host, calls } = moving(moves);
       const start = reviewed();
       if (!returns)
@@ -170,7 +170,7 @@ describe("the shipped type with a review, beside a join and a return", () => {
 
   // Why: no approval exists during this review. A late no cannot decide a future request. The owner's actual no ends it.
   for (const cancel of [true, false])
-    test(cancel ? "cancel closes the second review" : "only a no for the joined change ends it", async () => {
+    it(cancel ? "cancel closes the second review" : "only a no for the joined change ends it", async () => {
       const { host, calls } = moving(1);
       await lab.item(reviewed("held"), calls, async (item) => {
         await reviewRun(item, 1);
@@ -194,7 +194,7 @@ describe("the shipped type with a review, beside a join and a return", () => {
     });
 
   // Why: a writer return gets its own fresh review and has an independent limit.
-  test("sent back twice, reviewed each time, joined and shipped, and a third return ends the ticket", async () => {
+  it("sent back twice, reviewed each time, joined and shipped, and a third return ends the ticket", async () => {
     for (const third of ["approved", "sent back"] as const) {
       const back = restless(0, "gate");
       await lab.item(reviewed(), back.fakes, async (item) => {
@@ -222,7 +222,7 @@ describe("the shipped type with a review, beside a join and a return", () => {
 
   // Why: the limit counts from the beginning of a pass. A second review that got only what the first one left would be
   // cut off, and one whose first pass was given up would be over before it began.
-  test("the review of a corrected change has the whole time again, and a pause gives it no more", async () => {
+  it("the review of a corrected change has the whole time again, and a pause gives it no more", async () => {
     const back = restless(0, "gate");
     await lab.item(reviewed("held"), back.fakes, async (item) => {
       const first = await reviewRun(item, 1);
@@ -249,7 +249,7 @@ describe("the shipped type with a review, beside a join and a return", () => {
   });
 
   // Why: a review that is given up leads to the owner in whatever pass, and no pass takes the one before it for its own.
-  test("a review whose provider is gone is given up in one pass, and the next pass is reviewed", async () => {
+  it("a review whose provider is gone is given up in one pass, and the next pass is reviewed", async () => {
     const back = restless(0, "gate");
     await lab.item(reviewed("held"), back.fakes, async (item) => {
       const give = async (runId: string) =>
@@ -273,7 +273,7 @@ describe("the shipped type with a review, beside a join and a return", () => {
     });
   });
 
-  test("a cancel ends the review of a corrected change, and nothing ships", async () => {
+  it("a cancel ends the review of a corrected change, and nothing ships", async () => {
     const back = restless(0, "gate");
     await lab.item(reviewed("held"), back.fakes, async (item) => {
       const first = await reviewRun(item, 1);

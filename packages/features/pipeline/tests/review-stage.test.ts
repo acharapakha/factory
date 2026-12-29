@@ -1,6 +1,6 @@
 // A stage whose agent only reads the finished change, between the work and its shipping.
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { ApplicationFailure } from "@temporalio/workflow";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -32,12 +32,12 @@ describe("the shipped type with a review", () => {
   };
 
   for (const profile of ["default", "gives_up", "moves", "puzzles", "misfits", "quota_reset_too_far"])
-    test(`a review that ends as "${profile}" leads to the owner`, async () => {
+    it(`a review that ends as "${profile}" leads to the owner`, async () => {
       await lab.item(reviewed(profile), {}, delivers);
     });
 
   // Why: with only one of the two answers, nobody has looked at the whole change.
-  test("two reviewers work at the same time, and the owner is asked if one gives up", async () => {
+  it("two reviewers work at the same time, and the owner is asked if one gives up", async () => {
     const big: Fakes = { "releases.resolveRuntime.v1": async () => ({ ...resolved("rt-1"), bigChange: true }) };
     await lab.item(reviewed("held"), big, async (item) => {
       const { runs } = await item.until(
@@ -60,7 +60,7 @@ describe("the shipped type with a review", () => {
   });
 
   // The reviewer may already have handed in a result when its runtime is revoked.
-  test("a completed review is repeated when its runtime is revoked during assessment", async () => {
+  it("a completed review is repeated when its runtime is revoked during assessment", async () => {
     const waiting = Promise.withResolvers<void>();
     let first = true;
     const calls: Fakes = {
@@ -92,7 +92,7 @@ describe("the shipped type with a review", () => {
     });
   });
 
-  test("a review without the evidence of its stage leads to the owner", async () => {
+  it("a review without the evidence of its stage leads to the owner", async () => {
     const finding: Fakes = {
       "pipeline.assessStage.v1": async ({ requestId, ...stageOf }) =>
         stageOf.stageId === "review"
@@ -102,7 +102,7 @@ describe("the shipped type with a review", () => {
     await lab.item(reviewed("default"), finding, delivers);
   });
 
-  test("a review that shows a protected value ends the item", async () => {
+  it("a review that shows a protected value ends the item", async () => {
     await lab.item(reviewed("shows"), {}, async (item) => {
       expect((await item.result()).item).toMatchObject({
         tag: "failed",
@@ -112,13 +112,13 @@ describe("the shipped type with a review", () => {
   });
 
   // Why: even a review the stage could skip has to explain why its end is unknown.
-  test("a journal outage during review ends the item with its own reason", async () => {
+  it("a journal outage during review ends the item with its own reason", async () => {
     await lab.item(reviewed("journal_unread"), {}, async (item) => {
       expect((await item.result()).item).toMatchObject({ tag: "failed", reasonRef: "journal_unread" });
     });
   });
 
-  test("a review whose provider is gone is ended, and the owner is asked", async () => {
+  it("a review whose provider is gone is ended, and the owner is asked", async () => {
     await lab.item(reviewed("held"), {}, async (item) => {
       const { runs } = await item.until("the review runs", reviewRuns);
       const [runId = ""] = Object.keys(runs);
@@ -134,7 +134,7 @@ describe("the shipped type with a review", () => {
     (await item.sent()).filter(({ payload }) => JSON.stringify(payload).includes("stage_time_over"));
 
   // Why: at the provider's limit a run waits until the limit resets, which can take days.
-  test("a review is ended after 30 minutes, not before and not later, and the owner is asked", async () => {
+  it("a review is ended after 30 minutes, not before and not later, and the owner is asked", async () => {
     await lab.item(limited("held"), {}, async (item) => {
       const { runs } = await item.until("the review runs", reviewRuns);
       const [runId = ""] = Object.keys(runs);
@@ -154,7 +154,7 @@ describe("the shipped type with a review", () => {
   });
 
   // Why: the time bounds how long an agent may work on the change, and a pause must not hand it more.
-  test("a pause doesn't lengthen the time of a review", async () => {
+  it("a pause doesn't lengthen the time of a review", async () => {
     await lab.item(limited("held"), {}, async (item) => {
       await item.until("the review runs", reviewRuns);
       await item.command({ variant: "pause" });
@@ -173,7 +173,7 @@ describe("the shipped type with a review", () => {
   // Why: nothing of the review may still work when the change ships. A run returns a result after its cancel only if it
   // had completed before, so throwing that away would lose a review that was in time, also one that says no.
   for (const profile of ["lingers", "held"])
-    test(`the item waits for the end of a review that is over, and ${profile === "lingers" ? "counts the result of one that had completed" : "has none of one that was cancelled"}`, async () => {
+    it(`the item waits for the end of a review that is over, and ${profile === "lingers" ? "counts the result of one that had completed" : "has none of one that was cancelled"}`, async () => {
       const assessed: string[] = [];
       const counting: Fakes = {
         "pipeline.assessStage.v1": async ({ requestId, ...stageOf }) => {
@@ -208,7 +208,7 @@ describe("the shipped type with a review", () => {
     "unproven_misfits",
     "unproven_quota_reset_too_far",
   ])
-    test(`a review that ends as "${profile}" ends the item`, async () => {
+    it(`a review that ends as "${profile}" ends the item`, async () => {
       await lab.item(reviewed(profile), {}, async (item) => {
         const end = await item.until("failure or approval", (s) => s.item.tag === "failed" || approvalPending(s));
         expect(end.item).toMatchObject({ tag: "failed", reasonRef: "run_end_unproven" });
@@ -219,7 +219,7 @@ describe("the shipped type with a review", () => {
     ["shows_late", "protected_value_shown"],
     ["unproven_held", "run_end_unproven"],
   ] as const)
-    test(`a review that is over and then ends with ${reasonRef} ends the item`, async () => {
+    it(`a review that is over and then ends with ${reasonRef} ends the item`, async () => {
       await lab.item(limited(profile), {}, async (item) => {
         await item.until("the review runs", reviewRuns);
         await item.sleep("29 minutes");
@@ -230,7 +230,7 @@ describe("the shipped type with a review", () => {
     });
 
   // Why: the owner cancelled for another reason, and would never learn that an agent saw a login.
-  test("a review that shows a protected value while the item is cancelled is the reason of its end", async () => {
+  it("a review that shows a protected value while the item is cancelled is the reason of its end", async () => {
     await lab.item(limited("shows_late"), {}, async (item) => {
       await item.until("the review runs", reviewRuns);
       await item.command({ variant: "cancel", reasonRef: "owner_cancelled" });
@@ -240,7 +240,7 @@ describe("the shipped type with a review", () => {
   });
 
   // Why: the same for an item whose own workflow fails. It handles no result any more, so it has to keep the reason.
-  test("a review that shows a protected value while the item's workflow fails is the reason of its end", async () => {
+  it("a review that shows a protected value while the item's workflow fails is the reason of its end", async () => {
     const refused: Fakes = {
       "pipeline.recordTransition.v1": async ({ itemId, toState, expectedRevision = 0 }) => {
         if (toState === "paused") throw ApplicationFailure.nonRetryable("refused", "invalid_request");
@@ -261,7 +261,7 @@ describe("the shipped type with a review", () => {
 
   // Why: the owner's pause is stored first, and that waits for storage as long as it takes. The agent must not go on
   // with the change meanwhile.
-  test("a review whose time is over ends while a pause can't be stored", async () => {
+  it("a review whose time is over ends while a pause can't be stored", async () => {
     let refusals = 0;
     const away: Fakes = {
       "pipeline.recordTransition.v1": async ({ itemId, toState, expectedRevision = 0 }) => {
@@ -290,7 +290,7 @@ describe("the shipped type with a review", () => {
   });
 
   // Why: the item may have given the review up already, for another reason, and hang on a job before it tells the run.
-  test("a review that was given up ends once its time is over, also while its leases can't be released", async () => {
+  it("a review that was given up ends once its time is over, also while its leases can't be released", async () => {
     let pauses = 0;
     let releases = 0;
     const away: Fakes = {
@@ -328,7 +328,7 @@ describe("the shipped type with a review", () => {
   // Why: a run that has to leave its provider can wait for a person at that moment. Once the step is done, its task
   // would start again, with the provider that is gone.
   for (const ending of ["the provider is gone", "the time is over"] as const)
-    test(`a step that the review asked for is withdrawn when ${ending}, and the review doesn't start again`, async () => {
+    it(`a step that the review asked for is withdrawn when ${ending}, and the review doesn't start again`, async () => {
       await lab.item(limited("held"), {}, async (item) => {
         const { runs } = await item.until("the review runs", reviewRuns);
         const [runId = ""] = Object.keys(runs);

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, onTestFinished, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,6 +31,11 @@ import type { Fakes } from "../packages/features/pipeline/tests/contract-checks.
 import { type Item, Lab, PROJECT, shipPlan, shippedType } from "../packages/features/pipeline/tests/harness.ts";
 import type { Reads } from "../packages/platform-db/src/index.ts";
 import { NOW, statusFacts } from "./apple-words.ts";
+
+const testCleanups: (() => unknown)[] = [];
+function registerTestCleanup(cleanup: () => unknown): void {
+  testCleanups.push(cleanup);
+}
 
 const OWNERS_NOTE = "Please say that it is a wide one";
 
@@ -172,7 +177,7 @@ describe(title, () => {
   });
 
   for (const moment of moments) {
-    test(moment === "after the push" ? title : `${title} (${moment})`, async () => {
+    it(moment === "after the push" ? title : `${title} (${moment})`, async () => {
       const reviewed = moment === "during the join";
       const planned = checkPlan();
       await checkSupervision(planned, "runner");
@@ -387,7 +392,7 @@ function standInAdmission(itemId: string) {
       activeItemIds: state.active ? [itemId] : [],
     });
   });
-  onTestFinished(() => fetch.mockRestore());
+  registerTestCleanup(() => fetch.mockRestore());
   return Object.assign(state, {
     reopen: () => reopen(owner, [PROJECT]),
     update: () => waitForUpdate(owner, [PROJECT], async () => [], 0),
@@ -726,7 +731,7 @@ const diff = [
 
 async function readCommitText(commits: readonly { id: string; message: string }[]) {
   const mirrorPath = realpathSync(mkdtempSync(join(tmpdir(), "first-ticket-mirror-")));
-  onTestFinished(() => rmSync(mirrorPath, { recursive: true, force: true }));
+  registerTestCleanup(() => rmSync(mirrorPath, { recursive: true, force: true }));
   mkdirSync(join(mirrorPath, "objects"));
   const baseSha = "1".repeat(40);
   const headSha = commits.at(-1)?.id ?? expect.unreachable();
@@ -808,3 +813,15 @@ async function checkReadableDiff(scopeDigest: string) {
     text: expect.stringContaining("+Hello, wide world"),
   });
 }
+
+afterEach(async () => {
+  const errors: unknown[] = [];
+  for (const cleanup of testCleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
+});

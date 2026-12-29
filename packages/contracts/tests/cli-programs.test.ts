@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { standInFor } from "@acharapakha/factory-testkit-processes";
@@ -56,38 +56,40 @@ function formatted(source: string, path: string): string {
   return normalized(source, path) === normalized(expected, path) ? expected : source;
 }
 
-// Why: the gate must pass on the real package; a red clean tree would block every PR.
-test("check passes on this package with no findings, in text and in JSON", async () => {
-  standInFor({
-    [process.execPath]: ({ args, input }) => {
-      expect(args.slice(1, 3)).toEqual(["check", "--write"]);
-      const stdin = args.at(-1);
-      if (!stdin) throw new Error("Missing Biome formatting target");
-      if (stdin.startsWith("--stdin-file-path=")) {
-        const path = stdin.slice("--stdin-file-path=".length);
-        return { stdout: formatted(input, path) };
-      }
-      for (const entry of readdirSync(stdin, { recursive: true, withFileTypes: true })) {
-        if (!entry.isFile()) continue;
-        const path = join(entry.parentPath, entry.name);
-        writeFileSync(path, formatted(readFileSync(path, "utf8"), join("generated", relative(stdin, path))));
-      }
-      return {};
-    },
-  });
-  const text = await run(["check"]);
-  expect(text.stderr).toBe("");
-  expect(text.status, text.stdout).toBe(0);
-  expect(
-    text.stdout
-      .trim()
-      .split("\n")
-      .every((line) => line.startsWith("http pending http/operations.yaml: ")),
-  ).toBeTruthy();
+describe("cli programs", () => {
+  // Why: the gate must pass on the real package; a red clean tree would block every PR.
+  it("check passes on this package with no findings, in text and in JSON", async () => {
+    standInFor({
+      [process.execPath]: ({ args, input }) => {
+        expect(args.slice(1, 3)).toEqual(["check", "--write"]);
+        const stdin = args.at(-1);
+        if (!stdin) throw new Error("Missing Biome formatting target");
+        if (stdin.startsWith("--stdin-file-path=")) {
+          const path = stdin.slice("--stdin-file-path=".length);
+          return { stdout: formatted(input, path) };
+        }
+        for (const entry of readdirSync(stdin, { recursive: true, withFileTypes: true })) {
+          if (!entry.isFile()) continue;
+          const path = join(entry.parentPath, entry.name);
+          writeFileSync(path, formatted(readFileSync(path, "utf8"), join("generated", relative(stdin, path))));
+        }
+        return {};
+      },
+    });
+    const text = await run(["check"]);
+    expect(text.stderr).toBe("");
+    expect(text.status, text.stdout).toBe(0);
+    expect(
+      text.stdout
+        .trim()
+        .split("\n")
+        .every((line) => line.startsWith("http pending http/operations.yaml: ")),
+    ).toBeTruthy();
 
-  // Exercise clean JSON and pending notices without running the entire gate twice.
-  const json = await run(["check", "--only", "http", "--json"]);
-  expect(json.stderr).toBe(text.stdout);
-  expect(json.status).toBe(0);
-  expect(JSON.parse(json.stdout)).toStrictEqual({ findings: [] });
-}, 120_000);
+    // Exercise clean JSON and pending notices without running the entire gate twice.
+    const json = await run(["check", "--only", "http", "--json"]);
+    expect(json.stderr).toBe(text.stdout);
+    expect(json.status).toBe(0);
+    expect(JSON.parse(json.stdout)).toStrictEqual({ findings: [] });
+  }, 120_000);
+});

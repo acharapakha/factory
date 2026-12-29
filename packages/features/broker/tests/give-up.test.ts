@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import {
   type CodeHostError,
   type CodeHostLiveFacts,
@@ -40,115 +40,118 @@ async function released() {
   f.store.waitsUntil = null;
   return f;
 }
-test("a merge released before it left gives the place back", async () => {
-  const f = await released();
-  baseMoves(f);
-  expect(await merge(f)).toStrictEqual(["denied", "base_moved"]);
-  expect(await sweep(f)).toBe("settled");
-  if (f.store.op.plan.tag !== "abandoned") expect.unreachable();
-});
 
-// The branch has the new commit and the pull request still its old text. No write of the update can be under way.
-test("a pushed change whose update never left gives the place back, and a lost update keeps it", async () => {
-  for (const [name, outcome] of [
-    ["unclaimed", "settled"],
-    ["released", "settled"],
-    ["lost", "pending"],
-  ] as const) {
-    const f = fixture(true);
-    await f.ready();
-    await f.send("push");
-    if (name !== "unclaimed") {
-      f.host.updatePr = async () => {
-        if (name === "lost") throw new Error("disconnected");
-        const error = { kind: "precondition_failed", reason: HOST_UNREADABLE, expected: "a", actual: "b" } as const;
-        return { ok: false, error };
-      };
-      const { receiptState } = await f.dispatch(f.request("pr"));
-      expect(receiptState).toBe(name === "lost" ? "uncertain" : "proposed");
+describe("give up", () => {
+  it("a merge released before it left gives the place back", async () => {
+    const f = await released();
+    baseMoves(f);
+    expect(await merge(f)).toStrictEqual(["denied", "base_moved"]);
+    expect(await sweep(f)).toBe("settled");
+    if (f.store.op.plan.tag !== "abandoned") expect.unreachable();
+  });
+
+  // The branch has the new commit and the pull request still its old text. No write of the update can be under way.
+  it("a pushed change whose update never left gives the place back, and a lost update keeps it", async () => {
+    for (const [name, outcome] of [
+      ["unclaimed", "settled"],
+      ["released", "settled"],
+      ["lost", "pending"],
+    ] as const) {
+      const f = fixture(true);
+      await f.ready();
+      await f.send("push");
+      if (name !== "unclaimed") {
+        f.host.updatePr = async () => {
+          if (name === "lost") throw new Error("disconnected");
+          const error = { kind: "precondition_failed", reason: HOST_UNREADABLE, expected: "a", actual: "b" } as const;
+          return { ok: false, error };
+        };
+        const { receiptState } = await f.dispatch(f.request("pr"));
+        expect(receiptState).toBe(name === "lost" ? "uncertain" : "proposed");
+      }
+      if (name === "lost") {
+        f.hide();
+        f.time.value += 6 * MINUTE;
+        await sweep(f);
+      }
+      expect(await sweep(f), name).toBe(outcome);
+      expect(f.sends.length, name).toBe(1);
     }
-    if (name === "lost") {
+  });
+
+  // The released call makes the counts differ. That must not hide a later one which may have reached the host.
+  it("an unclear merge after a released one keeps the place", async () => {
+    const thrown = await released();
+    thrown.host.mergePr = () => Promise.reject(new Error("disconnected"));
+    if ((await merge(thrown))[0] !== "uncertain") expect.unreachable();
+    const killed = await released();
+    killed.store.afterCommit = () => Promise.reject(new Error("killed"));
+    await expect(merge(killed)).rejects.toThrow(/killed/);
+    for (const [name, f] of Object.entries({ thrown, killed })) {
       f.hide();
+      expect(await sweep(f), name).toBe("pending");
+      // Even an absence that counts as proof is no refusal: the call can still land.
       f.time.value += 6 * MINUTE;
-      await sweep(f);
+      expect(await sweep(f), name).toBe("needs_owner");
+      expect(await sweep(f), name).toBe("needs_owner");
+      expect(f.store.op.resolution, name).toBe(undefined);
     }
-    expect(await sweep(f), name).toBe(outcome);
-    expect(f.sends.length, name).toBe(1);
-  }
-});
+  });
 
-// The released call makes the counts differ. That must not hide a later one which may have reached the host.
-test("an unclear merge after a released one keeps the place", async () => {
-  const thrown = await released();
-  thrown.host.mergePr = () => Promise.reject(new Error("disconnected"));
-  if ((await merge(thrown))[0] !== "uncertain") expect.unreachable();
-  const killed = await released();
-  killed.store.afterCommit = () => Promise.reject(new Error("killed"));
-  await expect(merge(killed)).rejects.toThrow(/killed/);
-  for (const [name, f] of Object.entries({ thrown, killed })) {
-    f.hide();
-    expect(await sweep(f), name).toBe("pending");
-    // Even an absence that counts as proof is no refusal: the call can still land.
-    f.time.value += 6 * MINUTE;
-    expect(await sweep(f), name).toBe("needs_owner");
-    expect(await sweep(f), name).toBe("needs_owner");
-    expect(f.store.op.resolution, name).toBe(undefined);
-  }
-});
-
-// Only the owner can repair a login or a missing permission, so the worker has to say so. A busy host needs nobody.
-test("a lasting refusal of the host asks for the owner, and a passing one waits", async () => {
-  const unknown = (reason: "missing_permission" | "unverified_404" | "upstream_error" | "timeout") =>
-    ({ status: "unknown", reason }) as const;
-  const down: CodeHostError = { kind: "unavailable", reason: "down", retryable: true, statusCode: 503 };
-  const cases: readonly [string, CodeHostError | Partial<CodeHostLiveFacts>, "pending" | "needs_owner"][] = [
-    ["login", { kind: "auth_failed", reason: "rejected" }, "needs_owner"],
-    ["permission", { kind: "permission_denied", reason: "no access" }, "needs_owner"],
-    ["not found", { ...down, retryable: false, statusCode: 404 }, "needs_owner"],
-    ["down", down, "pending"],
-    ["pull request without permission", { pr_state: unknown("missing_permission") }, "needs_owner"],
-    ["pull request not found", { pr_state: unknown("unverified_404") }, "needs_owner"],
-    ["pull request unreadable", { pr_state: unknown("upstream_error") }, "pending"],
-    ["branch not found", { ref_state: unknown("unverified_404") }, "needs_owner"],
-    ["branch unreadable", { ref_state: unknown("timeout") }, "pending"],
-    ["one of each", { pr_state: unknown("timeout"), ref_state: unknown("missing_permission") }, "needs_owner"],
-  ];
-  const f = await atMerge();
-  const before = structuredClone(f.store.op);
-  const { liveFacts } = f.host;
-  for (const [name, answer, outcome] of cases) {
-    if ("kind" in answer) f.host.liveFacts = async () => ({ ok: false, error: answer });
-    else {
-      f.host.liveFacts = liveFacts;
-      f.remote.facts = answer;
+  // Only the owner can repair a login or a missing permission, so the worker has to say so. A busy host needs nobody.
+  it("a lasting refusal of the host asks for the owner, and a passing one waits", async () => {
+    const unknown = (reason: "missing_permission" | "unverified_404" | "upstream_error" | "timeout") =>
+      ({ status: "unknown", reason }) as const;
+    const down: CodeHostError = { kind: "unavailable", reason: "down", retryable: true, statusCode: 503 };
+    const cases: readonly [string, CodeHostError | Partial<CodeHostLiveFacts>, "pending" | "needs_owner"][] = [
+      ["login", { kind: "auth_failed", reason: "rejected" }, "needs_owner"],
+      ["permission", { kind: "permission_denied", reason: "no access" }, "needs_owner"],
+      ["not found", { ...down, retryable: false, statusCode: 404 }, "needs_owner"],
+      ["down", down, "pending"],
+      ["pull request without permission", { pr_state: unknown("missing_permission") }, "needs_owner"],
+      ["pull request not found", { pr_state: unknown("unverified_404") }, "needs_owner"],
+      ["pull request unreadable", { pr_state: unknown("upstream_error") }, "pending"],
+      ["branch not found", { ref_state: unknown("unverified_404") }, "needs_owner"],
+      ["branch unreadable", { ref_state: unknown("timeout") }, "pending"],
+      ["one of each", { pr_state: unknown("timeout"), ref_state: unknown("missing_permission") }, "needs_owner"],
+    ];
+    const f = await atMerge();
+    const before = structuredClone(f.store.op);
+    const { liveFacts } = f.host;
+    for (const [name, answer, outcome] of cases) {
+      if ("kind" in answer) f.host.liveFacts = async () => ({ ok: false, error: answer });
+      else {
+        f.host.liveFacts = liveFacts;
+        f.remote.facts = answer;
+      }
+      expect(await sweep(f), name).toBe(outcome);
+      expect(f.store.op, name).toStrictEqual(before);
     }
-    expect(await sweep(f), name).toBe(outcome);
-    expect(f.store.op, name).toStrictEqual(before);
-  }
-  f.remote.facts = {};
-  expect(await sweep(f)).toBe("settled");
-});
+    f.remote.facts = {};
+    expect(await sweep(f)).toBe("settled");
+  });
 
-test("a refusal settles only with the same branch and text", async () => {
-  const f = await atMerge();
-  refuse(f, "host_refused_merge");
-  expect(await merge(f)).toStrictEqual(["denied", "operation_refused:host_refused_merge"]);
-  const { liveFacts } = f.host;
-  const before = structuredClone(f.store.op);
-  const changes: readonly Partial<LivePrState>[] = [
-    { headRef: "factory/other" },
-    { representationDigest: f.store.op.bindingDigest },
-  ];
-  for (const change of changes) {
-    f.host.liveFacts = async (target) => {
-      const read = await liveFacts(target);
-      if (!read.ok || read.value.pr_state.status !== "known") return read;
-      const pr = { ...read.value.pr_state.pr, ...change };
-      return { ok: true, value: { ...read.value, pr_state: { status: "known", pr } } };
-    };
-    expect(await sweep(f)).toBe("needs_owner");
-    expect(f.store.op).toStrictEqual(before);
-  }
-  f.host.liveFacts = liveFacts;
-  expect(await sweep(f)).toBe("settled");
+  it("a refusal settles only with the same branch and text", async () => {
+    const f = await atMerge();
+    refuse(f, "host_refused_merge");
+    expect(await merge(f)).toStrictEqual(["denied", "operation_refused:host_refused_merge"]);
+    const { liveFacts } = f.host;
+    const before = structuredClone(f.store.op);
+    const changes: readonly Partial<LivePrState>[] = [
+      { headRef: "factory/other" },
+      { representationDigest: f.store.op.bindingDigest },
+    ];
+    for (const change of changes) {
+      f.host.liveFacts = async (target) => {
+        const read = await liveFacts(target);
+        if (!read.ok || read.value.pr_state.status !== "known") return read;
+        const pr = { ...read.value.pr_state.pr, ...change };
+        return { ok: true, value: { ...read.value, pr_state: { status: "known", pr } } };
+      };
+      expect(await sweep(f)).toBe("needs_owner");
+      expect(f.store.op).toStrictEqual(before);
+    }
+    f.host.liveFacts = liveFacts;
+    expect(await sweep(f)).toBe("settled");
+  });
 });

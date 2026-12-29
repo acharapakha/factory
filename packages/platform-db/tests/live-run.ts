@@ -1,4 +1,4 @@
-import { expect, onTestFinished } from "bun:test";
+import { expect } from "bun:test";
 import { randomBytes, randomUUID } from "node:crypto";
 import {
   type AcceptedRevision,
@@ -38,11 +38,29 @@ export const untrusted = (source: string): Labels => ({ ...clean, untrusted: tru
 export const repairObjectiveLabels = (ticket: Labels, target: AcceptedRevision["target"]) =>
   testRunRules.joinLabels(ticket, untrusted(digest(["check", target])));
 
+const liveCleanups: (() => unknown)[] = [];
+
+export function deferLiveCleanup(close: () => unknown) {
+  liveCleanups.push(close);
+}
+
+export async function closeLiveProjects() {
+  const errors: unknown[] = [];
+  for (const close of liveCleanups.splice(0).reverse()) {
+    try {
+      await close();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Live test cleanup failed");
+}
+
 export async function openProject() {
   const project = await liveProject("tools");
   const ready = { open: true };
   const db = openRepositories({ ...project.options, ready });
-  onTestFinished(() => db.close());
+  deferLiveCleanup(() => db.close());
   const scope = await db.resolveScope(project.actor, project.projectId);
   if (!scope.ok) expect.unreachable();
   const provenance = (provenanceId: string, labels: Labels, sourceObjectId = "ticket"): Provenance => ({

@@ -1,4 +1,4 @@
-import { describe, expect, onTestFinished, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -79,7 +79,7 @@ describe("the largest answer from GitHub", () => {
     ["no length", {}],
     ["a short length", { "content-length": "2" }],
   ] as const) {
-    test(`drops an answer over the limit with ${name}`, async () => {
+    it(`drops an answer over the limit with ${name}`, async () => {
       const big = endless(200, headers);
       const result = await open((r) => (r.url === root ? big.response : undefined)).checkAccess(repo, "read");
       expect<unknown>(result).toStrictEqual(tooLarge);
@@ -87,7 +87,7 @@ describe("the largest answer from GitHub", () => {
     });
   }
 
-  test("reads an answer exactly at the limit and drops one byte more", async () => {
+  it("reads an answer exactly at the limit and drops one byte more", async () => {
     const read = (size: number) =>
       open((r) => (r.url.endsWith("/user") ? account(size) : undefined)).checkAccess(repo, "read");
     if ((await read(LIMIT)).ok !== true) expect.unreachable();
@@ -95,20 +95,31 @@ describe("the largest answer from GitHub", () => {
   });
 
   // Why: a small compressed answer can unpack to any size.
-  test("counts the bytes after decompression", async () => {
-    const packed = gzipSync(Buffer.alloc(LIMIT + 1, " "));
-    const server = createServer((_request, response) => {
-      response.writeHead(200, { "content-encoding": "gzip", "content-length": packed.length }).end(packed);
+  describe("compressed answers", () => {
+    let server: ReturnType<typeof createServer>;
+    beforeEach(async () => {
+      const packed = gzipSync(Buffer.alloc(LIMIT + 1, " "));
+      server = createServer((_request, response) => {
+        response.writeHead(200, { "content-encoding": "gzip", "content-length": packed.length }).end(packed);
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
     });
-    onTestFinished(() => server.close());
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
-    expect<unknown>(await open(() => fetch(url)).checkAccess(repo, "read")).toStrictEqual(tooLarge);
+    afterEach(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+        }),
+    );
+
+    it("counts the bytes after decompression", async () => {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+      expect<unknown>(await open(() => fetch(url)).checkAccess(repo, "read")).toStrictEqual(tooLarge);
+    });
   });
 
   // Why: an error answer that is read must stop at the limit too.
-  test("drops an error answer about a commit's checks over the limit", async () => {
+  it("drops an error answer about a commit's checks over the limit", async () => {
     let big: ReturnType<typeof endless> | undefined;
     const host = open((r) => {
       if (!r.url.includes(`/commits/${sha}/check-`)) return undefined;
@@ -123,7 +134,7 @@ describe("the largest answer from GitHub", () => {
 
   // Why: GitHub may have made the change, so the write must not count as refused or be sent again.
   for (const status of [201, 422]) {
-    test(`leaves a write unknown and sends it once if its ${status} answer is over the limit`, async () => {
+    it(`leaves a write unknown and sends it once if its ${status} answer is over the limit`, async () => {
       const big = endless(status);
       let sent = 0;
       const host = open((r) => {

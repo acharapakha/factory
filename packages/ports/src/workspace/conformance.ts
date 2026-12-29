@@ -2,7 +2,7 @@
 // fresh workspace; every case goes through the port, and looks at the folders it returns.
 // Dev-only: it registers Bun test cases, so it runs only inside a test process.
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -86,7 +86,7 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
     const scope = (runId: string) => ({ projectId: "p", runId, assignmentId: "a" });
 
     // Why: a shared object or Git folder would let one run change or read what another one works on.
-    test("two runs of one repository share no file, and start at their own commit", async () => {
+    it("two runs of one repository share no file, and start at their own commit", async () => {
       const { workspace, scratch } = await fresh();
       const { path, first, head } = repository(scratch);
       const one = value(await workspace.prepare({ scope: scope("one"), repository: { path, baseRevision: first } }));
@@ -107,7 +107,7 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
     });
 
     // Why: a login in the copy would be the only secret in the container, and a hook would run there or on the host.
-    test("the copy has no remote, no login and no hook", async () => {
+    it("the copy has no remote, no login and no hook", async () => {
       const { workspace, scratch } = await fresh();
       const { path, head } = repository(scratch);
       const made = value(await workspace.prepare({ scope: scope("r"), repository: { path, baseRevision: head } }));
@@ -121,7 +121,7 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
     });
 
     // Why: a partial folder would pass for a prepared one, and its files would stay on the host.
-    test("a refused copy names its reason and leaves no folder", async () => {
+    it("a refused copy names its reason and leaves no folder", async () => {
       const { workspace, scratch } = await fresh();
       const { path, head } = repository(scratch);
       const gone = "0123456789".repeat(4);
@@ -140,7 +140,7 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
     });
 
     // Why: the push check refuses submodules, and an agent would take a large file's pointer for its content.
-    test("a repository with submodules or large file storage is refused", async () => {
+    it("a repository with submodules or large file storage is refused", async () => {
       const { workspace, scratch } = await fresh();
       const { path, head, revision } = repository(scratch);
       const submodule = revision({}, head, head);
@@ -158,7 +158,7 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
     });
 
     // Why: the home and skills of a run must start empty, or one run's data reaches the next.
-    test("a run's folders are private and empty, are never reused, and go without touching the rest", async () => {
+    it("a run's folders are private and empty, are never reused, and go without touching the rest", async () => {
       const { workspace, scratch } = await fresh();
       const { path, head } = repository(scratch);
       const spec = { scope: scope("r"), repository: { path, baseRevision: head } };
@@ -179,7 +179,7 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
     });
 
     // Why: the folders belong to the run, so a wrong assignment would delete the files of the right one.
-    test("the scope of another assignment removes nothing", async () => {
+    it("the scope of another assignment removes nothing", async () => {
       const { workspace } = await fresh();
       const made = value(await workspace.prepare({ scope: scope("r") }));
       expect(failure(await workspace.remove({ ...scope("r"), assignmentId: "b" }))).toBe("invalid_spec");
@@ -188,7 +188,7 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
     });
 
     // Why: where names that differ only in case are one file, the copy lacks one and looks changed from the start.
-    test("a copy holds every file as committed, or is refused", async () => {
+    it("a copy holds every file as committed, or is refused", async () => {
       const { workspace, scratch } = await fresh();
       const { path, revision } = repository(scratch);
       writeFileSync(join(scratch, "content"), "");
@@ -201,7 +201,7 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
         expect.unreachable();
     });
 
-    test("an unsafe scope is refused before anything is created or removed", async () => {
+    it("an unsafe scope is refused before anything is created or removed", async () => {
       const { workspace } = await fresh();
       for (const runId of ["..", "a/b", "", ".hidden"]) {
         expect(failure(await workspace.prepare({ scope: scope(runId) }))).toBe("invalid_spec");

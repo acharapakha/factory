@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
-import { cli, clock, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
+import { cli, clock, closeCliFixtures, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
@@ -64,73 +64,77 @@ async function factory(looks: readonly Look[], operations: readonly string[] = O
   };
 }
 
-// Why: The answer that wakes the owner must include the pending decision.
-test("the wait ends at the look that finds something, with the answer of waiting", async () => {
-  const { run, inboxReads } = await factory(["empty", "approval"]);
-  const waited = await run("--wait", "60");
-  expect(waited.status, waited.stderr).toBe(0);
-  expect(inboxReads()).toBe(2);
-  expect(waited.stdout).toMatch(/^Approval /);
-  expect(waited).toStrictEqual(await run());
-});
+describe("waiting", () => {
+  afterEach(closeCliFixtures);
 
-// Why: An existing decision deserves an immediate response.
-test("something that waits already ends the wait at the first look", async () => {
-  const { run, inboxReads } = await factory(["approval"]);
-  const { status, stdout, stderr } = await run("--wait", "60", "--json");
-  expect(status, stderr).toBe(0);
-  expect(inboxReads()).toBe(1);
-  expect(Object.keys(JSON.parse(stdout))).toStrictEqual([
-    "approvals",
-    "questions",
-    "steps",
-    "stopped",
-    "unknown",
-    "more",
-  ]);
-});
+  // Why: The answer that wakes the owner must include the pending decision.
+  it("the wait ends at the look that finds something, with the answer of waiting", async () => {
+    const { run, inboxReads } = await factory(["empty", "approval"]);
+    const waited = await run("--wait", "60");
+    expect(waited.status, waited.stderr).toBe(0);
+    expect(inboxReads()).toBe(2);
+    expect(waited.stdout).toMatch(/^Approval /);
+    expect(waited).toStrictEqual(await run());
+  });
 
-// Why: An empty wait must take one final look at the deadline.
-test("a wait ends when its time is over", async () => {
-  const { elapsed, inboxReads, run } = await factory(["empty"]);
-  expect(await run("--wait", "1")).toStrictEqual({ status: 0, stdout: "Nothing waits for the owner.\n", stderr: "" });
-  expect(inboxReads()).toBe(2);
-  expect(elapsed()).toBe(1000);
-});
+  // Why: An existing decision deserves an immediate response.
+  it("something that waits already ends the wait at the first look", async () => {
+    const { run, inboxReads } = await factory(["approval"]);
+    const { status, stdout, stderr } = await run("--wait", "60", "--json");
+    expect(status, stderr).toBe(0);
+    expect(inboxReads()).toBe(1);
+    expect(Object.keys(JSON.parse(stdout))).toStrictEqual([
+      "approvals",
+      "questions",
+      "steps",
+      "stopped",
+      "unknown",
+      "more",
+    ]);
+  });
 
-// Why: the factory is restarted for an update while somebody waits for it.
-test("a connection lost after an answer doesn't end the wait", async () => {
-  const { run, inboxReads } = await factory(["empty", "lost", "approval"]);
-  const { status, stdout, stderr } = await run("--wait", "60");
-  expect(status, stderr).toBe(0);
-  expect(stdout).toMatch(/^Approval /);
-  expect(inboxReads()).toBe(3);
-});
+  // Why: An empty wait must take one final look at the deadline.
+  it("a wait ends when its time is over", async () => {
+    const { elapsed, inboxReads, run } = await factory(["empty"]);
+    expect(await run("--wait", "1")).toStrictEqual({ status: 0, stdout: "Nothing waits for the owner.\n", stderr: "" });
+    expect(inboxReads()).toBe(2);
+    expect(elapsed()).toBe(1000);
+  });
 
-// Why: Without a first answer there is no evidence that the factory was reachable.
-test("a connection lost at the first look ends the wait", async () => {
-  const { run, inboxReads } = await factory(["lost"]);
-  const { status, stdout, stderr } = await run("--wait", "60", "--json");
-  expect({ status, stdout }).toStrictEqual({ status: 1, stdout: "" });
-  expect(JSON.parse(stderr).code).toBe("request_failed");
-  expect(inboxReads()).toBe(1);
-});
+  // Why: the factory is restarted for an update while somebody waits for it.
+  it("a connection lost after an answer doesn't end the wait", async () => {
+    const { run, inboxReads } = await factory(["empty", "lost", "approval"]);
+    const { status, stdout, stderr } = await run("--wait", "60");
+    expect(status, stderr).toBe(0);
+    expect(stdout).toMatch(/^Approval /);
+    expect(inboxReads()).toBe(3);
+  });
 
-// Why: silence must never look like "nothing waits".
-test("a part that can't be read ends the wait at the first look", async () => {
-  const operations = OPERATIONS.filter((operation) => operation !== "ListHumanSteps");
-  const { run, inboxReads } = await factory(["empty"], operations);
-  const answer = { status: 0, stdout: "Unknown, because it can't be read: steps.\n", stderr: "" };
-  expect(await run("--wait", "60")).toStrictEqual(answer);
-  expect(inboxReads()).toBe(1);
-});
+  // Why: Without a first answer there is no evidence that the factory was reachable.
+  it("a connection lost at the first look ends the wait", async () => {
+    const { run, inboxReads } = await factory(["lost"]);
+    const { status, stdout, stderr } = await run("--wait", "60", "--json");
+    expect({ status, stdout }).toStrictEqual({ status: 1, stdout: "" });
+    expect(JSON.parse(stderr).code).toBe("request_failed");
+    expect(inboxReads()).toBe(1);
+  });
 
-// Why: Out-of-range waits must fail before discovery.
-test("a wait that is no whole number from 1 to 86400 is wrong usage and asks nothing", async () => {
-  const { run, requests } = await factory(["empty"]);
-  for (const value of ["0", "-1", "1.5", "soon", "86401"]) {
-    const { status, stdout } = await run("--wait", value);
-    expect({ value, status, stdout }).toStrictEqual({ value, status: 2, stdout: "" });
-  }
-  expect(requests()).toBe(0);
+  // Why: silence must never look like "nothing waits".
+  it("a part that can't be read ends the wait at the first look", async () => {
+    const operations = OPERATIONS.filter((operation) => operation !== "ListHumanSteps");
+    const { run, inboxReads } = await factory(["empty"], operations);
+    const answer = { status: 0, stdout: "Unknown, because it can't be read: steps.\n", stderr: "" };
+    expect(await run("--wait", "60")).toStrictEqual(answer);
+    expect(inboxReads()).toBe(1);
+  });
+
+  // Why: Out-of-range waits must fail before discovery.
+  it("a wait that is no whole number from 1 to 86400 is wrong usage and asks nothing", async () => {
+    const { run, requests } = await factory(["empty"]);
+    for (const value of ["0", "-1", "1.5", "soon", "86401"]) {
+      const { status, stdout } = await run("--wait", value);
+      expect({ value, status, stdout }).toStrictEqual({ value, status: 2, stdout: "" });
+    }
+    expect(requests()).toBe(0);
+  });
 });

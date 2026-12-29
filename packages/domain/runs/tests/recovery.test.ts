@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import {
   type Continuation,
   type ContinuationRefused,
@@ -75,31 +75,6 @@ const outcome = (...args: Parameters<typeof recoveryPlan>): Outcome => {
   return plan.ok ? plan.value : plan.error;
 };
 
-// Why: a wrong cell loses staged work, repeats finished model work or publishes twice after a crash, so every
-// combination of the facts has its whole expected plan here.
-test("every combination of row, run, journal, session and capability has its plan", () => {
-  for (const [row, run, journal, ...expected] of table) {
-    const actual = (["resumable", "gone"] as const).flatMap((native) =>
-      [false, true].map((nativeResumeAcrossRuns) =>
-        outcome(journals[journal], { ...runs[run], native }, rows[row], { nativeResumeAcrossRuns }),
-      ),
-    );
-    expect(actual, `${row}, ${run}, ${journal}`).toStrictEqual(expected);
-  }
-});
-
-// Why: a journal of another turn proves nothing about a reserved one, so adopting it would commit the wrong result;
-// a final row needs no journal, so it still answers.
-test("a journal of another turn is refused only while the row is reserved", () => {
-  const plan = (row: LogicalTurnState) =>
-    outcome({ status: "started", turn: turn(2) }, { ...newAttempt, native: "resumable" }, row, {
-      nativeResumeAcrossRuns: true,
-    });
-  expect(plan(rows.reserved)).toStrictEqual({ rejected: "journal_of_another_turn" });
-  expect(plan(rows.committed)).toStrictEqual(committed);
-  expect(plan(rows.abandoned)).toStrictEqual(nextTurn);
-});
-
 /** Runs that may not take over the turn `r1` reserved in its first attempt, and why. */
 const intruders: readonly [string, RecoveringRun, "not_a_new_attempt" | "not_a_successor"][] = [
   ["the attempt that reserved it", live("r1", "att1", 2), "not_a_new_attempt"],
@@ -117,20 +92,6 @@ const intruders: readonly [string, RecoveringRun, "not_a_new_attempt" | "not_a_s
     "not_a_successor",
   ],
 ];
-
-// Why: after a stop, a revocation or a replacement the turn must end abandoned; a holder that is not a recovery could
-// otherwise plan or apply an adoption and commit it.
-test("only a new attempt or the linked successor recovers the turn", () => {
-  for (const [who, run, rejected] of intruders) {
-    const session = { ...run, native: "resumable" } as const;
-    expect(outcome(journals.started, session, rows.reserved, { nativeResumeAcrossRuns: true }), who).toStrictEqual({
-      rejected,
-    });
-    const kind = rejected === "not_a_successor" ? "transfer_to_successor_native" : "adopt_completed_journal";
-    const applied = continuation(rows.reserved, { continuation: kind, run });
-    expect(applied, who).toStrictEqual({ ok: false, error: { rejected } });
-  }
-});
 
 const continuations: readonly [string, LogicalTurnState, Continuation, LogicalTurnEvent | ContinuationRefused][] = [
   [
@@ -190,10 +151,51 @@ const continuations: readonly [string, LogicalTurnState, Continuation, LogicalTu
   ],
 ];
 
-// Why: each case names the harm its continuation prevents; a wrong event would hand the turn to the wrong attempt.
-test("a continuation becomes the event of the turn's row, or is refused", () => {
-  for (const [why, row, recovery, expected] of continuations) {
-    const event = continuation(row, recovery);
-    expect(event.ok ? event.value : event.error, why).toStrictEqual(expected);
-  }
+describe("recovery", () => {
+  // Why: a wrong cell loses staged work, repeats finished model work or publishes twice after a crash, so every
+  // combination of the facts has its whole expected plan here.
+  it("every combination of row, run, journal, session and capability has its plan", () => {
+    for (const [row, run, journal, ...expected] of table) {
+      const actual = (["resumable", "gone"] as const).flatMap((native) =>
+        [false, true].map((nativeResumeAcrossRuns) =>
+          outcome(journals[journal], { ...runs[run], native }, rows[row], { nativeResumeAcrossRuns }),
+        ),
+      );
+      expect(actual, `${row}, ${run}, ${journal}`).toStrictEqual(expected);
+    }
+  });
+
+  // Why: a journal of another turn proves nothing about a reserved one, so adopting it would commit the wrong result;
+  // a final row needs no journal, so it still answers.
+  it("a journal of another turn is refused only while the row is reserved", () => {
+    const plan = (row: LogicalTurnState) =>
+      outcome({ status: "started", turn: turn(2) }, { ...newAttempt, native: "resumable" }, row, {
+        nativeResumeAcrossRuns: true,
+      });
+    expect(plan(rows.reserved)).toStrictEqual({ rejected: "journal_of_another_turn" });
+    expect(plan(rows.committed)).toStrictEqual(committed);
+    expect(plan(rows.abandoned)).toStrictEqual(nextTurn);
+  });
+
+  // Why: after a stop, a revocation or a replacement the turn must end abandoned; a holder that is not a recovery could
+  // otherwise plan or apply an adoption and commit it.
+  it("only a new attempt or the linked successor recovers the turn", () => {
+    for (const [who, run, rejected] of intruders) {
+      const session = { ...run, native: "resumable" } as const;
+      expect(outcome(journals.started, session, rows.reserved, { nativeResumeAcrossRuns: true }), who).toStrictEqual({
+        rejected,
+      });
+      const kind = rejected === "not_a_successor" ? "transfer_to_successor_native" : "adopt_completed_journal";
+      const applied = continuation(rows.reserved, { continuation: kind, run });
+      expect(applied, who).toStrictEqual({ ok: false, error: { rejected } });
+    }
+  });
+
+  // Why: each case names the harm its continuation prevents; a wrong event would hand the turn to the wrong attempt.
+  it("a continuation becomes the event of the turn's row, or is refused", () => {
+    for (const [why, row, recovery, expected] of continuations) {
+      const event = continuation(row, recovery);
+      expect(event.ok ? event.value : event.error, why).toStrictEqual(expected);
+    }
+  });
 });

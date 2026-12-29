@@ -1,9 +1,9 @@
-import { expect, onTestFinished, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { createClient } from "@acharapakha/factory-contracts/sdk";
-import { api, cli } from "./cli-fixture.ts";
+import { api, cli, closeCliFixtures, registerCliCleanup } from "./cli-fixture.ts";
 import { toolClient } from "./tool-client.ts";
 
 const [first, second] = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"] as const;
@@ -14,9 +14,7 @@ const labels = { untrusted: true, sensitive: false, uSources: ["issue"], sSource
 type Client = ReturnType<typeof createClient>;
 type Addition = Parameters<Client["requestProject"]>[0] & { name: string };
 
-function factory() {
-  const root = mkdtempSync(join(tmpdir(), "factory-project-request-"));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+function factory(root: string) {
   const owner = "owner-login";
   const credentials = new Map<string, "owner" | "chat" | "program">([[owner, "owner"]]);
   let served: readonly string[] = [first];
@@ -150,52 +148,63 @@ function factory() {
   };
 }
 
-// A chat follows the request using the public API and then starts work in the new project.
-test("a chat asks for a project, follows it and starts a ticket in it", async () => {
-  const { owner, login, publish, as, progress } = await factory();
-  const chat = await toolClient(as("chat", await login(["create", "chats", "--chats"], owner)));
-  onTestFinished(() => chat.close());
-  const before = (await chat.call("projects")).json;
-  expect([before.acceptsProjects, before.projects.length]).toStrictEqual([true, 1]);
+describe("project request", () => {
+  let project: ReturnType<typeof factory>;
 
-  const adding = chat.call("project_add", { repository: "octo/docs", team: "Docs" });
-  expect(await progress("setting_up")).toMatchObject({
-    repository: "octo/docs",
-    linearTeam: "Docs",
-    name: "docs",
+  beforeEach(() => {
+    const root = mkdtempSync(join(tmpdir(), "factory-project-request-"));
+    registerCliCleanup(() => rmSync(root, { recursive: true, force: true }));
+    project = factory(root);
   });
-  publish([first, second], [first, second]);
-  await progress("ready");
-  const { isError, json } = await adding;
-  expect(isError, JSON.stringify(json)).toBe(false);
-  expect(json).toMatchObject({ settled: true, project: { name: "docs", projectId: second, state: "ready" } });
-  const { projects } = (await chat.call("projects")).json;
-  expect(projects).toMatchObject([
-    { name: "factory", projectId: first, state: "ready" },
-    { name: "docs", projectId: second, state: "ready" },
-  ]);
+  afterEach(closeCliFixtures);
 
-  const inDocs = { ticket: "EX-1", project: second };
-  const { digest } = (await chat.call("ticket", inDocs)).json;
-  const started = (await chat.call("start", { ...inDocs, digest })).json;
-  expect(started).toMatchObject({ status: "applied", project: second, result: { id: "item-1" } });
+  // A chat follows the request using the public API and then starts work in the new project.
+  it("a chat asks for a project, follows it and starts a ticket in it", async () => {
+    const { owner, login, publish, as, progress } = project;
+    const chat = await toolClient(as("chat", await login(["create", "chats", "--chats"], owner)));
+    registerCliCleanup(() => chat.close());
+    const before = (await chat.call("projects")).json;
+    expect([before.acceptsProjects, before.projects.length]).toStrictEqual([true, 1]);
 
-  // Why: a chat passes on what it reads. What the owner sees in the terminal stays as it is.
-  const leak = await chat.call("ticket", { ticket: "EX-LEAK", project: second });
-  expect([leak.isError, leak.json.code]).toStrictEqual([true, "quarantined"]);
-  expect(leak.json.message).toMatch(/ticket or a comment.*looks like a login/);
-  const own = ["ticket", "EX-LEAK", "--project", second];
-  expect((await cli(as("owner", owner), own)).stdout).toMatch(/"PASTED"/);
+    const adding = chat.call("project_add", { repository: "octo/docs", team: "Docs" });
+    expect(await progress("setting_up")).toMatchObject({
+      repository: "octo/docs",
+      linearTeam: "Docs",
+      name: "docs",
+    });
+    publish([first, second], [first, second]);
+    await progress("ready");
+    const { isError, json } = await adding;
+    expect(isError, JSON.stringify(json)).toBe(false);
+    expect(json).toMatchObject({ settled: true, project: { name: "docs", projectId: second, state: "ready" } });
+    const { projects } = (await chat.call("projects")).json;
+    expect(projects).toMatchObject([
+      { name: "factory", projectId: first, state: "ready" },
+      { name: "docs", projectId: second, state: "ready" },
+    ]);
 
-  await login(["revoke", "chats"], owner);
-  const late = await chat.call("project_add", { repository: "octo/site", team: "Site" });
-  expect([late.isError, late.json.code]).toStrictEqual([true, "unauthenticated"]);
-});
+    const inDocs = { ticket: "EX-1", project: second };
+    const { digest } = (await chat.call("ticket", inDocs)).json;
+    const started = (await chat.call("start", { ...inDocs, digest })).json;
+    expect(started).toMatchObject({ status: "applied", project: second, result: { id: "item-1" } });
 
-// Why: the API offers the installation's list to every program, and then refuses it to all but the owner and their chats.
-test("a program's login still lists the projects it opens", async () => {
-  const { login, as } = await factory();
-  const env = as("program", await login(["create", "helper", "--via", "helper"]));
-  const { stdout } = await cli(env, ["project", "list", "--json"]);
-  expect(JSON.parse(stdout)).toStrictEqual({ projects: [{ projectId: first, name: `project-${first}` }] });
+    // Why: a chat passes on what it reads. What the owner sees in the terminal stays as it is.
+    const leak = await chat.call("ticket", { ticket: "EX-LEAK", project: second });
+    expect([leak.isError, leak.json.code]).toStrictEqual([true, "quarantined"]);
+    expect(leak.json.message).toMatch(/ticket or a comment.*looks like a login/);
+    const own = ["ticket", "EX-LEAK", "--project", second];
+    expect((await cli(as("owner", owner), own)).stdout).toMatch(/"PASTED"/);
+
+    await login(["revoke", "chats"], owner);
+    const late = await chat.call("project_add", { repository: "octo/site", team: "Site" });
+    expect([late.isError, late.json.code]).toStrictEqual([true, "unauthenticated"]);
+  });
+
+  // Why: the API offers the installation's list to every program, and then refuses it to all but the owner and their chats.
+  it("a program's login still lists the projects it opens", async () => {
+    const { login, as } = project;
+    const env = as("program", await login(["create", "helper", "--via", "helper"]));
+    const { stdout } = await cli(env, ["project", "list", "--json"]);
+    expect(JSON.parse(stdout)).toStrictEqual({ projects: [{ projectId: first, name: `project-${first}` }] });
+  });
 });

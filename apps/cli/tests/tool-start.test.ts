@@ -1,8 +1,8 @@
-import { expect, onTestFinished, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
+import { closeCliFixtures, factoryEnvironment, api as fakeApi, registerCliCleanup } from "./cli-fixture.ts";
 import { toolClient } from "./tool-client.ts";
 
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
@@ -86,57 +86,61 @@ async function chat({ work = "answers", padding = "" }: { work?: "answers" | "fa
   const file = join(env.FACTORY_STATE_DIR, "login");
   await writeFile(file, "synthetic-chat\n", { mode: 0o600 });
   const client = await toolClient({ ...env, FACTORY_TOKEN_FILE: file });
-  onTestFinished(() => client.close());
+  registerCliCleanup(() => client.close());
   return client;
 }
 
-// Why: without them a chat starts a ticket again without knowing that it failed, or that nothing of it is run.
-test("the first page of a ticket gives its commands and how the last try ended", async () => {
-  const { call } = await chat();
-  const { isError, json } = await call("ticket", { ticket: "EX-1" });
-  expect(isError, JSON.stringify(json)).toBe(false);
-  expect(json.commands).toStrictEqual([COMMAND]);
-  expect(json.lastTry.itemId).toBe("item-3");
-  expect(json.lastTry.now).toMatch(/^Failed/);
-});
+describe("tool start", () => {
+  afterEach(closeCliFixtures);
 
-// Why: A partial page cannot authorize a start.
-test("a later page of a long ticket has neither commands nor the last try", async () => {
-  const { call } = await chat({ padding: "x".repeat(18_000) });
-  const { json: first } = await call("ticket", { ticket: "EX-1" });
-  expect([first.commands, first.lastTry.itemId]).toStrictEqual([[COMMAND], "item-3"]);
-  const { isError, json } = await call("ticket", { ticket: "EX-1", from: first.next, revision: first.revision });
-  expect(isError, JSON.stringify(json)).toBe(false);
-  expect(json.digest).toBe(REVISION);
-  expect(["commands" in json, "lastTry" in json]).toStrictEqual([false, false]);
-});
+  // Why: without them a chat starts a ticket again without knowing that it failed, or that nothing of it is run.
+  it("the first page of a ticket gives its commands and how the last try ended", async () => {
+    const { call } = await chat();
+    const { isError, json } = await call("ticket", { ticket: "EX-1" });
+    expect(isError, JSON.stringify(json)).toBe(false);
+    expect(json.commands).toStrictEqual([COMMAND]);
+    expect(json.lastTry.itemId).toBe("item-3");
+    expect(json.lastTry.now).toMatch(/^Failed/);
+  });
 
-// Why: A chat should see earlier failures before attempting a ticket again.
-test("the queue gives each ticket the last try that has ended", async () => {
-  const { call } = await chat();
-  const { json } = await call("queue");
-  const tries = [...json.ready, ...json.waiting].map(({ key, lastTry }) => [key, lastTry]);
-  expect(tries).toStrictEqual([
-    ["EX-1", { itemId: "item-3", ended: "Failed" }],
-    ["EX-2", undefined],
-    ["EX-3", { itemId: "item-2", ended: "Cancelled" }],
-  ]);
-  expect("lastTries" in json).toBe(false);
-});
+  // Why: A partial page cannot authorize a start.
+  it("a later page of a long ticket has neither commands nor the last try", async () => {
+    const { call } = await chat({ padding: "x".repeat(18_000) });
+    const { json: first } = await call("ticket", { ticket: "EX-1" });
+    expect([first.commands, first.lastTry.itemId]).toStrictEqual([[COMMAND], "item-3"]);
+    const { isError, json } = await call("ticket", { ticket: "EX-1", from: first.next, revision: first.revision });
+    expect(isError, JSON.stringify(json)).toBe(false);
+    expect(json.digest).toBe(REVISION);
+    expect(["commands" in json, "lastTry" in json]).toStrictEqual([false, false]);
+  });
 
-// Why: silence must not be taken for "never tried".
-test("the queue says that the past tries are unknown when the work can't be read", async () => {
-  const { call } = await chat({ work: "fails" });
-  const { isError, json } = await call("queue");
-  expect(isError, JSON.stringify(json)).toBe(false);
-  expect([json.ready.length, json.waiting.length, json.lastTries]).toStrictEqual([2, 1, "unknown"]);
-  expect([...json.ready, ...json.waiting].some((ticket) => "lastTry" in ticket)).toBe(false);
-});
+  // Why: A chat should see earlier failures before attempting a ticket again.
+  it("the queue gives each ticket the last try that has ended", async () => {
+    const { call } = await chat();
+    const { json } = await call("queue");
+    const tries = [...json.ready, ...json.waiting].map(({ key, lastTry }) => [key, lastTry]);
+    expect(tries).toStrictEqual([
+      ["EX-1", { itemId: "item-3", ended: "Failed" }],
+      ["EX-2", undefined],
+      ["EX-3", { itemId: "item-2", ended: "Cancelled" }],
+    ]);
+    expect("lastTries" in json).toBe(false);
+  });
 
-// Why: Agents often know only the tracker key.
-test("status takes a ticket's key and gives the state of its newest item", async () => {
-  const { call } = await chat();
-  const { isError, json } = await call("status", { item: "EX-1" });
-  expect(isError, JSON.stringify(json)).toBe(false);
-  expect([json.itemId, json.status]).toStrictEqual(["item-3", "failed"]);
+  // Why: silence must not be taken for "never tried".
+  it("the queue says that the past tries are unknown when the work can't be read", async () => {
+    const { call } = await chat({ work: "fails" });
+    const { isError, json } = await call("queue");
+    expect(isError, JSON.stringify(json)).toBe(false);
+    expect([json.ready.length, json.waiting.length, json.lastTries]).toStrictEqual([2, 1, "unknown"]);
+    expect([...json.ready, ...json.waiting].some((ticket) => "lastTry" in ticket)).toBe(false);
+  });
+
+  // Why: Agents often know only the tracker key.
+  it("status takes a ticket's key and gives the state of its newest item", async () => {
+    const { call } = await chat();
+    const { isError, json } = await call("status", { item: "EX-1" });
+    expect(isError, JSON.stringify(json)).toBe(false);
+    expect([json.itemId, json.status]).toStrictEqual(["item-3", "failed"]);
+  });
 });

@@ -1,6 +1,6 @@
 // Every way in which the run of a review can end, with the real item and run workflows, and whether the item goes on.
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { JournalRef, LogicalTurn, RunId } from "@acharapakha/factory-contracts";
 import { validateAssignmentId, validateItemId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
@@ -366,7 +366,7 @@ for (const [title, rows] of [
     }
 
     for (const [name, lines, end, steps = []] of rows)
-      test(`${name}: ${end}`, async () => {
+      it(`${name}: ${end}`, async () => {
         const named = new Set(lines.map((line) => line.name));
         const usual = [
           ...TABLE.filter(({ name }) => name !== "session.runTurn.v1"),

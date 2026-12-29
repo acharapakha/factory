@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { readFile } from "node:fs/promises";
-import { api, cli, factoryEnvironment } from "./cli-fixture.ts";
+import { api, cli, closeCliFixtures, factoryEnvironment } from "./cli-fixture.ts";
 
 const README = new URL("../../../deploy/local/README.md", import.meta.url);
 
@@ -34,25 +34,29 @@ async function refusingApi() {
   return { url, tokens };
 }
 
-test("without a token the message says how to make a new login", async () => {
-  const { FACTORY_TOKEN: _, ...env } = await factoryEnvironment("http://127.0.0.1:8090");
-  expect(await factory(env)).toStrictEqual({ status: 1, stdout: "", stderr: LINE });
-});
+describe("sign in", () => {
+  afterEach(closeCliFixtures);
 
-// Why: a copied command that no longer works leaves the owner without a way in.
-test("the command in the message is the one in the local README", async () => {
-  const readme = await readFile(README, "utf8");
-  const section = readme.split(/^## /m).find((part) => part.startsWith("Start a ticket\n"));
-  if (!section) expect.unreachable();
-  expect(section.split("\n").filter((line) => line.startsWith("export FACTORY_TOKEN="))).toStrictEqual([COMMAND]);
-});
+  it("without a token the message says how to make a new login", async () => {
+    const { FACTORY_TOKEN: _, ...env } = await factoryEnvironment("http://127.0.0.1:8090");
+    expect(await factory(env)).toStrictEqual({ status: 1, stdout: "", stderr: LINE });
+  });
 
-test("a refused token gets the same message and is not printed", async () => {
-  const api = await refusingApi();
-  const env = await factoryEnvironment(api.url);
-  const marker = "token-marker-canary";
-  const run = await factory({ ...env, FACTORY_TOKEN: marker });
-  if (!api.tokens.includes(`Bearer ${marker}`)) expect.unreachable();
-  expect(`${run.stdout}${run.stderr}`).not.toMatch(new RegExp(marker));
-  expect(run).toStrictEqual({ status: 1, stdout: "", stderr: LINE });
+  // Why: a copied command that no longer works leaves the owner without a way in.
+  it("the command in the message is the one in the local README", async () => {
+    const readme = await readFile(README, "utf8");
+    const section = readme.split(/^## /m).find((part) => part.startsWith("Start a ticket\n"));
+    if (!section) expect.unreachable();
+    expect(section.split("\n").filter((line) => line.startsWith("export FACTORY_TOKEN="))).toStrictEqual([COMMAND]);
+  });
+
+  it("a refused token gets the same message and is not printed", async () => {
+    const api = await refusingApi();
+    const env = await factoryEnvironment(api.url);
+    const marker = "token-marker-canary";
+    const run = await factory({ ...env, FACTORY_TOKEN: marker });
+    if (!api.tokens.includes(`Bearer ${marker}`)) expect.unreachable();
+    expect(`${run.stdout}${run.stderr}`).not.toMatch(new RegExp(marker));
+    expect(run).toStrictEqual({ status: 1, stdout: "", stderr: LINE });
+  });
 });

@@ -1,4 +1,4 @@
-import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 // biome-ignore lint/style/noRestrictedImports: Extend the testkit mock with the gate control descriptor.
 import * as childProcess from "node:child_process";
 import { once } from "node:events";
@@ -6,8 +6,6 @@ import { Socket } from "node:net";
 import timers from "node:timers/promises";
 import { launch, openTurn } from "@acharapakha/factory-platform/host-program";
 import { type Answer, standInFor } from "@acharapakha/factory-testkit-processes";
-
-afterEach(() => mock.restore());
 
 const command = { path: "/bin/cat", args: [], env: {}, cwd: "/", input: null };
 const input = { sequence: 1, batch: "", objective: { text: "work" }, messages: [], possiblySeen: false };
@@ -173,205 +171,210 @@ function checkWatcherSetup(fake: ReturnType<typeof processGroup>) {
   expect(watcher?.args[1]).toContain('kill -s KILL -- "-$1"');
 }
 
-for (const mode of ["kill", "exit", "other"]) {
-  test(`the program and its child end with the runner (${mode})`, async () => {
-    const fake = programs();
-    const running = await launch(command);
-    checkWatcherSetup(fake);
-    expect(await fake.control.release.promise).toBe("go\n");
-    const wait = timers.setTimeout;
-    spyOn(timers, "setTimeout").mockImplementation(<T>(ms?: number, value?: T, options?: Parameters<typeof wait>[2]) =>
-      ms === 5 ? Promise.resolve(value as T) : wait(ms, value, options),
-    );
-    const other = processGroup("unrelated");
-    if (mode === "other") fake.groups.set(pid(fake.watcher) + 1, other);
-    if (mode === "exit") {
-      fake.finish({ status: 0 }, true);
-      expect(await running.ended).toBe(0);
-      await running.stop();
-    } else {
-      const dismissal = once(fake.watcher.stdin, "finish");
-      const stopped = running.stop();
-      // The watcher still owns the group while the interrupt is in flight.
-      expect(fake.watcher.stdin.writableEnded).toBe(false);
-      fake.finish({ signal: "SIGKILL" }, true);
-      await stopped;
-      await dismissal;
-    }
-    if (mode === "other") expect(() => other.signal(0)).not.toThrow();
-    expect(fake.signals).toContainEqual([-pid(fake.gate), "SIGKILL"]);
-    expect(fake.signals.every(([id]) => id === -pid(fake.gate))).toBe(true);
-  });
-}
-
-test("death throughout startup leaves no gate, program or watcher", async () => {
-  for (let round = 0; round < 40; round++) {
-    const fake = programs({ manual: true });
-    const launching = launch(command);
-    const failed = launching.catch((error: unknown) => error);
-    await fake.watching;
-    checkWatcherSetup(fake);
-    const phase = round === 39 ? 3 : round % 4;
-    if (phase === 1 || phase === 3) fake.control.emit("data", Buffer.from("+"));
-    if (phase === 2) fake.watcher.stdout.emit("data", Buffer.from("+"));
-    if (phase === 3) {
-      expect(fake.control.writableEnded).toBe(false);
-      fake.watcher.stdout.emit("data", Buffer.from("+"));
-      const running = await launching;
-      expect(await fake.control.release.promise).toBe("go\n");
-      fake.finish({ status: 0 });
-      await running.ended;
-      await running.stop();
-    } else {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(fake.control.writableEnded).toBe(false);
-      fake.timeout.abort();
-      expect(await failed).toMatchObject({ reason: "watcher_lost" });
-      expect(fake.gate.signalCode).toBe("SIGKILL");
-      expect(fake.watcher.signalCode).toBe("SIGKILL");
-    }
-    mock.restore();
-  }
-});
-
-test("the runner dies immediately after interrupting a program that keeps forking", async () => {
-  const fake = programs();
-  const running = await launch(command);
-  const stopped = running.stop();
-  expect(fake.signals).toEqual([[-pid(fake.gate), "SIGINT"]]);
-  expect(fake.watcher.stdin.writableEnded).toBe(false);
-  expect(fake.calls[1]?.args[1]).toContain('while [ "$tries" -gt 0 ] && kill -s KILL -- "-$1"');
-  expect(fake.calls[1]?.args[1]).toContain("tries=$((tries - 1))");
-  fake.finish({ signal: "SIGKILL" });
-  await stopped;
-});
-
-test("a lost watcher stops the turn and reports a transient failure", async () => {
-  const fake = programs();
-  const handle = openTurn({
-    prepare: async () => ({ command, program: null }),
-    format: () => "",
-    async *read({ running }) {
-      for await (const chunk of running.output) yield Buffer.from(chunk).toString();
-      return { type: "turn.completed", stopReason: "end" };
-    },
-  });
-  const events = handle.turn(input);
-  const started = events.next();
-  await fake.watching;
-  fake.gate.stdout.push(Buffer.from("running"));
-  expect((await started).value).toBe("running");
-  fake.watcher.kill("SIGKILL");
-  expect((await events.next()).value).toEqual({ type: "error", errorClass: "transient", detail: "watcher_lost" });
-  await handle.close();
-  expect(fake.signals).toContainEqual([-pid(fake.gate), "SIGKILL"]);
-});
-
-test("independent watchers retire on exit and on a signal", async () => {
-  const runs = [
-    { fake: processGroup("zero"), answer: { status: 0 }, code: 0 },
-    { fake: processGroup("seven"), answer: { status: 7 }, code: 7 },
-    { fake: processGroup("signal"), answer: { signal: "SIGTERM" }, code: null },
-  ] as const;
-  installPrograms(...runs.map(({ fake }) => fake));
-  await Promise.all(
-    runs.map(async ({ fake, answer, code }) => {
-      const running = await launch(fake.command);
-      checkWatcherSetup(fake);
-      const dismissed: string[] = [];
-      fake.watcher.stdin.on("data", (chunk: Buffer) => dismissed.push(chunk.toString()));
-      const retired = once(fake.watcher, "exit");
-      fake.finish(answer);
-      expect(await running.ended).toBe(code);
-      expect(await retired).toEqual([0, null]);
-      expect(dismissed).toEqual(["done\n"]);
-      await running.stop();
-    }),
-  );
-});
-
-test("a silent watcher times out without letting the program start", async () => {
-  const fake = programs({ manual: true });
-  const launched = expect(launch(command)).rejects.toMatchObject({ errorClass: "transient", reason: "watcher_lost" });
-  await fake.watching;
-  fake.control.emit("data", Buffer.from("+"));
-  fake.timeout.abort();
-  await launched;
-  expect(fake.calls).toHaveLength(2);
-  expect(fake.gate.signalCode).toBe("SIGKILL");
-  expect(fake.watcher.signalCode).toBe("SIGKILL");
-  expect(fake.control.writableEnded).toBe(false);
-});
-
-test("a stop that timed out can confirm the program's later exit", async () => {
-  const fake = programs({ holdGroup: true });
-  const running = await launch(command);
-  const deadlines = spyOn(timers, "setTimeout").mockImplementation(async <T>(_ms?: number, value?: T) => value as T);
-  await expect(running.stop()).rejects.toMatchObject({ reason: "process_left_behind" });
-  expect(deadlines.mock.calls.map(([ms]) => ms)).toEqual([1000, 10_000]);
-  expect(fake.signals).toEqual([
-    [-pid(fake.gate), "SIGINT"],
-    [-pid(fake.gate), "SIGKILL"],
-  ]);
-  deadlines.mockRestore();
-  fake.finish({ signal: "SIGKILL" }, false);
-  expect(await running.ended).toBeNull();
-  await running.stop();
-});
-
 function passGroupDeadline() {
   let now = Date.now();
   return spyOn(Date, "now").mockImplementation(() => (now += 6000));
 }
 
-test("a later stop can confirm the group disappeared after the leader exited", async () => {
-  const fake = programs({ holdGroup: true });
-  const running = await launch(command);
-  const clock = passGroupDeadline();
-  running.send("go\n");
-  running.send(null);
-  fake.finish({ status: 0 });
-  await expect(running.ended).rejects.toMatchObject({ reason: "process_left_behind" });
-  expect(fake.watcher.stdin.destroyed).toBe(true);
-  expect(fake.watcher.stdin.writableEnded).toBe(false);
-  clock.mockRestore();
-  fake.disappear();
-  await running.stop();
-  expect(fake.signals.slice(-2)).toEqual([
-    [-pid(fake.gate), "SIGKILL"],
-    [-pid(fake.gate), 0],
-  ]);
-});
+describe("runner death", () => {
+  afterEach(() => mock.restore());
 
-test("a slow group holding output can still be closed after the watcher takes over", async () => {
-  const fake = programs({ holdGroup: true });
-  const handle = openTurn({
-    prepare: async () => ({ command, program: null }),
-    format: () => "",
-    async *read({ running }) {
-      const clock = passGroupDeadline();
-      const deadlines = spyOn(timers, "setTimeout").mockImplementation(
-        async <T>(_ms?: number, value?: T) => value as T,
+  for (const mode of ["kill", "exit", "other"]) {
+    it(`the program and its child end with the runner (${mode})`, async () => {
+      const fake = programs();
+      const running = await launch(command);
+      checkWatcherSetup(fake);
+      expect(await fake.control.release.promise).toBe("go\n");
+      const wait = timers.setTimeout;
+      spyOn(timers, "setTimeout").mockImplementation(
+        <T>(ms?: number, value?: T, options?: Parameters<typeof wait>[2]) =>
+          ms === 5 ? Promise.resolve(value as T) : wait(ms, value, options),
       );
-      // The leader exits while a member of its group still holds stdout.
-      Object.assign(fake.gate, { exitCode: 0 });
-      fake.gate.emit("exit", 0, null);
-      await expect(running.ended).rejects.toMatchObject({ reason: "process_left_behind" });
-      clock.mockRestore();
-      yield* running.output;
-      expect(deadlines.mock.calls.filter(([ms]) => ms === 100)).toHaveLength(50);
-      expect(fake.gate.stdout.destroyed).toBe(true);
-      return { type: "turn.completed", stopReason: "end" };
-    },
+      const other = processGroup("unrelated");
+      if (mode === "other") fake.groups.set(pid(fake.watcher) + 1, other);
+      if (mode === "exit") {
+        fake.finish({ status: 0 }, true);
+        expect(await running.ended).toBe(0);
+        await running.stop();
+      } else {
+        const dismissal = once(fake.watcher.stdin, "finish");
+        const stopped = running.stop();
+        // The watcher still owns the group while the interrupt is in flight.
+        expect(fake.watcher.stdin.writableEnded).toBe(false);
+        fake.finish({ signal: "SIGKILL" }, true);
+        await stopped;
+        await dismissal;
+      }
+      if (mode === "other") expect(() => other.signal(0)).not.toThrow();
+      expect(fake.signals).toContainEqual([-pid(fake.gate), "SIGKILL"]);
+      expect(fake.signals.every(([id]) => id === -pid(fake.gate))).toBe(true);
+    });
+  }
+
+  it("death throughout startup leaves no gate, program or watcher", async () => {
+    for (let round = 0; round < 40; round++) {
+      const fake = programs({ manual: true });
+      const launching = launch(command);
+      const failed = launching.catch((error: unknown) => error);
+      await fake.watching;
+      checkWatcherSetup(fake);
+      const phase = round === 39 ? 3 : round % 4;
+      if (phase === 1 || phase === 3) fake.control.emit("data", Buffer.from("+"));
+      if (phase === 2) fake.watcher.stdout.emit("data", Buffer.from("+"));
+      if (phase === 3) {
+        expect(fake.control.writableEnded).toBe(false);
+        fake.watcher.stdout.emit("data", Buffer.from("+"));
+        const running = await launching;
+        expect(await fake.control.release.promise).toBe("go\n");
+        fake.finish({ status: 0 });
+        await running.ended;
+        await running.stop();
+      } else {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(fake.control.writableEnded).toBe(false);
+        fake.timeout.abort();
+        expect(await failed).toMatchObject({ reason: "watcher_lost" });
+        expect(fake.gate.signalCode).toBe("SIGKILL");
+        expect(fake.watcher.signalCode).toBe("SIGKILL");
+      }
+      mock.restore();
+    }
   });
-  const events = handle.turn(input);
-  expect((await events.next()).value).toStrictEqual({
-    type: "error",
-    errorClass: "fatal",
-    detail: "process_left_behind",
+
+  it("the runner dies immediately after interrupting a program that keeps forking", async () => {
+    const fake = programs();
+    const running = await launch(command);
+    const stopped = running.stop();
+    expect(fake.signals).toEqual([[-pid(fake.gate), "SIGINT"]]);
+    expect(fake.watcher.stdin.writableEnded).toBe(false);
+    expect(fake.calls[1]?.args[1]).toContain('while [ "$tries" -gt 0 ] && kill -s KILL -- "-$1"');
+    expect(fake.calls[1]?.args[1]).toContain("tries=$((tries - 1))");
+    fake.finish({ signal: "SIGKILL" });
+    await stopped;
   });
-  expect(fake.watcher.stdin.destroyed).toBe(true);
-  await expect(handle.close()).rejects.toMatchObject({ reason: "process_left_behind" });
-  fake.disappear();
-  await handle.close();
+
+  it("a lost watcher stops the turn and reports a transient failure", async () => {
+    const fake = programs();
+    const handle = openTurn({
+      prepare: async () => ({ command, program: null }),
+      format: () => "",
+      async *read({ running }) {
+        for await (const chunk of running.output) yield Buffer.from(chunk).toString();
+        return { type: "turn.completed", stopReason: "end" };
+      },
+    });
+    const events = handle.turn(input);
+    const started = events.next();
+    await fake.watching;
+    fake.gate.stdout.push(Buffer.from("running"));
+    expect((await started).value).toBe("running");
+    fake.watcher.kill("SIGKILL");
+    expect((await events.next()).value).toEqual({ type: "error", errorClass: "transient", detail: "watcher_lost" });
+    await handle.close();
+    expect(fake.signals).toContainEqual([-pid(fake.gate), "SIGKILL"]);
+  });
+
+  it("independent watchers retire on exit and on a signal", async () => {
+    const runs = [
+      { fake: processGroup("zero"), answer: { status: 0 }, code: 0 },
+      { fake: processGroup("seven"), answer: { status: 7 }, code: 7 },
+      { fake: processGroup("signal"), answer: { signal: "SIGTERM" }, code: null },
+    ] as const;
+    installPrograms(...runs.map(({ fake }) => fake));
+    await Promise.all(
+      runs.map(async ({ fake, answer, code }) => {
+        const running = await launch(fake.command);
+        checkWatcherSetup(fake);
+        const dismissed: string[] = [];
+        fake.watcher.stdin.on("data", (chunk: Buffer) => dismissed.push(chunk.toString()));
+        const retired = once(fake.watcher, "exit");
+        fake.finish(answer);
+        expect(await running.ended).toBe(code);
+        expect(await retired).toEqual([0, null]);
+        expect(dismissed).toEqual(["done\n"]);
+        await running.stop();
+      }),
+    );
+  });
+
+  it("a silent watcher times out without letting the program start", async () => {
+    const fake = programs({ manual: true });
+    const launched = expect(launch(command)).rejects.toMatchObject({ errorClass: "transient", reason: "watcher_lost" });
+    await fake.watching;
+    fake.control.emit("data", Buffer.from("+"));
+    fake.timeout.abort();
+    await launched;
+    expect(fake.calls).toHaveLength(2);
+    expect(fake.gate.signalCode).toBe("SIGKILL");
+    expect(fake.watcher.signalCode).toBe("SIGKILL");
+    expect(fake.control.writableEnded).toBe(false);
+  });
+
+  it("a stop that timed out can confirm the program's later exit", async () => {
+    const fake = programs({ holdGroup: true });
+    const running = await launch(command);
+    const deadlines = spyOn(timers, "setTimeout").mockImplementation(async <T>(_ms?: number, value?: T) => value as T);
+    await expect(running.stop()).rejects.toMatchObject({ reason: "process_left_behind" });
+    expect(deadlines.mock.calls.map(([ms]) => ms)).toEqual([1000, 10_000]);
+    expect(fake.signals).toEqual([
+      [-pid(fake.gate), "SIGINT"],
+      [-pid(fake.gate), "SIGKILL"],
+    ]);
+    deadlines.mockRestore();
+    fake.finish({ signal: "SIGKILL" }, false);
+    expect(await running.ended).toBeNull();
+    await running.stop();
+  });
+
+  it("a later stop can confirm the group disappeared after the leader exited", async () => {
+    const fake = programs({ holdGroup: true });
+    const running = await launch(command);
+    const clock = passGroupDeadline();
+    running.send("go\n");
+    running.send(null);
+    fake.finish({ status: 0 });
+    await expect(running.ended).rejects.toMatchObject({ reason: "process_left_behind" });
+    expect(fake.watcher.stdin.destroyed).toBe(true);
+    expect(fake.watcher.stdin.writableEnded).toBe(false);
+    clock.mockRestore();
+    fake.disappear();
+    await running.stop();
+    expect(fake.signals.slice(-2)).toEqual([
+      [-pid(fake.gate), "SIGKILL"],
+      [-pid(fake.gate), 0],
+    ]);
+  });
+
+  it("a slow group holding output can still be closed after the watcher takes over", async () => {
+    const fake = programs({ holdGroup: true });
+    const handle = openTurn({
+      prepare: async () => ({ command, program: null }),
+      format: () => "",
+      async *read({ running }) {
+        const clock = passGroupDeadline();
+        const deadlines = spyOn(timers, "setTimeout").mockImplementation(
+          async <T>(_ms?: number, value?: T) => value as T,
+        );
+        // The leader exits while a member of its group still holds stdout.
+        Object.assign(fake.gate, { exitCode: 0 });
+        fake.gate.emit("exit", 0, null);
+        await expect(running.ended).rejects.toMatchObject({ reason: "process_left_behind" });
+        clock.mockRestore();
+        yield* running.output;
+        expect(deadlines.mock.calls.filter(([ms]) => ms === 100)).toHaveLength(50);
+        expect(fake.gate.stdout.destroyed).toBe(true);
+        return { type: "turn.completed", stopReason: "end" };
+      },
+    });
+    const events = handle.turn(input);
+    expect((await events.next()).value).toStrictEqual({
+      type: "error",
+      errorClass: "fatal",
+      detail: "process_left_behind",
+    });
+    expect(fake.watcher.stdin.destroyed).toBe(true);
+    await expect(handle.close()).rejects.toMatchObject({ reason: "process_left_behind" });
+    fake.disappear();
+    await handle.close();
+  });
 });

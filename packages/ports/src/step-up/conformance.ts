@@ -1,5 +1,5 @@
 // Dev-only. Each case uses a fresh owner and goes through the port alone.
-import { describe, expect, test as register, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { inspect } from "node:util";
 import { credentialEncodings } from "../conformance/credential-encodings.ts";
 import type { StepUp, StepUpError, StepUpResult } from "./index.ts";
@@ -23,11 +23,38 @@ export function stepUpConformance(
   credentials: { validCode: string; otherCode: string; seed: Uint8Array },
 ): void {
   describe(`step-up conformance: ${label}`, () => {
-    for (const { name, run } of stepUpCases(create, credentials)) register(name, run);
+    const { cases, captureOutput } = buildCases(create, credentials);
+    let finishCapture: (() => void) | undefined;
+    beforeEach(() => {
+      finishCapture = captureOutput();
+    });
+    afterEach(() => {
+      finishCapture?.();
+      finishCapture = undefined;
+    });
+    for (const { name, run } of cases) it(name, run);
   });
 }
 
 export function stepUpCases(
+  create: (now: () => number) => Promise<StepUp>,
+  credentials: { validCode: string; otherCode: string; seed: Uint8Array },
+) {
+  const { cases, captureOutput } = buildCases(create, credentials);
+  return cases.map(({ name, run }) => ({
+    name,
+    async run() {
+      const finishCapture = captureOutput();
+      try {
+        await run();
+      } finally {
+        finishCapture();
+      }
+    },
+  }));
+}
+
+function buildCases(
   create: (now: () => number) => Promise<StepUp>,
   credentials: { validCode: string; otherCode: string; seed: Uint8Array },
 ) {
@@ -47,26 +74,23 @@ export function stepUpCases(
   }
 
   // Why: check every path, including errors and output during construction. Never echo a leaked value.
-  function test(name: string, body: () => Promise<void>) {
-    cases.push({
-      name,
-      async run() {
-        const output: string[] = [];
-        const record = (chunk: unknown) => {
-          output.push(chunk instanceof Uint8Array ? Buffer.from(chunk).toString() : String(chunk));
-          return true;
-        };
-        const stdout = spyOn(process.stdout, "write").mockImplementation(record);
-        const stderr = spyOn(process.stderr, "write").mockImplementation(record);
-        try {
-          await body();
-        } finally {
-          stdout.mockRestore();
-          stderr.mockRestore();
-          check(output.join(""));
-        }
-      },
-    });
+  function captureOutput(): () => void {
+    const output: string[] = [];
+    const record = (chunk: unknown) => {
+      output.push(chunk instanceof Uint8Array ? Buffer.from(chunk).toString() : String(chunk));
+      return true;
+    };
+    const stdout = spyOn(process.stdout, "write").mockImplementation(record);
+    const stderr = spyOn(process.stderr, "write").mockImplementation(record);
+    return () => {
+      stdout.mockRestore();
+      stderr.mockRestore();
+      check(output.join(""));
+    };
+  }
+
+  function add(name: string, run: () => Promise<void>): void {
+    cases.push({ name, run });
   }
 
   async function checked<T>(call: () => Promise<T>): Promise<T> {
@@ -94,7 +118,7 @@ export function stepUpCases(
   const issue = async (port: StepUp) => value(await port.challenge("ap-1", DIGEST));
 
   // Why: a registry needs to identify a working connector before offering a challenge.
-  test("declares its port and connector and reports readiness", async () => {
+  add("declares its port and connector and reports readiness", async () => {
     const port = await open(start);
     if (port.capabilities().port !== "step-up") expect.unreachable();
     expect(port.capabilities().connector).toMatch(/^[a-z][a-z0-9-]*$/);
@@ -102,7 +126,7 @@ export function stepUpCases(
   });
 
   // Why: an absent binding must never become proof just because two empty fields match.
-  test("refuses missing approval or digest and unknown challenges", async () => {
+  add("refuses missing approval or digest and unknown challenges", async () => {
     const port = await open(start);
     if (failure(await port.challenge("", DIGEST)).kind !== "invalid_input") expect.unreachable();
     if (failure(await port.challenge("ap-1", "")).kind !== "invalid_input") expect.unreachable();
@@ -110,7 +134,7 @@ export function stepUpCases(
   });
 
   // Why: the owner confirms the displayed content once. A changed digest spends an attempt but no code.
-  test("binds proof to the issued approval and digest and closes the challenge", async () => {
+  add("binds proof to the issued approval and digest and closes the challenge", async () => {
     const port = await open(start);
     const id = await issue(port);
     expect(failure(await port.verify(id, validCode, "other"))).toStrictEqual({
@@ -125,7 +149,7 @@ export function stepUpCases(
   });
 
   // Why: two simultaneous approvals must not both spend the same answer.
-  test("a race across challenges produces one proof and one failed attempt", async () => {
+  add("a race across challenges produces one proof and one failed attempt", async () => {
     const port = await open(start);
     const a = await issue(port);
     const b = value(await port.challenge("ap-2", DIGEST));
@@ -138,7 +162,7 @@ export function stepUpCases(
   });
 
   // Why: locking just one challenge lets concurrent guesses read the same remaining count.
-  test("parallel guesses on distinct challenges exhaust one owner budget", async () => {
+  add("parallel guesses on distinct challenges exhaust one owner budget", async () => {
     const port = await open(start);
     const ids = [];
     for (let i = 0; i < 5; i++) ids.push(value(await port.challenge(`ap-${i}`, DIGEST)));
@@ -160,7 +184,7 @@ export function stepUpCases(
   });
 
   // Why: issue may serialize before the lock (then be closed) or after it (then be refused).
-  test("no challenge survives issue racing the fifth failure", async () => {
+  add("no challenge survives issue racing the fifth failure", async () => {
     const port = await open(start);
     const id = await issue(port);
     for (let i = 0; i < 4; i++) failure(await port.verify(id, "", DIGEST));
@@ -175,7 +199,7 @@ export function stepUpCases(
   });
 
   // Why: a unique constraint on credentials alone allows two different answers to prove one approval.
-  test("two valid answers race for one challenge and only the winner is spent", async () => {
+  add("two valid answers race for one challenge and only the winner is spent", async () => {
     const port = await open(start);
     const id = await issue(port);
     expect(validCode).not.toBe(otherCode);
@@ -186,7 +210,7 @@ export function stepUpCases(
   });
 
   // Why: a readiness probe must not consume a challenge, spend a guess or forgive a failure.
-  test("health preserves open challenges and remaining attempts", async () => {
+  add("health preserves open challenges and remaining attempts", async () => {
     const port = await open(start);
     const id = await issue(port);
     failure(await port.verify(id, "", DIGEST));
@@ -195,7 +219,7 @@ export function stepUpCases(
   });
 
   // Why: the expiry must hold even when the timer that closes the challenge has not run.
-  test("rejects a valid answer exactly five minutes after issue", async () => {
+  add("rejects a valid answer exactly five minutes after issue", async () => {
     let now = start() - 300_000;
     const port = await open(() => now);
     const id = await issue(port);
@@ -204,7 +228,7 @@ export function stepUpCases(
   });
 
   // Why: replacing a challenge must not buy another four guesses.
-  test("locks on a fresh challenge after four wrong answers", async () => {
+  add("locks on a fresh challenge after four wrong answers", async () => {
     const port = await open(start);
     const id = await issue(port);
     for (let i = 0; i < 4; i++) failure(await port.verify(id, "", DIGEST));
@@ -216,7 +240,7 @@ export function stepUpCases(
   });
 
   // Why: simultaneous approvals share the owner's remaining attempts, including digest mismatches.
-  test("locks across open challenges for different approvals", async () => {
+  add("locks across open challenges for different approvals", async () => {
     const port = await open(start);
     const a = await issue(port);
     const b = value(await port.challenge("ap-2", DIGEST));
@@ -235,7 +259,7 @@ export function stepUpCases(
   });
 
   // Why: success breaks the streak even for a challenge that already had failures.
-  test("success resets the owner's attempts", async () => {
+  add("success resets the owner's attempts", async () => {
     const port = await open(start);
     const id = await issue(port);
     failure(await port.verify(id, "", DIGEST));
@@ -244,7 +268,7 @@ export function stepUpCases(
   });
 
   // Why: opening a challenge retires expired entries even if nobody tried to verify them.
-  test("opening a challenge closes expired challenges", async () => {
+  add("opening a challenge closes expired challenges", async () => {
     let now = start();
     const port = await open(() => now);
     const expired = await issue(port);
@@ -254,7 +278,7 @@ export function stepUpCases(
   });
 
   // Why: the fifth failure signals one notice. Neither a fresh request nor a pending one can bypass the lock.
-  test("locks for fifteen minutes from the fifth failure and keeps the challenge closed", async () => {
+  add("locks for fifteen minutes from the fifth failure and keeps the challenge closed", async () => {
     let now = start();
     const port = await open(() => now);
     const id = await issue(port);
@@ -282,5 +306,5 @@ export function stepUpCases(
     if (failure(await port.verify(pending, validCode, DIGEST)).kind !== "challenge_closed") expect.unreachable();
     if (failure(await port.verify(id, validCode, DIGEST)).kind !== "challenge_closed") expect.unreachable();
   });
-  return cases;
+  return { cases, captureOutput };
 }

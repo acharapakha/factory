@@ -1,4 +1,4 @@
-import { expect, onTestFinished, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import {
   appendFileSync,
   existsSync,
@@ -20,6 +20,11 @@ import { acceptedOwn, addOwn } from "../../../packages/platform/own/src/index.ts
 import { git as fakeGit } from "../../../packages/platform/own/tests/repository.ts";
 import { type OpenWorkSource, workSourceCases } from "../../../packages/ports/src/work-source/conformance.ts";
 import { ownCommand } from "../own.ts";
+
+const testCleanups: (() => unknown)[] = [];
+function registerTestCleanup(cleanup: () => unknown): void {
+  testCleanups.push(cleanup);
+}
 
 const git: typeof fakeGit = async (root, args, stdin) => {
   const result = await fakeGit(root, args, stdin);
@@ -49,7 +54,7 @@ const VALUE = `tracker-key-${"x".repeat(600)}`;
 
 function home() {
   const user = realpathSync(mkdtempSync(join(tmpdir(), "factory-own-")));
-  onTestFinished(() => rmSync(user, { recursive: true, force: true }));
+  registerTestCleanup(() => rmSync(user, { recursive: true, force: true }));
   const at = join(user, ".factory");
   mkdirSync(join(at, "secrets"), { recursive: true, mode: 0o700 });
   mkdirSync(join(at, "own/connectors/tracker"), { recursive: true });
@@ -91,66 +96,6 @@ async function typing(
   return shown;
 }
 
-test("a login is stored for an own connector, and replaced, without being shown", async () => {
-  const { at, secrets } = home();
-  const file = join(secrets, "own/tracker/api-key");
-  for (const value of [VALUE, "second-key"]) {
-    const shown = await typing(at, `${value}\r`);
-    expect(shown).toMatch(/Stored the secret own\/tracker\/api-key\./);
-    if (shown.includes(value)) expect.unreachable(shown);
-    expect(readFileSync(file, "utf8")).toBe(value);
-    if ((statSync(file).mode & 0o7777) !== 0o600) expect.unreachable();
-  }
-});
-
-test("a connector folder with an underscore in its name is known", async () => {
-  const { at, secrets } = home();
-  mkdirSync(join(at, "own/connectors/tracker_v2"));
-  const shown = await typing(at, "key\r", ["secret", "tracker_v2", "api-key"]);
-  expect(shown).toMatch(/Stored the secret own\/tracker_v2\/api-key\./);
-  expect(readFileSync(join(secrets, "own/tracker_v2/api-key"), "utf8")).toBe("key");
-});
-
-test("an empty value and Ctrl-C store nothing", async () => {
-  const { at, secrets } = home();
-  expect(await typing(at, "\r")).toMatch(/The value is empty, so nothing was stored\./);
-  const stopped = await typing(at, "half-a-key\u0003");
-  expect(stopped).toMatch(/Stopped, so nothing was stored\./);
-  if (stopped.includes("half-a-key")) expect.unreachable(stopped);
-  expect(readdirSync(secrets)).toStrictEqual([]);
-});
-
-test("an unknown connector, another name and another call are refused before the value is asked", async () => {
-  const { at, secrets } = home();
-  symlinkSync(join(at, "own/connectors/tracker"), join(at, "own/connectors/linked"));
-  for (const connector of ["other", "..", ".", "linked"])
-    expect(await typing(at, `${VALUE}\r`, ["secret", connector, "api-key"])).toMatch(/^There is no own connector /);
-  for (const name of ["API_KEY", "a/b", "..", "-key", ""])
-    expect(await typing(at, VALUE, ["secret", "tracker", name])).toMatch(/^A secret's name has /);
-  const argument = await typing(at, VALUE, ["secret", "tracker", "api-key", VALUE]);
-  expect(argument).toMatch(/^Usage: /);
-  if (argument.includes(VALUE)) expect.unreachable();
-  expect(readdirSync(secrets)).toStrictEqual([]);
-});
-
-test("without a terminal the command refuses and prints no value", async () => {
-  const { at, secrets } = home();
-  const input = new PassThrough();
-  input.end(`${VALUE}\n`);
-  const output = new PassThrough();
-  let stdout = "";
-  output.on("data", (chunk: Buffer) => {
-    stdout += chunk.toString();
-  });
-  const stderr = await ownCommand(["secret", "tracker", "api-key"], at, input, output).then(
-    () => expect.unreachable("expected refusal"),
-    (error: unknown) => String(error),
-  );
-  expect(stderr).toMatch(/needs a terminal/);
-  if (`${stdout}${stderr}`.includes(VALUE)) expect.unreachable();
-  expect(readdirSync(secrets)).toStrictEqual([]);
-});
-
 /** The guide's example as the own connector `tracker`. */
 async function example(edit = (source: string) => source, extraPath?: string) {
   const { user, at } = home();
@@ -171,121 +116,197 @@ async function example(edit = (source: string) => source, extraPath?: string) {
 const ACCEPT = ["accept", "tracker"];
 const WAITS = { accepted: [], waiting: ["tracker"] };
 
-// Why: own code runs with the user's logins, so the user must see what it is before the yes counts.
-test("a yes accepts the connector that was shown, until a file changes", async () => {
-  const { at, folder, state } = await example(undefined, " notes\u202e ");
-  expect(await state()).toStrictEqual(WAITS);
-  const shown = await typing(at, "yes\r", ACCEPT);
-  const about = [
-    "Connector: tracker",
-    "Kind: work-source",
-    `Folder: ${folder}`,
-    "Files:",
-    '  " notes\\u{202e} "',
-    "  conformance.ts",
-    "  connector.yaml",
-    "  index.ts",
-    "Last change: Read the tracker \\u{1b}[2Jnow",
-  ];
-  if (!shown.includes(about.join("\n"))) expect.unreachable(shown);
-  expect(shown).toMatch(/Type yes to accept it: [\s\S]*Accepted the connector tracker\.$/);
-  expect(await state()).toStrictEqual({ accepted: ["tracker"], waiting: [] });
-
-  appendFileSync(join(folder, "index.ts"), "// more\n");
-  expect(await state()).toStrictEqual(WAITS);
-});
-
-test("a tool is shown and approved without running its command, and a change makes it wait", async () => {
-  const { at } = home();
-  const root = join(at, "own");
-  const folder = join(root, "tools/wiki");
-  await addOwn(
-    root,
-    {
-      kind: "tool",
-      name: "wiki",
-      why: "Read a page",
-      files: [
-        { path: "tool.yaml", bytes: "description: Read a page\ncommand: [./wiki.sh]\ninput: {type: object}\n" },
-        { path: "wiki.sh", bytes: "exit 1\n" },
-      ],
-    },
-    git,
-  );
-  const approve = ["accept", "tool", "wiki"];
-  expect(await typing(at, "no\r", approve)).toMatch(/There was no yes/);
-  const change = () => appendFileSync(join(folder, "wiki.sh"), "# changed\n");
-  expect(await typing(at, "yes\r", approve, change)).toMatch(/A file of the tool changed/);
-  const shown = await typing(at, "yes\r", approve);
-  expect(shown).toMatch(/Description: Read a page\nCommand: \["\.\/wiki\.sh"\]\nFiles:\n {2}tool\.yaml\n {2}wiki\.sh/);
-  expect(shown).toMatch(/Accepted the tool wiki\./);
-  expect((await acceptedOwn(root, "tool", git)).accepted.map(({ name }) => name)).toStrictEqual(["wiki"]);
-  change();
-  expect(await acceptedOwn(root, "tool", git)).toStrictEqual({ accepted: [], waiting: ["wiki"] });
-});
-
-test("any other answer, and a change before the yes, store nothing", async () => {
-  const { at, folder, stored, state } = await example();
-  for (const typed of ["no\r", "\r", "y\r", "yes\u0003"])
-    expect(await typing(at, typed, ACCEPT)).toMatch(/There was no yes, so nothing was stored\.$/);
-  const change = () => appendFileSync(join(folder, "index.ts"), "// more\n");
-  expect(await typing(at, "yes\r", ACCEPT, change)).toMatch(/changed after the check, so nothing was stored\.$/);
-  expect(existsSync(stored)).toBe(false);
-  expect(await state()).toStrictEqual(WAITS);
-});
-
-test("a connector whose suite fails is not asked about, and the case is named", async () => {
-  const { at, stored } = await example((source) => source.replace("polling: true,", "polling: false,"));
-  const shown = await typing(at, "yes\r", ACCEPT);
-  expect(shown).toMatch(/^The check of tracker failed, so it can't be accepted:\n {2}capabilities and health /);
-  expect(shown).not.toMatch(/Type yes/);
-  expect(existsSync(stored)).toBe(false);
-});
-
-test("swapping in a passing version for the suite can't approve the failing version", async () => {
-  const { at, folder, stored } = await example((source) => source.replace("polling: true,", "polling: false,"));
-  const entry = join(folder, "index.ts");
-  const failing = readFileSync(entry, "utf8");
-  let checked: string | undefined;
-  const swap: typeof check = async (kind, copy) => {
-    checked = copy;
-    writeFileSync(entry, failing.replace("polling: false,", "polling: true,"));
-    try {
-      return await check(kind, copy);
-    } finally {
-      writeFileSync(entry, failing);
+describe("own", () => {
+  it("a login is stored for an own connector, and replaced, without being shown", async () => {
+    const { at, secrets } = home();
+    const file = join(secrets, "own/tracker/api-key");
+    for (const value of [VALUE, "second-key"]) {
+      const shown = await typing(at, `${value}\r`);
+      expect(shown).toMatch(/Stored the secret own\/tracker\/api-key\./);
+      if (shown.includes(value)) expect.unreachable(shown);
+      expect(readFileSync(file, "utf8")).toBe(value);
+      if ((statSync(file).mode & 0o7777) !== 0o600) expect.unreachable();
     }
-  };
-  const shown = await typing(at, "yes\r", ACCEPT, undefined, swap);
-  if (!checked) expect.unreachable();
-  expect(readFileSync(entry, "utf8")).toBe(failing);
-  expect(shown).toMatch(/^The check of tracker failed/);
-  expect(shown).not.toMatch(/Type yes/);
-  expect(existsSync(stored)).toBe(false);
-  expect(existsSync(checked)).toBe(false);
-});
+  });
 
-test("a connector that can't be checked is refused with the reason", async () => {
-  const { at } = home();
-  expect(await typing(at, "yes\r", ACCEPT)).toMatch(/^There is no own connector /);
-  const file = join(at, "own/connectors/tracker/connector.yaml");
-  writeFileSync(file, "kind: code-host\n");
-  expect(await typing(at, "yes\r", ACCEPT)).toMatch(/connector\.yaml needs the line kind: /);
-  writeFileSync(file, "kind: work-source\n");
-  expect(await typing(at, "yes\r", ACCEPT)).toMatch(/\n {2}There is no conformance\.ts in /);
-});
+  it("a connector folder with an underscore in its name is known", async () => {
+    const { at, secrets } = home();
+    mkdirSync(join(at, "own/connectors/tracker_v2"));
+    const shown = await typing(at, "key\r", ["secret", "tracker_v2", "api-key"]);
+    expect(shown).toMatch(/Stored the secret own\/tracker_v2\/api-key\./);
+    expect(readFileSync(join(secrets, "own/tracker_v2/api-key"), "utf8")).toBe("key");
+  });
 
-test("without a terminal nothing is accepted", async () => {
-  const { at, stored } = await example();
-  const input = new PassThrough();
-  input.end("yes\n");
-  const run = {
-    stderr: await ownCommand(ACCEPT, at, input, new PassThrough()).then(
+  it("an empty value and Ctrl-C store nothing", async () => {
+    const { at, secrets } = home();
+    expect(await typing(at, "\r")).toMatch(/The value is empty, so nothing was stored\./);
+    const stopped = await typing(at, "half-a-key\u0003");
+    expect(stopped).toMatch(/Stopped, so nothing was stored\./);
+    if (stopped.includes("half-a-key")) expect.unreachable(stopped);
+    expect(readdirSync(secrets)).toStrictEqual([]);
+  });
+
+  it("an unknown connector, another name and another call are refused before the value is asked", async () => {
+    const { at, secrets } = home();
+    symlinkSync(join(at, "own/connectors/tracker"), join(at, "own/connectors/linked"));
+    for (const connector of ["other", "..", ".", "linked"])
+      expect(await typing(at, `${VALUE}\r`, ["secret", connector, "api-key"])).toMatch(/^There is no own connector /);
+    for (const name of ["API_KEY", "a/b", "..", "-key", ""])
+      expect(await typing(at, VALUE, ["secret", "tracker", name])).toMatch(/^A secret's name has /);
+    const argument = await typing(at, VALUE, ["secret", "tracker", "api-key", VALUE]);
+    expect(argument).toMatch(/^Usage: /);
+    if (argument.includes(VALUE)) expect.unreachable();
+    expect(readdirSync(secrets)).toStrictEqual([]);
+  });
+
+  it("without a terminal the command refuses and prints no value", async () => {
+    const { at, secrets } = home();
+    const input = new PassThrough();
+    input.end(`${VALUE}\n`);
+    const output = new PassThrough();
+    let stdout = "";
+    output.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString();
+    });
+    const stderr = await ownCommand(["secret", "tracker", "api-key"], at, input, output).then(
       () => expect.unreachable("expected refusal"),
       (error: unknown) => String(error),
-    ),
-    stdout: "",
-  };
-  expect(run.stderr).toMatch(/needs a terminal/);
-  expect(existsSync(stored)).toBe(false);
+    );
+    expect(stderr).toMatch(/needs a terminal/);
+    if (`${stdout}${stderr}`.includes(VALUE)) expect.unreachable();
+    expect(readdirSync(secrets)).toStrictEqual([]);
+  });
+
+  // Why: own code runs with the user's logins, so the user must see what it is before the yes counts.
+  it("a yes accepts the connector that was shown, until a file changes", async () => {
+    const { at, folder, state } = await example(undefined, " notes\u202e ");
+    expect(await state()).toStrictEqual(WAITS);
+    const shown = await typing(at, "yes\r", ACCEPT);
+    const about = [
+      "Connector: tracker",
+      "Kind: work-source",
+      `Folder: ${folder}`,
+      "Files:",
+      '  " notes\\u{202e} "',
+      "  conformance.ts",
+      "  connector.yaml",
+      "  index.ts",
+      "Last change: Read the tracker \\u{1b}[2Jnow",
+    ];
+    if (!shown.includes(about.join("\n"))) expect.unreachable(shown);
+    expect(shown).toMatch(/Type yes to accept it: [\s\S]*Accepted the connector tracker\.$/);
+    expect(await state()).toStrictEqual({ accepted: ["tracker"], waiting: [] });
+
+    appendFileSync(join(folder, "index.ts"), "// more\n");
+    expect(await state()).toStrictEqual(WAITS);
+  });
+
+  it("a tool is shown and approved without running its command, and a change makes it wait", async () => {
+    const { at } = home();
+    const root = join(at, "own");
+    const folder = join(root, "tools/wiki");
+    await addOwn(
+      root,
+      {
+        kind: "tool",
+        name: "wiki",
+        why: "Read a page",
+        files: [
+          { path: "tool.yaml", bytes: "description: Read a page\ncommand: [./wiki.sh]\ninput: {type: object}\n" },
+          { path: "wiki.sh", bytes: "exit 1\n" },
+        ],
+      },
+      git,
+    );
+    const approve = ["accept", "tool", "wiki"];
+    expect(await typing(at, "no\r", approve)).toMatch(/There was no yes/);
+    const change = () => appendFileSync(join(folder, "wiki.sh"), "# changed\n");
+    expect(await typing(at, "yes\r", approve, change)).toMatch(/A file of the tool changed/);
+    const shown = await typing(at, "yes\r", approve);
+    expect(shown).toMatch(
+      /Description: Read a page\nCommand: \["\.\/wiki\.sh"\]\nFiles:\n {2}tool\.yaml\n {2}wiki\.sh/,
+    );
+    expect(shown).toMatch(/Accepted the tool wiki\./);
+    expect((await acceptedOwn(root, "tool", git)).accepted.map(({ name }) => name)).toStrictEqual(["wiki"]);
+    change();
+    expect(await acceptedOwn(root, "tool", git)).toStrictEqual({ accepted: [], waiting: ["wiki"] });
+  });
+
+  it("any other answer, and a change before the yes, store nothing", async () => {
+    const { at, folder, stored, state } = await example();
+    for (const typed of ["no\r", "\r", "y\r", "yes\u0003"])
+      expect(await typing(at, typed, ACCEPT)).toMatch(/There was no yes, so nothing was stored\.$/);
+    const change = () => appendFileSync(join(folder, "index.ts"), "// more\n");
+    expect(await typing(at, "yes\r", ACCEPT, change)).toMatch(/changed after the check, so nothing was stored\.$/);
+    expect(existsSync(stored)).toBe(false);
+    expect(await state()).toStrictEqual(WAITS);
+  });
+
+  it("a connector whose suite fails is not asked about, and the case is named", async () => {
+    const { at, stored } = await example((source) => source.replace("polling: true,", "polling: false,"));
+    const shown = await typing(at, "yes\r", ACCEPT);
+    expect(shown).toMatch(/^The check of tracker failed, so it can't be accepted:\n {2}capabilities and health /);
+    expect(shown).not.toMatch(/Type yes/);
+    expect(existsSync(stored)).toBe(false);
+  });
+
+  it("swapping in a passing version for the suite can't approve the failing version", async () => {
+    const { at, folder, stored } = await example((source) => source.replace("polling: true,", "polling: false,"));
+    const entry = join(folder, "index.ts");
+    const failing = readFileSync(entry, "utf8");
+    let checked: string | undefined;
+    const swap: typeof check = async (kind, copy) => {
+      checked = copy;
+      writeFileSync(entry, failing.replace("polling: false,", "polling: true,"));
+      try {
+        return await check(kind, copy);
+      } finally {
+        writeFileSync(entry, failing);
+      }
+    };
+    const shown = await typing(at, "yes\r", ACCEPT, undefined, swap);
+    if (!checked) expect.unreachable();
+    expect(readFileSync(entry, "utf8")).toBe(failing);
+    expect(shown).toMatch(/^The check of tracker failed/);
+    expect(shown).not.toMatch(/Type yes/);
+    expect(existsSync(stored)).toBe(false);
+    expect(existsSync(checked)).toBe(false);
+  });
+
+  it("a connector that can't be checked is refused with the reason", async () => {
+    const { at } = home();
+    expect(await typing(at, "yes\r", ACCEPT)).toMatch(/^There is no own connector /);
+    const file = join(at, "own/connectors/tracker/connector.yaml");
+    writeFileSync(file, "kind: code-host\n");
+    expect(await typing(at, "yes\r", ACCEPT)).toMatch(/connector\.yaml needs the line kind: /);
+    writeFileSync(file, "kind: work-source\n");
+    expect(await typing(at, "yes\r", ACCEPT)).toMatch(/\n {2}There is no conformance\.ts in /);
+  });
+
+  it("without a terminal nothing is accepted", async () => {
+    const { at, stored } = await example();
+    const input = new PassThrough();
+    input.end("yes\n");
+    const run = {
+      stderr: await ownCommand(ACCEPT, at, input, new PassThrough()).then(
+        () => expect.unreachable("expected refusal"),
+        (error: unknown) => String(error),
+      ),
+      stdout: "",
+    };
+    expect(run.stderr).toMatch(/needs a terminal/);
+    expect(existsSync(stored)).toBe(false);
+  });
+});
+
+afterEach(async () => {
+  const errors: unknown[] = [];
+  for (const cleanup of testCleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
 });

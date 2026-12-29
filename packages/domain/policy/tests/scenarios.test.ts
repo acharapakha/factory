@@ -2,7 +2,7 @@
 // simulator: retry-after-reauthorization, absence-after-observed and final-check-denial-reason. The test
 // plays the broker: it keeps the invocation rows, derives approvalValid and the final-check event, and
 // applies the effects the machines emit.
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import type { ApprovalScope, FinalCheck } from "@acharapakha/factory-contracts";
 import {
   type ApprovalEvent,
@@ -136,105 +136,107 @@ const gate = (approvalId: string, steps: ApprovalScope["steps"]): ApprovalState 
     approver: OWNER,
   });
 
-// Why: reauthorizing a vanished push must keep the consumed row under the first approval, so its exhausted
-// scope is never reopened, while that approval's unused open_pr scope still works and a replay is denied.
-test("retry-after-reauthorization: a reauthorized step keeps its consumed row; the other scope still runs", () => {
-  const broker = new Broker();
-  let first = gate("apr-1", [PUSH_ENTRY, OPEN_PR_ENTRY]);
+describe("scenarios", () => {
+  // Why: reauthorizing a vanished push must keep the consumed row under the first approval, so its exhausted
+  // scope is never reopened, while that approval's unused open_pr scope still works and a replay is denied.
+  it("retry-after-reauthorization: a reauthorized step keeps its consumed row; the other scope still runs", () => {
+    const broker = new Broker();
+    let first = gate("apr-1", [PUSH_ENTRY, OPEN_PR_ENTRY]);
 
-  let push = onApproved(pending(PUSH, broker), first, broker);
-  push = dispatch(push, first, broker);
-  if (push.tag !== "consumed") expect.unreachable();
-  first = apr(first, { type: "step_consumed", rows: broker.rows });
-  expect(first.tag, "open_pr is still unused").toBe("approved");
+    let push = onApproved(pending(PUSH, broker), first, broker);
+    push = dispatch(push, first, broker);
+    if (push.tag !== "consumed") expect.unreachable();
+    first = apr(first, { type: "step_consumed", rows: broker.rows });
+    expect(first.tag, "open_pr is still unused").toBe("approved");
 
-  // The observed push is later found authoritatively absent: the consumed authorization is not reopened.
-  if (authorize(push, { type: "dispatch_ended_without_effect", reserved: true }).ok) expect.unreachable();
-  expect(matchStepScope(first.scope, PUSH, broker.rows)).toStrictEqual({ ok: false, error: "at_limit" });
+    // The observed push is later found authoritatively absent: the consumed authorization is not reopened.
+    if (authorize(push, { type: "dispatch_ended_without_effect", reserved: true }).ok) expect.unreachable();
+    expect(matchStepScope(first.scope, PUSH, broker.rows)).toStrictEqual({ ok: false, error: "at_limit" });
 
-  let second = gate("apr-2", [PUSH_ENTRY]);
-  const retry = dispatch(onApproved(pending(PUSH, broker), second, broker), second, broker);
-  if (retry.tag !== "consumed") expect.unreachable();
-  second = apr(second, { type: "step_consumed", rows: broker.rows });
-  expect(broker.state("apr-1", PUSH_ENTRY.stepScopeDigest), "the first row stays").toBe("consumed");
-  expect(broker.state("apr-2", PUSH_ENTRY.stepScopeDigest)).toBe("consumed");
+    let second = gate("apr-2", [PUSH_ENTRY]);
+    const retry = dispatch(onApproved(pending(PUSH, broker), second, broker), second, broker);
+    if (retry.tag !== "consumed") expect.unreachable();
+    second = apr(second, { type: "step_consumed", rows: broker.rows });
+    expect(broker.state("apr-1", PUSH_ENTRY.stepScopeDigest), "the first row stays").toBe("consumed");
+    expect(broker.state("apr-2", PUSH_ENTRY.stepScopeDigest)).toBe("consumed");
 
-  // A replay of push under the first approval, from an allowed authorization, is denied at its final check.
-  const replay: AuthorizationState = {
-    tag: "allowed",
-    evidenceRefs: [],
-    step: PUSH,
-    policyRevision: "policy-1",
-    invocation: { approvalId: "apr-1", stepScopeDigest: PUSH_ENTRY.stepScopeDigest },
-  };
-  const denied = dispatch(replay, first, broker);
-  expect(denied.tag === "denied" && denied.denial).toStrictEqual({ reason: "final_check_denied" });
+    // A replay of push under the first approval, from an allowed authorization, is denied at its final check.
+    const replay: AuthorizationState = {
+      tag: "allowed",
+      evidenceRefs: [],
+      step: PUSH,
+      policyRevision: "policy-1",
+      invocation: { approvalId: "apr-1", stepScopeDigest: PUSH_ENTRY.stepScopeDigest },
+    };
+    const denied = dispatch(replay, first, broker);
+    expect(denied.tag === "denied" && denied.denial).toStrictEqual({ reason: "final_check_denied" });
 
-  const pr = dispatch(onApproved(pending(OPEN_PR, broker), first, broker), first, broker);
-  if (pr.tag !== "consumed") expect.unreachable();
-  first = apr(first, { type: "step_consumed", rows: broker.rows });
-  expect([first.tag, second.tag]).toStrictEqual(["consumed", "consumed"]);
-});
-
-// Why: a dispatch that ended without an effect gives its reservation back and must pass a fresh final check;
-// once observed, the invocation is consumed for good.
-test("absence-after-observed: a release only before observation; a consumed invocation is never given back", () => {
-  const broker = new Broker();
-  const first = gate("apr-1", [PUSH_ENTRY]);
-  let push = onApproved(pending(PUSH, broker), first, broker);
-  push = auth(push, { type: "dispatch_requested", evidenceRef: `check-${++broker.attempt}` }, broker);
-  push = auth(push, check(push, first, broker), broker);
-  broker.set("apr-1", PUSH_ENTRY.stepScopeDigest, "reserved");
-  push = auth(push, { type: "dispatch_ended_without_effect", reserved: true }, broker);
-  if (push.tag !== "allowed") expect.unreachable();
-  expect(broker.state("apr-1", PUSH_ENTRY.stepScopeDigest)).toBe("released");
-  push = dispatch(push, first, broker);
-  if (push.tag !== "consumed") expect.unreachable();
-  expect(broker.state("apr-1", PUSH_ENTRY.stepScopeDigest)).toBe("consumed");
-  for (const type of ["dispatch_ended_without_effect", "dispatch_requested", "effect_observed"] as const) {
-    const event: AuthorizationEvent =
-      type === "dispatch_ended_without_effect"
-        ? { type, reserved: true }
-        : type === "dispatch_requested"
-          ? { type, evidenceRef: "unused" }
-          : { type };
-    if (authorize(push, event).ok) expect.unreachable(type);
-  }
-  if (apr(first, { type: "step_consumed", rows: broker.rows }).tag !== "consumed") expect.unreachable();
-});
-
-// Why: a red CI on the merge head denies the merge as condition_unmet and keeps the approval; a revocation is
-// a plain denial; and a new commit voids the approval for every step.
-test("final-check-denial-reason: an unmet condition keeps the approval; any other failure is a denial", () => {
-  const broker = new Broker();
-  let gateApproval = gate("apr-1", [MERGE_ENTRY]);
-  const merge = auth(
-    onApproved(pending(MERGE, broker), gateApproval, broker),
-    { type: "dispatch_requested", evidenceRef: `check-${++broker.attempt}` },
-    broker,
-  );
-
-  const red = authorize(merge, check(merge, gateApproval, broker, { conditionsSatisfied: false }));
-  if (!red.ok) expect.unreachable();
-  expect(red.value.state.tag === "denied" && red.value.state.denial).toStrictEqual({ reason: "condition_unmet" });
-  if (red.value.effects.some((e) => e.kind === "void_approval")) expect.unreachable("the approval stands");
-
-  const revoked = authorize(
-    merge,
-    check(merge, gateApproval, broker, { conditionsSatisfied: false, revocationClear: false }),
-  );
-  if (!revoked.ok) expect.unreachable();
-  expect(revoked.value.state.tag === "denied" && revoked.value.state.denial).toStrictEqual({
-    reason: "final_check_denied",
+    const pr = dispatch(onApproved(pending(OPEN_PR, broker), first, broker), first, broker);
+    if (pr.tag !== "consumed") expect.unreachable();
+    first = apr(first, { type: "step_consumed", rows: broker.rows });
+    expect([first.tag, second.tag]).toStrictEqual(["consumed", "consumed"]);
   });
 
-  const moved = authorize(
-    merge,
-    check(merge, gateApproval, broker, { result: "reassessment_required", policyRevision: "policy-2" }),
-  );
-  if (!moved.ok) expect.unreachable();
-  expect(moved.value.effects).toStrictEqual([{ kind: "void_approval", approvalId: "apr-1" }]);
-  gateApproval = apr(gateApproval, { type: "digest_changed" });
-  if (gateApproval.tag !== "voided") expect.unreachable();
-  expect(approvalValid(gateApproval, MERGE, broker.rows)).toBe(false);
+  // Why: a dispatch that ended without an effect gives its reservation back and must pass a fresh final check;
+  // once observed, the invocation is consumed for good.
+  it("absence-after-observed: a release only before observation; a consumed invocation is never given back", () => {
+    const broker = new Broker();
+    const first = gate("apr-1", [PUSH_ENTRY]);
+    let push = onApproved(pending(PUSH, broker), first, broker);
+    push = auth(push, { type: "dispatch_requested", evidenceRef: `check-${++broker.attempt}` }, broker);
+    push = auth(push, check(push, first, broker), broker);
+    broker.set("apr-1", PUSH_ENTRY.stepScopeDigest, "reserved");
+    push = auth(push, { type: "dispatch_ended_without_effect", reserved: true }, broker);
+    if (push.tag !== "allowed") expect.unreachable();
+    expect(broker.state("apr-1", PUSH_ENTRY.stepScopeDigest)).toBe("released");
+    push = dispatch(push, first, broker);
+    if (push.tag !== "consumed") expect.unreachable();
+    expect(broker.state("apr-1", PUSH_ENTRY.stepScopeDigest)).toBe("consumed");
+    for (const type of ["dispatch_ended_without_effect", "dispatch_requested", "effect_observed"] as const) {
+      const event: AuthorizationEvent =
+        type === "dispatch_ended_without_effect"
+          ? { type, reserved: true }
+          : type === "dispatch_requested"
+            ? { type, evidenceRef: "unused" }
+            : { type };
+      if (authorize(push, event).ok) expect.unreachable(type);
+    }
+    if (apr(first, { type: "step_consumed", rows: broker.rows }).tag !== "consumed") expect.unreachable();
+  });
+
+  // Why: a red CI on the merge head denies the merge as condition_unmet and keeps the approval; a revocation is
+  // a plain denial; and a new commit voids the approval for every step.
+  it("final-check-denial-reason: an unmet condition keeps the approval; any other failure is a denial", () => {
+    const broker = new Broker();
+    let gateApproval = gate("apr-1", [MERGE_ENTRY]);
+    const merge = auth(
+      onApproved(pending(MERGE, broker), gateApproval, broker),
+      { type: "dispatch_requested", evidenceRef: `check-${++broker.attempt}` },
+      broker,
+    );
+
+    const red = authorize(merge, check(merge, gateApproval, broker, { conditionsSatisfied: false }));
+    if (!red.ok) expect.unreachable();
+    expect(red.value.state.tag === "denied" && red.value.state.denial).toStrictEqual({ reason: "condition_unmet" });
+    if (red.value.effects.some((e) => e.kind === "void_approval")) expect.unreachable("the approval stands");
+
+    const revoked = authorize(
+      merge,
+      check(merge, gateApproval, broker, { conditionsSatisfied: false, revocationClear: false }),
+    );
+    if (!revoked.ok) expect.unreachable();
+    expect(revoked.value.state.tag === "denied" && revoked.value.state.denial).toStrictEqual({
+      reason: "final_check_denied",
+    });
+
+    const moved = authorize(
+      merge,
+      check(merge, gateApproval, broker, { result: "reassessment_required", policyRevision: "policy-2" }),
+    );
+    if (!moved.ok) expect.unreachable();
+    expect(moved.value.effects).toStrictEqual([{ kind: "void_approval", approvalId: "apr-1" }]);
+    gateApproval = apr(gateApproval, { type: "digest_changed" });
+    if (gateApproval.tag !== "voided") expect.unreachable();
+    expect(approvalValid(gateApproval, MERGE, broker.rows)).toBe(false);
+  });
 });

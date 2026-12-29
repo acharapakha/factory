@@ -1,6 +1,6 @@
 // The first project of a new machine: what is found, what is asked and what is written.
 
-import { expect, onTestFinished, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -21,6 +21,11 @@ import { places } from "../factory.ts";
 import { readProjects } from "../projects.ts";
 import { findSetUp, firstProject, hasProject, startTickets } from "../setup.ts";
 import { startCommand } from "./start-command.ts";
+
+const testCleanups: (() => unknown)[] = [];
+function registerTestCleanup(cleanup: () => unknown): void {
+  testCleanups.push(cleanup);
+}
 
 const worker = (name: string, ready = true): Connector => ({
   id: name,
@@ -60,7 +65,7 @@ const folder = CONNECTORS.find(({ id }) => id === "tickets-folder") as Connector
 
 function home() {
   const user = realpathSync(mkdtempSync(join(tmpdir(), "first-setup-")));
-  onTestFinished(() => rmSync(user, { recursive: true, force: true }));
+  registerTestCleanup(() => rmSync(user, { recursive: true, force: true }));
   const at = places(join(user, ".factory"));
   for (const path of [at.home, at.data]) mkdirSync(path, { mode: 0o700 });
   return { user, at };
@@ -78,147 +83,164 @@ function person(...answers: string[]) {
 }
 const given = { env: {}, data: "/none", toDo: async () => [] };
 
-// Why: this is the whole promise: one program, one repository and no tracker, and nobody writes a file.
-test("with one of each nothing is asked, and the written file is one that a start takes", async () => {
-  for (const name of ["Claude", "Codex", "Antigravity"]) {
-    const { user, at } = home();
-    expect(hasProject(at)).toBe(false);
+describe("setup", () => {
+  // Why: this is the whole promise: one program, one repository and no tracker, and nobody writes a file.
+  it("with one of each nothing is asked, and the written file is one that a start takes", async () => {
+    for (const name of ["Claude", "Codex", "Antigravity"]) {
+      const { user, at } = home();
+      expect(hasProject(at)).toBe(false);
+      expect(
+        await firstProject(at, { HOME: user }, user, [worker(name), code("octo/widget"), folder], {
+          run: async () => undefined,
+          terminal: false,
+          say: () => {},
+        }),
+      ).toBe(undefined);
+      expect(hasProject(at)).toBe(true);
+      const file = join(at.home, "project.yaml");
+      if ((statSync(file).mode & 0o777) !== 0o600) expect.unreachable();
+      const { projects } = readProjects(at.home, machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks()));
+      const [only] = projects;
+      if (!only) expect.unreachable();
+      if (only.approvalCode !== false) expect.unreachable();
+      if (only.project.workType !== "ticket_with_review") expect.unreachable();
+      expect(only.project.configuration.repos).toStrictEqual([
+        {
+          repoId: "main",
+          codeHostInstanceId: "github:gh:github.com:octo",
+          externalRepoId: "octo:widget",
+          baseRef: "trunk",
+        },
+      ]);
+      expect(only.claims.teams.length).toStrictEqual(1);
+      expect(readFileSync(file, "utf8")).not.toMatch(/provider|model|effort|profileId/);
+      if (!existsSync(join(at.data, "tickets/TASK"))) expect.unreachable();
+      const note = join(at.home, ".starts-tickets");
+      const original = readFileSync(note, "utf8");
+      expect(original).toBe(readFileSync(file, "utf8"));
+
+      // Other tickets than those that were agreed to need a yes of their own.
+      writeFileSync(file, original.replaceAll("TASK", "OTHER"));
+      expect((await startTickets(at, { HOME: user }, "/none")) ?? "").toMatch(/was changed, so no ticket starts/);
+      if (existsSync(note)) expect.unreachable();
+
+      writeFileSync(note, original);
+      rmSync(file);
+      expect((await startTickets(at, { HOME: user }, "/none")) ?? "").toMatch(/was changed, so no ticket starts/);
+      if (existsSync(note)) expect.unreachable();
+    }
+  });
+
+  it("automatic starts pass FACTORY_HOME to the terminal and keep HOME", async () => {
+    const { user } = home();
+    const at = places(join(user, "trial"));
+    mkdirSync(at.home);
+    for (const file of ["project.yaml", ".starts-tickets"]) writeFileSync(join(at.home, file), "projectId: test\n");
+    let called = false;
     expect(
-      await firstProject(at, { HOME: user }, user, [worker(name), code("octo/widget"), folder], {
-        run: async () => undefined,
-        terminal: false,
-        say: () => {},
+      await startTickets(at, { HOME: user, FACTORY_HOME: at.home }, user, async (file, args, env) => {
+        called = true;
+        expect(file).toBe(process.execPath);
+        expect(args[0]).toBe(join(user, "apps/cli/src/main.ts"));
+        expect(env.HOME).toBe(user);
+        expect(env.FACTORY_HOME).toBe(join(user, "trial"));
+        return "";
       }),
-    ).toBe(undefined);
-    expect(hasProject(at)).toBe(true);
-    const file = join(at.home, "project.yaml");
-    if ((statSync(file).mode & 0o777) !== 0o600) expect.unreachable();
-    const { projects } = readProjects(at.home, machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks()));
-    const [only] = projects;
-    if (!only) expect.unreachable();
-    if (only.approvalCode !== false) expect.unreachable();
-    if (only.project.workType !== "ticket_with_review") expect.unreachable();
-    expect(only.project.configuration.repos).toStrictEqual([
-      {
-        repoId: "main",
-        codeHostInstanceId: "github:gh:github.com:octo",
-        externalRepoId: "octo:widget",
-        baseRef: "trunk",
-      },
+    ).toBeUndefined();
+    expect(called).toBe(true);
+  });
+
+  it("only a real choice is asked, by name", async () => {
+    const { asked, choose } = person("octo/two", "Team B");
+    const all = [worker("Codex"), worker("Claude", false), code("octo/one", "octo/two"), tracker("A", "B")];
+    const found = await findSetUp(all, { ...given, choose });
+    if (!("codeHost" in found)) expect.unreachable();
+    if (found.codeHost.externalRepoId !== "octo:two") expect.unreachable();
+    expect(found.tracker.allowedTeamIds).toStrictEqual(["B"]);
+    if (found.automatic !== true) expect.unreachable();
+    if (asked.length !== 2) expect.unreachable();
+    expect(found.lines.join("\n")).toMatch(
+      /Code: octo\/two, branch trunk\.\nTickets: Team B\.\nWork: Codex\.\nMerges: you /,
+    );
+
+    // Without a terminal nobody is asked. The answer holds the questions.
+    const silent = await findSetUp(all, given);
+    if (!("missing" in silent)) expect.unreachable();
+    expect(silent.missing).toStrictEqual([]);
+    expect(silent.choose.map(({ options }) => options)).toStrictEqual([
+      ["octo/one", "octo/two"],
+      ["Team A", "Team B"],
     ]);
-    expect(only.claims.teams.length).toStrictEqual(1);
-    expect(readFileSync(file, "utf8")).not.toMatch(/provider|model|effort|profileId/);
-    if (!existsSync(join(at.data, "tickets/TASK"))) expect.unreachable();
-    const note = join(at.home, ".starts-tickets");
-    const original = readFileSync(note, "utf8");
-    expect(original).toBe(readFileSync(file, "utf8"));
+  });
 
-    // Other tickets than those that were agreed to need a yes of their own.
-    writeFileSync(file, original.replaceAll("TASK", "OTHER"));
-    expect((await startTickets(at, { HOME: user }, "/none")) ?? "").toMatch(/was changed, so no ticket starts/);
-    if (existsSync(note)) expect.unreachable();
+  it("tickets that are ready in a tracker start only after a yes", async () => {
+    const toDo = async () => ["A-1 First", "A-2 Second"];
+    const all = [worker("Codex"), code("octo/one"), tracker("A")];
+    for (const answer of ["yes", "no"]) {
+      const { asked, choose } = person(answer);
+      const found = await findSetUp(all, { ...given, toDo, choose });
+      if (!("automatic" in found)) expect.unreachable();
+      expect(found.automatic).toBe(answer === "yes");
+      expect(asked).toStrictEqual([
+        "2 tickets are marked as to do in Team A, first: A-1 First; A-2 Second. Start working on them now, one at a time?",
+      ]);
+    }
+    const silent = await findSetUp(all, { ...given, toDo });
+    if (!("choose" in silent)) expect.unreachable();
+    expect(silent.choose[0]?.options).toStrictEqual(["yes", "no"]);
+    // Nobody can say what would start.
+    const unread = await findSetUp(all, { ...given, toDo: async () => undefined });
+    if (!("automatic" in unread)) expect.unreachable();
+    if (unread.automatic !== false) expect.unreachable();
+  });
 
-    writeFileSync(note, original);
-    rmSync(file);
-    expect((await startTickets(at, { HOME: user }, "/none")) ?? "").toMatch(/was changed, so no ticket starts/);
-    if (existsSync(note)) expect.unreachable();
-  }
-});
-
-test("automatic starts pass FACTORY_HOME to the terminal and keep HOME", async () => {
-  const { user } = home();
-  const at = places(join(user, "trial"));
-  mkdirSync(at.home);
-  for (const file of ["project.yaml", ".starts-tickets"]) writeFileSync(join(at.home, file), "projectId: test\n");
-  let called = false;
-  expect(
-    await startTickets(at, { HOME: user, FACTORY_HOME: at.home }, user, async (file, args, env) => {
-      called = true;
-      expect(file).toBe(process.execPath);
-      expect(args[0]).toBe(join(user, "apps/cli/src/main.ts"));
-      expect(env.HOME).toBe(user);
-      expect(env.FACTORY_HOME).toBe(join(user, "trial"));
-      return "";
-    }),
-  ).toBeUndefined();
-  expect(called).toBe(true);
-});
-
-test("only a real choice is asked, by name", async () => {
-  const { asked, choose } = person("octo/two", "Team B");
-  const all = [worker("Codex"), worker("Claude", false), code("octo/one", "octo/two"), tracker("A", "B")];
-  const found = await findSetUp(all, { ...given, choose });
-  if (!("codeHost" in found)) expect.unreachable();
-  if (found.codeHost.externalRepoId !== "octo:two") expect.unreachable();
-  expect(found.tracker.allowedTeamIds).toStrictEqual(["B"]);
-  if (found.automatic !== true) expect.unreachable();
-  if (asked.length !== 2) expect.unreachable();
-  expect(found.lines.join("\n")).toMatch(
-    /Code: octo\/two, branch trunk\.\nTickets: Team B\.\nWork: Codex\.\nMerges: you /,
-  );
-
-  // Without a terminal nobody is asked. The answer holds the questions.
-  const silent = await findSetUp(all, given);
-  if (!("missing" in silent)) expect.unreachable();
-  expect(silent.missing).toStrictEqual([]);
-  expect(silent.choose.map(({ options }) => options)).toStrictEqual([
-    ["octo/one", "octo/two"],
-    ["Team A", "Team B"],
-  ]);
-});
-
-test("tickets that are ready in a tracker start only after a yes", async () => {
-  const toDo = async () => ["A-1 First", "A-2 Second"];
-  const all = [worker("Codex"), code("octo/one"), tracker("A")];
-  for (const answer of ["yes", "no"]) {
-    const { asked, choose } = person(answer);
-    const found = await findSetUp(all, { ...given, toDo, choose });
-    if (!("automatic" in found)) expect.unreachable();
-    expect(found.automatic).toBe(answer === "yes");
-    expect(asked).toStrictEqual([
-      "2 tickets are marked as to do in Team A, first: A-1 First; A-2 Second. Start working on them now, one at a time?",
+  it("what is missing is said in the connector's own words, all at once", async () => {
+    const found = await findSetUp([worker("Codex", false), code(), tracker("A")], given);
+    if (!("missing" in found)) expect.unreachable();
+    expect(found.missing).toStrictEqual([
+      "One of these must be ready. Codex: Run Codex login.",
+      "Code: Run code login.",
     ]);
+
+    const empty = githubEntry(
+      async () => ({
+        ok: true,
+        hostname: "github.com",
+        account: "octo",
+        repositories: [{ owner: "octo", name: "new", visibility: "private" }],
+        complete: true,
+      }),
+      async () => ({ ok: false, code: "repository_empty" }),
+    );
+    const refused = await findSetUp([worker("Codex"), empty, tracker("A")], given);
+    if (!("missing" in refused)) expect.unreachable();
+    expect(refused.missing).toStrictEqual(["octo/new is empty. Push a first commit to it."]);
+  });
+
+  // Why: an agent starts the factory without a terminal and must get an answer that it can read.
+  it("up on a machine without any program writes no file and gives what is missing as JSON too", async () => {
+    const { user, at } = home();
+    for (const path of [at.secrets, at.logins, at.runner]) mkdirSync(path, { mode: 0o700 });
+    chmodSync(at.data, 0o700);
+    const up = await startCommand(["up"], { HOME: user, PATH: user });
+    if (up.status !== 1) expect.unreachable();
+    const answer =
+      up.stdout.split("\n").find((line) => line.startsWith("{")) ?? expect.unreachable(up.stdout + up.stderr);
+    if (JSON.parse(answer).missing.length !== 2) expect.unreachable();
+    expect(up.stderr).toMatch(/There is no project file .*\n.*One of these must be ready/);
+    expect(up.stderr).toMatch(/Docker does not answer/);
+    expect(hasProject(at)).toBe(false);
+  });
+});
+
+afterEach(async () => {
+  const errors: unknown[] = [];
+  for (const cleanup of testCleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
   }
-  const silent = await findSetUp(all, { ...given, toDo });
-  if (!("choose" in silent)) expect.unreachable();
-  expect(silent.choose[0]?.options).toStrictEqual(["yes", "no"]);
-  // Nobody can say what would start.
-  const unread = await findSetUp(all, { ...given, toDo: async () => undefined });
-  if (!("automatic" in unread)) expect.unreachable();
-  if (unread.automatic !== false) expect.unreachable();
-});
-
-test("what is missing is said in the connector's own words, all at once", async () => {
-  const found = await findSetUp([worker("Codex", false), code(), tracker("A")], given);
-  if (!("missing" in found)) expect.unreachable();
-  expect(found.missing).toStrictEqual(["One of these must be ready. Codex: Run Codex login.", "Code: Run code login."]);
-
-  const empty = githubEntry(
-    async () => ({
-      ok: true,
-      hostname: "github.com",
-      account: "octo",
-      repositories: [{ owner: "octo", name: "new", visibility: "private" }],
-      complete: true,
-    }),
-    async () => ({ ok: false, code: "repository_empty" }),
-  );
-  const refused = await findSetUp([worker("Codex"), empty, tracker("A")], given);
-  if (!("missing" in refused)) expect.unreachable();
-  expect(refused.missing).toStrictEqual(["octo/new is empty. Push a first commit to it."]);
-});
-
-// Why: an agent starts the factory without a terminal and must get an answer that it can read.
-test("up on a machine without any program writes no file and gives what is missing as JSON too", async () => {
-  const { user, at } = home();
-  for (const path of [at.secrets, at.logins, at.runner]) mkdirSync(path, { mode: 0o700 });
-  chmodSync(at.data, 0o700);
-  const up = await startCommand(["up"], { HOME: user, PATH: user });
-  if (up.status !== 1) expect.unreachable();
-  const answer =
-    up.stdout.split("\n").find((line) => line.startsWith("{")) ?? expect.unreachable(up.stdout + up.stderr);
-  if (JSON.parse(answer).missing.length !== 2) expect.unreachable();
-  expect(up.stderr).toMatch(/There is no project file .*\n.*One of these must be ready/);
-  expect(up.stderr).toMatch(/Docker does not answer/);
-  expect(hasProject(at)).toBe(false);
+  if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
 });

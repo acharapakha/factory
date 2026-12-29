@@ -2,7 +2,7 @@
 // 1. A conforming in-memory reference stub must pass every conformance case.
 // 2. For every rule, a lying stub that breaks only that rule must be refused by the suite.
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import {
   type CancelResult,
   type ContainerExit,
@@ -1763,7 +1763,7 @@ describe("container-runtime conformance refuses lying connectors", () => {
 
   // Why: a conformance suite that lets lying connectors pass gives false confidence; each rule must fail for its own reason when a stub violates only that rule.
   for (const stub of lyingStubs) {
-    test(`${stub.caseId} refuses: ${stub.name}`, async () => {
+    it(`${stub.caseId} refuses: ${stub.name}`, async () => {
       const result = await runContainerRuntimeConformance(
         async () => createReferenceFixture(stub.faults),
         [stub.caseId],

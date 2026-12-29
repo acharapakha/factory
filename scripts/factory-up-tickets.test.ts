@@ -1,4 +1,4 @@
-import { expect, mock, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { standInFor } from "@acharapakha/factory-testkit-processes";
@@ -12,7 +12,7 @@ import { Lab } from "../apps/worker/tests/whole-path/lab.ts";
 import * as run from "../apps/worker/tests/whole-path/run-stand-ins.ts";
 import { standIn, TABLE } from "../apps/worker/tests/whole-path/table.ts";
 import { ask } from "../deploy/local/command.ts";
-import { PROJECT, recoveryHome } from "../deploy/local/test/home.ts";
+import { cleanHomes, PROJECT, recoveryHome, registerHomeCleanup } from "../deploy/local/test/home.ts";
 import { gitRunner } from "../packages/connectors/github/src/git-runner.ts";
 import { mirrorRepository } from "../packages/connectors/github/src/mirror.ts";
 import { input, install } from "../packages/connectors/runtime-claude/tests/fake.ts";
@@ -171,24 +171,35 @@ async function statusOf(ticket: Ticket, stateDir: string, state: "running" | "ca
   }
 }
 
-test("open tickets stay through restarts and updates", async () =>
-  withStartLock(async () => {
-    const factory = recoveryHome(undefined, standInFor);
-    const claude = install();
-    const lab = await Lab.open();
-    const profileId = "main";
-    const project = {
-      profileId,
-      storedProfiles: { [profileId]: { provider: "claude", ...claude.spec.profile, modelClass: "coding" } },
-      helpers: false,
-    };
-    const installed = async (workflowBuild: string): Promise<RuntimeFacts> => ({
-      workflowBuild,
-      sandboxImageDigest: digest("sandbox"),
-      packs: [],
-      pins: { [profileId]: await claude.runtime.pins() },
-    });
-    try {
+function expectNoPasswords(factory: ReturnType<typeof recoveryHome>, text: string) {
+  for (const name of readdirSync(join(factory.at.secrets, "postgres"))) {
+    const secret = readFileSync(join(factory.at.secrets, "postgres", name), "utf8").trim();
+    expect(text).not.toContain(secret);
+  }
+}
+
+describe("factory up tickets", () => {
+  afterEach(cleanHomes);
+
+  it("open tickets stay through restarts and updates", async () =>
+    withStartLock(async () => {
+      const factory = recoveryHome(undefined, standInFor);
+      const claude = install();
+      registerHomeCleanup(() => claude.dispose());
+      const lab = await Lab.open();
+      registerHomeCleanup(() => lab.close());
+      const profileId = "main";
+      const project = {
+        profileId,
+        storedProfiles: { [profileId]: { provider: "claude", ...claude.spec.profile, modelClass: "coding" } },
+        helpers: false,
+      };
+      const installed = async (workflowBuild: string): Promise<RuntimeFacts> => ({
+        workflowBuild,
+        sandboxImageDigest: digest("sandbox"),
+        packs: [],
+        pins: { [profileId]: await claude.runtime.pins() },
+      });
       factory.put("partial", factory.healthy);
       const initial = await installed("first-build");
       const needed = runtimeManifest(project, initial, toolCatalogue, []);
@@ -263,18 +274,15 @@ test("open tickets stay through restarts and updates", async () =>
       if (!setup) expect.unreachable();
       expect(await setupOutput(setup.args, setup.env)).not.toMatch(/Open tickets keep/);
       expectNoPasswords(factory, first.text + last.text);
-    } finally {
-      await lab.close();
-      claude.dispose();
-    }
-  }));
+    }));
 
-test("a changed program ends its ticket instead of starting", async () =>
-  withStartLock(async () => {
-    const factory = recoveryHome(undefined, standInFor);
-    const claude = install();
-    const lab = await Lab.open();
-    try {
+  it("a changed program ends its ticket instead of starting", async () =>
+    withStartLock(async () => {
+      const factory = recoveryHome(undefined, standInFor);
+      const claude = install();
+      registerHomeCleanup(() => claude.dispose());
+      const lab = await Lab.open();
+      registerHomeCleanup(() => lab.close());
       claude.update("2.1.357");
       const pinned = await claude.runtime.start(claude.spec);
       const refused = Promise.withResolvers<Error>();
@@ -329,45 +337,34 @@ test("a changed program ends its ticket instead of starting", async () =>
         expect(await statusOf(ticket, factory.at.home, ended.item.tag)).toMatchObject({ status: "failed" });
         expect(claude.launches()).toHaveLength(1);
       });
-    } finally {
-      await lab.close();
-      claude.dispose();
-    }
-  }));
+    }));
 
-function expectNoPasswords(factory: ReturnType<typeof recoveryHome>, text: string) {
-  for (const name of readdirSync(join(factory.at.secrets, "postgres"))) {
-    const secret = readFileSync(join(factory.at.secrets, "postgres", name), "utf8").trim();
-    expect(text).not.toContain(secret);
-  }
-}
-
-test("a mirrored repository remains after the factory starts", async () =>
-  withStartLock(async () => {
-    const factory = recoveryHome(undefined, standInFor);
-    factory.put("partial", factory.healthy);
-    const source = repositoryPath(factory.at.data, PROJECT, "main");
-    const copied = "a".repeat(40);
-    const url = "https://github.com/octo/repo1.git";
-    standInFor({
-      "mirror-git": ({ args }) => {
-        if (args.includes("clone")) {
-          expect(args.at(-2)).toBe(url);
-          expect(args).toContain("main");
-          return {};
-        }
-        expect(args).toContain(`--git-dir=${source}`);
-        if (args.includes("config")) return { stdout: `remote.origin.url\n${url}\0` };
-        if (args.includes("rev-parse")) return { stdout: copied };
-        if (args.includes("fetch") || args.includes("update-ref")) return {};
-        return expect.unreachable(args.join(" "));
-      },
-    });
-    const git = gitRunner(1_000, async ({ args, env }) => {
-      const stdout = await ask("mirror-git", args, env, true);
-      return { code: stdout === undefined ? 1 : 0, stdout: stdout ?? "" };
-    });
-    try {
+  it("a mirrored repository remains after the factory starts", async () =>
+    withStartLock(async () => {
+      const factory = recoveryHome(undefined, standInFor);
+      factory.put("partial", factory.healthy);
+      const source = repositoryPath(factory.at.data, PROJECT, "main");
+      const copied = "a".repeat(40);
+      const url = "https://github.com/octo/repo1.git";
+      standInFor({
+        "mirror-git": ({ args }) => {
+          if (args.includes("clone")) {
+            expect(args.at(-2)).toBe(url);
+            expect(args).toContain("main");
+            return {};
+          }
+          expect(args).toContain(`--git-dir=${source}`);
+          if (args.includes("config")) return { stdout: `remote.origin.url\n${url}\0` };
+          if (args.includes("rev-parse")) return { stdout: copied };
+          if (args.includes("fetch") || args.includes("update-ref")) return {};
+          return expect.unreachable(args.join(" "));
+        },
+      });
+      const git = gitRunner(1_000, async ({ args, env }) => {
+        const stdout = await ask("mirror-git", args, env, true);
+        return { code: stdout === undefined ? 1 : 0, stdout: stdout ?? "" };
+      });
+      registerHomeCleanup(() => git.dispose());
       expect(
         await mirrorRepository(
           async () => ({ ok: true, value: { token: { reveal: () => "synthetic-gh-token" } } }),
@@ -376,10 +373,8 @@ test("a mirrored repository remains after the factory starts", async () =>
           { repo: { owner: "octo", name: "repo1" }, branch: "main", path: source },
         ),
       ).toEqual({ ok: true, value: { revision: copied } });
-    } finally {
-      await git.dispose();
-    }
-    const after = await factory.start("up");
-    expect(existsSync(source)).toBe(true);
-    expectNoPasswords(factory, after.text);
-  }));
+      const after = await factory.start("up");
+      expect(existsSync(source)).toBe(true);
+      expectNoPasswords(factory, after.text);
+    }));
+});

@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 // biome-ignore lint/style/noRestrictedImports: Extend the testkit’s mocked spawn with the gate control socket.
 import * as childProcess from "node:child_process";
 import { Socket } from "node:net";
@@ -109,7 +109,7 @@ function sourceFor(timeoutMs = 20_000) {
 }
 
 describe("the real process", () => {
-  test("the agent and its child end when the host is killed", async () => {
+  it("the agent and its child end when the host is killed", async () => {
     const agent = watchedAgent();
     const source = sourceFor();
     try {
@@ -129,7 +129,7 @@ describe("the real process", () => {
   });
 
   // Why: a hung or endless agent would hold the caller and keep spending.
-  test("it is killed with all it started, at the deadline, at the output limit and on dispose", async () => {
+  it("it is killed with all it started, at the deadline, at the output limit and on dispose", async () => {
     const timeout = new AbortController();
     const realTimeout = AbortSignal.timeout;
     const clock = spyOn(AbortSignal, "timeout").mockImplementation((ms) =>

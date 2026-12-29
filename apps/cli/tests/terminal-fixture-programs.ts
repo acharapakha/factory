@@ -1,10 +1,24 @@
 // The real pseudo-terminal approval tests use this server.
-import { expect, onTestFinished } from "bun:test";
+import { expect } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+const cleanups: (() => unknown)[] = [];
+
+export async function closeTerminalFixtures() {
+  const errors: unknown[] = [];
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Fixture cleanup failed");
+}
 
 interface Observed {
   readonly requests: readonly string[];
@@ -124,7 +138,7 @@ export async function terminalServer(
   child.stdout.on("data", (chunk: Buffer) => output.push(chunk));
   child.stderr.on("data", (chunk: Buffer) => output.push(chunk));
   const closed = once(child, "close");
-  onTestFinished(async () => {
+  cleanups.push(async () => {
     child.kill();
     await closed;
   });
@@ -146,6 +160,6 @@ export const compiled: Record<string, string> = cache ? { NODE_COMPILE_CACHE: ca
 
 export async function factoryEnvironment(baseUrl: string) {
   const state = await mkdtemp(join(tmpdir(), "factory-terminal-"));
-  onTestFinished(() => rm(state, { recursive: true, force: true }));
+  cleanups.push(() => rm(state, { recursive: true, force: true }));
   return { FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: state, FACTORY_TOKEN: "synthetic-alice", ...compiled };
 }

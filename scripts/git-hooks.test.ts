@@ -1,8 +1,13 @@
-import { expect, onTestFinished, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Answer, standInFor } from "@acharapakha/factory-testkit-processes";
+
+const testCleanups: (() => unknown)[] = [];
+function registerTestCleanup(cleanup: () => unknown): void {
+  testCleanups.push(cleanup);
+}
 
 interface Hooks {
   install(): void;
@@ -22,7 +27,7 @@ async function repository({ dependencies = true } = {}) {
   const indexVariable = "GIT_INDEX_FILE";
   const gitIndex = process.env[indexVariable];
   const errors = spyOn(console, "error").mockImplementation(() => {});
-  onTestFinished(() => {
+  registerTestCleanup(() => {
     errors.mockRestore();
     process.chdir(previous);
     if (ci === undefined) delete process.env.CI;
@@ -139,72 +144,86 @@ async function repository({ dependencies = true } = {}) {
   };
 }
 
-test("a badly formatted staged file is corrected and committed", async () => {
-  const repo = await repository();
-  repo.write("[id].ts", "export const a   =   1\n");
-  repo.stage("[id].ts");
-  expect(repo.commit()).toBe(true);
-  expect(repo.formats).toEqual([["--write", "[id].ts"]]);
-  expect(repo.head().get("[id].ts")).toBe("export const a = 1;\n");
-  expect(repo.unstaged()).toEqual([]);
+describe("git hooks", () => {
+  it("a badly formatted staged file is corrected and committed", async () => {
+    const repo = await repository();
+    repo.write("[id].ts", "export const a   =   1\n");
+    repo.stage("[id].ts");
+    expect(repo.commit()).toBe(true);
+    expect(repo.formats).toEqual([["--write", "[id].ts"]]);
+    expect(repo.head().get("[id].ts")).toBe("export const a = 1;\n");
+    expect(repo.unstaged()).toEqual([]);
+  });
+
+  it("an unstaged part stays out of the commit", async () => {
+    const repo = await repository();
+    repo.write("a.ts", "export const a = 1;\n");
+    repo.stage("a.ts");
+    repo.write("a.ts", "export const a = 1;\nexport const later = 2;\n");
+    expect(repo.commit()).toBe(true);
+    expect(repo.formats).toEqual([["a.ts"]]);
+    expect(repo.head().get("a.ts")).toBe("export const a = 1;\n");
+    expect(repo.read("a.ts")).toBe("export const a = 1;\nexport const later = 2;\n");
+  });
+
+  it("a checkout without the script commits as before", async () => {
+    const repo = await repository();
+    repo.removeScript();
+    expect(repo.config.get("hook.repo-pre-commit.event")).toBe("pre-commit");
+    expect(repo.config.get("hook.repo-pre-commit.command")).toBe(
+      "test ! -f scripts/git-hooks.ts || node scripts/git-hooks.ts pre-commit",
+    );
+    expect(repo.commit()).toBe(true);
+    expect(repo.head().has("scripts/git-hooks.ts")).toBe(false);
+    expect(repo.formats).toEqual([]);
+  });
+
+  it("a type error stops a push, and deleting a branch is not checked", async () => {
+    const repo = await repository();
+    expect(await repo.push(`${branch}refs/heads/main ${ref} refs/heads/other ${zero}\n`)).toBe(true);
+    expect(repo.checks).toEqual([
+      ["run", "typecheck", "--output-logs=errors-only"],
+      ["-p", "scripts", "--incremental", "--tsBuildInfoFile", ".turbo/scripts.tsbuildinfo"],
+      ["-p", "deploy/local", "--incremental", "--tsBuildInfoFile", ".turbo/local.tsbuildinfo"],
+    ]);
+    repo.write("p/a.ts", 'export const a: number = "one";\n');
+    repo.stage("p/a.ts");
+    expect(repo.commit()).toBe(true);
+    expect(await repo.push(branch)).toBe(false);
+    expect(repo.errors).toHaveBeenCalledWith(expect.stringMatching(/pre-push: correct the type errors/));
+    expect(repo.checks).toHaveLength(6);
+    expect(await repo.push(`(delete) ${zero} refs/heads/other ${ref}\n`)).toBe(true);
+    expect(repo.checks).toHaveLength(6);
+  });
+
+  it("a push of tags alone is not checked", async () => {
+    const repo = await repository();
+    repo.write("p/a.ts", 'export const a: number = "one";\n');
+    expect(await repo.push(`refs/tags/v1 ${ref} refs/tags/v1 ${zero}\n`)).toBe(true);
+    expect(repo.checks).toEqual([]);
+  });
+
+  it("without installed dependencies, commit and push go through and say so", async () => {
+    const repo = await repository({ dependencies: false });
+    repo.write("a.ts", "export const a   =   1\n");
+    repo.stage("a.ts");
+    expect(repo.commit()).toBe(true);
+    expect(repo.errors).toHaveBeenCalledWith(expect.stringMatching(/pre-commit: not checked: run pnpm install/));
+    expect(await repo.push(branch)).toBe(true);
+    expect(repo.errors).toHaveBeenCalledWith(expect.stringMatching(/pre-push: not checked: run pnpm install/));
+    expect(repo.formats).toEqual([]);
+    expect(repo.checks).toEqual([]);
+  });
 });
 
-test("an unstaged part stays out of the commit", async () => {
-  const repo = await repository();
-  repo.write("a.ts", "export const a = 1;\n");
-  repo.stage("a.ts");
-  repo.write("a.ts", "export const a = 1;\nexport const later = 2;\n");
-  expect(repo.commit()).toBe(true);
-  expect(repo.formats).toEqual([["a.ts"]]);
-  expect(repo.head().get("a.ts")).toBe("export const a = 1;\n");
-  expect(repo.read("a.ts")).toBe("export const a = 1;\nexport const later = 2;\n");
-});
-
-test("a checkout without the script commits as before", async () => {
-  const repo = await repository();
-  repo.removeScript();
-  expect(repo.config.get("hook.repo-pre-commit.event")).toBe("pre-commit");
-  expect(repo.config.get("hook.repo-pre-commit.command")).toBe(
-    "test ! -f scripts/git-hooks.ts || node scripts/git-hooks.ts pre-commit",
-  );
-  expect(repo.commit()).toBe(true);
-  expect(repo.head().has("scripts/git-hooks.ts")).toBe(false);
-  expect(repo.formats).toEqual([]);
-});
-
-test("a type error stops a push, and deleting a branch is not checked", async () => {
-  const repo = await repository();
-  expect(await repo.push(`${branch}refs/heads/main ${ref} refs/heads/other ${zero}\n`)).toBe(true);
-  expect(repo.checks).toEqual([
-    ["run", "typecheck", "--output-logs=errors-only"],
-    ["-p", "scripts", "--incremental", "--tsBuildInfoFile", ".turbo/scripts.tsbuildinfo"],
-    ["-p", "deploy/local", "--incremental", "--tsBuildInfoFile", ".turbo/local.tsbuildinfo"],
-  ]);
-  repo.write("p/a.ts", 'export const a: number = "one";\n');
-  repo.stage("p/a.ts");
-  expect(repo.commit()).toBe(true);
-  expect(await repo.push(branch)).toBe(false);
-  expect(repo.errors).toHaveBeenCalledWith(expect.stringMatching(/pre-push: correct the type errors/));
-  expect(repo.checks).toHaveLength(6);
-  expect(await repo.push(`(delete) ${zero} refs/heads/other ${ref}\n`)).toBe(true);
-  expect(repo.checks).toHaveLength(6);
-});
-
-test("a push of tags alone is not checked", async () => {
-  const repo = await repository();
-  repo.write("p/a.ts", 'export const a: number = "one";\n');
-  expect(await repo.push(`refs/tags/v1 ${ref} refs/tags/v1 ${zero}\n`)).toBe(true);
-  expect(repo.checks).toEqual([]);
-});
-
-test("without installed dependencies, commit and push go through and say so", async () => {
-  const repo = await repository({ dependencies: false });
-  repo.write("a.ts", "export const a   =   1\n");
-  repo.stage("a.ts");
-  expect(repo.commit()).toBe(true);
-  expect(repo.errors).toHaveBeenCalledWith(expect.stringMatching(/pre-commit: not checked: run pnpm install/));
-  expect(await repo.push(branch)).toBe(true);
-  expect(repo.errors).toHaveBeenCalledWith(expect.stringMatching(/pre-push: not checked: run pnpm install/));
-  expect(repo.formats).toEqual([]);
-  expect(repo.checks).toEqual([]);
+afterEach(async () => {
+  const errors: unknown[] = [];
+  for (const cleanup of testCleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
 });

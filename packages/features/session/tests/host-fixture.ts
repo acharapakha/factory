@@ -1,4 +1,4 @@
-import { expect, onTestFinished } from "bun:test";
+import { expect } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,6 +28,14 @@ import {
   type TurnInput,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { runGit } from "./git.ts";
+
+let cleanups = new AsyncDisposableStack();
+
+export function closeHostFixtures() {
+  const pending = cleanups.move();
+  cleanups = new AsyncDisposableStack();
+  return pending.disposeAsync();
+}
 
 export const hash = (s: string) => digestBytes(Buffer.from(s));
 export const email = "private@example.invalid";
@@ -66,7 +74,7 @@ export const lookup = {
 
 export const launchDigest = (launch: LaunchContent) => digest(launch as unknown as JsonValue);
 
-export function fixtureHost(existingRoot?: string, target = execution, provider = "claude") {
+export function fixtureHost(existingRoot?: string, target = execution, provider = "claude", cleanup = cleanups) {
   const {
     fence,
     logicalTurn: { projectId, assignmentId },
@@ -75,7 +83,7 @@ export function fixtureHost(existingRoot?: string, target = execution, provider 
   const root = existingRoot ?? realpathSync(mkdtempSync(join(tmpdir(), "host-test-")));
   // A write that a test held back can still land in the folder while it is removed.
   if (!existingRoot)
-    onTestFinished(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }));
+    cleanup.defer(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }));
   const workspace = join(root, "work");
   const skills = join(root, "skills");
   const image = "sandbox-base:local";
@@ -136,7 +144,7 @@ export function fixtureHost(existingRoot?: string, target = execution, provider 
     factoryTools: ["record_evidence"],
     image,
     createRuntime({ tools, runToken, checkFolder }) {
-      onTestFinished(() => rmSync(checkFolder, { recursive: true, force: true }));
+      cleanup.defer(() => rmSync(checkFolder, { recursive: true, force: true }));
       pins.expectedTools = [...tools];
       const start = async (spec: SessionSpec<Values>): Promise<SessionHandle<Values>> => {
         specs.push(spec);

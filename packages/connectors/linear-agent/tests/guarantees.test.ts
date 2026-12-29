@@ -1,6 +1,6 @@
 // What must hold even when the agent, Linear or the caller does something else than expected.
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,7 +55,7 @@ const rewrite = (answer: Json, from: string, to: string): Json => JSON.parse(JSO
 
 describe("the gate in front of every call", () => {
   // Why: ticket text can talk the agent into a second or another write, and finding that out afterwards is too late.
-  test("a repeated or changed write never reaches Linear", async () => {
+  it("a repeated or changed write never reaches Linear", async () => {
     const repeated = open();
     repeated.fake.attempts = (given) => (isWrite(given.tool) ? [given, given] : [given]);
     const rendered = value(render(repeated.source, repeated.comment()));
@@ -72,7 +72,7 @@ describe("the gate in front of every call", () => {
   });
 
   // Why: a Claude Code that ignores the hook would write without any check.
-  test("nothing is written when the gate did not run for the read before it", async () => {
+  it("nothing is written when the gate did not run for the read before it", async () => {
     const { fake, source, comment } = open();
     const ungated = linearAgentWorkSource({
       ...agentOptions(fake),
@@ -85,7 +85,7 @@ describe("the gate in front of every call", () => {
   });
 
   // Why: a hook that is skipped just for the write must leave the agent without any permission.
-  test("a write whose gate is skipped is not permitted", async () => {
+  it("a write whose gate is skipped is not permitted", async () => {
     const { fake, source, issue, comment } = open();
     const ungated = linearAgentWorkSource({
       ...agentOptions(fake),
@@ -102,7 +102,7 @@ describe("the gate in front of every call", () => {
   });
 
   // Why: Claude Code obeys only the exit code and the decision of the real script.
-  test("the script passes the exact call once, in any key order, and refuses all else", async () => {
+  it("the script passes the exact call once, in any key order, and refuses all else", async () => {
     const { fake, source, issue } = open();
     value(await source.getIssue({ kind: "id", id: issue.id }));
     const [sent] = fake.commands;
@@ -135,7 +135,7 @@ describe("the gate in front of every call", () => {
 
 describe("what a write may rely on", () => {
   // Why: the caller's object can change while the first look is under way, after its bytes were approved.
-  test("the approved text is written, whatever happens to the caller's object", async () => {
+  it("the approved text is written, whatever happens to the caller's object", async () => {
     const { source, issue, comment } = open();
     const rendered = value(render(source, comment("Approved")));
     const pending = source.createComment({ rendered });
@@ -145,14 +145,14 @@ describe("what a write may rely on", () => {
   });
 
   // Why: an extra field would travel under an approval for something else, like a status change in a title edit.
-  test("a field that the operation does not have is refused", () => {
+  it("a field that the operation does not have is refused", () => {
     const { source, issue } = open();
     const payload = { kind: "update_issue", issueId: issue.id, title: "Next", stateId: "01-completed" } as const;
     expect(errorKind(render(source, payload))).toBe("invalid_input");
   });
 
   // Why: two callers that both see nothing both write.
-  test("equal requests at the same time write once", async () => {
+  it("equal requests at the same time write once", async () => {
     const { fake, source, issue, comment } = open();
     const note = value(render(source, comment()));
     const create = { kind: "create_issue", teamId: TEAM, title: "New", description: "", markerKey: "n" } as const;
@@ -182,7 +182,7 @@ describe("what a write may rely on", () => {
   });
 
   // Why: a second look of the same request, just after an unclear first one, would post again.
-  test("equal requests at the same time share an unclear outcome", async () => {
+  it("equal requests at the same time share an unclear outcome", async () => {
     const { fake, source, issue, comment } = open();
     fake.tamper = ({ tool, answer }) => {
       if (isWrite(tool) || fake.mutations === 0) return {};
@@ -199,7 +199,7 @@ describe("what a write may rely on", () => {
   });
 
   // Why: a reply under the ID of the marked comment would take its place, and the comment would be posted again.
-  test("a reply that repeats a comment's ID stops the write", async () => {
+  it("a reply that repeats a comment's ID stops the write", async () => {
     const { fake, source, issue, comment } = open();
     const marked = fake.addComment(issue.id, "Note\n\n<!-- factory:key=k -->");
     const [first] = issue.comments;
@@ -212,7 +212,7 @@ describe("what a write may rely on", () => {
   });
 
   // Why: a total that shrinks between pages can hide the ticket that was already made.
-  test("a list that changes while it is searched stops the write", async () => {
+  it("a list that changes while it is searched stops the write", async () => {
     const { fake, source } = open();
     for (let i = 0; i < 11; i += 1) fake.addIssue({ teamId: TEAM, title: `T${i}`, description: `factory:key=k${i}` });
     fake.addIssue({ teamId: TEAM, title: "New", description: "<!-- factory:key=k -->" });
@@ -230,7 +230,7 @@ describe("what a write may rely on", () => {
   });
 
   // Why: Linear may escape any sign in a key, and a search for the unescaped key misses the ticket.
-  test("a ticket is found by its marker however the key is escaped", async () => {
+  it("a ticket is found by its marker however the key is escaped", async () => {
     const { fake, source } = open();
     const made = fake.addIssue({ teamId: TEAM, title: "New", description: "[factory:key=k\\.1\\-a]" });
     const create = { kind: "create_issue", teamId: TEAM, title: "New", description: "", markerKey: "k.1-a" } as const;
@@ -239,7 +239,7 @@ describe("what a write may rely on", () => {
   });
 
   // Why: an array that the caller extends later would let a write under way reach another team.
-  test("the allowed teams are fixed when the connector is made", async () => {
+  it("the allowed teams are fixed when the connector is made", async () => {
     const fake = new FakeLinear();
     const allowedTeamIds = [TEAM];
     const source = linearAgentWorkSource({ ...agentOptions(fake), allowedTeamIds });
@@ -251,7 +251,7 @@ describe("what a write may rely on", () => {
   });
 
   // Why: a query that changes while the ticket is read would confirm another request than the one asked about.
-  test("a probe answers the query as it was asked", async () => {
+  it("a probe answers the query as it was asked", async () => {
     const { source, issue } = open();
     const query = { kind: "issue_state" as const, issueId: issue.id, expectedStateId: `${TEAM.slice(-2)}-started` };
     const probed = source.probe(query);
@@ -260,7 +260,7 @@ describe("what a write may rely on", () => {
   });
 
   // Why: with one marker in the text and another in the fields, the comment is never found and is posted again.
-  test("a payload is read once", () => {
+  it("a payload is read once", () => {
     const { source, issue } = open();
     const keys = ["first", "later", "later"];
     const payload = {
@@ -277,7 +277,7 @@ describe("what a write may rely on", () => {
   });
 
   // Why: a page that leaves the marked comment out reads as "not written yet", and the write is repeated.
-  test("an incomplete or repeated page stops the write before it is sent", async () => {
+  it("an incomplete or repeated page stops the write before it is sent", async () => {
     for (const change of [
       (items: Json[]) => items.slice(1),
       (items: Json[]) => [...items.slice(1), ...items.slice(1, 2)],
@@ -297,7 +297,7 @@ describe("what a write may rely on", () => {
   });
 
   // Why: an equal ticket in another team is not the one that was asked for.
-  test("a ticket of another team neither satisfies a create nor matches a probe", async () => {
+  it("a ticket of another team neither satisfies a create nor matches a probe", async () => {
     const { fake, source } = open();
     const text = "Text\n\n<!-- factory:key=k -->";
     const foreign = fake.addIssue({ teamId: TEAM_2, title: "New", description: text });
@@ -317,7 +317,7 @@ describe("what a write may rely on", () => {
   });
 
   // Why: Linear naming another object, or nothing readable, contradicts what the second look seems to confirm.
-  test("an answer to the write that names something else is ambiguous", async () => {
+  it("an answer to the write that names something else is ambiguous", async () => {
     const changes: ((answer: Json, id: string) => Json)[] = [
       (answer, id) => rewrite(answer, id, "15500000-0000-4000-8000-999999999999"),
       () => ({ id: "other" }),
@@ -334,7 +334,7 @@ describe("what a write may rely on", () => {
   });
 
   // Why: a dependency that also runs the other way, or that leaves the project, is not the dependency that was asked for.
-  test("a relation matches only alone, between two different tickets of the allowed teams", async () => {
+  it("a relation matches only alone, between two different tickets of the allowed teams", async () => {
     const { fake, source, issue } = open();
     const other = fake.addIssue({ teamId: TEAM, title: "Other" });
     const outside = fake.addIssue({ teamId: OUTSIDE, title: "Outside" });
@@ -363,7 +363,7 @@ describe("how text is judged", () => {
   };
 
   // Why: untrusted text beside secrets can carry them out in an address that Linear loads or a person clicks.
-  test("guarded text with anything but plain Markdown and allowed links is refused", () => {
+  it("guarded text with anything but plain Markdown and allowed links is refused", () => {
     const { source, comment } = open();
     const strict = { allowedLinkHosts: ["ok.example"] };
     for (const text of [
@@ -391,7 +391,7 @@ describe("how text is judged", () => {
   });
 
   // Why: the plain text is still Markdown for Linear, and removing a tag can join the halves of a marker.
-  test("the plain form keeps the words, and is refused if they form a marker or an address", () => {
+  it("the plain form keeps the words, and is refused if they form a marker or an address", () => {
     const { source, comment } = open();
     const plain = (text: string) => render(source, comment(text), GUARDED, PLAIN);
     expect(
@@ -404,7 +404,7 @@ describe("how text is judged", () => {
   });
 
   // Why: taking Linear's spelling for a change makes every write ambiguous; taking a change for spelling hides it.
-  test("only spelling is ignored when texts are compared", async () => {
+  it("only spelling is ignored when texts are compared", async () => {
     const update = async (before: string, description: string) => {
       const { fake, source, issue } = open();
       issue.description = before;
@@ -420,7 +420,7 @@ describe("how text is judged", () => {
   });
 
   // Why: Linear escapes signs of a visible marker, and then the parser no longer reads it as the same text.
-  test("an escaped marker still confirms its comment", async () => {
+  it("an escaped marker still confirms its comment", async () => {
     const { fake, source, comment } = open();
     fake.store = (text) => text.replace(/[[\]_]/g, "\\$&");
     const rendered = value(render(source, comment("Note", "_k_"), CLEAN, { format: "plain" }));
@@ -429,7 +429,7 @@ describe("how text is judged", () => {
   });
 
   // Why: an unknown name comes from outside, and errors go into logs.
-  test("an unexpected field is reported without its name", async () => {
+  it("an unexpected field is reported without its name", async () => {
     const { fake, source, issue } = open();
     fake.tamper = ({ answer }) => ({ answer: rewrite(answer, '"trashed"', '"user@example.test":1,"trashed"') });
     const result = await source.getIssue({ kind: "id", id: issue.id });

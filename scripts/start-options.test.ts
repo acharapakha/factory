@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -104,5 +104,8 @@ async function checkStart(provider: "claude" | "codex") {
   }
 }
 
-test("Claude finishes without exposing a test value or leaving a trace", () => checkStart("claude"));
-test("Codex finishes without exposing a test value or leaving a trace", () => checkStart("codex"));
+describe("start options", () => {
+  it("Claude finishes without exposing a test value or leaving a trace", () => checkStart("claude"));
+
+  it("Codex finishes without exposing a test value or leaving a trace", () => checkStart("codex"));
+});

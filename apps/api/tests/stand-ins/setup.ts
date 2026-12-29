@@ -1,9 +1,10 @@
-import { mock, onTestFinished, spyOn } from "bun:test";
+import { mock, spyOn } from "bun:test";
 import { githubEntry, type MergeRule } from "@acharapakha/factory-connectors/github";
 import * as projects from "@acharapakha/factory-features/projects/api";
 import * as db from "@acharapakha/factory-platform-db";
 import * as provision from "@acharapakha/factory-platform-db/provision";
 import type { CodeHostResult } from "@acharapakha/factory-ports/code-host";
+import { fixtureCleanups } from "../fixtures/folder.ts";
 
 const closed = { close: async () => {} };
 
@@ -27,7 +28,7 @@ export function standInSetup(mergeRule: () => CodeHostResult<MergeRule>) {
     openDirectory: () => closed,
     openSetupRepositories: () => closed,
   }));
-  onTestFinished(() => {
+  fixtureCleanups.push(() => {
     open.mockRestore();
     mock.module("@acharapakha/factory-features/projects/api", () => ({ setUpProject: original.setUpProject }));
     mock.module("@acharapakha/factory-platform-db", () => ({ readiness: original.readiness }));

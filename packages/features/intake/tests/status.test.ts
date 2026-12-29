@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import type { ItemState } from "@acharapakha/factory-contracts";
 import { desired } from "../src/api/index.ts";
 
@@ -18,14 +18,16 @@ const states = {
   cancelled: ["unstarted", null],
 } as const satisfies Record<ItemState, readonly [ReturnType<typeof desired>, ReturnType<typeof desired>]>;
 
-for (const status of [null, ...(Object.keys(states) as ItemState[])]) {
-  test(`tracker status for ${status ?? "an admission"} with and without a merge`, () => {
-    const [before, after] = status === null ? ["started", "started"] : states[status];
-    for (const unsettledMerge of [false, true]) {
-      expect<unknown>(desired({ status, accepted: true, unsettledMerge })).toBe(after);
-      expect<unknown>(desired({ status, accepted: false, unsettledMerge })).toBe(
-        unsettledMerge && before === "unstarted" ? null : before,
-      );
-    }
-  });
-}
+describe("status", () => {
+  for (const status of [null, ...(Object.keys(states) as ItemState[])]) {
+    it(`tracker status for ${status ?? "an admission"} with and without a merge`, () => {
+      const [before, after] = status === null ? ["started", "started"] : states[status];
+      for (const unsettledMerge of [false, true]) {
+        expect<unknown>(desired({ status, accepted: true, unsettledMerge })).toBe(after);
+        expect<unknown>(desired({ status, accepted: false, unsettledMerge })).toBe(
+          unsettledMerge && before === "unstarted" ? null : before,
+        );
+      }
+    });
+  }
+});

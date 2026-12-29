@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { validateItemId, validateRoleDefinition } from "@acharapakha/factory-contracts";
 import { aFence, aLogicalTurn, aRelease } from "@acharapakha/factory-testkit";
@@ -141,43 +141,45 @@ async function choose(...cases: Facts[]) {
 }
 const ITEMS = ["a", "b", "c", "d", "e", "f", "g", "h"];
 
-test("each ticket draws two providers, and the one with more quota left does the work", async () => {
-  const drawn = await choose(...ITEMS.map((itemId) => ({ itemId })));
-  expect(new Set(drawn).size > 1).toBeTruthy();
-  expect(await choose(...ITEMS.map((itemId) => ({ itemId })))).toStrictEqual(drawn);
-  const left = { agy: 10, claude: 20, codex: 90 };
-  // The least is never chosen. Where codex isn't in the draw, claude has more.
-  const chosen = new Set(await choose(...ITEMS.map((itemId) => ({ itemId, left }))));
-  expect([...chosen].sort()).toStrictEqual(["claude", "codex"]);
-  // An unknown rest ranks last but excludes nobody.
-  const two = ITEMS.map((itemId) => ({ itemId, among: ["claude", "codex"], left: { codex: 1 } }));
-  expect(new Set(await choose(...two))).toStrictEqual(new Set(["codex"]));
-  expect(await choose({ among: ["agy"] })).toStrictEqual(["agy"]);
-});
+describe("choose profile", () => {
+  it("each ticket draws two providers, and the one with more quota left does the work", async () => {
+    const drawn = await choose(...ITEMS.map((itemId) => ({ itemId })));
+    expect(new Set(drawn).size > 1).toBeTruthy();
+    expect(await choose(...ITEMS.map((itemId) => ({ itemId })))).toStrictEqual(drawn);
+    const left = { agy: 10, claude: 20, codex: 90 };
+    // The least is never chosen. Where codex isn't in the draw, claude has more.
+    const chosen = new Set(await choose(...ITEMS.map((itemId) => ({ itemId, left }))));
+    expect([...chosen].sort()).toStrictEqual(["claude", "codex"]);
+    // An unknown rest ranks last but excludes nobody.
+    const two = ITEMS.map((itemId) => ({ itemId, among: ["claude", "codex"], left: { codex: 1 } }));
+    expect(new Set(await choose(...two))).toStrictEqual(new Set(["codex"]));
+    expect(await choose({ among: ["agy"] })).toStrictEqual(["agy"]);
+  });
 
-test("a provider without a switch works, and one that is switched off doesn't", async () => {
-  const among = ["codex", "newcomer"];
-  const works = async (off?: string) =>
-    new Set(await choose(...ITEMS.map((itemId) => ({ itemId, among, ...(off && { off }) }))));
-  expect(await works()).toStrictEqual(new Set(among));
-  expect(await works("codex")).toStrictEqual(new Set(["newcomer"]));
-});
+  it("a provider without a switch works, and one that is switched off doesn't", async () => {
+    const among = ["codex", "newcomer"];
+    const works = async (off?: string) =>
+      new Set(await choose(...ITEMS.map((itemId) => ({ itemId, among, ...(off && { off }) }))));
+    expect(await works()).toStrictEqual(new Set(among));
+    expect(await works("codex")).toStrictEqual(new Set(["newcomer"]));
+  });
 
-test("the second provider of the draw reviews", async () => {
-  const first = await choose(...ITEMS.map((itemId) => ({ itemId })));
-  const second = await choose(...ITEMS.map((itemId, n) => ({ itemId, empty: [first[n] ?? ""] })));
-  const reviewers = async (writers: string[]) =>
-    await choose(...ITEMS.map((itemId, n) => ({ itemId, role: "validator" as const, wrote: writers[n] ?? "" })));
-  expect(await reviewers(first)).toStrictEqual(second.map((id) => `${id}-review`));
-  expect(await reviewers(second)).toStrictEqual(first.map((id) => `${id}-review`));
-});
+  it("the second provider of the draw reviews", async () => {
+    const first = await choose(...ITEMS.map((itemId) => ({ itemId })));
+    const second = await choose(...ITEMS.map((itemId, n) => ({ itemId, empty: [first[n] ?? ""] })));
+    const reviewers = async (writers: string[]) =>
+      await choose(...ITEMS.map((itemId, n) => ({ itemId, role: "validator" as const, wrote: writers[n] ?? "" })));
+    expect(await reviewers(first)).toStrictEqual(second.map((id) => `${id}-review`));
+    expect(await reviewers(second)).toStrictEqual(first.map((id) => `${id}-review`));
+  });
 
-// Why: once both have written a change, nobody is left who may review it.
-test("a correction goes to its writer and waits for that provider's quota", async () => {
-  const all = ["agy", "claude", "codex"];
-  const left = { agy: 50, claude: 50, codex: 50 };
-  expect(await choose(...all.map((wrote) => ({ wrote, left: { ...left, [wrote]: 1 } })))).toStrictEqual(all);
-  expect(await choose(...all.map((wrote) => ({ wrote, empty: [wrote] })))).toStrictEqual(
-    all.map(() => "binding_exhausted 60"),
-  );
+  // Why: once both have written a change, nobody is left who may review it.
+  it("a correction goes to its writer and waits for that provider's quota", async () => {
+    const all = ["agy", "claude", "codex"];
+    const left = { agy: 50, claude: 50, codex: 50 };
+    expect(await choose(...all.map((wrote) => ({ wrote, left: { ...left, [wrote]: 1 } })))).toStrictEqual(all);
+    expect(await choose(...all.map((wrote) => ({ wrote, empty: [wrote] })))).toStrictEqual(
+      all.map(() => "binding_exhausted 60"),
+    );
+  });
 });

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import {
   ActivityContractError,
   validateContract,
@@ -26,46 +26,48 @@ function isNonRetryableCode(error: unknown, code: string): boolean {
   return false;
 }
 
-// Why: RunWorkflow loops until recovery.ingestJournal.v1 reports complete with matching scope and no rejected entries.
-test("recovery.ingestJournal.v1 returns complete with empty entries for project and run scopes", async () => {
-  const perRun = await recoveryActivities["recovery.ingestJournal.v1"]({
-    projectId: PROJECT_1,
-    runId: RUN_1,
-  });
-  expect(perRun).toStrictEqual({
-    projectId: PROJECT_1,
-    runId: RUN_1,
-    status: "complete",
-    entries: [],
-  });
-  if (!validateContract("urn:factory:recovery:IngestionDisposition:1", perRun).ok) expect.unreachable();
+describe("activities", () => {
+  // Why: RunWorkflow loops until recovery.ingestJournal.v1 reports complete with matching scope and no rejected entries.
+  it("recovery.ingestJournal.v1 returns complete with empty entries for project and run scopes", async () => {
+    const perRun = await recoveryActivities["recovery.ingestJournal.v1"]({
+      projectId: PROJECT_1,
+      runId: RUN_1,
+    });
+    expect(perRun).toStrictEqual({
+      projectId: PROJECT_1,
+      runId: RUN_1,
+      status: "complete",
+      entries: [],
+    });
+    if (!validateContract("urn:factory:recovery:IngestionDisposition:1", perRun).ok) expect.unreachable();
 
-  const perProject = await recoveryActivities["recovery.ingestJournal.v1"]({
-    projectId: PROJECT_1,
+    const perProject = await recoveryActivities["recovery.ingestJournal.v1"]({
+      projectId: PROJECT_1,
+    });
+    expect(perProject).toStrictEqual({
+      projectId: PROJECT_1,
+      status: "complete",
+      entries: [],
+    });
+    if ("runId" in perProject !== false) expect.unreachable();
+    expect(ingestJournal({ projectId: PROJECT_1 })).toStrictEqual(perProject);
   });
-  expect(perProject).toStrictEqual({
-    projectId: PROJECT_1,
-    status: "complete",
-    entries: [],
-  });
-  if ("runId" in perProject !== false) expect.unreachable();
-  expect(ingestJournal({ projectId: PROJECT_1 })).toStrictEqual(perProject);
-});
 
-// Why: malformed ingest requests must fail closed with non-retryable invalid_request instead of retrying forever.
-test("recovery.ingestJournal.v1 rejects malformed inputs non-retryably", async () => {
-  await expect(
-    (() =>
-      Promise.resolve(
-        Reflect.apply(recoveryActivities["recovery.ingestJournal.v1"], undefined, [{ projectId: "" }]),
-      ))(),
-  ).rejects.toThrow(expect.toSatisfy((err: unknown) => isNonRetryableCode(err, "invalid_request")));
-  await expect(
-    (() =>
-      Promise.resolve(
-        Reflect.apply(recoveryActivities["recovery.ingestJournal.v1"], undefined, [
-          { projectId: "proj-1", extra: true },
-        ]),
-      ))(),
-  ).rejects.toThrow(expect.toSatisfy((err: unknown) => isNonRetryableCode(err, "invalid_request")));
+  // Why: malformed ingest requests must fail closed with non-retryable invalid_request instead of retrying forever.
+  it("recovery.ingestJournal.v1 rejects malformed inputs non-retryably", async () => {
+    await expect(
+      (() =>
+        Promise.resolve(
+          Reflect.apply(recoveryActivities["recovery.ingestJournal.v1"], undefined, [{ projectId: "" }]),
+        ))(),
+    ).rejects.toThrow(expect.toSatisfy((err: unknown) => isNonRetryableCode(err, "invalid_request")));
+    await expect(
+      (() =>
+        Promise.resolve(
+          Reflect.apply(recoveryActivities["recovery.ingestJournal.v1"], undefined, [
+            { projectId: "proj-1", extra: true },
+          ]),
+        ))(),
+    ).rejects.toThrow(expect.toSatisfy((err: unknown) => isNonRetryableCode(err, "invalid_request")));
+  });
 });

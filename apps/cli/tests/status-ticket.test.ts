@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
-import { cli, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
+import { cli, closeCliFixtures, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
@@ -73,82 +73,86 @@ async function factory(pages: readonly (readonly Row[])[], withRuns = false) {
   };
 }
 
-// Why: An owner following a key should see the same state as one following its item.
-test("status of a ticket's key is the status of its item", async () => {
-  const { run } = await factory([
-    [
-      ["EX-2", "item-2"],
-      ["EX-1", "item-1"],
-    ],
-  ]);
-  for (const format of [[], ["--json"]]) {
-    const byKey = await run("EX-1", ...format);
-    expect(byKey.status, byKey.stderr).toBe(0);
-    expect(byKey.stdout).toBe((await run("item-1", ...format)).stdout);
-  }
-});
+describe("status ticket", () => {
+  afterEach(closeCliFixtures);
 
-// Why: Older attempts must not obscure the current one.
-test("a ticket with two items gives the newer one", async () => {
-  const { run } = await factory([
-    [
-      ["EX-1", "item-2"],
-      ["EX-1", "item-1"],
-    ],
-  ]);
-  const { status, stdout, stderr } = await run("EX-1", "--json");
-  expect(status, stderr).toBe(0);
-  expect(JSON.parse(stdout).itemId).toBe("item-2");
-});
-
-// Why: The owner needs to identify the program doing the work.
-test("status shows the program, model and part of each run", async () => {
-  const { run } = await factory([[["EX-2", "item-2"]]], true);
-  const output = await run("EX-2");
-  expect(output.status, output.stderr).toBe(0);
-  expect(output.stdout).toMatch(/^Worked: Starling, starling-v2 \(run-worker\)$/m);
-  expect(output.stdout).toMatch(/^Reviewed: Heron, unknown \(run-reviewer\)$/m);
-  const json = await run("EX-2", "--json");
-  expect(json.status, json.stderr).toBe(0);
-  expect(JSON.parse(json.stdout).runs).toStrictEqual(fixture("work/WorkRuns/finished").runs);
-});
-
-// Why: The first page can omit the requested ticket.
-test("a ticket on the second page of the list is found", async () => {
-  const { run, lists } = await factory([[["EX-2", "item-2"]], [["EX-1", "item-1"]]]);
-  const { status, stdout, stderr } = await run("EX-1", "--json");
-  expect(status, stderr).toBe(0);
-  expect(JSON.parse(stdout).itemId).toBe("item-1");
-  expect(lists()).toBe(2);
-});
-
-// Why: An unknown key must not be interpreted as an item ID.
-test("a ticket without an item is refused and no status is asked for", async () => {
-  const { run, lists, statuses } = await factory([[["EX-2", "item-2"]], [["EX-3", "item-3"]]]);
-  const refused = await run("EX-1", "--wait", "60");
-  expect(refused).toStrictEqual({
-    status: 1,
-    stdout: "",
-    stderr:
-      "factory: refused: ticket_not_started. No work on this ticket was started in this project. See the tickets with: node apps/cli/src/main.ts queue\n",
+  // Why: An owner following a key should see the same state as one following its item.
+  it("status of a ticket's key is the status of its item", async () => {
+    const { run } = await factory([
+      [
+        ["EX-2", "item-2"],
+        ["EX-1", "item-1"],
+      ],
+    ]);
+    for (const format of [[], ["--json"]]) {
+      const byKey = await run("EX-1", ...format);
+      expect(byKey.status, byKey.stderr).toBe(0);
+      expect(byKey.stdout).toBe((await run("item-1", ...format)).stdout);
+    }
   });
-  expect(lists()).toBe(2);
-  expect(statuses()).toBe(0);
-});
 
-// Why: An explicit item ID does not require permission to list the project.
-test("status of an item's ID doesn't read the list of work", async () => {
-  const { run, lists } = await factory([[["EX-1", "item-1"]]]);
-  const { status, stderr } = await run("item-1");
-  expect(status, stderr).toBe(0);
-  expect(lists()).toBe(0);
-});
+  // Why: Older attempts must not obscure the current one.
+  it("a ticket with two items gives the newer one", async () => {
+    const { run } = await factory([
+      [
+        ["EX-1", "item-2"],
+        ["EX-1", "item-1"],
+      ],
+    ]);
+    const { status, stdout, stderr } = await run("EX-1", "--json");
+    expect(status, stderr).toBe(0);
+    expect(JSON.parse(stdout).itemId).toBe("item-2");
+  });
 
-// Why: A wait should continue following the item originally selected.
-test("a wait on a ticket's key asks for the list only once", async () => {
-  const { run, lists } = await factory([[["EX-1", "item-1"]]]);
-  const waited = await run("EX-1", "--wait", "60");
-  expect(waited.status, waited.stderr).toBe(0);
-  expect(waited.stdout).toMatch(/^Failed\./);
-  expect(lists()).toBe(1);
+  // Why: The owner needs to identify the program doing the work.
+  it("status shows the program, model and part of each run", async () => {
+    const { run } = await factory([[["EX-2", "item-2"]]], true);
+    const output = await run("EX-2");
+    expect(output.status, output.stderr).toBe(0);
+    expect(output.stdout).toMatch(/^Worked: Starling, starling-v2 \(run-worker\)$/m);
+    expect(output.stdout).toMatch(/^Reviewed: Heron, unknown \(run-reviewer\)$/m);
+    const json = await run("EX-2", "--json");
+    expect(json.status, json.stderr).toBe(0);
+    expect(JSON.parse(json.stdout).runs).toStrictEqual(fixture("work/WorkRuns/finished").runs);
+  });
+
+  // Why: The first page can omit the requested ticket.
+  it("a ticket on the second page of the list is found", async () => {
+    const { run, lists } = await factory([[["EX-2", "item-2"]], [["EX-1", "item-1"]]]);
+    const { status, stdout, stderr } = await run("EX-1", "--json");
+    expect(status, stderr).toBe(0);
+    expect(JSON.parse(stdout).itemId).toBe("item-1");
+    expect(lists()).toBe(2);
+  });
+
+  // Why: An unknown key must not be interpreted as an item ID.
+  it("a ticket without an item is refused and no status is asked for", async () => {
+    const { run, lists, statuses } = await factory([[["EX-2", "item-2"]], [["EX-3", "item-3"]]]);
+    const refused = await run("EX-1", "--wait", "60");
+    expect(refused).toStrictEqual({
+      status: 1,
+      stdout: "",
+      stderr:
+        "factory: refused: ticket_not_started. No work on this ticket was started in this project. See the tickets with: node apps/cli/src/main.ts queue\n",
+    });
+    expect(lists()).toBe(2);
+    expect(statuses()).toBe(0);
+  });
+
+  // Why: An explicit item ID does not require permission to list the project.
+  it("status of an item's ID doesn't read the list of work", async () => {
+    const { run, lists } = await factory([[["EX-1", "item-1"]]]);
+    const { status, stderr } = await run("item-1");
+    expect(status, stderr).toBe(0);
+    expect(lists()).toBe(0);
+  });
+
+  // Why: A wait should continue following the item originally selected.
+  it("a wait on a ticket's key asks for the list only once", async () => {
+    const { run, lists } = await factory([[["EX-1", "item-1"]]]);
+    const waited = await run("EX-1", "--wait", "60");
+    expect(waited.status, waited.stderr).toBe(0);
+    expect(waited.stdout).toMatch(/^Failed\./);
+    expect(lists()).toBe(1);
+  });
 });

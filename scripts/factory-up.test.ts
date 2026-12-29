@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import {
   chmodSync,
   copyFileSync,
@@ -11,99 +11,17 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { standInFor } from "@acharapakha/factory-testkit-processes";
+import { closeFixtures } from "../apps/api/tests/fixtures/folder.ts";
 import { service } from "../apps/api/tests/fixtures/http.ts";
 import { admissionVerb } from "../apps/cli/src/admission.ts";
 import { createCommands } from "../apps/cli/src/commands.ts";
 import { ask } from "../deploy/local/command.ts";
 import { addresses, factoryCommand } from "../deploy/local/factory.ts";
 import { startTickets } from "../deploy/local/setup.ts";
-import { PROJECT, recoveryHome, repository } from "../deploy/local/test/home.ts";
+import { cleanHomes, PROJECT, recoveryHome, repository } from "../deploy/local/test/home.ts";
 import { startCommand } from "../deploy/local/test/start-command.ts";
 import { startMachine } from "../deploy/local/test/start-machine.ts";
 import { withStartLock } from "./factory-up-lock.ts";
-
-test("an empty home is told everything it lacks, and once it has it the factory starts, stops and starts again", async () =>
-  withStartLock(async () => {
-    const fixture = recoveryHome(undefined, standInFor);
-    const { at, env, projectFile } = fixture;
-    delete env.FACTORY_LINEAR_PLUGIN;
-    delete env.FACTORY_CODEX_PROGRAM;
-    const project = join(at.home, "project.yaml");
-    const account = join(at.runner, "account");
-    rmSync(project);
-    const refused = async (...expected: RegExp[]) => {
-      const result = existsSync(project)
-        ? await fixture.run("up")
-        : await startCommand(["up"], env, startMachine().system);
-      expect(result.status, result.stderr).toBe(1);
-      const [first, ...missing] = result.stderr.trimEnd().split("\n  - ");
-      expect(first).toBe("The factory can't start yet:");
-      expect(missing).toHaveLength(expected.length);
-      for (const pattern of expected)
-        expect(
-          missing.some((line) => pattern.test(line)),
-          result.stderr,
-        ).toBe(true);
-    };
-    await refused(/There is no project file/);
-    const secretAccount = "claude: hidden-account@example.org\n";
-    writeFileSync(account, secretAccount, { mode: 0o644 });
-    writeFileSync(project, readFileSync(join(repository, "deploy/local/project.example.yaml")), { mode: 0o600 });
-    await refused(/chmod 600/, /angle brackets/);
-    chmodSync(account, 0o600);
-    projectFile(1);
-    await refused(/No Claude plugin brings Linear/);
-    const plugin = join(env.HOME ?? expect.unreachable(), ".claude/plugins/synced/one/tracker");
-    mkdirSync(join(plugin, ".claude-plugin"), { recursive: true });
-    writeFileSync(join(plugin, ".claude-plugin/plugin.json"), '{"name":"tracker"}');
-    writeFileSync(
-      join(plugin, ".mcp.json"),
-      '{"mcpServers":{"linear":{"type":"http","url":"https://mcp.linear.app/mcp"}}}',
-    );
-
-    const port = addresses(fixture.env).board;
-    fixture.put("mounted", "");
-    fixture.onProgram("runner", ({ FACTORY_HOST_ID }) => ({
-      line: `Runner ready for ${PROJECT} on host ${FACTORY_HOST_ID}\nAPI confirmed program checks for ${PROJECT}: ready`,
-    }));
-    fixture.onProgram("board", (env) => {
-      expect(env.FACTORY_BOARD_PORT).toBe(String(port));
-      expect(env.FACTORY_API_URL).toBe(`http://127.0.0.1:${addresses(fixture.env).api}`);
-      expect(env.FACTORY_TOKEN).toBeTruthy();
-      fixture.put(`board-code:${env.FACTORY_BOARD_ROOT}`, String(port));
-      return undefined;
-    });
-    const note = join(fixture.at.home, ".starts-tickets");
-    copyFileSync(join(fixture.at.home, "project.yaml"), note);
-    const start = await fixture.start("up", async () => {
-      const second = await fixture.run("up");
-      expect(second.status).toBe(1);
-      expect(second.stderr).toMatch(/Another start of the factory runs/);
-      const board = await boardCommand(fixture, `Stand-in code for port ${port}`);
-      expect(board).toBe(`Stand-in code for port ${port}`);
-      expect(fixture.get("mounted")).toBe("db");
-      await checkAutomaticAdmission(fixture, note);
-    });
-    expect(start.stdout.trimEnd().split("\n").at(-1)).toBe("The factory is stopped.");
-    expect(start.calls).toMatch(/stack-up[\s\S]*stack-down/);
-    expect(fixture.get("mounted")).toBe("");
-    expect(readFileSync(fixture.at.running, "utf8")).toBe("[]");
-
-    fixture.put("mounted", "db");
-    fixture.put("partial", fixture.healthy);
-    fixture.env.FACTORY_BOARD_APP = join(fixture.root, "no-board");
-    const restarted = await fixture.start("up");
-    expect(restarted.text).toMatch(/cannot check the board/);
-    expect(restarted.calls).not.toMatch(/stack-(up|down)/);
-    expect(fixture.get("mounted")).toBe("db");
-    expect(readFileSync(fixture.at.running, "utf8")).toBe("[]");
-    const output = start.text + restarted.text;
-    expect(output).not.toContain(secretAccount.trim());
-    for (const name of readdirSync(join(fixture.at.secrets, "postgres"))) {
-      const secret = readFileSync(join(fixture.at.secrets, "postgres", name), "utf8").trim();
-      expect(output).not.toContain(secret);
-    }
-  }));
 
 async function checkAutomaticAdmission(fixture: ReturnType<typeof recoveryHome>, note: string) {
   let mode: "manual" | "auto" = "manual";
@@ -208,11 +126,103 @@ async function boardCommand(fixture: ReturnType<typeof recoveryHome>, code: stri
   return lines[0];
 }
 
-test("an empty home can start with an independently installed board and request its code", async () =>
-  withStartLock(async () => {
-    const fixture = recoveryHome(undefined, standInFor);
-    const live = await fixture.start("up", async () => {
-      expect(await boardCommand(fixture, "DEMO-1234")).toMatch(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
-    });
-    expect(live.stdout).toContain(`Board: http://factory.localhost:${addresses(fixture.env).board}`);
-  }));
+describe("factory up", () => {
+  afterEach(async () => {
+    try {
+      await closeFixtures();
+    } finally {
+      await cleanHomes();
+    }
+  });
+  it("an empty home is told everything it lacks, and once it has it the factory starts, stops and starts again", async () =>
+    withStartLock(async () => {
+      const fixture = recoveryHome(undefined, standInFor);
+      const { at, env, projectFile } = fixture;
+      delete env.FACTORY_LINEAR_PLUGIN;
+      delete env.FACTORY_CODEX_PROGRAM;
+      const project = join(at.home, "project.yaml");
+      const account = join(at.runner, "account");
+      rmSync(project);
+      const refused = async (...expected: RegExp[]) => {
+        const result = existsSync(project)
+          ? await fixture.run("up")
+          : await startCommand(["up"], env, startMachine().system);
+        expect(result.status, result.stderr).toBe(1);
+        const [first, ...missing] = result.stderr.trimEnd().split("\n  - ");
+        expect(first).toBe("The factory can't start yet:");
+        expect(missing).toHaveLength(expected.length);
+        for (const pattern of expected)
+          expect(
+            missing.some((line) => pattern.test(line)),
+            result.stderr,
+          ).toBe(true);
+      };
+      await refused(/There is no project file/);
+      const secretAccount = "claude: hidden-account@example.org\n";
+      writeFileSync(account, secretAccount, { mode: 0o644 });
+      writeFileSync(project, readFileSync(join(repository, "deploy/local/project.example.yaml")), { mode: 0o600 });
+      await refused(/chmod 600/, /angle brackets/);
+      chmodSync(account, 0o600);
+      projectFile(1);
+      await refused(/No Claude plugin brings Linear/);
+      const plugin = join(env.HOME ?? expect.unreachable(), ".claude/plugins/synced/one/tracker");
+      mkdirSync(join(plugin, ".claude-plugin"), { recursive: true });
+      writeFileSync(join(plugin, ".claude-plugin/plugin.json"), '{"name":"tracker"}');
+      writeFileSync(
+        join(plugin, ".mcp.json"),
+        '{"mcpServers":{"linear":{"type":"http","url":"https://mcp.linear.app/mcp"}}}',
+      );
+
+      const port = addresses(fixture.env).board;
+      fixture.put("mounted", "");
+      fixture.onProgram("runner", ({ FACTORY_HOST_ID }) => ({
+        line: `Runner ready for ${PROJECT} on host ${FACTORY_HOST_ID}\nAPI confirmed program checks for ${PROJECT}: ready`,
+      }));
+      fixture.onProgram("board", (env) => {
+        expect(env.FACTORY_BOARD_PORT).toBe(String(port));
+        expect(env.FACTORY_API_URL).toBe(`http://127.0.0.1:${addresses(fixture.env).api}`);
+        expect(env.FACTORY_TOKEN).toBeTruthy();
+        fixture.put(`board-code:${env.FACTORY_BOARD_ROOT}`, String(port));
+        return undefined;
+      });
+      const note = join(fixture.at.home, ".starts-tickets");
+      copyFileSync(join(fixture.at.home, "project.yaml"), note);
+      const start = await fixture.start("up", async () => {
+        const second = await fixture.run("up");
+        expect(second.status).toBe(1);
+        expect(second.stderr).toMatch(/Another start of the factory runs/);
+        const board = await boardCommand(fixture, `Stand-in code for port ${port}`);
+        expect(board).toBe(`Stand-in code for port ${port}`);
+        expect(fixture.get("mounted")).toBe("db");
+        await checkAutomaticAdmission(fixture, note);
+      });
+      expect(start.stdout.trimEnd().split("\n").at(-1)).toBe("The factory is stopped.");
+      expect(start.calls).toMatch(/stack-up[\s\S]*stack-down/);
+      expect(fixture.get("mounted")).toBe("");
+      expect(readFileSync(fixture.at.running, "utf8")).toBe("[]");
+
+      fixture.put("mounted", "db");
+      fixture.put("partial", fixture.healthy);
+      fixture.env.FACTORY_BOARD_APP = join(fixture.root, "no-board");
+      const restarted = await fixture.start("up");
+      expect(restarted.text).toMatch(/cannot check the board/);
+      expect(restarted.calls).not.toMatch(/stack-(up|down)/);
+      expect(fixture.get("mounted")).toBe("db");
+      expect(readFileSync(fixture.at.running, "utf8")).toBe("[]");
+      const output = start.text + restarted.text;
+      expect(output).not.toContain(secretAccount.trim());
+      for (const name of readdirSync(join(fixture.at.secrets, "postgres"))) {
+        const secret = readFileSync(join(fixture.at.secrets, "postgres", name), "utf8").trim();
+        expect(output).not.toContain(secret);
+      }
+    }));
+
+  it("an empty home can start with an independently installed board and request its code", async () =>
+    withStartLock(async () => {
+      const fixture = recoveryHome(undefined, standInFor);
+      const live = await fixture.start("up", async () => {
+        expect(await boardCommand(fixture, "DEMO-1234")).toMatch(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+      });
+      expect(live.stdout).toContain(`Board: http://factory.localhost:${addresses(fixture.env).board}`);
+    }));
+});

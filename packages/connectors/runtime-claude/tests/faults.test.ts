@@ -1,6 +1,6 @@
 // What goes wrong around a turn: things that change during a start, waits without an end, and clean-ups.
 
-import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from "bun:test";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import timers from "node:timers/promises";
@@ -31,7 +31,7 @@ async function play(control: Partial<Control>): Promise<string | undefined> {
 
 describe("what starts is what was configured", () => {
   // Why: the wait for the token is long enough for an update to replace the file.
-  test("a program file replaced after the start was prepared isn't started", async () => {
+  it("a program file replaced after the start was prepared isn't started", async () => {
     const runtime = fake.open({
       runToken: async () => {
         fake.update("2.1.356");
@@ -44,7 +44,7 @@ describe("what starts is what was configured", () => {
   });
 
   // Why: the caller keeps its objects. A change to them must not reach the arguments under the old digest.
-  test("settings and a spec changed by the caller afterwards have no effect", async () => {
+  it("settings and a spec changed by the caller afterwards have no effect", async () => {
     const profile = { model: "claude-haiku-5-5", effort: "low" };
     const tools = ["mcp__factory__record_evidence", "mcp__sandbox__read_file"];
     const runtime = fake.open({ profile, tools });
@@ -77,13 +77,13 @@ describe("a call of a tool that isn't in the list", () => {
     ["never", {}, "call_left_open"],
   ];
   for (const [name, control, detail] of foreign)
-    test(`answered ${name}: the turn fails`, async () => {
+    it(`answered ${name}: the turn fails`, async () => {
       expect(await play({ scenario: "host_tool", ...control })).toBe(detail);
       const id = fake.launches().at(-1)?.args.at(-1) ?? "";
       expect(() => fake.runtime.sessionRef(id)).toThrow(expect.objectContaining(refusal("session_unknown")));
     });
 
-  test("answered with its refusal changes nothing", async () => {
+  it("answered with its refusal changes nothing", async () => {
     const control = { scenario: "host_tool", text: absent("Read"), failed: true };
     expect(await play(control)).toBe("turn.completed");
     expect((await fake.runtime.health()).status).toBe("ready");
@@ -92,7 +92,7 @@ describe("a call of a tool that isn't in the list", () => {
 
 describe("no wait is without an end", () => {
   // Why: the token comes from another service, which may never answer.
-  test("a stop reaches a turn that waits for its token", async () => {
+  it("a stop reaches a turn that waits for its token", async () => {
     let told = false;
     const asked = Promise.withResolvers<void>();
     const runtime = fake.open({
@@ -117,7 +117,7 @@ describe("no wait is without an end", () => {
   });
 
   // The host checks the program again once the token service has answered.
-  test("a stop waits for the version check at token release", async () => {
+  it("a stop waits for the version check at token release", async () => {
     const runtime = fake.open({
       runToken: async (_fence, signal) => async () => {
         fake.set({ leaks: ["versionHangs"] });
@@ -136,7 +136,7 @@ describe("no wait is without an end", () => {
   });
 
   // Why: exit code 0 after our interrupt says nothing about the turn.
-  test("a program that stays after its result is stopped, and that is no success", async () => {
+  it("a program that stays after its result is stopped, and that is no success", async () => {
     const timer = spyOn(timers, "setTimeout").mockImplementation(async <T>(ms?: number, value?: T) => {
       expect(ms).toBe(5_000);
       return value as T;
@@ -151,7 +151,7 @@ describe("no wait is without an end", () => {
   });
 
   // Why: an update can leave a program that hangs. A handle that is closed must not leave it running.
-  test("a stop ends the question for the version too", async () => {
+  it("a stop ends the question for the version too", async () => {
     const handle = await fake.runtime.start(fake.spec);
     fake.set({ leaks: ["versionHangs"] });
     const end = last(handle);
@@ -164,7 +164,7 @@ describe("no wait is without an end", () => {
     expect(await end).toBe("interrupted_stop");
   });
 
-  test("a program that never tells its version is killed", async () => {
+  it("a program that never tells its version is killed", async () => {
     fake.set({ leaks: ["versionHangs"] });
     jest.useFakeTimers();
     try {
@@ -184,7 +184,7 @@ describe("no wait is without an end", () => {
 
 describe("cleaning up", () => {
   // Why: the token must go even when the rest of the folder can't, and an error must not name private paths.
-  test("a folder that can't be removed is told by a code, and the token is gone", async () => {
+  it("a folder that can't be removed is told by a code, and the token is gone", async () => {
     fake.set({ scenario: "locks" });
     const handle = await fake.runtime.start(fake.spec);
     expect(await last(handle)).toBe("run_folder_left_behind");
@@ -195,7 +195,7 @@ describe("cleaning up", () => {
   });
 
   // Why: the next turn may use the same place, and the host may close an old handle late.
-  test("a handle that is closed again leaves a later folder alone", async () => {
+  it("a handle that is closed again leaves a later folder alone", async () => {
     fake.set({ scenario: "hold" });
     const handle = await fake.runtime.start(fake.spec);
     const events = handle.turn(input)[Symbol.asyncIterator]();

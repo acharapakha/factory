@@ -1,14 +1,15 @@
-import { jest, onTestFinished, spyOn } from "bun:test";
+import { jest, spyOn } from "bun:test";
 import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
 import { httpHandler } from "../../src/bindings/http.ts";
+import { fixtureCleanups } from "./folder.ts";
 
 export const baseUrl = "http://127.0.0.1:8080";
 
 // Keep requests in memory, including duplicate header lines that fetch would combine.
 export function service(...args: Parameters<typeof httpHandler>) {
   jest.useFakeTimers({ doNotFake: ["performance"] });
-  onTestFinished(() => {
+  fixtureCleanups.push(() => {
     jest.useRealTimers();
   });
   const handle = httpHandler(...args);
@@ -70,7 +71,7 @@ export function serveSdk(...args: Parameters<typeof httpHandler>) {
       { preconnect: fetch.preconnect },
     ),
   );
-  onTestFinished(() => {
+  fixtureCleanups.push(() => {
     stub.mockRestore();
   });
   return send;

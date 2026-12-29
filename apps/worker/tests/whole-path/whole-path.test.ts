@@ -1,6 +1,6 @@
 // The item and run workflows together, from intake to a merged change, on the activities of table.ts.
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { startFromTicket, ticketSource } from "./intake-start.ts";
 import { mergeOf, takeTurn } from "./item-stand-ins.ts";
@@ -28,7 +28,7 @@ describe("the whole path", () => {
   afterAll(() => lab.close());
 
   // Why: this is the product. The commit the run made, and no other, is merged once, after the owner approved it.
-  test("a ticket goes from its start to a merged change", async () => {
+  it("a ticket goes from its start to a merged change", async () => {
     await lab.ticket(TABLE, async (ticket) => {
       const { world } = ticket;
       await ticket.start();
@@ -53,7 +53,7 @@ describe("the whole path", () => {
     });
   });
 
-  test("a stage turn is refused for an unknown traversal or one the item has left", async () => {
+  it("a stage turn is refused for an unknown traversal or one the item has left", async () => {
     await lab.ticket(TABLE, async (ticket) => {
       const { world, itemId } = ticket;
       await ticket.start();
@@ -70,7 +70,7 @@ describe("the whole path", () => {
   });
 
   // Why: the start that intake builds from a ticket, for the shipped work type, must be one the item workflow takes.
-  test("the start built from a ticket goes to a merged change", async () => {
+  it("the start built from a ticket goes to a merged change", async () => {
     await lab.ticket(
       TABLE,
       async (ticket) => {
@@ -86,7 +86,7 @@ describe("the whole path", () => {
   });
 
   // The next writer must see the same work with a fresh token and no overlap or extra approval.
-  test("a ticket switches providers before asking once and shipping the replacement's commit", async () => {
+  it("a ticket switches providers before asking once and shipping the replacement's commit", async () => {
     const chain = [run.PROFILE, "second"];
     const profiles = chain.map((profileId, i) => ({
       variant: "ready" as const,
@@ -162,7 +162,7 @@ describe("the whole path", () => {
     ["expired", "approval_expired"],
   ] as const) {
     // Why: without a yes from the owner nothing may leave the machine, and the item must end instead of waiting on.
-    test(`an approval that is ${state} ships nothing`, async () => {
+    it(`an approval that is ${state} ships nothing`, async () => {
       await lab.ticket(TABLE, async (ticket) => {
         await ticket.start();
         await ticket.resolve(await ticket.asked(), state);
@@ -175,7 +175,7 @@ describe("the whole path", () => {
   }
 
   // Why: a lost host must cost one attempt, not the ticket, and the work of the new attempt is what gets merged.
-  test("a turn lost with its host is done again by a new attempt", async () => {
+  it("a turn lost with its host is done again by a new attempt", async () => {
     await lab.ticket(TABLE, async (ticket) => {
       const { world } = ticket;
       world.losses = 1;
@@ -196,7 +196,7 @@ describe("the whole path", () => {
 
   // Why: a stop ends the agent's work, and only a person can end the wait that follows. Letting the run go on is the one
   // way that keeps the ticket. The files of the stopped session are gone, so no agent may go on in that session.
-  test("a stopped run waits, and a resume starts its step again in a new session", async () => {
+  it("a stopped run waits, and a resume starts its step again in a new session", async () => {
     await lab.ticket(TABLE, async (ticket) => {
       const { world } = ticket;
       world.hold = Promise.withResolvers();
@@ -222,7 +222,7 @@ describe("the whole path", () => {
   });
 
   // Why: a host that is lost each time must end the item with nothing shipped and nothing held.
-  test("a run that is lost each time ends the item", async () => {
+  it("a run that is lost each time ends the item", async () => {
     await lab.ticket(TABLE, async (ticket) => {
       const { world } = ticket;
       world.losses = Number.POSITIVE_INFINITY;
@@ -236,7 +236,7 @@ describe("the whole path", () => {
 
   // Why: a run waits for an answer to a due check-in before it goes on. Nobody looks at one yet, so the item has to let
   // the run go on, or both wait for ever.
-  test("a run with a check-in due is let go on and finishes", async () => {
+  it("a run with a check-in due is let go on and finishes", async () => {
     await lab.ticket(TABLE, async (ticket) => {
       const { world } = ticket;
       world.checkIns = 1;
@@ -253,7 +253,7 @@ describe("the whole path", () => {
 
   // Why: a run that has to leave its provider ends without a result. No other run is started for it, so the item must
   // end and say why.
-  test("a run that needs another provider ends the item with that reason", async () => {
+  it("a run that needs another provider ends the item with that reason", async () => {
     await lab.ticket(TABLE, async (ticket) => {
       const { world } = ticket;
       world.losses = 1;
@@ -267,7 +267,7 @@ describe("the whole path", () => {
   });
 
   // Why: two starts of one ticket must not become two runs, two approvals or two merges.
-  test("a second start of a running ticket joins the first", async () => {
+  it("a second start of a running ticket joins the first", async () => {
     await lab.ticket(TABLE, async (ticket) => {
       const { world } = ticket;
       const first = await ticket.start();
@@ -284,7 +284,7 @@ describe("the whole path", () => {
   });
 
   // Why: a ticket that was merged must not be worked on again when its start comes twice.
-  test("a second start of an ended ticket does not run it again", async () => {
+  it("a second start of an ended ticket does not run it again", async () => {
     await lab.ticket(TABLE, async (ticket) => {
       await ticket.start();
       await ticket.resolve(await ticket.asked(), "denied");
@@ -296,7 +296,7 @@ describe("the whole path", () => {
   });
 
   // Why: a call that a workflow gains without a line in the table must be seen here, with its name.
-  test("a call without a line in the table fails with its name", async () => {
+  it("a call without a line in the table fails with its name", async () => {
     const missing = "lease.release.v1";
     await lab.ticket(
       TABLE.filter(({ name }) => name !== missing),

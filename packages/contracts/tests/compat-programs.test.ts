@@ -1,6 +1,6 @@
 // Compatibility assertions at the oasdiff command boundary.
 
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -100,233 +100,241 @@ function compatJson(args: readonly string[]) {
   });
 }
 
-test("real oasdiff accepts additions to request bodies and reordered variants", () => {
-  checkClosedObjectChanges((dir) => {
-    expect(compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]).findings).toStrictEqual([]);
+describe("compat programs", () => {
+  it("real oasdiff accepts additions to request bodies and reordered variants", () => {
+    checkClosedObjectChanges((dir) => {
+      expect(compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]).findings).toStrictEqual([]);
+    });
   });
-});
 
-// Why: an answer that may grow is worth its marker only if a new field passes, and only as long as nothing that a client
-// or an earlier factory relies on changes with it. oasdiff alone judges removed fields and changed types.
-for (const [label, rule, needsOasdiff, edit] of [
-  ["a new optional field", undefined, false, (text: string) => `${text}  extra: { type: string }\n`],
-  [
-    "a new required field",
-    "open-object-field-required",
-    false,
-    (text: string) => `${text.replace("required: [", "required: [extra, ")}  extra: { type: string }\n`,
-  ],
-  [
-    "a field that becomes required",
-    "open-object-field-required",
-    false,
-    (text: string) => text.replace("required: [", "required: [note, "),
-  ],
-  ["a removed field", "breaking", true, (text: string) => text.replace(/ {2}note:.*\n/, "")],
-  ["a changed type", "breaking", true, (text: string) => text.replace(/ {2}note:.*\n/, "  note: { type: boolean }\n")],
-] as const) {
-  if (!needsOasdiff) continue;
-  test(`an answer that may grow: ${label}`, () => {
-    withMiniRepo(
-      ({ dir }) => {
-        const item = join(dir, "schemas", "demo", "Item.schema.yaml");
-        const open = readFileSync(item, "utf8").replace("additionalProperties: false", "x-factory-open: true");
-        writeFileSync(item, open);
-        if (run(["baseline", "--root", dir]).code !== 0) expect.unreachable();
-        commitAll(dir, "publish an item that may grow");
-        const changed = edit(open);
-        expect(changed).not.toBe(open);
-        writeFileSync(item, changed);
-        const activity = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
-        writeFileSync(activity, readFileSync(activity, "utf8").replace("version: 1.0.0", "version: 1.1.0"));
-        if (run(["baseline", "--root", dir]).code !== 0) expect.unreachable();
-        const { findings } = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]);
-        if (rule === undefined) expect(findings).toStrictEqual([]);
-        else if (!findings.some((finding) => finding.rule === rule)) expect.unreachable(JSON.stringify(findings));
-      },
-      { commitBaseline: false },
-    );
-  });
-}
-
-// Why: a field that a client reads since the second version is as much of a promise as one of the first.
-for (const [label, rule, edit] of [
-  ["removed", "breaking", (text: string) => text.replace(/ {2}extra:.*\n/, "")],
-  ["of another type", "breaking", (text: string) => text.replace(/extra:.*/, "extra: { type: boolean }")],
-  [
-    "given a field of its own",
-    "closed-object-field-added",
-    (text: string) => text.replace("{ a: {", "{ b: { type: string }, a: {"),
-  ],
-  ["unchanged", undefined, (text: string) => text],
-] as const) {
-  if (!(rule === "breaking")) continue;
-  test(`a field that a growing answer gained is then ${label}`, () => {
-    withMiniRepo(
-      ({ dir }) => {
-        const item = join(dir, "schemas", "demo", "Item.schema.yaml");
-        const activity = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
-        const judge = () => compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]).findings;
-        const publish = (text: string, version: string) => {
-          writeFileSync(item, text);
-          writeFileSync(activity, readFileSync(activity, "utf8").replace(/version: 1\.\d\.0/, `version: ${version}`));
+  // Why: an answer that may grow is worth its marker only if a new field passes, and only as long as nothing that a client
+  // or an earlier factory relies on changes with it. oasdiff alone judges removed fields and changed types.
+  for (const [label, rule, needsOasdiff, edit] of [
+    ["a new optional field", undefined, false, (text: string) => `${text}  extra: { type: string }\n`],
+    [
+      "a new required field",
+      "open-object-field-required",
+      false,
+      (text: string) => `${text.replace("required: [", "required: [extra, ")}  extra: { type: string }\n`,
+    ],
+    [
+      "a field that becomes required",
+      "open-object-field-required",
+      false,
+      (text: string) => text.replace("required: [", "required: [note, "),
+    ],
+    ["a removed field", "breaking", true, (text: string) => text.replace(/ {2}note:.*\n/, "")],
+    [
+      "a changed type",
+      "breaking",
+      true,
+      (text: string) => text.replace(/ {2}note:.*\n/, "  note: { type: boolean }\n"),
+    ],
+  ] as const) {
+    if (!needsOasdiff) continue;
+    it(`an answer that may grow: ${label}`, () => {
+      withMiniRepo(
+        ({ dir }) => {
+          const item = join(dir, "schemas", "demo", "Item.schema.yaml");
+          const open = readFileSync(item, "utf8").replace("additionalProperties: false", "x-factory-open: true");
+          writeFileSync(item, open);
           if (run(["baseline", "--root", dir]).code !== 0) expect.unreachable();
-        };
-        const open = readFileSync(item, "utf8").replace("additionalProperties: false", "x-factory-open: true");
-        publish(open, "1.0.0");
-        commitAll(dir, "publish an item that may grow");
-        const extra = "{ type: object, additionalProperties: false, properties: { a: { type: string } } }";
-        const second = `${open}  extra: ${extra}\n`;
-        writeFileSync(item, second);
-        if (!judge().some((finding) => finding.rule === "baseline-modified"))
-          expect.unreachable("the new field has to be published");
-        publish(second, "1.1.0");
-        expect(judge()).toStrictEqual([]);
-        commitAll(dir, "publish the new field");
-        publish(edit(second), rule ? "1.2.0" : "1.1.0");
-        const findings = judge();
-        if (rule === undefined) expect(findings).toStrictEqual([]);
-        else if (!findings.some((finding) => finding.rule === rule)) expect.unreachable(JSON.stringify(findings));
-      },
-      { commitBaseline: false },
-    );
-  });
-}
+          commitAll(dir, "publish an item that may grow");
+          const changed = edit(open);
+          expect(changed).not.toBe(open);
+          writeFileSync(item, changed);
+          const activity = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
+          writeFileSync(activity, readFileSync(activity, "utf8").replace("version: 1.0.0", "version: 1.1.0"));
+          if (run(["baseline", "--root", dir]).code !== 0) expect.unreachable();
+          const { findings } = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]);
+          if (rule === undefined) expect(findings).toStrictEqual([]);
+          else if (!findings.some((finding) => finding.rule === rule)) expect.unreachable(JSON.stringify(findings));
+        },
+        { commitBaseline: false },
+      );
+    });
+  }
 
-for (const [label, oldDraft, newDraft, removed, shared, expectCode] of [
-  ["old draft changes shape", true, false, false, false, 0],
-  ["old draft is removed", true, false, true, false, 0],
-  ["published operation is marked draft and changes shape", false, true, false, false, 1],
-  ["published operation changes shape", false, false, false, false, 1],
-  ["published operation shares a changed schema with a draft", true, true, false, true, 1],
-] as const) {
-  test(`real oasdiff: ${label}`, () => {
-    withMiniRepo(({ dir }) => {
-      const rel = "http/v1/openapi.public.v1.json";
-      const frozen = join(dir, "published", rel);
-      const manifest = join(dir, "published", "baseline.json");
-      const current = join(dir, "documents", "openapi.public.v1.json");
-      const path = "/v1/items";
-      const sharedPath = "/v1/shared";
-      const before = JSON.parse(readFileSync(frozen, "utf8"));
-      if (shared) {
-        before.paths[sharedPath] = { post: { ...before.paths[path].post, operationId: "CreateSharedItem" } };
-      }
-      if (oldDraft) before.paths[path].post["x-factory-lifecycle"] = "draft";
-      writeFileSync(frozen, JSON.stringify(before));
-      const baseline = JSON.parse(readFileSync(manifest, "utf8"));
-      baseline.files[rel] = digest(before);
-      writeFileSync(manifest, JSON.stringify(baseline));
-      commitAll(dir, "seed frozen HTTP operations");
+  // Why: a field that a client reads since the second version is as much of a promise as one of the first.
+  for (const [label, rule, edit] of [
+    ["removed", "breaking", (text: string) => text.replace(/ {2}extra:.*\n/, "")],
+    ["of another type", "breaking", (text: string) => text.replace(/extra:.*/, "extra: { type: boolean }")],
+    [
+      "given a field of its own",
+      "closed-object-field-added",
+      (text: string) => text.replace("{ a: {", "{ b: { type: string }, a: {"),
+    ],
+    ["unchanged", undefined, (text: string) => text],
+  ] as const) {
+    if (!(rule === "breaking")) continue;
+    it(`a field that a growing answer gained is then ${label}`, () => {
+      withMiniRepo(
+        ({ dir }) => {
+          const item = join(dir, "schemas", "demo", "Item.schema.yaml");
+          const activity = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
+          const judge = () => compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]).findings;
+          const publish = (text: string, version: string) => {
+            writeFileSync(item, text);
+            writeFileSync(activity, readFileSync(activity, "utf8").replace(/version: 1\.\d\.0/, `version: ${version}`));
+            if (run(["baseline", "--root", dir]).code !== 0) expect.unreachable();
+          };
+          const open = readFileSync(item, "utf8").replace("additionalProperties: false", "x-factory-open: true");
+          publish(open, "1.0.0");
+          commitAll(dir, "publish an item that may grow");
+          const extra = "{ type: object, additionalProperties: false, properties: { a: { type: string } } }";
+          const second = `${open}  extra: ${extra}\n`;
+          writeFileSync(item, second);
+          if (!judge().some((finding) => finding.rule === "baseline-modified"))
+            expect.unreachable("the new field has to be published");
+          publish(second, "1.1.0");
+          expect(judge()).toStrictEqual([]);
+          commitAll(dir, "publish the new field");
+          publish(edit(second), rule ? "1.2.0" : "1.1.0");
+          const findings = judge();
+          if (rule === undefined) expect(findings).toStrictEqual([]);
+          else if (!findings.some((finding) => finding.rule === rule)) expect.unreachable(JSON.stringify(findings));
+        },
+        { commitBaseline: false },
+      );
+    });
+  }
 
-      const after = structuredClone(before);
-      if (removed) {
-        delete after.paths[path];
-      } else {
-        if (newDraft) after.paths[path].post["x-factory-lifecycle"] = "draft";
-        else delete after.paths[path].post["x-factory-lifecycle"];
-        delete after.components.schemas.Res.properties.note;
-        after.components.schemas.Res.properties.extra = { type: "string" };
-      }
-      writeFileSync(current, JSON.stringify(after));
-      if (run(["baseline", "--root", dir]).code !== 0) expect.unreachable();
-      if (oldDraft && !newDraft && !removed) {
-        expect(JSON.parse(readFileSync(frozen, "utf8")).paths[path]).toStrictEqual(after.paths[path]);
-      }
-      const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]);
-      expect(r.code, JSON.stringify(r.findings)).toBe(expectCode);
-      if (expectCode === 1) {
-        if (!r.findings.some((f) => f.rule === "breaking")) expect.unreachable(JSON.stringify(r.findings));
-        if (
-          !r.findings.some(
-            (f) => f.what.startsWith(`POST ${shared ? sharedPath : path} 200`) && f.what.endsWith("/properties/extra"),
+  for (const [label, oldDraft, newDraft, removed, shared, expectCode] of [
+    ["old draft changes shape", true, false, false, false, 0],
+    ["old draft is removed", true, false, true, false, 0],
+    ["published operation is marked draft and changes shape", false, true, false, false, 1],
+    ["published operation changes shape", false, false, false, false, 1],
+    ["published operation shares a changed schema with a draft", true, true, false, true, 1],
+  ] as const) {
+    it(`real oasdiff: ${label}`, () => {
+      withMiniRepo(({ dir }) => {
+        const rel = "http/v1/openapi.public.v1.json";
+        const frozen = join(dir, "published", rel);
+        const manifest = join(dir, "published", "baseline.json");
+        const current = join(dir, "documents", "openapi.public.v1.json");
+        const path = "/v1/items";
+        const sharedPath = "/v1/shared";
+        const before = JSON.parse(readFileSync(frozen, "utf8"));
+        if (shared) {
+          before.paths[sharedPath] = { post: { ...before.paths[path].post, operationId: "CreateSharedItem" } };
+        }
+        if (oldDraft) before.paths[path].post["x-factory-lifecycle"] = "draft";
+        writeFileSync(frozen, JSON.stringify(before));
+        const baseline = JSON.parse(readFileSync(manifest, "utf8"));
+        baseline.files[rel] = digest(before);
+        writeFileSync(manifest, JSON.stringify(baseline));
+        commitAll(dir, "seed frozen HTTP operations");
+
+        const after = structuredClone(before);
+        if (removed) {
+          delete after.paths[path];
+        } else {
+          if (newDraft) after.paths[path].post["x-factory-lifecycle"] = "draft";
+          else delete after.paths[path].post["x-factory-lifecycle"];
+          delete after.components.schemas.Res.properties.note;
+          after.components.schemas.Res.properties.extra = { type: "string" };
+        }
+        writeFileSync(current, JSON.stringify(after));
+        if (run(["baseline", "--root", dir]).code !== 0) expect.unreachable();
+        if (oldDraft && !newDraft && !removed) {
+          expect(JSON.parse(readFileSync(frozen, "utf8")).paths[path]).toStrictEqual(after.paths[path]);
+        }
+        const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]);
+        expect(r.code, JSON.stringify(r.findings)).toBe(expectCode);
+        if (expectCode === 1) {
+          if (!r.findings.some((f) => f.rule === "breaking")) expect.unreachable(JSON.stringify(r.findings));
+          if (
+            !r.findings.some(
+              (f) =>
+                f.what.startsWith(`POST ${shared ? sharedPath : path} 200`) && f.what.endsWith("/properties/extra"),
+            )
           )
-        )
-          expect.unreachable(JSON.stringify(r.findings));
-      } else {
-        expect(r.findings).toStrictEqual([]);
-      }
+            expect.unreachable(JSON.stringify(r.findings));
+        } else {
+          expect(r.findings).toStrictEqual([]);
+        }
+      });
     });
-  });
-}
+  }
 
-// Why: real oasdiff 1.46.0 must judge request vs response evolution accurately on real OpenAPI 3.1
-// documents: optional request fields and new request enum values pass; optional response fields,
-// new response enum values and removed fields fail as breaking.
-for (const [label, expectCode, editPublicDoc] of [
-  [
-    "optional field added to request",
-    0,
-    (doc: { components: { schemas: { Req: { properties: Record<string, unknown> } } } }) => {
-      doc.components.schemas.Req.properties.extra = { type: "string" };
-    },
-  ],
-  [
-    "optional field added to response",
-    1,
-    (doc: { components: { schemas: { Res: { properties: Record<string, unknown> } } } }) => {
-      doc.components.schemas.Res.properties.extra = { type: "string" };
-    },
-  ],
-  [
-    "new enum value in request",
-    0,
-    (doc: { components: { schemas: { Req: { properties: { status: { enum: string[] } } } } } }) => {
-      doc.components.schemas.Req.properties.status.enum.push("paused");
-    },
-  ],
-  [
-    "new enum value in response",
-    1,
-    (doc: { components: { schemas: { Res: { properties: { status: { enum: string[] } } } } } }) => {
-      doc.components.schemas.Res.properties.status.enum.push("paused");
-    },
-  ],
-  [
-    "removed optional field",
-    1,
-    (doc: {
-      components: {
-        schemas: { Req: { properties: Record<string, unknown> }; Res: { properties: Record<string, unknown> } };
-      };
-    }) => {
-      delete doc.components.schemas.Req.properties.note;
-      delete doc.components.schemas.Res.properties.note;
-    },
-  ],
-] as const) {
-  test(`real oasdiff: ${label}`, () => {
+  // Why: real oasdiff 1.46.0 must judge request vs response evolution accurately on real OpenAPI 3.1
+  // documents: optional request fields and new request enum values pass; optional response fields,
+  // new response enum values and removed fields fail as breaking.
+  for (const [label, expectCode, editPublicDoc] of [
+    [
+      "optional field added to request",
+      0,
+      (doc: { components: { schemas: { Req: { properties: Record<string, unknown> } } } }) => {
+        doc.components.schemas.Req.properties.extra = { type: "string" };
+      },
+    ],
+    [
+      "optional field added to response",
+      1,
+      (doc: { components: { schemas: { Res: { properties: Record<string, unknown> } } } }) => {
+        doc.components.schemas.Res.properties.extra = { type: "string" };
+      },
+    ],
+    [
+      "new enum value in request",
+      0,
+      (doc: { components: { schemas: { Req: { properties: { status: { enum: string[] } } } } } }) => {
+        doc.components.schemas.Req.properties.status.enum.push("paused");
+      },
+    ],
+    [
+      "new enum value in response",
+      1,
+      (doc: { components: { schemas: { Res: { properties: { status: { enum: string[] } } } } } }) => {
+        doc.components.schemas.Res.properties.status.enum.push("paused");
+      },
+    ],
+    [
+      "removed optional field",
+      1,
+      (doc: {
+        components: {
+          schemas: { Req: { properties: Record<string, unknown> }; Res: { properties: Record<string, unknown> } };
+        };
+      }) => {
+        delete doc.components.schemas.Req.properties.note;
+        delete doc.components.schemas.Res.properties.note;
+      },
+    ],
+  ] as const) {
+    it(`real oasdiff: ${label}`, () => {
+      withMiniRepo(({ dir }) => {
+        const pubPath = join(dir, "documents", "openapi.public.v1.json");
+        const doc = JSON.parse(readFileSync(pubPath, "utf8"));
+        editPublicDoc(doc);
+        writeFileSync(pubPath, JSON.stringify(doc, null, 2));
+
+        const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]);
+        expect(r.code, `${label}: ${JSON.stringify(r.findings)}`).toBe(expectCode);
+        if (expectCode === 1) {
+          if (!r.findings.some((f) => f.rule === "breaking")) expect.unreachable(JSON.stringify(r.findings));
+        }
+      });
+    });
+  }
+
+  // Why: real oasdiff must catch breaking changes on draft-commented inputs of published activities
+  // (removing an enum value or tightening a pattern) even when existing valid fixtures still pass.
+  it("real oasdiff: catches enum removal and pattern tightening on draft inputs of published activities", () => {
     withMiniRepo(({ dir }) => {
-      const pubPath = join(dir, "documents", "openapi.public.v1.json");
-      const doc = JSON.parse(readFileSync(pubPath, "utf8"));
-      editPublicDoc(doc);
-      writeFileSync(pubPath, JSON.stringify(doc, null, 2));
-
+      const p = join(dir, "schemas", "demo", "DraftInput.schema.yaml");
+      writeFileSync(p, readFileSync(p, "utf8").replace("[observed, reconciling]", "[observed]"));
       const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]);
-      expect(r.code, `${label}: ${JSON.stringify(r.findings)}`).toBe(expectCode);
-      if (expectCode === 1) {
-        if (!r.findings.some((f) => f.rule === "breaking")) expect.unreachable(JSON.stringify(r.findings));
-      }
+      if (r.code !== 1) expect.unreachable();
+      if (!r.findings.some((f) => f.rule === "breaking")) expect.unreachable(JSON.stringify(r.findings));
     });
-  });
-}
 
-// Why: real oasdiff must catch breaking changes on draft-commented inputs of published activities
-// (removing an enum value or tightening a pattern) even when existing valid fixtures still pass.
-test("real oasdiff: catches enum removal and pattern tightening on draft inputs of published activities", () => {
-  withMiniRepo(({ dir }) => {
-    const p = join(dir, "schemas", "demo", "DraftInput.schema.yaml");
-    writeFileSync(p, readFileSync(p, "utf8").replace("[observed, reconciling]", "[observed]"));
-    const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]);
-    if (r.code !== 1) expect.unreachable();
-    if (!r.findings.some((f) => f.rule === "breaking")) expect.unreachable(JSON.stringify(r.findings));
-  });
-
-  withMiniRepo(({ dir }) => {
-    const p = join(dir, "schemas", "demo", "DraftInput.schema.yaml");
-    writeFileSync(p, readFileSync(p, "utf8").replace("^[a-z][a-z0-9_-]{0,63}$", "^[a-z][a-z0-9-]{0,63}$"));
-    const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]);
-    if (r.code !== 1) expect.unreachable();
-    if (!r.findings.some((f) => f.rule === "breaking")) expect.unreachable(JSON.stringify(r.findings));
+    withMiniRepo(({ dir }) => {
+      const p = join(dir, "schemas", "demo", "DraftInput.schema.yaml");
+      writeFileSync(p, readFileSync(p, "utf8").replace("^[a-z][a-z0-9_-]{0,63}$", "^[a-z][a-z0-9-]{0,63}$"));
+      const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN]);
+      if (r.code !== 1) expect.unreachable();
+      if (!r.findings.some((f) => f.rule === "breaking")) expect.unreachable(JSON.stringify(r.findings));
+    });
   });
 });

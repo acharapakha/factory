@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, mock, onTestFinished, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, it, jest, mock, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -46,12 +46,8 @@ import type {
 } from "@acharapakha/factory-ports/work-source";
 import * as pg from "pg";
 import { principal } from "./fixtures/client-sessions.ts";
+import { closeFixtures, fixtureCleanups } from "./fixtures/folder.ts";
 import { serveSdk } from "./fixtures/http.ts";
-
-afterEach(() => {
-  mock.restore();
-  jest.useRealTimers();
-});
 
 const asId = (value: string): Id => {
   if (!validateId(value)) throw new Error(`Invalid Id: ${value}`);
@@ -1024,14 +1020,14 @@ async function runScenario(scenario: string, options: RunOptions = {}) {
   const root = options.dataRoot ?? realpathSync(mkdtempSync(join(tmpdir(), "plan-tickets-")));
   if (!options.dataRoot) {
     chmodSync(root, 0o700);
-    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    fixtureCleanups.push(() => rmSync(root, { recursive: true, force: true }));
   }
   const artifacts = join(root, "artifacts");
   mkdirSync(artifacts, { recursive: true, mode: 0o700 });
   chmodSync(artifacts, 0o700);
 
   const plugin = realpathSync(mkdtempSync(join(tmpdir(), "plan-plugin-")));
-  onTestFinished(() => rmSync(plugin, { recursive: true, force: true }));
+  fixtureCleanups.push(() => rmSync(plugin, { recursive: true, force: true }));
   mkdirSync(join(plugin, ".claude-plugin"));
   writeFileSync(join(plugin, ".claude-plugin/plugin.json"), '{"name":"tickets"}');
   writeFileSync(join(plugin, ".mcp.json"), '{"mcpServers":{"linear":{"url":"https://mcp.linear.app/mcp"}}}');
@@ -1079,78 +1075,281 @@ async function runScenario(scenario: string, options: RunOptions = {}) {
   return { root, dumpFile, events, stderr: errors, dump, statusOf };
 }
 
-test("publishes a delivered plan in Backlog with unknown integrations, skips old, unpermitted, non-plan and listless reports, and creates nothing on a second pass", async () => {
-  const { root, events, stderr, dump, statusOf } = await runScenario("main", { passes: 2, checkHttp: true });
-  if (!dump) expect.unreachable();
-  const created = dump.issues.filter((i) => i.id.startsWith("15500000-0000-4000-8000-0000000001"));
-  expect(
-    created.map((i) => ({
-      title: i.title,
-      teamId: i.teamId,
-      projectId: i.projectId,
-      stateId: i.stateId,
-    })),
-  ).toStrictEqual([
-    {
-      title: "Ticket read",
-      teamId: TEAM_ALLOWED,
-      projectId: LINEAR_PROJECT,
-      stateId: `${TEAM_ALLOWED.slice(-2)}-backlog`,
-    },
-    {
-      title: "Ticket write",
-      teamId: TEAM_ALLOWED,
-      projectId: LINEAR_PROJECT,
-      stateId: `${TEAM_ALLOWED.slice(-2)}-backlog`,
-    },
-  ]);
-  expect<unknown>(dump.relations).toStrictEqual([{ issueId: created[0]?.id, relatedIssueId: created[1]?.id }]);
-  // Exactly 2 ticket creations + 1 blocking relation across two passes.
-  if (dump.mutations !== 3) expect.unreachable();
-  if ((statSync(join(root, "plans")).mode & 0o777) !== 0o700) expect.unreachable();
-  if ((statSync(join(root, "plans", PROJECT_ID)).mode & 0o777) !== 0o700) expect.unreachable();
+describe("plan tickets", () => {
+  afterEach(async () => {
+    try {
+      await closeFixtures();
+    } finally {
+      mock.restore();
+      jest.useRealTimers();
+    }
+  });
 
-  const goodStatus = statusOf("item-good");
-  if (goodStatus?.state !== "published") expect.unreachable();
-  if (goodStatus?.links !== 1) expect.unreachable();
+  it("publishes a delivered plan in Backlog with unknown integrations, skips old, unpermitted, non-plan and listless reports, and creates nothing on a second pass", async () => {
+    const { root, events, stderr, dump, statusOf } = await runScenario("main", { passes: 2, checkHttp: true });
+    if (!dump) expect.unreachable();
+    const created = dump.issues.filter((i) => i.id.startsWith("15500000-0000-4000-8000-0000000001"));
+    expect(
+      created.map((i) => ({
+        title: i.title,
+        teamId: i.teamId,
+        projectId: i.projectId,
+        stateId: i.stateId,
+      })),
+    ).toStrictEqual([
+      {
+        title: "Ticket read",
+        teamId: TEAM_ALLOWED,
+        projectId: LINEAR_PROJECT,
+        stateId: `${TEAM_ALLOWED.slice(-2)}-backlog`,
+      },
+      {
+        title: "Ticket write",
+        teamId: TEAM_ALLOWED,
+        projectId: LINEAR_PROJECT,
+        stateId: `${TEAM_ALLOWED.slice(-2)}-backlog`,
+      },
+    ]);
+    expect<unknown>(dump.relations).toStrictEqual([{ issueId: created[0]?.id, relatedIssueId: created[1]?.id }]);
+    // Exactly 2 ticket creations + 1 blocking relation across two passes.
+    if (dump.mutations !== 3) expect.unreachable();
+    if ((statSync(join(root, "plans")).mode & 0o777) !== 0o700) expect.unreachable();
+    if ((statSync(join(root, "plans", PROJECT_ID)).mode & 0o777) !== 0o700) expect.unreachable();
 
-  expect(statusOf("item-old")).toBe(undefined);
-  expect(statusOf("item-no-perm")).toBe(undefined);
-  expect(statusOf("item-other-research")).toBe(undefined);
+    const goodStatus = statusOf("item-good");
+    if (goodStatus?.state !== "published") expect.unreachable();
+    if (goodStatus?.links !== 1) expect.unreachable();
 
-  const noListStatus = statusOf("item-no-list");
-  if (noListStatus?.state !== "refused") expect.unreachable();
-  expect(noListStatus?.problems).toStrictEqual(["the findings have no json block"]);
-  expect(stderr).toMatch(/item-no-list.*the findings have no json block/);
+    expect(statusOf("item-old")).toBe(undefined);
+    expect(statusOf("item-no-perm")).toBe(undefined);
+    expect(statusOf("item-other-research")).toBe(undefined);
 
-  if (!events.includes("readable item-no-list report")) expect.unreachable();
-  if (!events.includes("readable item-good report")) expect.unreachable();
-});
+    const noListStatus = statusOf("item-no-list");
+    if (noListStatus?.state !== "refused") expect.unreachable();
+    expect(noListStatus?.problems).toStrictEqual(["the findings have no json block"]);
+    expect(stderr).toMatch(/item-no-list.*the findings have no json block/);
 
-test("stops while team visibility or members are unknown, backs off with a growing pause, preserves half-published state, and finishes once known", async () => {
-  for (const [scenario, expected] of [
-    ["unknown-visibility", /visibility/i],
-    ["unknown-members", /member/i],
-  ] as const) {
-    const { events, stderr, dump, statusOf } = await runScenario(scenario, { passes: 7, checkHttp: true });
+    if (!events.includes("readable item-no-list report")) expect.unreachable();
+    if (!events.includes("readable item-good report")) expect.unreachable();
+  });
+
+  it("stops while team visibility or members are unknown, backs off with a growing pause, preserves half-published state, and finishes once known", async () => {
+    for (const [scenario, expected] of [
+      ["unknown-visibility", /visibility/i],
+      ["unknown-members", /member/i],
+    ] as const) {
+      const { events, stderr, dump, statusOf } = await runScenario(scenario, { passes: 7, checkHttp: true });
+      if (dump?.mutations !== 0) expect.unreachable();
+      expect(dump?.liveFactPasses).toStrictEqual([1, 3, 7]);
+      const status = statusOf("item-unknown");
+      if (status?.state !== "stopped") expect.unreachable();
+      expect(JSON.stringify(status)).toMatch(expected);
+      expect(stderr).toMatch(expected);
+      if (!events.includes("readable item-unknown report")) expect.unreachable();
+    }
+
+    const seedHalfPublished = () => {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "plan-unknown-recovery-")));
+      chmodSync(root, 0o700);
+      fixtureCleanups.push(() => rmSync(root, { recursive: true, force: true }));
+      const projectPlans = join(root, "plans", PROJECT_ID);
+      mkdirSync(projectPlans, { recursive: true, mode: 0o700 });
+      writeFileSync(join(root, "plans", "since.json"), JSON.stringify({ since: new Date(BOOT_MS).toISOString() }), {
+        mode: 0o600,
+      });
+      const marker = realLinear
+        .linearAgentWorkSource({
+          instanceId: CONNECTOR_ID,
+          organization: ORG,
+          allowedTeamIds: [TEAM_ALLOWED],
+          agent: { executable: "/unused", pluginDir: "/unused", plugin: "tickets", server: "linear" },
+          run: async () => ({ code: 1, stdout: "" }),
+        })
+        .render(
+          { effectClass: "work_source_create_issue", targetRef: TEAM_ALLOWED },
+          {
+            kind: "create_issue",
+            teamId: TEAM_ALLOWED,
+            title: "Ticket read",
+            description: linear.describeTicket(ticketEntry("read")),
+            markerKey: `p${createHash("sha256").update("item-half").digest("hex").slice(0, 16)}.read`,
+          },
+          UNTRUSTED_ONLY,
+        );
+      if (!(marker.ok && marker.value.renderedFields.kind === "create_issue")) expect.unreachable();
+      const seedFile = join(root, "seed.json");
+      writeFileSync(
+        seedFile,
+        JSON.stringify({
+          seq: 101,
+          relations: [],
+          issues: [
+            {
+              id: "15500000-0000-4000-8000-000000000101",
+              identifier: "DOC-101",
+              teamId: TEAM_ALLOWED,
+              title: "Ticket read",
+              description: marker.value.renderedFields.description,
+              stateId: `${TEAM_ALLOWED.slice(-2)}-backlog`,
+              archived: false,
+            },
+          ],
+        }),
+      );
+      writeFileSync(
+        join(projectPlans, "item-half.journal.json"),
+        JSON.stringify({
+          planId: "item-half",
+          tickets: { read: "15500000-0000-4000-8000-000000000101", write: "intended" },
+          texts: {},
+        }),
+        { mode: 0o600 },
+      );
+      const createdRead = [
+        { key: "read", issueId: "15500000-0000-4000-8000-000000000101", identifier: "DOC-101", differs: [] },
+      ];
+      writeFileSync(
+        join(projectPlans, "item-half.json"),
+        JSON.stringify({ state: "stopped", reason: "timeout", created: createdRead, retry: ["write"] }),
+        { mode: 0o600 },
+      );
+      return { root, seedFile, createdRead };
+    };
+
+    // During a transient unknown-facts pass, nothing is created and a half-published plan keeps its created list and retry keys.
+    const outage = seedHalfPublished();
+    const duringOutage = await runScenario("unknown-recovery", {
+      dataRoot: outage.root,
+      passes: 1,
+      clockOffsetMs: 5_000,
+      seedState: outage.seedFile,
+    });
+    if (duringOutage.dump?.mutations !== 0) expect.unreachable();
+    if (duringOutage.statusOf("item-fresh")?.state !== "stopped") expect.unreachable();
+    expect(duringOutage.statusOf("item-half")?.created).toStrictEqual(outage.createdRead);
+    expect(duringOutage.statusOf("item-half")?.retry).toStrictEqual(["write"]);
+
+    // Across passes, pass 2 waits out the 2-minute pause and pass 3 publishes both the fresh and half-published plans.
+    const recovery = seedHalfPublished();
+    const recovered = await runScenario("unknown-recovery", {
+      dataRoot: recovery.root,
+      passes: 3,
+      clockOffsetMs: 5_000,
+      seedState: recovery.seedFile,
+    });
+    expect(recovered.dump?.liveFactPasses).toStrictEqual([1, 3]);
+    if (recovered.statusOf("item-fresh")?.state !== "published") expect.unreachable();
+    if (recovered.statusOf("item-fresh")?.links !== 1) expect.unreachable();
+    if (recovered.statusOf("item-half")?.state !== "published") expect.unreachable();
+    if (recovered.statusOf("item-half")?.links !== 1) expect.unreachable();
+    if (recovered.dump?.relations.length !== 2) expect.unreachable();
+  });
+
+  it("writes nothing to the tracker when both labels are set or labels are missing, and publishes when only one label is set", async () => {
+    const { events, stderr, dump, statusOf } = await runScenario("labels", { passes: 2, checkHttp: true });
+    if (!dump) expect.unreachable();
+    const created = dump.issues.filter((i) => i.id.startsWith("15500000-0000-4000-8000-0000000001"));
+    expect(created.map((i) => i.title)).toStrictEqual(["Ticket only-u", "Ticket only-s"]);
+    if (dump.mutations !== 2) expect.unreachable();
+    // None of the refused plans even read its issue in the tracker.
+    if (dump.issueReads.includes("id:15500000-0000-4000-8000-000000000021")) expect.unreachable();
+    if (dump.issueReads.includes("id:15500000-0000-4000-8000-000000000022")) expect.unreachable();
+    if (dump.issueReads.includes("id:15500000-0000-4000-8000-000000000025")) expect.unreachable();
+
+    if (statusOf("item-both-labels")?.state !== "refused") expect.unreachable();
+    expect(JSON.stringify(statusOf("item-both-labels"))).toMatch(/untrusted.*sensitive/i);
+    if (statusOf("item-missing-labels")?.state !== "refused") expect.unreachable();
+    if (statusOf("item-missing-labels")?.reason !== "labels_missing") expect.unreachable();
+    expect(JSON.stringify(statusOf("item-missing-labels"))).toMatch(/label/i);
+    if (statusOf("item-unreadable-labels")?.state !== "refused") expect.unreachable();
+    if (statusOf("item-unreadable-labels")?.reason !== "labels_missing") expect.unreachable();
+    expect(stderr).toMatch(/item-missing-labels.*labels_missing/);
+    expect(stderr).toMatch(/item-unreadable-labels.*labels_missing/);
+
+    if (statusOf("item-untrusted-only")?.state !== "published") expect.unreachable();
+    if (statusOf("item-sensitive-only")?.state !== "published") expect.unreachable();
+    if (!events.includes("readable item-both-labels report")) expect.unreachable();
+    if (!events.includes("readable item-untrusted-only report")) expect.unreachable();
+  });
+
+  it("scopes the publisher to the plan's own permitted team, reads the plan ticket by stable ID, and checks both ends of every link", async () => {
+    for (const scenario of ["team-and-links", "link-blocked-moved"] as const) {
+      const { dump, statusOf } = await runScenario(scenario, { passes: 1 });
+      if (!dump) expect.unreachable();
+      // Every publisher opened for plan creation was scoped strictly to TEAM_ALLOWED, never TEAM_READ_ONLY.
+      const publisherScopes = dump.openedTeams.filter((teams) => teams.length === 1);
+      if (!(publisherScopes.length >= 1)) expect.unreachable();
+      if (!publisherScopes.every((teams) => teams[0] === TEAM_ALLOWED)) expect.unreachable();
+      // Only stable IDs were queried, never keys such as DOC-31 or DOC-32.
+      if (!dump.issueReads.every((read) => read.startsWith("id:"))) expect.unreachable();
+      // No blocking relation was created after either end moved to TEAM_READ_ONLY.
+      expect(dump.relations).toStrictEqual([]);
+      expect(statusOf("item-link-guard")?.state).not.toBe("published");
+    }
+  });
+
+  it("scans decoded ticket texts for secrets and never logs unchecked problem text", async () => {
+    const { stderr, dump, statusOf } = await runScenario("secrets", { passes: 1 });
     if (dump?.mutations !== 0) expect.unreachable();
-    expect(dump?.liveFactPasses).toStrictEqual([1, 3, 7]);
-    const status = statusOf("item-unknown");
-    if (status?.state !== "stopped") expect.unreachable();
-    expect(JSON.stringify(status)).toMatch(expected);
-    expect(stderr).toMatch(expected);
-    if (!events.includes("readable item-unknown report")) expect.unreachable();
-  }
+    if (statusOf("item-escaped-secret")?.state !== "refused") expect.unreachable();
+    if (statusOf("item-escaped-secret")?.reason !== "quarantined") expect.unreachable();
+    if (statusOf("item-secret-in-problem")?.state !== "refused") expect.unreachable();
+    if (statusOf("item-secret-in-problem")?.reason !== "quarantined") expect.unreachable();
+    if (stderr.includes(SECRET)) expect.unreachable();
+    if (JSON.stringify(statusOf("item-secret-in-problem")).includes(SECRET)) expect.unreachable();
+  });
 
-  const seedHalfPublished = () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "plan-unknown-recovery-")));
+  it("consumes retry permission before the call, restores it only on a certain failure, and never creates a ticket twice across a crash", async () => {
+    // 1. Certain failures (rate_limited on pass 1 and pass 2) give retry permission back so pass 3 finishes cleanly.
+    const recovered = await runScenario("retry-certain-fail", { passes: 4 });
+    if (recovered.statusOf("item-retry")?.state !== "published") expect.unreachable();
+    expect(
+      recovered.dump?.issues.filter((i) => i.id.startsWith("15500000-0000-4000-8000-0000000001")).map((i) => i.title),
+    ).toStrictEqual(["Ticket read", "Ticket write"]);
+    // While createIssue ran on pass 2 and pass 3, retry on disk had already been consumed.
+    if (!recovered.dump?.retryOnDiskDuringCreate.every((entry) => entry === null)) expect.unreachable();
+
+    // 2. If retry permission was on disk, and the process crashes right after createIssue sends the write,
+    //    a restart while Linear search lags must NOT create the ticket a second time.
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "plan-crash-")));
     chmodSync(root, 0o700);
-    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    fixtureCleanups.push(() => rmSync(root, { recursive: true, force: true }));
     const projectPlans = join(root, "plans", PROJECT_ID);
     mkdirSync(projectPlans, { recursive: true, mode: 0o700 });
     writeFileSync(join(root, "plans", "since.json"), JSON.stringify({ since: new Date(BOOT_MS).toISOString() }), {
       mode: 0o600,
     });
+    // Seed journal with `write: "intended"` and status file with `retry: ["write"]`.
+    writeFileSync(
+      join(projectPlans, "item-retry.journal.json"),
+      JSON.stringify({ planId: "item-retry", tickets: { write: "intended" }, texts: {} }),
+      { mode: 0o600 },
+    );
+    writeFileSync(join(projectPlans, "item-retry.json"), JSON.stringify({ state: "pending", retry: ["write"] }), {
+      mode: 0o600,
+    });
+
+    const crashed = await runScenario("retry-crash-lag", { dataRoot: root, passes: 1, clockOffsetMs: 5_000 });
+    if (crashed.dump?.mutations !== 2) expect.unreachable(); // Created `read` and `write` once, then exited before publishPlan returned.
+    expect(crashed.dump?.retryOnDiskDuringCreate).toStrictEqual([null, null]);
+
+    const restarted = await runScenario("retry-after-crash", {
+      dataRoot: root,
+      passes: 1,
+      clockOffsetMs: 10_000,
+      seedState: crashed.dumpFile,
+    });
+    // Search lags (`listIssues` returns empty), and retry was already consumed before the crashed call, so zero new creations!
+    if (restarted.dump?.mutations !== 0) expect.unreachable();
+    if (restarted.dump?.issues.filter((i) => i.title === "Ticket write").length !== 1) expect.unreachable();
+  });
+
+  it("records tickets whose text changed or whose first text is unknown in the plan status when resuming", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "plan-changed-")));
+    chmodSync(root, 0o700);
+    fixtureCleanups.push(() => rmSync(root, { recursive: true, force: true }));
+    const seedFile = join(root, "seed.json");
+    // Pre-existing `Ticket read` with the plan's marker, an edited title, and no `first` text recorded in any journal.
     const marker = realLinear
       .linearAgentWorkSource({
         instanceId: CONNECTOR_ID,
@@ -1166,12 +1365,14 @@ test("stops while team visibility or members are unknown, backs off with a growi
           teamId: TEAM_ALLOWED,
           title: "Ticket read",
           description: linear.describeTicket(ticketEntry("read")),
-          markerKey: `p${createHash("sha256").update("item-half").digest("hex").slice(0, 16)}.read`,
+          markerKey: `p${createHash("sha256").update("item-retry").digest("hex").slice(0, 16)}.read`,
         },
         UNTRUSTED_ONLY,
       );
     if (!(marker.ok && marker.value.renderedFields.kind === "create_issue")) expect.unreachable();
-    const seedFile = join(root, "seed.json");
+    const markerLine = marker.value.renderedFields.description.slice(
+      marker.value.renderedFields.description.lastIndexOf("\n\n"),
+    );
     writeFileSync(
       seedFile,
       JSON.stringify({
@@ -1182,241 +1383,47 @@ test("stops while team visibility or members are unknown, backs off with a growi
             id: "15500000-0000-4000-8000-000000000101",
             identifier: "DOC-101",
             teamId: TEAM_ALLOWED,
-            title: "Ticket read",
-            description: marker.value.renderedFields.description,
+            title: "Edited title for read",
+            description: `${linear.describeTicket(ticketEntry("read"))}${markerLine}`,
             stateId: `${TEAM_ALLOWED.slice(-2)}-backlog`,
             archived: false,
           },
         ],
       }),
     );
+    const { dump, statusOf } = await runScenario("changed-ticket-resume", {
+      dataRoot: root,
+      passes: 1,
+      seedState: seedFile,
+    });
+    if (!dump) expect.unreachable();
+    const status = statusOf("item-retry");
+    if (status?.state !== "published") expect.unreachable();
+    expect(status?.changed).toStrictEqual([{ key: "read", identifier: "DOC-101", differs: ["title"] }]);
+
+    // If a marker is copied onto another ticket than the journal recorded, the pass refuses before changing anything.
+    const conflictRoot = realpathSync(mkdtempSync(join(tmpdir(), "plan-conflict-")));
+    chmodSync(conflictRoot, 0o700);
+    fixtureCleanups.push(() => rmSync(conflictRoot, { recursive: true, force: true }));
+    const conflictPlans = join(conflictRoot, "plans", PROJECT_ID);
+    mkdirSync(conflictPlans, { recursive: true, mode: 0o700 });
     writeFileSync(
-      join(projectPlans, "item-half.journal.json"),
+      join(conflictPlans, "item-retry.journal.json"),
       JSON.stringify({
-        planId: "item-half",
-        tickets: { read: "15500000-0000-4000-8000-000000000101", write: "intended" },
+        planId: "item-retry",
+        tickets: { read: "15500000-0000-4000-8000-000000000999" },
         texts: {},
       }),
       { mode: 0o600 },
     );
-    const createdRead = [
-      { key: "read", issueId: "15500000-0000-4000-8000-000000000101", identifier: "DOC-101", differs: [] },
-    ];
-    writeFileSync(
-      join(projectPlans, "item-half.json"),
-      JSON.stringify({ state: "stopped", reason: "timeout", created: createdRead, retry: ["write"] }),
-      { mode: 0o600 },
-    );
-    return { root, seedFile, createdRead };
-  };
-
-  // During a transient unknown-facts pass, nothing is created and a half-published plan keeps its created list and retry keys.
-  const outage = seedHalfPublished();
-  const duringOutage = await runScenario("unknown-recovery", {
-    dataRoot: outage.root,
-    passes: 1,
-    clockOffsetMs: 5_000,
-    seedState: outage.seedFile,
+    const conflicted = await runScenario("changed-ticket-resume", {
+      dataRoot: conflictRoot,
+      passes: 1,
+      seedState: seedFile,
+    });
+    if (conflicted.dump?.mutations !== 0) expect.unreachable();
+    expect(conflicted.dump?.relations).toStrictEqual([]);
+    if (conflicted.statusOf("item-retry")?.state !== "stopped") expect.unreachable();
+    if (conflicted.statusOf("item-retry")?.key !== "read") expect.unreachable();
   });
-  if (duringOutage.dump?.mutations !== 0) expect.unreachable();
-  if (duringOutage.statusOf("item-fresh")?.state !== "stopped") expect.unreachable();
-  expect(duringOutage.statusOf("item-half")?.created).toStrictEqual(outage.createdRead);
-  expect(duringOutage.statusOf("item-half")?.retry).toStrictEqual(["write"]);
-
-  // Across passes, pass 2 waits out the 2-minute pause and pass 3 publishes both the fresh and half-published plans.
-  const recovery = seedHalfPublished();
-  const recovered = await runScenario("unknown-recovery", {
-    dataRoot: recovery.root,
-    passes: 3,
-    clockOffsetMs: 5_000,
-    seedState: recovery.seedFile,
-  });
-  expect(recovered.dump?.liveFactPasses).toStrictEqual([1, 3]);
-  if (recovered.statusOf("item-fresh")?.state !== "published") expect.unreachable();
-  if (recovered.statusOf("item-fresh")?.links !== 1) expect.unreachable();
-  if (recovered.statusOf("item-half")?.state !== "published") expect.unreachable();
-  if (recovered.statusOf("item-half")?.links !== 1) expect.unreachable();
-  if (recovered.dump?.relations.length !== 2) expect.unreachable();
-});
-
-test("writes nothing to the tracker when both labels are set or labels are missing, and publishes when only one label is set", async () => {
-  const { events, stderr, dump, statusOf } = await runScenario("labels", { passes: 2, checkHttp: true });
-  if (!dump) expect.unreachable();
-  const created = dump.issues.filter((i) => i.id.startsWith("15500000-0000-4000-8000-0000000001"));
-  expect(created.map((i) => i.title)).toStrictEqual(["Ticket only-u", "Ticket only-s"]);
-  if (dump.mutations !== 2) expect.unreachable();
-  // None of the refused plans even read its issue in the tracker.
-  if (dump.issueReads.includes("id:15500000-0000-4000-8000-000000000021")) expect.unreachable();
-  if (dump.issueReads.includes("id:15500000-0000-4000-8000-000000000022")) expect.unreachable();
-  if (dump.issueReads.includes("id:15500000-0000-4000-8000-000000000025")) expect.unreachable();
-
-  if (statusOf("item-both-labels")?.state !== "refused") expect.unreachable();
-  expect(JSON.stringify(statusOf("item-both-labels"))).toMatch(/untrusted.*sensitive/i);
-  if (statusOf("item-missing-labels")?.state !== "refused") expect.unreachable();
-  if (statusOf("item-missing-labels")?.reason !== "labels_missing") expect.unreachable();
-  expect(JSON.stringify(statusOf("item-missing-labels"))).toMatch(/label/i);
-  if (statusOf("item-unreadable-labels")?.state !== "refused") expect.unreachable();
-  if (statusOf("item-unreadable-labels")?.reason !== "labels_missing") expect.unreachable();
-  expect(stderr).toMatch(/item-missing-labels.*labels_missing/);
-  expect(stderr).toMatch(/item-unreadable-labels.*labels_missing/);
-
-  if (statusOf("item-untrusted-only")?.state !== "published") expect.unreachable();
-  if (statusOf("item-sensitive-only")?.state !== "published") expect.unreachable();
-  if (!events.includes("readable item-both-labels report")) expect.unreachable();
-  if (!events.includes("readable item-untrusted-only report")) expect.unreachable();
-});
-
-test("scopes the publisher to the plan's own permitted team, reads the plan ticket by stable ID, and checks both ends of every link", async () => {
-  for (const scenario of ["team-and-links", "link-blocked-moved"] as const) {
-    const { dump, statusOf } = await runScenario(scenario, { passes: 1 });
-    if (!dump) expect.unreachable();
-    // Every publisher opened for plan creation was scoped strictly to TEAM_ALLOWED, never TEAM_READ_ONLY.
-    const publisherScopes = dump.openedTeams.filter((teams) => teams.length === 1);
-    if (!(publisherScopes.length >= 1)) expect.unreachable();
-    if (!publisherScopes.every((teams) => teams[0] === TEAM_ALLOWED)) expect.unreachable();
-    // Only stable IDs were queried, never keys such as DOC-31 or DOC-32.
-    if (!dump.issueReads.every((read) => read.startsWith("id:"))) expect.unreachable();
-    // No blocking relation was created after either end moved to TEAM_READ_ONLY.
-    expect(dump.relations).toStrictEqual([]);
-    expect(statusOf("item-link-guard")?.state).not.toBe("published");
-  }
-});
-
-test("scans decoded ticket texts for secrets and never logs unchecked problem text", async () => {
-  const { stderr, dump, statusOf } = await runScenario("secrets", { passes: 1 });
-  if (dump?.mutations !== 0) expect.unreachable();
-  if (statusOf("item-escaped-secret")?.state !== "refused") expect.unreachable();
-  if (statusOf("item-escaped-secret")?.reason !== "quarantined") expect.unreachable();
-  if (statusOf("item-secret-in-problem")?.state !== "refused") expect.unreachable();
-  if (statusOf("item-secret-in-problem")?.reason !== "quarantined") expect.unreachable();
-  if (stderr.includes(SECRET)) expect.unreachable();
-  if (JSON.stringify(statusOf("item-secret-in-problem")).includes(SECRET)) expect.unreachable();
-});
-
-test("consumes retry permission before the call, restores it only on a certain failure, and never creates a ticket twice across a crash", async () => {
-  // 1. Certain failures (rate_limited on pass 1 and pass 2) give retry permission back so pass 3 finishes cleanly.
-  const recovered = await runScenario("retry-certain-fail", { passes: 4 });
-  if (recovered.statusOf("item-retry")?.state !== "published") expect.unreachable();
-  expect(
-    recovered.dump?.issues.filter((i) => i.id.startsWith("15500000-0000-4000-8000-0000000001")).map((i) => i.title),
-  ).toStrictEqual(["Ticket read", "Ticket write"]);
-  // While createIssue ran on pass 2 and pass 3, retry on disk had already been consumed.
-  if (!recovered.dump?.retryOnDiskDuringCreate.every((entry) => entry === null)) expect.unreachable();
-
-  // 2. If retry permission was on disk, and the process crashes right after createIssue sends the write,
-  //    a restart while Linear search lags must NOT create the ticket a second time.
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "plan-crash-")));
-  chmodSync(root, 0o700);
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  const projectPlans = join(root, "plans", PROJECT_ID);
-  mkdirSync(projectPlans, { recursive: true, mode: 0o700 });
-  writeFileSync(join(root, "plans", "since.json"), JSON.stringify({ since: new Date(BOOT_MS).toISOString() }), {
-    mode: 0o600,
-  });
-  // Seed journal with `write: "intended"` and status file with `retry: ["write"]`.
-  writeFileSync(
-    join(projectPlans, "item-retry.journal.json"),
-    JSON.stringify({ planId: "item-retry", tickets: { write: "intended" }, texts: {} }),
-    { mode: 0o600 },
-  );
-  writeFileSync(join(projectPlans, "item-retry.json"), JSON.stringify({ state: "pending", retry: ["write"] }), {
-    mode: 0o600,
-  });
-
-  const crashed = await runScenario("retry-crash-lag", { dataRoot: root, passes: 1, clockOffsetMs: 5_000 });
-  if (crashed.dump?.mutations !== 2) expect.unreachable(); // Created `read` and `write` once, then exited before publishPlan returned.
-  expect(crashed.dump?.retryOnDiskDuringCreate).toStrictEqual([null, null]);
-
-  const restarted = await runScenario("retry-after-crash", {
-    dataRoot: root,
-    passes: 1,
-    clockOffsetMs: 10_000,
-    seedState: crashed.dumpFile,
-  });
-  // Search lags (`listIssues` returns empty), and retry was already consumed before the crashed call, so zero new creations!
-  if (restarted.dump?.mutations !== 0) expect.unreachable();
-  if (restarted.dump?.issues.filter((i) => i.title === "Ticket write").length !== 1) expect.unreachable();
-});
-
-test("records tickets whose text changed or whose first text is unknown in the plan status when resuming", async () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "plan-changed-")));
-  chmodSync(root, 0o700);
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  const seedFile = join(root, "seed.json");
-  // Pre-existing `Ticket read` with the plan's marker, an edited title, and no `first` text recorded in any journal.
-  const marker = realLinear
-    .linearAgentWorkSource({
-      instanceId: CONNECTOR_ID,
-      organization: ORG,
-      allowedTeamIds: [TEAM_ALLOWED],
-      agent: { executable: "/unused", pluginDir: "/unused", plugin: "tickets", server: "linear" },
-      run: async () => ({ code: 1, stdout: "" }),
-    })
-    .render(
-      { effectClass: "work_source_create_issue", targetRef: TEAM_ALLOWED },
-      {
-        kind: "create_issue",
-        teamId: TEAM_ALLOWED,
-        title: "Ticket read",
-        description: linear.describeTicket(ticketEntry("read")),
-        markerKey: `p${createHash("sha256").update("item-retry").digest("hex").slice(0, 16)}.read`,
-      },
-      UNTRUSTED_ONLY,
-    );
-  if (!(marker.ok && marker.value.renderedFields.kind === "create_issue")) expect.unreachable();
-  const markerLine = marker.value.renderedFields.description.slice(
-    marker.value.renderedFields.description.lastIndexOf("\n\n"),
-  );
-  writeFileSync(
-    seedFile,
-    JSON.stringify({
-      seq: 101,
-      relations: [],
-      issues: [
-        {
-          id: "15500000-0000-4000-8000-000000000101",
-          identifier: "DOC-101",
-          teamId: TEAM_ALLOWED,
-          title: "Edited title for read",
-          description: `${linear.describeTicket(ticketEntry("read"))}${markerLine}`,
-          stateId: `${TEAM_ALLOWED.slice(-2)}-backlog`,
-          archived: false,
-        },
-      ],
-    }),
-  );
-  const { dump, statusOf } = await runScenario("changed-ticket-resume", {
-    dataRoot: root,
-    passes: 1,
-    seedState: seedFile,
-  });
-  if (!dump) expect.unreachable();
-  const status = statusOf("item-retry");
-  if (status?.state !== "published") expect.unreachable();
-  expect(status?.changed).toStrictEqual([{ key: "read", identifier: "DOC-101", differs: ["title"] }]);
-
-  // If a marker is copied onto another ticket than the journal recorded, the pass refuses before changing anything.
-  const conflictRoot = realpathSync(mkdtempSync(join(tmpdir(), "plan-conflict-")));
-  chmodSync(conflictRoot, 0o700);
-  onTestFinished(() => rmSync(conflictRoot, { recursive: true, force: true }));
-  const conflictPlans = join(conflictRoot, "plans", PROJECT_ID);
-  mkdirSync(conflictPlans, { recursive: true, mode: 0o700 });
-  writeFileSync(
-    join(conflictPlans, "item-retry.journal.json"),
-    JSON.stringify({
-      planId: "item-retry",
-      tickets: { read: "15500000-0000-4000-8000-000000000999" },
-      texts: {},
-    }),
-    { mode: 0o600 },
-  );
-  const conflicted = await runScenario("changed-ticket-resume", {
-    dataRoot: conflictRoot,
-    passes: 1,
-    seedState: seedFile,
-  });
-  if (conflicted.dump?.mutations !== 0) expect.unreachable();
-  expect(conflicted.dump?.relations).toStrictEqual([]);
-  if (conflicted.statusOf("item-retry")?.state !== "stopped") expect.unreachable();
-  if (conflicted.statusOf("item-retry")?.key !== "read") expect.unreachable();
 });

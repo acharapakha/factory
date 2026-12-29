@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
-import { cli, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
+import { cli, closeCliFixtures, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
@@ -53,38 +53,42 @@ const named = [
   '  "pnpm run lint"',
 ];
 
-// Why: The owner needs to see the promised checks before accepting a digest.
-test("ticket and start name the commands of the checkboxes right above the digest", async () => {
-  const description = "Done:\n- [ ] `pnpm run test` passes.\n- [ ] `pnpm run lint` passes.";
-  const { ticket, commands, start } = await factory(description);
-  expect((await ticket()).slice(-4)).toStrictEqual([...named, digest]);
-  expect(await commands()).toStrictEqual(["pnpm run test", "pnpm run lint"]);
-  const started = await start();
-  expect(started.stderr.includes([...named, digest].join("\n")), started.stderr).toBeTruthy();
-});
+describe("ticket commands", () => {
+  afterEach(closeCliFixtures);
 
-// Why: Only actionable checkboxes in the description count as promised checks.
-test("what the factory won't run is not named", async () => {
-  const description = "Run `pnpm run build` first.\n- [ ] `npm test` passes.";
-  const { ticket, commands } = await factory(description, ["- [ ] `pnpm run lint` passes."]);
-  expect((await ticket()).at(-2)).toStartWith("The factory will run no command of this ticket.");
-  expect(await commands()).toStrictEqual([]);
-});
+  // Why: The owner needs to see the promised checks before accepting a digest.
+  it("ticket and start name the commands of the checkboxes right above the digest", async () => {
+    const description = "Done:\n- [ ] `pnpm run test` passes.\n- [ ] `pnpm run lint` passes.";
+    const { ticket, commands, start } = await factory(description);
+    expect((await ticket()).slice(-4)).toStrictEqual([...named, digest]);
+    expect(await commands()).toStrictEqual(["pnpm run test", "pnpm run lint"]);
+    const started = await start();
+    expect(started.stderr.includes([...named, digest].join("\n")), started.stderr).toBeTruthy();
+  });
 
-// Why: what isn't run makes the change critical, so whoever starts the ticket must see it before.
-test("commands beyond the limits are named as not run", async () => {
-  const long = `pnpm ${"x".repeat(1000)}`;
-  const all = Array.from({ length: 21 }, (_, i) => `pnpm run step-${i}`);
-  const { ticket, commands } = await factory([long, ...all].map((code) => `- [ ] \`${code}\``).join("\n"));
-  expect(await commands()).toStrictEqual(all.slice(0, 20));
-  const lines = await ticket();
-  expect(lines.at(-4) ?? "").toMatch(/^The factory won't run these.*the change will count as critical/);
-  expect(lines.slice(-3)).toStrictEqual([`  "${long}"`, '  "pnpm run step-20"', digest]);
-});
+  // Why: Only actionable checkboxes in the description count as promised checks.
+  it("what the factory won't run is not named", async () => {
+    const description = "Run `pnpm run build` first.\n- [ ] `npm test` passes.";
+    const { ticket, commands } = await factory(description, ["- [ ] `pnpm run lint` passes."]);
+    expect((await ticket()).at(-2)).toStartWith("The factory will run no command of this ticket.");
+    expect(await commands()).toStrictEqual([]);
+  });
 
-// Why: Repeated wording must not schedule duplicate checks.
-test("a command in two checkboxes is named once", async () => {
-  const description = "- [ ] `pnpm run lint` passes.\n* [x] After the last edit, `pnpm run lint` passes.";
-  const { commands } = await factory(description);
-  expect(await commands()).toStrictEqual(["pnpm run lint"]);
+  // Why: what isn't run makes the change critical, so whoever starts the ticket must see it before.
+  it("commands beyond the limits are named as not run", async () => {
+    const long = `pnpm ${"x".repeat(1000)}`;
+    const all = Array.from({ length: 21 }, (_, i) => `pnpm run step-${i}`);
+    const { ticket, commands } = await factory([long, ...all].map((code) => `- [ ] \`${code}\``).join("\n"));
+    expect(await commands()).toStrictEqual(all.slice(0, 20));
+    const lines = await ticket();
+    expect(lines.at(-4) ?? "").toMatch(/^The factory won't run these.*the change will count as critical/);
+    expect(lines.slice(-3)).toStrictEqual([`  "${long}"`, '  "pnpm run step-20"', digest]);
+  });
+
+  // Why: Repeated wording must not schedule duplicate checks.
+  it("a command in two checkboxes is named once", async () => {
+    const description = "- [ ] `pnpm run lint` passes.\n* [x] After the last edit, `pnpm run lint` passes.";
+    const { commands } = await factory(description);
+    expect(await commands()).toStrictEqual(["pnpm run lint"]);
+  });
 });

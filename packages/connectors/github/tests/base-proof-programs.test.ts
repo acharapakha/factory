@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, onTestFinished, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,9 +7,14 @@ import { type GitExec, githubCodeHost } from "@acharapakha/factory-connectors/gi
 import type { CodeHostLiveFacts, CodeHostResult } from "@acharapakha/factory-ports/code-host";
 import { standInFor } from "@acharapakha/factory-testkit-processes";
 
+const testCleanups: (() => unknown)[] = [];
+function registerTestCleanup(cleanup: () => unknown): void {
+  testCleanups.push(cleanup);
+}
+
 beforeEach(() => {
   const kill = spyOn(process, "kill").mockReturnValue(true);
-  onTestFinished(() => kill.mockRestore());
+  registerTestCleanup(() => kill.mockRestore());
 });
 
 const pem = generateKeyPairSync("rsa", { modulusLength: 2048 })
@@ -184,7 +189,7 @@ function createHost(
 describe("connector-github mirror headIncludesBase proof", () => {
   for (const format of ["sha1", "sha256"] as const) {
     // Why: unpushed commits in both SHA-1 and SHA-256 mirrors must yield known true when they contain base and known false when they do not.
-    test(`proves ancestry from a trusted ${format} mirror for ahead, identical and diverged unpushed commits`, async () => {
+    it(`proves ancestry from a trusted ${format} mirror for ahead, identical and diverged unpushed commits`, async () => {
       const fixture = createRepoFixture(`mirror-${format}`, format);
       const { factsFor } = createHost(fixture.baseSha);
 
@@ -218,7 +223,7 @@ describe("connector-github mirror headIncludesBase proof", () => {
   }
 
   // Why: missing objects, incomplete commit chains, mismatched mirror commit SHAs, or mixed hash formats must stay unknown and never report true.
-  test("returns unknown when objects are missing, chains are incomplete, or commit metadata disagrees", async () => {
+  it("returns unknown when objects are missing, chains are incomplete, or commit metadata disagrees", async () => {
     const missingChainDir = join(root, "missing-chain");
     const c1 = "1".repeat(40);
     const c2 = "2".repeat(40);
@@ -259,7 +264,7 @@ describe("connector-github mirror headIncludesBase proof", () => {
   });
 
   // Why: annotated tag IDs dereference in git merge-base and must be rejected as non-commits.
-  test("returns unknown when base or head is an annotated tag object", async () => {
+  it("returns unknown when base or head is an annotated tag object", async () => {
     const fixture = createRepoFixture("annotated-tag", "sha1");
     const tagSha = "5".repeat(40);
     fixture.objects.set(tagSha, { type: "tag", parent: fixture.baseSha });
@@ -282,7 +287,7 @@ describe("connector-github mirror headIncludesBase proof", () => {
   });
 
   // Why: the ancestry check must run in its own empty repository with clean env and ignore mirror config, hooks, and replace refs.
-  test("isolates Git from mirror config, hooks, replace refs and parent environment", async () => {
+  it("isolates Git from mirror config, hooks, replace refs and parent environment", async () => {
     const fixture = createRepoFixture("isolated", "sha1");
     const gitDir = join(fixture.mirrorPath, ".git");
     mkdirSync(join(gitDir, "refs", "replace"), { recursive: true });
@@ -347,4 +352,16 @@ describe("connector-github mirror headIncludesBase proof", () => {
       fixture.aheadSha,
     ]);
   });
+});
+
+afterEach(async () => {
+  const errors: unknown[] = [];
+  for (const cleanup of testCleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
 });

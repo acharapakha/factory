@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import { planMerge, planPublication, planShip, shipStore } from "../src/activities/index.ts";
 import { base, fixture, head, stage } from "./fixture.ts";
@@ -71,18 +71,22 @@ const refused: Awaited<ReturnType<typeof ask>> = {
   proofs: [],
 };
 const carried: Awaited<ReturnType<typeof ask>> = { result: { variant: "unmoved" as const }, proofs: [pushed] };
-// Only the matching operation can justify a new push after a base move.
-test("a second join finds the operation of the joined commit, whichever steps it has", async () => {
-  for (const kind of kinds) {
-    expect(await ask({ [kind]: "in_progress" }, kind)).toEqual({ result: { variant: "unmoved" }, proofs: [fresh] });
-    expect(await ask({ [kind]: "in_progress" }, "another")).toEqual(refused);
-    expect(await ask({ [kind]: "planned" })).toEqual(carried);
-    expect(await ask({ [kind]: "in_progress" })).toEqual(refused);
-  }
-});
-// Starting any operation invalidates the previous push proof.
-test("a proof is carried on only if no operation of the joined commit has started", async () => {
-  expect(await ask({})).toEqual(refused);
-  expect(await ask({ ship: "planned", publication: "planned" })).toEqual(carried);
-  expect(await ask({ publication: "completed", merge: "planned" })).toEqual(refused);
+
+describe("before join", () => {
+  // Only the matching operation can justify a new push after a base move.
+  it("a second join finds the operation of the joined commit, whichever steps it has", async () => {
+    for (const kind of kinds) {
+      expect(await ask({ [kind]: "in_progress" }, kind)).toEqual({ result: { variant: "unmoved" }, proofs: [fresh] });
+      expect(await ask({ [kind]: "in_progress" }, "another")).toEqual(refused);
+      expect(await ask({ [kind]: "planned" })).toEqual(carried);
+      expect(await ask({ [kind]: "in_progress" })).toEqual(refused);
+    }
+  });
+
+  // Starting any operation invalidates the previous push proof.
+  it("a proof is carried on only if no operation of the joined commit has started", async () => {
+    expect(await ask({})).toEqual(refused);
+    expect(await ask({ ship: "planned", publication: "planned" })).toEqual(carried);
+    expect(await ask({ publication: "completed", merge: "planned" })).toEqual(refused);
+  });
 });

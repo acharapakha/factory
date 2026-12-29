@@ -1,4 +1,4 @@
-import { expect, onTestFinished, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +13,11 @@ import { standInFor } from "@acharapakha/factory-testkit-processes";
 import { type ShippingOptions, shipping } from "../src/bindings/shipping.ts";
 import { options as fixtureOptions } from "./shipping-fixture.ts";
 import { gitHistory } from "./stand-ins/code-host-programs.ts";
+
+const testCleanups: (() => unknown)[] = [];
+function registerTestCleanup(cleanup: () => unknown): void {
+  testCleanups.push(cleanup);
+}
 
 // These fixtures supply the fields that the worker reads from each stored record.
 type FixtureReads = { -readonly [K in keyof Reads]?: (...args: Parameters<Reads[K]>) => Promise<unknown> };
@@ -74,7 +79,7 @@ const assert = {
 
 function mirrorOf() {
   const root = mkdtempSync(join(tmpdir(), "returned-"));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  registerTestCleanup(() => rmSync(root, { recursive: true, force: true }));
   const journal = `journal-${"1".repeat(64)}`;
   const git = gitHistory();
   git.directory(join(root, "project", "host", `${journal}.git`));
@@ -84,45 +89,47 @@ function mirrorOf() {
   return { root, journal, base: make("Base"), make, git };
 }
 
-// A return chooses the exact journal to resume. A later owner return changes that start but keeps the last push as
-// the lease. Only the history of the sealed mirror can distinguish an amended commit from a correction.
-test("a returned writer resumes the sealed change and ships the whole correction on the same pull request", async () => {
-  const { root, journal, base, make, git } = mirrorOf();
-  const pushed = make("Original by author@example.org", base, { "old.test.ts": "", "source.ts": "old" });
-  const revised = make("Corrected", pushed, { "new.test.ts": "", "source.ts": "old" });
-  const final = make("Reviewed", revised, { "new.test.ts": "", "source.ts": "new" });
-  const amended = make("Rewritten", base);
-  const proof = {
-    projectId: "project",
-    itemId: "item",
-    assignmentId: "writer",
-    approvalId: "yes",
-    number: 1,
-    repo: { owner: "org", name: "repo" },
-    branch: "factory/item",
-    baseBranch: "main",
-    baseRevision: base,
-    headRevision: pushed,
-    prNumber: 7,
-    representationDigest: digest("previous"),
-    traversalId: "red",
-  };
-  for (const check of [
-    "PRIVACY",
-    "REPAIR",
-    "RETRY",
-    "ORDER",
-    "DESCRIPTION",
-    "CORRECTION",
-    "COMPARISON",
-    "LABELS",
-    "JOIN_PUSHED",
-    "PATHS_ADDED",
-    "REVIEW_ACCESS",
-    "PUBLICATION_ACCESS",
-  ]) {
-    await runWriter({ root, journal, base, pushed, revised, final, amended, proof, git }, check);
-  }
+describe("shipped commit programs", () => {
+  // A return chooses the exact journal to resume. A later owner return changes that start but keeps the last push as
+  // the lease. Only the history of the sealed mirror can distinguish an amended commit from a correction.
+  it("a returned writer resumes the sealed change and ships the whole correction on the same pull request", async () => {
+    const { root, journal, base, make, git } = mirrorOf();
+    const pushed = make("Original by author@example.org", base, { "old.test.ts": "", "source.ts": "old" });
+    const revised = make("Corrected", pushed, { "new.test.ts": "", "source.ts": "old" });
+    const final = make("Reviewed", revised, { "new.test.ts": "", "source.ts": "new" });
+    const amended = make("Rewritten", base);
+    const proof = {
+      projectId: "project",
+      itemId: "item",
+      assignmentId: "writer",
+      approvalId: "yes",
+      number: 1,
+      repo: { owner: "org", name: "repo" },
+      branch: "factory/item",
+      baseBranch: "main",
+      baseRevision: base,
+      headRevision: pushed,
+      prNumber: 7,
+      representationDigest: digest("previous"),
+      traversalId: "red",
+    };
+    for (const check of [
+      "PRIVACY",
+      "REPAIR",
+      "RETRY",
+      "ORDER",
+      "DESCRIPTION",
+      "CORRECTION",
+      "COMPARISON",
+      "LABELS",
+      "JOIN_PUSHED",
+      "PATHS_ADDED",
+      "REVIEW_ACCESS",
+      "PUBLICATION_ACCESS",
+    ]) {
+      await runWriter({ root, journal, base, pushed, revised, final, amended, proof, git }, check);
+    }
+  });
 });
 
 async function runWriter(
@@ -726,3 +733,15 @@ async function runWriter(
     }
   }
 }
+
+afterEach(async () => {
+  const errors: unknown[] = [];
+  for (const cleanup of testCleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
+});

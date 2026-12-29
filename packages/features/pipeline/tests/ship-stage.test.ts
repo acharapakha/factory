@@ -1,6 +1,6 @@
 // The ship stage of WorkItemWorkflow, from its plan to the recorded merge.
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { ReleaseRevoked, TransitionRecordRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";
@@ -45,7 +45,7 @@ describe("the ship stage", () => {
 
   // Why: the whole path to delivery: only the matching approval opens dispatch, each step is probed, and the
   // acceptance is stored. The waits before it prove what does not count as an approval.
-  test("delivers after the matching approval, one probe a step and a stored acceptance", async () => {
+  it("delivers after the matching approval, one probe a step and a stored acceptance", async () => {
     await lab.item({ stagePlans }, {}, async (item) => {
       await item.until("approval pending", approvalPending);
       await item.resolveApproval("approved", { approvalId: "appr-other" });
@@ -83,7 +83,7 @@ describe("the ship stage", () => {
   });
 
   // Why: when the base moves the approval is void; the gate must be asked again and only the new one counts.
-  test("a void before dispatch goes back to the gate with the old approval named", async () => {
+  it("a void before dispatch goes back to the gate with the old approval named", async () => {
     await lab.item({ stagePlans }, {}, async (item) => {
       await item.until("approval pending", approvalPending);
       await item.resolveApproval("voided", { voidCause: "target_changed" });
@@ -96,7 +96,7 @@ describe("the ship stage", () => {
   });
 
   // Why: the broker can see a withdrawal before the workflow hears of it. The change must come back as a new question.
-  test("an approval taken back right before the first step is asked for again", async () => {
+  it("an approval taken back right before the first step is asked for again", async () => {
     let refusals = 0;
     const dispatch: Fakes["effect.dispatch.v1"] = async (request) => {
       const { operationId, stepId, approval } = request;
@@ -118,7 +118,7 @@ describe("the ship stage", () => {
   });
 
   // Why: a gate assessed on a revoked runtime proves nothing. Its approval must not ship the item.
-  test("a revocation while the owner decides drops the approval and asks again", async () => {
+  it("a revocation while the owner decides drops the approval and asks again", async () => {
     const stages = { ship: SHIP };
     await lab.item({ stagePlans: stages }, ANOTHER_RUNTIME, async (item) => {
       await item.until("approval pending", approvalPending);
@@ -133,7 +133,7 @@ describe("the ship stage", () => {
   });
 
   // Why: the contract only bars the last approval. An older void one must not come back to life either.
-  test("an approval that was void once is never asked for again", async () => {
+  it("an approval that was void once is never asked for again", async () => {
     const ids = ["appr-1", "appr-2", "appr-1"];
     const assess = async () =>
       ({
@@ -157,7 +157,7 @@ describe("the ship stage", () => {
 
   // Why: a lost answer says nothing about the step. Asking with the same attempt ID gets the recorded answer; a new
   // ID could send twice, and a probe of a merge that waits for CI would never find anything.
-  test("a dispatch whose answer is lost is asked again as the same attempt", async () => {
+  it("a dispatch whose answer is lost is asked again as the same attempt", async () => {
     const { host, fakes } = codeHost(["pending", "green"], { push: 1, merge: 2 });
     await lab.item({ stagePlans }, fakes, async (item) => {
       await approve(item, "appr-1");
@@ -172,7 +172,7 @@ describe("the ship stage", () => {
   });
 
   // Why: the database can be gone for a while just when the merge is done. The item must not end before GitHub is asked.
-  test("a merge whose answers get lost for an hour is still found", async () => {
+  it("a merge whose answers get lost for an hour is still found", async () => {
     const { host, fakes } = codeHost(["green"], { merge: 60 });
     await lab.item({ stagePlans }, fakes, async (item) => {
       await approve(item, "appr-1");
@@ -183,7 +183,7 @@ describe("the ship stage", () => {
 
   // Why: an unclear step is settled only by evidence. A probe answer that got lost must not make the next one useless,
   // so the reconciliation names the evidence that did arrive.
-  test("an unclear step is reconciled with the evidence that arrived, after lost and empty probes", async () => {
+  it("an unclear step is reconciled with the evidence that arrived, after lost and empty probes", async () => {
     const { host, fakes } = codeHost(["green"]);
     const { "effect.dispatch.v1": dispatch, "effect.probe.v1": probe } = fakes;
     if (!(dispatch && probe)) expect.unreachable();
@@ -215,7 +215,7 @@ describe("the ship stage", () => {
 
   // Why: CI starts only once the pull request is open. Its wait must neither end the item nor send anything twice,
   // also when the approval is reported again meanwhile, and the owner must see what is waited for and how long.
-  test("the merge waits for CI under the same approval and is sent once", async () => {
+  it("the merge waits for CI under the same approval and is sent once", async () => {
     const { host, fakes } = codeHost(["pending", "pending", "pending", "green"]);
     await lab.item({ stagePlans }, fakes, async (item) => {
       await approve(item, "appr-1");
@@ -236,7 +236,7 @@ describe("the ship stage", () => {
 
   // Why: the ticket is finished and only a person can change what holds it. The two hours for CI must not end it, and
   // the wait for CI begins anew when it goes on.
-  test("a merge that is held for its approval outlasts the wait for CI and then goes on", async () => {
+  it("a merge that is held for its approval outlasts the wait for CI and then goes on", async () => {
     const { host, fakes } = codeHost(["pending", "green"]);
     const { "effect.dispatch.v1": dispatch } = fakes;
     if (!dispatch) expect.unreachable();
@@ -276,7 +276,7 @@ describe("the ship stage", () => {
 
   // Why: a work type may send the item back to work. The old approval must then ship nothing: the new commit is
   // planned under a new key and approved again.
-  test("after red CI a new commit needs a new approval", async () => {
+  it("after red CI a new commit needs a new approval", async () => {
     const { host, fakes } = codeHost(["pending", "red", "green"]);
     const held = { build: stage(task("t1", "held")), ship: SHIP };
     await lab.item({ stagePlans: held }, fakes, async (item) => {
@@ -302,7 +302,7 @@ describe("the ship stage", () => {
   });
 
   // Why: the same commit on another base is another merge, so the approval of the first must not carry it.
-  test("a base that moved before anything was sent needs a new operation and approval", async () => {
+  it("a base that moved before anything was sent needs a new operation and approval", async () => {
     const { host, fakes } = codeHost(["green"]);
     await lab.item({ stagePlans }, fakes, async (item) => {
       await item.until("approval pending", approvalPending);
@@ -331,7 +331,7 @@ describe("the ship stage", () => {
       if ((await item.runStarts()).length !== 1) expect.unreachable();
     };
 
-    test("ships after approval and green CI", async () => {
+    it("ships after approval and green CI", async () => {
       const { host, fakes } = codeHost(["pending", "green"]);
       await lab.item(given, fakes, async (item) => {
         await approve(item, "appr-1");
@@ -352,7 +352,7 @@ describe("the ship stage", () => {
       ["red CI", ["pending", "red"], "ci_log_withheld"],
       ["CI that never ends", ["pending"], "ci_wait_exhausted"],
     ] as const) {
-      test(`${name} ends it unmerged`, async () => {
+      it(`${name} ends it unmerged`, async () => {
         const { host, fakes } = codeHost(ci);
         const gate: Fakes = {
           ...fakes,
@@ -371,7 +371,7 @@ describe("the ship stage", () => {
     }
 
     // Why: a check that is run again right after the denial is no longer red when the gate looks.
-    test("a named failed check uses the denied attempt even if the check has since changed", async () => {
+    it("a named failed check uses the denied attempt even if the check has since changed", async () => {
       const { host, fakes } = codeHost(["green"]);
       const { "effect.dispatch.v1": dispatch } = fakes;
       if (!dispatch) expect.unreachable();
@@ -413,7 +413,7 @@ describe("the ship stage", () => {
       [undefined, "gate_not_assessed", refused],
     ] as const) {
       const gate = again === refused ? "no assessment" : again === laterRed ? "a later failure" : "an assessment";
-      test(`a merge denied with ${reason ?? "no reason"} and ${gate} ends it as ${end}`, async () => {
+      it(`a merge denied with ${reason ?? "no reason"} and ${gate} ends it as ${end}`, async () => {
         const { host, fakes } = codeHost(["green"]);
         const { "effect.dispatch.v1": dispatch, "gate.assess.v1": assess } = fakes;
         if (!(dispatch && assess)) expect.unreachable();
@@ -444,7 +444,7 @@ describe("the ship stage", () => {
       ["merge", 2],
     ] as const) {
       for (const back of [true, false]) {
-        test(`a host that can't be read before ${step} ${back ? "only delays it" : "ends it with that reason"}`, async () => {
+        it(`a host that can't be read before ${step} ${back ? "only delays it" : "ends it with that reason"}`, async () => {
           const { host, fakes } = codeHost(["green"]);
           const { "effect.dispatch.v1": dispatch } = fakes;
           if (!dispatch) expect.unreachable();
@@ -480,7 +480,7 @@ describe("the ship stage", () => {
     ] as const) {
       for (const back of [true, false]) {
         const when = `during ${name}${ci === "refused" ? " after a denial" : ""}`;
-        test(`a host that can't be read ${when} ${back ? "only delays it" : "ends it with that reason"}`, async () => {
+        it(`a host that can't be read ${when} ${back ? "only delays it" : "ends it with that reason"}`, async () => {
           const { host, fakes } = codeHost([ci]);
           let late = 0;
           const hiccup = () => {
@@ -526,7 +526,7 @@ describe("the ship stage", () => {
 
     // The owner must learn that CI never ran at all, but not when a check did appear and only was too slow.
     for (const appears of [false, true]) {
-      test(`a commit ${appears ? "whose first check is late and slow" : "without any check"} ends it unmerged`, async () => {
+      it(`a commit ${appears ? "whose first check is late and slow" : "without any check"} ends it unmerged`, async () => {
         const { host, fakes } = codeHost(["pending"]);
         const { "effect.dispatch.v1": dispatch } = fakes;
         if (!dispatch) expect.unreachable();
@@ -550,7 +550,7 @@ describe("the ship stage", () => {
     }
 
     for (const reported of [false, true]) {
-      test(`a base branch that moved ends it unmerged, ${reported ? "at once when reported" : "at the next ask"}`, async () => {
+      it(`a base branch that moved ends it unmerged, ${reported ? "at once when reported" : "at the next ask"}`, async () => {
         const { host, fakes } = codeHost(["pending", "green"]);
         await lab.item(given, fakes, async (item) => {
           await approve(item, "appr-1");
@@ -573,7 +573,7 @@ describe("the ship stage", () => {
       ["pr", 1, "base_moved"],
       ["merge", 2, "base_moved_after_push"],
     ] as const) {
-      test(`a base_moved refusal at ${step} ends the item with ${reason}`, async () => {
+      it(`a base_moved refusal at ${step} ends the item with ${reason}`, async () => {
         const { host, fakes } = codeHost(["green"]);
         const { "effect.dispatch.v1": dispatch } = fakes;
         if (!dispatch) expect.unreachable();
@@ -601,7 +601,7 @@ describe("the ship stage", () => {
       ["effect.propose.v1", "pr_representation_changed"],
       ["effect.propose.v1", "unknown_pr"],
     ] as const) {
-      test(`${name} ends a returned change with ${reason} before approval`, async () => {
+      it(`${name} ends a returned change with ${reason} before approval`, async () => {
         const refused = () => Promise.reject(ApplicationFailure.nonRetryable("refused", "invalid_request", reason));
         await lab.item(given, { [name]: refused }, async (item) => {
           await endsWith(item, reason);
@@ -611,7 +611,7 @@ describe("the ship stage", () => {
       });
     }
 
-    test("without a commit no approval is asked for", async () => {
+    it("without a commit no approval is asked for", async () => {
       const none = () => Promise.reject(ApplicationFailure.create({ message: "no head", type: "stale_revision" }));
       await lab.item(given, { "gate.planShip.v1": none }, async (item) => {
         await endsWith(item, "nothing_to_ship");
@@ -622,7 +622,7 @@ describe("the ship stage", () => {
   });
 
   // Why: a cancel takes the right to merge away. The owner who cancelled must not read that the item failed for it.
-  test("a cancel that makes the broker deny the merge still ends as cancelled", async () => {
+  it("a cancel that makes the broker deny the merge still ends as cancelled", async () => {
     const { host, fakes } = codeHost(["green"]);
     const { "effect.dispatch.v1": dispatch } = fakes;
     if (!dispatch) expect.unreachable();
@@ -658,7 +658,7 @@ describe("the ship stage", () => {
 
   // Why: whoever takes the approval back during the wait must be obeyed at once, before the next ask.
   for (const end of ["void", "cancel"] as const) {
-    test(`a ${end} during the wait for CI ends it at once`, async () => {
+    it(`a ${end} during the wait for CI ends it at once`, async () => {
       const { host, fakes } = codeHost(["pending", "green"]);
       await lab.item({ stagePlans }, fakes, async (item) => {
         await approve(item, "appr-1");
@@ -682,7 +682,7 @@ describe("the ship stage", () => {
     ["merge", true, "closed", null, MERGED],
     ["merge", false, "failed", "acceptance_not_recorded", MERGED],
   ] as const) {
-    test(`a cancel while the ${stepId} is being sent waits for its proof and ends as ${end}`, async () => {
+    it(`a cancel while the ${stepId} is being sent waits for its proof and ends as ${end}`, async () => {
       const { host, fakes } = codeHost(["green"]);
       const { "effect.dispatch.v1": dispatch, "effect.probe.v1": probe } = fakes;
       if (!(dispatch && probe)) expect.unreachable();
@@ -756,7 +756,7 @@ describe("the ship stage", () => {
 
   // Why: a call that never left used to hold the item for two hours and then reach the owner. It must go out once the
   // broker has proved the absence, at that moment, as a new attempt and without a new question to the owner.
-  test("a step that never left is sent once its absence is proved", async () => {
+  it("a step that never left is sent once its absence is proved", async () => {
     const { host, fakes } = codeHost(["green"]);
     const { all, asked } = neverLeft(host, fakes);
     await lab.item({ stagePlans }, all, async (item) => {
@@ -776,7 +776,7 @@ describe("the ship stage", () => {
   });
 
   // Why: a merge whose call got lost near the end of its time would otherwise get two more hours.
-  test("a step that never left keeps the end of its wait", async () => {
+  it("a step that never left keeps the end of its wait", async () => {
     const { host, fakes } = codeHost(["pending"]);
     const { "effect.dispatch.v1": dispatch, "effect.probe.v1": probe } = fakes;
     if (!(dispatch && probe)) expect.unreachable();
@@ -816,7 +816,7 @@ describe("the ship stage", () => {
     ["void", "failed", "approval_lost_midway", ["op-key-1 push"]],
     ["pause", "closed", null, MERGED],
   ] as const) {
-    test(`a ${change} while an absence is being proved ends as ${end}`, async () => {
+    it(`a ${change} while an absence is being proved ends as ${end}`, async () => {
       const { host, fakes } = codeHost(["green"]);
       const { all, waiting } = neverLeft(host, fakes);
       await lab.item({ stagePlans }, all, async (item) => {
@@ -837,7 +837,7 @@ describe("the ship stage", () => {
   }
 
   // Why: the host merges a queued change on its own. A paused item doesn't end, so only the stage can have it taken out.
-  test("a withdrawn approval has a queued change taken out, also while paused", async () => {
+  it("a withdrawn approval has a queued change taken out, also while paused", async () => {
     const { fakes } = codeHost(["green"]);
     const dispatch = fakes["effect.dispatch.v1"];
     if (!dispatch) expect.unreachable();
@@ -870,7 +870,7 @@ describe("the ship stage", () => {
     ["10 minutes", null, MERGED],
     ["3 hours", "ci_wait_exhausted", PREPARED],
   ] as const) {
-    test(`a pause of ${length} during the wait for CI ${end === null ? "holds the merge" : "ends in no merge"}`, async () => {
+    it(`a pause of ${length} during the wait for CI ${end === null ? "holds the merge" : "ends in no merge"}`, async () => {
       const { host, fakes } = codeHost(["pending", "green"]);
       await lab.item({ stagePlans }, fakes, async (item) => {
         await approve(item, "appr-1");
@@ -886,7 +886,7 @@ describe("the ship stage", () => {
   }
 
   // Why: the owner who paused must see at once that the change can no longer be merged, not only after the resume.
-  test("a void while paused is noticed at once", async () => {
+  it("a void while paused is noticed at once", async () => {
     const { host, fakes } = codeHost(["pending", "green"]);
     await lab.item({ stagePlans }, fakes, async (item) => {
       await approve(item, "appr-1");
@@ -902,7 +902,7 @@ describe("the ship stage", () => {
   });
 
   // Why: each revoked approval is asked for anew, which must not go on for ever and grow the history without end.
-  test("an approval revoked again and again stops the item", async () => {
+  it("an approval revoked again and again stops the item", async () => {
     await lab.item({ stagePlans: { ship: SHIP } }, {}, async (item) => {
       for (let asked = 1; asked <= 20; asked += 1) {
         const { approval } = await item.until(
@@ -917,7 +917,7 @@ describe("the ship stage", () => {
   });
 
   // Why: an item that continued before a field existed must go on, not wait on the missing field.
-  test("a state carried on without the newer fields still ships", async () => {
+  it("a state carried on without the newer fields still ships", async () => {
     const { host, fakes } = codeHost(["green"]);
     const given = { stagePlans: { build: stage(task("t1")), check: stage(task("t2")), ship: SHIP } };
     // The item goes on from a state that storage has left behind, which no real item does.

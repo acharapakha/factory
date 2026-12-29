@@ -1,4 +1,3 @@
-import { onTestFinished } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -6,9 +5,17 @@ import { type CodexHost, codexRuntime } from "@acharapakha/factory-connectors/ru
 import { type Program, standInFor } from "@acharapakha/factory-testkit-processes";
 import { install, MODEL, PROFILE, TOOLS } from "./fake.ts";
 
+const installations: ReturnType<typeof install>[] = [];
+
+export function closeCodexReplays() {
+  const cleanup = new DisposableStack();
+  for (const copy of installations.splice(0)) cleanup.defer(() => copy.dispose());
+  cleanup.dispose();
+}
+
 export function replayCodex(alternate: boolean, reply: Program, runToken: () => Promise<string>) {
   const copy = install();
-  onTestFinished(() => copy.dispose());
+  installations.push(copy);
   const program = alternate ? join(copy.root, "alternate", "codex") : join(copy.root, "bin", "codex");
   if (alternate) {
     mkdirSync(dirname(program), { mode: 0o700 });

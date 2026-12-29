@@ -2,7 +2,7 @@
 // GraphQL partial-error classification, rate-limit guard, capabilities, effectDeclarations,
 // health, and zero secret canary leakage. Uses stub transports only, never the network.
 
-import { describe, expect, jest, onTestFinished, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
 import { inspect } from "node:util";
 import * as connectorModule from "@acharapakha/factory-connectors/linear";
 import {
@@ -98,7 +98,7 @@ function okHealthGraphqlResponse(
 
 describe("createFetchLinearTransport", () => {
   // Why: production transport must post only to hardcoded Linear URLs with redirect="error" so credentials cannot be redirected.
-  test("posts to fixed Linear URLs with redirect=error and rejects 3xx responses", async () => {
+  it("posts to fixed Linear URLs with redirect=error and rejects 3xx responses", async () => {
     const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
     const fakeFetch: (...args: Parameters<typeof globalThis.fetch>) => Promise<Response> = async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -135,7 +135,7 @@ describe("createFetchLinearTransport", () => {
 
 describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits", () => {
   // Why: concurrent requests starting unauthenticated must share one single-flight OAuth2 client_credentials exchange.
-  test("single-flight OAuth2 exchange mints one token for concurrent calls", async () => {
+  it("single-flight OAuth2 exchange mints one token for concurrent calls", async () => {
     let tokenCalls = 0;
     let graphqlCalls = 0;
     let releaseToken: (() => void) | undefined;
@@ -185,7 +185,7 @@ describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits",
   });
 
   // Why: a read receiving 401 must re-mint once and retry; concurrent 401s share one re-mint via generation tracking.
-  test("401 replays once on reads and concurrent 401s share a single re-mint", async () => {
+  it("401 replays once on reads and concurrent 401s share a single re-mint", async () => {
     let tokenMints = 0;
     const seenTokens: string[] = [];
 
@@ -224,7 +224,7 @@ describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits",
   });
 
   // Why: GraphQL HTTP 200 partial errors fail closed and GraphQL RATELIMITED engages the throttle guard.
-  test("classifies GraphQL HTTP 200 partial errors, rate limits, and transport faults fail-closed", async () => {
+  it("classifies GraphQL HTTP 200 partial errors, rate limits, and transport faults fail-closed", async () => {
     // Partial data + errors on mutation -> ambiguous_uncertain.
     const issueReceipt = { rootField: "issueCreate", idPath: ["issue", "id"] } as const;
     const partialMut = classifyGraphqlResponse({
@@ -320,7 +320,7 @@ describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits",
 
 describe("linearWorkSource capabilities, effectDeclarations, and health", () => {
   // Why: constructor must fail closed on missing or blank scope/identity configuration.
-  test("constructor rejects invalid instanceId, organizationId, allowedTeamIds, or clientId", () => {
+  it("constructor rejects invalid instanceId, organizationId, allowedTeamIds, or clientId", () => {
     const transport: LinearTransport = {
       async post(): Promise<LinearTransportResponse> {
         return okTokenResponse();
@@ -345,7 +345,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
   });
 
   // Why: capabilities and effectDeclarations must match the work-source port contract and declare safe floors.
-  test("capabilities and effectDeclarations match port contract", () => {
+  it("capabilities and effectDeclarations match port contract", () => {
     const transport: LinearTransport = {
       async post(): Promise<LinearTransportResponse> {
         return okTokenResponse();
@@ -408,7 +408,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
   });
 
   // Why: health() must verify OAuth2 token, organization match, app actor, and all allowedTeamIds, reporting rate limits and never leaking secrets.
-  test("health succeeds when org, app actor, and allowed teams match; fails closed otherwise without leaks", async () => {
+  it("health succeeds when org, app actor, and allowed teams match; fails closed otherwise without leaks", async () => {
     const observed: WorkSourceRequestMetadata[] = [];
     const observer: WorkSourceObserver = { onRequest: (meta) => observed.push(meta) };
 
@@ -498,7 +498,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
   });
 
   // Why: operations belonging to later tickets must fail closed as unsupported rather than returning stubbed success.
-  test("not-yet-implemented port operations fail closed as unsupported", async () => {
+  it("not-yet-implemented port operations fail closed as unsupported", async () => {
     const transport: LinearTransport = {
       async post(): Promise<LinearTransportResponse> {
         return okTokenResponse();
@@ -529,7 +529,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
   });
 
   // Why: callback rejection messages and truncated OAuth/GraphQL bodies must never reach health() or errors.
-  test("errors and health reasons use fixed texts and refuse responses containing registered credentials", async () => {
+  it("errors and health reasons use fixed texts and refuse responses containing registered credentials", async () => {
     const rawSecret = "super-secret-value-1234567890";
     // 1a: getClientSecret rejects with secret before registration
     const rejectedSource = linearWorkSource({
@@ -629,70 +629,73 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
   });
 
   // Why: getClientSecret must honor timeoutMs; all joined callers fail retryably and late results are dropped.
-  test("getClientSecret timeout fails all joined callers retryably and drops late results", async () => {
-    jest.useFakeTimers();
-    onTestFinished(() => jest.useRealTimers());
-    let resolveSecret: ((cred: LinearCredential) => void) | undefined;
-    let revealed = false;
-    let transportCalls = 0;
+  describe("secret acquisition deadline", () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
 
-    const source = linearWorkSource({
-      instanceId: "lin-f2",
-      organizationId: ORG_ID,
-      allowedTeamIds: [TEAM_A_ID],
-      timeoutMs: 25,
-      credentials: {
-        clientId: CANARY_CLIENT_ID,
-        getClientSecret: () =>
-          new Promise<LinearCredential>((resolve) => {
-            resolveSecret = resolve;
-          }),
-      },
-      transport: {
-        async post() {
-          transportCalls += 1;
-          return okTokenResponse();
+    it("getClientSecret timeout fails all joined callers retryably and drops late results", async () => {
+      let resolveSecret: ((cred: LinearCredential) => void) | undefined;
+      let revealed = false;
+      let transportCalls = 0;
+
+      const source = linearWorkSource({
+        instanceId: "lin-f2",
+        organizationId: ORG_ID,
+        allowedTeamIds: [TEAM_A_ID],
+        timeoutMs: 25,
+        credentials: {
+          clientId: CANARY_CLIENT_ID,
+          getClientSecret: () =>
+            new Promise<LinearCredential>((resolve) => {
+              resolveSecret = resolve;
+            }),
         },
-      },
-      clock: () => 1_700_000_000_000,
-    });
+        transport: {
+          async post() {
+            transportCalls += 1;
+            return okTokenResponse();
+          },
+        },
+        clock: () => 1_700_000_000_000,
+      });
 
-    const both = Promise.all([source.health(), source.health()]);
-    await Promise.resolve();
-    jest.advanceTimersByTime(25);
-    const raced = await both;
-    if (raced[0].status !== "unavailable") expect.unreachable();
-    if (raced[1].status !== "unavailable") expect.unreachable();
-    if (raced[0].status === "unavailable") {
-      expect(raced[0].reason).toMatch(/^timeout:/);
-    }
-    if (raced[1].status === "unavailable") {
-      expect(raced[1].reason).toMatch(/^timeout:/);
-    }
+      const both = Promise.all([source.health(), source.health()]);
+      await Promise.resolve();
+      jest.advanceTimersByTime(25);
+      const raced = await both;
+      if (raced[0].status !== "unavailable") expect.unreachable();
+      if (raced[1].status !== "unavailable") expect.unreachable();
+      if (raced[0].status === "unavailable") {
+        expect(raced[0].reason).toMatch(/^timeout:/);
+      }
+      if (raced[1].status === "unavailable") {
+        expect(raced[1].reason).toMatch(/^timeout:/);
+      }
 
-    // Late resolution must be dropped without revealing or calling transport
-    resolveSecret?.({
-      reveal: () => {
-        revealed = true;
-        return new Uint8Array();
-      },
-      revealText: () => {
-        revealed = true;
-        return CANARY_CLIENT_SECRET;
-      },
+      // Late resolution must be dropped without revealing or calling transport
+      resolveSecret?.({
+        reveal: () => {
+          revealed = true;
+          return new Uint8Array();
+        },
+        revealText: () => {
+          revealed = true;
+          return CANARY_CLIENT_SECRET;
+        },
+      });
+      await Promise.resolve();
+      if (revealed !== false) expect.unreachable();
+      if (transportCalls !== 0) expect.unreachable();
     });
-    await Promise.resolve();
-    if (revealed !== false) expect.unreachable();
-    if (transportCalls !== 0) expect.unreachable();
   });
 
   // Why: free GraphQL execution must not be exported; only named operations are exposed.
-  test("free GraphQL execution is not exported", () => {
+  it("free GraphQL execution is not exported", () => {
     if ("createLinearClient" in connectorModule !== false) expect.unreachable();
   });
 
   // Why: malformed errors fields fail closed and mutations are retryable only when every error says so.
-  test("malformed errors field fails and mixed mutation errors are ambiguous_uncertain", () => {
+  it("malformed errors field fails and mixed mutation errors are ambiguous_uncertain", () => {
     // Object-valued errors alongside data must fail
     const objErrRead = classifyGraphqlResponse({
       body: JSON.stringify({ data: { ok: true }, errors: { message: "bad" } }),
@@ -762,7 +765,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
   });
 
   // Why: failed refresh preserves its failure kind through cooldown, and Retry-After is honored on 429.
-  test("failed refresh keeps its kind through cooldown and Retry-After is honored on 429", async () => {
+  it("failed refresh keeps its kind through cooldown and Retry-After is honored on 429", async () => {
     let now = 1_700_000_000_000;
     let tokenCalls = 0;
     let releaseSecond401: (() => void) | undefined;
@@ -851,7 +854,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
   });
 
   // Why: health rejects non-UUID ids and drops out-of-range rate-limit numbers so tokens cannot leave health.
-  test("health enforces UUID ids and drops out-of-range rate-limit numbers", async () => {
+  it("health enforces UUID ids and drops out-of-range rate-limit numbers", async () => {
     const observed: WorkSourceRequestMetadata[] = [];
     let viewerId = "not-a-uuid-token-value";
     let rlHeader = "789123456789";
@@ -894,7 +897,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
   });
 
   // Why: client secrets and access tokens shorter than 16 chars or with header-unsafe characters must be refused at acquisition.
-  test("refuses short or header-unsafe client secrets and access tokens when obtained", async () => {
+  it("refuses short or header-unsafe client secrets and access tokens when obtained", async () => {
     for (const badSecret of ["xyz", "short-15-chars!", "valid-length-with\r\nheader"]) {
       let calls = 0;
       const source = linearWorkSource({
@@ -942,7 +945,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
   });
 
   // Why: a request must retain every credential generation it used (both client secret and bearer token) until it ends.
-  test("retains client secret and bearer token across sibling rotation and 401 retry until request ends", async () => {
+  it("retains client secret and bearer token across sibling rotation and 401 retry until request ends", async () => {
     // Use UUID-shaped credentials so only request-scoped retention (not format validation) catches them.
     const secret1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const secret2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -1025,7 +1028,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
   });
 
   // Why: a mutation succeeds only with success=true and a valid UUID id; all other shapes fail or are ambiguous_uncertain.
-  test("mutation classification requires success=true and a valid UUID id", () => {
+  it("mutation classification requires success=true and a valid UUID id", () => {
     const receipt = { rootField: "issueCreate", idPath: ["issue", "id"] } as const;
     const failed = classifyGraphqlResponse({
       body: JSON.stringify({ data: { issueCreate: { success: false, issue: null } } }),
@@ -1064,7 +1067,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
   });
 
   // Why: a mutation is confirmed only by its own root field and id path; unrelated UUIDs or other roots must return ambiguous_uncertain.
-  test("mutation confirmation rejects unrelated nested UUIDs and wrong root fields", () => {
+  it("mutation confirmation rejects unrelated nested UUIDs and wrong root fields", () => {
     const unrelatedTeamUuid = classifyGraphqlResponse({
       body: JSON.stringify({
         data: {
@@ -1115,7 +1118,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
   });
 
   // Why: paginated list reads must follow advancing pageInfo cursors to completion and fail closed on stalled cursors or page-limit exhaustion.
-  test("health follows teams pageInfo across pages and fails closed on repeating cursor or page bound", async () => {
+  it("health follows teams pageInfo across pages and fails closed on repeating cursor or page bound", async () => {
     // Multi-page: page 1 has TEAM_A_ID, page 2 has TEAM_B_ID.
     const seenAfter: Array<unknown> = [];
     const multiPageSource = linearWorkSource({
@@ -1246,7 +1249,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
   });
 
   // Why: UUIDs must be normalized to lowercase on entry (config and responses) so case differences match and duplicates are caught.
-  test("UUIDs normalize to lowercase across configuration, duplicate detection, and GraphQL responses", async () => {
+  it("UUIDs normalize to lowercase across configuration, duplicate detection, and GraphQL responses", async () => {
     const upperOrg = "AAAAAAAB-1234-4555-B666-777777777777";
     const lowerOrg = upperOrg.toLowerCase();
     const upperTeam = "BBBBBBAC-1234-4555-B666-777777777777";
@@ -1341,7 +1344,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
   });
 
   // Why: mutating a request's isMutation flag while it is in flight must never cause a write to be dispatched twice on 401.
-  test("changing request flags while in flight does not replay a write on 401", async () => {
+  it("changing request flags while in flight does not replay a write on 401", async () => {
     let tokenState = initialTokenState();
     const acq = transitionTokenState(tokenState, { type: "acquire", nowMs: 1_000 });
     if (acq.ok !== true) expect.unreachable();
@@ -1393,7 +1396,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
   });
 
   // Why: Retry-After on an OAuth sign-in 429 must set the token cooldown so no premature mint occurs.
-  test("Retry-After on OAuth 429 sets token cooldown", async () => {
+  it("Retry-After on OAuth 429 sets token cooldown", async () => {
     let now = 1_700_000_000_000;
     let tokenCalls = 0;
 

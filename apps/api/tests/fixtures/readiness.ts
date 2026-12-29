@@ -1,14 +1,15 @@
-import { expect, onTestFinished } from "bun:test";
+import { expect } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import type { Client } from "pg";
+import { fixtureCleanups } from "./folder.ts";
 
 export function boot() {
   const root = mkdtempSync(join(tmpdir(), "factory-ready-"));
-  onTestFinished(() => rmSync(root, { recursive: true }));
+  fixtureCleanups.push(() => rmSync(root, { recursive: true }));
   const file = join(root, "ready");
   const bootId = randomUUID();
   let previous: readonly string[] = [];

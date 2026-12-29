@@ -1,4 +1,4 @@
-import { expect, jest, onTestFinished, spyOn } from "bun:test";
+import { expect, jest, spyOn } from "bun:test";
 import { hash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs, { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -31,7 +31,16 @@ import { type StartSystem, up, writePrivate, writeReadiness } from "../factory.t
 import { storageChecks } from "../recovery.ts";
 import type { Program, SupervisorSystem } from "../supervisor.ts";
 
-import { additionsStarting, fixturePacks, IMAGE, id, PROJECT, recoveryHome, repository } from "./home.ts";
+import {
+  additionsStarting,
+  fixturePacks,
+  IMAGE,
+  id,
+  PROJECT,
+  recoveryHome,
+  registerHomeCleanup,
+  repository,
+} from "./home.ts";
 
 export interface Readiness {
   readonly served: string[];
@@ -94,8 +103,13 @@ class Handle extends EventEmitter {
   }
 }
 
+export { cleanHomes as cleanLaunchers } from "./home.ts";
+
 export async function factory() {
   jest.useFakeTimers({ doNotFake: ["performance"] });
+  registerHomeCleanup(() => {
+    jest.useRealTimers();
+  });
   const first = 8080;
   const baseUrl = "http://127.0.0.1:8080";
   const home = recoveryHome();
@@ -134,7 +148,7 @@ export async function factory() {
     originalWrite(file, contents, options);
   });
   syncBuiltinESMExports();
-  onTestFinished(() => {
+  registerHomeCleanup(() => {
     disk.mockRestore();
     syncBuiltinESMExports();
   });
@@ -175,12 +189,19 @@ export async function factory() {
     rmSync(readyFile, { force: true });
   }
   const flagReleased = new EventEmitter();
-  onTestFinished(async () => {
+  registerHomeCleanup(async () => {
     for (const name of flagReleased.eventNames()) flagReleased.emit(name);
     for (const controller of stop) controller.abort();
     for (const handle of handles) handle.finish(1);
-    await advance(1000);
-    jest.useRealTimers();
+    if (launches.size > 0) {
+      // The HTTP fixture may already have restored real timers.
+      try {
+        jest.getTimerCount();
+      } catch {
+        jest.useFakeTimers({ doNotFake: ["performance"] });
+      }
+      await advance(1000);
+    }
   });
 
   function crash(name: string) {

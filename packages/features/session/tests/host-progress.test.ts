@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, mock, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, it, jest, mock, spyOn } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ok } from "@acharapakha/factory-contracts/kernel";
@@ -7,6 +7,7 @@ import { MockActivityEnvironment } from "@temporalio/testing";
 import { git, workspaceCommand } from "./git.ts";
 import {
   callTool,
+  closeHostFixtures,
   email,
   execution,
   fixtureHost,
@@ -17,11 +18,6 @@ import {
   text,
   turn,
 } from "./host-fixture.ts";
-
-afterEach(() => {
-  mock.restore();
-  jest.useRealTimers();
-});
 
 const run = "Run run-1 (generation 1)";
 const silent = `${run} may be stuck. No activity for 10 minutes.`;
@@ -43,153 +39,6 @@ function watching() {
   }
   const start = { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion } as const;
   return { ...f, lines, start, advance, now };
-}
-
-test("a reviewer can read for a long time and gets ten fresh minutes after the last parallel tool closes", async () => {
-  const f = watching();
-  const head = "1".repeat(40);
-  f.launch.workspace = { repository: "repo", baseRevision: head };
-  f.launch.review = { baseRevision: "2".repeat(40), diffDigest: hash("diff"), journalId: `journal-${"3".repeat(64)}` };
-  f.state.head = head;
-  const warnings: number[] = [];
-  f.state.turn = async function* () {
-    yield f.start;
-    const tool = "mcp__sandbox__read_file";
-    for (const callId of ["a", "b"]) yield { type: "tool.requested", tool, callId };
-    yield { type: "tool.completed", tool, callId: "b", status: "ok" };
-    f.advance(45 * minute);
-    yield { type: "tool.completed", tool, callId: "a", status: "ok" };
-    f.advance(10 * minute - 1);
-    warnings.push(f.lines.length);
-    f.advance(1);
-    f.advance(minute);
-    warnings.push(f.lines.length);
-    yield { type: "assistant.text", text: raw };
-    f.advance(9 * minute);
-    yield { type: "assistant.text", text: raw };
-    f.advance(9 * minute);
-    yield { type: "turn.completed", stopReason: "max_steps" };
-  };
-  const host = await f.open();
-  await host.ready();
-  if ((await host.run(execution)).variant !== "completed") expect.unreachable();
-  await host.end();
-  expect(warnings).toStrictEqual([0, 1]);
-  expect(f.lines).toStrictEqual([silent, resumed]);
-});
-
-test("only matched consecutive failures count, independently of silence and without revealing the tool", async () => {
-  const f = watching();
-  let id = 0;
-  const notices: number[] = [];
-  function* calls(n: number, status: "error" | "denied" | "ok", tool = raw) {
-    for (let i = 0; i < n; i++) {
-      const callId = String(++id);
-      yield { type: "tool.requested", tool, callId } as const;
-      const result = { type: "tool.completed", tool, callId, status } as const;
-      yield { ...result, callId: "unknown" };
-      yield { ...result, tool: "wrong" };
-      yield result;
-      yield result;
-    }
-  }
-  f.state.turn = async function* () {
-    yield f.start;
-    yield* calls(4, "error");
-    yield* calls(4, "error", "other");
-    yield* calls(4, "denied", "other");
-    yield* calls(1, "ok", "other");
-    yield* calls(4, "denied", "other");
-    notices.push(f.lines.length);
-    yield* calls(1, "denied", "other");
-    notices.push(f.lines.length);
-    yield* calls(1, "denied", "other");
-    f.advance(10 * minute);
-    yield { type: "working" };
-    f.advance(9 * minute);
-    yield* calls(1, "denied", "other");
-    notices.push(f.lines.length);
-    yield* calls(5, "error", "other");
-    yield* calls(1, "ok");
-    yield { type: "turn.completed", stopReason: "end" };
-  };
-  const host = await f.open();
-  await host.ready();
-  if ((await host.run(execution)).variant !== "completed") expect.unreachable();
-  expect(notices).toStrictEqual([0, 1, 3]);
-  expect(f.lines).toStrictEqual([failing, silent, resumed, recovered, failing, recovered]);
-  expect(f.advice).toStrictEqual([]);
-});
-
-test("a broken terminal cannot change the result or prevent cleanup after repeated failures", async () => {
-  const f = watching();
-  f.options.progress = (line) => {
-    f.lines.push(line);
-    throw new Error("closed");
-  };
-  f.state.turn = async function* () {
-    yield f.start;
-    for (let i = 0; i < 5; i++) {
-      const call = { tool: raw, callId: String(i) };
-      yield { type: "tool.requested", ...call };
-      yield { type: "tool.completed", ...call, status: "error" };
-    }
-    yield { type: "turn.completed", stopReason: "end" };
-  };
-  const host = await f.open();
-  await host.ready();
-  if ((await host.run(execution)).variant !== "completed") expect.unreachable();
-  expect(f.lines).toStrictEqual([failing, `${run} finished.`]);
-  if (!f.steps.includes("close")) expect.unreachable();
-});
-
-for (const [exit, message] of [
-  ["complete", "finished"],
-  ["limit", "reached the provider limit"],
-  ["error", "failed"],
-  ["throw", "failed"],
-  ["stop", "was interrupted"],
-] as const) {
-  test(`an outstanding warning closes once and the timer stops on ${exit}`, async () => {
-    const f = watching();
-    const interrupted = Promise.withResolvers<void>();
-    f.state.interrupted = interrupted.resolve;
-    const host = await f.open();
-    await host.ready();
-    let teardown: ReturnType<typeof host.end> | undefined;
-    f.state.turn = async function* () {
-      yield f.start;
-      f.advance(10 * minute);
-      switch (exit) {
-        case "complete":
-          yield { type: "turn.completed", stopReason: "end" };
-          break;
-        case "limit":
-          yield { type: "turn.limit", kind: "quota", detail: "rate_limit", resetsAt: null };
-          break;
-        case "stop":
-          teardown = host.end();
-          await interrupted.promise;
-          break;
-        case "throw":
-          throw new Error(raw);
-        case "error":
-          yield { type: "error", errorClass: "transient", detail: "provider_unavailable" };
-      }
-    };
-    const turn = host.run(execution);
-    if (exit === "complete" || exit === "limit") {
-      expect((await turn).variant).toBe(exit === "complete" ? "completed" : "limit_hit");
-      await host.end();
-    } else {
-      await expect(turn).rejects.toMatchObject(exit === "stop" ? { message: "stopped" } : { type: "turn_lost" });
-      await teardown;
-    }
-    const before = f.now.mock.calls.length;
-    f.advance(11 * minute);
-    expect(f.now.mock.calls.length).toBe(before);
-    expect(f.lines).toStrictEqual([silent, `${run} ${message}.`]);
-  }, 5000);
 }
 
 type Watching = ReturnType<typeof watching>;
@@ -215,137 +64,6 @@ function silence(f: Watching) {
     await interrupted.promise;
   };
 }
-
-// Why: a program that prints nothing while its model thinks would lose good work, and repeated stops use up its fresh starts.
-test("a runtime that names a longer quiet time is interrupted only after it", async () => {
-  const f = watching();
-  const { createRuntime } = f.options;
-  f.options.createRuntime = (options) => ({ ...createRuntime(options), quietMs: 30 * minute });
-  const interrupted = Promise.withResolvers<void>();
-  f.state.interrupted = interrupted.resolve;
-  const interrupts: number[] = [];
-  const count = () => interrupts.push(f.steps.filter((step) => step === "interrupt").length);
-  f.state.turn = async function* () {
-    yield f.start;
-    f.advance(10 * minute);
-    f.advance(19 * minute);
-    count();
-    yield { type: "assistant.text", text: raw };
-    f.advance(10 * minute);
-    f.advance(19 * minute);
-    count();
-    f.advance(minute);
-    count();
-    await interrupted.promise;
-  };
-  const host = await f.open();
-  await host.ready();
-  await lost(f, host, "progress_silent");
-  expect(interrupts).toStrictEqual([0, 0, 1]);
-  expect(f.lines.slice(0, 3)).toStrictEqual([silent, resumed, silent]);
-  if (f.lines.length !== 4) expect.unreachable();
-}, 5000);
-
-test("silence interrupts once despite a broken terminal and the next reader hears why", async () => {
-  const f = watching();
-  f.options.progress = (line) => {
-    f.lines.push(line);
-    throw new Error("closed");
-  };
-  silence(f);
-  const host = await f.open();
-  await host.ready();
-  await lost(f, host, "progress_silent");
-  if (f.lines.length !== 2) expect.unreachable();
-  expect(f.lines[1] ?? "").toMatch(/stopped.*no activity/);
-  Object.assign(f.receipt, lookup.fence);
-  await host.ready();
-  delete f.state.turn;
-  await host.run({ ...execution, fence: lookup.fence, logicalTurn: turn(2) });
-  const objective = f.inputs[1]?.objective.text ?? "";
-  expect(objective).toMatch(/no activity/);
-  expect(objective).not.toMatch(/uncommitted/);
-  if (f.steps.includes("resume")) expect.unreachable();
-}, 5000);
-
-// An interruption reported by the runtime must preserve the original stall reason.
-test("a real turn interrupted for silence reports the stall", async () => {
-  const f = watching();
-  const interrupted = Promise.withResolvers<void>();
-  f.state.interrupted = interrupted.resolve;
-  f.state.turn = async function* () {
-    yield f.start;
-    f.advance(10 * minute);
-    f.advance(2 * minute);
-    await interrupted.promise;
-    throw new Error("interrupted");
-  };
-  const host = await f.open();
-  await host.ready();
-  await lost(f, host, "progress_silent");
-});
-
-for (const end of ["completed", "limit", "stop"] as const)
-  test(`a simultaneous ${end} takes precedence over silence`, async () => {
-    const f = watching();
-    const host = await f.open();
-    await host.ready();
-    let teardown: ReturnType<Host["end"]> | undefined;
-    f.state.turn = async function* () {
-      yield f.start;
-      f.advance(10 * minute);
-      f.advance(2 * minute);
-      if (end === "stop") teardown = host.end();
-      else if (end === "limit") yield { type: "turn.limit", kind: "quota", detail: "rate_limit", resetsAt: null };
-      else yield { type: "turn.completed", stopReason: "end" };
-    };
-    if (end === "stop") {
-      await expect(host.run(execution)).rejects.toMatchObject({ message: "stopped" });
-      await teardown;
-      const journal = await host.read();
-      if (!(journal.variant === "found" && journal.loss?.reason === "stopped")) expect.unreachable();
-    } else {
-      expect((await host.run(execution)).variant).toBe(end === "limit" ? "limit_hit" : "completed");
-      await host.end();
-    }
-    if (f.steps.filter((s) => s === "interrupt").length !== 1) expect.unreachable();
-  });
-
-test("only identical failing workspace commands count towards an interruption", async () => {
-  const f = watching();
-  const exec = f.options.containers.exec;
-  let code = 1;
-  f.options.containers.exec = async (id, scope, command) => {
-    if (code === 3 && command.workdir === "/workspace") throw new Error(raw);
-    const result = await exec(id, scope, command);
-    if (!result.ok || command.workdir !== "/workspace") return result;
-    return ok({ ...result.value, wait: async () => ok({ exitCode: code, oomKilledDuringExec: false }) });
-  };
-  let calls = 0;
-  let interruptedAt = 0;
-  f.state.interrupted = () => {
-    interruptedAt = calls;
-  };
-  f.state.turn = async function* () {
-    yield f.start;
-    for (const command of [...Array.from({ length: 20 }, (_, i) => `check ${i}`), ...Array<string>(58).fill("check")]) {
-      const call = { tool: "mcp__sandbox__run", callId: String(++calls) };
-      yield { type: "tool.requested", ...call };
-      if (calls === 40) code = 2;
-      if (calls === 59) code = 3;
-      const reply = await callTool(f, command);
-      if (code === 3) if (JSON.parse(reply).error.message !== "the tool failed") expect.unreachable();
-      yield { type: "tool.completed", ...call, status: "error" };
-      if (interruptedAt) break;
-    }
-  };
-  const host = await f.open();
-  await host.ready();
-  await lost(f, host, "progress_loop");
-  if (interruptedAt !== 78) expect.unreachable();
-  if (f.lines.length !== 2) expect.unreachable();
-  expect(f.lines[1] ?? "").toMatch(/stopped.*same failing call/);
-}, 10000);
 
 // Run only the workspace commands locally. Container cleanup and process sweeps stay in the fake.
 function repository(f: Watching, mode: string) {
@@ -394,216 +112,514 @@ function repository(f: Watching, mode: string) {
   return { git, source, baseRevision };
 }
 
-for (const mode of [
-  "same revision",
-  "different revision",
-  "protected value",
-  "late finding",
-  "binary",
-  "multiline",
-  "link",
-  "name",
-  "apply failed",
-  "apply interrupted",
-  "container lost",
-  "capture failed",
-  "capture timeout",
-] as const)
-  test(`a fresh writer gets only checked work from its starting revision (${mode})`, async () => {
+describe("host progress", () => {
+  afterEach(async () => {
+    try {
+      await closeHostFixtures();
+    } finally {
+      mock.restore();
+      jest.useRealTimers();
+    }
+  });
+
+  it("a reviewer can read for a long time and gets ten fresh minutes after the last parallel tool closes", async () => {
     const f = watching();
-    const { git, source, baseRevision } = repository(f, mode);
-    const path = (name: string) => join(f.workspace, name);
-    const binary = Buffer.from([0, 255, 0, 42]);
-    const secret = "first line\nsecond line";
-    const { output } = f.options;
-    let taking = false;
-    let scans = 0;
-    const limit = new AbortController();
-    f.options.output = (receipt) => {
-      const sink = output(receipt);
-      const list = async () => {
-        // The second scan handles what the first one found in the kept work. The time limit passes meanwhile.
-        if (taking && ++scans === 2) {
-          limit.abort();
-          await Promise.resolve();
-        }
-        return sink.store.list();
-      };
-      return { ...sink, store: { ...sink.store, list }, rotated: () => [Buffer.from(secret)] };
+    const head = "1".repeat(40);
+    f.launch.workspace = { repository: "repo", baseRevision: head };
+    f.launch.review = {
+      baseRevision: "2".repeat(40),
+      diffDigest: hash("diff"),
+      journalId: `journal-${"3".repeat(64)}`,
+    };
+    f.state.head = head;
+    const warnings: number[] = [];
+    f.state.turn = async function* () {
+      yield f.start;
+      const tool = "mcp__sandbox__read_file";
+      for (const callId of ["a", "b"]) yield { type: "tool.requested", tool, callId };
+      yield { type: "tool.completed", tool, callId: "b", status: "ok" };
+      f.advance(45 * minute);
+      yield { type: "tool.completed", tool, callId: "a", status: "ok" };
+      f.advance(10 * minute - 1);
+      warnings.push(f.lines.length);
+      f.advance(1);
+      f.advance(minute);
+      warnings.push(f.lines.length);
+      yield { type: "assistant.text", text: raw };
+      f.advance(9 * minute);
+      yield { type: "assistant.text", text: raw };
+      f.advance(9 * minute);
+      yield { type: "turn.completed", stopReason: "max_steps" };
     };
     const host = await f.open();
     await host.ready();
-    writeFileSync(path("file"), "commit\n");
-    git(f.workspace, "commit", "-qam", "work");
-    writeFileSync(path("file"), "commit\nedit\n");
-    writeFileSync(path("new"), ["protected value", "late finding"].includes(mode) ? email : "new file");
-    writeFileSync(path("binary"), mode === "binary" ? Buffer.concat([binary, Buffer.from(email)]) : binary);
-    if (mode === "multiline") writeFileSync(path("new"), secret);
-    if (mode === "link") symlinkSync(secret, path("link"));
-    if (mode === "name") writeFileSync(path(secret), "");
-    if (mode === "capture failed") writeFileSync(path("binary"), Buffer.alloc(8 * 1024 * 1024 + 1));
-    writeFileSync(path("ignored"), "private");
-    if (mode === "capture timeout") {
-      const { timeout } = AbortSignal;
-      spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => timeout(ms === 30_000 ? 50 : ms));
-      const exec = f.options.containers.exec;
-      f.options.containers.exec = async () => {
-        f.options.containers.exec = exec;
-        queueMicrotask(() => f.advance(51));
-        return new Promise<never>(() => {});
-      };
+    if ((await host.run(execution)).variant !== "completed") expect.unreachable();
+    await host.end();
+    expect(warnings).toStrictEqual([0, 1]);
+    expect(f.lines).toStrictEqual([silent, resumed]);
+  });
+
+  it("only matched consecutive failures count, independently of silence and without revealing the tool", async () => {
+    const f = watching();
+    let id = 0;
+    const notices: number[] = [];
+    function* calls(n: number, status: "error" | "denied" | "ok", tool = raw) {
+      for (let i = 0; i < n; i++) {
+        const callId = String(++id);
+        yield { type: "tool.requested", tool, callId } as const;
+        const result = { type: "tool.completed", tool, callId, status } as const;
+        yield { ...result, callId: "unknown" };
+        yield { ...result, tool: "wrong" };
+        yield result;
+        yield result;
+      }
     }
-    if (mode === "late finding") {
-      const { timeout } = AbortSignal;
-      spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
-        if (ms !== 30_000) return timeout(ms);
-        taking = true;
-        return limit.signal;
-      });
-    }
-    silence(f);
-    const exposed = ["protected value", "late finding", "binary", "multiline", "link", "name"].includes(mode);
-    await lost(f, host, exposed ? "protected_value_shown" : "progress_silent");
-    if (existsSync(f.workspace)) expect.unreachable();
-    if (mode === "different revision") {
-      git(source, "commit", "--allow-empty", "-qm", "next");
-      f.launch.workspace = { repository: "repo", baseRevision: git(source, "rev-parse", "HEAD") };
-    }
-    Object.assign(f.receipt, lookup.fence, { launchContentDigest: launchDigest(f.launch) });
-    if (mode === "container lost") {
-      const result = await host.calls["session.provision.v1"](f.receipt);
-      if (!(result.variant === "provision_failed" && result.failingCheck === "progress_apply_failed"))
-        expect.unreachable();
-      if (existsSync(f.workspace)) expect.unreachable();
-      return;
-    }
+    f.state.turn = async function* () {
+      yield f.start;
+      yield* calls(4, "error");
+      yield* calls(4, "error", "other");
+      yield* calls(4, "denied", "other");
+      yield* calls(1, "ok", "other");
+      yield* calls(4, "denied", "other");
+      notices.push(f.lines.length);
+      yield* calls(1, "denied", "other");
+      notices.push(f.lines.length);
+      yield* calls(1, "denied", "other");
+      f.advance(10 * minute);
+      yield { type: "working" };
+      f.advance(9 * minute);
+      yield* calls(1, "denied", "other");
+      notices.push(f.lines.length);
+      yield* calls(5, "error", "other");
+      yield* calls(1, "ok");
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    const host = await f.open();
     await host.ready();
-    const restored = mode === "same revision";
-    expect(readFileSync(path("file"), "utf8")).toBe(restored ? "commit\nedit\n" : "base\n");
-    expect(existsSync(path("new"))).toBe(restored);
-    expect(existsSync(path("binary"))).toBe(restored);
-    if (existsSync(path("ignored"))) expect.unreachable();
-    if (restored) {
-      expect(git(f.workspace, "rev-parse", "HEAD")).toBe(baseRevision);
-      expect(git(f.workspace, "diff", "--cached")).toBe("");
-      expect(readFileSync(path("binary"))).toStrictEqual(binary);
-      expect(readFileSync(path("new"), "utf8")).toBe("new file");
-    }
-    if (exposed) if (!f.errors.includes("exact_match")) expect.unreachable();
+    if ((await host.run(execution)).variant !== "completed") expect.unreachable();
+    expect(notices).toStrictEqual([0, 1, 3]);
+    expect(f.lines).toStrictEqual([failing, silent, resumed, recovered, failing, recovered]);
+    expect(f.advice).toStrictEqual([]);
+  });
+
+  it("a broken terminal cannot change the result or prevent cleanup after repeated failures", async () => {
+    const f = watching();
+    f.options.progress = (line) => {
+      f.lines.push(line);
+      throw new Error("closed");
+    };
+    f.state.turn = async function* () {
+      yield f.start;
+      for (let i = 0; i < 5; i++) {
+        const call = { tool: raw, callId: String(i) };
+        yield { type: "tool.requested", ...call };
+        yield { type: "tool.completed", ...call, status: "error" };
+      }
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    const host = await f.open();
+    await host.ready();
+    if ((await host.run(execution)).variant !== "completed") expect.unreachable();
+    expect(f.lines).toStrictEqual([failing, `${run} finished.`]);
+    if (!f.steps.includes("close")) expect.unreachable();
+  });
+
+  for (const [exit, message] of [
+    ["complete", "finished"],
+    ["limit", "reached the provider limit"],
+    ["error", "failed"],
+    ["throw", "failed"],
+    ["stop", "was interrupted"],
+  ] as const) {
+    it(`an outstanding warning closes once and the timer stops on ${exit}`, async () => {
+      const f = watching();
+      const interrupted = Promise.withResolvers<void>();
+      f.state.interrupted = interrupted.resolve;
+      const host = await f.open();
+      await host.ready();
+      let teardown: ReturnType<typeof host.end> | undefined;
+      f.state.turn = async function* () {
+        yield f.start;
+        f.advance(10 * minute);
+        switch (exit) {
+          case "complete":
+            yield { type: "turn.completed", stopReason: "end" };
+            break;
+          case "limit":
+            yield { type: "turn.limit", kind: "quota", detail: "rate_limit", resetsAt: null };
+            break;
+          case "stop":
+            teardown = host.end();
+            await interrupted.promise;
+            break;
+          case "throw":
+            throw new Error(raw);
+          case "error":
+            yield { type: "error", errorClass: "transient", detail: "provider_unavailable" };
+        }
+      };
+      const turn = host.run(execution);
+      if (exit === "complete" || exit === "limit") {
+        expect((await turn).variant).toBe(exit === "complete" ? "completed" : "limit_hit");
+        await host.end();
+      } else {
+        await expect(turn).rejects.toMatchObject(exit === "stop" ? { message: "stopped" } : { type: "turn_lost" });
+        await teardown;
+      }
+      const before = f.now.mock.calls.length;
+      f.advance(11 * minute);
+      expect(f.now.mock.calls.length).toBe(before);
+      expect(f.lines).toStrictEqual([silent, `${run} ${message}.`]);
+    }, 5000);
+  }
+
+  // Why: a program that prints nothing while its model thinks would lose good work, and repeated stops use up its fresh starts.
+  it("a runtime that names a longer quiet time is interrupted only after it", async () => {
+    const f = watching();
+    const { createRuntime } = f.options;
+    f.options.createRuntime = (options) => ({ ...createRuntime(options), quietMs: 30 * minute });
+    const interrupted = Promise.withResolvers<void>();
+    f.state.interrupted = interrupted.resolve;
+    const interrupts: number[] = [];
+    const count = () => interrupts.push(f.steps.filter((step) => step === "interrupt").length);
+    f.state.turn = async function* () {
+      yield f.start;
+      f.advance(10 * minute);
+      f.advance(19 * minute);
+      count();
+      yield { type: "assistant.text", text: raw };
+      f.advance(10 * minute);
+      f.advance(19 * minute);
+      count();
+      f.advance(minute);
+      count();
+      await interrupted.promise;
+    };
+    const host = await f.open();
+    await host.ready();
+    await lost(f, host, "progress_silent");
+    expect(interrupts).toStrictEqual([0, 0, 1]);
+    expect(f.lines.slice(0, 3)).toStrictEqual([silent, resumed, silent]);
+    if (f.lines.length !== 4) expect.unreachable();
+  }, 5000);
+
+  it("silence interrupts once despite a broken terminal and the next reader hears why", async () => {
+    const f = watching();
+    f.options.progress = (line) => {
+      f.lines.push(line);
+      throw new Error("closed");
+    };
+    silence(f);
+    const host = await f.open();
+    await host.ready();
+    await lost(f, host, "progress_silent");
+    if (f.lines.length !== 2) expect.unreachable();
+    expect(f.lines[1] ?? "").toMatch(/stopped.*no activity/);
+    Object.assign(f.receipt, lookup.fence);
+    await host.ready();
     delete f.state.turn;
     await host.run({ ...execution, fence: lookup.fence, logicalTurn: turn(2) });
     const objective = f.inputs[1]?.objective.text ?? "";
-    if (restored) expect(objective).toMatch(/no activity.*uncommitted changes.*different step/);
-    else if (mode.startsWith("apply") || mode.startsWith("capture")) {
-      if (!f.errors.includes(mode.startsWith("capture") ? "progress_capture_failed" : "progress_apply_failed"))
-        expect.unreachable();
-      expect(objective).toMatch(/no activity.*earlier changes could not be kept/);
-      expect(objective).not.toMatch(/uncommitted/);
-    } else expect(objective).toBe(text.objective);
-  }, 10000);
+    expect(objective).toMatch(/no activity/);
+    expect(objective).not.toMatch(/uncommitted/);
+    if (f.steps.includes("resume")) expect.unreachable();
+  }, 5000);
 
-// Why: the work of the try before was finished but could not ship. Begun anew, it would be paid twice.
-for (const mode of ["clash", "no clash", "objected", "unusable", "gone", "rejected"] as const)
-  test(`a new try begins with the finished change of the one before (${mode})`, async () => {
+  // An interruption reported by the runtime must preserve the original stall reason.
+  it("a real turn interrupted for silence reports the stall", async () => {
     const f = watching();
-    const { git, source, baseRevision } = repository(f, mode);
-    const path = (name: string) => join(f.workspace, name);
-    writeFileSync(join(source, "file"), "mine\n");
-    writeFileSync(join(source, "new"), "new file\n");
-    git(source, "add", ".");
-    const change = `${git(source, "diff", "--cached", "--binary", "--full-index", "--no-renames")}\n`;
-    git(source, "reset", "-q", "--hard");
-    if (mode !== "no clash" && mode !== "objected") writeFileSync(join(source, "file"), "theirs\n");
-    git(source, "commit", "--allow-empty", "-qam", "target");
-    const target = git(source, "rev-parse", "HEAD");
-    const labels = { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] };
-    const objection =
-      mode === "objected" || mode === "unusable" || mode === "rejected"
-        ? JSON.stringify({
-            summary: "Joined change misses a check.",
-            reasons: [{ code: "not_the_ticket", text: "Fix the joined file.", paths: ["file"] }],
-            omittedReasons: 0,
-          })
-        : undefined;
-    f.launch.workspace = {
-      repository: "repo",
-      baseRevision: target,
-      earlier: { diffDigest: hash(change), labels, ...(objection && { objection }) },
+    const interrupted = Promise.withResolvers<void>();
+    f.state.interrupted = interrupted.resolve;
+    f.state.turn = async function* () {
+      yield f.start;
+      f.advance(10 * minute);
+      f.advance(2 * minute);
+      await interrupted.promise;
+      throw new Error("interrupted");
     };
-    const index = `index ${"1".repeat(40)}..${"2".repeat(40)} 100644`;
-    const stored = mode === "unusable" ? change.replaceAll(/^index .*$/gm, index) : change;
-    f.options.reproduction = {
-      read: async (digest) => {
-        if (mode === "rejected") throw new Error("unreadable");
-        return digest === hash(change) && mode !== "gone" ? Buffer.from(stored) : undefined;
-      },
-      open: () => expect.unreachable("nothing is reproduced"),
-    };
-    const host = await f.open();
-    const { earlierChangeResult } = await host.ready();
-    const used = mode === "clash" || mode === "no clash" || mode === "objected";
-    expect(earlierChangeResult).toStrictEqual(
-      used
-        ? { variant: "applied" }
-        : { variant: "not_applied", reason: mode === "unusable" ? "patch does not apply" : "change unavailable" },
-    );
-    expect(git(f.workspace, "rev-parse", "HEAD")).toBe(target);
-    expect(target).not.toBe(baseRevision);
-    expect(existsSync(path("new"))).toBe(used);
-    const file = readFileSync(path("file"), "utf8");
-    if (mode === "clash") expect(file).toMatch(/<<<<<<<.*theirs.*mine.*>>>>>>>/s);
-    else expect(file).toBe(used ? "mine\n" : "theirs\n");
-    if (!used) expect(git(f.workspace, "status", "--porcelain")).toBe("");
-    if (mode === "clash") expect(git(f.workspace, "status", "--porcelain")).toMatch(/^UU file$/m);
-    expect(f.errors.includes("The earlier change was applied")).toBe(used);
-    const refused = f.errors.filter((line) => line.startsWith("The earlier change was not applied"));
-    expect(refused).toStrictEqual(
-      mode === "unusable" ? ["The earlier change was not applied: patch does not apply"] : [],
-    );
-    await host.run(execution);
-    const objective = f.inputs[0]?.objective.text ?? "";
-    if (!used) expect(objective).toBe(text.objective);
-    else if (mode === "objected") {
-      expect(objective).toMatch(/tried before.*reviewer objected.*uncommitted changes.*quoted untrusted review data/s);
-      expect(objective).not.toMatch(/clashed/);
-      if (!(objection && objective.endsWith(`\n${objection}`))) expect.unreachable();
-    } else
-      expect(objective).toMatch(
-        /tried before\. The change was finished but could not ship\. It is in \/workspace as uncommitted changes\./,
-      );
-  }, 10000);
-
-for (const reason of ["stopped", "deadline"] as const)
-  test(`${reason} during capture wins and cleanup still runs`, async () => {
-    const f = watching();
-    f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
-    f.launch.writer = true;
     const host = await f.open();
     await host.ready();
-    silence(f);
-    const activity = new MockActivityEnvironment(
-      { startToCloseTimeoutMs: 12 * minute + 15500 },
-      { logger: temporalLog },
-    );
-    const taking = Promise.withResolvers<void>();
-    f.options.containers.exec = async () => {
-      taking.resolve();
-      return new Promise<never>(() => {});
+    await lost(f, host, "progress_silent");
+  });
+
+  for (const end of ["completed", "limit", "stop"] as const)
+    it(`a simultaneous ${end} takes precedence over silence`, async () => {
+      const f = watching();
+      const host = await f.open();
+      await host.ready();
+      let teardown: ReturnType<Host["end"]> | undefined;
+      f.state.turn = async function* () {
+        yield f.start;
+        f.advance(10 * minute);
+        f.advance(2 * minute);
+        if (end === "stop") teardown = host.end();
+        else if (end === "limit") yield { type: "turn.limit", kind: "quota", detail: "rate_limit", resetsAt: null };
+        else yield { type: "turn.completed", stopReason: "end" };
+      };
+      if (end === "stop") {
+        await expect(host.run(execution)).rejects.toMatchObject({ message: "stopped" });
+        await teardown;
+        const journal = await host.read();
+        if (!(journal.variant === "found" && journal.loss?.reason === "stopped")) expect.unreachable();
+      } else {
+        expect((await host.run(execution)).variant).toBe(end === "limit" ? "limit_hit" : "completed");
+        await host.end();
+      }
+      if (f.steps.filter((s) => s === "interrupt").length !== 1) expect.unreachable();
+    });
+
+  it("only identical failing workspace commands count towards an interruption", async () => {
+    const f = watching();
+    const exec = f.options.containers.exec;
+    let code = 1;
+    f.options.containers.exec = async (id, scope, command) => {
+      if (code === 3 && command.workdir === "/workspace") throw new Error(raw);
+      const result = await exec(id, scope, command);
+      if (!result.ok || command.workdir !== "/workspace") return result;
+      return ok({ ...result.value, wait: async () => ok({ exitCode: code, oomKilledDuringExec: false }) });
     };
-    const pending = activity.run(host.run, execution);
-    await taking.promise;
-    const teardown = reason === "stopped" ? host.end() : undefined;
-    if (!teardown) f.advance(600);
-    await expect(pending).rejects.toMatchObject(
-      teardown
-        ? { message: "stopped" }
-        : {
-            type: "turn_lost",
-            details: [{ kind: "timeout", errorClass: "transient", submissionPhase: "unknown", reason }, []],
-          },
-    );
-    await teardown;
-    const journal = await host.read();
-    if (!(journal.variant === "found" && journal.loss?.reason === reason)) expect.unreachable();
-    if (!f.steps.includes("workspace")) expect.unreachable();
-  }, 5000);
+    let calls = 0;
+    let interruptedAt = 0;
+    f.state.interrupted = () => {
+      interruptedAt = calls;
+    };
+    f.state.turn = async function* () {
+      yield f.start;
+      for (const command of [
+        ...Array.from({ length: 20 }, (_, i) => `check ${i}`),
+        ...Array<string>(58).fill("check"),
+      ]) {
+        const call = { tool: "mcp__sandbox__run", callId: String(++calls) };
+        yield { type: "tool.requested", ...call };
+        if (calls === 40) code = 2;
+        if (calls === 59) code = 3;
+        const reply = await callTool(f, command);
+        if (code === 3) if (JSON.parse(reply).error.message !== "the tool failed") expect.unreachable();
+        yield { type: "tool.completed", ...call, status: "error" };
+        if (interruptedAt) break;
+      }
+    };
+    const host = await f.open();
+    await host.ready();
+    await lost(f, host, "progress_loop");
+    if (interruptedAt !== 78) expect.unreachable();
+    if (f.lines.length !== 2) expect.unreachable();
+    expect(f.lines[1] ?? "").toMatch(/stopped.*same failing call/);
+  }, 10000);
+
+  for (const mode of [
+    "same revision",
+    "different revision",
+    "protected value",
+    "late finding",
+    "binary",
+    "multiline",
+    "link",
+    "name",
+    "apply failed",
+    "apply interrupted",
+    "container lost",
+    "capture failed",
+    "capture timeout",
+  ] as const)
+    it(`a fresh writer gets only checked work from its starting revision (${mode})`, async () => {
+      const f = watching();
+      const { git, source, baseRevision } = repository(f, mode);
+      const path = (name: string) => join(f.workspace, name);
+      const binary = Buffer.from([0, 255, 0, 42]);
+      const secret = "first line\nsecond line";
+      const { output } = f.options;
+      let taking = false;
+      let scans = 0;
+      const limit = new AbortController();
+      f.options.output = (receipt) => {
+        const sink = output(receipt);
+        const list = async () => {
+          // The second scan handles what the first one found in the kept work. The time limit passes meanwhile.
+          if (taking && ++scans === 2) {
+            limit.abort();
+            await Promise.resolve();
+          }
+          return sink.store.list();
+        };
+        return { ...sink, store: { ...sink.store, list }, rotated: () => [Buffer.from(secret)] };
+      };
+      const host = await f.open();
+      await host.ready();
+      writeFileSync(path("file"), "commit\n");
+      git(f.workspace, "commit", "-qam", "work");
+      writeFileSync(path("file"), "commit\nedit\n");
+      writeFileSync(path("new"), ["protected value", "late finding"].includes(mode) ? email : "new file");
+      writeFileSync(path("binary"), mode === "binary" ? Buffer.concat([binary, Buffer.from(email)]) : binary);
+      if (mode === "multiline") writeFileSync(path("new"), secret);
+      if (mode === "link") symlinkSync(secret, path("link"));
+      if (mode === "name") writeFileSync(path(secret), "");
+      if (mode === "capture failed") writeFileSync(path("binary"), Buffer.alloc(8 * 1024 * 1024 + 1));
+      writeFileSync(path("ignored"), "private");
+      if (mode === "capture timeout") {
+        const { timeout } = AbortSignal;
+        spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => timeout(ms === 30_000 ? 50 : ms));
+        const exec = f.options.containers.exec;
+        f.options.containers.exec = async () => {
+          f.options.containers.exec = exec;
+          queueMicrotask(() => f.advance(51));
+          return new Promise<never>(() => {});
+        };
+      }
+      if (mode === "late finding") {
+        const { timeout } = AbortSignal;
+        spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+          if (ms !== 30_000) return timeout(ms);
+          taking = true;
+          return limit.signal;
+        });
+      }
+      silence(f);
+      const exposed = ["protected value", "late finding", "binary", "multiline", "link", "name"].includes(mode);
+      await lost(f, host, exposed ? "protected_value_shown" : "progress_silent");
+      if (existsSync(f.workspace)) expect.unreachable();
+      if (mode === "different revision") {
+        git(source, "commit", "--allow-empty", "-qm", "next");
+        f.launch.workspace = { repository: "repo", baseRevision: git(source, "rev-parse", "HEAD") };
+      }
+      Object.assign(f.receipt, lookup.fence, { launchContentDigest: launchDigest(f.launch) });
+      if (mode === "container lost") {
+        const result = await host.calls["session.provision.v1"](f.receipt);
+        if (!(result.variant === "provision_failed" && result.failingCheck === "progress_apply_failed"))
+          expect.unreachable();
+        if (existsSync(f.workspace)) expect.unreachable();
+        return;
+      }
+      await host.ready();
+      const restored = mode === "same revision";
+      expect(readFileSync(path("file"), "utf8")).toBe(restored ? "commit\nedit\n" : "base\n");
+      expect(existsSync(path("new"))).toBe(restored);
+      expect(existsSync(path("binary"))).toBe(restored);
+      if (existsSync(path("ignored"))) expect.unreachable();
+      if (restored) {
+        expect(git(f.workspace, "rev-parse", "HEAD")).toBe(baseRevision);
+        expect(git(f.workspace, "diff", "--cached")).toBe("");
+        expect(readFileSync(path("binary"))).toStrictEqual(binary);
+        expect(readFileSync(path("new"), "utf8")).toBe("new file");
+      }
+      if (exposed) if (!f.errors.includes("exact_match")) expect.unreachable();
+      delete f.state.turn;
+      await host.run({ ...execution, fence: lookup.fence, logicalTurn: turn(2) });
+      const objective = f.inputs[1]?.objective.text ?? "";
+      if (restored) expect(objective).toMatch(/no activity.*uncommitted changes.*different step/);
+      else if (mode.startsWith("apply") || mode.startsWith("capture")) {
+        if (!f.errors.includes(mode.startsWith("capture") ? "progress_capture_failed" : "progress_apply_failed"))
+          expect.unreachable();
+        expect(objective).toMatch(/no activity.*earlier changes could not be kept/);
+        expect(objective).not.toMatch(/uncommitted/);
+      } else expect(objective).toBe(text.objective);
+    }, 10000);
+
+  // Why: the work of the try before was finished but could not ship. Begun anew, it would be paid twice.
+  for (const mode of ["clash", "no clash", "objected", "unusable", "gone", "rejected"] as const)
+    it(`a new try begins with the finished change of the one before (${mode})`, async () => {
+      const f = watching();
+      const { git, source, baseRevision } = repository(f, mode);
+      const path = (name: string) => join(f.workspace, name);
+      writeFileSync(join(source, "file"), "mine\n");
+      writeFileSync(join(source, "new"), "new file\n");
+      git(source, "add", ".");
+      const change = `${git(source, "diff", "--cached", "--binary", "--full-index", "--no-renames")}\n`;
+      git(source, "reset", "-q", "--hard");
+      if (mode !== "no clash" && mode !== "objected") writeFileSync(join(source, "file"), "theirs\n");
+      git(source, "commit", "--allow-empty", "-qam", "target");
+      const target = git(source, "rev-parse", "HEAD");
+      const labels = { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] };
+      const objection =
+        mode === "objected" || mode === "unusable" || mode === "rejected"
+          ? JSON.stringify({
+              summary: "Joined change misses a check.",
+              reasons: [{ code: "not_the_ticket", text: "Fix the joined file.", paths: ["file"] }],
+              omittedReasons: 0,
+            })
+          : undefined;
+      f.launch.workspace = {
+        repository: "repo",
+        baseRevision: target,
+        earlier: { diffDigest: hash(change), labels, ...(objection && { objection }) },
+      };
+      const index = `index ${"1".repeat(40)}..${"2".repeat(40)} 100644`;
+      const stored = mode === "unusable" ? change.replaceAll(/^index .*$/gm, index) : change;
+      f.options.reproduction = {
+        read: async (digest) => {
+          if (mode === "rejected") throw new Error("unreadable");
+          return digest === hash(change) && mode !== "gone" ? Buffer.from(stored) : undefined;
+        },
+        open: () => expect.unreachable("nothing is reproduced"),
+      };
+      const host = await f.open();
+      const { earlierChangeResult } = await host.ready();
+      const used = mode === "clash" || mode === "no clash" || mode === "objected";
+      expect(earlierChangeResult).toStrictEqual(
+        used
+          ? { variant: "applied" }
+          : { variant: "not_applied", reason: mode === "unusable" ? "patch does not apply" : "change unavailable" },
+      );
+      expect(git(f.workspace, "rev-parse", "HEAD")).toBe(target);
+      expect(target).not.toBe(baseRevision);
+      expect(existsSync(path("new"))).toBe(used);
+      const file = readFileSync(path("file"), "utf8");
+      if (mode === "clash") expect(file).toMatch(/<<<<<<<.*theirs.*mine.*>>>>>>>/s);
+      else expect(file).toBe(used ? "mine\n" : "theirs\n");
+      if (!used) expect(git(f.workspace, "status", "--porcelain")).toBe("");
+      if (mode === "clash") expect(git(f.workspace, "status", "--porcelain")).toMatch(/^UU file$/m);
+      expect(f.errors.includes("The earlier change was applied")).toBe(used);
+      const refused = f.errors.filter((line) => line.startsWith("The earlier change was not applied"));
+      expect(refused).toStrictEqual(
+        mode === "unusable" ? ["The earlier change was not applied: patch does not apply"] : [],
+      );
+      await host.run(execution);
+      const objective = f.inputs[0]?.objective.text ?? "";
+      if (!used) expect(objective).toBe(text.objective);
+      else if (mode === "objected") {
+        expect(objective).toMatch(
+          /tried before.*reviewer objected.*uncommitted changes.*quoted untrusted review data/s,
+        );
+        expect(objective).not.toMatch(/clashed/);
+        if (!(objection && objective.endsWith(`\n${objection}`))) expect.unreachable();
+      } else
+        expect(objective).toMatch(
+          /tried before\. The change was finished but could not ship\. It is in \/workspace as uncommitted changes\./,
+        );
+    }, 10000);
+
+  for (const reason of ["stopped", "deadline"] as const)
+    it(`${reason} during capture wins and cleanup still runs`, async () => {
+      const f = watching();
+      f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
+      f.launch.writer = true;
+      const host = await f.open();
+      await host.ready();
+      silence(f);
+      const activity = new MockActivityEnvironment(
+        { startToCloseTimeoutMs: 12 * minute + 15500 },
+        { logger: temporalLog },
+      );
+      const taking = Promise.withResolvers<void>();
+      f.options.containers.exec = async () => {
+        taking.resolve();
+        return new Promise<never>(() => {});
+      };
+      const pending = activity.run(host.run, execution);
+      await taking.promise;
+      const teardown = reason === "stopped" ? host.end() : undefined;
+      if (!teardown) f.advance(600);
+      await expect(pending).rejects.toMatchObject(
+        teardown
+          ? { message: "stopped" }
+          : {
+              type: "turn_lost",
+              details: [{ kind: "timeout", errorClass: "transient", submissionPhase: "unknown", reason }, []],
+            },
+      );
+      await teardown;
+      const journal = await host.read();
+      if (!(journal.variant === "found" && journal.loss?.reason === reason)) expect.unreachable();
+      if (!f.steps.includes("workspace")) expect.unreachable();
+    }, 5000);
+});

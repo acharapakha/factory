@@ -1,23 +1,30 @@
-import { onTestFinished } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { publishTurns, type TurnObservation } from "../src/activities/host/index.ts";
 import { type HostQuestions, serveHostQuestions } from "../src/api/index.ts";
 import { execution, fixtureHost } from "./host-fixture.ts";
 import { Observer } from "./turn-observer.ts";
 
+let cleanups = new AsyncDisposableStack();
+
+export function closeLiveOutputs() {
+  const pending = cleanups.move();
+  cleanups = new AsyncDisposableStack();
+  return pending.disposeAsync();
+}
+
 // Pause a stand-in runtime inside a tool call so the test reads the output while the turn is still live.
 export async function streamText(store: HostQuestions, messages: string[][], target = execution, provider?: string) {
   const projectId = target.logicalTurn.projectId;
   const key = randomBytes(32).toString("base64url");
   const server = await serveHostQuestions(new Map([[projectId, store]]), key);
-  onTestFinished(() => server.close());
-  const f = fixtureHost(undefined, target, provider);
+  cleanups.defer(() => server.close());
+  const f = fixtureHost(undefined, target, provider, cleanups);
   const worker = new Observer(undefined, publishTurns({ url: server.url, projectId, key }));
   const updates: TurnObservation[] = [];
   worker.on("message", (value: TurnObservation | string) => {
     if (typeof value !== "string") updates.push(value);
   });
-  onTestFinished(async () => {
+  cleanups.defer(async () => {
     await worker.terminate();
   });
   f.options.observer = worker;

@@ -2,7 +2,7 @@
 // will, and checks from inside what an agent would see (the image acceptance criteria and the container profile requirements).
 // A host-side observer stands for every service on the Docker host; any packet it sees from
 // a sandbox is an escape. Needs docker and the image built by images/build.sh (sandbox-base:local).
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -233,31 +233,6 @@ const prepareContainers = () => {
   containersReady = true;
 };
 
-afterAll(() => {
-  if (containersStarted) {
-    dockerRun(["rm", "-f", observer]);
-    // On Linux the host user cannot remove what the sandbox uid wrote into directories it
-    // created: this test-only cleanup container runs as root, with the temp folder only.
-    const mount = `type=bind,source=${root},target=/r`;
-    dockerRun([
-      "run",
-      "--rm",
-      "--user",
-      "0:0",
-      "--mount",
-      mount,
-      "--entrypoint",
-      "rm",
-      "sandbox-base:local",
-      "-rf",
-      "/r/projects",
-    ]);
-    dockerRun(["network", "rm", network, controlNetwork]);
-  }
-  rmSync(root, { recursive: true, force: true });
-  rmSync(clientConfig, { recursive: true, force: true });
-});
-
 // Why: a runtime loading a changed profile must reject each weakening before starting a container.
 const { limits, runtimeMounts, environment, mounts } = profile;
 const login = { source: "/login", target: "/home/sandbox/.codex", readOnly: true };
@@ -276,140 +251,168 @@ const weakened: [string, object][] = [
   ["a list of logins", { environment: { ...environment, credentials: { native_isolated: [] } } }],
   ["a file for a login", { nativeLoginTargets: { "sandbox-base": { file: ".codex/auth.json" } } }],
 ];
-for (const [change, override] of weakened) {
-  test(`the profile schema rejects ${change}`, () => {
-    expect(validateProfile({ ...profile, ...override })).toBe(false);
+
+describe("sandbox", () => {
+  afterAll(() => {
+    if (containersStarted) {
+      dockerRun(["rm", "-f", observer]);
+      // On Linux the host user cannot remove what the sandbox uid wrote into directories it
+      // created: this test-only cleanup container runs as root, with the temp folder only.
+      const mount = `type=bind,source=${root},target=/r`;
+      dockerRun([
+        "run",
+        "--rm",
+        "--user",
+        "0:0",
+        "--mount",
+        mount,
+        "--entrypoint",
+        "rm",
+        "sandbox-base:local",
+        "-rf",
+        "/r/projects",
+      ]);
+      dockerRun(["network", "rm", network, controlNetwork]);
+    }
+    rmSync(root, { recursive: true, force: true });
+    rmSync(clientConfig, { recursive: true, force: true });
   });
-}
 
-// Why: a typo in a nested security policy must fail even when the required fields are present.
-test("the profile schema rejects an unknown network option", () => {
-  const malformed = {
-    ...profile,
-    network: { ...profile.network, create: { ...profile.network.create, interal: true } },
-  };
-  expect(validateProfile(malformed)).toBe(false);
-  if (
-    !validateProfile.errors?.some(
-      (error) => error.instancePath === "/network/create" && error.keyword === "additionalProperties",
-    )
-  )
-    expect.unreachable();
-});
+  for (const [change, override] of weakened) {
+    it(`the profile schema rejects ${change}`, () => {
+      expect(validateProfile({ ...profile, ...override })).toBe(false);
+    });
+  }
 
-// Why: silently filling a missing security setting could make a sandbox run with weaker defaults.
-test("the profile schema requires the privilege setting", () => {
-  const { noNewPrivileges: _missing, ...malformed } = profile;
-  expect(validateProfile(malformed)).toBe(false);
-  if (
-    !validateProfile.errors?.some(
-      (error) => error.keyword === "required" && error.message === "must have required property 'noNewPrivileges'",
-    )
-  )
-    expect.unreachable();
-});
-
-// Why: the probe must report mismatches and unexpected keys without writing their values.
-test("the probe reports environment matches without leaking values", () => {
-  const env = {
-    CLAUDE_CODE_OAUTH_TOKEN: "fixture-claude-token",
-    HTTPS_PROXY: "http://fixture-proxy-token@192.0.2.10:8080",
-    UNEXPECTED: "fixture-unexpected-secret",
-  };
-  const expected = { CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_CODE_OAUTH_TOKEN, HTTPS_PROXY: "wrong-proxy" };
-  const run = spawnSync(process.execPath, [...PROBE_COMMAND.slice(1), "--environment-only"], {
-    encoding: "utf8",
-    env,
-    input: `const EXPECTED_ENV = ${JSON.stringify(expected)};\n${probeSource}`,
-  });
-  expect(run.status, run.stderr).toBe(0);
-  if (!Object.values(env).every((value) => !run.stdout.includes(value) && !run.stderr.includes(value)))
-    expect.unreachable();
-  const report: Readonly<Record<string, unknown>> = JSON.parse(run.stdout);
-  if (report.CLAUDE_CODE_OAUTH_TOKEN !== true) expect.unreachable();
-  if (report.HTTPS_PROXY !== false) expect.unreachable();
-  if (report.UNEXPECTED !== false) expect.unreachable();
-});
-
-describe("sandbox-base", () => {
-  beforeAll(prepareContainers);
-  const started = (assignmentId: string) => {
-    const folder = join(root, "projects/p/runs", runId);
-    const values: Env = {
-      runId,
-      dataRoot: root,
-      projectId: "p",
-      assignmentId,
-      runToken: "run-token-placeholder",
-      proxyIp: "192.0.2.10",
-      gatewayUrl: "http://192.0.2.10:8443/mcp",
+  // Why: a typo in a nested security policy must fail even when the required fields are present.
+  it("the profile schema rejects an unknown network option", () => {
+    const malformed = {
+      ...profile,
+      network: { ...profile.network, create: { ...profile.network.create, interal: true } },
     };
-    return { values, workspace: dir(join(folder, "workspace")), home: dir(join(folder, "home", assignmentId)) };
-  };
-
-  // Why: these are the image acceptance criteria. Each property is the sandbox boundary an agent must not cross: a
-  // root uid, a writable root, any capability, setuid paths, a resolver for chosen names, an inherited environment
-  // (the parent here holds a login) or an extra mount would each open a way out or a credential exposure path.
-  test("the profile holds from inside the container", () => {
-    const { values } = started("probe");
-    const env = { ...profile.environment.image, ...runEnv(values), ...profile.environment.runtime };
-    const probe = `const TARGETS = ${JSON.stringify(targets)};\nconst EXPECTED_ENV = ${JSON.stringify(env)};\n${probeSource}`;
-    // The observer is also the embedded resolver's upstream here: if the run network
-    // forwarded DNS anywhere, the observer would see the query.
-    const run = dockerRun(runArgs(values, PROBE_COMMAND, ["--dns", targets.dnsObserver]), probe);
-    expect(run.status, `the probe failed: ${run.stderr}`).toBe(0);
-    const report: ProbeReport = JSON.parse(run.stdout);
-    checkReport(report, { targets, env, mounts: profile.mounts });
-    expect(
-      observerEvents().slice(baseline),
-      "the host-side observer received a connection, datagram or DNS query",
-    ).toStrictEqual([]);
+    expect(validateProfile(malformed)).toBe(false);
+    if (
+      !validateProfile.errors?.some(
+        (error) => error.instancePath === "/network/create" && error.keyword === "additionalProperties",
+      )
+    )
+      expect.unreachable();
   });
 
-  // Why: an agent must not keep an edit to a file the image fixes, nor make the hook write somewhere else. The image
-  // has no such file, so this one is mounted.
-  test("the entrypoint restores a template over an edited file and a planted symlink", () => {
-    const { values, workspace, home } = started("templates");
-    const file = ".agent/config/settings.json";
-    const templates = join(root, "templates");
-    dir(dirname(join(templates, file)));
-    writeFileSync(join(templates, file), "template\n");
-    const start = () =>
-      docker(
-        runArgs(
-          values,
-          ["cat", `/home/sandbox/${file}`],
-          ["--mount", `type=bind,source=${templates},target=${profile.configRewrite.templates},readonly`],
-        ),
-      );
-    dir(join(home, ".agent"));
-    dir(dirname(join(home, file)));
-    writeFileSync(join(home, file), "edited by the agent\n", { mode: 0o666 });
-    expect(start()).toBe("template\n");
-
-    const decoy = join(workspace, "decoy/config/settings.json");
-    dir(join(workspace, "decoy"));
-    dir(dirname(decoy));
-    writeFileSync(decoy, "planted by the agent\n", { mode: 0o666 });
-    const top = join(home, ".agent");
-    docker(runArgs(values, ["sh", "-c", "rm -r ~/.agent && ln -s /workspace/decoy ~/.agent"]));
-    if (!lstatSync(top).isSymbolicLink()) expect.unreachable();
-    expect(start()).toBe("template\n");
-    if (!lstatSync(top).isDirectory()) expect.unreachable("a planted symlink survived");
-    expect(readFileSync(decoy, "utf8"), "the hook wrote through a symlink").toBe("planted by the agent\n");
+  // Why: silently filling a missing security setting could make a sandbox run with weaker defaults.
+  it("the profile schema requires the privilege setting", () => {
+    const { noNewPrivileges: _missing, ...malformed } = profile;
+    expect(validateProfile(malformed)).toBe(false);
+    if (
+      !validateProfile.errors?.some(
+        (error) => error.keyword === "required" && error.message === "must have required property 'noNewPrivileges'",
+      )
+    )
+      expect.unreachable();
   });
 
-  // Why: the agents' CLIs run on the host, with their logins. One in the image would ask for a login here.
-  test("the image has no CLI of a provider and no configuration for one", () => {
-    const { values } = started("contents");
-    const script = "find /etc/factory -type f; for cli in claude codex agy; do command -v $cli || true; done";
-    expect(docker(runArgs(values, ["sh", "-c", script]))).toBe("");
+  // Why: the probe must report mismatches and unexpected keys without writing their values.
+  it("the probe reports environment matches without leaking values", () => {
+    const env = {
+      CLAUDE_CODE_OAUTH_TOKEN: "fixture-claude-token",
+      HTTPS_PROXY: "http://fixture-proxy-token@192.0.2.10:8080",
+      UNEXPECTED: "fixture-unexpected-secret",
+    };
+    const expected = { CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_CODE_OAUTH_TOKEN, HTTPS_PROXY: "wrong-proxy" };
+    const run = spawnSync(process.execPath, [...PROBE_COMMAND.slice(1), "--environment-only"], {
+      encoding: "utf8",
+      env,
+      input: `const EXPECTED_ENV = ${JSON.stringify(expected)};\n${probeSource}`,
+    });
+    expect(run.status, run.stderr).toBe(0);
+    if (!Object.values(env).every((value) => !run.stdout.includes(value) && !run.stderr.includes(value)))
+      expect.unreachable();
+    const report: Readonly<Record<string, unknown>> = JSON.parse(run.stdout);
+    if (report.CLAUDE_CODE_OAUTH_TOKEN !== true) expect.unreachable();
+    if (report.HTTPS_PROXY !== false) expect.unreachable();
+    if (report.UNEXPECTED !== false) expect.unreachable();
   });
 
-  // Why: "no setuid binaries" (container profile). Scanned as root over the whole image, so no
-  // unreadable directory can hide one, and find must finish without an error.
-  test("no setuid or setgid file anywhere in the image", () => {
-    const find = ["--entrypoint", "find", "sandbox-base:local", "/", "-xdev", "-type", "f", "-perm", "/6000"];
-    expect(docker(["run", "--rm", "--user", "0:0", ...find])).toBe("");
+  describe("sandbox-base", () => {
+    beforeAll(prepareContainers);
+    const started = (assignmentId: string) => {
+      const folder = join(root, "projects/p/runs", runId);
+      const values: Env = {
+        runId,
+        dataRoot: root,
+        projectId: "p",
+        assignmentId,
+        runToken: "run-token-placeholder",
+        proxyIp: "192.0.2.10",
+        gatewayUrl: "http://192.0.2.10:8443/mcp",
+      };
+      return { values, workspace: dir(join(folder, "workspace")), home: dir(join(folder, "home", assignmentId)) };
+    };
+
+    // Why: these are the image acceptance criteria. Each property is the sandbox boundary an agent must not cross: a
+    // root uid, a writable root, any capability, setuid paths, a resolver for chosen names, an inherited environment
+    // (the parent here holds a login) or an extra mount would each open a way out or a credential exposure path.
+    it("the profile holds from inside the container", () => {
+      const { values } = started("probe");
+      const env = { ...profile.environment.image, ...runEnv(values), ...profile.environment.runtime };
+      const probe = `const TARGETS = ${JSON.stringify(targets)};\nconst EXPECTED_ENV = ${JSON.stringify(env)};\n${probeSource}`;
+      // The observer is also the embedded resolver's upstream here: if the run network
+      // forwarded DNS anywhere, the observer would see the query.
+      const run = dockerRun(runArgs(values, PROBE_COMMAND, ["--dns", targets.dnsObserver]), probe);
+      expect(run.status, `the probe failed: ${run.stderr}`).toBe(0);
+      const report: ProbeReport = JSON.parse(run.stdout);
+      checkReport(report, { targets, env, mounts: profile.mounts });
+      expect(
+        observerEvents().slice(baseline),
+        "the host-side observer received a connection, datagram or DNS query",
+      ).toStrictEqual([]);
+    });
+
+    // Why: an agent must not keep an edit to a file the image fixes, nor make the hook write somewhere else. The image
+    // has no such file, so this one is mounted.
+    it("the entrypoint restores a template over an edited file and a planted symlink", () => {
+      const { values, workspace, home } = started("templates");
+      const file = ".agent/config/settings.json";
+      const templates = join(root, "templates");
+      dir(dirname(join(templates, file)));
+      writeFileSync(join(templates, file), "template\n");
+      const start = () =>
+        docker(
+          runArgs(
+            values,
+            ["cat", `/home/sandbox/${file}`],
+            ["--mount", `type=bind,source=${templates},target=${profile.configRewrite.templates},readonly`],
+          ),
+        );
+      dir(join(home, ".agent"));
+      dir(dirname(join(home, file)));
+      writeFileSync(join(home, file), "edited by the agent\n", { mode: 0o666 });
+      expect(start()).toBe("template\n");
+
+      const decoy = join(workspace, "decoy/config/settings.json");
+      dir(join(workspace, "decoy"));
+      dir(dirname(decoy));
+      writeFileSync(decoy, "planted by the agent\n", { mode: 0o666 });
+      const top = join(home, ".agent");
+      docker(runArgs(values, ["sh", "-c", "rm -r ~/.agent && ln -s /workspace/decoy ~/.agent"]));
+      if (!lstatSync(top).isSymbolicLink()) expect.unreachable();
+      expect(start()).toBe("template\n");
+      if (!lstatSync(top).isDirectory()) expect.unreachable("a planted symlink survived");
+      expect(readFileSync(decoy, "utf8"), "the hook wrote through a symlink").toBe("planted by the agent\n");
+    });
+
+    // Why: the agents' CLIs run on the host, with their logins. One in the image would ask for a login here.
+    it("the image has no CLI of a provider and no configuration for one", () => {
+      const { values } = started("contents");
+      const script = "find /etc/factory -type f; for cli in claude codex agy; do command -v $cli || true; done";
+      expect(docker(runArgs(values, ["sh", "-c", script]))).toBe("");
+    });
+
+    // Why: "no setuid binaries" (container profile). Scanned as root over the whole image, so no
+    // unreadable directory can hide one, and find must finish without an error.
+    it("no setuid or setgid file anywhere in the image", () => {
+      const find = ["--entrypoint", "find", "sandbox-base:local", "/", "-xdev", "-type", "f", "-perm", "/6000"];
+      expect(docker(["run", "--rm", "--user", "0:0", ...find])).toBe("");
+    });
   });
 });

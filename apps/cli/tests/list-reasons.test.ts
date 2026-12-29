@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
-import { cli, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
+import { cli, closeCliFixtures, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
@@ -45,46 +45,50 @@ async function listOf(rows: readonly Ended[]) {
   return { page, run };
 }
 
-// Why: tickets may start by themselves, so the list is where the owner sees what went wrong.
-test("list says why a ticket failed", async () => {
-  const { run } = await listOf([["item-1", "failed", "ci_failed"]]);
-  expect(await run()).toStrictEqual({
-    status: 0,
-    stdout: `Ended:
+describe("list reasons", () => {
+  afterEach(closeCliFixtures);
+
+  // Why: tickets may start by themselves, so the list is where the owner sees what went wrong.
+  it("list says why a ticket failed", async () => {
+    const { run } = await listOf([["item-1", "failed", "ci_failed"]]);
+    expect(await run()).toStrictEqual({
+      status: 0,
+      stdout: `Ended:
   ITEM-1 "Title of item-1": Failed. Item: item-1
     Reason: CI failed. Nothing was merged. (ci_failed)
 `,
-    stderr: "",
+      stderr: "",
+    });
   });
-});
 
-// Why: An unfamiliar cancellation code can still help diagnose a failure.
-test("list shows a reason code of a cancelled ticket that it doesn't know", async () => {
-  const { run } = await listOf([["item-1", "cancelled", "new_reason"]]);
-  expect((await run()).stdout).toBe(`Ended:
+  // Why: An unfamiliar cancellation code can still help diagnose a failure.
+  it("list shows a reason code of a cancelled ticket that it doesn't know", async () => {
+    const { run } = await listOf([["item-1", "cancelled", "new_reason"]]);
+    expect((await run()).stdout).toBe(`Ended:
   ITEM-1 "Title of item-1": Cancelled. Item: item-1
     Reason: new_reason
 `);
-});
+  });
 
-// Why: A missing reason must not hide the rest of the list.
-test("list gives one line without a reason, and to a ticket that did not fail", async () => {
-  const { run } = await listOf([
-    ["item-failed", "failed"],
-    ["item-delivered", "delivered", "ci_failed"],
-    ["item-closed", "closed", "ci_failed"],
-  ]);
-  expect((await run()).stdout).toBe(`Ended:
+  // Why: A missing reason must not hide the rest of the list.
+  it("list gives one line without a reason, and to a ticket that did not fail", async () => {
+    const { run } = await listOf([
+      ["item-failed", "failed"],
+      ["item-delivered", "delivered", "ci_failed"],
+      ["item-closed", "closed", "ci_failed"],
+    ]);
+    expect((await run()).stdout).toBe(`Ended:
   ITEM-FAILED "Title of item-failed": Failed. Item: item-failed
   ITEM-DELIVERED "Title of item-delivered": Delivered. Item: item-delivered
   ITEM-CLOSED "Title of item-closed": Delivered. Item: item-closed
 `);
-});
+  });
 
-// Why: An item must never inherit another item's reason.
-test("list --json keeps each row's own reason", async () => {
-  const { page, run } = await listOf([["item-1", "failed", "ci_failed"]]);
-  const [item] = JSON.parse((await run("--json")).stdout).items;
-  expect(item.reason).toStrictEqual(page.items[0]?.reason);
-  expect(item.now).toBe("Failed. CI failed. Nothing was merged. (ci_failed)");
+  // Why: An item must never inherit another item's reason.
+  it("list --json keeps each row's own reason", async () => {
+    const { page, run } = await listOf([["item-1", "failed", "ci_failed"]]);
+    const [item] = JSON.parse((await run("--json")).stdout).items;
+    expect(item.reason).toStrictEqual(page.items[0]?.reason);
+    expect(item.now).toBe("Failed. CI failed. Nothing was merged. (ci_failed)");
+  });
 });

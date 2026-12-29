@@ -1,5 +1,5 @@
 // Dev-only. Every case opens a fresh binding to synthetic identity data and calls the port alone.
-import { describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { Writable } from "node:stream";
 import { inspect } from "node:util";
 import { credentialEncodings } from "../conformance/credential-encodings.ts";
@@ -50,7 +50,16 @@ export function clientAuthConformance<P extends OwnerChannel>(
   validatePrincipal: (value: unknown) => boolean,
 ): void {
   describe(`client-auth conformance: ${label}`, () => {
-    for (const { name, run } of clientAuthCases(open, samples, validatePrincipal)) test(name, run);
+    const { cases, captureOutput } = buildCases(open, samples, validatePrincipal);
+    let finishCapture: (() => void) | undefined;
+    beforeEach(() => {
+      finishCapture = captureOutput();
+    });
+    afterEach(() => {
+      finishCapture?.();
+      finishCapture = undefined;
+    });
+    for (const { name, run } of cases) it(name, run);
   });
 }
 export function clientAuthCases<P extends OwnerChannel>(
@@ -58,37 +67,53 @@ export function clientAuthCases<P extends OwnerChannel>(
   samples: Readonly<Record<Success, P>>,
   validatePrincipal: (value: unknown) => boolean,
 ) {
+  const { cases, captureOutput } = buildCases(open, samples, validatePrincipal);
+  return cases.map(({ name, run }) => ({
+    name,
+    async run() {
+      const finishCapture = captureOutput();
+      try {
+        await run();
+      } finally {
+        finishCapture();
+      }
+    },
+  }));
+}
+
+function buildCases<P extends OwnerChannel>(
+  open: (scenario: Scenario, fixture: Fixture) => ClientAuth<P> | Promise<ClientAuth<P>>,
+  samples: Readonly<Record<Success, P>>,
+  validatePrincipal: (value: unknown) => boolean,
+) {
   const cases: { name: string; run: () => Promise<void> }[] = [];
 
-  function test(name: string, body: () => Promise<void>): void {
-    cases.push({
-      name,
-      run: async () => {
-        const logged: string[] = [];
-        const log = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
-          logged.push(inspect(args));
-        });
-        const output = [process.stdout, process.stderr].map((stream) => {
-          const chunks: Buffer[] = [];
-          const capture = new Writable({
-            write(chunk: Buffer, _encoding, done) {
-              chunks.push(chunk);
-              done();
-            },
-          });
-          const spy = spyOn(stream, "write").mockImplementation(capture.write.bind(capture));
-          return { chunks, restore: () => spy.mockRestore() };
-        });
-        try {
-          await body();
-        } finally {
-          log.mockRestore();
-          for (const { restore } of output) restore();
-          assertNoToken(logged.join(""), "output");
-          for (const { chunks } of output) assertNoToken(Buffer.concat(chunks).toString(), "output");
-        }
-      },
+  function captureOutput(): () => void {
+    const logged: string[] = [];
+    const log = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      logged.push(inspect(args));
     });
+    const output = [process.stdout, process.stderr].map((stream) => {
+      const chunks: Buffer[] = [];
+      const capture = new Writable({
+        write(chunk: Buffer, _encoding, done) {
+          chunks.push(chunk);
+          done();
+        },
+      });
+      const spy = spyOn(stream, "write").mockImplementation(capture.write.bind(capture));
+      return { chunks, restore: () => spy.mockRestore() };
+    });
+    return () => {
+      log.mockRestore();
+      for (const { restore } of output) restore();
+      assertNoToken(logged.join(""), "output");
+      for (const { chunks } of output) assertNoToken(Buffer.concat(chunks).toString(), "output");
+    };
+  }
+
+  function add(name: string, run: () => Promise<void>): void {
+    cases.push({ name, run });
   }
 
   async function checked<T>(call: () => T | Promise<T>): Promise<T> {
@@ -134,13 +159,13 @@ export function clientAuthCases<P extends OwnerChannel>(
     ["runOrigin", "a run origin survives client mediation"],
   ];
   for (const [scenario, why] of successes) {
-    test(`authenticates ${scenario} (${why})`, async () => {
+    add(`authenticates ${scenario} (${why})`, async () => {
       assertSuccess(await authenticate(await bind(scenario)), scenario);
     });
   }
 
   // Why: a login ceases to authenticate at the expiry boundary.
-  test("one login expires at the boundary", async () => {
+  add("one login expires at the boundary", async () => {
     let now = EXPIRES_AT - 1;
     const auth = await bind("human", () => now);
     assertSuccess(await authenticate(auth), "human");
@@ -159,7 +184,7 @@ export function clientAuthCases<P extends OwnerChannel>(
       },
     ],
   ] as const) {
-    test(`client auth reports an unavailable clock on ${name}`, async () => {
+    add(`client auth reports an unavailable clock on ${name}`, async () => {
       expect(await authenticate(await bind("human", clock))).toStrictEqual({ ok: false, error: "unavailable" });
     });
   }
@@ -170,14 +195,14 @@ export function clientAuthCases<P extends OwnerChannel>(
     ["revoked", "a revoked login"],
     ["invalidRecord", "an invalid stored record"],
   ] as const) {
-    test(`refuses ${name}`, async () => {
+    add(`refuses ${name}`, async () => {
       expect(await authenticate(await bind(scenario))).toStrictEqual({ ok: false, error: "unauthenticated" });
     });
   }
 
   // Why: an unavailable store cannot establish identity or prove a login is invalid.
-  test("reports an unavailable identity store", async () => {
+  add("reports an unavailable identity store", async () => {
     expect(await authenticate(await bind("unavailable"))).toStrictEqual({ ok: false, error: "unavailable" });
   });
-  return cases;
+  return { cases, captureOutput };
 }

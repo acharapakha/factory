@@ -1,4 +1,4 @@
-import { expect, onTestFinished, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import {
   chmodSync,
   lstatSync,
@@ -17,6 +17,11 @@ import { join } from "node:path";
 import { type Answer, standInFor } from "@acharapakha/factory-testkit-processes";
 import { readBuild } from "../deploy/local/build.ts";
 import { stageRelease } from "./stage-release.ts";
+
+const testCleanups: (() => unknown)[] = [];
+function registerTestCleanup(cleanup: () => unknown): void {
+  testCleanups.push(cleanup);
+}
 
 interface Entry {
   mode: string;
@@ -45,7 +50,7 @@ function changed(before: ReadonlyMap<string, Entry>, after: ReadonlyMap<string, 
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "stage-release-"));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  registerTestCleanup(() => rmSync(root, { recursive: true, force: true }));
   const checkout = join(root, "checkout");
   const release = join(root, "release");
   mkdirSync(checkout);
@@ -97,73 +102,90 @@ function fixture() {
   return { checkout, release, commit, stage, save, unstaged, staged };
 }
 
-test("stages the commit and records the installed release", async () => {
-  const { checkout, release, commit } = fixture();
+describe("stage release", () => {
+  it("stages the commit and records the installed release", async () => {
+    const { checkout, release, commit } = fixture();
 
-  stageRelease(release, {
-    checkout,
-    install(folder) {
-      expect(folder).toBe(release);
-      expect(readdirSync(folder)).toStrictEqual(["tracked.txt"]);
-      expect(readFileSync(join(folder, "tracked.txt"), "utf8")).toBe("committed\n");
-      mkdirSync(join(folder, "node_modules"));
-      writeFileSync(join(folder, "node_modules", "installed"), "");
-    },
-  });
-
-  expect(readdirSync(release).sort()).toStrictEqual(["build.json", "node_modules", "tracked.txt"]);
-  expect(await readBuild(process.env, release)).toStrictEqual({ commit, build: commit.slice(0, 12) });
-});
-
-test("exports committed files verbatim despite archive and conversion attributes", () => {
-  const { checkout, release, stage, save } = fixture();
-  writeFileSync(join(checkout, ".gitattributes"), "tracked.txt export-subst eol=crlf\n.gitattributes export-ignore\n");
-  writeFileSync(join(checkout, "tracked.txt"), "$Format:%H$\n");
-  chmodSync(join(checkout, "tracked.txt"), 0o755);
-  symlinkSync("tracked.txt", join(checkout, "tracked-link"));
-  stage(".gitattributes", "tracked.txt", "tracked-link");
-  save();
-
-  stageRelease(release, { checkout, install: () => {} });
-
-  expect(readdirSync(release).sort()).toStrictEqual([".gitattributes", "build.json", "tracked-link", "tracked.txt"]);
-  expect(readFileSync(join(release, "tracked.txt"), "utf8")).toBe("$Format:%H$\n");
-  expect(statSync(join(release, "tracked.txt")).mode & 0o100).toBeTruthy();
-  expect(readlinkSync(join(release, "tracked-link"))).toBe("tracked.txt");
-});
-
-test("refuses a destination with content", () => {
-  const { checkout, release } = fixture();
-  const existing = join(release, ".keep");
-  writeFileSync(existing, "keep\n");
-  expect(() => stageRelease(release, { checkout, install: () => expect.unreachable("installed") })).toThrow(
-    /not empty/i,
-  );
-  expect(readdirSync(release)).toStrictEqual([".keep"]);
-  expect(readFileSync(existing, "utf8")).toBe("keep\n");
-});
-
-test("refuses both unstaged and staged changes", () => {
-  const { checkout, release, stage, staged, unstaged } = fixture();
-  const options = { checkout, install: () => expect.unreachable("installed") };
-  writeFileSync(join(checkout, "tracked.txt"), "changed\n");
-  expect(() => stageRelease(release, options)).toThrow(/uncommitted changes/i);
-  stage("tracked.txt");
-  expect(unstaged()).toEqual([]);
-  expect(staged()).toEqual(["tracked.txt"]);
-  expect(() => stageRelease(release, options)).toThrow(/uncommitted changes/i);
-  expect(readdirSync(release)).toStrictEqual([]);
-});
-
-test("leaves the release without a manifest when installation fails", () => {
-  const { checkout, release } = fixture();
-  expect(() =>
     stageRelease(release, {
       checkout,
-      install: () => {
-        throw new Error("Install failed");
+      install(folder) {
+        expect(folder).toBe(release);
+        expect(readdirSync(folder)).toStrictEqual(["tracked.txt"]);
+        expect(readFileSync(join(folder, "tracked.txt"), "utf8")).toBe("committed\n");
+        mkdirSync(join(folder, "node_modules"));
+        writeFileSync(join(folder, "node_modules", "installed"), "");
       },
-    }),
-  ).toThrow(/Install failed/);
-  expect(readdirSync(release)).toStrictEqual(["tracked.txt"]);
+    });
+
+    expect(readdirSync(release).sort()).toStrictEqual(["build.json", "node_modules", "tracked.txt"]);
+    expect(await readBuild(process.env, release)).toStrictEqual({ commit, build: commit.slice(0, 12) });
+  });
+
+  it("exports committed files verbatim despite archive and conversion attributes", () => {
+    const { checkout, release, stage, save } = fixture();
+    writeFileSync(
+      join(checkout, ".gitattributes"),
+      "tracked.txt export-subst eol=crlf\n.gitattributes export-ignore\n",
+    );
+    writeFileSync(join(checkout, "tracked.txt"), "$Format:%H$\n");
+    chmodSync(join(checkout, "tracked.txt"), 0o755);
+    symlinkSync("tracked.txt", join(checkout, "tracked-link"));
+    stage(".gitattributes", "tracked.txt", "tracked-link");
+    save();
+
+    stageRelease(release, { checkout, install: () => {} });
+
+    expect(readdirSync(release).sort()).toStrictEqual([".gitattributes", "build.json", "tracked-link", "tracked.txt"]);
+    expect(readFileSync(join(release, "tracked.txt"), "utf8")).toBe("$Format:%H$\n");
+    expect(statSync(join(release, "tracked.txt")).mode & 0o100).toBeTruthy();
+    expect(readlinkSync(join(release, "tracked-link"))).toBe("tracked.txt");
+  });
+
+  it("refuses a destination with content", () => {
+    const { checkout, release } = fixture();
+    const existing = join(release, ".keep");
+    writeFileSync(existing, "keep\n");
+    expect(() => stageRelease(release, { checkout, install: () => expect.unreachable("installed") })).toThrow(
+      /not empty/i,
+    );
+    expect(readdirSync(release)).toStrictEqual([".keep"]);
+    expect(readFileSync(existing, "utf8")).toBe("keep\n");
+  });
+
+  it("refuses both unstaged and staged changes", () => {
+    const { checkout, release, stage, staged, unstaged } = fixture();
+    const options = { checkout, install: () => expect.unreachable("installed") };
+    writeFileSync(join(checkout, "tracked.txt"), "changed\n");
+    expect(() => stageRelease(release, options)).toThrow(/uncommitted changes/i);
+    stage("tracked.txt");
+    expect(unstaged()).toEqual([]);
+    expect(staged()).toEqual(["tracked.txt"]);
+    expect(() => stageRelease(release, options)).toThrow(/uncommitted changes/i);
+    expect(readdirSync(release)).toStrictEqual([]);
+  });
+
+  it("leaves the release without a manifest when installation fails", () => {
+    const { checkout, release } = fixture();
+    expect(() =>
+      stageRelease(release, {
+        checkout,
+        install: () => {
+          throw new Error("Install failed");
+        },
+      }),
+    ).toThrow(/Install failed/);
+    expect(readdirSync(release)).toStrictEqual(["tracked.txt"]);
+  });
+});
+
+afterEach(async () => {
+  const errors: unknown[] = [];
+  for (const cleanup of testCleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
 });

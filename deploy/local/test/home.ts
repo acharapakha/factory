@@ -1,4 +1,4 @@
-import { expect, onTestFinished } from "bun:test";
+import { expect } from "bun:test";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,9 +33,27 @@ export function additionsStarting(queue?: ProjectAdditions) {
   return queue?.open === false && queue.because === "maintenance" && !queue.holdSince;
 }
 
+const cleanups: (() => void | Promise<void>)[] = [];
+
+export function registerHomeCleanup(cleanup: (typeof cleanups)[number]) {
+  cleanups.push(cleanup);
+}
+
+export async function cleanHomes() {
+  const errors: unknown[] = [];
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Home cleanup failed");
+}
+
 export function home() {
   const path = realpathSync(mkdtempSync(join(tmpdir(), "factory-home-")));
-  onTestFinished(() => rmSync(path, { recursive: true, force: true }));
+  registerHomeCleanup(() => rmSync(path, { recursive: true, force: true }));
   return path;
 }
 

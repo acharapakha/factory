@@ -1,4 +1,4 @@
-import { expect, onTestFinished, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,11 @@ import { standInFor } from "@acharapakha/factory-testkit-processes";
 import { type ShippingOptions, shipping } from "../src/bindings/shipping.ts";
 import { options as fixtureOptions } from "./shipping-fixture.ts";
 import { gitHistory } from "./stand-ins/code-host-programs.ts";
+
+const testCleanups: (() => unknown)[] = [];
+function registerTestCleanup(cleanup: () => unknown): void {
+  testCleanups.push(cleanup);
+}
 
 // These fixtures supply the fields that the worker reads from each stored record.
 type FixtureReads = { -readonly [K in keyof Reads]?: (...args: Parameters<Reads[K]>) => Promise<unknown> };
@@ -67,7 +72,7 @@ const assert = {
 
 function scenario() {
   const root = mkdtempSync(join(tmpdir(), "factory-rounds-"));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  registerTestCleanup(() => rmSync(root, { recursive: true, force: true }));
   const git = gitHistory();
   standInFor({ git: git.answer });
   const make = (subject: string, ours: string, theirs: string, parent?: string) =>
@@ -412,128 +417,20 @@ function scenario() {
   };
 }
 
-test("the correction of a change joined twice after its push updates its pull request and holds only the agent's work", async () => {
-  const state = scenario();
-  const { mains, works, began, joined, updates, check, corrects, joins, history } = state;
-  [state.main, state.head, state.pass] = [mains[0], works[0], "first"];
-  const writer = { headRevision: state.head, baseRevision: began };
-  const proof = { ...state.proofOf(writer), baseSha: began };
-  const skipped = await joined(proof);
-  state.main = mains[1];
-  const pushed = await joined(proof, true);
-  updates(pushed, writer);
-  check(pushed, writer, skipped);
-  // A second verified push advances the lease. A further move before sending keeps it there.
-  const next = { ...state.proofOf(pushed), baseSha: pushed.baseRevision };
-  // An earlier pass can have made the very same commit from another one of the writer's.
-  const same = required(joins.at(-1));
-  joins.unshift({
-    ...same,
-    request: { ...same.request, traversalId: "earlier", number: 0 },
-    joined: { ...same.joined, from: works[2] },
-  });
-  state.main = mains[2];
-  const unsent = await joined(next);
-  state.main = mains[3];
-  const last = await joined(next, true);
-  check(last, pushed, unsent);
-  updates(last, pushed);
-  assert.deepEqual(
-    last.published?.commits.map((c) => c.id),
-    [state.head, pushed.headRevision, last.headRevision],
-  );
-  history.push({ kind: "sent_back", number: 1, recordId: "owner" });
-  await corrects(works[1]);
-  updates(await joined(), pushed);
-  // The target didn't move since. Another join would make the same change anew each time somebody asks.
-  assert.deepEqual(await state.joinResult(), { variant: "unmoved" });
-});
-
-test("the correction of a publication followed by an owner return updates its pull request and holds only the agent's work", async () => {
-  const state = scenario();
-  const { works, began, read, resolves, updates, publish, returned, corrects, history, resolver, scope } = state;
-  [state.main, state.head, state.pass] = [began, works[1], "first"];
-  const intake = await state.intake();
-  intake.record.sourceObject.sourceObjectId = "First";
-  read.intake = async () => intake;
-  const first = await resolves();
-  await publish(first);
-  const planned = await resolver.source(scope(), read);
-  assert.deepEqual(
-    planMerge(
-      { ...scope(), stageId: "ship", requestId: state.pass } as unknown as Parameters<typeof planMerge>[0],
-      required(planned),
-    ).proposal.steps.map((s) => s.stepId),
-    ["merge"],
-  );
-  const merge = await resolves();
-  updates(merge, first);
-  assert.equal(planned?.prDigest, digest(state.head));
-  assert.deepEqual(merge.published, first.published);
-  assert.ok(merge.published?.ticketNamed.some(({ place, name }) => place === "commit message" && name === works[0]));
-  assert.deepEqual(await resolver.resolve({ scope: scope() }, read, merge), merge);
-  assert.deepEqual(
-    merge.published?.commits.map((c) => c.message),
-    ["First", "Second"],
-  );
-  history.push({ kind: "sent_back", number: 1 });
-  await corrects(works[0]);
-  await assert.rejects(resolver.source(scope(), read), /non_fast_forward/);
-  await assert.rejects(resolves(), /non_fast_forward/);
-  state.head = works[2];
-  const correction = await resolves();
-  updates(correction, first);
-  await publish(correction);
-  updates(await resolves(), correction);
-  await returned(correction);
-  assert.equal(await resolver.source(scope(), read), null);
-  await assert.rejects(resolves(), /non_fast_forward/);
-});
-
-test("the correction of a published join when the target moves again updates its pull request and holds only the agent's work", async () => {
-  const state = scenario();
-  const { mains, works, read, resolves, joined, updates, publish, corrects, history, resolver } = state;
-  [state.main, state.head, state.pass] = [mains[0], works[0], "first"];
-  const first = await joined();
-  await publish(first);
-  state.main = mains[1];
-  // A merge that the host turned away still holds up every other delivery, so its ticket ends.
-  read.effect = async () => ({ state: "in_progress" });
-  expect(await resolver.join({ itemId: "item", traversalId: state.pass, number: 2 }, read)).toMatchObject({
-    reason: "base_moved_after_push",
-  });
-  read.effect = async () => ({ state: "planned" });
-  assert.equal(typeof (await resolver.join({ itemId: "item", traversalId: state.pass, number: 2 }, read)), "function");
-  // The broker closes one that failed in the merge queue, so that one is joined.
-  read.effect = async () => ({ state: "refused" });
-  const second = await joined();
-  updates(second, first);
-  assert.deepEqual(
-    second.published?.commits.map((c) => c.message),
-    ["First", "Join the updated target branch"],
-  );
-  await publish(second);
-  updates(await resolves(), second);
-  history.push({ kind: "sent_back", number: 1 });
-  await corrects(works[1]);
-  updates(await joined(), second);
-});
-
-test("the correction of a published change joined twice before the next push updates its pull request and holds only the agent's work", async () => {
-  const state = scenario();
-  const { mains, works, began, resolves, joined, updates, check, publish, joins } = state;
-  [state.main, state.head, state.pass] = [began, works[0], "first"];
-  let sent = await resolves();
-  for (const at of [0, 2]) {
-    await publish(sent);
-    state.main = required(mains[at]);
-    const unsent = await joined();
-    state.main = required(mains[at + 1]);
-    const last = await joined();
-    check(last, sent, unsent);
-    updates(last, sent);
-    assert.deepEqual(await state.joinResult(), { variant: "unmoved" });
-    sent = last;
+describe("corrected change programs", () => {
+  it("the correction of a change joined twice after its push updates its pull request and holds only the agent's work", async () => {
+    const state = scenario();
+    const { mains, works, began, joined, updates, check, corrects, joins, history } = state;
+    [state.main, state.head, state.pass] = [mains[0], works[0], "first"];
+    const writer = { headRevision: state.head, baseRevision: began };
+    const proof = { ...state.proofOf(writer), baseSha: began };
+    const skipped = await joined(proof);
+    state.main = mains[1];
+    const pushed = await joined(proof, true);
+    updates(pushed, writer);
+    check(pushed, writer, skipped);
+    // A second verified push advances the lease. A further move before sending keeps it there.
+    const next = { ...state.proofOf(pushed), baseSha: pushed.baseRevision };
     // An earlier pass can have made the very same commit from another one of the writer's.
     const same = required(joins.at(-1));
     joins.unshift({
@@ -541,166 +438,291 @@ test("the correction of a published change joined twice before the next push upd
       request: { ...same.request, traversalId: "earlier", number: 0 },
       joined: { ...same.joined, from: works[2] },
     });
-  }
-});
-
-test("the correction of a publication newer than a failed check updates its pull request and holds only the agent's work", async () => {
-  const state = scenario();
-  const { mains, works, began, resolves, joined, updates, publish, returned, corrects } = state;
-  [state.main, state.head, state.pass] = [began, works[0], "first"];
-  await returned(await resolves());
-  await corrects(works[1]);
-  const next = await resolves();
-  await publish(next);
-  updates(await resolves(), next);
-  state.main = mains[0];
-  updates(await joined(), next);
-});
-
-test("the correction of a publication with other coordinates updates its pull request and holds only the agent's work", async () => {
-  const state = scenario();
-  const { works, began, read, resolves, publish, publications, resolver, scope, repo } = state;
-  [state.main, state.head, state.pass] = [began, works[0], "first"];
-  const first = await resolves();
-  for (const change of [{ repo: { ...repo, owner: "other" } }, { branch: "other" }, { baseBranch: "other" }]) {
-    await publish(first, change);
-    await assert.rejects(resolver.source(scope(), read), /publication/);
-    publications.length = 0;
-  }
-});
-
-test("the correction of a reviewed change updates its pull request and holds only the agent's work", async () => {
-  const state = scenario();
-  const { mains, works, read, resolves, joined, resolver, root, ids } = state;
-  [state.main, state.head, state.pass] = [mains[0], works[1], "first"];
-  const stage = { stageId: "review", traversalId: "reviewed" };
-  read.item = async () => ({
-    route: [{ stageId: "work", traversalId: "w" }, stage, { stageId: "ship", traversalId: state.pass }],
+    state.main = mains[2];
+    const unsent = await joined(next);
+    state.main = mains[3];
+    const last = await joined(next, true);
+    check(last, pushed, unsent);
+    updates(last, pushed);
+    assert.deepEqual(
+      last.published?.commits.map((c) => c.id),
+      [state.head, pushed.headRevision, last.headRevision],
+    );
+    history.push({ kind: "sent_back", number: 1, recordId: "owner" });
+    await corrects(works[1]);
+    updates(await joined(), pushed);
+    // The target didn't move since. Another join would make the same change anew each time somebody asks.
+    assert.deepEqual(await state.joinResult(), { variant: "unmoved" });
   });
-  const answer = { headRevision: state.head, diffDigest: digest("diff"), answer: "ask_owner" };
-  read.review = async () => ({ ...stage, phase: "completed", headRevision: answer.headRevision, answer });
-  const first = await joined();
-  assert.match(first.body, /A second agent raised an objection/);
-  answer.answer = "approve";
-  assert.match((await resolves()).body, /No valid second review/);
-  // The next review reads the checked copy of the join, and its yes is about that commit.
-  Object.assign(stage, { traversalId: "again" });
-  state.pass = "second";
-  const { workspace, review } = required(await resolver.reviewed("item", "again", read));
-  assert.equal(workspace?.baseRevision, first.headRevision);
-  assert.equal(join(root, ids.projectId, "joined", required(review?.joinedMirror)), first.mirror?.path);
-  Object.assign(answer, { headRevision: first.headRevision, diffDigest: review?.diffDigest });
-  assert.match((await resolves()).body, /A second agent reviewed this change/);
-  // Another join takes a yes away, but never an objection to the join before it.
-  state.main = mains[1];
-  await joined();
-  assert.match((await resolves()).body, /No valid second review/);
-  answer.answer = "ask_owner";
-  assert.match((await resolves()).body, /A second agent raised an objection/);
-});
 
-test("the correction of a change with a paragraph and a list updates its pull request and holds only the agent's work", async () => {
-  const state = scenario();
-  const { mains, works, joined } = state;
-  [state.main, state.head, state.pass] = [mains[0], works[2], "first"];
-  const first = await joined();
-  state.main = mains[1];
-  const after = await joined({ ...state.proofOf(first), baseSha: first.baseRevision });
-  assert.equal(after.body, first.body);
-  assert.match(first.body, /## Summary\n\n> The final explanation\.\n>\n> - Keep both parts/);
-});
-
-test("the correction of a joined change updates its pull request and holds only the agent's work", async () => {
-  const state = scenario();
-  const { mains, works, read, joined, updates, returned, corrects, resolver, scope, summaries } = state;
-  [state.main, state.head, state.pass] = [mains[0], works[0], "first"];
-  const first = await joined();
-  assert.equal(first.expectedOldRevision, null);
-  await returned(first);
-  await corrects(works[1]);
-  state.main = mains[1];
-  summaries.set(state.head, {
-    ...required(summaries.get(state.head)),
-    checks: [{ command: "pnpm one", end: { variant: "exited", exitCode: 1 } }],
+  it("the correction of a publication followed by an owner return updates its pull request and holds only the agent's work", async () => {
+    const state = scenario();
+    const { works, began, read, resolves, updates, publish, returned, corrects, history, resolver, scope } = state;
+    [state.main, state.head, state.pass] = [began, works[1], "first"];
+    const intake = await state.intake();
+    intake.record.sourceObject.sourceObjectId = "First";
+    read.intake = async () => intake;
+    const first = await resolves();
+    await publish(first);
+    const planned = await resolver.source(scope(), read);
+    assert.deepEqual(
+      planMerge(
+        { ...scope(), stageId: "ship", requestId: state.pass } as unknown as Parameters<typeof planMerge>[0],
+        required(planned),
+      ).proposal.steps.map((s) => s.stepId),
+      ["merge"],
+    );
+    const merge = await resolves();
+    updates(merge, first);
+    assert.equal(planned?.prDigest, digest(state.head));
+    assert.deepEqual(merge.published, first.published);
+    assert.ok(merge.published?.ticketNamed.some(({ place, name }) => place === "commit message" && name === works[0]));
+    assert.deepEqual(await resolver.resolve({ scope: scope() }, read, merge), merge);
+    assert.deepEqual(
+      merge.published?.commits.map((c) => c.message),
+      ["First", "Second"],
+    );
+    history.push({ kind: "sent_back", number: 1 });
+    await corrects(works[0]);
+    await assert.rejects(resolver.source(scope(), read), /non_fast_forward/);
+    await assert.rejects(resolves(), /non_fast_forward/);
+    state.head = works[2];
+    const correction = await resolves();
+    updates(correction, first);
+    await publish(correction);
+    updates(await resolves(), correction);
+    await returned(correction);
+    assert.equal(await resolver.source(scope(), read), null);
+    await assert.rejects(resolves(), /non_fast_forward/);
   });
-  const second = await joined();
-  updates(second, first);
-  assert.match(second.body, /before the join.*FAILED with exit code 1: `pnpm one`/s);
-  assert.doesNotMatch(second.body, /pnpm two/);
-  assert.deepEqual(
-    second.published?.commits.map(({ message }) => message),
-    ["First", "Second"],
-  );
-  const facts = await resolver.facts(
-    { scope: scope() },
-    second as unknown as Parameters<typeof resolver.facts>[1],
-    read,
-    first,
-  );
-  assert.deepEqual(facts.critical?.afterRed, { headRevision: first.headRevision, paths: ["ours"] });
-  assert.deepEqual(
-    facts.critical?.files.map(({ path }) => path),
-    ["ours"],
-  );
-  // The join ran no command, so the results of the agent's own commit count, and so does a missing one.
-  assert.deepEqual(facts.critical?.commands, [
-    { command: "pnpm one", end: { variant: "exited", exitCode: 1 } },
-    { command: "pnpm two" },
-  ]);
-  // Main moves once more after the new push.
-  state.main = mains[2];
-  const third = await joined({ ...state.proofOf(second), baseSha: second.baseRevision });
-  updates(third, second);
-  assert.deepEqual(
-    third.published?.commits.map(({ message }) => message),
-    ["First", "Second", "Join the updated target branch"],
-  );
-  await returned(third);
-  await corrects(works[2]);
-  updates(await joined(), third);
+
+  it("the correction of a published join when the target moves again updates its pull request and holds only the agent's work", async () => {
+    const state = scenario();
+    const { mains, works, read, resolves, joined, updates, publish, corrects, history, resolver } = state;
+    [state.main, state.head, state.pass] = [mains[0], works[0], "first"];
+    const first = await joined();
+    await publish(first);
+    state.main = mains[1];
+    // A merge that the host turned away still holds up every other delivery, so its ticket ends.
+    read.effect = async () => ({ state: "in_progress" });
+    expect(await resolver.join({ itemId: "item", traversalId: state.pass, number: 2 }, read)).toMatchObject({
+      reason: "base_moved_after_push",
+    });
+    read.effect = async () => ({ state: "planned" });
+    assert.equal(
+      typeof (await resolver.join({ itemId: "item", traversalId: state.pass, number: 2 }, read)),
+      "function",
+    );
+    // The broker closes one that failed in the merge queue, so that one is joined.
+    read.effect = async () => ({ state: "refused" });
+    const second = await joined();
+    updates(second, first);
+    assert.deepEqual(
+      second.published?.commits.map((c) => c.message),
+      ["First", "Join the updated target branch"],
+    );
+    await publish(second);
+    updates(await resolves(), second);
+    history.push({ kind: "sent_back", number: 1 });
+    await corrects(works[1]);
+    updates(await joined(), second);
+  });
+
+  it("the correction of a published change joined twice before the next push updates its pull request and holds only the agent's work", async () => {
+    const state = scenario();
+    const { mains, works, began, resolves, joined, updates, check, publish, joins } = state;
+    [state.main, state.head, state.pass] = [began, works[0], "first"];
+    let sent = await resolves();
+    for (const at of [0, 2]) {
+      await publish(sent);
+      state.main = required(mains[at]);
+      const unsent = await joined();
+      state.main = required(mains[at + 1]);
+      const last = await joined();
+      check(last, sent, unsent);
+      updates(last, sent);
+      assert.deepEqual(await state.joinResult(), { variant: "unmoved" });
+      sent = last;
+      // An earlier pass can have made the very same commit from another one of the writer's.
+      const same = required(joins.at(-1));
+      joins.unshift({
+        ...same,
+        request: { ...same.request, traversalId: "earlier", number: 0 },
+        joined: { ...same.joined, from: works[2] },
+      });
+    }
+  });
+
+  it("the correction of a publication newer than a failed check updates its pull request and holds only the agent's work", async () => {
+    const state = scenario();
+    const { mains, works, began, resolves, joined, updates, publish, returned, corrects } = state;
+    [state.main, state.head, state.pass] = [began, works[0], "first"];
+    await returned(await resolves());
+    await corrects(works[1]);
+    const next = await resolves();
+    await publish(next);
+    updates(await resolves(), next);
+    state.main = mains[0];
+    updates(await joined(), next);
+  });
+
+  it("the correction of a publication with other coordinates updates its pull request and holds only the agent's work", async () => {
+    const state = scenario();
+    const { works, began, read, resolves, publish, publications, resolver, scope, repo } = state;
+    [state.main, state.head, state.pass] = [began, works[0], "first"];
+    const first = await resolves();
+    for (const change of [{ repo: { ...repo, owner: "other" } }, { branch: "other" }, { baseBranch: "other" }]) {
+      await publish(first, change);
+      await assert.rejects(resolver.source(scope(), read), /publication/);
+      publications.length = 0;
+    }
+  });
+
+  it("the correction of a reviewed change updates its pull request and holds only the agent's work", async () => {
+    const state = scenario();
+    const { mains, works, read, resolves, joined, resolver, root, ids } = state;
+    [state.main, state.head, state.pass] = [mains[0], works[1], "first"];
+    const stage = { stageId: "review", traversalId: "reviewed" };
+    read.item = async () => ({
+      route: [{ stageId: "work", traversalId: "w" }, stage, { stageId: "ship", traversalId: state.pass }],
+    });
+    const answer = { headRevision: state.head, diffDigest: digest("diff"), answer: "ask_owner" };
+    read.review = async () => ({ ...stage, phase: "completed", headRevision: answer.headRevision, answer });
+    const first = await joined();
+    assert.match(first.body, /A second agent raised an objection/);
+    answer.answer = "approve";
+    assert.match((await resolves()).body, /No valid second review/);
+    // The next review reads the checked copy of the join, and its yes is about that commit.
+    Object.assign(stage, { traversalId: "again" });
+    state.pass = "second";
+    const { workspace, review } = required(await resolver.reviewed("item", "again", read));
+    assert.equal(workspace?.baseRevision, first.headRevision);
+    assert.equal(join(root, ids.projectId, "joined", required(review?.joinedMirror)), first.mirror?.path);
+    Object.assign(answer, { headRevision: first.headRevision, diffDigest: review?.diffDigest });
+    assert.match((await resolves()).body, /A second agent reviewed this change/);
+    // Another join takes a yes away, but never an objection to the join before it.
+    state.main = mains[1];
+    await joined();
+    assert.match((await resolves()).body, /No valid second review/);
+    answer.answer = "ask_owner";
+    assert.match((await resolves()).body, /A second agent raised an objection/);
+  });
+
+  it("the correction of a change with a paragraph and a list updates its pull request and holds only the agent's work", async () => {
+    const state = scenario();
+    const { mains, works, joined } = state;
+    [state.main, state.head, state.pass] = [mains[0], works[2], "first"];
+    const first = await joined();
+    state.main = mains[1];
+    const after = await joined({ ...state.proofOf(first), baseSha: first.baseRevision });
+    assert.equal(after.body, first.body);
+    assert.match(first.body, /## Summary\n\n> The final explanation\.\n>\n> - Keep both parts/);
+  });
+
+  it("the correction of a joined change updates its pull request and holds only the agent's work", async () => {
+    const state = scenario();
+    const { mains, works, read, joined, updates, returned, corrects, resolver, scope, summaries } = state;
+    [state.main, state.head, state.pass] = [mains[0], works[0], "first"];
+    const first = await joined();
+    assert.equal(first.expectedOldRevision, null);
+    await returned(first);
+    await corrects(works[1]);
+    state.main = mains[1];
+    summaries.set(state.head, {
+      ...required(summaries.get(state.head)),
+      checks: [{ command: "pnpm one", end: { variant: "exited", exitCode: 1 } }],
+    });
+    const second = await joined();
+    updates(second, first);
+    assert.match(second.body, /before the join.*FAILED with exit code 1: `pnpm one`/s);
+    assert.doesNotMatch(second.body, /pnpm two/);
+    assert.deepEqual(
+      second.published?.commits.map(({ message }) => message),
+      ["First", "Second"],
+    );
+    const facts = await resolver.facts(
+      { scope: scope() },
+      second as unknown as Parameters<typeof resolver.facts>[1],
+      read,
+      first,
+    );
+    assert.deepEqual(facts.critical?.afterRed, { headRevision: first.headRevision, paths: ["ours"] });
+    assert.deepEqual(
+      facts.critical?.files.map(({ path }) => path),
+      ["ours"],
+    );
+    // The join ran no command, so the results of the agent's own commit count, and so does a missing one.
+    assert.deepEqual(facts.critical?.commands, [
+      { command: "pnpm one", end: { variant: "exited", exitCode: 1 } },
+      { command: "pnpm two" },
+    ]);
+    // Main moves once more after the new push.
+    state.main = mains[2];
+    const third = await joined({ ...state.proofOf(second), baseSha: second.baseRevision });
+    updates(third, second);
+    assert.deepEqual(
+      third.published?.commits.map(({ message }) => message),
+      ["First", "Second", "Join the updated target branch"],
+    );
+    await returned(third);
+    await corrects(works[2]);
+    updates(await joined(), third);
+  });
+
+  it("the correction of a pushed change joined after the host refreshed the pull request base updates its pull request and holds only the agent's work", async () => {
+    const state = scenario();
+    const { mains, works, read, joined, resolver, scope } = state;
+    [state.main, state.head, state.pass] = [mains[0], works[0], "first"];
+    const input = await joined({ ...state.proofOf({ headRevision: state.head }), baseSha: state.main });
+    assert.equal(input.previousBaseSha, state.main);
+    assert.deepEqual(await resolver.resolve({ scope: scope() }, read, input), input);
+  });
+
+  it("the correction of a change joined after its push updates its pull request and holds only the agent's work", async () => {
+    const state = scenario();
+    const { mains, works, began, joined, updates, returned, corrects, history } = state;
+    [state.main, state.head, state.pass] = [mains[0], works[0], "first"];
+    const pushed = { headRevision: state.head, baseRevision: began };
+    const first = await joined({ ...state.proofOf(pushed), baseSha: began });
+    updates(first, pushed);
+    // The owner sends it back before it is pushed. Main is back where it was, and the pushed join still has to be followed.
+    history.push({ kind: "sent_back", number: 1, recordId: "owner" });
+    await corrects(works[1]);
+    state.main = began;
+    const second = await joined();
+    updates(second, pushed);
+    await returned(second);
+    await corrects(works[2]);
+    state.main = mains[1];
+    updates(await joined(), second);
+  });
+
+  it("the correction of a change that nobody joined updates its pull request and holds only the agent's work", async () => {
+    const state = scenario();
+    const { mains, works, began, resolves, joined, updates, returned, corrects, joins } = state;
+    [state.main, state.head, state.pass] = [began, works[0], "first"];
+    const first = { headRevision: state.head, baseRevision: began };
+    await returned(first);
+    await corrects(works[1]);
+    assert.deepEqual(await state.joinResult(), { variant: "unmoved" });
+    assert.equal((await resolves()).expectedOldRevision, first.headRevision);
+    state.main = mains[0];
+    updates(await joined(), first);
+    // The correction and main can't both have their way.
+    joins.length = 0;
+    state.main = mains[4];
+    expect(await state.joinResult()).toMatchObject({ reason: "base_clash:ours" });
+  });
 });
 
-test("the correction of a pushed change joined after the host refreshed the pull request base updates its pull request and holds only the agent's work", async () => {
-  const state = scenario();
-  const { mains, works, read, joined, resolver, scope } = state;
-  [state.main, state.head, state.pass] = [mains[0], works[0], "first"];
-  const input = await joined({ ...state.proofOf({ headRevision: state.head }), baseSha: state.main });
-  assert.equal(input.previousBaseSha, state.main);
-  assert.deepEqual(await resolver.resolve({ scope: scope() }, read, input), input);
-});
-
-test("the correction of a change joined after its push updates its pull request and holds only the agent's work", async () => {
-  const state = scenario();
-  const { mains, works, began, joined, updates, returned, corrects, history } = state;
-  [state.main, state.head, state.pass] = [mains[0], works[0], "first"];
-  const pushed = { headRevision: state.head, baseRevision: began };
-  const first = await joined({ ...state.proofOf(pushed), baseSha: began });
-  updates(first, pushed);
-  // The owner sends it back before it is pushed. Main is back where it was, and the pushed join still has to be followed.
-  history.push({ kind: "sent_back", number: 1, recordId: "owner" });
-  await corrects(works[1]);
-  state.main = began;
-  const second = await joined();
-  updates(second, pushed);
-  await returned(second);
-  await corrects(works[2]);
-  state.main = mains[1];
-  updates(await joined(), second);
-});
-
-test("the correction of a change that nobody joined updates its pull request and holds only the agent's work", async () => {
-  const state = scenario();
-  const { mains, works, began, resolves, joined, updates, returned, corrects, joins } = state;
-  [state.main, state.head, state.pass] = [began, works[0], "first"];
-  const first = { headRevision: state.head, baseRevision: began };
-  await returned(first);
-  await corrects(works[1]);
-  assert.deepEqual(await state.joinResult(), { variant: "unmoved" });
-  assert.equal((await resolves()).expectedOldRevision, first.headRevision);
-  state.main = mains[0];
-  updates(await joined(), first);
-  // The correction and main can't both have their way.
-  joins.length = 0;
-  state.main = mains[4];
-  expect(await state.joinResult()).toMatchObject({ reason: "base_clash:ours" });
+afterEach(async () => {
+  const errors: unknown[] = [];
+  for (const cleanup of testCleanups.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
 });

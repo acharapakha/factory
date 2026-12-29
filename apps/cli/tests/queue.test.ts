@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { cli, factoryEnvironment } from "./cli-fixture.ts";
+import { afterEach, describe, expect, it } from "bun:test";
+import { cli, closeCliFixtures, factoryEnvironment } from "./cli-fixture.ts";
 import { setup, terminalServer } from "./scenario.ts";
 
 async function queue(scenario: string, ...args: string[]) {
@@ -31,25 +31,28 @@ const ticket = (number: number, state = "unstarted") => ({
   dependsOn: [],
 });
 
-// Why: A label conflict should block only the affected ticket.
-test("queue shows each label refusal beside its ticket and leaves allowed tickets ready", async () => {
-  const text = await boardQueue("all-ended", [ticket(1), ticket(2), ticket(3)], { refusalCodes: "cd-" });
-  expect(text).toMatch(/\nReady: 1\n {2}EX-3:/);
-  expect(text).toMatch(
-    /\nCannot start automatically: 2\n {2}EX-1:[^\n]*\n[^\n]*\n {4}Its labels select different kinds of work\./,
-  );
-  expect(text).toMatch(
-    /\n {2}EX-2:[^\n]*\n[^\n]*\n {4}Its label selects a kind of work this project cannot start automatically\./,
-  );
-  expect(text).toMatch(/\nWaiting for other tickets: None\n/);
-});
+describe("queue", () => {
+  afterEach(closeCliFixtures);
 
-// Why: the owner picks the next ticket from this. A cut list or an unknown dependency must be plain to see, and a title
-// from outside must not pass for a line of the factory.
-test("queue shows what is ready, what waits for what, and how old and complete the list is", async () => {
-  expect(
-    await queue("pending"),
-  ).toBe(`Tickets in tracker, as of 3 h 0 min ago. Ask again now with: node apps/cli/src/main.ts queue --refresh
+  // Why: A label conflict should block only the affected ticket.
+  it("queue shows each label refusal beside its ticket and leaves allowed tickets ready", async () => {
+    const text = await boardQueue("all-ended", [ticket(1), ticket(2), ticket(3)], { refusalCodes: "cd-" });
+    expect(text).toMatch(/\nReady: 1\n {2}EX-3:/);
+    expect(text).toMatch(
+      /\nCannot start automatically: 2\n {2}EX-1:[^\n]*\n[^\n]*\n {4}Its labels select different kinds of work\./,
+    );
+    expect(text).toMatch(
+      /\n {2}EX-2:[^\n]*\n[^\n]*\n {4}Its label selects a kind of work this project cannot start automatically\./,
+    );
+    expect(text).toMatch(/\nWaiting for other tickets: None\n/);
+  });
+
+  // Why: the owner picks the next ticket from this. A cut list or an unknown dependency must be plain to see, and a title
+  // from outside must not pass for a line of the factory.
+  it("queue shows what is ready, what waits for what, and how old and complete the list is", async () => {
+    expect(
+      await queue("pending"),
+    ).toBe(`Tickets in tracker, as of 3 h 0 min ago. Ask again now with: node apps/cli/src/main.ts queue --refresh
 Order: by priority, then the oldest first. The factory takes them by itself only if the owner switched that on.
 The list is not complete. The tracker has more tickets than are shown here, or it changed while it was read.
 Ready: 1
@@ -65,61 +68,62 @@ Already in progress, in the tracker or this factory: 1 (EX-3)
 Not marked as to do (backlog and triage): 50 or more
 No other ticket can be started now: EX-2 is still open. See it with: node apps/cli/src/main.ts status item-2
 `);
-});
+  });
 
-// Why: without these lines an old, missing or late answer looks like a tracker with nothing to do.
-test("queue says when the tracker failed, is still being asked, was asked too early or is missing", async () => {
-  expect(await queue("pending", "--refresh")).toMatch(
-    /^The tracker \(tracker\) gave no answer 3 h 0 min ago\. Reason: timeout\.\nTickets in tracker, as of 3 h 0 min ago\./,
-  );
-  expect(await queue("too-early", "--refresh")).toMatch(
-    /^Not asked again: .* from 03:05:00 UTC on\.\nTickets in tracker, as of 3 h 0 min ago\.\n/,
-  );
-  expect(await queue("tracker-slow")).toMatch(/is being asked\..*\nNothing is known about its tickets yet\.\n$/);
-  expect(await queue("no-tracker")).toBe("This project has no ticket tracker that the factory can read.\n");
-});
+  // Why: without these lines an old, missing or late answer looks like a tracker with nothing to do.
+  it("queue says when the tracker failed, is still being asked, was asked too early or is missing", async () => {
+    expect(await queue("pending", "--refresh")).toMatch(
+      /^The tracker \(tracker\) gave no answer 3 h 0 min ago\. Reason: timeout\.\nTickets in tracker, as of 3 h 0 min ago\./,
+    );
+    expect(await queue("too-early", "--refresh")).toMatch(
+      /^Not asked again: .* from 03:05:00 UTC on\.\nTickets in tracker, as of 3 h 0 min ago\.\n/,
+    );
+    expect(await queue("tracker-slow")).toMatch(/is being asked\..*\nNothing is known about its tickets yet\.\n$/);
+    expect(await queue("no-tracker")).toBe("This project has no ticket tracker that the factory can read.\n");
+  });
 
-// Why: a refresh asked for while one is under way brings nothing new, so the queue must not suggest one.
-test("queue does not suggest a refresh while the tracker is being asked", async () => {
-  const text = await boardQueue("all-ended", [ticket(1)], { asking: true });
-  expect(text).toMatch(
-    /^The tracker \(tracker\) is being asked\. See its answer in a moment with: node apps\/cli\/src\/main\.ts queue\nTickets in tracker, as of [^.\n]* ago\.\n/,
-  );
-  expect(text).not.toMatch(/Ask again now|--refresh/);
-});
+  // Why: a refresh asked for while one is under way brings nothing new, so the queue must not suggest one.
+  it("queue does not suggest a refresh while the tracker is being asked", async () => {
+    const text = await boardQueue("all-ended", [ticket(1)], { asking: true });
+    expect(text).toMatch(
+      /^The tracker \(tracker\) is being asked\. See its answer in a moment with: node apps\/cli\/src\/main\.ts queue\nTickets in tracker, as of [^.\n]* ago\.\n/,
+    );
+    expect(text).not.toMatch(/Ask again now|--refresh/);
+  });
 
-// Why: a start is refused while an item is open, so the queue must not offer one then, nor when nothing is ready.
-test("queue names the open item instead of offering a start, with the project the caller named", async () => {
-  expect(await queue("pending", "--project", "proj-1")).toMatch(
-    /\nNo other ticket can be started now: EX-2 is still open\. See it with: node apps\/cli\/src\/main\.ts --project proj-1 status item-2\n$/,
-  );
-});
+  // Why: a start is refused while an item is open, so the queue must not offer one then, nor when nothing is ready.
+  it("queue names the open item instead of offering a start, with the project the caller named", async () => {
+    expect(await queue("pending", "--project", "proj-1")).toMatch(
+      /\nNo other ticket can be started now: EX-2 is still open\. See it with: node apps\/cli\/src\/main\.ts --project proj-1 status item-2\n$/,
+    );
+  });
 
-// Why: The owner needs a start command only when there is capacity and work.
-test("queue offers a start when no item is open and a ticket is ready", async () => {
-  const offered = /\nStart a ticket with: node apps\/cli\/src\/main\.ts start <ticket>\n$/;
-  expect(await queue("nothing-started")).toMatch(offered);
-  // The open item of the other scenarios is what takes the offer away, not the ticket in progress.
-  expect(await queue("nothing-started")).toMatch(/factory: 1 \(EX-3\)\n/);
-  // Items that are closed, failed or cancelled are no longer open.
-  expect(await boardQueue("all-ended", [ticket(1)])).toMatch(offered);
-  // A list of work that can't be read must not take the queue away.
-  expect(await boardQueue("no-work-list", [ticket(1)])).toMatch(offered);
-});
+  // Why: The owner needs a start command only when there is capacity and work.
+  it("queue offers a start when no item is open and a ticket is ready", async () => {
+    const offered = /\nStart a ticket with: node apps\/cli\/src\/main\.ts start <ticket>\n$/;
+    expect(await queue("nothing-started")).toMatch(offered);
+    // The open item of the other scenarios is what takes the offer away, not the ticket in progress.
+    expect(await queue("nothing-started")).toMatch(/factory: 1 \(EX-3\)\n/);
+    // Items that are closed, failed or cancelled are no longer open.
+    expect(await boardQueue("all-ended", [ticket(1)])).toMatch(offered);
+    // A list of work that can't be read must not take the queue away.
+    expect(await boardQueue("no-work-list", [ticket(1)])).toMatch(offered);
+  });
 
-// Why: A truncated queue may hide a ready ticket.
-test("queue says that there is none to start only when the list is complete and no ticket is ready", async () => {
-  const none = /\nNo ticket is ready, so there is none to start\.\n$/;
-  expect(await boardQueue("all-ended", [])).toMatch(none);
-  expect(await boardQueue("all-ended", [], { complete: false })).toMatch(/\nStart a ticket with: [^\n]*\n$/);
-});
+  // Why: A truncated queue may hide a ready ticket.
+  it("queue says that there is none to start only when the list is complete and no ticket is ready", async () => {
+    const none = /\nNo ticket is ready, so there is none to start\.\n$/;
+    expect(await boardQueue("all-ended", [])).toMatch(none);
+    expect(await boardQueue("all-ended", [], { complete: false })).toMatch(/\nStart a ticket with: [^\n]*\n$/);
+  });
 
-// Why: A long list needs a visible indication of omitted tickets.
-test("queue names the tickets in progress, the first ten of them when there are more", async () => {
-  const started = Array.from({ length: 11 }, (_, index) => ticket(index + 1, "started"));
-  const text = await boardQueue("all-ended", started);
-  expect(text).toMatch(
-    /\nAlready in progress, in the tracker or this factory: 11 \(EX-1, EX-2, EX-3, EX-4, EX-5, EX-6, EX-7, EX-8, EX-9, EX-10, …\)\n/,
-  );
-  expect(text).toMatch(/\nNo ticket is ready, so there is none to start\.\n$/);
+  // Why: A long list needs a visible indication of omitted tickets.
+  it("queue names the tickets in progress, the first ten of them when there are more", async () => {
+    const started = Array.from({ length: 11 }, (_, index) => ticket(index + 1, "started"));
+    const text = await boardQueue("all-ended", started);
+    expect(text).toMatch(
+      /\nAlready in progress, in the tracker or this factory: 11 \(EX-1, EX-2, EX-3, EX-4, EX-5, EX-6, EX-7, EX-8, EX-9, EX-10, …\)\n/,
+    );
+    expect(text).toMatch(/\nNo ticket is ready, so there is none to start\.\n$/);
+  });
 });

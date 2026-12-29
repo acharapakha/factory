@@ -1,6 +1,6 @@
 // Black-box tests for the pure OAuth2 app-actor TokenState machine.
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import {
   initialTokenState,
   TOKEN_REFRESH_LEAD_MS,
@@ -10,7 +10,7 @@ import {
 
 describe("TokenState machine", () => {
   // Why: first acquire from unauthenticated must start a single-flight token fetch with incremented generation.
-  test("unauthenticated -> acquire starts fetch and concurrent acquire joins in-flight", () => {
+  it("unauthenticated -> acquire starts fetch and concurrent acquire joins in-flight", () => {
     const start = initialTokenState();
     expect(start).toStrictEqual({ kind: "unauthenticated", generation: 0 });
 
@@ -28,7 +28,7 @@ describe("TokenState machine", () => {
   });
 
   // Why: valid tokens are reused before the proactive refresh window and proactively re-minted inside it.
-  test("valid token reuses before lead window and refreshes inside lead window", () => {
+  it("valid token reuses before lead window and refreshes inside lead window", () => {
     const valid: TokenState = {
       kind: "valid",
       generation: 1,
@@ -67,7 +67,7 @@ describe("TokenState machine", () => {
   });
 
   // Why: generation-correlated 401 handling prevents thundering-herd re-mints and forbids mutation auto-replay.
-  test("401 with stale generation retries reads with current token but never replays mutations", () => {
+  it("401 with stale generation retries reads with current token but never replays mutations", () => {
     const valid: TokenState = {
       kind: "valid",
       generation: 3,
@@ -105,7 +105,7 @@ describe("TokenState machine", () => {
   });
 
   // Why: a matching-generation 401 refreshes once for reads, discards without replay for mutations, and stops retry loops.
-  test("401 with current generation refreshes for first read, discards for mutation, fails closed on second read", () => {
+  it("401 with current generation refreshes for first read, discards for mutation, fails closed on second read", () => {
     const valid: TokenState = {
       kind: "valid",
       generation: 2,
@@ -154,7 +154,7 @@ describe("TokenState machine", () => {
   });
 
   // Why: concurrent stale 401s arriving during an active refresh must join rather than trigger invalid_state.
-  test("stale 401 during fetching/refreshing or unauthenticated/auth_failed is handled explicitly", () => {
+  it("stale 401 during fetching/refreshing or unauthenticated/auth_failed is handled explicitly", () => {
     const refreshing: TokenState = {
       kind: "refreshing",
       generation: 3,
@@ -198,7 +198,7 @@ describe("TokenState machine", () => {
   });
 
   // Why: empty, short, header-unsafe, or already-expired tokens must fail closed into auth_failed.
-  test("token_received rejects empty, short, header-unsafe, or already-expired tokens", () => {
+  it("token_received rejects empty, short, header-unsafe, or already-expired tokens", () => {
     const fetching: TokenState = { kind: "fetching", generation: 1 };
 
     for (const badToken of ["", "xyz", "short-15-chars!", "valid-length-with\r\ncrlf", "valid-length-with space"]) {
@@ -243,7 +243,7 @@ describe("TokenState machine", () => {
   });
 
   // Why: failed token fetches must back off and fast-fail acquire calls until retryAfterMs elapses.
-  test("fetch_failed backs off and auth_failed fast-fails until retryAfterMs", () => {
+  it("fetch_failed backs off and auth_failed fast-fails until retryAfterMs", () => {
     const fetching: TokenState = { kind: "fetching", generation: 1 };
 
     const retryableFail = transitionTokenState(fetching, {
@@ -326,7 +326,7 @@ describe("TokenState machine", () => {
   });
 
   // Why: illegal state/event pairs must fail closed with invalid_state rather than corrupting token state.
-  test("illegal transitions fail closed with invalid_state", () => {
+  it("illegal transitions fail closed with invalid_state", () => {
     const start = initialTokenState();
     const res = transitionTokenState(start, {
       type: "token_received",

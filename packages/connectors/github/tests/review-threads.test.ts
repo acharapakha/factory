@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
 
 const token = "ghs_synthetic_login";
@@ -75,101 +75,104 @@ async function threadsOf(comments: readonly unknown[]) {
   return result.value.flatMap((t) => t.comments);
 }
 
-test("reads open, resolved and outdated threads over two pages", async () => {
-  const { host, requests } = open((cursor) =>
-    answer(
-      cursor === null
-        ? connection([thread("T1", [comment(1)]), thread("T2", [comment(2)], { isResolved: true })], 3, "next")
-        : connection([thread("T3", [comment(3)], { isOutdated: true, line: null })], 3),
-    ),
-  );
-  const result = await host.listReviewThreads(repo, 5);
-  if (!result.ok) expect.unreachable(JSON.stringify(result));
-  expect(
-    result.value.map(({ threadId, resolved, outdated, path, line }) => [threadId, resolved, outdated, path, line]),
-  ).toStrictEqual([
-    ["T1", false, false, "src/a.ts", 7],
-    ["T2", true, false, "src/a.ts", 7],
-    ["T3", false, true, "src/a.ts", null],
-  ]);
-  expect(result.value[0]?.comments).toStrictEqual([
-    {
-      commentId: "1",
-      body: "text 1",
-      authorId: "github:user:123",
-      authorAssociation: "MEMBER",
-      commitSha: sha,
-      createdAtIso: created,
-      authorship: {
-        status: "proven",
-        connectorInstanceId: "github:gh:github.com:owner",
-        sourceObjectId: "github:review_comment:1",
-        sourceRevision: created,
-        authorAccountId: "github:user:123",
+describe("review threads", () => {
+  it("reads open, resolved and outdated threads over two pages", async () => {
+    const { host, requests } = open((cursor) =>
+      answer(
+        cursor === null
+          ? connection([thread("T1", [comment(1)]), thread("T2", [comment(2)], { isResolved: true })], 3, "next")
+          : connection([thread("T3", [comment(3)], { isOutdated: true, line: null })], 3),
+      ),
+    );
+    const result = await host.listReviewThreads(repo, 5);
+    if (!result.ok) expect.unreachable(JSON.stringify(result));
+    expect(
+      result.value.map(({ threadId, resolved, outdated, path, line }) => [threadId, resolved, outdated, path, line]),
+    ).toStrictEqual([
+      ["T1", false, false, "src/a.ts", 7],
+      ["T2", true, false, "src/a.ts", 7],
+      ["T3", false, true, "src/a.ts", null],
+    ]);
+    expect(result.value[0]?.comments).toStrictEqual([
+      {
+        commentId: "1",
+        body: "text 1",
+        authorId: "github:user:123",
+        authorAssociation: "MEMBER",
+        commitSha: sha,
+        createdAtIso: created,
+        authorship: {
+          status: "proven",
+          connectorInstanceId: "github:gh:github.com:owner",
+          sourceObjectId: "github:review_comment:1",
+          sourceRevision: created,
+          authorAccountId: "github:user:123",
+        },
       },
-    },
-  ]);
-  expect(
-    requests.map(({ url, method, authorization, variables }) => [url, method, authorization, variables]),
-  ).toStrictEqual(
-    [null, "next"].map((cursor) => [
-      "https://api.github.com/graphql",
-      "POST",
-      `Bearer ${token}`,
-      { owner: "octo", name: "widget", number: 5, cursor },
-    ]),
-  );
-});
+    ]);
+    expect(
+      requests.map(({ url, method, authorization, variables }) => [url, method, authorization, variables]),
+    ).toStrictEqual(
+      [null, "next"].map((cursor) => [
+        "https://api.github.com/graphql",
+        "POST",
+        `Bearer ${token}`,
+        { owner: "octo", name: "widget", number: 5, cursor },
+      ]),
+    );
+  });
 
-test("asks another host outside its REST path", async () => {
-  const { host, requests } = open(() => answer(connection([])), "github.example.com");
-  expect(await host.listReviewThreads(repo, 5)).toStrictEqual({ ok: true, value: [] });
-  if (requests[0]?.url !== "https://github.example.com/api/graphql") expect.unreachable();
-});
+  it("asks another host outside its REST path", async () => {
+    const { host, requests } = open(() => answer(connection([])), "github.example.com");
+    expect(await host.listReviewThreads(repo, 5)).toStrictEqual({ ok: true, value: [] });
+    if (requests[0]?.url !== "https://github.example.com/api/graphql") expect.unreachable();
+  });
 
-test("knows the author only of a text that nobody else edited", async () => {
-  const by = (...editors: unknown[]) => connection(editors.map((editor) => ({ editor })));
-  const change = { lastEditedAt: edited, editor: author };
-  const comments = await threadsOf([
-    comment(1, { ...change, userContentEdits: by(author, author) }),
-    comment(2, { ...change, editor: other, userContentEdits: by(other, author) }),
-    // Somebody else edited it before the author did.
-    comment(3, { ...change, userContentEdits: by(author, other, author) }),
-    comment(4, { ...change, userContentEdits: connection([{ editor: author }], 2, "more") }),
-    comment(5, { ...change, userContentEdits: by(author, null) }),
-    comment(6, { ...change, userContentEdits: by() }),
-    comment(7, { ...change, userContentEdits: null }),
-    comment(8, { author: null }),
-  ]);
-  expect<unknown>(comments.map(({ authorship }) => authorship.status)).toStrictEqual([
-    "proven",
-    ...Array<string>(7).fill("unknown"),
-  ]);
-  if (comments[1]?.authorId !== "github:user:123") expect.unreachable();
-  if (comments[7]?.authorId !== null) expect.unreachable();
-});
+  it("knows the author only of a text that nobody else edited", async () => {
+    const by = (...editors: unknown[]) => connection(editors.map((editor) => ({ editor })));
+    const change = { lastEditedAt: edited, editor: author };
+    const comments = await threadsOf([
+      comment(1, { ...change, userContentEdits: by(author, author) }),
+      comment(2, { ...change, editor: other, userContentEdits: by(other, author) }),
+      // Somebody else edited it before the author did.
+      comment(3, { ...change, userContentEdits: by(author, other, author) }),
+      comment(4, { ...change, userContentEdits: connection([{ editor: author }], 2, "more") }),
+      comment(5, { ...change, userContentEdits: by(author, null) }),
+      comment(6, { ...change, userContentEdits: by() }),
+      comment(7, { ...change, userContentEdits: null }),
+      comment(8, { author: null }),
+    ]);
+    expect<unknown>(comments.map(({ authorship }) => authorship.status)).toStrictEqual([
+      "proven",
+      ...Array<string>(7).fill("unknown"),
+    ]);
+    if (comments[1]?.authorId !== "github:user:123") expect.unreachable();
+    if (comments[7]?.authorId !== null) expect.unreachable();
+  });
 
-test("gives an error instead of a part of the threads", async () => {
-  const good = thread("T1", [comment(1)]);
-  const replies: Record<string, (cursor: unknown) => unknown> = {
-    "error list": () => ({ ...answer(connection([good])), errors: [{ message: "upstream secret" }] }),
-    "missing page": (cursor) => (cursor === null ? answer(connection([good], 2, "next")) : { data: null }),
-    "missing cursor": () => answer({ totalCount: 1, pageInfo: { hasNextPage: true, endCursor: null }, nodes: [good] }),
-    "endless pages": (cursor) => answer(connection([], 0, `${cursor}+`)),
-    "too few threads": () => answer(connection([good], 2)),
-    "changed total": (cursor) =>
-      answer(cursor === null ? connection([good], 2, "next") : connection([thread("T2", [comment(2)])], 3)),
-    "repeated thread": () => answer(connection([good, good])),
-    "too few comments": () => answer(connection([{ ...good, comments: connection([comment(1)], 2) }])),
-    "more comments": () => answer(connection([{ ...good, comments: connection([comment(1)], 2, "more") }])),
-    "too few edits": () => answer(connection([thread("T1", [comment(1, { userContentEdits: connection([], 1) })])])),
-    "other repository": () => ({
-      data: { repository: { nameWithOwner: "octo/other", pullRequest: { reviewThreads: connection([]) } } },
-    }),
-  };
-  for (const [name, reply] of Object.entries(replies)) {
-    const result = await read(reply);
-    expect(result.ok, name).toBe(false);
-    expect(JSON.stringify(result)).not.toMatch(/upstream secret/);
-  }
+  it("gives an error instead of a part of the threads", async () => {
+    const good = thread("T1", [comment(1)]);
+    const replies: Record<string, (cursor: unknown) => unknown> = {
+      "error list": () => ({ ...answer(connection([good])), errors: [{ message: "upstream secret" }] }),
+      "missing page": (cursor) => (cursor === null ? answer(connection([good], 2, "next")) : { data: null }),
+      "missing cursor": () =>
+        answer({ totalCount: 1, pageInfo: { hasNextPage: true, endCursor: null }, nodes: [good] }),
+      "endless pages": (cursor) => answer(connection([], 0, `${cursor}+`)),
+      "too few threads": () => answer(connection([good], 2)),
+      "changed total": (cursor) =>
+        answer(cursor === null ? connection([good], 2, "next") : connection([thread("T2", [comment(2)])], 3)),
+      "repeated thread": () => answer(connection([good, good])),
+      "too few comments": () => answer(connection([{ ...good, comments: connection([comment(1)], 2) }])),
+      "more comments": () => answer(connection([{ ...good, comments: connection([comment(1)], 2, "more") }])),
+      "too few edits": () => answer(connection([thread("T1", [comment(1, { userContentEdits: connection([], 1) })])])),
+      "other repository": () => ({
+        data: { repository: { nameWithOwner: "octo/other", pullRequest: { reviewThreads: connection([]) } } },
+      }),
+    };
+    for (const [name, reply] of Object.entries(replies)) {
+      const result = await read(reply);
+      expect(result.ok, name).toBe(false);
+      expect(JSON.stringify(result)).not.toMatch(/upstream secret/);
+    }
+  });
 });

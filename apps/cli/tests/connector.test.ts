@@ -1,7 +1,7 @@
 // The connector guide and the check as an agent calls them through MCP: with a home folder of its own, and no
 // login or factory.
 
-import { afterAll, beforeAll, expect, onTestFinished, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,14 +29,6 @@ const runSuite: NonNullable<Parameters<typeof toolClient>[1]> = async (kind, fol
   return { late: false, passed: true };
 };
 
-beforeAll(async () => {
-  agent = await toolClient({ HOME: home }, runSuite);
-});
-afterAll(async () => {
-  await agent.close();
-  rmSync(home, { recursive: true, force: true });
-});
-
 async function whole(name: string, input: Record<string, unknown>) {
   let text = "";
   let answer = await agent.call(name, input);
@@ -56,76 +48,94 @@ function connector(id: string) {
   return folder;
 }
 
-test("the guide comes in pages with the skill, the types and the example", async () => {
-  const first = await agent.call("connector_guide", { kind: "work-source" });
-  expect(first.json.next > 0).toBeTruthy();
-  const { text } = await whole("connector_guide", { kind: "work-source" });
-  expect(text.length).toBe(first.json.length);
-  expect(text).toMatch(/name: build-connector/);
-  expect(text).toMatch(/export interface WorkSource \{/);
-  expect(text.includes(readFileSync(join(EXAMPLE, "conformance.ts"), "utf8"))).toBeTruthy();
+describe("connector", () => {
+  beforeAll(async () => {
+    agent = await toolClient({ HOME: home }, runSuite);
+  });
 
-  const runtime = await whole("connector_guide", { kind: "worker-runtime" });
-  expect(runtime.text).toMatch(/name: build-connector[\s\S]*export interface WorkerRuntime/);
-  expect(runtime.text).not.toMatch(/ConformanceRuntime/);
-});
+  afterAll(async () => {
+    await agent.close();
+    rmSync(home, { recursive: true, force: true });
+  });
 
-test("a check that passes says so", async () => {
-  connector("connector-example");
-  const { isError, json } = await agent.call("connector_check", { id: "connector-example" });
-  expect(isError, JSON.stringify(json)).toBe(false);
-  expect(json).toStrictEqual({ passed: true, message: "All cases passed: connector-example (work-source)." });
-});
+  it("the guide comes in pages with the skill, the types and the example", async () => {
+    const first = await agent.call("connector_guide", { kind: "work-source" });
+    expect(first.json.next > 0).toBeTruthy();
+    const { text } = await whole("connector_guide", { kind: "work-source" });
+    expect(text.length).toBe(first.json.length);
+    expect(text).toMatch(/name: build-connector/);
+    expect(text).toMatch(/export interface WorkSource \{/);
+    expect(text.includes(readFileSync(join(EXAMPLE, "conformance.ts"), "utf8"))).toBeTruthy();
 
-test("a failed check gives the failed cases with their messages", async () => {
-  const file = join(connector("connector-faulty"), "index.ts");
-  writeFileSync(file, readFileSync(file, "utf8").replace("polling: true,", "polling: false,"));
-  const { isError, json, text } = await whole("connector_check", { id: "connector-faulty" });
-  expect(isError).toBe(true);
-  expect(json.code).toBe("check_failed");
-  expect(text).toMatch(/✖ capabilities and health .*\n.*connector must support webhooks or polling/);
-});
+    const runtime = await whole("connector_guide", { kind: "worker-runtime" });
+    expect(runtime.text).toMatch(/name: build-connector[\s\S]*export interface WorkerRuntime/);
+    expect(runtime.text).not.toMatch(/ConformanceRuntime/);
+  });
 
-test("every page of a long report comes from one run, and endless output is cut", async () => {
-  const file = join(connector("connector-noisy"), "index.ts");
-  const original = readFileSync(file, "utf8");
-  const noise = `for (let i = 0; i < 40; i += 1) {
+  it("a check that passes says so", async () => {
+    connector("connector-example");
+    const { isError, json } = await agent.call("connector_check", { id: "connector-example" });
+    expect(isError, JSON.stringify(json)).toBe(false);
+    expect(json).toStrictEqual({ passed: true, message: "All cases passed: connector-example (work-source)." });
+  });
+
+  it("a failed check gives the failed cases with their messages", async () => {
+    const file = join(connector("connector-faulty"), "index.ts");
+    writeFileSync(file, readFileSync(file, "utf8").replace("polling: true,", "polling: false,"));
+    const { isError, json, text } = await whole("connector_check", { id: "connector-faulty" });
+    expect(isError).toBe(true);
+    expect(json.code).toBe("check_failed");
+    expect(text).toMatch(/✖ capabilities and health .*\n.*connector must support webhooks or polling/);
+  });
+
+  it("every page of a long report comes from one run, and endless output is cut", async () => {
+    const file = join(connector("connector-noisy"), "index.ts");
+    const original = readFileSync(file, "utf8");
+    const noise = `for (let i = 0; i < 40; i += 1) {
   console.log("noise ".repeat(10_000));
 }
 throw new Error("broken at the end");
 `;
-  writeFileSync(file, `${original}\n${noise}`);
-  const first = await agent.call("connector_check", { id: "connector-noisy" });
-  expect(first.json.code).toBe("check_failed");
-  expect(first.json.length <= 1_000_000, String(first.json.length)).toBeTruthy();
+    writeFileSync(file, `${original}\n${noise}`);
+    const first = await agent.call("connector_check", { id: "connector-noisy" });
+    expect(first.json.code).toBe("check_failed");
+    expect(first.json.length <= 1_000_000, String(first.json.length)).toBeTruthy();
 
-  // The connector is mended between two pages: the report stays the one that was begun.
-  writeFileSync(file, original);
-  const next = { id: "connector-noisy", from: first.json.next };
-  const rest = await whole("connector_check", next);
-  expect(rest.json.length).toBe(first.json.length);
-  expect(rest.text).toMatch(/broken at the end/);
+    // The connector is mended between two pages: the report stays the one that was begun.
+    writeFileSync(file, original);
+    const next = { id: "connector-noisy", from: first.json.next };
+    const rest = await whole("connector_check", next);
+    expect(rest.json.length).toBe(first.json.length);
+    expect(rest.text).toMatch(/broken at the end/);
 
-  // A new run replaces it, and a passed one leaves no pages.
-  expect((await agent.call("connector_check", { id: "connector-noisy" })).json.passed).toBe(true);
-  expect((await agent.call("connector_check", next)).json.code).toBe("no_report");
-});
+    // A new run replaces it, and a passed one leaves no pages.
+    expect((await agent.call("connector_check", { id: "connector-noisy" })).json.passed).toBe(true);
+    expect((await agent.call("connector_check", next)).json.code).toBe("no_report");
+  });
 
-test("connector checks look under FACTORY_HOME", async () => {
-  const trial = join(home, "trial");
-  const client = await toolClient({ HOME: home, FACTORY_HOME: trial }, runSuite);
-  onTestFinished(() => client.close());
-  const { json } = await client.call("connector_check", { id: "absent" });
-  expect(json.message).toBe(`There is no folder ${join(trial, "own/connectors/absent")}.`);
-});
+  describe("with a custom FACTORY_HOME", () => {
+    const trial = join(home, "trial");
+    let client: Awaited<ReturnType<typeof toolClient>>;
+    beforeEach(async () => {
+      client = await toolClient({ HOME: home, FACTORY_HOME: trial }, runSuite);
+    });
+    afterEach(async () => {
+      await client?.close();
+    });
+    it("connector checks look under FACTORY_HOME", async () => {
+      const { json } = await client.call("connector_check", { id: "absent" });
+      expect(json.message).toBe(`There is no folder ${join(trial, "own/connectors/absent")}.`);
+    });
+  });
 
-test("what can't be checked is one sentence", async () => {
-  const said = async (id: string) => (await agent.call("connector_check", { id })).json.message;
-  expect(await said("absent")).toBe(`There is no folder ${join(own, "absent")}.`);
-  mkdirSync(join(own, "bare"));
-  const file = join(own, "bare/connector.yaml");
-  const known = "the known kinds are: work-source, worker-runtime.";
-  expect(await said("bare")).toBe(`${file} needs a line \`kind: <kind>\`; ${known}`);
-  writeFileSync(join(own, "bare/connector.yaml"), "kind: code-host\n");
-  expect(await said("bare")).toBe(`${file} names an unknown kind; ${known}`);
+  it("what can't be checked is one sentence", async () => {
+    const said = async (id: string) => (await agent.call("connector_check", { id })).json.message;
+    expect(await said("absent")).toBe(`There is no folder ${join(own, "absent")}.`);
+    mkdirSync(join(own, "bare"));
+    const file = join(own, "bare/connector.yaml");
+    const known = "the known kinds are: work-source, worker-runtime.";
+    expect(await said("bare")).toBe(`${file} needs a line \`kind: <kind>\`; ${known}`);
+    writeFileSync(join(own, "bare/connector.yaml"), "kind: code-host\n");
+    expect(await said("bare")).toBe(`${file} names an unknown kind; ${known}`);
+  });
 });

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,10 +38,6 @@ import {
 import { checkPush } from "../packages/features/session/src/activities/host/push.ts";
 
 let lab: Lab;
-beforeAll(async () => {
-  lab = await Lab.open(fileURLToPath(new URL("../apps/worker/src/bindings/workflows.ts", import.meta.url)));
-});
-afterAll(() => lab.env.teardown());
 
 const cases = {
   replay: "losing the worker's replies after the request and second seal repeats no work",
@@ -542,220 +538,231 @@ function delegation(scenario: Scenario, session: ReturnType<typeof sessions>) {
   return { advance, state: readSaved, lost, attempts };
 }
 
-for (const [scenario, name] of Object.entries(cases) as [Scenario, string][]) {
-  test(name, async () => {
-    const slot: { holder?: string } = {};
-    const run = async (ordinary = false) => {
-      const session = sessions(scenario, ordinary, slot);
-      const round = delegation(scenario, session);
-      const { host, fakes } = codeHost(["green"]);
-      const publication = Promise.withResolvers<void>();
-      const assessed = Promise.withResolvers<void>();
-      const both = scenario === "replay" || scenario === "restart";
-      let published: string | undefined;
-      let merged: string | undefined;
-      const send = fakes["effect.dispatch.v1"];
-      if (!send) expect.unreachable();
-      const pipeline: Fakes = {
-        ...fakes,
-        "pipeline.advanceDelegation.v1": round.advance,
-        "gate.planPublication.v1": async (request) => {
-          if (host.sent.length) return { variant: "not_now" };
-          const revision = session.closingHead() ?? [...session.revisions.values()].at(-1);
-          if (!revision) expect.unreachable("publication needs an effective commit");
-          host.head = Number(revision[0]);
-          const { proposal } = shipPlan(request, String(host.head));
-          return {
-            variant: "planned",
-            plan: {
-              proposal: {
-                ...proposal,
-                operationKey: `publish-${host.head}`,
-                effectClass: "open_pr",
-                steps: proposal.steps.slice(0, 2),
-              },
-            },
-          };
-        },
-        "gate.planShip.v1": async (request) => {
-          const plan = shipPlan(request, String(host.head));
-          return {
-            ...plan,
-            proposal: {
-              ...plan.proposal,
-              steps: plan.proposal.steps.slice(2).map((step) => ({ ...step, dependsOn: [] })),
-            },
-          };
-        },
-        "effect.dispatch.v1": async (request) => {
-          const receipt = await send(request);
-          if (receipt.receiptState === "observed") {
-            if (request.stepId === "push") published = String(host.head).repeat(40);
-            if (request.stepId === "merge") merged = published;
-          }
-          return receipt;
-        },
-        "approval.request.v1": async (request) => {
-          if (request.variant !== "open") expect.unreachable();
-          if (host.sent.length > 0) {
-            expect(request.approvalScope.steps.find((step) => step.stepId === "merge")?.artifactRevision).toBe(
-              published,
-            );
-          }
-          const opened = await fakes["approval.request.v1"]?.(request);
-          if (!opened) expect.unreachable();
-          if (host.sent.length === 0) publication.resolve();
-          else assessed.resolve();
-          return opened;
-        },
-      };
-      const worker = (taskQueue: string, activities: Fakes) =>
-        lab.env.worker({ taskQueue, activities: contractChecked(activities) });
-      const control = worker(CONTROL_QUEUE, session.control);
-      const runner = worker(hostQueue(hostId), session.host);
-      await control.runUntil(() =>
-        runner.runUntil(() =>
-          lab.item(
-            {
-              ...given,
-              helpers: () => !ordinary,
-              stagePlans: {
-                ...given.stagePlans,
-                review:
-                  ordinary || scenario === "limit"
-                    ? given.stagePlans.review
-                    : stage({ taskId: task("review").taskId, role: "validator", roleMode: "default" }),
-              },
-            },
-            pipeline,
-            async (item) => {
-              const replay = async () => {
-                const turnsBefore = [...session.turns];
-                const run = (await item.runStarts()).at(-1);
-                if (!run) expect.unreachable();
-                await lab.env.replay(`run/${run.runId}`);
-                await lab.env.replay(`wi/${item.itemId}`);
-                expect(session.turns).toStrictEqual(turnsBefore);
-              };
-              if (scenario === "restart") {
-                await session.second.promise;
-                await replay();
-                session.resumeSecond.resolve();
-                await session.closing.promise;
-                await replay();
-                session.resumeClosing.resolve();
-              }
-              if (scenario === "cancel" && !ordinary) {
-                await session.second.promise;
-                await item.command({ variant: "cancel" });
-                expect((await item.result()).item.tag).toBe("cancelled");
-                expect(host.sent).toStrictEqual([]);
-                expect(session.turns).toStrictEqual(["writer", "helper 1", "helper 2"]);
-              } else {
-                if (scenario === "timeout") {
-                  await session.second.promise;
-                  // Keep the host activity alive while the helper's own deadline runs down.
-                  for (let elapsed = 0; elapsed < 40_000; elapsed += 20_000) {
-                    await lab.env.sleep(20_000);
-                    session.heartbeat();
-                  }
-                  await lab.env.skipUntil(session.closing.promise);
-                }
-                const approve = async () => {
-                  await lab.env.idle();
-                  const { approval } = await item.state();
-                  if (!approval) expect.unreachable(JSON.stringify(await item.state()));
-                  const { approvalId, scopeDigest } = approval;
-                  await item.resolveApproval("approved", { approvalId, scopeDigest });
-                };
-                await lab.env.skipUntil(publication.promise).catch(async (error: unknown) => {
-                  throw new Error(
-                    JSON.stringify({ result: await item.result(), turns: session.turns, state: round.state() }),
-                    { cause: error },
-                  );
-                });
-                await approve();
-                await lab.env.skipUntil(assessed.promise);
-                expect(host.sent.map((line) => line.split(" ").at(-1))).toStrictEqual(["push", "pr"]);
-                refusesCriticalApproval(ordinary || scenario === "limit" ? "objection" : "missing");
-                expect(merged).toBeUndefined();
-                await approve();
-                const result = await item.result();
-                expect(result.item.tag, JSON.stringify(result)).toBe("closed");
-                expect(host.sent.map((line) => line.split(" ").at(-1))).toStrictEqual(["push", "pr", "merge"]);
-
-                expect(merged).toBe(both ? farewell : head);
-                const main = merged === undefined ? undefined : session.snapshots.get(merged);
-                expect(main).toStrictEqual({
-                  "greeting.txt": ordinary ? "Hello, moon" : "Hello, world",
-                  "farewell.txt": both ? "Goodbye" : "Bye",
-                });
-                expect([...session.revisions.values()]).toStrictEqual(both ? [head, farewell] : [head]);
-                if (both)
-                  expect(tokenLine(session.turns)).toStrictEqual([
-                    "Tokens: 60 new input, 4,000 cached input, 80 output",
-                  ]);
-                if (scenario === "timeout") {
-                  expect(await item.sent()).toContainEqual(
-                    expect.objectContaining({
-                      name: "session.runCommand.v1",
-                      payload: expect.objectContaining({ kind: "cancel", causeRef: "helper_time_over" }),
-                    }),
-                  );
-                }
-                const saved = round.state();
-                if (scenario === "limit") {
-                  expect(saved).toMatchObject({ tag: "alone", decision: { reason: "helper_limit", limit: 4 } });
-                  expect(session.turns).toStrictEqual(["writer", "alone", "review"]);
-                } else if (ordinary) {
-                  expect(session.turns).toHaveLength(2);
-                } else {
-                  expect(saved.tag).toBe("closing");
-                  if (saved.tag !== "closing") expect.unreachable();
-                  expect(saved.head.headRevision).toBe(both ? farewell : head);
-                  expect(saved.ends).toHaveLength(scenario === "scope" ? 3 : 2);
-                  expect(saved.ends[0]).toMatchObject({ outcome: "done", reportRef: digest("Changed greeting.txt.") });
-                  expect(saved.ends[1]).toMatchObject(
-                    both
-                      ? {
-                          outcome: "done",
-                          reportRef: digest("Changed farewell.txt."),
-                          head: { headRevision: farewell },
-                        }
-                      : { outcome: scenario === "scope" ? "out_of_scope" : "time_up" },
-                  );
-                  if (!both) expect(saved.ends[1]).not.toHaveProperty("head");
-                  if (scenario === "scope")
-                    expect(saved.ends[2]).toStrictEqual({
-                      outcome: "done",
-                      reportRef: digest("The wording is clear."),
-                    });
-                  expect(session.turns).toStrictEqual([
-                    "writer",
-                    "helper 1",
-                    "helper 2",
-                    ...(scenario === "scope" ? ["helper 3"] : []),
-                    "closing",
-                  ]);
-                  if (scenario === "replay") {
-                    expect([...round.lost]).toStrictEqual([-1, 1]);
-                    expect([...round.attempts]).toStrictEqual([
-                      [-1, 2],
-                      [0, 1],
-                      [1, 2],
-                    ]);
-                  }
-                }
-              }
-              expect(session.refused).toStrictEqual([]);
-              expect(session.free()).toBe(true);
-              expect(session.teardowns()).toBe(session.turns.length);
-            },
-          ),
-        ),
-      );
-    };
-    await run();
-    if (scenario === "cancel") await run(true);
+describe("first ticket helpers", () => {
+  beforeAll(async () => {
+    lab = await Lab.open(fileURLToPath(new URL("../apps/worker/src/bindings/workflows.ts", import.meta.url)));
   });
-}
+
+  afterAll(() => lab.env.teardown());
+
+  for (const [scenario, name] of Object.entries(cases) as [Scenario, string][]) {
+    it(name, async () => {
+      const slot: { holder?: string } = {};
+      const run = async (ordinary = false) => {
+        const session = sessions(scenario, ordinary, slot);
+        const round = delegation(scenario, session);
+        const { host, fakes } = codeHost(["green"]);
+        const publication = Promise.withResolvers<void>();
+        const assessed = Promise.withResolvers<void>();
+        const both = scenario === "replay" || scenario === "restart";
+        let published: string | undefined;
+        let merged: string | undefined;
+        const send = fakes["effect.dispatch.v1"];
+        if (!send) expect.unreachable();
+        const pipeline: Fakes = {
+          ...fakes,
+          "pipeline.advanceDelegation.v1": round.advance,
+          "gate.planPublication.v1": async (request) => {
+            if (host.sent.length) return { variant: "not_now" };
+            const revision = session.closingHead() ?? [...session.revisions.values()].at(-1);
+            if (!revision) expect.unreachable("publication needs an effective commit");
+            host.head = Number(revision[0]);
+            const { proposal } = shipPlan(request, String(host.head));
+            return {
+              variant: "planned",
+              plan: {
+                proposal: {
+                  ...proposal,
+                  operationKey: `publish-${host.head}`,
+                  effectClass: "open_pr",
+                  steps: proposal.steps.slice(0, 2),
+                },
+              },
+            };
+          },
+          "gate.planShip.v1": async (request) => {
+            const plan = shipPlan(request, String(host.head));
+            return {
+              ...plan,
+              proposal: {
+                ...plan.proposal,
+                steps: plan.proposal.steps.slice(2).map((step) => ({ ...step, dependsOn: [] })),
+              },
+            };
+          },
+          "effect.dispatch.v1": async (request) => {
+            const receipt = await send(request);
+            if (receipt.receiptState === "observed") {
+              if (request.stepId === "push") published = String(host.head).repeat(40);
+              if (request.stepId === "merge") merged = published;
+            }
+            return receipt;
+          },
+          "approval.request.v1": async (request) => {
+            if (request.variant !== "open") expect.unreachable();
+            if (host.sent.length > 0) {
+              expect(request.approvalScope.steps.find((step) => step.stepId === "merge")?.artifactRevision).toBe(
+                published,
+              );
+            }
+            const opened = await fakes["approval.request.v1"]?.(request);
+            if (!opened) expect.unreachable();
+            if (host.sent.length === 0) publication.resolve();
+            else assessed.resolve();
+            return opened;
+          },
+        };
+        const worker = (taskQueue: string, activities: Fakes) =>
+          lab.env.worker({ taskQueue, activities: contractChecked(activities) });
+        const control = worker(CONTROL_QUEUE, session.control);
+        const runner = worker(hostQueue(hostId), session.host);
+        await control.runUntil(() =>
+          runner.runUntil(() =>
+            lab.item(
+              {
+                ...given,
+                helpers: () => !ordinary,
+                stagePlans: {
+                  ...given.stagePlans,
+                  review:
+                    ordinary || scenario === "limit"
+                      ? given.stagePlans.review
+                      : stage({ taskId: task("review").taskId, role: "validator", roleMode: "default" }),
+                },
+              },
+              pipeline,
+              async (item) => {
+                const replay = async () => {
+                  const turnsBefore = [...session.turns];
+                  const run = (await item.runStarts()).at(-1);
+                  if (!run) expect.unreachable();
+                  await lab.env.replay(`run/${run.runId}`);
+                  await lab.env.replay(`wi/${item.itemId}`);
+                  expect(session.turns).toStrictEqual(turnsBefore);
+                };
+                if (scenario === "restart") {
+                  await session.second.promise;
+                  await replay();
+                  session.resumeSecond.resolve();
+                  await session.closing.promise;
+                  await replay();
+                  session.resumeClosing.resolve();
+                }
+                if (scenario === "cancel" && !ordinary) {
+                  await session.second.promise;
+                  await item.command({ variant: "cancel" });
+                  expect((await item.result()).item.tag).toBe("cancelled");
+                  expect(host.sent).toStrictEqual([]);
+                  expect(session.turns).toStrictEqual(["writer", "helper 1", "helper 2"]);
+                } else {
+                  if (scenario === "timeout") {
+                    await session.second.promise;
+                    // Keep the host activity alive while the helper's own deadline runs down.
+                    for (let elapsed = 0; elapsed < 40_000; elapsed += 20_000) {
+                      await lab.env.sleep(20_000);
+                      session.heartbeat();
+                    }
+                    await lab.env.skipUntil(session.closing.promise);
+                  }
+                  const approve = async () => {
+                    await lab.env.idle();
+                    const { approval } = await item.state();
+                    if (!approval) expect.unreachable(JSON.stringify(await item.state()));
+                    const { approvalId, scopeDigest } = approval;
+                    await item.resolveApproval("approved", { approvalId, scopeDigest });
+                  };
+                  await lab.env.skipUntil(publication.promise).catch(async (error: unknown) => {
+                    throw new Error(
+                      JSON.stringify({ result: await item.result(), turns: session.turns, state: round.state() }),
+                      { cause: error },
+                    );
+                  });
+                  await approve();
+                  await lab.env.skipUntil(assessed.promise);
+                  expect(host.sent.map((line) => line.split(" ").at(-1))).toStrictEqual(["push", "pr"]);
+                  refusesCriticalApproval(ordinary || scenario === "limit" ? "objection" : "missing");
+                  expect(merged).toBeUndefined();
+                  await approve();
+                  const result = await item.result();
+                  expect(result.item.tag, JSON.stringify(result)).toBe("closed");
+                  expect(host.sent.map((line) => line.split(" ").at(-1))).toStrictEqual(["push", "pr", "merge"]);
+
+                  expect(merged).toBe(both ? farewell : head);
+                  const main = merged === undefined ? undefined : session.snapshots.get(merged);
+                  expect(main).toStrictEqual({
+                    "greeting.txt": ordinary ? "Hello, moon" : "Hello, world",
+                    "farewell.txt": both ? "Goodbye" : "Bye",
+                  });
+                  expect([...session.revisions.values()]).toStrictEqual(both ? [head, farewell] : [head]);
+                  if (both)
+                    expect(tokenLine(session.turns)).toStrictEqual([
+                      "Tokens: 60 new input, 4,000 cached input, 80 output",
+                    ]);
+                  if (scenario === "timeout") {
+                    expect(await item.sent()).toContainEqual(
+                      expect.objectContaining({
+                        name: "session.runCommand.v1",
+                        payload: expect.objectContaining({ kind: "cancel", causeRef: "helper_time_over" }),
+                      }),
+                    );
+                  }
+                  const saved = round.state();
+                  if (scenario === "limit") {
+                    expect(saved).toMatchObject({ tag: "alone", decision: { reason: "helper_limit", limit: 4 } });
+                    expect(session.turns).toStrictEqual(["writer", "alone", "review"]);
+                  } else if (ordinary) {
+                    expect(session.turns).toHaveLength(2);
+                  } else {
+                    expect(saved.tag).toBe("closing");
+                    if (saved.tag !== "closing") expect.unreachable();
+                    expect(saved.head.headRevision).toBe(both ? farewell : head);
+                    expect(saved.ends).toHaveLength(scenario === "scope" ? 3 : 2);
+                    expect(saved.ends[0]).toMatchObject({
+                      outcome: "done",
+                      reportRef: digest("Changed greeting.txt."),
+                    });
+                    expect(saved.ends[1]).toMatchObject(
+                      both
+                        ? {
+                            outcome: "done",
+                            reportRef: digest("Changed farewell.txt."),
+                            head: { headRevision: farewell },
+                          }
+                        : { outcome: scenario === "scope" ? "out_of_scope" : "time_up" },
+                    );
+                    if (!both) expect(saved.ends[1]).not.toHaveProperty("head");
+                    if (scenario === "scope")
+                      expect(saved.ends[2]).toStrictEqual({
+                        outcome: "done",
+                        reportRef: digest("The wording is clear."),
+                      });
+                    expect(session.turns).toStrictEqual([
+                      "writer",
+                      "helper 1",
+                      "helper 2",
+                      ...(scenario === "scope" ? ["helper 3"] : []),
+                      "closing",
+                    ]);
+                    if (scenario === "replay") {
+                      expect([...round.lost]).toStrictEqual([-1, 1]);
+                      expect([...round.attempts]).toStrictEqual([
+                        [-1, 2],
+                        [0, 1],
+                        [1, 2],
+                      ]);
+                    }
+                  }
+                }
+                expect(session.refused).toStrictEqual([]);
+                expect(session.free()).toBe(true);
+                expect(session.teardowns()).toBe(session.turns.length);
+              },
+            ),
+          ),
+        );
+      };
+      await run();
+      if (scenario === "cancel") await run(true);
+    });
+  }
+});

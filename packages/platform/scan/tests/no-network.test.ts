@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ok } from "@acharapakha/factory-contracts/kernel";
@@ -51,29 +51,31 @@ async function scan(sandboxed: boolean, inspect: (call: Call) => void = () => {}
   return opened.value.scan(Buffer.from(input));
 }
 
-test("a scan in a sandbox without network gives the same findings", async () => {
-  const open = await scan(false);
-  expect(await scan(true)).toStrictEqual(open);
-  if (!open.ok) throw new Error(JSON.stringify(open.error));
-  expect(open.value.map((finding) => finding.rule)).toEqual([...tokens.values()]);
-});
-
-test("the sandbox does deny network", async () => {
-  let checked = false;
-  const result = await scan(true, (call) => {
-    if (call.program === "sandbox-exec") {
-      expect(call.args.slice(0, 2)).toEqual(["-p", "(version 1)(allow default)(deny network*)"]);
-    } else {
-      expect(call.program).toBe("unshare");
-      expect(call.args.slice(0, 3)).toEqual(["--user", "--map-root-user", "--net"]);
-    }
-    expect(Object.keys(call.env)).toEqual(["GITLEAKS_CONFIG_TOML"]);
-    expect(call.args).toContain("--report-path=-");
-    expect(call.input).toBe(input);
-    if (!call.cwd) throw new Error("Scanner did not set a working directory");
-    expect(readdirSync(call.cwd)).toEqual([]);
-    checked = true;
+describe("no network", () => {
+  it("a scan in a sandbox without network gives the same findings", async () => {
+    const open = await scan(false);
+    expect(await scan(true)).toStrictEqual(open);
+    if (!open.ok) throw new Error(JSON.stringify(open.error));
+    expect(open.value.map((finding) => finding.rule)).toEqual([...tokens.values()]);
   });
-  expect(result.ok).toBe(true);
-  expect(checked).toBe(true);
+
+  it("the sandbox does deny network", async () => {
+    let checked = false;
+    const result = await scan(true, (call) => {
+      if (call.program === "sandbox-exec") {
+        expect(call.args.slice(0, 2)).toEqual(["-p", "(version 1)(allow default)(deny network*)"]);
+      } else {
+        expect(call.program).toBe("unshare");
+        expect(call.args.slice(0, 3)).toEqual(["--user", "--map-root-user", "--net"]);
+      }
+      expect(Object.keys(call.env)).toEqual(["GITLEAKS_CONFIG_TOML"]);
+      expect(call.args).toContain("--report-path=-");
+      expect(call.input).toBe(input);
+      if (!call.cwd) throw new Error("Scanner did not set a working directory");
+      expect(readdirSync(call.cwd)).toEqual([]);
+      checked = true;
+    });
+    expect(result.ok).toBe(true);
+    expect(checked).toBe(true);
+  });
 });

@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
-import { cli, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
+import { cli, closeCliFixtures, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "/v1/projects/proj-1";
@@ -83,74 +83,78 @@ const entry = (next: string, now: string, command = "node apps/cli/src/main.ts s
   `Stopped EX-1 (item-1): ${now}\n  Next: ${next}\n  See what to do: ${command}\n`;
 const PAUSED_ENTRY = entry("somebody has to let it go on.", "The work is paused.");
 
-// Why: An owner must be able to resume paused work from the waiting list.
-test("a paused item is shown with what has to happen", async () => {
-  const { run, workReads } = await factory([PAUSED]);
-  expect(await run("waiting")).toStrictEqual({ status: 0, stdout: PAUSED_ENTRY, stderr: "" });
-  expect(workReads()).toBe(1);
-  const { stopped } = JSON.parse((await run("waiting", "--json")).stdout);
-  expect(stopped).toStrictEqual([
-    { itemId: "item-1", ticket: "EX-1", now: "The work is paused.", next: "somebody has to let it go on." },
-  ]);
-});
+describe("waiting stopped", () => {
+  afterEach(closeCliFixtures);
 
-// Why: A failed check can require help even while the item is running.
-test("a running item with a failed check is shown", async () => {
-  const waitsFor = { kind: "checks", reason: "ci_failed:test" };
-  const { run } = await factory([{ itemId: "item-1", status: "running", waitsFor }]);
-  const { stdout, stderr } = await run("waiting");
-  expect(stdout, stderr).toMatch(/^Stopped EX-1 \(item-1\): A check on the pull request failed: test\.\n {2}Next: /);
-});
+  // Why: An owner must be able to resume paused work from the waiting list.
+  it("a paused item is shown with what has to happen", async () => {
+    const { run, workReads } = await factory([PAUSED]);
+    expect(await run("waiting")).toStrictEqual({ status: 0, stdout: PAUSED_ENTRY, stderr: "" });
+    expect(workReads()).toBe(1);
+    const { stopped } = JSON.parse((await run("waiting", "--json")).stdout);
+    expect(stopped).toStrictEqual([
+      { itemId: "item-1", ticket: "EX-1", now: "The work is paused.", next: "somebody has to let it go on." },
+    ]);
+  });
 
-// Why: Finished work should not call the owner back.
-test("items that need nobody or are over are not shown", async () => {
-  const statuses = ["running", "delivered", "failed", "cancelled"];
-  const { run } = await factory(statuses.map((status, index) => ({ itemId: `item-${index}`, status })));
-  expect(await run("waiting")).toStrictEqual({ status: 0, stdout: "Nothing waits for the owner.\n", stderr: "" });
-});
+  // Why: A failed check can require help even while the item is running.
+  it("a running item with a failed check is shown", async () => {
+    const waitsFor = { kind: "checks", reason: "ci_failed:test" };
+    const { run } = await factory([{ itemId: "item-1", status: "running", waitsFor }]);
+    const { stdout, stderr } = await run("waiting");
+    expect(stdout, stderr).toMatch(/^Stopped EX-1 \(item-1\): A check on the pull request failed: test\.\n {2}Next: /);
+  });
 
-// Why: One item may need both a reply and a resume.
-test("a paused item with an open question is shown once, under the questions", async () => {
-  const { run } = await factory([{ ...PAUSED, asks: true }]);
-  const { stdout, stderr } = await run("waiting");
-  expect(stdout, stderr).toMatch(/^Question of the agent on item-1, [^\n]*\n {2}1 {2}"Old"\n {2}2 {2}"New"\n$/);
-});
+  // Why: Finished work should not call the owner back.
+  it("items that need nobody or are over are not shown", async () => {
+    const statuses = ["running", "delivered", "failed", "cancelled"];
+    const { run } = await factory(statuses.map((status, index) => ({ itemId: `item-${index}`, status })));
+    expect(await run("waiting")).toStrictEqual({ status: 0, stdout: "Nothing waits for the owner.\n", stderr: "" });
+  });
 
-// Only logins that can answer should be pointed at the command for this particular question.
-test("waiting gives the owner the question ID and the answer command", async () => {
-  const { run } = await factory([{ ...PAUSED, asks: true }], [...OPERATIONS, "AnswerAsk"]);
-  expect((await run("waiting")).stdout).toMatch(/ answer item-1 question-1\n$/);
-});
+  // Why: One item may need both a reply and a resume.
+  it("a paused item with an open question is shown once, under the questions", async () => {
+    const { run } = await factory([{ ...PAUSED, asks: true }]);
+    const { stdout, stderr } = await run("waiting");
+    expect(stdout, stderr).toMatch(/^Question of the agent on item-1, [^\n]*\n {2}1 {2}"Old"\n {2}2 {2}"New"\n$/);
+  });
 
-// Why: An item that stops while polling requires attention immediately.
-test("the wait ends at the first look that finds a paused item", async () => {
-  const { run, workReads } = await factory([PAUSED]);
-  expect(await run("waiting", "--wait", "60")).toStrictEqual({ status: 0, stdout: PAUSED_ENTRY, stderr: "" });
-  expect(workReads()).toBe(1);
-});
+  // Only logins that can answer should be pointed at the command for this particular question.
+  it("waiting gives the owner the question ID and the answer command", async () => {
+    const { run } = await factory([{ ...PAUSED, asks: true }], [...OPERATIONS, "AnswerAsk"]);
+    expect((await run("waiting")).stdout).toMatch(/ answer item-1 question-1\n$/);
+  });
 
-// Why: A missing work list must not conceal other requests.
-test("without ListWork the questions and the stopped work are unknown", async () => {
-  const operations = OPERATIONS.filter((operation) => operation !== "ListWork");
-  const { run, workReads } = await factory([PAUSED], operations);
-  const stdout = "Unknown, because it can't be read: questions, stopped.\n";
-  expect(await run("waiting")).toStrictEqual({ status: 0, stdout, stderr: "" });
-  expect(workReads()).toBe(0);
-});
+  // Why: An item that stops while polling requires attention immediately.
+  it("the wait ends at the first look that finds a paused item", async () => {
+    const { run, workReads } = await factory([PAUSED]);
+    expect(await run("waiting", "--wait", "60")).toStrictEqual({ status: 0, stdout: PAUSED_ENTRY, stderr: "" });
+    expect(workReads()).toBe(1);
+  });
 
-// Why: a question that nobody could look for must not be taken for none.
-test("without the conversations the stopped work is shown and says that questions were not checked", async () => {
-  const operations = OPERATIONS.filter((operation) => operation !== "GetWriterConversation");
-  const { run } = await factory([PAUSED], operations);
-  const next = "somebody has to let it go on. Writer questions were not checked.";
-  const stdout = `${entry(next, "The work is paused.")}Unknown, because it can't be read: questions.\n`;
-  expect(await run("waiting")).toStrictEqual({ status: 0, stdout, stderr: "" });
-});
+  // Why: A missing work list must not conceal other requests.
+  it("without ListWork the questions and the stopped work are unknown", async () => {
+    const operations = OPERATIONS.filter((operation) => operation !== "ListWork");
+    const { run, workReads } = await factory([PAUSED], operations);
+    const stdout = "Unknown, because it can't be read: questions, stopped.\n";
+    expect(await run("waiting")).toStrictEqual({ status: 0, stdout, stderr: "" });
+    expect(workReads()).toBe(0);
+  });
 
-// Why: Commands in a shared installation must preserve the project selection.
-test("the command names the project that was named", async () => {
-  const { run } = await factory([PAUSED]);
-  const command = "node apps/cli/src/main.ts --project proj-1 status item-1";
-  const stdout = entry("somebody has to let it go on.", "The work is paused.", command);
-  expect(await run("--project", "proj-1", "waiting")).toStrictEqual({ status: 0, stdout, stderr: "" });
+  // Why: a question that nobody could look for must not be taken for none.
+  it("without the conversations the stopped work is shown and says that questions were not checked", async () => {
+    const operations = OPERATIONS.filter((operation) => operation !== "GetWriterConversation");
+    const { run } = await factory([PAUSED], operations);
+    const next = "somebody has to let it go on. Writer questions were not checked.";
+    const stdout = `${entry(next, "The work is paused.")}Unknown, because it can't be read: questions.\n`;
+    expect(await run("waiting")).toStrictEqual({ status: 0, stdout, stderr: "" });
+  });
+
+  // Why: Commands in a shared installation must preserve the project selection.
+  it("the command names the project that was named", async () => {
+    const { run } = await factory([PAUSED]);
+    const command = "node apps/cli/src/main.ts --project proj-1 status item-1";
+    const stdout = entry("somebody has to let it go on.", "The work is paused.", command);
+    expect(await run("--project", "proj-1", "waiting")).toStrictEqual({ status: 0, stdout, stderr: "" });
+  });
 });

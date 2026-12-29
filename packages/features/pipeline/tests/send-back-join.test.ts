@@ -1,6 +1,6 @@
 // What the owner says about a change whose target branch moves or whose runtime is revoked.
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { ReleaseRevoked } from "@acharapakha/factory-contracts";
 import { approvalPending, approve, codeHost, restless, sendBack } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -29,7 +29,7 @@ describe("the owner's no beside a join and a revoked runtime", () => {
 
   // Why: the agent's next commit doesn't hold what main got meanwhile. Shipped without another join it would be refused,
   // and with the number of the first join the storage would give back the old commit.
-  test("a joined change that was sent back is joined again after the agent's next run, and ships", async () => {
+  it("a joined change that was sent back is joined again after the agent's next run, and ships", async () => {
     const back = restless(1, "gate");
     await lab.item(given, back.fakes, async (item) => {
       await sendBack(item, back, "appr-1.2", 1);
@@ -50,7 +50,7 @@ describe("the owner's no beside a join and a revoked runtime", () => {
   });
 
   // Why: a returned change meets the target branch again. Its joins must neither use up its returns nor end the ticket.
-  test("six joins leave both returns to the ticket", async () => {
+  it("six joins leave both returns to the ticket", async () => {
     const both = restless(2, "gate");
     await lab.item(given, both.fakes, async (item) => {
       await sendBack(item, both, "appr-1.3", 2);
@@ -65,7 +65,7 @@ describe("the owner's no beside a join and a revoked runtime", () => {
   // Why: the answer is stored, but its signal finds nobody who waits. The unchanged work would go back to the owner, their
   // words would reach no agent, and one of the two returns would be gone.
   for (const sentBack of [true, false])
-    test(`${sentBack ? "a return" : "a rejection"} that comes before the stage starts again counts`, async () => {
+    it(`${sentBack ? "a return" : "a rejection"} that comes before the stage starts again counts`, async () => {
       const { host, fakes } = codeHost(["green"]);
       const selected = Promise.withResolvers<void>();
       const { "releases.resolveRuntime.v1": select } = ANOTHER_RUNTIME;

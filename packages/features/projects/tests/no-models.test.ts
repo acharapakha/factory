@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
   validateCommonPackDefaults,
@@ -70,68 +70,70 @@ function read(text: string) {
   return parsed.value;
 }
 
-test("a file that names no model takes every role's model from the machine", () => {
-  const { project } = read(file);
-  expect([project.storedProfiles, project.bindings]).toStrictEqual([{}, {}]);
-  if (choosesModels(project)) expect.unreachable();
-  const strengths = ["coding", "review", "research"] as const;
-  const model = {
-    model: "one",
-    effort: "high",
-    tier: "strong",
-    strengths,
-    description: "",
-    beyondPlan: false,
-  } as const;
-  const pool = modelProfiles([{ id: "somebody", models: [model] }]);
-  const used = withModels(project, pool);
-  expect(used.storedProfiles).toStrictEqual(pool);
-  const [coding, review, research] = Object.keys(pool);
-  const chosen = { lead: { chain: [coding] }, validator: { chain: [review] }, researcher: { chain: [research] } };
-  expect<unknown>(used.bindings).toStrictEqual(chosen);
-});
+describe("no models", () => {
+  it("a file that names no model takes every role's model from the machine", () => {
+    const { project } = read(file);
+    expect([project.storedProfiles, project.bindings]).toStrictEqual([{}, {}]);
+    if (choosesModels(project)) expect.unreachable();
+    const strengths = ["coding", "review", "research"] as const;
+    const model = {
+      model: "one",
+      effort: "high",
+      tier: "strong",
+      strengths,
+      description: "",
+      beyondPlan: false,
+    } as const;
+    const pool = modelProfiles([{ id: "somebody", models: [model] }]);
+    const used = withModels(project, pool);
+    expect(used.storedProfiles).toStrictEqual(pool);
+    const [coding, review, research] = Object.keys(pool);
+    const chosen = { lead: { chain: [coding] }, validator: { chain: [review] }, researcher: { chain: [research] } };
+    expect<unknown>(used.bindings).toStrictEqual(chosen);
+  });
 
-// Why: half a choice would be ignored without a word.
-test("a file with only a part of a model choice is refused", () => {
-  for (const left of lines.keys())
-    if (parseProjectFileWithLaunch(`${lines.filter((_, i) => i !== left).join("\n")}\n${file}`, defaults).ok)
-      expect.unreachable();
-  const extra = "profiles: { second: { provider: codex, model: b, effort: low, modelClass: coding } }\n";
-  const role = "  project.bindings.{role}: { lead: { chain: [main] } }\n";
-  for (const text of [extra + file, file + role]) {
-    const parsed = parseProjectFileWithLaunch(text, defaults);
-    if (parsed.ok) expect.unreachable();
-    if (parsed.error.code !== "unsupported_provider") expect.unreachable();
-  }
-  read(`${lines.join("\n")}\n${file}`);
-});
+  // Why: half a choice would be ignored without a word.
+  it("a file with only a part of a model choice is refused", () => {
+    for (const left of lines.keys())
+      if (parseProjectFileWithLaunch(`${lines.filter((_, i) => i !== left).join("\n")}\n${file}`, defaults).ok)
+        expect.unreachable();
+    const extra = "profiles: { second: { provider: codex, model: b, effort: low, modelClass: coding } }\n";
+    const role = "  project.bindings.{role}: { lead: { chain: [main] } }\n";
+    for (const text of [extra + file, file + role]) {
+      const parsed = parseProjectFileWithLaunch(text, defaults);
+      if (parsed.ok) expect.unreachable();
+      if (parsed.error.code !== "unsupported_provider") expect.unreachable();
+    }
+    read(`${lines.join("\n")}\n${file}`);
+  });
 
-test("teams and the kind of work change without adding a model, and a model can't be set", () => {
-  const change = { teamIds: ["team-2"], workType: "ticket_without_validation" };
-  const changed = changeProjectFile(file, change, [], defaults);
-  if (!changed.ok) expect.unreachable();
-  expect(changed.value.text).not.toMatch(MODEL_LINE);
-  const { project } = read(changed.value.text);
-  expect([project.allowedTeamIds, project.workType]).toStrictEqual([change.teamIds, change.workType]);
-  for (const refused of [{ model: "b" }, { effort: "low", workType: change.workType }]) {
-    const answer = changeProjectFile(file, refused, [], defaults);
-    if (answer.ok) expect.unreachable();
-    if (answer.error.code !== "custom_profiles") expect.unreachable();
-  }
-});
+  it("teams and the kind of work change without adding a model, and a model can't be set", () => {
+    const change = { teamIds: ["team-2"], workType: "ticket_without_validation" };
+    const changed = changeProjectFile(file, change, [], defaults);
+    if (!changed.ok) expect.unreachable();
+    expect(changed.value.text).not.toMatch(MODEL_LINE);
+    const { project } = read(changed.value.text);
+    expect([project.allowedTeamIds, project.workType]).toStrictEqual([change.teamIds, change.workType]);
+    for (const refused of [{ model: "b" }, { effort: "low", workType: change.workType }]) {
+      const answer = changeProjectFile(file, refused, [], defaults);
+      if (answer.ok) expect.unreachable();
+      if (answer.error.code !== "custom_profiles") expect.unreachable();
+    }
+  });
 
-test("a second project gets a file without a model, too", () => {
-  const value = read(file);
-  const { project } = value;
-  const { profileId, provider, workType, allowedTeamIds, configuration, settings } = project;
-  const setup = { provider, profileId, workType, allowedTeamIds, configuration };
-  const stored = { digest: digest(JSON.parse(JSON.stringify({ setup, settings }))), values: project.values };
-  const target = {
-    projectId: "1f0e0d0c-0b0a-4908-8706-050403020100",
-    allowedTeamIds: ["team-2"],
-    configuration,
-  };
-  const draft = draftProjectFile(value, defaults, stored, target);
-  if (!draft) expect.unreachable();
-  expect(draft.text).not.toMatch(MODEL_LINE);
+  it("a second project gets a file without a model, too", () => {
+    const value = read(file);
+    const { project } = value;
+    const { profileId, provider, workType, allowedTeamIds, configuration, settings } = project;
+    const setup = { provider, profileId, workType, allowedTeamIds, configuration };
+    const stored = { digest: digest(JSON.parse(JSON.stringify({ setup, settings }))), values: project.values };
+    const target = {
+      projectId: "1f0e0d0c-0b0a-4908-8706-050403020100",
+      allowedTeamIds: ["team-2"],
+      configuration,
+    };
+    const draft = draftProjectFile(value, defaults, stored, target);
+    if (!draft) expect.unreachable();
+    expect(draft.text).not.toMatch(MODEL_LINE);
+  });
 });
