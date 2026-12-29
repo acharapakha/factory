@@ -1963,6 +1963,19 @@ test("a Codex-only project can start with a tracker that has no machine requirem
   }
 });
 
+// Why: a first project names no model, and setup runs before any start has written down what Claude offers.
+test("a project that names no model gives setup the installed Claude, whatever its tracker", async (t) => {
+  const { root, projectFile, start, read } = recoveryHome(t);
+  projectFile(1, (text) =>
+    text
+      .replace(/^(provider|profileId|model|effort): .*\n/gm, "")
+      .replace("connector: connector-linear", "connector: connector-tickets-folder")
+      .replace(/linear:agent:[^\s,}]+/, "folder:TASK"),
+  );
+  await start("up");
+  assert.equal(read("setup-programs").FACTORY_CLAUDE_PROGRAM, join(root, "bin/claude"));
+});
+
 test("a Codex-only project using Linear still needs Claude and its plugin", (t) => {
   const { root, env, projectFile, run } = recoveryHome(t);
   rmSync(join(root, "bin/claude"));
