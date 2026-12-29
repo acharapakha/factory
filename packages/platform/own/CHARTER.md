@@ -14,8 +14,8 @@ One place to read and change what the user of this factory keeps in the own fold
 
 ## Boundary
 
-- **Owns:** where each own entry (`instruction`, `skill`, `work-type`, `tool`, `connector`) lies below `root`, its name, path and size limits, reading instructions for a run, recording, listing and undoing changes in `root`'s Git repository, which connectors and tools the user accepted, and execution of approved tools.
-- **Does not own:** where the folder is, the check of a connector and the question to the user (the launcher), how instructions stand in the rules (`feature-session`), or how skills, work types and connectors are loaded by their units.
+- **Owns:** where each own entry (`instruction`, `skill`, `work-type`, `tool`, `connector`) lies below `root`, its name, path and size limits, reading instructions for a run, recording, listing and undoing changes in `root`'s Git repository, which connectors and tools the user accepted, loading accepted connectors and executing approved tools.
+- **Does not own:** where the folder is, the check of a connector and the question to the user (the launcher), how instructions stand in the rules (`feature-session`), or how skills and work types are loaded or how applications use a connector.
 - **May import:** Node's built-in modules, YAML for tool manifests and Ajv for their input schemas.
   It runs `git` as a child process with fixed arguments, its own author identity, no hooks and no user or system configuration.
 
@@ -27,9 +27,10 @@ One place to read and change what the user of this factory keeps in the own fold
 - `listOwn(root)` returns each entry with its `kind`, `name`, `digest` (SHA-256 over `<sha256> <x|-> <path>\n` in byte order of paths) and last change (`commit`, `time`, `why`), or `[]` when `root` has no entries.
 - `undoOwn(root, commit)` reverts one commit with a new commit and returns the new commit ID, or changes nothing and throws one sentence when later changes stand in the way.
   It leaves `accepted.yaml` untouched even when absent and refuses in one sentence if the commit changed only that file.
-- `acceptedOwn(root, kind)` returns the connectors whose `connector.yaml` has the line `kind: <kind>` (`work-source` or `worker-runtime`): `accepted`, as `listOwn` gives them, and `waiting`, only their names.
-  With kind `tool`, it returns accepted own tools and the names of tools waiting for approval.
-  It waits briefly for the own repository lock, then reads the files' digests, connector kinds and stored approvals under it.
+- `acceptedOwn(root, kind)` returns the connectors whose `connector.yaml` has the line `kind: <kind>` (`work-source` or `worker-runtime`): `accepted`, with their names, digests and files, and `waiting`, only their names.
+  It reads the stored approvals and checks the connector files without acquiring the Git lock or inspecting other kinds of own entry.
+  Unreadable or invalid connector folders are returned by name in `refused`.
+  With kind `tool`, it waits briefly for the own repository lock and checks digests and approvals under it, returning accepted tools as `listOwn` gives them and the names of waiting tools.
   A connector is accepted only while its digest is the one in `accepted.yaml`, so any change of its files makes it wait again.
   A connector without a known kind is in neither list.
   Everything that runs own code with the user's logins takes it only from `accepted`.
@@ -48,6 +49,12 @@ One place to read and change what the user of this factory keeps in the own fold
   More than 256 KiB across standard output and error, 60 seconds elapsed, or cancellation stops the process group.
   The caller scans arguments and results before dispatch and delivery.
 - Files changed on disk by hand are committed first as `Changed by hand` before `addOwn`, `listOwn` or `undoOwn` acts (initializing `root`'s Git repository when `root` already holds files), and an overlapping call or Git lock collision leaves no uncommitted changes from the refused call and is reported as `Try again.`
+
+- `loadOwnConnectors(root, kind, builtInIds, parse)` imports the named `connector` export from `index.ts` of each accepted connector of the requested kind from a private copy of the exact bytes that matched its approved digest.
+  It keeps the copy available for relative imports until process exit.
+  The caller checks the export's shape with `parse` and supplies the reserved built-in IDs.
+  The loader returns usable entries and one sentence per waiting or refused connector, without repeating errors from imported code.
+  When the connector folder itself cannot be read, it returns a single diagnostic.
 
 ## State
 

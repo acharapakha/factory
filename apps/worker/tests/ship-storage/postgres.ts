@@ -76,6 +76,16 @@ import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 const projectId = "5a000000-0000-4000-8000-000000000001";
 const head = "1".repeat(40);
 const base = "2".repeat(40);
+/** The target branch as a push reads it. */
+const targetAt = (headSha: string) =>
+  ({
+    ok: true,
+    result: {
+      variant: "present_matching",
+      targetId: "refs/heads/main",
+      evidence: { probe: "ref_equals_sha", branch: "main", headSha, observedAtMs: at },
+    },
+  }) as const;
 const merged = "3".repeat(40);
 const at = Date.now();
 const checkedAt = new Date(at).toISOString();
@@ -309,17 +319,19 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
         },
       };
     },
-    probeRef: async () =>
-      ref === null
-        ? absent("ref_equals_sha")
-        : {
-            ok: true,
-            result: {
-              variant: "present_matching",
-              targetId: `refs/heads/${branch}`,
-              evidence: { probe: "ref_equals_sha", branch, headSha: ref, observedAtMs: at },
+    probeRef: async (asked) =>
+      asked.branch === "main"
+        ? targetAt(tip.base)
+        : ref === null
+          ? absent("ref_equals_sha")
+          : {
+              ok: true,
+              result: {
+                variant: "present_matching",
+                targetId: `refs/heads/${branch}`,
+                evidence: { probe: "ref_equals_sha", branch, headSha: ref, observedAtMs: at },
+              },
             },
-          },
     probePr: async () =>
       pr === null && landed === null
         ? absent("pr_exists_matching")
@@ -1527,7 +1539,8 @@ async function endCancelled(f: Awaited<ReturnType<typeof factory>>, item: string
 /** Reads the item's branch with this commit on it. */
 const branchAt =
   (item: string, commit: string): BrokerDependencies["host"]["probeRef"] =>
-  async () => {
+  async (asked) => {
+    if (asked.branch === "main") return targetAt(base);
     const targetId = `refs/heads/factory/${item}`;
     const evidence = { probe: "ref_equals_sha", branch: `factory/${item}`, headSha: commit, observedAtMs: at } as const;
     if (commit === head) return { ok: true, result: { variant: "present_matching", targetId, evidence } };
