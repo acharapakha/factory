@@ -353,7 +353,7 @@ with fixed kinds and carry no turn content or decision evidence.
   Entry refreshes the target and pins the last finished change, base and reason together.
   Without a new head the wait grows from one minute to an hour by doubling, even when the reason changes.
   The owner can cancel during the wait.
-  A restart after a pass and a return from review or shipping to implementation both count, and the workflow carries the total and latest ten ends into its next run.
+  A restart after a pass and a routed return to a writing stage both count, and the workflow carries the total and latest ten ends into its next run.
   From the third return, the minimum wait doubles from one minute to an hour, and every third return supplies the history to the incoming writer.
   A workflow exception takes the same path.
   An error reading the item or carrying out the restart gets the same growing wait before another read.

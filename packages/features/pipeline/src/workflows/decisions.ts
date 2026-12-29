@@ -585,6 +585,15 @@ export const unanswered = (at: Instant): readonly StepEvent[] => [
 
 // Routing
 
+export function returnsToWriter(
+  edge: ValidWorkType["definition"]["edges"][number],
+  plans: WorkItemState["stagePlans"],
+) {
+  if (edge.to.variant !== "stage" || (edge.onOutcome !== "sent_back" && edge.onOutcome !== "local_fix")) return false;
+  const plan = plans[edge.to.stageId];
+  return plan !== undefined && !ships(plan);
+}
+
 export type NextStage =
   | {
       readonly to: "stage";
@@ -606,6 +615,7 @@ export function nextStage(
   exited: Extract<StageState, { tag: "exited" }>,
   exit: GateExit,
   counters: EdgeCounters,
+  plans: WorkItemState["stagePlans"],
 ): NextStage {
   // No recovery edge can send an already merged change back through dispatch.
   if (exit.result === "escalated" && exit.afterMerge)
@@ -629,7 +639,7 @@ export function nextStage(
         to: "stage",
         stageId: edge.to.stageId,
         counters: counted,
-        ...(edge.to.stageId === "implement" && { returnReason: reason }),
+        ...(returnsToWriter(edge, plans) && { returnReason: reason }),
       };
     case "terminate": {
       const { outcomeId } = edge.to;

@@ -136,8 +136,19 @@ function refusal(found: readonly (AssemblyError | { rejected: "own_text_unusable
   return value;
 }
 
-export function rulesWithRoundHistory(content: Pick<LaunchContent, "writer" | "rules">, history?: RoundHistory) {
-  if (!content.writer || !history || history.count <= 0 || history.count % 3 !== 0) return content.rules;
+export function rulesWithRoundHistory(
+  content: Pick<LaunchContent, "writer" | "rules" | "delegation">,
+  canAsk: boolean,
+  history?: RoundHistory,
+) {
+  if (
+    !content.writer ||
+    content.delegation?.variant === "helper" ||
+    !history ||
+    history.count <= 0 ||
+    history.count % 3 !== 0
+  )
+    return content.rules;
   const ends = history.ends.map(
     ({ reason, headRevision }) => `- ${reason} (${headRevision?.slice(0, 7) ?? "no commit"})`,
   );
@@ -148,7 +159,7 @@ export function rulesWithRoundHistory(content: Pick<LaunchContent, "writer" | "r
     "Then choose exactly one of these options.",
     "- Try another approach.",
     "- Do only the first small part that can go in by itself and name what is left.",
-    "- Ask the user one question through the question tool if only they can decide.",
+    ...(canAsk ? ["- Ask the user one question through the question tool if only they can decide."] : []),
     "",
     content.rules,
   ].join("\n");
@@ -668,7 +679,7 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
       if (note) content.rules += `\n${note}`;
     }
   }
-  content.rules = rulesWithRoundHistory(content, stage.roundHistory);
+  content.rules = rulesWithRoundHistory(content, canAsk, stage.roundHistory);
   const text = await ownText(host, request, {
     roleId: role.roleId,
     stageId,

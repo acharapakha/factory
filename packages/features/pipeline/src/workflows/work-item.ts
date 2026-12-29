@@ -35,7 +35,6 @@ import {
   noteAnswer,
   planProblem,
   sameCommand,
-  ships,
 } from "./decisions.ts";
 import { continueAsNew, receiveSignal, receiveUpdate } from "./generated/calls.ts";
 import { orNull } from "./io.ts";
@@ -473,13 +472,8 @@ async function advanceStage(run: ItemRun, next: NextStage): Promise<boolean> {
     return false;
   }
   if (next.to === "stage") {
-    const from = state.stage?.traversal.stageId;
-    const plan = from && state.stagePlans[from];
-    if (next.returnReason && (from === "review" || (plan && ships(plan))) && roundThinkingEnabled()) {
-      const { headRevision } = await run.during(
-        run.call.readRound({ projectId: state.projectId, itemId: state.itemId }),
-      );
-      const history = endedRound(state.roundHistory, next.returnReason, headRevision);
+    if (next.returnReason && roundThinkingEnabled()) {
+      const history = endedRound(state.roundHistory, next.returnReason);
       if (history.count >= 3) await pauseBeforeRound(run, 0, history.count);
       state.roundHistory = history;
     }

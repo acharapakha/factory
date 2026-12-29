@@ -14,7 +14,16 @@ import type { AssignmentId, RunId } from "@acharapakha/factory-contracts/kernel"
 import { reconcileBackoffMs } from "@acharapakha/factory-domain/effects";
 import { type StageState, secondReviewer, type ValidWorkType } from "@acharapakha/factory-domain/work";
 import { ApplicationFailure, CancellationScope, ParentClosePolicy, sleep, uuid4 } from "@temporalio/workflow";
-import { type GateExit, isOver, type NextStage, nextStage, ships, startable, taskMove } from "./decisions.ts";
+import {
+  type GateExit,
+  isOver,
+  type NextStage,
+  nextStage,
+  returnsToWriter,
+  ships,
+  startable,
+  taskMove,
+} from "./decisions.ts";
 import { startChild } from "./generated/calls.ts";
 import { failureOf, orNull, RUNTIME_REVOKED } from "./io.ts";
 import { ItemEnded, type ItemRun, newCommandId, RuntimeRevoked } from "./item-run.ts";
@@ -37,6 +46,14 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
   const earlierReview = stageId === "review" && state.secondLookAt;
   const traversalId = earlierReview ? `trv_second_look_${earlierReview}` : `${prefix}${uuid4()}`;
   const scope = { projectId, itemId, traversalId };
+  const previous = state.stage?.traversal.stageId;
+  const returned = def.definition.edges.some(
+    (edge) =>
+      edge.from === previous &&
+      edge.to.variant === "stage" &&
+      edge.to.stageId === stageId &&
+      returnsToWriter(edge, state.stagePlans),
+  );
   state.traversalSeq += 1;
   state.tasks = Object.fromEntries(
     plan.tasks.map(({ taskId }) => [taskId, { tag: "pending", assignmentId: taskId }] as const),
@@ -65,11 +82,14 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
       return takeTurn(run, { ...scope, claimId: deferred ? approval.approvalId : claimId }, approval);
     },
   };
-  await run.enterStage({
-    stageId,
-    traversalId: scope.traversalId,
-    turnKind: ships(plan) ? "delivery" : "agent",
-  });
+  await run.enterStage(
+    {
+      stageId,
+      traversalId: scope.traversalId,
+      turnKind: ships(plan) ? "delivery" : "agent",
+    },
+    returned,
+  );
   await run.stage({ type: "stage_entered" });
 
   let exit: GateExit | null = null;
@@ -176,7 +196,7 @@ async function routeStage(run: ItemRun, def: ValidWorkType, traversalId: Id, exi
   if (exited.tag !== "exited") throw ApplicationFailure.nonRetryable("the stage did not exit", "invalid_transition");
   state.stage = exited;
   state.closedTraversalId = traversalId;
-  const next = nextStage(def, exited, exit, state.edgeCounters);
+  const next = nextStage(def, exited, exit, state.edgeCounters, state.stagePlans);
   if (next.to === "stage" && "evidence" in exit && exit.evidence?.outputs.length) {
     await run.running();
     await run.recordOutputs(exit.evidence);

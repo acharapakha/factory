@@ -584,10 +584,61 @@ describe("ticket rounds", () => {
       async (item) => {
         const { roundHistory } = await item.until("approval after review return", approvalPending);
         expect(roundHistory).toEqual({ count: 1, ends: [{ reason: "local_fix" }] });
+        expect(item.inputs("pipeline.readRound.v1")).toHaveLength(0);
         await item.resolveApproval("denied");
         expect((await item.result()).item.tag).toBe("cancelled");
       },
     );
+  });
+
+  it("counts ship returns to the second writer and gives that writer the history", async () => {
+    const { entry, stagePlans } = shippedType("ticket-with-review");
+    const workDefinition = {
+      ...entry.definition,
+      stages: [...entry.definition.stages, { stageId: "revise" }],
+      edges: [
+        ...entry.definition.edges.map((edge) => {
+          if (edge.edgeId === "impl_passed") return { ...edge, to: { variant: "stage" as const, stageId: "revise" } };
+          if (edge.edgeId === "ship_sent_back")
+            return { ...edge, cap: 3, to: { variant: "stage" as const, stageId: "revise" } };
+          return edge;
+        }),
+        {
+          edgeId: "revise_passed",
+          from: "revise",
+          onOutcome: "passed",
+          to: { variant: "stage" as const, stageId: "review" },
+        },
+      ],
+    };
+    const { host, fakes } = codeHost(["green"]);
+    await lab.item({ workDefinition, stagePlans: { ...stagePlans, revise: writer } }, fakes, async (item) => {
+      for (let count = 0; count < 3; count++) {
+        const { approval } = await item.until(
+          "approval to return",
+          (state) => approvalPending(state) && state.usedApprovals.length === count + 1,
+        );
+        if (!approval) expect.unreachable();
+        host.head++;
+        const { approvalId, scopeDigest } = approval;
+        await item.resolveApproval("denied", { approvalId, scopeDigest, sentBack: true });
+      }
+      await item.sleep("1 minute");
+      const { approval } = await item.until(
+        "approval after the third return",
+        (state) => approvalPending(state) && state.usedApprovals.length === 4,
+      );
+      const entries = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+      expect(
+        entries.flatMap(({ enteredStage }) =>
+          enteredStage?.roundHistory ? [{ stageId: enteredStage.stageId, ...enteredStage.roundHistory }] : [],
+        ),
+      ).toEqual([{ stageId: "revise", count: 3, ends: Array.from({ length: 3 }, () => ({ reason: "sent_back" })) }]);
+      if (!approval) expect.unreachable();
+      const { approvalId, scopeDigest } = approval;
+      await item.resolveApproval("approved", { approvalId, scopeDigest });
+      expect((await item.result()).item.tag).toBe("closed");
+    });
   });
 
   it("cancel interrupts the repeat wait", async () => {
