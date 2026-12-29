@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:2954e831aa04857116b63b56267621f307a2bfd0e10f38992cc22d9ee25b7650",
-    "http/v1/openapi.instance.v1.json": "sha256:24433fa6f6623f9d6569f6b1acc1cbfaf1e4b2fa58bd3f5de35b98e6c08f079e",
-    "compat/v1/openapi.compat.v1.json": "sha256:db80364fa3c65d8312848d4e296886971c2c7c87562eed4f4ff2ccd103d0d227"
+    "http/v1/openapi.public.v1.json": "sha256:37de51bc63c19072b217b86b631aac493db8357205770aa9a1ff94bfd5634b05",
+    "http/v1/openapi.instance.v1.json": "sha256:f81772fd0693db6eaa3586b4a14cfa7e64c5ec38e37c51cd18009e35f752bf50",
+    "compat/v1/openapi.compat.v1.json": "sha256:bd0a04eea480a57d6a608120fb4106f82c0fb46eeab668732abb794304f1d0b6"
   },
   "families": {
     "attach/v1": {
@@ -14377,7 +14377,7 @@
         },
         "urn:factory:settings:SettingsPatch:1": {
           "name": "SettingsPatch",
-          "digest": "sha256:e2360f2cbf5c1b6f6b0ae3928416f0597b914e445246818e44e94614982d2dd3",
+          "digest": "sha256:323b4224f33e6feb121707369573ec0676b19476d640fc22c1cc707470071bff",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:settings:SettingsPatch:1",
@@ -14717,7 +14717,7 @@
                     "additionalProperties": false,
                     "required": ["provider", "model", "effort", "modelClass"],
                     "properties": {
-                      "provider": { "type": "string", "enum": ["claude", "codex", "agy"] },
+                      "provider": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
                       "model": { "type": "string", "minLength": 1 },
                       "effort": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
                       "modelClass": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
@@ -15816,7 +15816,7 @@
         },
         "urn:factory:settings:SettingsValues:1": {
           "name": "SettingsValues",
-          "digest": "sha256:7574a56223d730ffe49b82f85ad11b5cbfb8fba6c41aadf87bfa8fc1ad4f224b",
+          "digest": "sha256:63664f7e6abffabbcd8857386fc196e7a8a5be55c8ac93bfe6b8de2cef2dac53",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:settings:SettingsValues:1",
@@ -16212,7 +16212,7 @@
                     "additionalProperties": false,
                     "required": ["provider", "model", "effort", "modelClass"],
                     "properties": {
-                      "provider": { "type": "string", "enum": ["claude", "codex", "agy"] },
+                      "provider": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
                       "model": { "type": "string", "minLength": 1 },
                       "effort": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
                       "modelClass": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }

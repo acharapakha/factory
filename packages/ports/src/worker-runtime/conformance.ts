@@ -496,7 +496,7 @@ export interface ConformanceProvider {
   readonly connector: ProviderConnector;
   /** An environment in which `find` sees the program. */
   readonly env: Readonly<Record<string, string>>;
-  /** From now on the program is signed out. */
+  /** From now on the program is signed out. Until then it says how much of its plan is left. */
   signOut(): void;
 }
 
@@ -507,7 +507,7 @@ export function providerConformance(label: string, open: (t: TestContext) => Con
     test("the program is found by its absolute path, and only where it is installed", (t) => {
       const { connector, env } = open(t);
       assert.match(connector.id, /^[a-z][a-z0-9_-]{0,63}$/);
-      assert.ok(connector.title);
+      assert.ok(connector.title && connector.install && connector.signIn);
       assert.ok(isAbsolute(connector.find(env) ?? ""));
       assert.equal(connector.find({ PATH: "/nonexistent" }), undefined);
     });
@@ -527,6 +527,15 @@ export function providerConformance(label: string, open: (t: TestContext) => Con
         connector.models(connector.find(env) ?? "", AbortSignal.timeout(30_000)),
         (error) => error instanceof RuntimeFault && error.errorClass === "auth",
       );
+    });
+    // Why: a provider with nothing left would get work that it can't do, and one that gave no answer would get none.
+    test("the program says how much of its plan is left, and a signed-out one that it can't", async (t) => {
+      const { connector, env, signOut } = open(t);
+      const read = () => connector.quota(connector.find(env) ?? "", AbortSignal.timeout(30_000));
+      const reading = await read();
+      assert.ok(reading.variant === "observed" && reading.windows.length > 0);
+      signOut();
+      assert.equal((await read()).variant, "unavailable");
     });
   });
 }

@@ -21,5 +21,5 @@ export async function readAccountEmails(file: string): Promise<readonly string[]
     throw error;
   });
   const lines = text.split(/\r?\n/);
-  return [...new Set(lines.map((line) => line.replace(/^(claude|codex|agy): /, "")).filter(validAddress))];
+  return [...new Set(lines.map((line) => line.replace(/^[a-z][a-z0-9_-]{0,63}: /, "")).filter(validAddress))];
 }

@@ -270,7 +270,7 @@ const schema31 = {
             additionalProperties: false,
             required: ["provider", "model", "effort", "modelClass"],
             properties: {
-              provider: { type: "string", enum: ["claude", "codex", "agy"] },
+              provider: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
               model: { type: "string", minLength: 1 },
               effort: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
               modelClass: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
@@ -493,13 +493,13 @@ const pattern18 = new RegExp("^(off|[0-9]+(ms|s|m|h|d|mo))$", "u");
 const pattern23 = new RegExp("^-?\\d+(\\.\\d+)?$", "u");
 const pattern25 = new RegExp("^[a-z][a-z0-9_]{0,63}$", "u");
 const pattern27 = new RegExp("^(managed|pinned:[0-9A-Za-z][0-9A-Za-z.+-]{0,63})$", "u");
-const pattern52 = new RegExp("^https://[A-Za-z0-9*.-]+(:[0-9]{1,5})?$", "u");
+const pattern53 = new RegExp("^https://[A-Za-z0-9*.-]+(:[0-9]{1,5})?$", "u");
 const pattern26 = new RegExp(
   "^([1-9][0-9]{0,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$",
   "u",
 );
-const pattern62 = new RegExp("^(forever|[0-9]+(ms|s|m|h|d|mo))$", "u");
-const pattern66 = new RegExp("^https?://[^\\s]+$", "u");
+const pattern63 = new RegExp("^(forever|[0-9]+(ms|s|m|h|d|mo))$", "u");
+const pattern67 = new RegExp("^https?://[^\\s]+$", "u");
 const schema40 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:human-desk:RemindSchedule:1",
@@ -868,7 +868,7 @@ const schema64 = {
   format: "date-time",
   pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
 };
-const pattern75 = new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u");
+const pattern76 = new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u");
 const formats0 = req2["date-time"];
 function validate23(
   data,
@@ -1177,7 +1177,7 @@ function validate23(
           if (data.expiresAt !== undefined) {
             let data6 = data.expiresAt;
             if (typeof data6 === "string") {
-              if (!pattern75.test(data6)) {
+              if (!pattern76.test(data6)) {
                 const err17 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -1497,7 +1497,7 @@ function validate23(
           if (data.expiresAt !== undefined) {
             let data13 = data.expiresAt;
             if (typeof data13 === "string") {
-              if (!pattern75.test(data13)) {
+              if (!pattern76.test(data13)) {
                 const err36 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -1851,7 +1851,7 @@ function validate23(
           if (data.expiresAt !== undefined) {
             let data20 = data.expiresAt;
             if (typeof data20 === "string") {
-              if (!pattern75.test(data20)) {
+              if (!pattern76.test(data20)) {
                 const err57 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -2205,7 +2205,7 @@ function validate23(
           if (data.expiresAt !== undefined) {
             let data27 = data.expiresAt;
             if (typeof data27 === "string") {
-              if (!pattern75.test(data27)) {
+              if (!pattern76.test(data27)) {
                 const err78 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -2649,7 +2649,7 @@ function validate23(
           if (data.expiresAt !== undefined) {
             let data36 = data.expiresAt;
             if (typeof data36 === "string") {
-              if (!pattern75.test(data36)) {
+              if (!pattern76.test(data36)) {
                 const err103 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -3093,7 +3093,7 @@ function validate23(
           if (data.expiresAt !== undefined) {
             let data45 = data.expiresAt;
             if (typeof data45 === "string") {
-              if (!pattern75.test(data45)) {
+              if (!pattern76.test(data45)) {
                 const err128 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -3447,7 +3447,7 @@ function validate23(
           if (data.expiresAt !== undefined) {
             let data52 = data.expiresAt;
             if (typeof data52 === "string") {
-              if (!pattern75.test(data52)) {
+              if (!pattern76.test(data52)) {
                 const err149 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -3801,7 +3801,7 @@ function validate23(
           if (data.expiresAt !== undefined) {
             let data59 = data.expiresAt;
             if (typeof data59 === "string") {
-              if (!pattern75.test(data59)) {
+              if (!pattern76.test(data59)) {
                 const err170 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -4245,7 +4245,7 @@ function validate23(
           if (data.expiresAt !== undefined) {
             let data68 = data.expiresAt;
             if (typeof data68 === "string") {
-              if (!pattern75.test(data68)) {
+              if (!pattern76.test(data68)) {
                 const err195 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -4613,7 +4613,7 @@ function validate23(
           if (data.expiresAt !== undefined) {
             let data75 = data.expiresAt;
             if (typeof data75 === "string") {
-              if (!pattern75.test(data75)) {
+              if (!pattern76.test(data75)) {
                 const err216 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -5001,7 +5001,7 @@ function validate23(
           if (data.expiresAt !== undefined) {
             let data82 = data.expiresAt;
             if (typeof data82 === "string") {
-              if (!pattern75.test(data82)) {
+              if (!pattern76.test(data82)) {
                 const err239 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -5225,7 +5225,7 @@ function validate23(
               for (let i12 = 0; i12 < len6; i12++) {
                 let data86 = data85[i12];
                 if (typeof data86 === "string") {
-                  if (!pattern52.test(data86)) {
+                  if (!pattern53.test(data86)) {
                     const err252 = {
                       instancePath: instancePath + "/fromBaseline/" + i12,
                       schemaPath: "#/oneOf/11/properties/fromBaseline/items/pattern",
@@ -5308,7 +5308,7 @@ function validate23(
               for (let i14 = 0; i14 < len7; i14++) {
                 let data88 = data87[i14];
                 if (typeof data88 === "string") {
-                  if (!pattern52.test(data88)) {
+                  if (!pattern53.test(data88)) {
                     const err256 = {
                       instancePath: instancePath + "/toValue/" + i14,
                       schemaPath: "#/oneOf/11/properties/toValue/items/pattern",
@@ -5455,7 +5455,7 @@ function validate23(
           if (data.expiresAt !== undefined) {
             let data91 = data.expiresAt;
             if (typeof data91 === "string") {
-              if (!pattern75.test(data91)) {
+              if (!pattern76.test(data91)) {
                 const err264 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -5809,7 +5809,7 @@ function validate23(
           if (data.expiresAt !== undefined) {
             let data98 = data.expiresAt;
             if (typeof data98 === "string") {
-              if (!pattern75.test(data98)) {
+              if (!pattern76.test(data98)) {
                 const err285 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -6253,7 +6253,7 @@ function validate23(
           if (data.expiresAt !== undefined) {
             let data107 = data.expiresAt;
             if (typeof data107 === "string") {
-              if (!pattern75.test(data107)) {
+              if (!pattern76.test(data107)) {
                 const err310 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -11525,8 +11525,29 @@ function validate20(
               }
               if (data109.provider !== undefined) {
                 let data110 = data109.provider;
-                if (typeof data110 !== "string") {
-                  const err283 = {
+                if (typeof data110 === "string") {
+                  if (!pattern12.test(data110)) {
+                    const err283 = {
+                      instancePath:
+                        instancePath +
+                        "/user.model_profiles.{id}/" +
+                        key22.replace(/~/g, "~0").replace(/\//g, "~1") +
+                        "/provider",
+                      schemaPath:
+                        "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/provider/pattern",
+                      keyword: "pattern",
+                      params: { pattern: "^[a-z][a-z0-9_-]{0,63}$" },
+                      message: 'must match pattern "' + "^[a-z][a-z0-9_-]{0,63}$" + '"',
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err283];
+                    } else {
+                      vErrors.push(err283);
+                    }
+                    errors++;
+                  }
+                } else {
+                  const err284 = {
                     instancePath:
                       instancePath +
                       "/user.model_profiles.{id}/" +
@@ -11537,31 +11558,6 @@ function validate20(
                     keyword: "type",
                     params: { type: "string" },
                     message: "must be string",
-                  };
-                  if (vErrors === null) {
-                    vErrors = [err283];
-                  } else {
-                    vErrors.push(err283);
-                  }
-                  errors++;
-                }
-                if (!(data110 === "claude" || data110 === "codex" || data110 === "agy")) {
-                  const err284 = {
-                    instancePath:
-                      instancePath +
-                      "/user.model_profiles.{id}/" +
-                      key22.replace(/~/g, "~0").replace(/\//g, "~1") +
-                      "/provider",
-                    schemaPath:
-                      "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/provider/enum",
-                    keyword: "enum",
-                    params: {
-                      allowedValues:
-                        schema31.properties["user.model_profiles.{id}"].patternProperties[
-                          "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
-                        ].properties.provider.enum,
-                    },
-                    message: "must be equal to one of the allowed values",
                   };
                   if (vErrors === null) {
                     vErrors = [err284];
@@ -13215,7 +13211,7 @@ function validate20(
         for (let i25 = 0; i25 < len14; i25++) {
           let data150 = data149[i25];
           if (typeof data150 === "string") {
-            if (!pattern52.test(data150)) {
+            if (!pattern53.test(data150)) {
               const err369 = {
                 instancePath: instancePath + "/research.trusted_origins/" + i25,
                 schemaPath: "#/properties/research.trusted_origins/items/pattern",
@@ -14273,7 +14269,7 @@ function validate20(
         errors++;
       }
       if (typeof data165 === "string") {
-        if (!pattern62.test(data165)) {
+        if (!pattern63.test(data165)) {
           const err418 = {
             instancePath: instancePath + "/retention.summaries",
             schemaPath: "#/properties/retention.summaries/pattern",
@@ -14673,7 +14669,7 @@ function validate20(
         errors++;
       }
       if (typeof data172 === "string") {
-        if (!pattern66.test(data172)) {
+        if (!pattern67.test(data172)) {
           const err437 = {
             instancePath: instancePath + "/decide.local.endpoint",
             schemaPath: "#/properties/decide.local.endpoint/pattern",

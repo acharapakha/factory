@@ -26,6 +26,7 @@ import {
   PUB,
   parseObject,
   readObject,
+  withOpenProvider,
 } from "./baseline.ts";
 import type { Finding } from "./checks.ts";
 import { compareShapes, httpShapes, type ShapeRule, type ShapeSide } from "./compat-shapes.ts";
@@ -156,8 +157,14 @@ function loadBaseFromGit(root: string, baseRef: string | undefined) {
   const schemas = new Map<string, JsonObject>();
   const fixtures = new Map<string, readonly ValidFixture[]>();
   for (const [key, fam] of Object.entries(doc.families)) {
-    for (const [id, e] of Object.entries(fam.schemas)) {
+    for (const [id, e] of Object.entries(fam.schemas))
       if (digest(e.schema) !== e.digest) bad(BASELINE, `digest mismatch for ${id} in ${key}`);
+  }
+  // The bump of an activity's version is still due for the opened list, so the published schemas stay at hand.
+  const published = new Map(Object.values(doc.families).flatMap((fam) => Object.entries(fam.schemas)));
+  const base = findings.length > 0 ? { doc, documents } : withOpenProvider({ doc, documents });
+  for (const fam of Object.values(base.doc.families)) {
+    for (const [id, e] of Object.entries(fam.schemas)) {
       schemas.set(id, e.schema);
       authored.push({ file: `${PUB}/${BASELINE}`, family: fam.family, name: e.name, schema: e.schema });
     }
@@ -166,7 +173,15 @@ function loadBaseFromGit(root: string, baseRef: string | undefined) {
   if (!schemas.size) bad(BASELINE, "empty schema inventory");
   return findings.length > 0
     ? { status: "invalid" as const, findings }
-    : { status: "loaded" as const, doc, documents, schemas, authored, fixtures, tools: show(CATALOGUE_FILE)?.tools };
+    : {
+        status: "loaded" as const,
+        ...base,
+        published,
+        schemas,
+        authored,
+        fixtures,
+        tools: show(CATALOGUE_FILE)?.tools,
+      };
 }
 
 type Pos = "node" | "names" | "data";
@@ -445,7 +460,7 @@ export function compatCheck(
       roots.filter((id) => curById.has(id)),
     )) {
       const id = String(s.schema.$id);
-      const oldS = base.schemas.get(id);
+      const oldS = base.published.get(id)?.schema;
       if (oldS === undefined || digest(oldS) === digest(s.schema)) continue;
       const need: Bump = breaking.has(id) ? "major" : structurallyEqual(oldS, s.schema) ? "patch" : "minor";
       if (RANK[need] > RANK[req]) req = need;

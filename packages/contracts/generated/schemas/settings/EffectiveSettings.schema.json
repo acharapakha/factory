@@ -1229,7 +1229,7 @@
                   "properties": {
                     "provider": {
                       "type": "string",
-                      "enum": ["claude", "codex", "agy"]
+                      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
                     },
                     "model": {
                       "type": "string",
@@ -1264,7 +1264,7 @@
               "properties": {
                 "provider": {
                   "type": "string",
-                  "enum": ["claude", "codex", "agy"]
+                  "pattern": "^[a-z][a-z0-9_-]{0,63}$"
                 },
                 "model": {
                   "type": "string",

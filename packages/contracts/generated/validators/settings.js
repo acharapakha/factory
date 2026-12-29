@@ -15248,7 +15248,7 @@ const schema124 = {
             additionalProperties: false,
             required: ["provider", "model", "effort", "modelClass"],
             properties: {
-              provider: { type: "string", enum: ["claude", "codex", "agy"] },
+              provider: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
               model: { type: "string", minLength: 1 },
               effort: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
               modelClass: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
@@ -15450,8 +15450,8 @@ const pattern123 = new RegExp(
   "^([1-9][0-9]{0,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$",
   "u",
 );
-const pattern159 = new RegExp("^(forever|[0-9]+(ms|s|m|h|d|mo))$", "u");
-const pattern163 = new RegExp("^https?://[^\\s]+$", "u");
+const pattern160 = new RegExp("^(forever|[0-9]+(ms|s|m|h|d|mo))$", "u");
+const pattern164 = new RegExp("^https?://[^\\s]+$", "u");
 const schema133 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:human-desk:RemindSchedule:1",
@@ -22019,8 +22019,29 @@ function validate161(
               }
               if (data109.provider !== undefined) {
                 let data110 = data109.provider;
-                if (typeof data110 !== "string") {
-                  const err389 = {
+                if (typeof data110 === "string") {
+                  if (!pattern27.test(data110)) {
+                    const err389 = {
+                      instancePath:
+                        instancePath +
+                        "/user.model_profiles.{id}/" +
+                        key22.replace(/~/g, "~0").replace(/\//g, "~1") +
+                        "/provider",
+                      schemaPath:
+                        "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/provider/pattern",
+                      keyword: "pattern",
+                      params: { pattern: "^[a-z][a-z0-9_-]{0,63}$" },
+                      message: 'must match pattern "' + "^[a-z][a-z0-9_-]{0,63}$" + '"',
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err389];
+                    } else {
+                      vErrors.push(err389);
+                    }
+                    errors++;
+                  }
+                } else {
+                  const err390 = {
                     instancePath:
                       instancePath +
                       "/user.model_profiles.{id}/" +
@@ -22031,31 +22052,6 @@ function validate161(
                     keyword: "type",
                     params: { type: "string" },
                     message: "must be string",
-                  };
-                  if (vErrors === null) {
-                    vErrors = [err389];
-                  } else {
-                    vErrors.push(err389);
-                  }
-                  errors++;
-                }
-                if (!(data110 === "claude" || data110 === "codex" || data110 === "agy")) {
-                  const err390 = {
-                    instancePath:
-                      instancePath +
-                      "/user.model_profiles.{id}/" +
-                      key22.replace(/~/g, "~0").replace(/\//g, "~1") +
-                      "/provider",
-                    schemaPath:
-                      "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/provider/enum",
-                    keyword: "enum",
-                    params: {
-                      allowedValues:
-                        schema124.properties["user.model_profiles.{id}"].patternProperties[
-                          "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
-                        ].properties.provider.enum,
-                    },
-                    message: "must be equal to one of the allowed values",
                   };
                   if (vErrors === null) {
                     vErrors = [err390];
@@ -24154,7 +24150,7 @@ function validate161(
     if (data["retention.summaries"] !== undefined) {
       let data165 = data["retention.summaries"];
       if (typeof data165 === "string") {
-        if (!pattern159.test(data165)) {
+        if (!pattern160.test(data165)) {
           const err504 = {
             instancePath: instancePath + "/retention.summaries",
             schemaPath: "#/properties/retention.summaries/pattern",
@@ -24374,7 +24370,7 @@ function validate161(
     if (data["decide.local.endpoint"] !== undefined) {
       let data172 = data["decide.local.endpoint"];
       if (typeof data172 === "string") {
-        if (!pattern163.test(data172)) {
+        if (!pattern164.test(data172)) {
           const err517 = {
             instancePath: instancePath + "/decide.local.endpoint",
             schemaPath: "#/properties/decide.local.endpoint/pattern",
@@ -27076,7 +27072,7 @@ const schema174 = {
     released: { $ref: "urn:factory:common:Id:1" },
   },
 };
-const pattern191 = new RegExp("^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$", "u");
+const pattern192 = new RegExp("^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$", "u");
 const schema179 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Labels:1",
@@ -27701,7 +27697,7 @@ function validate171(
     if (data.schemaId !== undefined) {
       let data5 = data.schemaId;
       if (typeof data5 === "string") {
-        if (!pattern191.test(data5)) {
+        if (!pattern192.test(data5)) {
           const err17 = {
             instancePath: instancePath + "/schemaId",
             schemaPath: "#/properties/schemaId/pattern",

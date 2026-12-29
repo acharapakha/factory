@@ -13,6 +13,8 @@ interface Facts {
   role?: "lead" | "validator";
   /** The providers of the configured profiles. */
   among?: string[];
+  /** The provider that is switched off. */
+  off?: string;
 }
 
 // The choice reads storage first. What storage reads is tested on a real database.
@@ -23,11 +25,11 @@ function choose(...cases: Facts[]): string[] {
     import { parse } from "yaml";
     import * as db from "@acharapakha/factory-platform-db";
     import { aFence, aRelease } from "@acharapakha/factory-testkit";
-    let itemId, wrote, empty, left, role, among;
+    let itemId, wrote, empty, left, role, among, off;
     const pack = (file) => parse(readFileSync(new URL("../../packs/" + file + ".yaml", "file://" + process.cwd() + "/"), "utf8"));
     const packs = { roles: ["lead", "validator"].map((id) => pack("pack-core/roles/" + id)),
       workTypes: [pack("pack-ticket/work-types/ticket-with-review"), pack("pack-ticket/work-types/research")] };
-    const ids = ["claude", "codex", "agy"].flatMap((id) => [id, id + "-review"]);
+    const ids = ["claude", "codex", "agy", "newcomer"].flatMap((id) => [id, id + "-review"]);
     const providerOf = (id) => id.split("-")[0];
     const { manifest } = aRelease({ profiles: ids });
     for (const profile of manifest.profiles) profile.provider = providerOf(profile.profileId);
@@ -45,7 +47,7 @@ function choose(...cases: Facts[]): string[] {
         "user.model_profiles.{id}": profiles,
         "project.bindings.{role}": { lead: { chain: among },
           validator: { chain: among.map((id) => id + "-review"), distinct_provider_from: "lead" } },
-        ...Object.fromEntries(among.map((id) => ["machine.providers." + id, { adapter: id }])) } }),
+        ...Object.fromEntries(["claude", "codex", "agy"].map((id) => ["machine.providers." + id, { adapter: id === off ? "disabled" : id }])) } }),
       earlierPass: () => (wrote ? "earlier" : null),
       traversalRuns: () => [{ provider: wrote, headRevision: "head" }],
     };
@@ -69,7 +71,7 @@ function choose(...cases: Facts[]): string[] {
         configDigest: adapter.digest })) };
     const answers = [];
     for (const facts of ${JSON.stringify(cases)}) {
-      ({ itemId = "a", wrote, empty = [], left = {}, role = "lead", among = ["claude", "codex", "agy"] } = facts);
+      ({ itemId = "a", wrote, empty = [], left = {}, role = "lead", among = ["claude", "codex", "agy"], off } = facts);
       const answer = await calls["scheduling.chooseProfile.v1"]({ projectId: "project", itemId, traversalId: "traversal",
         assignmentId: "assignment", fence, runtimeManifestRef: "runtime", selectionRevision: 0, role, workerStatus });
       const minutes = answer.retryAt && Math.round((Date.parse(answer.retryAt) - Date.now()) / 60_000);
@@ -101,6 +103,13 @@ test("each ticket draws two providers, and the one with more quota left does the
   const two = ITEMS.map((itemId) => ({ itemId, among: ["claude", "codex"], left: { codex: 1 } }));
   assert.deepEqual(new Set(choose(...two)), new Set(["codex"]));
   assert.deepEqual(choose({ among: ["agy"] }), ["agy"]);
+});
+
+test("a provider without a switch works, and one that is switched off doesn't", () => {
+  const among = ["codex", "newcomer"];
+  const works = (off?: string) => new Set(choose(...ITEMS.map((itemId) => ({ itemId, among, ...(off && { off }) }))));
+  assert.deepEqual(works(), new Set(among));
+  assert.deepEqual(works("codex"), new Set(["newcomer"]));
 });
 
 test("the second provider of the draw reviews", () => {

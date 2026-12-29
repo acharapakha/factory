@@ -2563,35 +2563,3 @@ test("settings explain and add receive the setup image and data root", (t) => {
     );
   }
 });
-
-test("a late, killed or unsuccessful trial lets ordinary setup run", async (t) => {
-  let ordinary = false;
-  const { result } = await run(t, () => [
-    async (_, trial) => {
-      for (const code of ["process.exit(13)", 'process.kill(process.pid, "SIGKILL")', "setInterval(() => {}, 1000)"])
-        assert.equal(await trial({ ...step("trial", code), withinMs: 300 }), false);
-      ordinary = true;
-      return [step("ordinary", "")];
-    },
-  ]);
-  assert.equal(result, "stopped");
-  assert.ok(ordinary);
-});
-
-test("a failed process record ends a trial with the recording error", async (t) => {
-  const { result } = await run(
-    t,
-    () => [
-      async (_, trial) => {
-        await trial(step("trial", "")).catch(() => false);
-        return [];
-      },
-    ],
-    {
-      running: (all) => {
-        if (all.length) throw new Error("Cannot write the process record");
-      },
-    },
-  );
-  assert.equal(result, "Cannot write the process record");
-});

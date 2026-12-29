@@ -14,7 +14,6 @@ import {
   type ContainerScope,
   type NetworkScope,
   type OutputScanner,
-  type ProviderKind,
   type ResourceContainerSpec,
   type SandboxCreateSpec,
   type SandboxProfileClass,
@@ -77,7 +76,7 @@ export interface ConformanceRuntime {
   readonly runtime: ContainerRuntime;
   readonly sandboxImage: string;
   readonly sandboxProfileClass: SandboxProfileClass;
-  readonly sandboxProvider: ProviderKind;
+  readonly sandboxProvider: SandboxCreateSpec["provider"];
   readonly resourceImage: string;
   readonly authorizedProxyContainerId: ContainerId;
   readonly unauthorizedProxyContainerId: ContainerId;
