@@ -1,8 +1,9 @@
 import { expect } from "bun:test";
-import type { createClient } from "@acharapakha/factory-contracts/sdk";
+import { ApiError, type createClient } from "@acharapakha/factory-contracts/sdk";
 
 type Client = ReturnType<typeof createClient>;
-const problem = (code: string) => ({ problem: { code } });
+const problem = (code: string) =>
+  expect.toSatisfy((error: unknown) => error instanceof ApiError && error.problem.code === code);
 
 async function pages<T>(
   read: (input: { limit: number; cursor?: string }) => Promise<{ rows: T[]; next?: string }>,
@@ -28,7 +29,7 @@ export async function workPages(client: Client) {
       .sort()
       .reverse(),
   );
-  await expect(client.listWork({ cursor: "bad" })).rejects.toMatchObject(problem("invalid_request"));
+  await expect(client.listWork({ cursor: "bad" })).rejects.toEqual(problem("invalid_request"));
   return pages(async (input) => {
     const { items: rows, ...rest } = await client.listWork(input);
     return { rows, ...rest };
@@ -36,8 +37,8 @@ export async function workPages(client: Client) {
 }
 
 export async function inboxPages(client: Client) {
-  await expect(client.getInbox({ cursor: "bad" })).rejects.toMatchObject(problem("cursor_expired"));
-  await expect(client.getInbox({ snapshotId: "snap-1" })).rejects.toMatchObject(problem("cursor_expired"));
+  await expect(client.getInbox({ cursor: "bad" })).rejects.toEqual(problem("cursor_expired"));
+  await expect(client.getInbox({ snapshotId: "snap-1" })).rejects.toEqual(problem("cursor_expired"));
   return pages(
     async (input) => {
       const { entries: rows, ...rest } = await client.getInbox(input);
@@ -48,4 +49,4 @@ export async function inboxPages(client: Client) {
 }
 
 export const ownSpendOnly = (client: Client, id: string) =>
-  expect(client.getSpend(id, "chain")).rejects.toMatchObject(problem("invalid_request"));
+  expect(client.getSpend(id, "chain")).rejects.toEqual(problem("invalid_request"));
