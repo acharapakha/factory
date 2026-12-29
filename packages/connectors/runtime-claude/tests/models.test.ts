@@ -22,13 +22,15 @@ function install(t: TestContext) {
   model("fable", "Fable 5.2", " · Draws from usage credits");
   model("opus", "Opus 5.6");
   model("haiku", "Haiku 5.5");
-  const script = `#!/bin/sh\ncd '${root}'\nif [ "$1" = auth ]; then cat login; else cat "\${2#/}"; fi\n`;
+  says("answer", "answer");
+  const script = `#!/bin/sh\ncd '${root}'\nif [ "$1" = auth ]; then cat login; elif [ "$2" = --model ]; then cat >/dev/null; cat answer; else cat "\${2#/}"; fi\n`;
   writeFileSync(join(root, "claude"), script, { mode: 0o700 });
   return {
     connector: claudeProvider,
     env: { PATH: root },
     model,
     says,
+    failQuestion: () => rmSync(join(root, "answer")),
     signOut: () => {
       says("login", '{"loggedIn":false}');
       says("usage", "");

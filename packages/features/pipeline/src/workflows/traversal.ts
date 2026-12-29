@@ -12,7 +12,7 @@ import type {
 } from "@acharapakha/factory-contracts";
 import type { AssignmentId, RunId } from "@acharapakha/factory-contracts/kernel";
 import { reconcileBackoffMs } from "@acharapakha/factory-domain/effects";
-import type { StageState, ValidWorkType } from "@acharapakha/factory-domain/work";
+import { type StageState, secondReviewer, type ValidWorkType } from "@acharapakha/factory-domain/work";
 import { ApplicationFailure, CancellationScope, ParentClosePolicy, sleep, uuid4 } from "@temporalio/workflow";
 import { type GateExit, isOver, type NextStage, nextStage, ships, startable, taskMove } from "./decisions.ts";
 import { startChild } from "./generated/calls.ts";
@@ -30,7 +30,7 @@ const askUntil = (until: number, limitMs: number) => until - Math.min(60 * 60_00
 export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextStage> {
   const { state } = run;
   const { projectId, itemId, nextStageId: stageId } = state;
-  const plan = state.stagePlans[stageId];
+  let plan = state.stagePlans[stageId];
   if (plan === undefined) throw ApplicationFailure.nonRetryable(`stage ${stageId} has no plan`, "invalid_request");
   const deferred = ships(plan) && plan.tasks.length === 0;
   const prefix = deferred ? "trv_after_approval_" : "trv_";
@@ -77,7 +77,13 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
     try {
       // After a revocation: its runs have to be gone, and what they left unfinished starts again.
       await run.joinRuns();
-      const { runtime, tag, helpersOn } = await selectRuntime(run, scope, trigger);
+      const { runtime, tag, helpersOn, bigChange } = await selectRuntime(run, scope, trigger);
+      const reviewer: TaskPlan | undefined = plan.tasks[0];
+      if (stageId === "review" && bigChange && reviewer && plan.tasks.length === 1) {
+        const second = secondReviewer(reviewer.taskId) as AssignmentId;
+        plan = { ...plan, tasks: [reviewer, { ...reviewer, taskId: second }] };
+        state.tasks[second] = { tag: "pending", assignmentId: second };
+      }
       // Without a review no writer gets the tool, so its stage must not get the time limit either.
       const helpersEnabled = helpersOn && reviewed;
       if (tag === "planning") {
@@ -239,7 +245,12 @@ async function selectRuntime(
   run: ItemRun,
   scope: Scope & { readonly itemId: StageRuntime["itemId"]; readonly traversalId: Id },
   cause: ResolutionScope["trigger"],
-): Promise<{ readonly runtime: StageRuntime; readonly tag: StageState["tag"]; readonly helpersOn: boolean }> {
+): Promise<{
+  readonly runtime: StageRuntime;
+  readonly tag: StageState["tag"];
+  readonly helpersOn: boolean;
+  readonly bigChange: boolean;
+}> {
   const { state } = run;
   const { itemManifestRef } = state;
   if (itemManifestRef === null) throw ApplicationFailure.nonRetryable("the item has no manifest", "invalid_request");
@@ -301,7 +312,7 @@ async function selectRuntime(
       settingsSnapshotRef: settings.snapshotRef.id,
       compatibilityEvidenceRef,
     };
-    return { runtime, tag, helpersOn: selected.helpers === true };
+    return { runtime, tag, helpersOn: selected.helpers === true, bigChange: selected.bigChange === true };
   }
 }
 

@@ -17,9 +17,11 @@ import {
   type CodeHostWebhookEvent,
   GIT_BRANCH_NAME,
   GIT_OBJECT_ID,
+  HEAD_SHA_MOVED,
   judgeChecks,
   OPERATION_ID,
   POC_BRANCH_NAME,
+  PR_NOT_OPEN,
   type PrComment,
   type ProbeFieldMismatch,
   type PrReview,
@@ -1236,6 +1238,45 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
         return { ok: false, error: { kind: "not_found", resource: "pr", ref: String(prNumber) } };
       }
       return { ok: true, value: [...(reviewsByPr.get(prNumber) ?? [])] };
+    },
+    closePr: async ({ prNumber, expectedHeadSha, comment }) => {
+      const pr = prs.get(prNumber);
+      if (pr?.state !== "open" || pr.merged) {
+        return {
+          ok: false,
+          error: { kind: "precondition_failed", expected: "open", actual: "not open", reason: PR_NOT_OPEN },
+        };
+      }
+      const actual = refs.get(pr.headRef);
+      if (pr.headSha !== expectedHeadSha || actual !== expectedHeadSha) {
+        return {
+          ok: false,
+          error: {
+            kind: "precondition_failed",
+            expected: expectedHeadSha,
+            actual: actual ?? "absent",
+            reason: HEAD_SHA_MOVED,
+          },
+        };
+      }
+      pr.state = "closed";
+      const comments = commentsByPr.get(prNumber) ?? [];
+      const commentId = `close-${comments.length + 1}`;
+      const authorId = "host:user:101";
+      commentsByPr.set(prNumber, [
+        ...comments,
+        {
+          commentId,
+          prNumber,
+          kind: "issue_comment",
+          body: comment,
+          authorId,
+          createdAtIso: pr.updatedAtIso,
+          updatedAtIso: pr.updatedAtIso,
+          authorship: unprovenAuthorship(`comment:${commentId}`, authorId),
+        },
+      ]);
+      return { ok: true, value: undefined };
     },
     listPrComments: async (_repo, prNumber) => {
       if (!prs.has(prNumber)) {

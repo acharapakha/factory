@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:37de51bc63c19072b217b86b631aac493db8357205770aa9a1ff94bfd5634b05",
+    "http/v1/openapi.public.v1.json": "sha256:33980ba833903686282b67a212b6e67bea2dc0728bd0e0070db95e409d75d328",
     "http/v1/openapi.instance.v1.json": "sha256:f81772fd0693db6eaa3586b4a14cfa7e64c5ec38e37c51cd18009e35f752bf50",
-    "compat/v1/openapi.compat.v1.json": "sha256:bd0a04eea480a57d6a608120fb4106f82c0fb46eeab668732abb794304f1d0b6"
+    "compat/v1/openapi.compat.v1.json": "sha256:08a5d5c1b1de23a6e2c12fb8c2a04494bcc93246db7cb54433ad45106cda0d25"
   },
   "families": {
     "attach/v1": {
@@ -24017,6 +24017,41 @@
               }
             }
           }
+        },
+        "urn:factory:work:WorkRuns:1": {
+          "name": "WorkRuns",
+          "digest": "sha256:9da00cfb8bc9491d6bbcb37c5b0715ed914b8337c8f4e285dc1a3a5873be142e",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:work:WorkRuns:1",
+            "title": "WorkRuns",
+            "description": "The programs and models saved for one item's runs across all its traversals.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["projectId", "itemId", "runs"],
+            "properties": {
+              "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+              "itemId": { "$ref": "urn:factory:common:ItemId:1" },
+              "runs": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["runId", "program", "model", "part"],
+                  "properties": {
+                    "runId": { "$ref": "urn:factory:common:RunId:1" },
+                    "program": { "$ref": "urn:factory:common:Id:1" },
+                    "model": {
+                      "description": "The model recorded at launch, or unknown if missing.",
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/~+-]{0,255}$"
+                    },
+                    "part": { "type": "string", "enum": ["worked", "reviewed"] }
+                  }
+                }
+              }
+            }
+          }
         }
       },
       "declarations": {},
@@ -24560,6 +24595,19 @@
               "toolCalls": 0,
               "coverage": "none",
               "gaps": []
+            }
+          }
+        ],
+        "urn:factory:work:WorkRuns:1": [
+          {
+            "name": "finished",
+            "value": {
+              "projectId": "proj-1",
+              "itemId": "item-2",
+              "runs": [
+                { "runId": "run-worker", "program": "starling", "model": "starling-v2", "part": "worked" },
+                { "runId": "run-reviewer", "program": "heron", "model": "unknown", "part": "reviewed" }
+              ]
             }
           }
         ]

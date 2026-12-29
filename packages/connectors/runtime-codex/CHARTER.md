@@ -24,6 +24,9 @@ Runs the Codex program that is installed and logged in on this machine, one proc
 - `pins()` reads the installed program and returns the versions, program digest, start settings digest and configured tools. `health()` is ready when that reading succeeds.
 - `start(spec)` gives a handle for one turn. `resume` always refuses with `resume_unsupported`, and `capabilities().resume` is false. A session is started without a record of it, so there is nothing to continue.
 - `pollQuota(account)` asks the installed program's local server once for the plan's primary and secondary windows. The host supplies the account reference. Only the remaining percentages, limits and UTC resets go into the observation. A missing answer or a timeout gives `unavailable`. A known stop can block the plan even with a balance. An unknown permission cannot show recovery.
+- `codexProvider.ask` picks the fast model from the installed program's bundled list and runs one ephemeral turn with its closed catalogue, script runner disabled and no tool servers or run token.
+  The rules go in a private file and the question goes on standard input.
+  A failed or timed-out turn gives nothing.
 - `spec.runDir` must not exist yet, in a folder of this user that others can't write to. It is removed when the turn ends.
 - The tool servers are `factory` (`spec.gatewayUrl`) and `sandbox` (`spec.workspaceToolsUrl`). Both addresses must be `127.0.0.1` or `[::1]`, because they get the run token. Both must answer at the start, or the turn ends with `tool_server_unavailable`.
 - One tool call may take two hours. The model's script stops waiting after 30 seconds and the model has to go on waiting, which its instructions tell it. A turn that ends while a call is open fails with `call_left_open`: nobody knows what that call did.

@@ -418,6 +418,31 @@ test("a review is assembled for the finished change, without a tool, and not at 
   });
 });
 
+// Why: two reviewers with the same task would find the same things.
+for (const [suffix, focus, task] of [
+  ["", "correctness", /Your task is whether it is correct/],
+  ["-design", "design", /Your task is its security and design/],
+] as const)
+  test(`a big change has a reviewer for its ${focus}`, async (t) => {
+    const { attempt, assemble, files, current } = await setup(t, { at: [withReview.definition.typeId, "review"] });
+    current.reviewed = {
+      writers: { providers: ["claude"], delegated: false },
+      big: true,
+      workspace: { repository: "repo", baseRevision: "b".repeat(40) },
+      review: {
+        baseRevision: workspace.baseRevision,
+        diffDigest: digest("diff"),
+        journalId: `journal-${"c".repeat(64)}`,
+      },
+    };
+    const request = await attempt("session");
+    const { assignmentId } = aLogicalTurn({ assignmentId: `${request.assignmentId}${suffix}` });
+    const receipt = assembled(await assemble({ ...request, assignmentId }));
+    const content = verifyLaunchContent(receipt, files.get(receipt.launchContentDigest));
+    assert.equal(content?.review?.focus, focus);
+    assert.match(content.rules, task);
+  });
+
 // A tool the gateway drops in silence, or one the host's check doesn't expect, would leave the agent without it.
 test("the tools of a session are exactly those the gateway serves, and any other is refused", async (t) => {
   const { attempt, assemble, files } = await setup(t);

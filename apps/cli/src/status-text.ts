@@ -38,6 +38,7 @@ interface Facts {
   /** Empty for a server from before this read, and in a list. */
   readonly review: Partial<Review>;
   readonly reviewReason?: string | undefined;
+  readonly runs?: Awaited<ReturnType<Client["getWorkRuns"]>>["runs"] | undefined;
   /** Null when it can't be said for sure whether one is open. */
   readonly approvals: readonly OpenApproval[] | null;
   /** Null when the server can't say it or this login may not see it. */
@@ -182,6 +183,10 @@ export function workText(facts: Facts, clock = Date.now()): string {
     ...(review.review?.variant === "none" && work.workTypeId === "ticket_with_review" && work.stage?.stageId === "ship"
       ? ["The reviewer could not start. No review is available for this change."]
       : reviewLines(review, facts.reviewReason)),
+    ...(facts.runs ?? []).map(
+      ({ runId, program, model, part }) =>
+        `${part === "reviewed" ? "Reviewed" : "Worked"}: ${program.charAt(0).toUpperCase()}${program.slice(1)}, ${model} (${runId})`,
+    ),
     ...(at === undefined ? [] : [`${end ? "Ended" : "Last change"}: ${minute(at)}, ${age(at, clock)} ago`]),
     ...(facts.usage ? usageLines(facts.usage) : []),
     ...(facts.timing ? timingLines(facts.timing) : []),

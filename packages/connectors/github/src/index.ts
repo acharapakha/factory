@@ -524,11 +524,14 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     // App read and write grants are separate. A login must keep one identity throughout.
     const session = await openReadSession({ owner, name }, gh ? entry : undefined);
     if (!session.ok) return session;
-    const url = `${session.value.repoUrl}/pulls`;
+    const { repoUrl } = session.value;
     return ok({
       session: session.value,
       recheck: entry.recheck,
-      write: (method, path, body) => entry.send(path === "/graphql" ? graphql(base.value) : url + path, method, body),
+      write: (method, path, body) => {
+        const url = path.startsWith("/issues/") ? repoUrl + path : `${repoUrl}/pulls${path}`;
+        return entry.send(path === "/graphql" ? graphql(base.value) : url, method, body);
+      },
     });
   };
 

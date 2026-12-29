@@ -37,7 +37,7 @@ function workPage(rows: readonly Row[], next: string | undefined) {
 }
 
 /** The server holds the pages of the list of work, newest start first. Each item is delivered but item-1. */
-async function factory(t: TestContext, pages: readonly (readonly Row[])[]) {
+async function factory(t: TestContext, pages: readonly (readonly Row[])[], withRuns = false) {
   const requests: string[] = [];
   const server = createServer((request, response) => {
     const { pathname, searchParams } = new URL(request.url ?? "", "http://localhost");
@@ -50,11 +50,18 @@ async function factory(t: TestContext, pages: readonly (readonly Row[])[]) {
     if (pathname === "/v1/capabilities")
       return send({ versions: VERSIONS, authorizedChoices: ["proj-1"], operations: [] });
     if (pathname === `${PROJECT}/capabilities`)
-      return send({ versions: VERSIONS, projectId: "proj-1", name: "one", operations: OPERATIONS, channels: [] });
+      return send({
+        versions: VERSIONS,
+        projectId: "proj-1",
+        name: "one",
+        operations: withRuns ? [...OPERATIONS, "GetWorkRuns"] : OPERATIONS,
+        channels: [],
+      });
     if (pathname === `${PROJECT}/work`) {
       const at = Number(searchParams.get("cursor") ?? 0);
       return send(workPage(pages[at] ?? [], at + 1 < pages.length ? String(at + 1) : undefined));
     }
+    if (withRuns && pathname === `${PROJECT}/work/item-2/runs`) return send(fixture("work/WorkRuns/finished"));
     const [, itemId, talk] = /^\/v1\/projects\/proj-1\/work\/([^/]+)(\/talk\/thread)?$/.exec(pathname) ?? [];
     if (itemId && talk) return send({ ...fixture("human-desk/WriterConversation/empty"), itemId });
     if (itemId) {
@@ -107,6 +114,17 @@ test("a ticket with two items gives the newer one", async (t) => {
   const { status, stdout, stderr } = await run("EX-1", "--json");
   assert.equal(status, 0, stderr);
   assert.equal(JSON.parse(stdout).itemId, "item-2");
+});
+
+test("status shows the program, model and part of each run", async (t) => {
+  const { run } = await factory(t, [[["EX-2", "item-2"]]], true);
+  const output = await run("EX-2");
+  assert.equal(output.status, 0, output.stderr);
+  assert.match(output.stdout, /^Worked: Starling, starling-v2 \(run-worker\)$/m);
+  assert.match(output.stdout, /^Reviewed: Heron, unknown \(run-reviewer\)$/m);
+  const json = await run("EX-2", "--json");
+  assert.equal(json.status, 0, json.stderr);
+  assert.deepEqual(JSON.parse(json.stdout).runs, fixture("work/WorkRuns/finished").runs);
 });
 
 test("a ticket on the second page of the list is found", async (t) => {

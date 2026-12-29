@@ -165,7 +165,7 @@ function reviewOf(
   ) {
     bundle.items.push({
       variant: "other",
-      digest: fingerprint(answer),
+      digest: fingerprint(current.other ? [answer, current.other] : answer),
       ref: {
         projectId,
         kind: "agent_review",

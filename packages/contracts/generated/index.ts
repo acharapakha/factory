@@ -567,6 +567,7 @@ export type { WorkProgress } from "./types/work/WorkProgress.ts";
 export type { WorkReason } from "./types/work/WorkReason.ts";
 export type { WorkResult } from "./types/work/WorkResult.ts";
 export type { WorkReview } from "./types/work/WorkReview.ts";
+export type { WorkRuns } from "./types/work/WorkRuns.ts";
 export type { WorkStatus } from "./types/work/WorkStatus.ts";
 export type { WorkTiming } from "./types/work/WorkTiming.ts";
 export {
@@ -1197,6 +1198,7 @@ export {
   validateWorkReason,
   validateWorkResult,
   validateWorkReview,
+  validateWorkRuns,
   validateWorkStatus,
   validateWorkTiming,
 } from "./validators/work.js";

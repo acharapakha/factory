@@ -28,6 +28,7 @@ import { ApplicationFailure } from "@temporalio/activity";
 import { stageChange } from "./change.ts";
 import { advanceDelegation } from "./delegation.ts";
 
+export { isBigChange } from "@acharapakha/factory-domain/work";
 export { readHelperResult } from "./delegation.ts";
 export { readInterruption } from "./interruption.ts";
 export { workflowTiming } from "./timing.ts";
