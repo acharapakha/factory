@@ -1,5 +1,9 @@
 name: oasdiff
-description: The pinned oasdiff that the contract tests compare documents with. Its path goes into OASDIFF_BIN.
+description: The pinned oasdiff that the contract tests compare documents with. They read its path from OASDIFF_BIN.
+outputs:
+  bin:
+    description: The path of the program.
+    value: ${{ steps.unpack.outputs.bin }}
 runs:
   using: composite
   steps:
@@ -13,7 +17,8 @@ runs:
         path: ${{ runner.temp }}/oasdiff.tar.gz
         key: oasdiff-linux-amd64-${{ steps.tool.outputs.sha256 }}
     # The checksum is checked after a restore, too.
-    - working-directory: ${{ runner.temp }}
+    - id: unpack
+      working-directory: ${{ runner.temp }}
       shell: bash
       env:
         VERSION: ${{ steps.tool.outputs.version }}
@@ -22,4 +27,4 @@ runs:
         [ -f oasdiff.tar.gz ] || curl -fsSL --retry 3 -o oasdiff.tar.gz "https://github.com/oasdiff/oasdiff/releases/download/v${VERSION}/oasdiff_${VERSION}_linux_amd64.tar.gz"
         echo "$SHA256  oasdiff.tar.gz" | sha256sum -c -
         tar -xzf oasdiff.tar.gz oasdiff
-        echo "OASDIFF_BIN=$RUNNER_TEMP/oasdiff" >> "$GITHUB_ENV"
+        echo "bin=$RUNNER_TEMP/oasdiff" >> "$GITHUB_OUTPUT"

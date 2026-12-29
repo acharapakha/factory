@@ -287,10 +287,12 @@ jobs:
           mode: restore
       # A change outside the contracts can choose their tests, and those fail in CI without the tool.
       - if: contains(needs.prepare.outputs.readers, '"packages/contracts/')
+        id: oasdiff
         uses: $/.github/actions/oasdiff
       - env:
           READERS: ${{ needs.prepare.outputs.readers }}
           SHARD: ${{ matrix.shard }}
+          OASDIFF_BIN: ${{ steps.oasdiff.outputs.bin }}
           NODE_COMPILE_CACHE: ${{ runner.temp }}/compile
         run: |
           scripts/keep-results.sh node --input-type=module <<'JS'

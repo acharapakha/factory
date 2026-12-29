@@ -62,6 +62,7 @@ jobs:
           mode: restore
       # In every shard: the tests that need it fail in CI without it, and any shard can hold them.
       - name: Install oasdiff for contracts
+        id: oasdiff
         if: fromJSON(inputs.package).dir == 'packages/contracts'
         uses: $/.github/actions/oasdiff
       - name: Check generated contracts and compatibility
@@ -69,6 +70,7 @@ jobs:
         working-directory: packages/contracts
         env:
           BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
+          OASDIFF_BIN: ${{ steps.oasdiff.outputs.bin }}
         run: |
           if [ "$BASE" != "HEAD^1" ]; then git fetch --quiet --depth=1 origin "$BASE"; fi
           pnpm run check
@@ -84,6 +86,7 @@ jobs:
           NODE_COMPILE_CACHE: ${{ runner.temp }}/compile
           NAME: ${{ fromJSON(inputs.package).name }}
           SHARD: ${{ matrix.shard }}
+          OASDIFF_BIN: ${{ steps.oasdiff.outputs.bin }}
       - if: always() && github.event_name == 'workflow_dispatch'
         continue-on-error: true
         timeout-minutes: 2
