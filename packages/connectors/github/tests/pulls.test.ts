@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { createHmac, generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,7 +27,6 @@ const pem = generateKeyPairSync("rsa", { modulusLength: 2048 })
   .privateKey.export({ format: "pem", type: "pkcs8" })
   .toString();
 const token = "ghs_synthetic_installation";
-const secret = "synthetic-webhook-secret";
 const credential = (value: string) => ({ reveal: () => Buffer.from(value), revealText: () => value });
 const repo = { owner: "octo", name: "widget", defaultBranch: "main" };
 const repository = {
@@ -46,65 +45,6 @@ const baseSha = "a".repeat(64),
   mergedSha = "1".repeat(64);
 const user = { id: 123, login: "untrusted" };
 const metadata = { created_at: instant, updated_at: instant, user };
-const guard = `
-name: poc-merge-guard
-on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, edited]
-permissions:
-  contents: read
-jobs:
-  poc-merge-guard:
-    name: poc-merge-guard
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - name: Refuse poc/* heads and commits that a poc/* branch points at
-        env:
-          GH_TOKEN: \${{ github.token }}
-          REPO: \${{ github.repository }}
-          HEAD_REF: \${{ github.event.pull_request.head.ref }}
-          HEAD_SHA: \${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          names=$(gh api "repos/$REPO/commits/$HEAD_SHA/branches-where-head" --jq '.[].name')
-          printf 'guard=main-v3 event=%s\\n%s\\n' "$GITHUB_EVENT_NAME" "$names"
-          while IFS= read -r ref; do
-            case "$ref" in
-              poc/*) echo "::error::poc/* branches never merge to main"; exit 1 ;;
-            esac
-          done <<< "$HEAD_REF"$'\\n'"$names"
-`;
-const guardEntry = { type: "blob", path: "poc-merge-guard.yml", sha: baseSha };
-const guardWorkflow = {
-  id: 8,
-  name: "poc-merge-guard",
-  path: ".github/workflows/poc-merge-guard.yml",
-  state: "active",
-};
-const workflowBlob = (sha: string, bytes: Buffer) => ({
-  sha,
-  encoding: "base64",
-  content: bytes.toString("base64"),
-  size: bytes.length,
-});
-function delivery(event: string) {
-  const rawBody = JSON.stringify({
-    repository,
-    ref: "refs/heads/main",
-    before: baseSha,
-    after: nextSha,
-    forced: false,
-  });
-  return {
-    rawBody,
-    headers: {
-      "x-github-delivery": "delivery",
-      "x-github-event": event,
-      "x-hub-signature-256": `sha256=${createHmac("sha256", secret).update(rawBody).digest("hex")}`,
-    },
-  };
-}
 function value<T>(res: CodeHostResult<T>): T {
   if (!res.ok) expect.unreachable(JSON.stringify(res.error));
   return res.value;
@@ -144,19 +84,8 @@ function open(gh?: typeof login & { exec?: GhExec }) {
   }
   let fault: ConformanceProbeFaultKind | undefined, timeout: ConformanceWriteTimeoutTarget | undefined;
   let mutations = 0;
-  const protection: Parameters<ConformanceCodeHost["setPocProtection"]>[0] & {
-    integration: number;
-    workflow: string;
-    bypassActors: readonly unknown[] | undefined;
-  } = {
-    requiredCheckOnDefaultBranch: null,
-    appCanBypass: false,
-    guardWorkflowOnDefaultBranch: true,
-    integration: 15368,
-    workflow: guard,
-    bypassActors: [],
-  };
 
+  const protection = { requiredCheckOnDefaultBranch: null as string | null, integration: 15368 };
   const calls: string[] = [];
   const overrides = new Map<string, (r: Request) => Response | undefined>();
   function pull(number: number) {
@@ -201,7 +130,6 @@ function open(gh?: typeof login & { exec?: GhExec }) {
               return gh.exec ? gh.exec(command) : `${token}${commands.length}\n`;
             },
           },
-          auth: { getWebhookSecret: async () => credential(secret) },
         }
       : {
           appId: "12",
@@ -211,7 +139,6 @@ function open(gh?: typeof login & { exec?: GhExec }) {
               calls.push("getPrivateKey");
               return credential(pem);
             },
-            getWebhookSecret: async () => credential(secret),
           },
         }),
     gitExec: async ({ args, env }) => {
@@ -257,23 +184,6 @@ function open(gh?: typeof login & { exec?: GhExec }) {
         }
         if (!r.url.startsWith(root)) return missing();
       }
-      if (url.pathname === "/app/installations/34")
-        return json({
-          id: 34,
-          app_id: 12,
-          app_slug: "example",
-          suspended_at: null,
-          permissions: {
-            contents: "write",
-            pull_requests: "write",
-            checks: "read",
-            statuses: "read",
-            metadata: "read",
-            administration: "read",
-            repository_hooks: "read",
-            actions: "read",
-          },
-        });
       if (url.pathname.endsWith("/access_tokens")) {
         const body: { permissions: unknown } = await r.json();
         return json(
@@ -372,18 +282,6 @@ function open(gh?: typeof login & { exec?: GhExec }) {
         const n = Number(path.split("/")[2]),
           pr = pulls.get(n);
         if (!pr) return missing();
-        if (path.endsWith("/reviews"))
-          return json([
-            {
-              id: 51,
-              pull_request_url: `${root}/pulls/${n}`,
-              user,
-              state: "APPROVED",
-              submitted_at: instant,
-              body: "ok",
-              commit_id: nextSha,
-            },
-          ]);
         if (path === `/issues/${n}/comments` && r.method === "POST") {
           if (pull(n).state !== "closed") expect.unreachable();
           const { body }: { body: string } = await r.json();
@@ -392,17 +290,6 @@ function open(gh?: typeof login & { exec?: GhExec }) {
           prComments.set(n, [...comments, comment]);
           return json(comment, 201);
         }
-        if (path.endsWith("/comments"))
-          return json([
-            ...(path.startsWith("/issues") ? (prComments.get(n) ?? []) : []),
-            {
-              ...(path.startsWith("/issues")
-                ? { id: 52, issue_url: `${root}/issues/${n}` }
-                : { id: 53, pull_request_url: `${root}/pulls/${n}` }),
-              ...metadata,
-              body: "comment",
-            },
-          ]);
         if (r.method === "PATCH") {
           const input: { title?: string; body?: string; state?: "closed" } = await r.json();
           Object.assign(pr, input);
@@ -425,20 +312,8 @@ function open(gh?: typeof login & { exec?: GhExec }) {
       }
       if (path.startsWith("/git/commits/")) {
         const sha = path.slice(13);
-        return json({ sha, parents: parents.get(sha)?.map((sha) => ({ sha })), tree: { sha: nextSha } });
+        return json({ sha, parents: parents.get(sha)?.map((sha) => ({ sha })) });
       }
-      if (path.startsWith("/git/trees/")) {
-        const sha = path.slice(11);
-        const child =
-          sha === nextSha
-            ? { type: "tree", path: ".github", sha: secondSha }
-            : sha === secondSha
-              ? { type: "tree", path: "workflows", sha: thirdSha }
-              : guardEntry;
-        return json({ sha, truncated: false, tree: protection.guardWorkflowOnDefaultBranch ? [child] : [] });
-      }
-      if (path === `/git/blobs/${baseSha}`) return json(workflowBlob(baseSha, Buffer.from(protection.workflow)));
-      if (path === "/actions/workflows/poc-merge-guard.yml") return json(guardWorkflow);
       const rule = {
         type: "required_status_checks",
         parameters: {
@@ -455,17 +330,7 @@ function open(gh?: typeof login & { exec?: GhExec }) {
             ? [{ ...rule, ruleset_id: 7, ruleset_source_type: "Repository", ruleset_source: repository.full_name }]
             : [],
         );
-      if (path === "/rulesets/7")
-        return json({
-          id: 7,
-          target: "branch",
-          source_type: "Repository",
-          source: repository.full_name,
-          enforcement: "active",
-          current_user_can_bypass: protection.appCanBypass ? "always" : "never",
-          ...(protection.bypassActors === undefined ? {} : { bypass_actors: protection.bypassActors }),
-          rules: [rule],
-        });
+      if (path === "/rulesets/7") return json({ id: 7, bypass_actors: [] });
       return missing();
     },
   });
@@ -477,16 +342,10 @@ function open(gh?: typeof login & { exec?: GhExec }) {
     nextSha,
     secondSha,
     thirdSha,
-    canarySecrets: [pem, token, secret],
-    webhooks: {
-      validPush: {
-        input: delivery("push"),
-        expectedDeliveryId: "delivery",
-        expectedRef: "refs/heads/main",
-        expectedAfterSha: nextSha,
-      },
-      validIgnored: { input: delivery("ping"), expectedEvent: "ping", expectedDeliveryId: "delivery" },
-      invalidDeliveries: [{ headers: {}, rawBody: "" }],
+    canarySecrets: [pem, token],
+    observePr: async (n) => {
+      const { state, merged } = pull(n);
+      return { state, merged, comments: [...(prComments.get(n) ?? [])] };
     },
     setChecksOnSha: async (sha, entries) => {
       checks.set(sha, entries);
@@ -507,9 +366,6 @@ function open(gh?: typeof login & { exec?: GhExec }) {
         if (!list) expect.unreachable();
         list[0] = p.firstParentSha;
       }
-    },
-    setPocProtection: async (p) => {
-      Object.assign(protection, p);
     },
     injectNextProbeFailure: async (kind) => {
       fault = kind;
@@ -889,284 +745,6 @@ describe("pulls", () => {
     if (h.calls.includes(put)) expect.unreachable();
   });
 
-  // Why: checking only the workflow or job name accepts forged or disabled guards.
-  it("requires a pinned Actions source and the guarded target workflow", async () => {
-    for (const [from, to] of [
-      ["pin", ""],
-      ["pull_request_target", "pull_request"],
-      ["runs-on:", "if: false\n    runs-on:"],
-      ["runs-on:", "needs: other\n    runs-on:"],
-      ["    types:", "    branches: [other]\n    types:"],
-      ["    types:", "    paths: ['src/**']\n    types:"],
-      ["exit 1", "changed"],
-      ["branches-where-head", "changed"],
-      ["contents: read", "changed"],
-    ] as const) {
-      const h = open();
-      Object.assign(h.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
-      if (from === "pin") h.protection.integration = 1;
-      else h.protection.workflow = guard.replace(from, to);
-      expect(value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })).status, to).toBe(
-        "not_enforced",
-      );
-    }
-  });
-
-  // Why: the Actions app ID is shared by workflows, so the guard needs its own active identity.
-  it("verifyPocBranchProtection requires the canonical active workflow and an unambiguous check name", async () => {
-    for (const [workflow, metadata] of [
-      [guard.replace("name: poc-merge-guard", "name: other"), guardWorkflow],
-      [guard.replace("  poc-merge-guard:", "  other:"), guardWorkflow],
-      [guard, { ...guardWorkflow, state: "disabled_manually" }],
-      [guard, { ...guardWorkflow, path: ".github/workflows/other.yml" }],
-    ] as const) {
-      const h = open();
-      Object.assign(h.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard", workflow });
-      h.overrides.set("GET /actions/workflows/poc-merge-guard.yml", () => json(metadata));
-      expect(value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
-        status: "not_enforced",
-        missingReasons: ["guard_workflow"],
-      });
-    }
-    for (const [tree, other] of [
-      [[{ ...guardEntry, path: "other.yml", sha: secondSha }], guard],
-      [[guardEntry, { ...guardEntry, path: "other.yml", sha: secondSha }], "jobs:\n  poc-merge-guard: {name: other}"],
-      [[guardEntry, { ...guardEntry, path: "other.yml", sha: secondSha }], "jobs:\n  other: {name: poc-merge-guard}"],
-      [
-        [guardEntry, { ...guardEntry, path: "other.yml", sha: secondSha }],
-        `jobs:\n  other: {name: '\${{ inputs.name }}'}`,
-      ],
-    ] as const) {
-      const h = open();
-      Object.assign(h.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
-      h.overrides.set(`GET /git/trees/${thirdSha}`, () => json({ sha: thirdSha, truncated: false, tree }));
-      h.overrides.set(`GET /git/blobs/${secondSha}`, () => json(workflowBlob(secondSha, Buffer.from(other))));
-      expect(value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
-        status: "unverifiable",
-        missingReasons: ["guard_check_identity"],
-      });
-    }
-  });
-
-  // Why: a stable default ref does not imply the rules or bypass actors stayed the same.
-  it("verifyPocBranchProtection rechecks both branch rules and the selected ruleset", async () => {
-    for (const change of ["rules", "ruleset"]) {
-      const h = open();
-      Object.assign(h.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
-      h.overrides.set(`GET /git/blobs/${baseSha}`, () => {
-        if (change === "rules") h.overrides.set("GET /rules/branches/main", () => json([]));
-        else h.protection.bypassActors = [{ actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always" }];
-        return undefined;
-      });
-      expect(value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
-        status: "unverifiable",
-        missingReasons: [`${change}_changed`],
-      });
-    }
-  });
-
-  // Why: a submodule points outside the repository, so GitHub can return a null URL for its commit.
-  it("verifyPocBranchProtection finds the guard alongside a root submodule", async () => {
-    const h = open(login);
-    Object.assign(h.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
-    const tree = [
-      { type: "commit", mode: "160000", path: "vendor", sha: mergedSha, url: null },
-      { type: "tree", path: ".github", sha: secondSha },
-    ];
-    h.overrides.set(`GET /git/trees/${nextSha}`, () => json({ sha: nextSha, truncated: false, tree }));
-    const protection = value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }));
-    if (protection.status !== "enforced") expect.unreachable();
-  });
-
-  // Why: a damaged answer can contain a valid guard while obscuring the rest of the workflow evidence.
-  it("verifyPocBranchProtection rejects malformed workflow entries and blob bytes", async () => {
-    const blob = workflowBlob(baseSha, Buffer.from(guard));
-    for (const [path, body] of [
-      [`/git/trees/${thirdSha}`, { sha: thirdSha, truncated: false, tree: [guardEntry, null] }],
-      [`/git/blobs/${baseSha}`, { ...blob, size: blob.size + 10 }],
-      [`/git/blobs/${baseSha}`, { ...blob, content: `!${blob.content}` }],
-      [`/git/blobs/${baseSha}`, workflowBlob(baseSha, Buffer.concat([Buffer.from(`${guard}# `), Buffer.of(0xff)]))],
-    ] as const) {
-      const h = open();
-      Object.assign(h.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
-      h.overrides.set(`GET ${path}`, () => json(body));
-      expect(value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
-        status: "unverifiable",
-        missingReasons: ["workflow"],
-      });
-    }
-  });
-
-  // Why: an omitted bypass list hides who can merge past the guard, and any bypass actor can merge exploratory work.
-  it("verifyPocBranchProtection requires a visible empty bypass list and refuses any bypass actor", async () => {
-    for (const auth of [undefined, login]) {
-      const hidden = open(auth);
-      Object.assign(hidden.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard", bypassActors: undefined });
-      expect(value(await hidden.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
-        status: "unverifiable",
-        missingReasons: ["bypass_actors"],
-      });
-
-      const bypassed = open(auth);
-      Object.assign(bypassed.protection, {
-        requiredCheckOnDefaultBranch: "poc-merge-guard",
-        bypassActors: [{ actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always" }],
-      });
-      expect(value(await bypassed.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
-        status: "not_enforced",
-        missingReasons: ["bypass"],
-      });
-
-      const prBypass = open(auth);
-      Object.assign(prBypass.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
-      prBypass.overrides.set("GET /rulesets/7", () =>
-        json({
-          id: 7,
-          target: "branch",
-          source_type: "Repository",
-          source: repository.full_name,
-          enforcement: "active",
-          current_user_can_bypass: "pull_requests_only",
-          bypass_actors: [],
-          rules: [
-            {
-              type: "required_status_checks",
-              parameters: { required_status_checks: [{ context: "poc-merge-guard", integration_id: 15368 }] },
-            },
-          ],
-        }),
-      );
-      expect(value(await prBypass.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
-        status: "not_enforced",
-        missingReasons: ["bypass"],
-      });
-
-      const malformed = open(auth);
-      Object.assign(malformed.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard", bypassActors: [null] });
-      expect(value(await malformed.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
-        status: "unverifiable",
-        missingReasons: ["ruleset"],
-      });
-
-      const clean = open(auth);
-      Object.assign(clean.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard", bypassActors: [] });
-      expect(value(await clean.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
-        status: "enforced",
-        mechanism: "required_status_check",
-        checkName: "poc-merge-guard",
-        rulesetOrProtectionId: "7",
-      });
-    }
-  });
-
-  // Why: pull_request_target runs from GitHub's live default branch, so a wrong or moving default branch leaves merges unguarded.
-  it("verifyPocBranchProtection refuses a mismatched or changing default branch and a moved ref", async () => {
-    const repoMismatch = open();
-    Object.assign(repoMismatch.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
-    expect(
-      value(
-        await repoMismatch.host.verifyPocBranchProtection(
-          { ...repo, defaultBranch: "other" },
-          { defaultBranch: "main" },
-        ),
-      ),
-    ).toStrictEqual({ status: "not_enforced", missingReasons: ["default_branch"] });
-
-    const hostMismatch = open();
-    Object.assign(hostMismatch.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
-    hostMismatch.overrides.set("GET ", () => json({ ...repository, default_branch: "trunk" }));
-    expect(value(await hostMismatch.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
-      status: "not_enforced",
-      missingReasons: ["default_branch"],
-    });
-
-    const branchMoved = open();
-    Object.assign(branchMoved.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
-    branchMoved.overrides.set(`GET /git/blobs/${baseSha}`, () => {
-      branchMoved.overrides.set("GET ", () => json({ ...repository, default_branch: "trunk" }));
-      return undefined;
-    });
-    expect(value(await branchMoved.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
-      status: "unverifiable",
-      missingReasons: ["default_branch_changed"],
-    });
-
-    const refMoved = open();
-    Object.assign(refMoved.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
-    refMoved.overrides.set(`GET /git/blobs/${baseSha}`, () => {
-      refMoved.refs.set("main", thirdSha);
-      return undefined;
-    });
-    expect(value(await refMoved.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }))).toStrictEqual({
-      status: "unverifiable",
-      missingReasons: ["default_ref_changed"],
-    });
-  });
-
-  // Why: even if the script and policy agree on another prefix, the factory still creates poc/ branches.
-  it("verifyPocBranchProtection refuses a matching guard for an unsupported prefix before authentication", async () => {
-    const h = open(login);
-    Object.assign(h.protection, {
-      requiredCheckOnDefaultBranch: "poc-merge-guard",
-      workflow: guard.replaceAll("poc/", "exp/"),
-    });
-    const result = await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main", pocBranchPrefix: "exp/" });
-    if (!(!result.ok && result.error.kind === "invalid_spec" && result.error.field === "policy")) expect.unreachable();
-    expect([h.commands, h.calls]).toStrictEqual([[], []]);
-  });
-
-  // Why: malformed or mutated policy input must fail before authentication and cannot redirect an in-flight check.
-  it("verifyPocBranchProtection validates and snapshots policy before authentication", async () => {
-    const h = open(login);
-    for (const bad of [
-      { defaultBranch: "../bad" },
-      { defaultBranch: "main", pocGuardCheckName: "  " },
-      { defaultBranch: "main", pocBranchPrefix: "poc" },
-    ]) {
-      const result = await h.host.verifyPocBranchProtection(repo, bad);
-      if (!(!result.ok && result.error.kind === "invalid_spec" && result.error.field === "policy"))
-        expect.unreachable();
-    }
-    for (const nonObject of [undefined, "main"]) {
-      const result: CodeHostResult<unknown> = await Reflect.apply(h.host.verifyPocBranchProtection, h.host, [
-        repo,
-        nonObject,
-      ]);
-      if (!(!result.ok && result.error.kind === "invalid_spec" && result.error.field === "policy"))
-        expect.unreachable();
-    }
-    expect([h.commands, h.calls]).toStrictEqual([[], []]);
-
-    const policy = { defaultBranch: "main" };
-    const live = open({
-      ...login,
-      exec: async () => {
-        policy.defaultBranch = "other";
-        return `${token}1\n`;
-      },
-    });
-    Object.assign(live.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
-    if (value(await live.host.verifyPocBranchProtection(repo, policy)).status !== "enforced") expect.unreachable();
-  });
-
-  // Why: a login or matching timestamps do not identify the editor of a revision.
-  it("reports numeric identities, submission time and both comment kinds without trusting authorship", async () => {
-    const h = seeded();
-    const pr = value(await h.host.getPr(repo, 1));
-    const reviews = value(await h.host.listPrReviews(repo, 1));
-    const comments = value(await h.host.listPrComments(repo, 1));
-    if (reviews[0]?.submittedAt !== instant) expect.unreachable();
-    expect(comments.map((c) => c.kind).sort()).toStrictEqual(["issue_comment", "review_comment"]);
-    for (const item of [pr, ...reviews, ...comments]) {
-      if (item.authorId !== "github:user:123") expect.unreachable();
-      if (item.authorship.status !== "unknown") expect.unreachable();
-    }
-    h.overrides.set("GET /pulls/1/reviews", () =>
-      json([{ id: 1, state: "APPROVED", user: { id: "123" }, body: "", submitted_at: instant, commit_id: nextSha }]),
-    );
-    if ((await h.host.listPrReviews(repo, 1)).ok) expect.unreachable();
-  });
-
   it("contradictory status cannot prove green checks", async () => {
     const h = seeded();
     h.overrides.set(`GET /commits/${nextSha}/status`, () =>
@@ -1189,22 +767,29 @@ describe("pulls", () => {
     if ((await h.host.openPr({ ...create, title: "\ud800" })).ok) expect.unreachable();
   });
 
-  // Why: a numeric repository link must be independently bound before following it for review data.
-  it("follows a verified repository alias without losing discussion pages", async () => {
+  // Why: a numeric repository link must be independently bound before following it for rules.
+  it("follows a verified repository alias without losing branch rules", async () => {
     const h = seeded();
     h.overrides.set("GET ", () => json({ ...repository, id: 27 }));
-    h.overrides.set("GET /pulls/1/reviews", (r) => {
-      const page = new URL(r.url).searchParams.has("page");
-      const row = { id: page ? 2 : 1, body: "ok", state: "COMMENTED", submitted_at: instant, commit_id: nextSha, user };
-      return page
+    h.overrides.set("GET /rules/branches/main", (request) => {
+      const secondPage = new URL(request.url).searchParams.has("page");
+      const row = {
+        ruleset_id: 7,
+        ruleset_source_type: "Repository",
+        ruleset_source: repository.full_name,
+        type: "required_status_checks",
+        parameters: { required_status_checks: [{ context: secondPage ? "second" : "first" }] },
+      };
+      return secondPage
         ? json([row])
         : Response.json([row], {
             headers: {
-              link: '<https://api.github.com/repositories/27/pulls/1/reviews?per_page=100&page=2>; rel="next"',
+              link: '<https://api.github.com/repositories/27/rules/branches/main?per_page=100&page=2>; rel="next"',
             },
           });
     });
-    expect(value(await h.host.listPrReviews(repo, 1)).map((r) => r.reviewId)).toStrictEqual(["1", "2"]);
+    const facts = value(await h.host.liveFacts({ repo, branch: "topic", effectClass: "merge" }));
+    expect(facts.branch_protection).toMatchObject({ status: "known", requiredStatusChecks: ["first", "second"] });
   });
 
   // Why: the same open operation must stay unique after the source branch is renamed.
@@ -1425,7 +1010,7 @@ describe("pulls", () => {
     }
     // One request must not outlast the rest of the settle time either.
     const host = githubCodeHost({ gh: login, timeoutMs: 60_001 });
-    const refused = await host.getPr(repo, 1);
+    const refused = await host.getChecks(repo, nextSha);
     if (!(!refused.ok && refused.error.kind === "invalid_spec" && refused.error.field === "timeoutMs"))
       expect.unreachable();
   });
@@ -1446,18 +1031,9 @@ describe("pulls", () => {
     });
   }
 
-  // Why: GitHub can canonicalize repository casing in parent URLs.
-  it("accepts mixed-case repository names for reviews and both comment kinds", async () => {
-    const h = seeded();
-    const mixed = { owner: "Octo", name: "Widget" };
-    if (value(await h.host.listPrReviews(mixed, 1)).length !== 1) expect.unreachable();
-    if (value(await h.host.listPrComments(mixed, 1)).length !== 2) expect.unreachable();
-  });
-
   it("gh pins the account and bounds an isolated noninteractive command", async () => {
     const h = open(login);
-    expect(await h.host.health()).toStrictEqual({ status: "ok" });
-    if (h.host.capabilities().authKind !== "service_account") expect.unreachable();
+    if (!(await h.host.probeRef({ repo, branch: "topic", expectedSha: nextSha })).ok) expect.unreachable();
     const [cmd] = h.commands;
     if (!cmd) expect.unreachable();
     if (cmd.file !== "gh") expect.unreachable();
@@ -1473,7 +1049,7 @@ describe("pulls", () => {
 
   it("gh shares a short-lived credential across requests and isolated pushes, never a grant", async () => {
     const h = open(login);
-    const results = await Promise.all([h.host.checkAccess(repo, "read"), h.host.health(repo)]);
+    const results = await Promise.all([h.host.checkAccess(repo, "read"), h.host.checkAccess(repo, "read")]);
     if (h.commands.length !== 1) expect.unreachable();
     if (JSON.stringify(results).includes(token)) expect.unreachable();
     if (h.calls.filter((c) => c === "GET ").length !== 2) expect.unreachable();
@@ -1503,8 +1079,6 @@ describe("pulls", () => {
     Object.assign(allowedRepos[0] ?? {}, other);
     const denied = await h.host.checkAccess(other, "read");
     if (!(!denied.ok && denied.error.kind === "permission_denied")) expect.unreachable();
-    if ((await h.host.health(other)).status !== "unavailable") expect.unreachable();
-    if ((await h.host.getPr(other, 1)).ok !== false) expect.unreachable();
     if ((await h.host.liveFacts({ repo: other, effectClass: "git_push", branch: "main" })).ok !== false)
       expect.unreachable();
     if ((await h.host.openPr({ ...create, repo: other })).ok !== false) expect.unreachable();
@@ -1578,7 +1152,7 @@ describe("pulls", () => {
     expect(h.calls).toStrictEqual(["GET /user"]);
   });
 
-  it("gh health without a repository fails if disposed during account verification", async () => {
+  it("gh access fails if disposed during account verification", async () => {
     const started = Promise.withResolvers<void>();
     const userReply = Promise.withResolvers<Response>();
     const host = githubCodeHost({
@@ -1588,19 +1162,19 @@ describe("pulls", () => {
         return userReply.promise;
       },
     });
-    const health = host.health();
-    await Promise.race([started.promise, health]);
+    const access = host.checkAccess(repo, "read");
+    await Promise.race([started.promise, access]);
     await host.dispose();
     userReply.resolve(json({ login: "owner" }));
-    if ((await health).status !== "unavailable") expect.unreachable();
+    if ((await access).ok) expect.unreachable();
   });
 
   it("gh reloads the credential after account verification fails without a 401", async () => {
     const h = open(login);
     h.overrides.set("GET /user", () => json({}, 403));
-    if ((await h.host.health()).status !== "unavailable") expect.unreachable();
+    if ((await h.host.checkAccess(repo, "read")).ok) expect.unreachable();
     h.overrides.delete("GET /user");
-    if ((await h.host.health()).status !== "ok") expect.unreachable();
+    if (!(await h.host.checkAccess(repo, "read")).ok) expect.unreachable();
     if (h.commands.length !== 2) expect.unreachable();
   });
 
@@ -1646,18 +1220,13 @@ describe("pulls", () => {
     }
   });
 
-  it("gh keeps unproven administration and hooks unknown and reports account provenance", async () => {
+  it("gh keeps unproven administration and hooks unknown", async () => {
     const h = open(login);
     const access = value(await h.host.checkAccess(repo, "read"));
     if (access.administration !== undefined) expect.unreachable();
     if (access.repository_hooks !== undefined) expect.unreachable();
     const facts = value(await h.host.liveFacts({ repo, effectClass: "open_pr", branch: "topic" }));
     if (facts.branch_protection.status !== "unknown") expect.unreachable();
-    value(await h.host.openPr(create));
-    const pr = value(await h.host.getPr(repo, 1));
-    if (pr.authorship.status !== "unknown") expect.unreachable();
-    if (pr.authorship.connectorInstanceId !== "github:gh:github.com:owner") expect.unreachable();
-    if (pr.authorId !== "github:user:123") expect.unreachable();
   });
 
   for (const path of ["GET /user", "GET /pulls/1"]) {
@@ -1670,7 +1239,8 @@ describe("pulls", () => {
         return undefined;
       });
       h.pulls.set(1, { ...text, baseSnapshot: baseSha, draft: false, merged: false, merge_commit_sha: null });
-      value(await h.host.getPr(repo, 1));
+      const read = await h.host.liveFacts({ repo, branch: "topic", effectClass: "merge", prNumber: 1 });
+      if (value(read).pr_state.status !== "known") expect.unreachable();
       expect(headers.slice(0, 2)).toStrictEqual([`Bearer ${token}1`, `Bearer ${token}2`]);
       if (h.commands.length !== 2) expect.unreachable();
       if (h.calls.filter((c) => c === "GET /user").length !== 2) expect.unreachable();
@@ -1757,7 +1327,7 @@ describe("pulls", () => {
   });
 
   it("gh cannot switch the repository while authentication is pending", async () => {
-    for (const operation of ["health", "getPr", "listPrReviews"] as const) {
+    for (const retry of [false, true]) {
       const target = { ...repo };
       const other = { ...repo, owner: "other" };
       let loads = 0;
@@ -1765,23 +1335,20 @@ describe("pulls", () => {
         ...login,
         allowedRepos: [repo, other],
         exec: async () => {
-          if (operation !== "listPrReviews") target.owner = other.owner;
+          if (!retry) target.owner = other.owner;
           return `${token}${++loads}\n`;
         },
       });
-      h.pulls.set(1, { ...text, baseSnapshot: baseSha, draft: false, merged: false, merge_commit_sha: null });
-      if (operation === "health") if ((await h.host.health(target)).status !== "ok") expect.unreachable();
-      if (operation === "getPr") value(await h.host.getPr(target, 1));
-      if (operation === "listPrReviews") {
+      if (retry) {
         h.overrides.set("GET ", () => {
           if (target.owner === other.owner) return undefined;
           target.owner = other.owner;
           return json({}, 401);
         });
-        if (value(await h.host.listPrReviews(target, 1)).length !== 1) expect.unreachable();
-        if (h.commands.length !== 2) expect.unreachable();
       }
-      if (!h.calls.includes(operation === "getPr" ? "GET /pulls/1" : "GET ")) expect.unreachable();
+      value(await h.host.checkAccess(target, "read"));
+      if (h.commands.length !== (retry ? 2 : 1)) expect.unreachable();
+      if (!h.calls.includes("GET ")) expect.unreachable();
     }
   });
 
@@ -1795,27 +1362,20 @@ describe("pulls", () => {
       merged: false,
       merge_commit_sha: null,
     });
-    const result = await h.host.getPr(repo, 1);
+    const result = await h.host.probePr({ ...create, prNumber: 1 });
     if (h.commands.length !== 1) expect.unreachable();
     if (!(!result.ok && !JSON.stringify(result).includes(token))) expect.unreachable();
   });
 
-  it("gh health exposes repository roles only and a masked PR stays unproven", async () => {
+  it("gh access exposes repository roles only and a masked PR stays unproven", async () => {
     const h = open(login);
-    expect(await h.host.health(repo)).toStrictEqual({
-      status: "ok",
-      grantedPermissions: { pull: "read", push: "write" },
+    expect(await h.host.checkAccess(repo, "read")).toStrictEqual({
+      ok: true,
+      value: { pull: "read", push: "write" },
     });
     h.overrides.set("GET /pulls", () => json({}, 403));
-    const result = await h.host.getPr(repo, 9);
-    if (!(!result.ok && result.error.kind !== "not_found")) expect.unreachable();
-  });
-
-  it("gh refuses signed deliveries for an unlisted repository", async () => {
-    const h = open({ ...login, allowedRepos: [{ ...repo, name: "different" }] });
-    const result = await h.host.verifyWebhook(delivery("push"));
-    if (!(!result.ok && result.error.kind === "permission_denied")) expect.unreachable();
-    expect(h.commands).toStrictEqual([]);
+    const result = await h.host.probePr({ ...create, prNumber: 9 });
+    if (result.ok || result.failure.code !== "upstream_unavailable") expect.unreachable();
   });
 
   it("gh treats a second rejection during facts as an authentication failure", async () => {
@@ -1846,18 +1406,18 @@ describe("pulls", () => {
     expect(h.calls).toStrictEqual([]);
   });
 
-  it("gh recovery messages survive health and probe error mapping", async () => {
+  it("gh recovery messages survive access and probe error mapping", async () => {
     const h = open({
       ...login,
       exec: async () => {
         throw new Error(token);
       },
     });
-    const health = await h.host.health(repo);
+    const access = await h.host.checkAccess(repo, "read");
     const ref = await h.host.probeRef({ repo, branch: "topic", expectedSha: nextSha });
     const pr = await h.host.probePr(create);
     expect([
-      health.status === "unavailable" && health.reason,
+      !access.ok && "reason" in access.error && access.error.reason,
       !ref.ok && ref.failure.reason,
       !pr.ok && pr.failure.reason,
     ]).toStrictEqual([signIn, signIn, signIn]);

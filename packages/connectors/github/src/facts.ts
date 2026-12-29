@@ -1,4 +1,3 @@
-import { isUtf8 } from "node:buffer";
 import { isDeepStrictEqual } from "node:util";
 import {
   type BranchCheck,
@@ -250,94 +249,6 @@ async function lookupBranchRef(session: ReadSession, branch: string): Promise<Re
     return { state: "error" };
   }
   return { state: "present", sha: body.object.sha };
-}
-
-type WorkflowFileSnapshot = { path: string; content: string };
-
-type TreeWorkflowsOutcome =
-  | { readonly ok: true; readonly files: readonly WorkflowFileSnapshot[] }
-  | { readonly ok: false; readonly reason: CodeHostUnknownFactReason };
-
-async function fetchWorkflowFilesAtCommit(session: ReadSession, commitSha: string): Promise<TreeWorkflowsOutcome> {
-  const unverifiedReason = "base_workflows_unverified";
-  const commitRes = await session.get(`${session.repoUrl}/git/commits/${commitSha}`);
-  if (!commitRes.ok) {
-    return { ok: false, reason: unverified(commitRes.error, unverifiedReason) };
-  }
-  const commitBody = commitRes.value.body;
-  if (
-    !entity(commitBody, session.repoUrl, `/git/commits/${commitSha}`) ||
-    commitBody.sha !== commitSha ||
-    !gitObject(commitBody.tree, session.repoUrl, "trees")
-  ) {
-    return { ok: false, reason: unverifiedReason };
-  }
-
-  let treeSha = commitBody.tree.sha;
-  const entries = new Map<string, { type: "blob" | "tree" | "commit"; sha: string }>();
-  for (const directory of [".github", "workflows", null]) {
-    const path = `/git/trees/${treeSha}`;
-    const res = await session.get(session.repoUrl + path);
-    if (!res.ok) return { ok: false, reason: unverified(res.error, unverifiedReason) };
-    const tree = res.value.body;
-    if (
-      !entity(tree, session.repoUrl, path) ||
-      tree.sha !== treeSha ||
-      typeof tree.truncated !== "boolean" ||
-      !Array.isArray(tree.tree)
-    ) {
-      return { ok: false, reason: unverifiedReason };
-    }
-    if (tree.truncated) return { ok: false, reason: "truncated_tree" };
-    entries.clear();
-    for (const entry of tree.tree) {
-      if (
-        !record(entry) ||
-        typeof entry.path !== "string" ||
-        !entry.path ||
-        entry.path.includes("/") ||
-        entry.path.includes("\0") ||
-        entries.has(entry.path) ||
-        (entry.type !== "blob" && entry.type !== "tree" && entry.type !== "commit") ||
-        !gitObject(entry, session.repoUrl, entry.type === "commit" ? "gitlink" : `${entry.type}s`)
-      ) {
-        return { ok: false, reason: unverifiedReason };
-      }
-      entries.set(entry.path, { type: entry.type, sha: entry.sha });
-    }
-    if (directory === null) break;
-    const child = entries.get(directory);
-    if (!child) return { ok: true, files: [] };
-    if (child.type !== "tree") {
-      return { ok: false, reason: unverifiedReason };
-    }
-    treeSha = child.sha;
-  }
-
-  const files: WorkflowFileSnapshot[] = [];
-  for (const [path, entry] of entries) {
-    if (entry.type !== "blob" || !/\.ya?ml$/i.test(path)) continue;
-    const blobRes = await session.get(`${session.repoUrl}/git/blobs/${entry.sha}`);
-    if (!blobRes.ok) {
-      return { ok: false, reason: unverified(blobRes.error, unverifiedReason) };
-    }
-    const blob = blobRes.value.body;
-    if (
-      !entity(blob, session.repoUrl, `/git/blobs/${entry.sha}`) ||
-      blob.sha !== entry.sha ||
-      blob.encoding !== "base64" ||
-      typeof blob.content !== "string"
-    ) {
-      return { ok: false, reason: unverifiedReason };
-    }
-    const encoded = blob.content.replace(/[\r\n]/g, "");
-    const bytes = Buffer.from(encoded, "base64");
-    if (bytes.toString("base64") !== encoded || bytes.length !== blob.size || !isUtf8(bytes)) {
-      return { ok: false, reason: unverifiedReason };
-    }
-    files.push({ path: `.github/workflows/${path}`, content: bytes.toString("utf8") });
-  }
-  return { ok: true, files };
 }
 
 function collectClassicBypassActors(classic: Record<string, unknown>, out: Set<string>): boolean {
@@ -1194,7 +1105,6 @@ export {
   fetchChecksOnHead,
   fetchHeadIncludesBase,
   fetchRepoVisibility,
-  fetchWorkflowFilesAtCommit,
   gitObject,
   is404,
   isCheckConclusion,

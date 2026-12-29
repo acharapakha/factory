@@ -24,9 +24,8 @@ import { fail, invalid, ok, record } from "./http.ts";
 import { SETTLE_TIME } from "./limits.ts";
 import { mergeGuard, mergePr as sendMerge } from "./merge.ts";
 import { operationMarker } from "./operation.ts";
-import { branch, decodePr, provenance, prUrl, readPr, readWith, sha, validTarget } from "./pr-read.ts";
+import { branch, decodePr, prUrl, readPr, readWith, sha, validTarget } from "./pr-read.ts";
 import { failure, probeError, probeMerge, probePr, validDigest, validOperation } from "./probes.ts";
-import { parseGuardPolicy, verifyGuard } from "./protection.ts";
 import { normalizePrText, prRepresentationDigest } from "./render.ts";
 import { ambiguous, type OpenWriter, precondition, unreadable, violation, type Writer, writeWith } from "./write.ts";
 
@@ -182,22 +181,8 @@ async function change(
 export function pullOperations(
   open: OpenReadSession,
   writer: OpenWriter,
-  connectorInstanceId: string,
   now: () => number,
-): Pick<
-  CodeHost,
-  | "manifest"
-  | "openPr"
-  | "updatePr"
-  | "closePr"
-  | "mergePr"
-  | "probePr"
-  | "probeMerge"
-  | "getPr"
-  | "listPrReviews"
-  | "listPrComments"
-  | "verifyPocBranchProtection"
-> {
+): Pick<CodeHost, "manifest" | "openPr" | "updatePr" | "closePr" | "mergePr" | "probePr" | "probeMerge"> {
   const write = writeWith(writer, now);
   const read = readWith(open);
   async function probe(repo: CodeHostRepo, run: (s: ReadSession, repo: CodeHostRepo) => Promise<CodeHostProbeOutcome>) {
@@ -206,7 +191,6 @@ export function pullOperations(
   }
   return {
     manifest,
-    ...provenance(open, connectorInstanceId),
     async openPr(input) {
       const req = { ...input, repo: { ...input?.repo } };
       if (!validOperation(req.operationId) || (req.draft !== undefined && typeof req.draft !== "boolean"))
@@ -284,11 +268,6 @@ export function pullOperations(
       if (req.mergeMethod === "rebase")
         return { ok: false, failure: { code: "invalid_spec", retryable: false, reason: rebaseRefusal } };
       return probe(req.repo, (s, repo) => probeMerge(s, { ...req, repo }, now));
-    },
-    async verifyPocBranchProtection(repo, policy) {
-      const parsed = parseGuardPolicy(policy);
-      if (!parsed.ok) return parsed;
-      return read(repo, (s, target) => verifyGuard(s, target, parsed.value));
     },
   };
 }

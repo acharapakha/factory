@@ -18,13 +18,6 @@ const read = {
   repository_hooks: "read",
   actions: "read",
 };
-const installation = {
-  id: 34,
-  app_id: 12,
-  app_slug: "example",
-  suspended_at: null,
-  permissions: { ...read, contents: "write", pull_requests: "write" },
-};
 const token = "ghs_synthetic_canary";
 const page = { total_count: 1, repositories: [{ full_name: "octo/widget" }] };
 const minted = {
@@ -81,26 +74,11 @@ describe("github", () => {
   });
 
   describe("connector-github", () => {
-    // Why: a successful health check must prove the live installation and the requested read scope.
-    it("declares App capabilities and authenticates health with a short RS256 JWT", async () => {
-      const { host, calls } = open([response(installation), grant(), response(page)]);
-      expect(host.capabilities()).toStrictEqual({
-        port: "code-host",
-        connector: "connector-github",
-        authKind: "github_app",
-        supportsSha256Repos: true,
-        supportsBranchProtectionCheck: true,
-        supportsPerRevisionEditAuthorship: false,
-      });
-      expect<unknown>(await host.health(repo)).toStrictEqual({
-        status: "ok",
-        appId: "12",
-        installationId: "34",
-        appSlug: "example",
-        grantedPermissions: read,
-      });
+    // Why: App access must use a signed token and prove the requested read scope.
+    it("authenticates App access with a short RS256 JWT", async () => {
+      const { host, calls } = open([grant(), response(page)]);
+      expect<unknown>(await host.checkAccess(repo, "read")).toStrictEqual({ ok: true, value: read });
       expect(calls.map((r) => [r.method, r.url])).toStrictEqual([
-        ["GET", "https://api.github.com/app/installations/34"],
         ["POST", "https://api.github.com/app/installations/34/access_tokens"],
         ["GET", "https://api.github.com/installation/repositories"],
       ]);
@@ -110,7 +88,7 @@ describe("github", () => {
         expect(request.headers.get("User-Agent")).toBe("factory-connector-github/1");
         if (request.redirect !== "error") expect.unreachable();
       }
-      for (const request of calls.slice(0, 2)) {
+      for (const request of calls.slice(0, 1)) {
         const [header, claims, signature] = request.headers.get("authorization")?.slice(7).split(".") ?? [];
         if (!(header && claims && signature)) expect.unreachable();
         expect(JSON.parse(Buffer.from(header, "base64url").toString())).toStrictEqual({ alg: "RS256", typ: "JWT" });
@@ -122,37 +100,7 @@ describe("github", () => {
         if (!verify("RSA-SHA256", Buffer.from(`${header}.${claims}`), publicKey, Buffer.from(signature, "base64url")))
           expect.unreachable();
       }
-      if (!(calls[2]?.headers.get("authorization") === `Bearer ${token}`)) expect.unreachable();
-    });
-
-    // Why: stale or excessive installation grants must block use even without a repository argument.
-    it("rechecks installation identity, suspension and required permissions on each health call", async () => {
-      const bad = [
-        { id: 35 },
-        { app_id: 13 },
-        { suspended_at: "today" },
-        { permissions: read },
-        ...["administration", "repository_hooks"].map((k) => ({
-          permissions: { ...installation.permissions, [k]: "write" },
-        })),
-      ];
-      const { host, calls } = open([
-        response(installation),
-        ...bad.map((value) => response({ ...installation, ...value })),
-      ]);
-      if ((await host.health()).status !== "ok") expect.unreachable();
-      for (const _ of bad) if ((await host.health()).status !== "unavailable") expect.unreachable();
-      expect(calls.length).toBe(bad.length + 1);
-    });
-
-    // Why: an earlier consumer of health must not be able to change the next permission check.
-    it("keeps the required permission policy private", async () => {
-      const { host } = open([response(installation), response({ ...installation, permissions: read })]);
-      const status = await host.health();
-      if (!(status.status === "ok" && status.grantedPermissions)) expect.unreachable();
-      Reflect.set(status.grantedPermissions, "contents", "read");
-      Reflect.set(status.grantedPermissions, "pull_requests", "read");
-      if ((await host.health()).status !== "unavailable") expect.unreachable();
+      if (!(calls[1]?.headers.get("authorization") === `Bearer ${token}`)) expect.unreachable();
     });
 
     // Why: sharing write authority across operations or repositories would defeat least privilege.
@@ -390,12 +338,11 @@ describe("github", () => {
         if (calls.length !== 0) expect.unreachable();
       }
       if (reads !== 0) expect.unreachable();
-      const { host, calls } = open([response(installation)], { apiBaseUrl: "http://127.0.0.1:8080/api/v3/" });
+      const { host, calls } = open([grant(), response(page)], { apiBaseUrl: "http://127.0.0.1:8080/api/v3/" });
       if (failure(await host.checkAccess({ ...repo, name: ".." }, "read")).kind !== "invalid_spec")
         expect.unreachable();
-      if ((await host.health({ ...repo, name: ".." })).status !== "unavailable") expect.unreachable();
-      if ((await host.health()).status !== "ok") expect.unreachable();
-      if (calls[0]?.url !== "http://127.0.0.1:8080/api/v3/app/installations/34") expect.unreachable();
+      if (!(await host.checkAccess(repo, "read")).ok) expect.unreachable();
+      if (calls[0]?.url !== "http://127.0.0.1:8080/api/v3/app/installations/34/access_tokens") expect.unreachable();
     });
 
     // Why: upstream exceptions and error bodies can echo request headers or credential material.
@@ -407,14 +354,14 @@ describe("github", () => {
       const result = await host.checkAccess(repo, "read");
       const results = [
         result,
-        await host.health(),
+        await host.checkAccess(repo, "read"),
         await open([], {
           auth: {
             getPrivateKey: async () => {
               throw new Error(echo);
             },
           },
-        }).host.health(),
+        }).host.checkAccess(repo, "read"),
       ];
       if (result.ok !== false) expect.unreachable();
       const output = inspect([host, results], { depth: null }) + JSON.stringify(results);

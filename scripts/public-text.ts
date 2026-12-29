@@ -168,7 +168,9 @@ export function check(files: readonly string[], binary: typeof markedBinary = ma
     // A name that holds a private one is not printed either: its place in `git ls-files` finds it.
     const shown = inName.length === 0 ? file : `(tracked file ${index + 1})`;
     const hits = inName.map((f) => `${shown}: ${f.kind} in the file's name`);
-    const stat = lstatSync(file);
+    // Git still tracks a file whose removal isn't committed yet. It has no text.
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return hits;
     if (!stat.isFile() && !stat.isSymbolicLink()) return hits;
     const bytes = stat.isFile() ? readFileSync(file) : Buffer.from(readlinkSync(file));
     const text = bytes.toString("utf8");

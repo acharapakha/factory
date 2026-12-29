@@ -119,10 +119,8 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - Writes (`createIssue`, `updateIssue`, `updateIssueStatus`, `createComment`, `createBlockingRelation`) validate lowercase `UUID_V4` client IDs and rendered bytes, restrict relation mutations to `blocks` with bidirectional conflict checks, and reconcile through `probe()` without mapping errors to `absent`.
 - `./work-source/conformance`: `workSourceConformance(label, open)` registers the black-box suite every work-source connector must pass, covering capabilities, health, effect declarations, deterministic rendering and sanitization, uncached live facts, workflow states, the queue, team-scope isolation, authorship evidence, mutations, blocking-relation conflicts, probes, two-stage webhooks, multi-page polling, and secret-canary non-leakage.
 - `./code-host`: the `CodeHost` effect port.
-  - `capabilities()` declares the port, the connector, non-human service authentication, SHA-256 repository support, branch-protection verification support and whether per-revision edit authorship is proven.
-    `manifest()` declares `git_push`, `open_pr`, `update_pr` and `merge` with outside reach, no live facts for reach and a settle time or `never` for each class.
+  - `manifest()` declares `git_push`, `open_pr`, `update_pr` and `merge` with outside reach, no live facts for reach and a settle time or `never` for each class.
     Only `merge` declares shipping.
-    `health(repo?)` reports `ok` or `unavailable` without secrets.
   - `render(req)` deterministically renders a pull request payload against a strict `Destination` and mandatory `proposerLabels`, rejects spoofed factory markers, strips remote images, raw HTML and external links for untrusted-and-sensitive content, and returns a canonical SHA-256 representation digest.
   - `liveFacts(target)` returns uncached `repo_visibility`, `ref_state`, `base_ref`, `branch_protection`, `checks_on_head`, `pr_state` and `headIncludesBase`, failing closed to `unknown` whenever enumeration, ancestry or access verification is incomplete.
   - `mirrorRepository({ repo, branch, path })` makes or updates a bare copy of one branch and returns the commit that this call fetched. A failed fetch is an error, never the commit of an earlier call. Each ticket starts from this copy.
@@ -136,9 +134,6 @@ The typed contracts the factory uses for any product a user might swap: trackers
     Every check named by the project must succeed.
     Before a merge or queue entry and when verifying the merged commit, the fourth argument names the branch whose required checks must also be present.
     A missing branch check gives `pending` with its name even when the commit has no checks yet.
-    `getPr`, `listPrReviews` and `listPrComments` read pull request provenance with explicit `RevisionAuthorship` (`proven` or `unknown`).
-    `verifyPocBranchProtection` audits required status-check protection for exploratory `poc/*` branches.
-    `verifyWebhook` verifies host webhook authenticity in constant time and normalizes events without mutating state.
   - Errors belong to the `CodeHostError` union (`invalid_spec`, `policy_violation`, `auth_failed`, `permission_denied`, `not_found`, `conflict`, `precondition_failed`, `rate_limited`, `ambiguous`, `unavailable`, `webhook_invalid`, `unsupported`) and carry no secret value.
 - `./code-host` also exports `judgeChecks`, a pure function: suites, runs, statuses and required checks give `green`, `pending`, `failed` or `none`, with what a merge waits for or the names of the failed checks as plain identifiers. A host uses it for `checks_on_head` and before a merge.
 - `./code-host` exposes the separate read-only `CheckEvidenceReader`. Given the refused checks and the head and base commits, `readCheckEvidence` returns `CheckEvidence`. It gives either an unavailable reason or the failed `CheckExecution`, the passing one if the job ran on the base, step number and scanned, untrusted JSON extract. Keep the extract out of workflow results and diagnostics.
@@ -150,9 +145,9 @@ The typed contracts the factory uses for any product a user might swap: trackers
   Only the merge probe proves delivery.
 - `./code-host/conformance` exports `codeHostConformance(label, open)` for every connector.
   `codeHostCases(open)` returns the same cases for checking faulty connectors.
-  It checks health, capabilities, declarations, rendering, sanitization, ref leases, exploratory protection and pull request updates.
+  It checks declarations, rendering, sanitization, ref leases, exploratory guards and pull request updates.
   It exercises recovery by operation ID, ambiguous history, guarded merges, drift, probe failures and lost replies.
-  It also checks fresh `liveFacts`, authorship, webhook verification and secret handling.
+  It also checks fresh `liveFacts` and secret handling.
 - `./comms`: the `Comms<Body>` effect port, one owner notice through one channel binding. `Body` is the notice's structured content in its labelled envelope; the feature and each connector bind it to the generated contract type.
   - The caller owns the durable `CommsOperation`: the target (project, binding, binding revision, target reference, recipient), notice key, step key, entry and its revision, input digest and render digest. It hands all of it to `send` and to `probe`, so a connector keeps no memory and a restart changes no answer.
   - `capabilities()` declares the channel's flags, `maxBytes` of plain text and its `owner_notice` effect declaration. `health()` is `ok` only while a notice could be sent.
