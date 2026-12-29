@@ -68,11 +68,24 @@ runs:
         releases="$(echo "$packages" | jq -c '[.[] | select(.publishable and (.scripts | index("build")))]')"
         all="$(echo "$packages" | jq length)"
         if [ -n "$SINCE" ]; then
+          # A manifest that only got new plain exports changes its own package (scripts/ci-jobs.ts decides the same way).
+          exports="$(
+            git diff --name-only --no-renames --diff-filter=M "$SINCE" HEAD -- ':(glob)apps/*/package.json' ':(glob)packages/*/package.json' \
+              | while read -r file; do
+                  git show "$SINCE:$file" | jq -c --arg file "$file" --slurpfile now "$file" '
+                    [., $now[0]] | map(del(.exports)) as [$rest, $same]
+                    | map(if has("exports") then .exports else {} end) | . as [$before, $after]
+                    | select($rest == $same and all(type == "object" and (to_entries | all(
+                        (.key | test("^\\.(/[^*]+)?$")) and (.value | type == "string" and test("^\\./[^*]+\\.ts$"))))))
+                    | select($after + $before == $after and $after != $before)
+                    | $file'
+                done | jq -sc .
+          )"
           # Use the diff for ownership, including both sides of a rename.
           touched="$(
-            git diff --name-only --no-renames -z "$SINCE" HEAD | jq -Rsc --argjson packages "$packages" '
+            git diff --name-only --no-renames -z "$SINCE" HEAD | jq -Rsc --argjson packages "$packages" --argjson exports "$exports" '
               split("\u0000") | map(select(length > 0)) as $files
-              | if $files | any(. == "scripts/ci-jobs.ts" or test("(^|/)(package|tsconfig[\\w.-]*)\\.json$") or
+              | if $files - $exports | any(. == "scripts/ci-jobs.ts" or test("(^|/)(package|tsconfig[\\w.-]*)\\.json$") or
                   (test("^(apps/|packages/|docs/|deploy/local/|images/|scripts/|[^/]+\\.md$|\\.github/dependabot\\.yml$)") | not))
                 then null
                 else [$packages[].dir as $dir | select($files | any(startswith($dir + "/"))) | $dir]
