@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { ApplicationFailure } from "@temporalio/workflow";
+import type { WorkItemResult } from "../src/workflows/index.ts";
 import { approvalPending } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
 import { ACCEPTED, Lab, SHIP, shipPlan, stage, targetOf, task } from "./harness.ts";
@@ -33,7 +34,11 @@ describe("replaying histories that ended before same-item rounds", () => {
   }
 
   // Why: a plan that is refused or cannot be carried out must stop the item before anything is proposed.
-  const badPlans: readonly { name: string; plan: NonNullable<Fakes["gate.planShip.v1"]>; reason: string }[] = [
+  const badPlans: readonly {
+    name: string;
+    plan: NonNullable<Fakes["gate.planShip.v1"]>;
+    reason: NonNullable<WorkItemResult["lastEscalation"]>;
+  }[] = [
     {
       name: "is refused",
       plan: () => Promise.reject(ApplicationFailure.nonRetryable("no", "access_denied")),
@@ -59,7 +64,7 @@ describe("replaying histories that ended before same-item rounds", () => {
   }
 
   // Why: each piece of proof is needed. Without any one of them the item must fail with its reason, not deliver.
-  const missing: readonly { name: string; fakes: Fakes; reason: string }[] = [
+  const missing: readonly { name: string; fakes: Fakes; reason: NonNullable<WorkItemResult["lastEscalation"]> }[] = [
     {
       name: "the gate passes without an owner",
       fakes: { "gate.assess.v1": async () => ({ variant: "passed", assessmentRef: "assess-1" }) as const },

@@ -63,16 +63,24 @@ const bundles = new Map<string, Promise<{ code: string }>>();
 
 // The SDK entrypoint loads workflow modules after initRuntime has installed the activator.
 // Keep the same import hooks and global overrides in a browser bundle with no host imports.
-export function workflowBundle(path: string, interceptors: string[] = []) {
-  const key = JSON.stringify([path, interceptors]);
+export function workflowBundle(
+  path: string,
+  interceptors: string[] = [],
+  replacement?: readonly [from: string, to: string],
+) {
+  const key = JSON.stringify([path, interceptors, replacement]);
   let cached = bundles.get(key);
   if (!cached) {
-    cached = build(path, interceptors);
+    cached = build(path, interceptors, replacement);
     bundles.set(key, cached);
   }
   return cached;
 }
-async function build(path: string, interceptors: string[]) {
+async function build(
+  path: string,
+  interceptors: string[],
+  replacement: readonly [from: string, to: string] | undefined,
+) {
   const load = (name: string) => `require(${JSON.stringify(name)})`;
   const result = await Bun.build({
     entrypoints: ["memory-workflows.js"],
@@ -82,6 +90,10 @@ async function build(path: string, interceptors: string[]) {
       {
         name: "temporal",
         setup(builder) {
+          if (replacement) {
+            const [from, to] = replacement;
+            builder.onResolve({ filter: /\.ts$/ }, ({ path }) => (path === from ? { path: to } : undefined));
+          }
           builder.onResolve({ filter: /^memory-workflows\.js$|^__temporal_custom_/ }, ({ path }) => ({
             path,
             namespace: "temporal",
@@ -105,6 +117,18 @@ globalThis.__TEMPORAL__={api,preloadModules(){},importWorkflows:()=>${load(path)
   return { code: await bundle.text() };
 }
 
+function createWorkflowVM(bundle: { code: string }, names: readonly string[], reuseV8Context?: boolean) {
+  const workflow = {
+    ...bundle,
+    filename: "memory-workflows.js",
+    sourceMap: { file: "memory-workflows.js", version: 3, sources: [], names: [], mappings: "" },
+  };
+  const registered = new Set(names);
+  return reuseV8Context
+    ? ReusableVMWorkflowCreator.create(workflow, 5000, registered)
+    : VMWorkflowCreator.create(workflow, 5000, registered);
+}
+
 type Start = {
   workflowId: string;
   workflowIdReusePolicy?: "REJECT_DUPLICATE";
@@ -118,7 +142,7 @@ type Queue = Pick<WorkerOptions, "taskQueue" | "sinks" | "dataConverter"> & {
   interceptors?: ActivityArgs[9];
 };
 type Parent = { run: Run; child: NonNullable<Command["startChildWorkflowExecution"]> };
-type Task = { activation: Activation; commands: Command[] };
+type Task = { activation: Activation; commands: Command[]; usedInternalFlags: number[] };
 type Alarm = { at: number; fire: () => void };
 const encode = (value: unknown) => payload.toPayload(value);
 function decode<T>(value: Payload | undefined | null): T {
@@ -251,15 +275,7 @@ export class MemoryTemporal {
     options: { namespace?: string; reuseV8Context?: boolean } = {},
   ) {
     this.namespace = options.namespace ?? "default";
-    const workflow = {
-      ...bundle,
-      filename: "memory-workflows.js",
-      sourceMap: { file: "memory-workflows.js", version: 3, sources: [], names: [], mappings: "" },
-    };
-    const registered = new Set(names);
-    this.#creator = options.reuseV8Context
-      ? ReusableVMWorkflowCreator.create(workflow, 5000, registered)
-      : VMWorkflowCreator.create(workflow, 5000, registered);
+    this.#creator = createWorkflowVM(bundle, names, options.reuseV8Context);
   }
   worker(options: Queue) {
     const shutdown = () => this.#queues.delete(options.taskQueue);
@@ -518,7 +534,11 @@ export class MemoryTemporal {
   // Replay feeds recorded replies back to the SDK. It must never dispatch commands or emit sinks again.
   async #restore(run: Run, change?: (input: unknown) => unknown) {
     const vm = await (await this.#creator).createWorkflow(run.options);
-    for (const { activation, commands } of run.tasks) {
+    await this.#replayTasks(run, vm, change);
+    return vm;
+  }
+  async #replayTasks(run: Run, vm: Workflow, change?: (input: unknown) => unknown) {
+    for (const { activation, commands, usedInternalFlags } of run.tasks) {
       const jobs =
         activation.jobs?.map((job) => {
           const init = job.initializeWorkflow;
@@ -528,7 +548,13 @@ export class MemoryTemporal {
         }) ?? [];
       for (const { setPatchMarker: marker } of commands)
         if (marker) jobs.push({ notifyHasPatch: { patchId: marker.patchId ?? null } });
-      const replay = await vm.activate({ ...activation, jobs, isReplaying: true });
+      // Core reads SDK flags from this task's completion before replaying the task.
+      const replay = await vm.activate({
+        ...activation,
+        jobs,
+        isReplaying: true,
+        availableInternalFlags: usedInternalFlags,
+      });
       await vm.getAndResetSinkCalls();
       if (
         replay.failed ||
@@ -536,7 +562,22 @@ export class MemoryTemporal {
       )
         throw new Error(`Workflow replay diverged ${JSON.stringify(replay)}`);
     }
-    return vm;
+  }
+  async replayWithBundle(id: string, firstRunId: string, bundle: { code: string }, names: readonly string[]) {
+    await this.idle();
+    const creator = await createWorkflowVM(bundle, names);
+    try {
+      for (let run: Run | undefined = this.#find(id, firstRunId); run; run = run.next) {
+        const vm = await creator.createWorkflow(run.options);
+        try {
+          await this.#replayTasks(run, vm);
+        } finally {
+          await vm.dispose();
+        }
+      }
+    } finally {
+      await creator.destroy();
+    }
   }
   async replay(id: string, change?: (input: unknown) => unknown) {
     await this.idle();
@@ -575,8 +616,11 @@ export class MemoryTemporal {
         }
       }
       const commands = reply.successful?.commands ?? [];
-      run.tasks.push({ activation, commands });
-      const task = this.#event(run, { workflowTaskCompletedEventAttributes: {} });
+      const usedInternalFlags = reply.successful?.usedInternalFlags ?? [];
+      const priorFlags = run.tasks.at(-1)?.usedInternalFlags ?? [];
+      const langUsedFlags = usedInternalFlags.filter((flag) => !priorFlags.includes(flag));
+      run.tasks.push({ activation, commands, usedInternalFlags });
+      const task = this.#event(run, { workflowTaskCompletedEventAttributes: { sdkMetadata: { langUsedFlags } } });
       for (const command of commands) this.#command(run, command, task);
       if (!run.open) {
         await run.vm.dispose();

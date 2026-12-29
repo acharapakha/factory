@@ -564,7 +564,8 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
     if ((await priorAnswer(tx, objectiveIdentity(logicalTurn))) !== undefined)
       invalid("The objective has no stored binding");
     const stored = await evidence(ctx, tx, fence.runId);
-    const [earlierPasses] = await tx.query(sql.earlierPasses, fence.runId);
+    const [round] = await tx.query(sql.objectiveRound, fence.runId);
+    const [earlierPasses] = await tx.query(sql.earlierPasses, fence.runId, round?.sequence ?? null);
     if (earlierPasses === undefined) throw new Error("Missing pass count");
     const [launch] = await tx.query(launchOf, ...execution(fence));
     if (!launch) invalid("Missing launch for turn");
@@ -590,6 +591,7 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
       remarks,
       deliveries,
       earlierPasses,
+      round,
       published: !reviewing && (await tx.query(hasPublication, stored.run.itemId)).length > 0,
       sentBack,
       returns,

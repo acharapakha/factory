@@ -77,6 +77,25 @@ const push = "Make a new commit on top of HEAD. Never amend a pushed commit.";
 const quote = JSON.stringify({ finding: text });
 
 describe("objective", () => {
+  it("uses only this round's passes and findings to explain a return", () => {
+    const round = { sequence: 2, startedAt: "2026-01-01T04:00:00.000Z", priorReturns: 1 };
+    const first = { evidence, returns: [reviewed(1)], earlierPasses: 0, published: false, reviewing: false, round };
+    expect(returnReason(first, [])?.finding).toBeUndefined();
+    expect(returnReason(first, [])).not.toBeNull();
+    const repeated = { ...first, earlierPasses: 1 };
+    expect(returnReason(repeated, [])).toBeNull();
+    const current = artifact("current", 5);
+    const currentEvidence = { run, artifacts: [...evidence.artifacts, current] };
+    expect(returnReason({ ...first, evidence: currentEvidence }, [])?.finding).toBeUndefined();
+    expect(returnReason({ ...repeated, evidence: currentEvidence }, [])?.finding).toBe(current);
+    const returned = {
+      ...repeated,
+      evidence: currentEvidence,
+      returns: [reviewed(1), { ...reviewed(2), review: record(current, 2) }],
+    };
+    expect(returnReason(returned, [])?.finding).toBe(current);
+  });
+
   it("only the writer receives the exact review finding, without assuming a push", () => {
     const result = objective([reviewed(1)]);
     if (result.finding !== review) expect.unreachable();

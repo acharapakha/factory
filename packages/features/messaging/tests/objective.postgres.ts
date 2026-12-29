@@ -690,6 +690,71 @@ describe("objective", () => {
     if ((await present(s, other)).content.objective !== "Fix the login page") expect.unreachable();
   });
 
+  it("a new round starts with the ticket and a return in it needs its own finding", async () => {
+    const s = await setup();
+    const first = await pass(s, "first");
+    await s.save("ticket_objective", first, "Fix it", untrusted("tracker"));
+    await s.save(
+      "stage_finding",
+      first,
+      "Previous finding",
+      untrusted("review"),
+      "previous",
+      "2026-01-01T00:00:00.000Z",
+    );
+    const approvalId = "previous-approval";
+    const oldReview = await s.save("stage_finding", first, "Previous review", untrusted("old-review"));
+    await keepShipRecord(s.context, "review_return", approvalId, async () => ({
+      subjectId: first.itemId,
+      body: {
+        approvalId,
+        number: 1,
+        itemId: first.itemId,
+        assignmentId: first.assignmentId,
+        traversalId: "traversal-first",
+        ...oldReview,
+      },
+    }));
+    await s.asOwner(
+      `insert into public.stage_turns values
+       ($1,$2,'traversal-first','agent',1,false,false,$3,null,null,$3)`,
+      [s.projectId, first.itemId, "2026-01-01T00:00:00.000Z"],
+    );
+    await first.end();
+
+    const round = { traversalId: "traversal-restarted", baseRevision, reason: "base_moved" };
+    const start = async (name: string, sequence: number) => {
+      const run = await pass(s, name);
+      const traversalId = `traversal-${name}`;
+      await s.asOwner("update public.items_projection set route=$2 where item_id=$1", [
+        run.itemId,
+        JSON.stringify([{ stageId: "build", traversalId, round }]),
+      ]);
+      await s.asOwner(
+        `insert into public.stage_turns values
+         ($1,$2,$3,'agent',$4,false,false,$5,null,null,$5)`,
+        [s.projectId, run.itemId, traversalId, sequence, "2026-01-02T00:00:00.000Z"],
+      );
+      return run;
+    };
+    const restarted = await start("restarted", 2);
+    expect((await present(s, restarted)).content.objective).toBe("Fix it");
+    await restarted.end();
+    const returned = await start("returned", 3);
+    await expect(present(s, returned)).rejects.toMatchObject(refusal("invalid_request"));
+    await s.save(
+      "stage_finding",
+      restarted,
+      "Current finding",
+      untrusted("new-review"),
+      "current",
+      "2026-01-02T01:00:00.000Z",
+    );
+    const { objective } = (await present(s, returned)).content;
+    expect(objective).toContain("Current finding");
+    expect(objective).not.toContain("Previous finding");
+  });
+
   // Why: a joined commit goes to review again although nobody sent it back. A refusal here would leave it unreviewed.
   it("a second review of the same assignment starts with the ticket alone", async () => {
     const s = await setup();

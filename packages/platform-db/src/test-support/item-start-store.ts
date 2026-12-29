@@ -3,6 +3,7 @@ import type { CommandReceipt, IntakeRecord, ItemId, ProjectId } from "@acharapak
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import { openRepositoriesFor } from "../repositories/activity.ts";
 import * as approvals from "../statements/approvals.ts";
+import { direction, saveDirection } from "../statements/assemblies.ts";
 import * as core from "../statements/core.ts";
 import * as delivery from "../statements/delivery.ts";
 import * as evidence from "../statements/evidence.ts";
@@ -45,6 +46,7 @@ const parse = (input: string): unknown => JSON.parse(input);
 export class ItemStartStore {
   readonly #intakes = new Map<string, IntakeRow>();
   readonly #items = new Map<string, ItemRow>();
+  readonly #directions = new Map<string, Row>();
   readonly #steps = new Map<string, StepRow>();
   readonly #receipts = new Map<string, CommandReceipt>();
   readonly #outbox = new Map<string, Row>();
@@ -209,6 +211,12 @@ export class ItemStartStore {
 
     this.#raw(items.item, (id) => rows(this.#items.get(id)));
     this.#raw(items.itemsOf, (ids) => ids.flatMap((id) => rows(this.#items.get(id))));
+    this.#raw(direction, (id) => rows(this.#directions.get(id)));
+    this.#on(saveDirection, (_project, id, traversal_id, result_digest, choice, command_key) => {
+      this.#directions.set(id, { traversal_id, result_digest, choice, command_key });
+      return [];
+    });
+    this.#on(approvals.newestOfItem, () => []);
     this.#on(items.traversalRuns, () => []);
     this.#on(items.factTimes, () => []);
     this.#on(items.usedTraversal, () => []);

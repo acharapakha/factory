@@ -377,22 +377,22 @@ const sinks = { timing: { run: { fn: () => {} } } };
 
 export class Lab {
   readonly env: MemoryTemporal;
-  readonly #legacy: boolean;
+  readonly #replayBundle: { code: string } | undefined;
   #count = 0;
-  private constructor(env: MemoryTemporal, legacy = false) {
+  private constructor(env: MemoryTemporal, replayBundle?: { code: string }) {
     this.env = env;
-    this.#legacy = legacy;
+    this.#replayBundle = replayBundle;
   }
   static async open(path?: string) {
     const bundle = await workflowBundle(path ?? fileURLToPath(new URL("./test-workflows.ts", import.meta.url)));
-    return new Lab(new MemoryTemporal(bundle, activityNames));
+    return new Lab(new MemoryTemporal(bundle, activityNames, { reuseV8Context: true }));
   }
   /** Generate histories without the rounds marker, then replay with the current patch logic. */
   static async legacy(): Promise<Lab> {
     const path = fileURLToPath(new URL("./test-workflows.ts", import.meta.url));
-    const interceptor = fileURLToPath(new URL("./pre-rounds.ts", import.meta.url));
-    const bundle = await workflowBundle(path, [interceptor]);
-    return new Lab(new MemoryTemporal(bundle, activityNames), true);
+    const replacement = fileURLToPath(new URL("./pre-rounds.ts", import.meta.url));
+    const bundle = await workflowBundle(path, [], ["./round-patch.ts", replacement]);
+    return new Lab(new MemoryTemporal(bundle, activityNames), await workflowBundle(path));
   }
   /** An older history without the patch must keep its decisions under the new definition. */
   replayWithDefinition(item: Item, workDefinition: WorkDefinition) {
@@ -461,7 +461,8 @@ export class Lab {
       const item = new Item(this.env, itemId, calls, handle.signaledRunId, answers);
       await script(item);
       await checkHistories(this.env.client.workflow, handle.workflowId, handle.signaledRunId);
-      if (this.#legacy) await this.env.replay(handle.workflowId);
+      if (this.#replayBundle)
+        await this.env.replayWithBundle(handle.workflowId, handle.signaledRunId, this.#replayBundle, activityNames);
     });
   }
 }

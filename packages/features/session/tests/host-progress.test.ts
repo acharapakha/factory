@@ -4,8 +4,7 @@ import { join } from "node:path";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { MockActivityEnvironment } from "@temporalio/testing";
-import * as hostGit from "../src/activities/host/git.ts";
-import { git, runGit, workspaceCommand } from "./git.ts";
+import { git, workspaceCommand } from "./git.ts";
 import {
   callTool,
   closeHostFixtures,
@@ -642,8 +641,6 @@ describe("host progress", () => {
 
   it("review compares against the last reviewed commit while checked out at the new head", async () => {
     const f = watching();
-    const mirror = hostGit.mirror;
-    spyOn(hostGit, "mirror").mockImplementation((cwd, length, run = runGit) => mirror(cwd, length, run));
     const { git, source, baseRevision } = repository(f, "review");
     const previousMirror = `journal-${"4".repeat(64)}`;
     writeFileSync(join(source, "file"), "first pass");
