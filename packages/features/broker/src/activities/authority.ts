@@ -342,6 +342,7 @@ export function check(
   access: BrokerAccess,
   current: Snapshot,
   target: string | null = null,
+  failedInQueue = false,
 ) {
   const { stepId, dispatchAttemptId } = attempt.request;
   const planned = step(op, stepId);
@@ -375,7 +376,7 @@ export function check(
   const conditionsSatisfied =
     action !== "merge" ||
     hasMerged(op, planned, current) ||
-    (current.facts.checks?.status === "green" && awaitedChecks(op, current) === null);
+    (!failedInQueue && current.facts.checks?.status === "green" && awaitedChecks(op, current) === null);
   const changed = Object.values(same).includes(false);
   const result =
     access.revocationClear !== true

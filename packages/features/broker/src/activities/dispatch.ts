@@ -9,6 +9,8 @@ import {
   CALL_LEAVES_WITHIN_MS,
   CHECKS_CHANGED,
   CHECKS_NOT_GREEN,
+  type ChecksSummary,
+  CI_FAILED,
   type CodeHostError,
   type CodeHostResult,
   HEAD_SHA_MOVED,
@@ -56,7 +58,13 @@ import type {
 } from "./types.ts";
 
 type Send = () => Promise<
-  CodeHostResult<WriteReceipt | null> | typeof IN_MERGE_QUEUE | typeof HOST_UNREADABLE | typeof BASE_MOVED | "removed"
+  | CodeHostResult<WriteReceipt | null>
+  | { tested: ChecksSummary }
+  | typeof IN_MERGE_QUEUE
+  | typeof HOST_UNREADABLE
+  | typeof CI_PENDING
+  | typeof BASE_MOVED
+  | "removed"
 >;
 
 function prepare(deps: BrokerDependencies, op: BrokerOperation, snapshot: Snapshot, mirrorPath: string): Send {
@@ -108,8 +116,14 @@ function prepare(deps: BrokerDependencies, op: BrokerOperation, snapshot: Snapsh
       if (!read?.ok) return HOST_UNREADABLE;
       const queue = read.value;
       if (queue.status === "waiting" || queue.status === "merged") return IN_MERGE_QUEUE;
-      if (op.queued && queue.status === "removed")
-        return queue.reason === "failed_checks" || queue.reason === "merge_conflict" ? BASE_MOVED : "removed";
+      if (op.queued && queue.status === "removed") {
+        if (queue.reason === "merge_conflict") return BASE_MOVED;
+        if (queue.reason !== "failed_checks" || queue.groupHeadSha === null) return "removed";
+        const checks = await deps.host.getChecks(repo, queue.groupHeadSha).catch(() => null);
+        if (!checks?.ok) return HOST_UNREADABLE;
+        if (checks.value.overall === "pending") return CI_PENDING;
+        return checks.value.overall === "failed" ? { tested: checks.value } : "removed";
+      }
       // An unclear reply can hide a successful enqueue. The next dispatch looks before trying again.
       const put = await deps.host.enqueuePr(input).catch(() => null);
       return !put || put.ok || !REJECTIONS.has(put.error.kind) ? IN_MERGE_QUEUE : put;
@@ -518,18 +532,40 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
     const op = operation(tx, request);
     const attempt = recordedAttempt(op, request);
     // A success is kept even when a probe came first: a write that was answered is never repeated.
-    if (typeof result !== "string" && result?.ok && result.value !== null) attempt.receipt = result.value;
+    if (typeof result === "object" && "ok" in result && result.ok && result.value !== null)
+      attempt.receipt = result.value;
     if (!inFlight(op, attempt)) return attempt.answer ?? answer(request, "uncertain");
     if (typeof result === "string") {
       const grant = required(await tx.lockApproval(key.approvalId), "missing_approval");
       release(op, attempt, grant, null);
-      if (result === HOST_UNREADABLE) return wait(attempt, result);
+      if (result === HOST_UNREADABLE || result === CI_PENDING) return wait(attempt, result);
       if (result === IN_MERGE_QUEUE) {
         op.queued = true;
         return wait(attempt, result);
       }
       if (result === BASE_MOVED) invalidate(grant, "target_changed");
       return rejectWrite(op, attempt, "removed", result === BASE_MOVED ? result : undefined);
+    }
+    /** The released use is free again. Recheck authority without replacing the allowed check. */
+    const denyFailed = async (grant: BrokerApproval, current: Snapshot, tested?: ChecksSummary) => {
+      const access = await tx.access(request, current.decision);
+      const recheck: Attempt = { request };
+      const reason = required(check(op, recheck, grant, access, current, null, !!tested), "missing_denial");
+      if (recheck.check) required(attempt.refusal, "missing_refusal").check = recheck.check;
+      attempt.reason = reason;
+      const failed = tested ? (tested.awaited ?? CI_FAILED) : failedChecks(current);
+      const failure = reason === "final_check_condition_unmet" ? failed : undefined;
+      attempt.answer = { ...answer(request, "denied"), recoveryRef: failure ?? denialOf(reason) };
+      return attempt.answer;
+    };
+    if (result && "tested" in result) {
+      const { tested } = result;
+      const snapshot = required(attempt.snapshot, "missing_snapshot");
+      const grant = required(await tx.lockApproval(key.approvalId), "missing_approval");
+      release(op, attempt, grant, null);
+      if (grant.state.tag !== "approved") return rejectWrite(op, attempt, "failed_checks", APPROVAL_OUTDATED);
+      attempt.refusal = { reason: "failed_checks", snapshot, tested };
+      return denyFailed(grant, snapshot, tested);
     }
     /** Only a probe can tell what became of the call. */
     const unclear = (reason: string) => {
@@ -566,16 +602,7 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
         return rejectWrite(op, attempt, reason, reason);
       }
       if (awaited) return wait(attempt, awaited);
-      // The released use is free again. Recheck authority on the red snapshot without replacing the allowed check.
-      const current = required(failed, "missing_failure");
-      const access = await tx.access(request, current.decision);
-      const recheck: Attempt = { request };
-      const reason = required(check(op, recheck, grant, access, current), "missing_denial");
-      if (recheck.check) required(attempt.refusal, "missing_refusal").check = recheck.check;
-      attempt.reason = reason;
-      const failure = reason === "final_check_condition_unmet" ? failedChecks(current) : undefined;
-      attempt.answer = { ...answer(request, "denied"), recoveryRef: failure ?? denialOf(reason) };
-      return attempt.answer;
+      return denyFailed(grant, required(failed, "missing_failure"));
     }
     return succeed(op, attempt, grant);
   });

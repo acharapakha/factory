@@ -70,7 +70,7 @@ export async function readCheckLog(host: CheckLogHost, { provenanceId, publicVis
     sSources: sensitive ? [provenanceId] : [],
   };
   const { kind, failed, passed, stepNumber, extract, head, base } = evidence;
-  return { kind, failed, passed, stepNumber, extract, labels, head, base };
+  return { kind, failed, ...(passed && { passed }), stepNumber, extract, labels, head, base };
 }
 
 export async function repairFailure(

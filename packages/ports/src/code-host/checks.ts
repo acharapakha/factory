@@ -130,7 +130,8 @@ export type CheckEvidence =
   | {
       readonly kind: "available";
       readonly failed: CheckExecution;
-      readonly passed: CheckExecution;
+      /** The same job on the base commit. Absent if it never ran there or was skipped. */
+      readonly passed?: CheckExecution;
       readonly stepNumber: number;
       /** Scanned JSON for an untrusted finding. Never put it in a workflow result or a diagnostic. */
       readonly extract: string;
