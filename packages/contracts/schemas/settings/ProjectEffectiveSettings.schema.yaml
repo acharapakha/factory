@@ -20,7 +20,8 @@ properties:
         origin: { $ref: "urn:factory:settings:ProjectSettingOrigin:1" }
         memberOrigins:
           type: object
-          x-factory-map: { key: "^(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63}$" }
+          x-factory-map:
+            key: '^(?!(?:constructor|prototype)(?:\.|$))[a-z][a-z0-9_-]{0,63}(?:\.(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63})?$'
           additionalProperties: { $ref: "urn:factory:settings:ProjectSettingOrigin:1" }
         overridden:
           description: Earlier contributions for a selected key, when they can be reconstructed.

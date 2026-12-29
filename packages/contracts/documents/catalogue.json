@@ -2579,7 +2579,7 @@
       "family": "settings",
       "name": "ProjectEffectiveSettings",
       "major": 1,
-      "digest": "sha256:3d464df2fe8067f866749ce5a06a67c4ec51afc27ef8c814272310a70b0ad89d"
+      "digest": "sha256:27f6afea86d648a4eaae0f06da3368003767a55c1922f74d5c60f86cc68ebdc9"
     },
     "urn:factory:settings:ProjectSettingOrigin:1": {
       "family": "settings",
@@ -7176,7 +7176,7 @@
       "inputSchemaId": "urn:factory:settings:ProjectSettingsQuery:1",
       "outputSchemaId": "urn:factory:settings:ProjectEffectiveSettings:1",
       "inputDigest": "sha256:adeeef90980787990e68ac80bd926c2591af6ad740e190e71e7a926e7a8fc31f",
-      "outputDigest": "sha256:3d464df2fe8067f866749ce5a06a67c4ec51afc27ef8c814272310a70b0ad89d"
+      "outputDigest": "sha256:27f6afea86d648a4eaae0f06da3368003767a55c1922f74d5c60f86cc68ebdc9"
     },
     {
       "operationId": "GetEntryEvidence",

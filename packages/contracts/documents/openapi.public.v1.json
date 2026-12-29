@@ -12490,10 +12490,12 @@
                 "origin": { "$ref": "#/components/schemas/ProjectSettingOrigin_v1" },
                 "memberOrigins": {
                   "type": "object",
-                  "x-factory-map": { "key": "^(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63}$" },
+                  "x-factory-map": {
+                    "key": "^(?!(?:constructor|prototype)(?:\\.|$))[a-z][a-z0-9_-]{0,63}(?:\\.(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63})?$"
+                  },
                   "additionalProperties": false,
                   "patternProperties": {
-                    "^(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63}$": {
+                    "^(?!(?:constructor|prototype)(?:\\.|$))[a-z][a-z0-9_-]{0,63}(?:\\.(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63})?$": {
                       "$ref": "#/components/schemas/ProjectSettingOrigin_v1"
                     }
                   }

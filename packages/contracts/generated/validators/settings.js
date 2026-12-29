@@ -9276,12 +9276,13 @@ const schema104 = {
           origin: { $ref: "urn:factory:settings:ProjectSettingOrigin:1" },
           memberOrigins: {
             type: "object",
-            "x-factory-map": { key: "^(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63}$" },
+            "x-factory-map": {
+              key: "^(?!(?:constructor|prototype)(?:\\.|$))[a-z][a-z0-9_-]{0,63}(?:\\.(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63})?$",
+            },
             additionalProperties: false,
             patternProperties: {
-              "^(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63}$": {
-                $ref: "urn:factory:settings:ProjectSettingOrigin:1",
-              },
+              "^(?!(?:constructor|prototype)(?:\\.|$))[a-z][a-z0-9_-]{0,63}(?:\\.(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63})?$":
+                { $ref: "urn:factory:settings:ProjectSettingOrigin:1" },
             },
           },
           overridden: {
@@ -9443,7 +9444,10 @@ const schema107 = {
   type: "string",
   enum: ["installation", "pack", "machine", "user", "project", "work_type", "role", "stage", "session"],
 };
-const pattern72 = new RegExp("^(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63}$", "u");
+const pattern72 = new RegExp(
+  "^(?!(?:constructor|prototype)(?:\\.|$))[a-z][a-z0-9_-]{0,63}(?:\\.(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63})?$",
+  "u",
+);
 function validate30(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
