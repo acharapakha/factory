@@ -42,7 +42,7 @@ function checkFolders(home: string) {
   }
 }
 
-// The first run must leave room for the account and project files and list everything the owner still needs.
+// The first run must leave room for the project file and list everything the owner still needs.
 test("up makes private folders on a new machine under either umask", (t) => {
   for (const mask of [0o077, 0o022]) {
     const { home, up } = machine(t);
@@ -50,7 +50,7 @@ test("up makes private folders on a new machine under either umask", (t) => {
     try {
       const message = up();
       assert.match(message, /The factory can't start yet/);
-      for (const need of [/Docker does not answer/, /runner\/account/, /project\.yaml/]) assert.match(message, need);
+      for (const need of [/Docker does not answer/, /project\.yaml/]) assert.match(message, need);
       assert.doesNotMatch(message, /there is no folder/);
       checkFolders(home);
     } finally {

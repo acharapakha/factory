@@ -39,7 +39,6 @@ import {
   passthroughOf,
   reviewApprovalOf,
 } from "../../packages/features/projects/src/switches.ts";
-import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
 import { hostClean } from "../../packages/features/session/src/activities/host/cleanup.ts";
 import { startLimitMs } from "../../packages/features/session/src/activities/host/start-limit.ts";
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
@@ -592,20 +591,9 @@ export function fileProblem(path: string, info = lstatSync(path)): string | unde
   return (info.mode & 0o7777) === 0o600 ? undefined : `Only you may read ${path}. Run: chmod 600 '${path}'`;
 }
 
-/** What nobody but the owner can do. Each is asked for as long as its file is missing. */
-const OWNER_STEPS: readonly { file(at: Places): string; how(at: Places): string }[] = [
-  {
-    file: accountFile,
-    how: (at) =>
-      `Write the e-mail address of the Claude account that this machine is logged in with into ${accountFile(at)}, ` +
-      "with mode 0600. For multiple accounts, use one line per provider, like 'claude: you@example.com'.",
-  },
-  {
-    file: projectFile,
-    how: (at) =>
-      `Write the project file ${projectFile(at)}. deploy/local/project.example.yaml shows what goes into it.`,
-  },
-];
+/** What nobody but the owner can do. It is asked for as long as there is no project. */
+const projectStep = (at: Places) =>
+  `Write the project file ${projectFile(at)}. deploy/local/project.example.yaml shows what goes into it.`;
 
 /** Asked for as long as the project file wants a code and there is none. */
 const approvalCodeFile = ({ secrets }: Places) => join(secrets, "stepup/owner");
@@ -714,8 +702,7 @@ export function makeSecrets(at: Places): string {
   return [
     `The secrets folder is ${at.secrets}`,
     "",
-    "Two things are yours to do before the first start:",
-    ...OWNER_STEPS.map(({ how }, index) => `\n${index + 1}. ${how(at)}`),
+    `Before the first start: ${projectStep(at)}`,
     "",
     "A plain yes approves a merge. If you want a code from an authenticator app instead, write approvalCode: true into " +
       `the project file. ${enrolment(at)}`,
@@ -947,17 +934,6 @@ async function leftOver({ running }: Places, problems?: string[]): Promise<Start
   });
 }
 
-/** Why the file with the account addresses can't be used. An address that is not exact is never found in an output. */
-export function accountProblem(at: Places, required?: readonly string[]): string | undefined {
-  const file = accountFile(at);
-  const info = lstatSync(file);
-  const problem = fileProblem(file, info);
-  if (problem !== undefined) return problem;
-  const text = info.size <= 4096 ? readFileSync(file).toString("latin1") : "";
-  const accounts = parseAccountEmails(text, required);
-  return accounts.ok ? undefined : `${file} ${accounts.error}`;
-}
-
 /** Claude keeps plugins in these folders. One of them brings the owner's Linear integration. */
 export function linearPlugin(home: string): string | undefined {
   const plugins = join(home, ".claude/plugins");
@@ -1078,15 +1054,13 @@ function setProblems(at: Places, projects: readonly LocalProject[], whole: boole
     if (!(error instanceof ProjectConflict)) throw error;
     return [error.message];
   }
-  // Only a set of projects needs inventory to decide which accounts and codes are required.
+  // Only a set of projects needs inventory to decide which codes are required.
   return whole || projects.length <= 1 ? projectProblems(at, projects) : [];
 }
 
 function projectProblems(at: Places, projects: readonly LocalProject[]) {
-  const providers = projects.flatMap((p) => Object.values(p.profiles).map(({ provider }) => provider));
-  const account = existsSync(accountFile(at)) ? accountProblem(at, providers) : undefined;
   const code = projects.find((p) => p.approvalCode);
-  return [...listed(account), ...listed(code && !existsSync(approvalCodeFile(at)) ? codeAdvice(at, code) : undefined)];
+  return listed(code && !existsSync(approvalCodeFile(at)) ? codeAdvice(at, code) : undefined);
 }
 
 /** What this machine has for the projects, and in words that say what to do, everything that is missing. */
@@ -1096,15 +1070,12 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
   const diagnostics: string[] = [];
   const { projects, notices } = await configured(at, env, diagnostics);
   const needsFile = !projects.length && !diagnostics.length && !existsSync(join(at.home, "installation.json"));
-  for (const { file, how } of OWNER_STEPS) {
-    if (file === projectFile && !needsFile) continue;
-    if (!existsSync(file(at))) missing.push(how(at));
-  }
+  if (needsFile && !existsSync(projectFile(at))) missing.push(projectStep(at));
+  if (existsSync(accountFile(at))) missing.push(...listed(fileProblem(accountFile(at))));
   if (projects.length === 1 && projects[0]?.file === projectFile(at)) {
     const original = readProject(at);
     if (Array.isArray(original)) diagnostics.push(...original);
   }
-  if (projects.length > 1 && existsSync(accountFile(at))) missing.push(...listed(accountProblem(at)));
   missing.push(...diagnostics);
   for (const project of projects) missing.push(...(await checkProject(project, env)));
 
@@ -1419,7 +1390,6 @@ export async function up(
     managed: !!choice.pair,
     review: {
       signal: stop.signal,
-      accountFile: accountFile(at),
       program: resume ? undefined : env.FACTORY_CODEX_PROGRAM?.trim() || installed(env, "codex"),
       read: async (draft) => (await readLocal(at, env, draft)).projects,
       bind,

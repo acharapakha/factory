@@ -3,7 +3,7 @@ import { readCheckLog, workerGitHub } from "../apps/worker/src/bindings/check-lo
 import { openScanner } from "../packages/platform/scan/src/index.ts";
 
 async function probe() {
-  const [account, repository, headSha, baseSha, ...providers] = process.argv.slice(2);
+  const [account, repository, headSha, baseSha, ...rest] = process.argv.slice(2);
   const [owner, name, extra] = repository?.split("/") ?? [];
   const { FACTORY_SCANNER, FACTORY_ACCOUNT_FILE } = process.env;
   if (
@@ -11,12 +11,13 @@ async function probe() {
     !owner ||
     !name ||
     extra !== undefined ||
+    rest.length > 0 ||
     !headSha ||
     !baseSha ||
     !FACTORY_SCANNER ||
     !FACTORY_ACCOUNT_FILE
   )
-    return "Set FACTORY_SCANNER and FACTORY_ACCOUNT_FILE and pass ACCOUNT OWNER/REPO HEAD_SHA BASE_SHA [PROVIDER...]";
+    return "Set FACTORY_SCANNER and FACTORY_ACCOUNT_FILE and pass ACCOUNT OWNER/REPO HEAD_SHA BASE_SHA";
   const scanner = await openScanner({ binaryPath: FACTORY_SCANNER });
   if (!scanner.ok) return "Scanner unavailable";
   const repo = { owner, name };
@@ -24,7 +25,6 @@ async function probe() {
     { gh: { hostname: "github.com", account, allowedRepos: [repo] } },
     scanner.value,
     FACTORY_ACCOUNT_FILE,
-    providers.length ? providers : ["claude"],
   );
   try {
     const checks = await host.getChecks(repo, headSha);

@@ -65,13 +65,12 @@ test("an empty home is told everything it lacks, and once it has it the factory 
     assert.equal(missing.length, expected.length, missing.join("\n"));
   };
 
-  const account = /Write the e-mail address of the Claude account/;
   const project = /Write the project file/;
   const linear = /No Claude plugin brings Linear/;
-  says(await refused(), account, project, linear);
+  says(await refused(), project, linear);
 
   linearPlugin();
-  says(await refused(), account, project);
+  says(await refused(), project);
 
   steps.account();
   chmodSync(join(at.runner, "account"), 0o644);
