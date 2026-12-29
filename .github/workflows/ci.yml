@@ -16,7 +16,8 @@ name: ci
 #              container-runtime (the port's conformance suite and the sandbox protections on this runner's Docker)
 #              live-path / <case> (the whole factory, with stand-ins for the model, the code host and the tracker)
 #   on a draft: no long job, and no ci-ok
-#   in a merge queue: as on a PR, compared with the base named by the queue
+#   on a PR whose target has a merge queue: no long job either, except for risky files (ci-jobs.ts) and the factory's own PRs
+#   in a merge queue: the long jobs, too, compared with the base named by the queue
 #   on main only: ci-ok ── release / <each publishable package> (publishes the tarball this
 #   run built and smoke-tested, when its version is not on npm yet)
 #                                          all of them ── ci-ok (the one required check)
@@ -55,6 +56,7 @@ jobs:
     # list the workspace packages for the matrix below (on a PR, the changed ones).
     outputs:
       proof: ${{ steps.proof.outputs.run }}
+      event: ${{ steps.jobs.outputs.event }}
       packages: ${{ steps.proof.outputs.run && steps.discover.outputs.releases || steps.discover.outputs.packages }}
       releases: ${{ steps.discover.outputs.releases }}
       # For each job below that not every change needs: its matrix entries that must run.
@@ -96,11 +98,22 @@ jobs:
         env:
           EVENT: ${{ steps.proof.outputs.run && 'proven' || github.event.pull_request.draft && 'draft' || github.event_name }}
           BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
+          TARGET: ${{ github.base_ref }}
+          BRANCH: ${{ github.head_ref }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           # -z: without it, Git quotes a name with special characters, and no path would match it.
           case "$EVENT" in
             pull_request|draft|merge_group) git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed" ;;
           esac
+          # The queue runs the long jobs anyway, on the commit that it merges. Without an answer from GitHub they run here.
+          # After a red run in the queue the factory joins the target again and doesn't tell the writer, so its changes run them here, too.
+          if [ "$EVENT" = pull_request ] && [[ "$BRANCH" != factory/item-* ]] &&
+            [ "$(node scripts/ci-jobs.ts early "$EVENT" "$RUNNER_TEMP/changed")" = false ] &&
+            [ "$(gh api "repos/$GITHUB_REPOSITORY/rules/branches/$TARGET" --jq 'any(.[]; .type == "merge_queue")')" = true ]; then
+            EVENT=draft
+          fi
+          echo "event=$EVENT" >> "$GITHUB_OUTPUT"
           jobs=$(node scripts/ci-jobs.ts select "$EVENT" "$RUNNER_TEMP/changed")
           echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
           readers=$(node scripts/ci-jobs.ts readers "$EVENT" "$RUNNER_TEMP/changed")
@@ -701,7 +714,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/already-tested.ts verify
       - env:
-          EVENT: ${{ github.event_name == 'push' && needs.prepare.outputs.proof && 'proven' || github.event.pull_request.draft && 'draft' || github.event_name }}
+          EVENT: ${{ needs.prepare.outputs.event }}
           BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
           NEEDS: ${{ toJSON(needs) }}
         run: |

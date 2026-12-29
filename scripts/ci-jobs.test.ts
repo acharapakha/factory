@@ -4,7 +4,7 @@ import { existsSync, globSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { affected, type Jobs, live, problems, readers, select, validateSubjects } from "./ci-jobs.ts";
+import { affected, early, type Jobs, live, problems, readers, select, validateSubjects } from "./ci-jobs.ts";
 
 const names = (jobs: Jobs) =>
   Object.entries(jobs).flatMap(([job, entries]) => entries.map((entry) => [job, ...Object.values(entry)].join(" ")));
@@ -160,6 +160,53 @@ test("a draft runs the tests of its packages and no long job, and has no ci-ok t
   const ci = readFileSync(".github/workflows/ci.yml", "utf8");
   assert.match(ci, /types: \[opened, synchronize, reopened, ready_for_review\]/);
   assert.match(ci, /name: \$\{\{ github\.event\.pull_request\.draft && 'ci-ok \(draft\)' \|\| 'ci-ok' \}\}/);
+});
+
+// Why: the queue tests what it merges, so an ordinary pull request needs no second full run in front of it.
+test("in front of a queue only risky files start the long jobs early", () => {
+  for (const path of [
+    "packages/platform-db/schema/a.sql",
+    ".github/workflows/ci.yml",
+    "packages/features/broker/src/a.ts",
+  ])
+    assert.ok(early(["README.md", path]), path);
+  assert.ok(!early(["packages/features/usage/src/a.ts", "packages/features/broker/CHARTER.md"]));
+  const [, step = ""] = /- id: jobs\n([\s\S]*?)\n\n/.exec(readFileSync(".github/workflows/ci.yml", "utf8")) ?? [];
+  const folder = mkdtempSync(join(tmpdir(), "ci-event-"));
+  try {
+    const script = (step.split("run: |\n")[1] ?? "").replace(/^ {10}/gm, "");
+    const tool = (name: string, text: string) =>
+      writeFileSync(join(folder, name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+    const git = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    tool("git", `[ "$1" = diff ] && printf 'packages/features/usage/src/a.ts\\0' || exec ${git} "$@"`);
+    const event = (branch: string, queue: string) => {
+      tool("gh", queue);
+      const output = join(folder, "output");
+      writeFileSync(output, "");
+      const { status, stderr } = spawnSync("bash", ["-e", "-c", script], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${folder}:${process.env.PATH}`,
+          EVENT: "pull_request",
+          BRANCH: branch,
+          TARGET: "main",
+          BASE: "HEAD^1",
+          GITHUB_REPOSITORY: "a/b",
+          RUNNER_TEMP: folder,
+          GITHUB_OUTPUT: output,
+        },
+      });
+      assert.equal(status, 0, stderr);
+      return /^event=(.*)$/m.exec(readFileSync(output, "utf8"))?.[1];
+    };
+    assert.equal(event("topic", "echo true"), "draft");
+    assert.equal(event("topic", "echo false"), "pull_request");
+    assert.equal(event("topic", "exit 1"), "pull_request");
+    assert.equal(event("factory/item-1", "echo true"), "pull_request");
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
 });
 
 // Why: a renamed folder must not silently disable the job that proves it.
