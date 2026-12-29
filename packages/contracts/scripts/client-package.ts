@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildClient, CONTRACTS } from "./client-build.ts";
-import { checkVersion, lastReleased, versionParts } from "./client-check.ts";
+import { checkVersion, lastReleased, newestRelease, versionParts } from "./client-check.ts";
 
 function pack(folder: string, scratch: string, out: string, version: string) {
   mkdirSync(out, { recursive: true });
@@ -17,9 +17,10 @@ function pack(folder: string, scratch: string, out: string, version: string) {
 }
 
 async function main([command, out, extra]: string[]) {
+  if (command === "released" && out === undefined) return console.log((await newestRelease())?.version ?? "none");
   const packing = command === "build" && out !== undefined && extra === undefined;
   if (!packing && !(command === "check" && out === undefined))
-    throw new Error("Usage: client-package build <output-folder> | check");
+    throw new Error("Usage: client-package build <output-folder> | check | released");
   const { version }: { version: string } = JSON.parse(readFileSync(join(CONTRACTS, "client-release.json"), "utf8"));
   versionParts(version);
   const scratch = mkdtempSync(join(tmpdir(), "factory-client-"));
