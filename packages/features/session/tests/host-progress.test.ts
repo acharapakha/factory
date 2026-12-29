@@ -532,7 +532,7 @@ for (const mode of [
     } else assert.equal(objective, text.objective);
   });
 
-// Why: the work of the try before was finished and only clashed or met a joined-review objection. Begun anew, it would be paid twice.
+// Why: the work of the try before was finished but could not ship. Begun anew, it would be paid twice.
 for (const mode of ["clash", "no clash", "objected", "unusable", "gone", "rejected"] as const)
   test(`a new try begins with the finished change of the one before (${mode})`, { timeout: 10000 }, async (t) => {
     const f = watching(t);
@@ -590,7 +590,11 @@ for (const mode of ["clash", "no clash", "objected", "unusable", "gone", "reject
       assert.match(objective, /tried before.*reviewer objected.*uncommitted changes.*quoted untrusted review data/s);
       assert.doesNotMatch(objective, /clashed/);
       assert.ok(objection && objective.endsWith(`\n${objection}`));
-    } else assert.match(objective, /tried before.*clashed.*uncommitted changes/);
+    } else
+      assert.match(
+        objective,
+        /tried before\. The change was finished but could not ship\. It is in \/workspace as uncommitted changes\./,
+      );
   });
 
 for (const reason of ["stopped", "deadline"] as const)
