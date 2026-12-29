@@ -391,7 +391,7 @@ function bundle(): Promise<WorkflowBundleWithSourceMap> {
 const sinks = { timing: { run: { fn: () => {} } } };
 
 export class Lab {
-  readonly env: TestWorkflowEnvironment;
+  env: TestWorkflowEnvironment;
   readonly #bundle: WorkflowBundleWithSourceMap;
   readonly #replayed: ReturnType<typeof forReplay>;
   #count = 0;
@@ -463,7 +463,7 @@ export class Lab {
       historySoftLimit: 10_000,
       ...given,
     };
-    await worker.runUntil(async () => {
+    const run = worker.runUntil(async () => {
       const handle = await this.env.client.workflow.signalWithStart("WorkItemWorkflow", {
         workflowId: `wi/${itemId}`,
         taskQueue: itemId,
@@ -475,6 +475,15 @@ export class Lab {
       await script(item);
       await checkHistories(this.env.client.workflow, this.#replayed, handle.workflowId, handle.signaledRunId);
     });
+    try {
+      await run;
+    } catch (error) {
+      // An activity that the stopped worker never finished keeps this server from skipping time, and the next test that
+      // sleeps would hang.
+      await this.env.teardown();
+      this.env = await TestWorkflowEnvironment.createTimeSkipping();
+      throw error;
+    }
   }
 }
 
