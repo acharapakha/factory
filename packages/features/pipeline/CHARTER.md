@@ -356,7 +356,7 @@ with fixed kinds and carry no turn content or decision evidence.
   A restart after a pass and a routed return to a writing stage both count, and the workflow carries the total and latest ten ends into its next run.
   Every third return supplies the history to the incoming writer.
   From the third return, a round that ended before shipping waits at least one minute, doubling to an hour.
-  A round that ended in shipping has no such wait, because its approval could still be open.
+  A round that ended in shipping has no such wait, because its approval could still be open. That includes an objection of the review, which shipping sends back.
   A workflow exception takes the same path.
   An error reading the item or carrying out the restart gets the same growing wait before another read.
   Only a successful read showing that a stored record was lost or damaged permits failure.

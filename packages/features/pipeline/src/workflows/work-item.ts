@@ -422,7 +422,7 @@ function endedRound(history: RoundHistory | undefined, reason: EndReason, headRe
 
 /**
  * Only a shipping stage opens approvals, and no other stage is entered while one is open. So after a round that ended
- * before shipping nobody can answer an approval in vain during the pause. The other rounds wait for checks anyway.
+ * before shipping nobody can answer an approval in vain during the pause. The other rounds go on without this pause.
  */
 function pausingCount({ stage, stagePlans }: WorkItemState, { count }: RoundHistory) {
   const plan = stage && stagePlans[stage.traversal.stageId];
