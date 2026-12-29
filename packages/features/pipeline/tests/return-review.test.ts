@@ -4,7 +4,7 @@ import type { ReviewReturn, ReviewReturnRequest } from "@acharapakha/factory-con
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approve, codeHost } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { ANOTHER_RUNTIME, AT, DIGEST, Lab, PROJECT, shippedType } from "./harness.ts";
+import { ANOTHER_RUNTIME, AT, DIGEST, Lab, PROJECT, resolved, shippedType } from "./harness.ts";
 
 describe("a review before approval", () => {
   let lab: Lab;
@@ -16,6 +16,28 @@ describe("a review before approval", () => {
   const { entry, stagePlans } = shippedType("ticket-with-review");
   const ticket = { stagePlans, workDefinition: entry.definition };
   const returned = { variant: "returned", ref: "finding-1", number: 1 } as const;
+
+  // Why: two reviewers can object at once, and the writer still has only so many returns.
+  test("two reviewers look at a big change at once, and their objection uses one return", async () => {
+    const { host, fakes } = codeHost(["green"]);
+    const gate: Fakes = {
+      ...fakes,
+      "releases.resolveRuntime.v1": async () => ({ ...resolved("rt-1"), ...(host.head === 1 && { bigChange: true }) }),
+      "gate.returnReview.v1": async () => {
+        if (host.head === 2) return { variant: "not_needed" };
+        host.head++;
+        return returned;
+      },
+    };
+    await lab.item(ticket, gate, async (item) => {
+      await approve(item, "appr-2");
+      const { edgeCounters } = await item.result();
+      assert.deepEqual(edgeCounters, { impl_passed: 2, review_passed: 2, ship_sent_back: 1, ship_passed: 1 });
+      const ids = (await item.runStarts()).map(({ assignmentId }) => assignmentId);
+      const [writer, reviewer] = ids;
+      assert.deepEqual(ids, [writer, reviewer, `${reviewer}-design`, writer, reviewer]);
+    });
+  });
 
   for (const corrections of [1, 2]) {
     test(

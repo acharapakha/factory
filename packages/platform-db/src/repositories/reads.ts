@@ -12,9 +12,11 @@ import { read as approval, newestOfItem } from "../statements/approvals.ts";
 import {
   direction,
   earlierLabels,
-  lastReview,
+  lastReviews,
+  type ReviewRow,
   researchResult,
   runStart,
+  type StoredReview,
   selectedRun,
   summary,
   workRuns,
@@ -48,6 +50,32 @@ import {
 import { bugInput, chosenBrief, outlineId, workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
+
+/**
+ * Both reviews of a big change as one. An objection counts even without the other answer. A missing answer comes next.
+ * Only two approvals of the same commit approve, and `whole` says that both reviewers are there.
+ */
+function bothReviews(found: readonly [ReviewRow, ...ReviewRow[]], whole: boolean): StoredReview {
+  const said = (review: ReviewRow) => (review.phase === "completed" ? review.answer : null);
+  const objection = found.find((review) => said(review)?.answer === "ask_owner");
+  const first = objection ?? found.find((review) => !said(review)) ?? found[0];
+  const { revoked: _, launched: __, focus: ___, ...review } = first;
+  const other = found.find((one) => one !== first);
+  const answer = objection || whole ? said(first) : null;
+  const answers = found.flatMap((one) => said(one) ?? []);
+  const reasons = answers.flatMap((one) => one.reasons);
+  // The published list has a limit, and what the gate decides by is the codes. So the first of each code comes first.
+  const firsts = reasons.filter(({ code }, at) => reasons.findIndex((one) => one.code === code) === at);
+  return {
+    ...review,
+    ...(other && { other: { runId: other.runId, answer: said(other) } }),
+    answer: answer && {
+      ...answer,
+      reasons: [...new Set([...firsts, ...reasons])].slice(0, 50),
+      lookedAt: answers.flatMap((one) => one.lookedAt).slice(0, 100),
+    },
+  };
+}
 
 /**
  * The project's reads on an open transaction. Storage hands them to a callback that may open no transaction of its own.
@@ -168,15 +196,24 @@ export function reads(tx: Tx, projectId: string) {
     chosenBrief: (itemId: string) => chosenBrief(tx, known(itemId)),
     /**
      * The last review of the item's finished change, if one has started. None when its runtime was withdrawn, unless
-     * `evenRevoked`: for what was decided by it before.
+     * `evenRevoked`: for what was decided by it before. The two reviews of a big change count as one: an objection of
+     * either is the answer, and without both there is no approval.
      */
     async review(itemId: string, evenRevoked = false) {
-      const [found] = await tx.query(lastReview, known(itemId));
-      if (!found || (found.revoked && !evenRevoked)) return null;
-      const { revoked: _, ...review } = found;
+      const rows = await tx.query(lastReviews, known(itemId));
+      const [first, ...others] = rows
+        .filter(({ traversalId }) => traversalId === rows[0]?.traversalId)
+        .toSorted((a, b) => (a.focus ?? "").localeCompare(b.focus ?? ""));
+      if (!first) return null;
+      const found = [first, ...others] as const;
+      if (found.some(({ revoked }) => revoked) && !evenRevoked) return null;
       // A replacement may have selected its runtime but never reached assembly.
-      const [latest] = await tx.query(selectedRun, itemId, review.traversalId);
-      return latest === review.runId ? review : null;
+      const [latest] = await tx.query(selectedRun, itemId, first.traversalId);
+      const there = found.some(({ runId }) => runId === latest) && found.every(({ launched }) => launched);
+      if (first.focus)
+        return bothReviews(found, there && others.length === 1 && others[0]?.headRevision === first.headRevision);
+      const { revoked: _, launched: __, focus: ___, ...review } = first;
+      return there ? review : null;
     },
     /** The effective labels of the review run's committed turns, or null if none can be verified. */
     async reviewLabels(runId: string): Promise<Labels | null> {

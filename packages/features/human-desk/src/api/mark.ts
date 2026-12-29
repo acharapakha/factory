@@ -25,6 +25,7 @@ export async function agentReview(
   if (!named) return "missing";
   const run = await read.review(waiter.itemId, given);
   const answer = run?.answer;
+  const other = run?.other;
   if (
     others.length ||
     !answer ||
@@ -34,7 +35,8 @@ export async function agentReview(
     named.ref.id !== run.runId ||
     state.scope.steps.some((step) => step.artifactRevision !== answer.headRevision) ||
     !bundle?.items.some((entry) => entry.variant === "diff" && entry.digest === answer.diffDigest) ||
-    digest({ ...answer }) !== named.digest
+    digest(other ? [{ ...answer }, { ...other, answer: other.answer && { ...other.answer } }] : { ...answer }) !==
+      named.digest
   )
     return "stale";
   return answer.answer;
