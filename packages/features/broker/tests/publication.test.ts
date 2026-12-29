@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import type { StepDispatchRequest } from "@acharapakha/factory-contracts";
 import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
-import type { ClosePrRequest } from "@acharapakha/factory-ports/code-host";
+import { type ClosePrRequest, HOST_UNREADABLE } from "@acharapakha/factory-ports/code-host";
 import * as broker from "../src/activities/index.ts";
 import { readChange } from "../src/api/index.ts";
 import { base, fixture, head, merged, old } from "./fakes.ts";
@@ -161,6 +161,20 @@ test("a move before publication leaves the operation planned for a join", async 
     assert.equal(f.store.op.plan.tag, "planned");
     assert.deepEqual(f.sends, []);
   }
+});
+
+test("a move after a released push closes the unsent publication for a join", async () => {
+  const f = publication();
+  await f.ready();
+  f.host.pushBranch = async () => ({
+    ok: false,
+    error: { kind: "precondition_failed", reason: HOST_UNREADABLE, expected: old, actual: head },
+  });
+  assert.equal((await f.dispatch(f.request())).receiptState, "proposed");
+  assert.equal(f.store.op.plan.tag, "in_progress");
+  moveBase(f);
+  assert.partialDeepStrictEqual(await f.dispatch(f.request()), { receiptState: "denied", recoveryRef: "base_moved" });
+  assert.equal(f.store.op.plan.tag, "refused");
 });
 
 test("a move after the push still allows publication to finish", async () => {

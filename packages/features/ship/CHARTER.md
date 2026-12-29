@@ -48,7 +48,8 @@ the broker's `readShipment` as `shipment`. The gate reads all of them on one sna
 a given item and traversal. It answers false on a miss and throws when storage fails.
 
 When the branch requires a merge queue, its rules require checks on the group, including when the branch requires an up-to-date change.
-Before publication and merge, the gate can assess the original head when the live target contains the pinned base and the pull request for that head, if published, is free of conflicts.
+Before a push, a moved target requires a join even when the branch requires a merge queue.
+Before a queued merge, the gate can assess the published head when the live target contains the pinned base and the open pull request for that head is free of conflicts.
 The gate accepts GitHub's proof that the pull request merged exactly the approved head into the approved branch and uses the actual first parent, which can differ from the approved base.
 
 - `gate.planPublication.v1` pins a separate answer per request. It checks the gate inputs,
@@ -59,16 +60,19 @@ The gate accepts GitHub's proof that the pull request merged exactly the approve
   Other changes get a push, a pull request creation or update, and a merge. The store pins the first answer per project and request, including the
   source behind the opaque target references. A missing head raises `stale_revision`.
 - `gate.joinBase.v1` joins the finished change with a target branch that moved before the push or merge.
-  At merge the broker closes the operation and proves the push. When the target moves again before the joined
-  commit is sent, the next join keeps that proof. The store checks that the operation of the unsent commit is
-  still planned before making the join and again when storing it. The app makes the commit after the reads.
-  The store keeps the first result per number, with the summary of the
-  joined commit. A second request with a used number is refused as `IDEMPOTENCY_CONFLICT`. An item that the owner
-  stopped meanwhile keeps its join for the resume. `lastJoin(read, { itemId, traversalId })` gives the commit that ships instead of the finished one.
+  At merge the broker closes the operation and proves the push.
+  When the target moves again before the joined commit is sent, the next join keeps that proof.
+  The store checks that each operation of the unsent commit is planned or refused before making the join and again when storing it.
+  The app makes the commit after the reads.
+  The store keeps the first result per number, with the summary of the joined commit.
+  A second request with a used number is refused as `IDEMPOTENCY_CONFLICT`.
+  An item that the owner stopped meanwhile keeps its join for the resume.
+  `lastJoin(read, { itemId, traversalId })` gives the commit that ships instead of the finished one.
   The pipeline numbers the joins over the whole item, and a pass uses only its own and those since the writer finished, so a joined commit that was reviewed again still ships.
-  A joined commit is a new change. Whatever spoke for the earlier commit, its own tests, a favourable
-  review or an approval, does not count for it: bind any such answer to the head revision. A reviewer's
-  objection goes on as a warning with its reasons, because the join didn't answer it.
+  A joined commit is a new change.
+  Whatever spoke for the earlier commit, its own tests, a favourable review or an approval, does not count for it.
+  Bind any such answer to the head revision.
+  A reviewer's objection goes on as a warning with its reasons, because the join didn't answer it.
   A clash names its files in the reason as far as they fit; the record has all of them.
 - `gate.assess.v1` commits the assessment before returning a failure or a single gate
   scope for owner review. Publication and merge each require their own assessment and approval. The stored findings name unresolved inputs. With the scope it

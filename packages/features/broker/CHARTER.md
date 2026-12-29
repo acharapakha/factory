@@ -51,8 +51,9 @@ It reads the broker's own calls and probes, never the title or text of the chang
 
 - `effect.propose.v1` records a plan and refreshes facts while planned. Only gate assessment may follow.
 - `effect.dispatch.v1` sends heartbeats while it checks one approved step, commits its reservation and calls the host.
-  Before reserving each push the broker reads the target branch again, even for a merge queue.
+  Before reserving each push the broker reads only the target branch tip, even for a merge queue.
   A moved or missing target voids the approval with `base_moved` before anything is sent.
+  If every earlier push attempt was released before sending, a moved target also closes the operation as `refused`.
   An unreadable target leaves the push proposed under the same approval.
   The push uses the approved lease.
   A new pull request uses the approved text and operation ID without a preliminary host read.
@@ -97,6 +98,7 @@ The broker alone judges that and passes the judgment on as `authoritative`. The 
 again, and a new attempt goes through the whole check.
 
 Before polling checks the broker reads the pull request on each attempt.
+If that read fails, the broker waits with `host_unreadable` and skips the checks.
 A confirmed merge conflict on an open pull request voids the approval with `base_moved` at once, even for a merge queue.
 The code-host port judges the checks of the approved commit with `judgeChecks`, including any that the project requires.
 The broker records a wait as `proposed` without reserving a write.

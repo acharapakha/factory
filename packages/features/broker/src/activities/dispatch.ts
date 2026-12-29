@@ -243,10 +243,19 @@ async function reserve(
   let waiting: string | null = null;
   let observed: MergeTarget | undefined;
   if (sameSource && resolved && planned.action === "git_push") {
-    const { repo, branch, baseBranch } = op.source;
-    const read = await deps.host.liveFacts({ repo, branch, baseBranch, effectClass: "git_push" }).catch(() => null);
-    if (!read?.ok || read.value.base_ref.status !== "known") waiting = HOST_UNREADABLE;
-    else attempt.snapshot = snapshotOf(deps, op.proposal, planStep, resolved, read.value);
+    const { repo, baseBranch, baseRevision } = op.source;
+    const read = await deps.host.probeRef({ repo, branch: baseBranch, expectedSha: baseRevision }).catch(() => null);
+    if (!read?.ok || read.result.evidence.headSha === undefined) waiting = HOST_UNREADABLE;
+    else {
+      const { headSha, observedAtMs } = read.result.evidence;
+      attempt.snapshot = snapshotOf(deps, op.proposal, planStep, resolved, {
+        checkedAtMs: observedAtMs,
+        base_ref:
+          headSha === null ? { status: "known", state: "absent" } : { status: "known", state: "present", sha: headSha },
+        checks_on_head: { status: "not_applicable" },
+        pr_state: { status: "not_applicable" },
+      });
+    }
   } else if (sameSource && resolved && planned.action !== "merge") {
     attempt.snapshot = snapshotOf(deps, op.proposal, planStep, resolved, null);
   } else if (sameSource && resolved && mirror) {
@@ -260,7 +269,8 @@ async function reserve(
     const needsChecks = !op.queued || observed?.current.status === "not_queued";
     let poll: Attempt["waiting"];
     // A conflicting pull request may never get checks.
-    if (needsChecks && !observed?.pr.conflict) {
+    if (!observed) waiting = HOST_UNREADABLE;
+    else if (needsChecks && !observed.pr.conflict) {
       const read = await deps.host.getChecks(repo, headRevision, requiredChecks, baseBranch).catch(() => null);
       if (!read?.ok) waiting = HOST_UNREADABLE;
       else if (read.value.headSha !== headRevision) return refuse("final_check_condition_unmet");
@@ -388,8 +398,9 @@ async function reserve(
     const failed = reason === "final_check_condition_unmet" && current ? failedChecks(current) : undefined;
     // A red check can end a merge before its first reservation.
     if (failed) op.approvalId = key.approvalId;
-    // The item joins and goes on, and nothing else would close a merge alone that was tried before.
-    if (moved && op.steps.length === 1) return rejectWrite(op, attempt, reason, BASE_MOVED);
+    // A join leaves behind the old merge or a push released before it was sent.
+    if (moved && (op.steps.length === 1 || (planned.action === "git_push" && state.attempts === 0)))
+      return rejectWrite(op, attempt, reason, BASE_MOVED);
     return refuse(reason, moved ? BASE_MOVED : failed);
   }
   const send = prepare(deps, op, planned, required(mirror, "mirror_not_on_host").path, observed);

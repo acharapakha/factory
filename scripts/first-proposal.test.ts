@@ -210,13 +210,10 @@ test("all requests from push to verified merge", async (t) => {
     assert.deepEqual(await f.send(step), ["present_matching"]);
     after.push(f.requests.length - start);
   }
-  assert.deepEqual(after, [6, 2, 11]);
+  assert.deepEqual(after, [3, 2, 11]);
   const commit = `GET /commits/${f.headRevision}`;
   assert.deepEqual(f.requests, [
-    "GET /repos/org/repo",
-    "GET /repos/org/repo",
-    "GET /git/ref/heads/main",
-    "GET /git/ref/heads/factory/item",
+    "git ls-remote",
     "git push",
     "git ls-remote",
     "POST /pulls",

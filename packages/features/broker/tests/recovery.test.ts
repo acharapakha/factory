@@ -358,7 +358,11 @@ test("an already-current branch satisfies the push dependency under the PR updat
   assert.equal((await f.dispatch(f.request())).receiptState, "observed");
   assert.deepEqual(f.sends, []);
   await f.probe();
-  assert.deepEqual(probes, [{ repo: f.store.source.repo, branch: f.store.source.branch, expectedSha: head }]);
+  const { repo, baseBranch, baseRevision, branch } = f.store.source;
+  assert.deepEqual(probes, [
+    { repo, branch: baseBranch, expectedSha: baseRevision },
+    { repo, branch, expectedSha: head },
+  ]);
   await f.send("pr");
   assert.equal(f.sends.length, 1);
   assert.partialDeepStrictEqual(f.sends[0], { prNumber: 7 });

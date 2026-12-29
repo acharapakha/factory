@@ -95,7 +95,7 @@ test("push, open, wait, merge and verify with one invocation per step", async ()
     headRef: "factory/item",
     mergeMethod: "merge",
   });
-  assert.equal(reads.length, 6);
+  assert.equal(reads.length, 5);
   assert.ok(
     reads
       .slice(0, 3)
@@ -999,8 +999,11 @@ test("a step whose facts can't be read waits under its approval", async () => {
       await f.ready();
       if (step !== "push") await f.send("push");
       if (step === "merge") await f.send("pr");
-      const { liveFacts } = f.host;
-      if (fact === "error")
+      const { liveFacts, probeRef } = f.host;
+      if (step === "push" && fact === "error")
+        f.host.probeRef = async () => ({ ok: false, failure: { code: "timeout", retryable: true, reason: "offline" } });
+      else if (step === "push" && fact === "exception") f.host.probeRef = () => Promise.reject(new Error("lost"));
+      else if (fact === "error")
         f.host.liveFacts = async () => ({ ok: false, error: { kind: "rate_limited", retryAfterMs: 1000 } });
       else if (fact === "exception") f.host.liveFacts = () => Promise.reject(new Error("lost"));
       else Object.assign(f.remote.facts, { [fact]: unknown });
@@ -1010,6 +1013,7 @@ test("a step whose facts can't be read waits under its approval", async () => {
       assert.equal(f.store.grant?.state.tag, "approved", fact);
       assert.equal(f.sends.length, length);
       f.host.liveFacts = liveFacts;
+      f.host.probeRef = probeRef;
       f.remote.facts = {};
       await f.send(step);
     }

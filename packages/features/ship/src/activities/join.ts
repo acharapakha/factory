@@ -148,7 +148,7 @@ export async function beforeJoin(
   }
   const { pushed } = input;
   if (pushed) return operations.some(({ operationId }) => operationId === pushed.operationId) ? { number } : null;
-  return operations.length > 0 && operations.every(({ state }) => state === "planned")
+  return operations.length > 0 && operations.every(({ state }) => state === "planned" || state === "refused")
     ? { number, carried: last.pushed }
     : null;
 }
