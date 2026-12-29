@@ -49,6 +49,7 @@ import { approverStillCounts, criticalFacts } from "./critical.ts";
 import { copies, copiesOf, type JoiningOptions, joinChange } from "./joining.ts";
 
 type Item = NonNullable<Awaited<ReturnType<Reads["item"]>>>;
+const SECOND_LOOK = "trv_second_look_";
 
 export interface ShippingOptions extends Pick<JoiningOptions, "files" | "scanner" | "updateSource" | "report"> {
   readonly projectId: ProjectId;
@@ -62,6 +63,7 @@ export interface ShippingOptions extends Pick<JoiningOptions, "files" | "scanner
     readonly baseRef: string;
     readonly connectorInstanceId: string;
     readonly place: Place;
+    readonly multipleProviders?: boolean;
   };
   readonly workTypes: readonly WorkTypePackEntry[];
   readonly service: ActorRef;
@@ -263,6 +265,22 @@ export function shipping({
   }
   type Finished = NonNullable<Awaited<ReturnType<typeof finishedChange>>>;
   type Change = Finished & { readonly joined?: Finished; readonly joinedMirror?: string };
+
+  async function objections(change: Change, traversalId: string, read: Reads) {
+    const { itemId, headRevision, summary } = change;
+    const rows = await read.reviewRuns(itemId, traversalId);
+    for (const { answer, phase, runId, revoked, refusal } of rows) {
+      if (revoked || refusal) return;
+      if (!answer || phase !== "completed") continue;
+      if (answer.headRevision !== headRevision || answer.diffDigest !== summary.diffDigest) return;
+      const labels = await read.reviewLabels(runId);
+      if (!validateLabels(labels) || checkRules(labels).length || labels.sensitive) return;
+    }
+    const reasons = rows.flatMap(({ phase, answer }) => (phase === "completed" ? (answer?.reasons ?? []) : []));
+    if (!reasons.length || reasons.some(({ code }) => code === "private_text")) return;
+    const quoted = JSON.stringify(reasons);
+    if (await cleanFinding(Buffer.from(quoted), accountEmails, joining.scanner)) return quoted;
+  }
 
   /** The route drops prior passes on return. Their turns still identify the traversals, even without token counts. */
   async function writersOf(change: Change, read: Reads) {
@@ -720,9 +738,12 @@ export function shipping({
       const { headRevision, baseRevision, journalId, summary, joinedMirror } = change;
       const writers = await writersOf(change, read);
       if (!writers) return undefined;
+      const second = traversalId.startsWith(SECOND_LOOK);
+      const quoted = second && (await objections(change, traversalId.slice(SECOND_LOOK.length), read));
+      if (second && !quoted) return undefined;
       return {
         writers,
-        ...(isBigChange(summary.files) && { big: true }),
+        ...(quoted ? { objections: quoted } : isBigChange(summary.files) && { big: true }),
         workspace: { repository: repoId, baseRevision: headRevision },
         review: { baseRevision, diffDigest: summary.diffDigest, journalId, ...(joinedMirror && { joinedMirror }) },
       };
@@ -766,7 +787,7 @@ export function shipping({
         destinations: { push: destination("branch"), pr: destination("pull-request"), merge: destination("base") },
       };
     },
-    async facts({ scope: { itemId, traversalId } }, source, read, firstFailed) {
+    async facts({ scope: { itemId, traversalId } }, source, read, firstFailed, reviewer) {
       const change = await changeOf(itemId, traversalId, read);
       const { snapshot, snapshotId } = await settingsNow(read);
       const { values, policyVersion } = snapshot;
@@ -774,7 +795,22 @@ export function shipping({
       const workType = workTypes.find(({ definition }) => definition.typeId === change?.item.workType);
       const mergePolicy = workType?.mergePolicy;
       const current = change?.headRevision === source.headRevision ? change : null;
+      const answer = reviewer?.run?.answer;
+      const back = workType?.definition.edges.find((edge) => edge.onOutcome === "sent_back");
+      const canReviewAgain =
+        repository.multipleProviders &&
+        workType?.definition.edges.some((edge) => edge.onOutcome === "second_look") &&
+        current &&
+        !current.joined &&
+        reviewer &&
+        !reviewer.traversalId.startsWith(SECOND_LOOK) &&
+        answer?.answer === "ask_owner" &&
+        (!reviewFinding(answer, current.summary) ||
+          back?.to.variant !== "stage" ||
+          (back.cap !== undefined && (await read.returns(current.itemId)).length >= back.cap)) &&
+        !!(await objections(current, reviewer.traversalId, read));
       return {
+        ...(canReviewAgain && { canReviewAgain }),
         ...(current && { mirrorPath: current.mirrorPath }),
         changeSet: current && { headRevision: current.headRevision, labels: current.summary.labels },
         // No setting names paths that can't be taken back. The gate has its own list of them.

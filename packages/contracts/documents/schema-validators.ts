@@ -2316,6 +2316,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "scopeId",
   "scopeRef",
   "searchedRefs",
+  "secondLook",
   "secrets.on_detect",
   "section",
   "selectedParts",

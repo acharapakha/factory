@@ -413,6 +413,16 @@ export class Lab {
     await Worker.runReplayHistory({ workflowBundle: this.#replayed, sinks }, history, workflowId);
   }
 
+  /** Replay the same decisions without a patch marker, even if the definition now offers the new edge. */
+  async replayWithDefinition(item: Item, workDefinition: WorkDefinition) {
+    const history = await this.env.client.workflow.getHandle(`wi/${item.itemId}`).fetchHistory();
+    const input = history.events?.[0]?.workflowExecutionStartedEventAttributes?.input?.payloads?.[0];
+    assert.ok(input?.data);
+    const start = JSON.parse(Buffer.from(input.data).toString());
+    input.data = Buffer.from(JSON.stringify({ ...start, workDefinition }));
+    await Worker.runReplayHistory({ workflowBundle: this.#replayed, sinks }, history);
+  }
+
   /** Runs one item through `script`, then checks its histories. The worker's own errors fail the test. */
   async item(
     { helpers, ...given }: Partial<WorkItemStart> & Pick<WorkItemStart, "stagePlans"> & { helpers?: () => boolean },

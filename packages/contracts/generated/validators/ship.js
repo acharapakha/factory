@@ -7115,6 +7115,10 @@ const schema87 = {
           type: "boolean",
         },
         approvalScope: { $ref: "urn:factory:security:ApprovalScope:1" },
+        secondLook: {
+          description: "The objection to this version can be checked again before merge approval.",
+          type: "boolean",
+        },
       },
     },
   ],
@@ -9501,7 +9505,8 @@ function validate37(
                 key2 === "assessmentRef" ||
                 key2 === "reasons" ||
                 key2 === "reviewAfterJoin" ||
-                key2 === "approvalScope"
+                key2 === "approvalScope" ||
+                key2 === "secondLook"
               )
             ) {
               const err23 = {
@@ -9708,8 +9713,25 @@ function validate37(
               errors = vErrors.length;
             }
           }
+          if (data.secondLook !== undefined) {
+            if (typeof data.secondLook !== "boolean") {
+              const err33 = {
+                instancePath: instancePath + "/secondLook",
+                schemaPath: "#/oneOf/2/properties/secondLook/type",
+                keyword: "type",
+                params: { type: "boolean" },
+                message: "must be boolean",
+              };
+              if (vErrors === null) {
+                vErrors = [err33];
+              } else {
+                vErrors.push(err33);
+              }
+              errors++;
+            }
+          }
         } else {
-          const err33 = {
+          const err34 = {
             instancePath,
             schemaPath: "#/oneOf/2/type",
             keyword: "type",
@@ -9717,9 +9739,9 @@ function validate37(
             message: "must be object",
           };
           if (vErrors === null) {
-            vErrors = [err33];
+            vErrors = [err34];
           } else {
-            vErrors.push(err33);
+            vErrors.push(err34);
           }
           errors++;
         }
@@ -9727,7 +9749,7 @@ function validate37(
           props0 = true;
         }
       } else {
-        const err34 = {
+        const err35 = {
           instancePath,
           schemaPath: "#/discriminator",
           keyword: "discriminator",
@@ -9735,14 +9757,14 @@ function validate37(
           message: 'value of tag "variant" must be in oneOf',
         };
         if (vErrors === null) {
-          vErrors = [err34];
+          vErrors = [err35];
         } else {
-          vErrors.push(err34);
+          vErrors.push(err35);
         }
         errors++;
       }
     } else {
-      const err35 = {
+      const err36 = {
         instancePath,
         schemaPath: "#/discriminator",
         keyword: "discriminator",
@@ -9750,14 +9772,14 @@ function validate37(
         message: 'tag "variant" must be string',
       };
       if (vErrors === null) {
-        vErrors = [err35];
+        vErrors = [err36];
       } else {
-        vErrors.push(err35);
+        vErrors.push(err36);
       }
       errors++;
     }
   } else {
-    const err36 = {
+    const err37 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -9765,9 +9787,9 @@ function validate37(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err36];
+      vErrors = [err37];
     } else {
-      vErrors.push(err36);
+      vErrors.push(err37);
     }
     errors++;
   }

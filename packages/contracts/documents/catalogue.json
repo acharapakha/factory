@@ -2843,7 +2843,7 @@
       "family": "ship",
       "name": "GateVerdict",
       "major": 1,
-      "digest": "sha256:c4e532b55680fe3fe53656b7132de2356e98cfb79a547e2f81136e0c77136ddb"
+      "digest": "sha256:af9c7167f75899cc68f78533d832b94fa6c8f7e3453b767a90cf995f61a0c8a5"
     },
     "urn:factory:ship:MainVerification:1": {
       "family": "ship",
@@ -3698,7 +3698,7 @@
       "inputDigest": "sha256:e5b285acd1a09c55325b14127f91eec74f6c8c646eab466a6ea2e1102e39eee8",
       "output": ["urn:factory:ship:GateVerdict:1"],
       "outputDigests": {
-        "urn:factory:ship:GateVerdict:1": "sha256:c4e532b55680fe3fe53656b7132de2356e98cfb79a547e2f81136e0c77136ddb"
+        "urn:factory:ship:GateVerdict:1": "sha256:af9c7167f75899cc68f78533d832b94fa6c8f7e3453b767a90cf995f61a0c8a5"
       },
       "identity": "operationKey",
       "authority": "policyDecision",

@@ -164,6 +164,8 @@ export interface WorkItemState extends ItemConfig {
   joinFirst?: boolean;
   /** A review leaves the writer and the proof of the last push alone. */
   reviewingJoin?: boolean;
+  /** The earlier review traversal, until the second look reaches shipping. */
+  secondLookAt?: Id;
   /** While the merge waits for CI: when that wait ends for good. */
   ciWaitUntil: Instant | null;
   /** The effect operation of the current ship stage. */
