@@ -21,8 +21,8 @@ jobs:
       matrix:
         shard: ${{ fromJSON(inputs.package).testShards }}
     runs-on: ubuntu-latest
-    # Leave time for Node's ten-minute test timeout to report after checkout and setup. The full run also keeps the results.
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 14 || 12 }}
+    # Leave time for Node's five-minute test timeout to report after checkout and setup. The full run also keeps the results.
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 9 || 7 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:
