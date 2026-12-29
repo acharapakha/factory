@@ -2238,7 +2238,11 @@ test("the models of this machine take every role, whatever the project file says
     await run({ env: { ...installCodex("1.0.0", [model]), FACTORY_MODELS: JSON.stringify(found) } });
     const [coding, review, research] = Object.keys(found);
     const roles = await setting(projectId, "explain", "project.bindings.{role}");
-    assert.deepEqual(roles.contributors[0].value, {
+    const chosen = roles.members.map(({ path, value }: { path: { member: string }; value: unknown }) => [
+      path.member,
+      value,
+    ]);
+    assert.deepEqual(Object.fromEntries(chosen), {
       lead: { chain: [coding] },
       validator: { chain: [review] },
       researcher: { chain: [research] },
