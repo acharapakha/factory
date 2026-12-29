@@ -1,6 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import { isDeepStrictEqual } from "node:util";
 import {
+  type BranchCheck,
   type BranchProtectionFact,
   type CheckConclusion,
   type CheckEntry,
@@ -43,7 +44,7 @@ export interface ReadSession {
   canQuery(name: string): boolean;
   graphql(body: unknown): Promise<CodeHostResult<Reply>>;
   get(url: string): Promise<CodeHostResult<Reply>>;
-  getPages(url: string): Promise<CodeHostResult<readonly unknown[]>>;
+  getPages(url: string, onPage?: () => void): Promise<CodeHostResult<readonly unknown[]>>;
 }
 
 export type OpenReadSession = (repo: CodeHostRepo) => Promise<CodeHostResult<ReadSession>>;
@@ -371,45 +372,64 @@ function collectClassicBypassActors(classic: Record<string, unknown>, out: Set<s
   return true;
 }
 
-/** Setup and protection audits validate the app bindings before reporting the required names. */
-function requiredBy(source: unknown): string[] | null {
+function requiredBy(source: unknown): BranchCheck[] | null {
   if (!record(source)) return null;
   const { contexts, checks, required_status_checks: rule } = source;
   // A classic protection lists every check twice, and only `checks` has the app.
   const list: unknown = rule ?? (Array.isArray(checks) && checks.length ? checks : (contexts ?? checks));
   if (!Array.isArray(list)) return null;
-  const required: string[] = [];
+  const required: BranchCheck[] = [];
   for (const entry of list) {
     const { context: name, ...app }: Record<string, unknown> = record(entry) ? entry : { context: entry };
     const appId = app.integration_id ?? app.app_id ?? ANY_APP;
     if (!isNonEmptyString(name) || !(appId === ANY_APP || isPositiveInt(appId))) return null;
-    required.push(name);
+    required.push(appId === ANY_APP ? { name } : { name, appId });
   }
   return required;
 }
 /** How a classic protection says that every app will do. */
 const ANY_APP = -1;
 
-async function fetchBranchRules(session: ReadSession, branch: string) {
+/** Keep track of partial answers even across a login renewal. */
+interface CheckBranch {
+  readonly branch: string;
+  rulesSeen: boolean;
+}
+
+async function fetchBranchRules(session: ReadSession, branch: string, guard?: CheckBranch) {
   const path = encodeRefPath(branch);
   const [rules, classic] = await Promise.all([
-    session.getPages(`${session.repoUrl}/rules/branches/${path}?per_page=100`),
+    session.getPages(`${session.repoUrl}/rules/branches/${path}?per_page=100`, () => {
+      if (guard) guard.rulesSeen = true;
+    }),
     session.get(`${session.repoUrl}/branches/${path}`),
   ]);
-  return { branch, path, rules, classic };
+  return { branch, path, rules, classic, guard };
 }
 
 type BranchRules = Awaited<ReturnType<typeof fetchBranchRules>>;
 
-function requiredChecksFor({ branch, rules, classic }: BranchRules): readonly string[] | CodeHostUnknownFact {
+function requiredChecksFor({
+  branch,
+  rules,
+  classic,
+  guard,
+}: BranchRules): readonly BranchCheck[] | CodeHostUnknownFact {
   for (const read of [rules, classic]) {
     if (!read.ok && read.error.kind !== "permission_denied" && !is404(read.error))
       return unknownFact(mapErrorReason(read.error, "truncated_checks"));
   }
-  const required: string[] = [];
+  // Only an explicitly unprotected branch can explain a refusal of the very first rules page.
+  if (guard) {
+    if (!classic.ok) return unknownFact("missing_permission");
+    if (!rules.ok && (guard.rulesSeen || !record(classic.value.body) || classic.value.body.protected !== false))
+      return unknownFact("missing_permission");
+  }
+  const required: BranchCheck[] = [];
   for (const page of rules.ok ? rules.value : []) {
     if (!Array.isArray(page) || !page.every(record)) return unknownFact("upstream_error");
     for (const rule of page) {
+      if (!isNonEmptyString(rule.type)) return unknownFact("upstream_error");
       if (rule.type !== "required_status_checks") continue;
       const checks = requiredBy(rule.parameters);
       if (!checks) return unknownFact("upstream_error");
@@ -451,10 +471,7 @@ function stricter(left: Requirement, right: Requirement): Requirement {
   return left === false ? right : left;
 }
 
-/**
- * An administrator may still be allowed to bypass the rule. Unlike before a merge, a source that may not be read isn't
- * taken for one that asks for nothing.
- */
+/** An administrator may still be allowed to bypass the rule. */
 async function mergeChecks(session: ReadSession, source: BranchRules): Promise<MergeChecks | CodeHostUnknownFact> {
   const { path, rules, classic } = source;
   const required = requiredChecksFor(source);
@@ -655,7 +672,7 @@ async function fetchBranchProtection(
       const checks = requiredBy(rule.parameters);
       if (!checks || !record(rule.parameters)) return unknownFact("upstream_error");
       if (rule.parameters.strict_required_status_checks_policy === true) strictRequiredStatusChecks = true;
-      for (const check of checks) requiredChecks.add(check);
+      for (const check of checks) requiredChecks.add(check.name);
     }
     if (rule.type === "pull_request") {
       requirePullRequest = true;
@@ -705,7 +722,7 @@ async function fetchBranchProtection(
       if (classic.required_status_checks.strict === true) strictRequiredStatusChecks = true;
       const checks = requiredBy(classic.required_status_checks);
       if (!checks) return unknownFact("upstream_error");
-      for (const check of checks) requiredChecks.add(check);
+      for (const check of checks) requiredChecks.add(check.name);
     }
     if (record(classic.required_pull_request_reviews)) {
       requirePullRequest = true;
@@ -769,7 +786,9 @@ async function fetchSuites(session: ReadSession, sha: string): Promise<readonly 
 
 async function fetchChecksOnHead(
   session: ReadSession,
-  target: Pick<CodeHostLiveFactsTarget, "repo" | "effectClass" | "headSha" | "requiredChecks">,
+  target: Pick<CodeHostLiveFactsTarget, "repo" | "effectClass" | "headSha" | "requiredChecks"> & {
+    readonly checkBranch?: CheckBranch;
+  },
   evidenceIds?: (number | null)[],
 ): Promise<ChecksOnHeadFact> {
   if (target.headSha === undefined) {
@@ -887,12 +906,16 @@ async function fetchChecksOnHead(
     );
   }
 
+  const guard = target.checkBranch;
+  const branchChecks = guard ? requiredChecksFor(await fetchBranchRules(session, guard.branch, guard)) : [];
+  if ("reason" in branchChecks) return branchChecks;
   const after = await fetchSuites(session, sha);
   if ("reason" in after) return after;
   const judgement = judgeChecks({
     entries,
     suites: after,
     required: target.requiredChecks ?? [],
+    branchChecks,
     settled: isDeepStrictEqual(suites, after),
   });
   if (judgement.overall === "green" && !statusGreen) return unknownFact("upstream_error");

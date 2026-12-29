@@ -153,10 +153,10 @@ may no longer act, `policy_changed` if the project's settings changed after the 
 change, its pull request or the approval is no longer as approved. A denial without a reason is the code host's.
 A proposal isn't stored without facts that are only late: the activity ends with `host_unreadable`, and the workflow
 asks again.
-If a write is refused because something couldn't be read before it, because of its checks, or by the host's own rules
-for the merge, everything is read once more. The approval stays for another attempt only if the target still passes these checks and
-that read explains the refusal. Each call the host refused costs one of the step's three attempts, one that never left
-costs none. Any other refusal is final.
+After a refusal for unreadable facts, checks or the host's merge rules, the broker reads the target again.
+If the target still matches, the broker waits when that read explains the refusal or the refusal identifies a missing branch check on the approved commit.
+Each call the host refused costs one of the step's three attempts, one that never left costs none.
+Any other refusal is final.
 A call may leave within one minute of its record,
 so a sender that was held up cannot act after the settle time. If the settle time ends before the next
 probe is due, the probe activity asks for a retry at that moment.

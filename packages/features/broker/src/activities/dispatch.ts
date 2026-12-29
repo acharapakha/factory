@@ -501,7 +501,7 @@ async function readAgain(
   // The host refuses a merge that an earlier call did after all.
   if (hasMerged(op, planned, current)) return receipt(op, stepId).attempts > 1 ? { landed: true } : {};
   const fresh = await queuePushFacts(deps, op.source, current);
-  return fresh ? afterRefusal(op, planned, fresh, error.reason) : { awaited: HOST_UNREADABLE };
+  return fresh ? afterRefusal(op, planned, fresh, error.reason, error.checks) : { awaited: HOST_UNREADABLE };
 }
 
 /** No connector error means the broker stopped the call before send. */

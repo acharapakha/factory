@@ -1250,6 +1250,25 @@ test("a proposal that can't read the host just now changes nothing", async () =>
   await f.send("push");
 });
 
+test("a refusal for a missing branch check keeps its reason across a green commit read", async () => {
+  for (const reason of ["ci_not_green_on_head", "host_refused_merge"]) {
+    const f = await atMerge([]);
+    const awaited = "ci_check_missing:slow";
+    const { checks } = checksOf({ overall: "pending", awaited });
+    const { mergePr } = f.host;
+    f.host.mergePr = async () => ({
+      ok: false,
+      error: { kind: "precondition_failed", reason, expected: "a", actual: "b", checks },
+    });
+    const answer = await f.dispatch(f.request("merge"));
+    assert.equal(answer.receiptState, "proposed", reason);
+    assert.equal(answer.recoveryRef, awaited, reason);
+    assert.equal(f.store.grant?.rows.at(-1)?.state, "released");
+    f.host.mergePr = mergePr;
+    await f.send("merge");
+  }
+});
+
 // Something can go wrong or register between the final check and the write. Most refusals still have to be final.
 test("a refused merge keeps its approval only if the checks or a failed read explain it", async () => {
   const pending = { checks_on_head: checksOf({ overall: "pending" }) };

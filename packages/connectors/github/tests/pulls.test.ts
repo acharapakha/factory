@@ -458,6 +458,8 @@ function open(gh?: typeof login & { exec?: GhExec }) {
           ],
         },
       };
+      if (path === "/branches/main")
+        return json({ name: "main", protected: !!protection.requiredCheckOnDefaultBranch });
       if (path === "/rules/branches/main")
         return json(
           protection.requiredCheckOnDefaultBranch
@@ -751,13 +753,58 @@ test("refuses unknown ancestry, stale snapshots and changes during assessment", 
   }
 });
 
-test("the merge guard reads the base, head and pull request once before the write", async () => {
-  const h = seeded();
+test("the merge guard reads the rules, base, head and pull request once before the write", async (t) => {
+  const h = seeded(login);
   value(await h.host.mergePr(merge));
   const before = h.calls.slice(0, h.calls.indexOf(put));
-  for (const path of ["/git/ref/heads/main", "/git/ref/heads/topic", "/pulls/1"]) {
+  t.diagnostic(`The gh login made ${before.length} requests before PUT /merge.`);
+  for (const path of [
+    "/rules/branches/main",
+    "/branches/main",
+    "/git/ref/heads/main",
+    "/git/ref/heads/topic",
+    "/pulls/1",
+  ]) {
     assert.equal(before.filter((call) => call === `GET ${path}`).length, 1, path);
   }
+});
+
+test("a merge waits for the app named by the branch even when another app passed", async () => {
+  const h = seeded(login);
+  Object.assign(h.protection, { requiredCheckOnDefaultBranch: "build" });
+  const request = { ...merge, requiredChecksOnHead: [] };
+  assert.partialDeepStrictEqual(await h.host.mergePr(request), {
+    error: { reason: "ci_not_green_on_head", checks: { overall: "pending", awaited: "ci_check_missing:build" } },
+  });
+  assert.ok(!h.calls.includes(put));
+  h.checks.set(nextSha, [success, { ...success, appId: h.protection.integration, conclusion: "skipped" }]);
+  value(await h.host.mergePr(request));
+});
+
+test("main waits for a classic required check before any runs and after a fast pass", async () => {
+  const h = seeded();
+  const protection = { required_status_checks: { checks: [{ context: "slow", app_id: 7 }] } };
+  h.overrides.set("GET /branches/main", () => json({ name: "main", protected: true, protection }));
+  for (const entries of [[], [success], [success, { ...success, name: "slow", appId: 8 }]]) {
+    h.checks.set(mergedSha, entries);
+    assert.partialDeepStrictEqual(value(await h.host.getChecks(repo, mergedSha, [], "main")), {
+      overall: "pending",
+      awaited: "ci_check_missing:slow",
+    });
+  }
+  h.checks.set(mergedSha, [success, { ...success, name: "slow", appId: 7 }]);
+  assert.equal(value(await h.host.getChecks(repo, mergedSha, [], "main")).overall, "green");
+});
+
+test("unreadable rules on a protected branch block both merge and verification", async () => {
+  const h = seeded();
+  h.overrides.set("GET /branches/main", () => json({ name: "main", protected: true }));
+  h.overrides.set("GET /rules/branches/main", () => json({}, 403));
+  assert.partialDeepStrictEqual(await h.host.mergePr(merge), { error: { reason: "host_unreadable" } });
+  assert.ok(!h.calls.includes(put));
+  assert.partialDeepStrictEqual(await h.host.getChecks(repo, nextSha, [], "main"), { error: { kind: "unavailable" } });
+  h.overrides.delete("GET /branches/main");
+  assert.equal(value(await h.host.getChecks(repo, nextSha, [], "main")).overall, "green");
 });
 
 // Why: CI skips jobs a change does not affect, so only a skipped required check may block a merge.

@@ -11,10 +11,17 @@ export interface CheckSuite {
   readonly mayNeverStart: boolean;
 }
 
+/** A branch can require a check from one particular app. Skipped and neutral runs count for the branch. */
+export interface BranchCheck {
+  readonly name: string;
+  readonly appId?: number;
+}
+
 export interface ChecksRead {
   readonly entries: readonly CheckEntry[];
   readonly suites: readonly CheckSuite[];
   readonly required: readonly string[];
+  readonly branchChecks?: readonly BranchCheck[];
   /** False if the suites changed while the entries were read: there may be entries nobody has seen. */
   readonly settled: boolean;
 }
@@ -76,13 +83,21 @@ function failedChecks(entries: readonly CheckEntry[]) {
  * The order matters. An open suite can still replace a failed check in a re-run, and can still bring checks that wait
  * for others. Only when all suites are over do a failure, an empty list or a missing check mean something.
  */
-export function judgeChecks({ entries, suites, required, settled }: ChecksRead): ChecksJudgement {
+export function judgeChecks({ entries, suites, required, branchChecks = [], settled }: ChecksRead): ChecksJudgement {
   if (!settled || suites.some((suite) => !over(suite) && !neverStarted(suite))) return { overall: "pending" };
   const refused = (entry: CheckEntry) =>
     hasFailed(entry) || (finished(entry) && entry.conclusion !== "success" && required.includes(entry.name));
   if (entries.some(refused) || suites.some(({ conclusion }) => isFailedConclusion(conclusion)))
     return { overall: "failed", awaited: failedChecks(entries.filter(refused)) };
   if (!entries.every(finished)) return { overall: "pending" };
+  const absent = branchChecks.find(
+    ({ name, appId }) =>
+      !entries.some(
+        (entry) =>
+          entry.name === name && (appId === undefined || (entry.kind === "check_run" && entry.appId === appId)),
+      ),
+  );
+  if (absent) return { overall: "pending", awaited: missingCheck(absent.name) };
   if (entries.length === 0) return { overall: "none", awaited: "ci_never_started" };
   const missing = required.find((name) => !entries.some((entry) => entry.name === name));
   if (missing) return { overall: "pending", awaited: missingCheck(missing) };

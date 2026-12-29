@@ -310,7 +310,13 @@ export function ruledOut(op: BrokerOperation, current: DispatchSnapshot) {
  * What the fresh read explains about a refusal. A final failure needs the same unchanged target, representation
  * and repository as a wait. The host's refusal by itself says nothing about the checks.
  */
-export function afterRefusal(op: BrokerOperation, planned: Snapshot, current: DispatchSnapshot, reason: string) {
+export function afterRefusal(
+  op: BrokerOperation,
+  planned: Snapshot,
+  current: DispatchSnapshot,
+  reason: string,
+  checks?: ChecksSummary,
+) {
   const refusal =
     !op.viaQueue &&
     current.queuePushBase === undefined &&
@@ -322,6 +328,15 @@ export function afterRefusal(op: BrokerOperation, planned: Snapshot, current: Di
   if (targetChanged(op, planned, current)) return refusal;
   if (unread(current, op)) return { awaited: HOST_UNREADABLE };
   if (Object.values(changes(op, planned, current)).includes(false)) return refusal;
+  // The fresh commit read doesn't know which checks the branch requires.
+  if (
+    current.facts.action === "merge" &&
+    current.facts.checks?.status !== "red" &&
+    checks?.headSha === op.source.headRevision &&
+    checks.overall === "pending" &&
+    checks.awaited?.startsWith("ci_check_missing:")
+  )
+    return { awaited: checks.awaited };
   const awaited = awaitedChecks(op, current);
   if (awaited) return { awaited };
   if (failedChecks(current)) return { failed: current };

@@ -63,6 +63,7 @@ function fixture(fields: Record<string, unknown> = {}, hostname = "github.com") 
     write: () => Response.json(success),
     last: {},
     check: "success",
+    required: [] as string[],
   };
   const writes: { query: string; variables: unknown }[] = [];
   const calls: string[] = [];
@@ -102,7 +103,8 @@ function fixture(fields: Record<string, unknown> = {}, hostname = "github.com") 
         return Response.json({ repository, sha: headSha, total_count: 1, statuses });
       }
       if (path === "/rules/branches/main") return Response.json([]);
-      if (path === "/branches/main") return Response.json({ name: "main" });
+      if (path === "/branches/main")
+        return Response.json({ name: "main", protection: { required_status_checks: { contexts: replies.required } } });
       return Response.json({}, { status: 404 });
     },
   });
@@ -134,6 +136,15 @@ for (const [why, last] of Object.entries({
     assert.equal(writes.length, 0);
   });
 }
+
+test("enqueue waits for a missing branch check before sending the mutation", async () => {
+  const { host, replies, writes } = fixture();
+  replies.required.push("slow");
+  assert.partialDeepStrictEqual(await host.enqueuePr(enqueue), {
+    error: { reason: "ci_not_green_on_head", checks: { overall: "pending", awaited: "ci_check_missing:slow" } },
+  });
+  assert.equal(writes.length, 0);
+});
 
 // A red check at dispatch must stop the enqueue.
 test("enqueue refuses a red check", async () => {

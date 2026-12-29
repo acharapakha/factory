@@ -54,7 +54,10 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
   The port's `judgeChecks` requires the checks named by the project to succeed.
   A queued suite of another app without a run is waited for until five minutes after it was made, since some apps never start theirs.
   Without that time in GitHub's answer it is waited for.
-  GitHub enforces its own branch rules.
+  The waiting poll reads only the commit.
+  Before a merge or queue entry and when verifying the merged commit, the connector also reads the target branch's rulesets and classic protection.
+  A missing check or one from the wrong app leaves the result pending with the check's name.
+  Unreadable rules on a protected branch prevent the write and leave verification unavailable.
 - `mergePr` checks the pull request, base, ancestry and checks before sending the merge with the expected head.
   If something can't be read, nothing is sent and the refusal is `host_unreadable`.
   A refusal for the checks carries what they were.

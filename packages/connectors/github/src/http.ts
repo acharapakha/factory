@@ -346,6 +346,7 @@ export async function pages(
   maxPages: number,
   get: (url: string) => Promise<CodeHostResult<Reply>>,
   aliases: ReadonlyMap<string, string> = new Map(),
+  onPage?: () => void,
 ): Promise<CodeHostResult<readonly unknown[]>> {
   const result: unknown[] = [];
   const endpoint = new URL(first);
@@ -360,6 +361,7 @@ export async function pages(
     const response = await get(url);
     if (!response.ok) return response;
     result.push(response.value.body);
+    onPage?.();
     const next = nextPage(response.value.link, endpoint, allowed, i + 1, last);
     if (!next.ok) return next;
     if (next.value.next === null) return ok(result);

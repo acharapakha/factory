@@ -55,6 +55,7 @@ async function moved(s: ReadSession, branch: string, expected: string, reason: s
 
 // Keep the first assessment across an authentication retry, even if a replacement check also passed.
 export function assessMerge(req: EnqueuePrRequest, baseSha?: string) {
+  const checkBranch = { branch: req.expectedBaseRef, rulesSeen: false };
   let previous: string | undefined;
   let originalMarker: string | undefined;
   return async (s: ReadSession): Promise<CodeHostResult<string>> => {
@@ -69,7 +70,7 @@ export function assessMerge(req: EnqueuePrRequest, baseSha?: string) {
     const visibility = await fetchRepoVisibility(s, repo.owner, repo.name);
     if (visibility.status !== "known") return unreadable();
     const ids: (number | null)[] = [];
-    const checks = await fetchChecksOnHead(s, target, ids);
+    const checks = await fetchChecksOnHead(s, { ...target, checkBranch }, ids);
     if (checks.status !== "known") return unreadable();
     if (checks.checks.overall !== "green" || checks.checks.headSha !== headSha)
       return precondition(CHECKS_NOT_GREEN, { checks: checks.checks });

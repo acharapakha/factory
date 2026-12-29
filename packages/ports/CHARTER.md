@@ -121,6 +121,8 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - `closePr(req)` checks that the pull request is open and its branch is at the expected commit, closes it without deleting the branch, and attempts the supplied comment once.
   - `getChecks(repo, sha, requiredChecks)` reads checks on that commit alone.
     Every check named by the project must succeed.
+    After a merge, an optional fourth argument names the branch whose required checks must also be present.
+    A missing branch check gives `pending` with its name even when the commit has no checks yet.
     `getPr`, `listPrReviews` and `listPrComments` read pull request provenance with explicit `RevisionAuthorship` (`proven` or `unknown`).
     `verifyPocBranchProtection` audits required status-check protection for exploratory `poc/*` branches.
     `verifyWebhook` verifies host webhook authenticity in constant time and normalizes events without mutating state.

@@ -111,20 +111,26 @@ export function timestamp(t: unknown): t is string {
 
 export function checkReader(open: OpenReadSession): CodeHost["getChecks"] {
   const read = readWith(open);
-  return async function getChecks(repo, headSha, requiredChecks = []) {
+  return async function getChecks(repo, headSha, requiredChecks = [], baseBranch) {
     if (!sha(headSha)) return invalid("headSha");
+    if (baseBranch !== undefined && !branch(baseBranch)) return invalid("baseBranch");
     if (
       !Array.isArray(requiredChecks) ||
       !Array.from(requiredChecks).every((name) => typeof name === "string" && name.trim())
     )
       return invalid("requiredChecks");
     const required = [...requiredChecks];
+    const checkBranch = baseBranch === undefined ? undefined : { branch: baseBranch, rulesSeen: false };
     return read(repo, async (s, target) => {
+      // Paginated rules can use the repository's numeric ID.
+      if (checkBranch && (await fetchRepoVisibility(s, target.owner, target.name)).status !== "known")
+        return unavailable("Cannot verify repository");
       const result = await fetchChecksOnHead(s, {
         repo: target,
         effectClass: "merge",
         headSha,
         requiredChecks: required,
+        ...(checkBranch && { checkBranch }),
       });
       return result.status === "known" ? ok(result.checks) : unavailable("Cannot verify checks");
     });
