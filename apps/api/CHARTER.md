@@ -23,6 +23,7 @@ imports:
   - platform-db
   - platform-packs
   - platform-scan
+  - platform-skills
   - platform-temporal
   - ports
 external:

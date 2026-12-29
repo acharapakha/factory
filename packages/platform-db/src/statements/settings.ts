@@ -132,6 +132,20 @@ export const insertSnapshot = declare<[string, string, number, string, number, B
   () => {},
 );
 
+/** Every skill denial that a setup added and that no project file ever named. */
+export const setupDenials = declare<[], string>(
+  "callback",
+  `select distinct added.entry
+   from public.project_deny_sources, jsonb_array_elements_text(added_entries) as added(entry)
+   where added.entry like 'skill:%'
+     and not exists (select from public.project_deny_sources where file_entries @> to_jsonb(added.entry))
+   order by added.entry`,
+  ({ entry }) => {
+    if (typeof entry !== "string") throw new Error("Invalid denial");
+    return entry;
+  },
+);
+
 // The settings lock serializes the append, including a file edit with no layer change.
 export const recordDenySource = declare<[string, number, string, string, boolean], void>(
   "callback",

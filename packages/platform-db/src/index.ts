@@ -181,6 +181,7 @@ export {
   noteSetupFile,
   readSettingsHistory,
   readSettingsLayer,
+  readSetupDenials,
   recordSettingsLayer,
   recordSnapshot,
   type SettingsLayerRevision,

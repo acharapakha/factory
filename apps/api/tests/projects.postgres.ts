@@ -120,7 +120,7 @@ const command = `
   import { linearTracker } from "./src/bindings/linear-tracker.ts";
   import { projectCommand, setupMessage } from "./src/bindings/projects.ts";
   import { askedTrackers } from "./tests/fixtures/trackers.ts";
-  const { args, fail, wait, live, tracker, holds, rule, terminal, olderRelease } = JSON.parse(process.argv[1]);
+  const { args, fail, wait, live, tracker, holds, rule, terminal, olderRelease, noSkills } = JSON.parse(process.argv[1]);
   if (olderRelease) {
     // Only this setup process has the earlier list of served tools.
     const { SERVED_TOOLS } = await import("@acharapakha/factory-features/projects/api");
@@ -171,6 +171,7 @@ const command = `
         git("-c", "user.email=" + email, "commit", "--quiet", "--message=one");
       }
     },
+    ...(noSkills && { skills: async () => [] }),
     mergeRule: async () => rule === "broken" ? broken() : rule,
     trackers: askedTrackers(linearTracker(process.env), tracker),
     ...(fail === "namespace"
@@ -193,6 +194,8 @@ const command = `
   }`;
 interface Conditions {
   olderRelease?: boolean;
+  /** Set up as before the factory shipped any skill. */
+  noSkills?: boolean;
   terminal?: boolean;
   fail?: "copy" | "namespace" | "close";
   /** What the target branch lacks on GitHub, or a read that fails. */
@@ -1834,7 +1837,8 @@ async function runnable(t: TestContext, type: "ticket_with_review" | "ticket_wit
   assert.ok(validateSessionAssembly(assembly) && validateLaunchContent(content));
   const tools = assembly.resolvedComponents.filter(({ kind }) => kind === "tool").map(({ family }) => family);
   assert.deepEqual(tools.toSorted(), SERVED_TOOLS);
-  assert.deepEqual([content.model, content.effort, content.skills], ["claude-test-1", "high", []]);
+  assert.deepEqual([content.model, content.effort], ["claude-test-1", "high"]);
+  assert.deepEqual(content.skills.map(({ skillId }) => skillId).toSorted(), ["least-change", "tdd"]);
   assert.equal(content.sandboxImageDigest, `sha256:${"b".repeat(64)}`);
   assert.match(content.rules, /can't lift them\.\nWrite in plain, short sentences\.$/);
   const { values } = await snapshot(
@@ -3428,6 +3432,43 @@ test("the source of an unserved deny survives an interrupted setup and an unchan
   assert.equal(rows.length, 1);
   assert.equal(rows[0]?.revision, 1);
   assert.ok(Array.isArray(rows[0]?.added_entries) && rows[0].added_entries.includes("skill:extra_skill"));
+});
+
+// Why: the list of denials only grew, so a project set up before the factory shipped a skill would never get it.
+test("the next setup takes back its own denial of a skill that now ships, and no other one", async (t) => {
+  const { projectId, run, write } = project("skills");
+  const file = `policy.hard_deny: ["skill:tdd"]
+  policy.protected_paths: ["skill:least-change"]
+  session.skills: [extra_skill]`;
+  write(file);
+  await run({ noSkills: true });
+  const { db, scope } = await open("worker", projectId);
+  t.after(() => db.close());
+  assert.ok(scope.ok);
+  const context = scope.value;
+  const read = async () => {
+    const release = await readRuntimeRelease(context);
+    const values = (await readProjectSetup(context))?.snapshot?.values;
+    assert.ok(release && values);
+    const denied = ["least-change", "tdd", "extra_skill"].filter((name) => values[hardDeny].includes(`skill:${name}`));
+    return { skills: release.manifest.skills.map(({ family }) => family), denied, values };
+  };
+  const before = await read();
+  assert.deepEqual([before.skills, before.denied], [[], ["least-change", "tdd", "extra_skill"]]);
+  // The file named this denial once, so it stays even after the line is gone.
+  write(file.replace('policy.hard_deny: ["skill:tdd"]\n  ', ""));
+  await run();
+  const after = await read();
+  assert.deepEqual(
+    [after.skills, after.denied],
+    [
+      ["least-change", "tdd"],
+      ["tdd", "extra_skill"],
+    ],
+  );
+  // Only denials can be taken back: a protected path with the same text stays.
+  assert.deepEqual(after.values["policy.protected_paths"], before.values["policy.protected_paths"]);
+  assert.ok(after.values["policy.protected_paths"].includes("skill:least-change"));
 });
 
 test("questions survive a deferred update until a setup that no longer serves them", async (t) => {
