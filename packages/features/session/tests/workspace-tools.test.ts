@@ -2,11 +2,11 @@
 // images/test/workspace-tools.test.ts. The sweep may never run on this machine: it ends every process it can reach.
 // Only a test's own harmless command runs here.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import {
@@ -23,7 +23,7 @@ const scope = { kind: "sandbox", projectId: "p", runId: "r", assignmentId: "a" }
 interface Script {
   readonly review?: WorkspaceToolsOptions["review"];
   /** What a command writes, once it is let go. */
-  readonly output?: (command: string, argv: readonly string[]) => string | Promise<string>;
+  readonly output?: (command: string, argv: readonly string[], stdin?: Uint8Array) => string | Promise<string>;
   readonly sweepExit?: number;
   /** Sweeps that come before the engine has started the command, and so find nothing. */
   readonly earlySweeps?: number;
@@ -43,9 +43,10 @@ async function serve(t: TestContext, script: Script = {}, scan: WorkspaceToolsOp
   let end = () => {};
   let sweeps = 0;
   const runtime: WorkspaceToolsOptions["runtime"] = {
-    async exec(_id, _scope, { argv }: ExecSpec) {
+    async exec(_id, _scope, { argv, stdin }: ExecSpec) {
+      assert.ok(stdin === undefined || stdin instanceof Uint8Array);
       const sweep = argv.some((part) => part.includes("kill -KILL"));
-      const run = argv[0] === "git" ? argv.join(" ") : String(argv.at(-1));
+      const run = argv[0] === "git" || argv[0] === "env" ? argv.join(" ") : String(argv.at(-1));
       const command = sweep ? "sweep" : argv[0] === "node" ? "file" : run;
       log.push(command);
       if (sweep && script.firstSweep && log.filter((entry) => entry === "sweep").length === 1) {
@@ -62,7 +63,7 @@ async function serve(t: TestContext, script: Script = {}, scan: WorkspaceToolsOp
         if (!sweep) end = () => resolve("");
       });
       if (sweep && !script.sweepExit && ++sweeps > (script.earlySweeps ?? 0)) end();
-      const text = sweep ? "" : Promise.race([swept, script.output?.(command, argv) ?? ""]);
+      const text = sweep ? "" : Promise.race([swept, script.output?.(command, argv, stdin) ?? ""]);
       async function* stdout() {
         yield Buffer.from(await text);
         if (!sweep && script.breaks === "throws") throw new Error("connection lost");
@@ -238,6 +239,8 @@ test("a reviewer can read, search and run only the diff of the assigned commits"
   assert.deepEqual(log, [
     "file",
     "file",
+    `git -c core.quotePath=false --literal-pathspecs diff --no-ext-diff --no-textconv --name-only --no-renames -z ${base} ${head} --`,
+    "sweep",
     `git -c core.quotePath=false --literal-pathspecs diff --no-ext-diff --no-textconv --text ${base} ${head} --`,
     "sweep",
   ]);
@@ -254,6 +257,79 @@ test("a cut diff tells the reviewer when to read the file and when to report the
   assert.match(await note(`git diff ${pins} -- added`), /CUT:.*new file.*read_file.*whole.*ask_owner.*unsure/);
   assert.match(await note(`git diff ${pins} -- large`), /CUT:.*ask_owner.*unsure/);
   assert.match(await note(`git diff --stat ${pins}`), /CUT:.*file by file.*ask_owner.*unsure/);
+});
+
+test("review diffs use the base commit to identify generated files", async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "review-diff-"));
+  t.after(() => rmSync(cwd, { force: true, recursive: true }));
+  const git = (args: readonly string[], input?: Uint8Array) =>
+    execFileSync("git", args, { cwd, input, encoding: "utf8" });
+  const put = (path: string, content: string) => writeFileSync(join(cwd, path), content);
+  const commit = () => {
+    git(["add", "."]);
+    git(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "test"]);
+    return git(["rev-parse", "HEAD"]).trim();
+  };
+  git(["init", "-q"]);
+  const generated = "generated file";
+  const ordinary = "ordinary.txt";
+  const locks = ["app.lock", "pnpm-lock.yaml", "package-lock.json"];
+  const attrs =
+    '"generated file" linguist-generated=true\n*.lock linguist-generated\n*-lock.* linguist-generated=true\n';
+  put(".gitattributes", attrs);
+  for (const path of [generated, ordinary, ...locks]) put(path, "old\n");
+  const baseRevision = commit();
+  put(generated, "generated change\n".repeat(4_000));
+  const generatedRevision = commit();
+  put(".gitattributes", `${attrs}ordinary.txt linguist-generated\n`);
+  put(ordinary, "ordinary change\n".repeat(4_000));
+  for (const path of locks) put(path, `changed ${path}\n`);
+  const headRevision = commit();
+
+  async function review(head: string, scan?: WorkspaceToolsOptions["scan"], unreadableAttributes = false) {
+    const { call } = await serve(
+      t,
+      {
+        review: { baseRevision, headRevision: head },
+        output: (_command, argv, stdin) =>
+          unreadableAttributes && argv.includes("check-attr")
+            ? ""
+            : execFileSync(argv[0] ?? "", argv.slice(1), { cwd, input: stdin, encoding: "utf8" }),
+      },
+      scan,
+    );
+    const pins = `${baseRevision} ${head}`;
+    return {
+      full: () => call("run", { command: `git diff ${pins}` }),
+      stat: () => call("run", { command: `git diff --stat ${pins}` }),
+      file: (path: string) => call("run", { command: `git diff ${pins} -- ${path}` }),
+    };
+  }
+  const diff = await review(headRevision);
+  const full = await diff.full();
+  assert.match(full, /Generated.*CI.*"generated file"/s);
+  assert.doesNotMatch(full, /\+generated change/);
+  assert.match(full, /\+ordinary change/);
+  for (const path of locks) assert.ok(full.includes(`+changed ${path}`));
+  assert.match(await diff.stat(), /generated file +\|/);
+
+  const onlyGenerated = await (await review(generatedRevision)).full();
+  assert.match(onlyGenerated, /Generated.*CI.*"generated file"/s);
+  assert.doesNotMatch(onlyGenerated, /diff --git/);
+
+  const generatedPatch = await diff.file(generated);
+  assert.match(generatedPatch, /CUT:.*\n.*\+generated change/s);
+  assert.doesNotMatch(generatedPatch, /unsure/);
+  assert.match(await diff.file(ordinary), /CUT:.*unsure/);
+
+  const fallback = await review(generatedRevision, undefined, true);
+  assert.match(await fallback.full(), /\+generated change/);
+  assert.match(await fallback.file(generated), /CUT:.*unsure/);
+
+  const scanned = await review(generatedRevision, async (bytes) =>
+    Buffer.from(bytes).includes(generated) ? "exact_match" : undefined,
+  );
+  assert.match(await scanned.full(), /^Error: .*protected value/);
 });
 
 test("arguments that don't fit the tool never reach the container", async (t) => {
