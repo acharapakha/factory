@@ -284,9 +284,14 @@ export async function probe(deps: BrokerDependencies, input: StepProbeRequest): 
   });
 }
 
-async function observeStep(deps: Probes, op: BrokerOperation, stepId: string, current: StepState) {
+async function observeStep(
+  deps: Probes,
+  op: BrokerOperation,
+  stepId: string,
+  current: StepState,
+  at = deps.clock.now(),
+) {
   // The whole read has to come after the settle time. What appears while it runs may be missing from it.
-  const at = deps.clock.now();
   const lastDispatchAt = required(current.lastDispatchAt, "missing_dispatch_time");
   const declaration = settleTime(deps, op, stepId, current);
   const settlesAt = absenceSettlesAt(declaration, lastDispatchAt);
@@ -351,6 +356,7 @@ async function checkRound(
 ): ReturnType<typeof checkStep> {
   const saved = receipt(op, stepId);
   if (saved.tag === "verified" || saved.tag === "abandoned") return { result: required(previous, "no_probe").result };
+  const startedAt = deps.clock.now();
   let queuedMerge: string | undefined;
   if (op.viaQueue && step(op, stepId).action === "merge") {
     const prNumber = required(op.verifiedPrNumber, "missing_pr_proof");
@@ -394,7 +400,7 @@ async function checkRound(
   const { observation, type } =
     previous && (previousType === "probe_present_matching" || savedAbsence)
       ? { observation: previous, type: previousType }
-      : await observeStep(deps, op, stepId, saved);
+      : await observeStep(deps, op, stepId, saved, startedAt);
 
   const needsQueueProof = saved.tag === "proposed" || released;
   if (queuedMerge || (needsQueueProof && type === "probe_present_matching")) {

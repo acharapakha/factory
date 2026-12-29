@@ -285,6 +285,16 @@ describe("recovery", () => {
     const before = structuredClone([f.store.op, f.store.grant]);
     expect(await roundProbe(f, "merge")).toMatchObject({ variant: "absent", authoritative: false });
     expect([f.store.op, f.store.grant]).toStrictEqual(before);
+
+    // The settle time passes while the queue is read, so its answer can still be too old.
+    const { readQueue } = f.host;
+    f.host.readQueue = async (target) => {
+      const read = await readQueue(target);
+      f.time.value += 6 * MINUTE;
+      return read;
+    };
+    expect(await roundProbe(f, "merge")).toMatchObject({ variant: "absent", authoritative: false });
+    expect([f.store.op, f.store.grant]).toStrictEqual(before);
   });
 
   it.each(["proposed", "needs_owner", "denied"] as const)(
