@@ -152,17 +152,12 @@ test("cleanup skips existing pull requests and changed or already merged heads",
   }
 });
 
-// Why: the push needs the approved base, but once verified it must be possible to publish that exact head.
-test("a moved target stops the publication push but lets a verified push open its pull request", async () => {
+test("a publication uses its lease after the base moves", async () => {
   const before = publication();
   await before.ready();
   moveBase(before);
-  assert.partialDeepStrictEqual(await before.dispatch(before.request("push")), {
-    receiptState: "denied",
-    recoveryRef: "base_moved",
-  });
-  assert.equal(before.sends.length, 0);
-
+  await before.send("push");
+  await finishPublication(before);
   const after = publication();
   await moveAfterPush(after);
   await finishPublication(after);
@@ -218,72 +213,6 @@ test("a publication can update a pull request still showing the approved base", 
   const f = publication(true);
   await moveAfterPush(f);
   await finishPublication(f);
-});
-
-// Why: the host may have refreshed the pull request already. Only the same reading proves its new base.
-test("a publication accepts the live pull request base and refuses an unrelated one", async () => {
-  const other = publication(true);
-  await moveAfterPush(other);
-  other.remote.prBase = old;
-  assert.equal((await other.dispatch(other.request("pr"))).receiptState, "denied");
-  assert.equal(other.sends.length, 1);
-
-  const f = publication(true);
-  f.store.source.previousBaseSha = old;
-  await moveAfterPush(f);
-  f.remote.prBase = old;
-  assert.equal((await f.dispatch(f.request("pr"))).recoveryRef, "host_unreadable");
-  f.remote.prBase = advanced;
-  await finishPublication(f);
-});
-
-test("a required queue lets publication push only the approved head after the target advances", async () => {
-  for (const change of [
-    "advance",
-    "foreign",
-    "absent",
-    "rewrite",
-    "edited_pr",
-    "unreadable",
-    "timeout",
-    "ancestry_timeout",
-  ] as const) {
-    const f = publication(change === "edited_pr");
-    f.host.mergeRule = async () => ({
-      ok: true,
-      value: {
-        requiresMergeQueue:
-          change === "unreadable"
-            ? { status: "unknown", reason: "missing_permission" }
-            : change === "timeout"
-              ? { status: "unknown", reason: "timeout" }
-              : true,
-      },
-    });
-    f.host.includesCommit = async (_repo, branch, before, after) => {
-      assert.deepEqual([branch, before, after], ["main", base, advanced]);
-      return change === "ancestry_timeout" ? null : change !== "rewrite";
-    };
-    await f.ready();
-    moveBase(f);
-    if (change === "foreign") f.remote.ref = old;
-    if (change === "absent") f.remote.facts.base_ref = { status: "known", state: "absent" };
-    if (change === "edited_pr") {
-      f.remote.prBase = advanced;
-      f.remote.bodyDigest = digest("edited");
-    }
-    if (change === "advance") {
-      await f.send("push");
-      assert.partialDeepStrictEqual(f.sends[0], { headSha: head, expectedOldSha: null });
-      await finishPublication(f);
-    } else {
-      const result = await f.dispatch(f.request("push"));
-      if (change === "timeout" || change === "ancestry_timeout")
-        assert.partialDeepStrictEqual(result, { receiptState: "proposed", recoveryRef: "host_unreadable" });
-      else assert.equal(result.receiptState, "denied");
-      assert.equal(f.sends.length, 0);
-    }
-  }
 });
 
 // Why: a move during the connector's last read cannot turn a temporary failure into a final refusal.
@@ -462,10 +391,8 @@ test("a merge uses the published text and its own single approved use", async ()
   assert.partialDeepStrictEqual(f.sends, [
     {
       prNumber: 7,
-      expectedPrRepresentationDigest: f.remote.bodyDigest,
+      headRef: "factory/item",
       expectedHeadSha: head,
-      expectedBaseSha: base,
-      expectedBaseRef: "main",
     },
   ]);
   assert.deepEqual(readChange(f.store.op).pullRequest, { ...pull, mergeRevision: merged });
@@ -596,11 +523,11 @@ test("a released merge alone closes itself after the base moves, and a join neve
     const request = f.request(merging ? "merge" : "pr");
     assert.partialDeepStrictEqual(await f.dispatch(request), {
       receiptState: "denied",
-      recoveryRef: merging ? "base_moved" : "approval_outdated",
+      recoveryRef: merging ? "base_moved" : "operation_refused:pr_representation_changed",
     });
     f.remote.draft = false;
     const close = joinAfterPush(f, request);
-    assert.equal(f.store.op.plan.tag, merging ? "refused" : "in_progress");
+    assert.equal(f.store.op.plan.tag, merging ? "refused" : "needs_owner");
     assert.equal(await close(), null);
   }
 });

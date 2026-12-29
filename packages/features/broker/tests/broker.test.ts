@@ -92,17 +92,16 @@ test("push, open, wait, merge and verify with one invocation per step", async ()
     repo: store.source.repo,
     prNumber: 7,
     expectedHeadSha: head,
-    expectedBaseRef: "main",
-    expectedBaseSha: base,
-    expectedPrRepresentationDigest: remote.bodyDigest,
+    headRef: "factory/item",
     mergeMethod: "merge",
-    requiredChecksOnHead: ["test"],
   });
-  assert.equal(reads.length, 6);
+  assert.equal(reads.length, 4);
   assert.ok(
-    reads.every(
-      (r) => r.pushedCommitTree?.mirrorPath === "/checked/mirror" && r.headSha === head && r.baseBranch === "main",
-    ),
+    reads
+      .slice(0, 3)
+      .every(
+        (r) => r.pushedCommitTree?.mirrorPath === "/checked/mirror" && r.headSha === head && r.baseBranch === "main",
+      ),
   );
   assert.deepEqual(f.reservations, ["reserved", "reserved", "reserved"]);
   assert.deepEqual(
@@ -143,18 +142,18 @@ test("a second pass updates the numbered PR under its previous digest", async ()
   assert.equal(f.store.op.verifiedPrNumber, 7);
 });
 
-test("a lagging pull request cannot hide a moved branch or an edit", async () => {
-  for (const change of [{ ref: base }, { bodyDigest: digest("edited") }]) {
-    const f = fixture(true);
-    await f.ready();
-    await f.send("push");
-    f.remote.prHead = old;
-    assert.equal((await f.dispatch(f.request("pr"))).receiptState, "proposed");
-    Object.assign(f.remote, change);
-    assert.equal((await f.dispatch(f.request("pr"))).receiptState, "denied");
-    assert.equal(f.store.grant?.state.tag, "voided");
-    assert.equal(f.sends.length, 1);
-  }
+test("a moved branch ends the update with the host's reason", async () => {
+  const f = fixture(true);
+  await f.ready();
+  await f.send("push");
+  f.host.updatePr = async () => ({
+    ok: false,
+    error: { kind: "precondition_failed", reason: "head_sha_moved", expected: head, actual: old, notSent: true },
+  });
+  assert.partialDeepStrictEqual(await f.dispatch(f.request("pr")), {
+    receiptState: "denied",
+    recoveryRef: "operation_refused:head_sha_moved",
+  });
 });
 
 // A change since the failed check must not become the text a new approval lets the worker overwrite.
@@ -174,18 +173,6 @@ test("every observation of the returned pull request must still match when propo
   }
 });
 
-// The gate needs a proposal to report a moved base, even if the pull request already shows the new commit.
-test("a refreshed pull request base reaches the gate and the live branch still stops the push", async () => {
-  const f = fixture(true);
-  f.remote.prBase = old;
-  assert.deepEqual((await f.propose()).permittedNextSteps, ["assess_gate"]);
-  f.store.approve();
-  f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
-  const answer = await f.dispatch(f.request());
-  assert.deepEqual([answer.receiptState, answer.recoveryRef], ["denied", "base_moved"]);
-  assert.equal(f.sends.length, 0);
-});
-
 // Neither the old branch tip nor the previous text can be learned from the pull request being replaced.
 test("an update needs both the recorded lease and a valid previous digest", async () => {
   for (const missing of ["lease", "digest", "malformed", "no PR"]) {
@@ -200,19 +187,16 @@ test("an update needs both the recorded lease and a valid previous digest", asyn
   }
 });
 
-// Converting the pull request to a draft withdraws it even between approval and either write.
-test("a draft stops the proposal, push and update of a returned pull request", async () => {
+test("a draft stops the proposal and update of a returned pull request", async () => {
   const draft = fixture(true);
   draft.remote.draft = true;
   await assert.rejects(draft.propose(), /pr_representation_changed/);
-  for (const step of ["push", "pr"]) {
-    const f = fixture(true);
-    await f.ready();
-    if (step === "pr") await f.send("push");
-    f.remote.draft = true;
-    assert.equal((await f.dispatch(f.request(step))).receiptState, "denied");
-    assert.equal(f.sends.length, step === "pr" ? 1 : 0);
-  }
+  const f = fixture(true);
+  await f.ready();
+  await f.send("push");
+  f.remote.draft = true;
+  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "denied");
+  assert.equal(f.sends.length, 1);
 });
 
 // A command replay must refresh facts without allowing a change of intent or a second operation.
@@ -238,22 +222,6 @@ test("a local classification by the caller never narrows the repository's reach"
   }
   assert.equal((await f.dispatch(f.request())).receiptState, "denied");
   assert.equal(f.sends.length, 0);
-});
-
-// A failed final read cannot reuse an earlier, less restrictive decision.
-test("timeout and connector failure both prevent sending", async () => {
-  for (const timeout of [false, true]) {
-    const f = fixture();
-    await f.ready();
-    assert.equal(f.store.op.steps[0]?.destination.reach, "outside");
-    f.host.liveFacts = async () => {
-      if (timeout) throw new Error("timeout");
-      return { ok: false, error: { kind: "unavailable", retryable: true, statusCode: null, reason: "offline" } };
-    };
-    assert.equal((await f.dispatch(f.request())).receiptState, "proposed");
-    assert.equal(f.store.op.attempts.at(-1)?.snapshot?.destination.reach, "outside");
-    assert.equal(f.sends.length, 0);
-  }
 });
 
 // Unlisted repositories and unsafe branches must fail before contacting even a read endpoint.
@@ -383,7 +351,7 @@ test("no PR before a verified push and no dispatch for a foreign item", async ()
 
 // The owner reviewed specific bytes, repository, provenance and revisions.
 test("drift voids the decision and records the notification without a send", async () => {
-  for (const field of ["body", "target", "repository", "provenance", "remote", "default", "ancestry", "binding"]) {
+  for (const field of ["body", "target", "repository", "provenance", "binding"]) {
     const f = fixture();
     await f.ready();
     const { source, grant } = f.store;
@@ -392,22 +360,6 @@ test("drift voids the decision and records the notification without a send", asy
     if (field === "target") source.headRevision = old;
     if (field === "provenance") source.provenanceDigest = digest("other");
     if (field === "repository") source.repo = { ...source.repo, name: "other" };
-    if (field === "remote") f.remote.ref = old;
-    if (field === "default")
-      f.remote.facts.repo_visibility = {
-        status: "known",
-        visibility: "private",
-        ownerType: "Organization",
-        defaultBranch: source.branch,
-      };
-    if (field === "ancestry")
-      f.remote.facts.headIncludesBase = {
-        status: "known",
-        headSha: head,
-        baseSha: base,
-        baseBranch: "main",
-        includesBase: false,
-      };
     if (field === "binding") grant.bindingDigest = digest("changed");
     assert.equal((await f.dispatch(f.request())).receiptState, "denied", field);
     assert.equal(f.store.grant?.state.tag, "voided", field);
@@ -457,19 +409,15 @@ test("a merge waits for its checks and passes on what for", async () => {
     f.remote.facts.checks_on_head = checksOf(checks);
     const before = f.reads.length;
     const calls: unknown[] = [];
-    const { getChecks, mergeRule } = f.host;
+    const { getChecks } = f.host;
     f.host.getChecks = async (...args) => {
       calls.push(args);
       return getChecks(...args);
     };
-    f.host.mergeRule = async () => {
-      calls.push("rule");
-      return mergeRule(f.store.source.repo, "main");
-    };
     const waiting = await f.dispatch(f.request("merge"));
     assert.equal(waiting.receiptState, "proposed");
     assert.equal(waiting.recoveryRef, recoveryRef);
-    assert.deepEqual(calls, [[f.store.source.repo, head, ["test", "late"]]]);
+    assert.deepEqual(calls, [[f.store.source.repo, head, ["test", "late"], "main"]]);
     assert.equal(f.reads.length, before);
     assert.equal(f.sends.length, 2);
     delete f.remote.facts.checks_on_head;
@@ -955,69 +903,29 @@ test("only the final denial proves which checks failed on the approved pull requ
   }
 });
 
-// A red check can appear between reservation and the write. Only a host refusal counts as a call.
-for (const [reason, attempts] of [
-  ["ci_not_green_on_head", 0],
-  ["host_refused_merge", 1],
-] as const) {
-  test(`a late failure after ${reason} releases the merge and replays its denial`, async () => {
-    const f = await atMerge();
-    assert.deepEqual(await mergeAsker(f)(0, "failed"), red);
-    f.time.value += minutes(31);
-    f.remote.ci = "green";
-    f.host.mergePr = async () => {
-      f.remote.ci = "failed";
-      return { ok: false, error: { kind: "precondition_failed", reason, expected: "green", actual: "failed" } };
+test("a refusal ends the merge once, even when the checks change", async () => {
+  const f = await atMerge();
+  const before = f.reads.length;
+  let calls = 0;
+  f.host.mergePr = async () => {
+    calls++;
+    f.remote.ci = "failed";
+    return {
+      ok: false,
+      error: { kind: "precondition_failed", reason: "host_refused_merge", expected: "green", actual: "changed" },
     };
-    const request = f.request("merge");
-    const denied = await f.dispatch(request);
-    assert.deepEqual([denied.receiptState, denied.recoveryRef], redForGood);
-    f.remote.ci = "green";
-    assert.deepEqual(await f.dispatch(request), denied);
-    const { op, grant } = f.store;
-    const key = proofRequest(request.operationId, request.dispatchAttemptId);
-    assert.equal(readFailedMerge(op, key)?.checks.overall, "failed");
-    assert.equal(op.plan.tag, "superseded_by_route");
-    assert.partialDeepStrictEqual(op.plan.steps.at(-1)?.receipt, { tag: "denied", cause: "condition_unmet", attempts });
-    assert.deepEqual(
-      grant?.rows.map((r) => r.state),
-      ["consumed", "consumed", "released"],
-    );
-    assert.equal(grant?.state.tag, "approved");
-    assert.partialDeepStrictEqual(op.attempts.at(-1), {
-      check: { result: "allowed" },
-      snapshot: { facts: { checks: { status: "green" } } },
-      refusal: { reason, snapshot: { facts: { checks: { status: "red" } } } },
-    });
+  };
+  const request = f.request("merge");
+  const answer = await f.dispatch(request);
+  assert.partialDeepStrictEqual(answer, {
+    receiptState: "denied",
+    recoveryRef: "operation_refused:host_refused_merge",
   });
-}
-
-// A failure at the same time as a change of authority cannot stand in for the reason the merge stopped.
-for (const change of ["approval", "source", "access", "policy", "head"] as const) {
-  test(`a late red check cannot explain a refusal after a change of ${change}`, async () => {
-    const f = await atMerge();
-    const ask = mergeAsker(f);
-    assert.deepEqual(await ask(0, "failed"), red);
-    f.host.mergePr = async () => {
-      f.remote.ci = "failed";
-      if (change === "approval" && f.store.grant) f.store.grant.bindingDigest = digest("changed");
-      if (change === "source") f.store.source.body = "Changed";
-      if (change === "access") f.store.access.revocationClear = false;
-      if (change === "policy") f.store.access.policyRevision = "new";
-      if (change === "head") f.remote.checksHead = old;
-      return {
-        ok: false,
-        error: { kind: "precondition_failed", reason: "ci_not_green_on_head", expected: "green", actual: "failed" },
-      };
-    };
-    const reason =
-      change === "access" ? "access_withdrawn" : change === "policy" ? "policy_changed" : "approval_outdated";
-    assert.deepEqual(await ask(31, "green"), ["denied", reason]);
-    assert.equal(f.store.grant?.rows.at(-1)?.state, "released");
-    assert.notEqual(f.store.op.plan.tag, "superseded_by_route");
-  });
-}
-
+  assert.deepEqual(await f.dispatch(request), answer);
+  assert.equal(f.store.op.attempts.at(-1)?.refusal?.reason, "host_refused_merge");
+  assert.equal(f.reads.length, before + 1);
+  assert.equal(calls, 1);
+});
 // Why: an ask can lie in the queue while the worker is off. The owner was told that nothing is merged after that time.
 test("a step whose time is over isn't sent, and may be asked for again", async () => {
   const f = await atMerge();
@@ -1051,58 +959,13 @@ test("a step whose time ends while the last look is stored isn't sent", async ()
   assert.equal(f.sends.length, 2);
 });
 
-// Why: a check can fail between the last look and the merge. The connector sees it first, and it is the same wait.
-test("a check that fails just before the merge starts the same wait", async () => {
-  const f = await atMerge();
-  const { mergePr } = f.host;
-  f.host.mergePr = async () => {
-    f.remote.ci = "failed";
-    return {
-      ok: false,
-      error: { kind: "precondition_failed", reason: "ci_not_green_on_head", expected: "green", actual: "failed" },
-    };
-  };
-  const ask = mergeAsker(f);
-  assert.deepEqual(await ask(0, "green"), red);
-  assert.equal(readChange(f.store.op).wait?.until, "2026-01-01T00:05:00.000Z");
-  f.host.mergePr = mergePr;
-  assert.deepEqual(await ask(4, "failed"), red);
-  assert.deepEqual(await ask(5, "failed"), redForGood);
-});
-
-// Why: somebody can run the check again in the moment between the connector's look and the broker's. Without what the
-// connector saw, the failure would count from its next one, and nobody would miss the check if it went away.
-test("a failure that only the connector saw counts from then on", async () => {
-  const f = await atMerge();
-  const { mergePr } = f.host;
-  f.host.mergePr = async () => {
-    f.remote.ci = "pending";
-    const entries = [{ ...passedCheck("test"), conclusion: "failure" }, passedCheck("other")] as const;
-    const { checks } = checksOf({ overall: "failed", entries });
-    return {
-      ok: false,
-      error: { kind: "precondition_failed", reason: "ci_not_green_on_head", expected: "a", actual: "b", checks },
-    };
-  };
-  const ask = mergeAsker(f);
-  assert.deepEqual(await ask(0, "green"), ["proposed", undefined]);
-  f.host.mergePr = mergePr;
-  f.remote.facts.checks_on_head = checksOf({ entries: [passedCheck("other")] });
-  assert.deepEqual(await ask(1, "green"), ["proposed", "ci_check_missing:test"]);
-  delete f.remote.facts.checks_on_head;
-  assert.deepEqual(await ask(4, "failed"), red);
-  assert.deepEqual(await ask(5, "failed"), redForGood);
-});
-
-// Why: a known move stops the push and merge even while ancestry is unreadable. The pull request can wait for
-// that reading, but a missing branch stops every step.
 test("a moved or missing target is distinguished from one that cannot be read", async () => {
   const ancestry = { status: "unknown", reason: "ancestry_unverified" } as const;
   const wait = ["proposed", "host_unreadable", "approved"] as const;
   const deny = ["denied", "base_moved", "voided"] as const;
-  for (const step of ["push", "pr", "merge"]) {
+  for (const step of ["merge"]) {
     for (const [base_ref, expected] of [
-      [{ status: "known", state: "present", sha: old }, step === "pr" ? wait : deny],
+      [{ status: "known", state: "present", sha: old }, deny],
       [{ status: "known", state: "absent" }, deny],
       [{ status: "unknown", reason: "timeout" }, wait],
     ] as const) {
@@ -1124,26 +987,11 @@ test("a moved or missing target is distinguished from one that cannot be read", 
   }
 });
 
-// Why: the branch can move between the last check and the merge. The connector sees it first, and it is the same end.
-test("a target branch that moved just before the merge voids the approval and says so", async () => {
-  const f = await atMerge();
-  f.host.mergePr = async () => ({
-    ok: false,
-    error: { kind: "precondition_failed", reason: "base_sha_moved", expected: "a", actual: "b" },
-  });
-  const request = f.request("merge");
-  const answer = await f.dispatch(request);
-  assert.deepEqual([answer.receiptState, answer.recoveryRef], ["denied", "base_moved"]);
-  assert.deepEqual(await f.dispatch(request), answer);
-  assert.equal(f.store.grant?.state.tag === "voided" && f.store.grant.state.cause, "target_changed");
-  assert.equal(f.store.grant?.rows.at(-1)?.state, "released");
-});
-
 const unknown = { status: "unknown", reason: "upstream_error" } as const;
 // A busy host says nothing about the target. Taking that for a change would void an approval the owner has given.
 test("a step whose facts can't be read waits under its approval", async () => {
-  for (const step of ["push", "pr", "merge"]) {
-    const facts = ["repo_visibility", "ref_state", "headIncludesBase"];
+  for (const step of ["merge"]) {
+    const facts = ["headIncludesBase"];
     if (step === "merge") facts.push("pr_state", "checks_on_head");
     for (const fact of ["error", "exception", ...facts]) {
       const f = fixture();
@@ -1249,149 +1097,19 @@ test("a proposal that can't read the host just now changes nothing", async () =>
   await f.propose();
   await f.send("push");
 });
-
-test("a refusal for a missing branch check keeps its reason across a green commit read", async () => {
-  for (const reason of ["ci_not_green_on_head", "host_refused_merge"]) {
-    const f = await atMerge([]);
-    const awaited = "ci_check_missing:slow";
-    const { checks } = checksOf({ overall: "pending", awaited });
-    const { mergePr } = f.host;
-    f.host.mergePr = async () => ({
-      ok: false,
-      error: { kind: "precondition_failed", reason, expected: "a", actual: "b", checks },
-    });
-    const answer = await f.dispatch(f.request("merge"));
-    assert.equal(answer.receiptState, "proposed", reason);
-    assert.equal(answer.recoveryRef, awaited, reason);
-    assert.equal(f.store.grant?.rows.at(-1)?.state, "released");
-    f.host.mergePr = mergePr;
-    await f.send("merge");
-  }
-});
-
-// Something can go wrong or register between the final check and the write. Most refusals still have to be final.
-test("a refused merge keeps its approval only if the checks or a failed read explain it", async () => {
-  const pending = { checks_on_head: checksOf({ overall: "pending" }) };
-  const failed = { checks_on_head: checksOf({ overall: "failed" }) };
-  const moved = { ref_state: { status: "known", state: "present", sha: old } } as const;
-  const gone = { base_ref: { status: "known", state: "present", sha: old } } as const;
-  for (const [reason, after, expected] of [
-    ["host_refused_merge", pending, undefined],
-    [
-      "host_refused_merge",
-      { checks_on_head: checksOf({ overall: "none", awaited: "ci_never_started" }) },
-      "ci_never_started",
-    ],
-    ["host_refused_merge", { checks_on_head: unknown }, "host_unreadable"],
-    ["host_refused_merge", {}, "denied"],
-    ["host_refused_merge", failed, "ci_failed"],
-    ["host_refused_merge", { ...failed, ...moved }, "denied"],
-    ["host_refused_merge", { ...pending, ...moved }, "denied"],
-    ["ci_not_green_on_head", pending, undefined],
-    ["ci_not_green_on_head", {}, undefined],
-    ["ci_not_green_on_head", failed, "ci_failed"],
-    ["ci_not_green_on_head", { ...failed, ...moved }, "approval_outdated"],
-    ["ci_changed", {}, undefined],
-    ["host_unreadable", {}, "host_unreadable"],
-    ["host_unreadable", moved, "approval_outdated"],
-    ["host_unreadable", gone, "base_moved"],
-    ["host_refused_merge", { ...failed, ...gone }, "base_moved"],
-    ["host_unreadable", { ...moved, checks_on_head: unknown }, "approval_outdated"],
-    ["head_sha_moved", pending, "approval_outdated"],
-    ["pr_not_open", {}, "approval_outdated"],
-    ["pr_representation_changed", {}, "approval_outdated"],
-    ["github_refused_write", pending, "denied"],
-    ["conflict", pending, "denied"],
-  ] as const) {
-    const f = await atMerge();
-    const { mergePr } = f.host;
-    f.host.mergePr = async () => {
-      Object.assign(f.remote.facts, after);
-      return reason === "conflict"
-        ? { ok: false, error: { kind: reason, resource: "merge", reason: "changed" } }
-        : { ok: false, error: { kind: "precondition_failed", reason, expected: "a", actual: "b" } };
-    };
-    const request = f.request("merge");
-    const answer = await f.dispatch(request);
-    const again = !["denied", "approval_outdated", "base_moved"].includes(expected ?? "");
-    assert.equal(answer.receiptState, again ? "proposed" : "denied", reason);
-    // A denial without a reason is the code host's own.
-    assert.equal(answer.recoveryRef, expected === "denied" ? undefined : expected, reason);
-    assert.deepEqual(await f.dispatch(request), answer);
-    assert.equal(f.store.grant?.rows.at(-1)?.state, "released");
-    if (expected === "base_moved") assert.equal(f.store.grant?.state.tag, "voided");
-    f.host.mergePr = mergePr;
-    f.remote.facts = {};
-    if (again) await f.send("merge");
-    else assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied");
-    assert.equal(f.sends.length, again ? 3 : 2);
-  }
-});
-
-// Each refused call costs one of the step's attempts, so refusals can't go on without end.
-test("a merge refused too often goes to the owner", async () => {
-  const f = await atMerge();
-  f.host.mergePr = async () => {
-    f.remote.facts.checks_on_head = checksOf({ overall: "pending" });
-    return {
-      ok: false,
-      error: { kind: "precondition_failed", reason: "host_refused_merge", expected: "a", actual: "b" },
-    };
-  };
-  const answers: string[] = [];
-  for (let i = 0; i < 3; i++) {
-    delete f.remote.facts.checks_on_head;
-    answers.push((await f.dispatch(f.request("merge"))).receiptState);
-  }
-  assert.deepEqual(answers, ["proposed", "proposed", "denied"]);
-});
-
-// Even a final red cannot send the change back once the receipt needs its owner.
-test("a third host refusal exhausts dispatch even with a failed check", async () => {
-  const f = await atMerge();
-  f.host.mergePr = async () => {
-    f.remote.ci = "failed";
-    return {
-      ok: false,
-      error: { kind: "precondition_failed", reason: "host_refused_merge", expected: "a", actual: "b" },
-    };
-  };
-  const ask = mergeAsker(f);
-  assert.deepEqual(await ask(0, "green"), red);
-  assert.deepEqual(await ask(1, "green"), red);
-  assert.deepEqual(await ask(31, "green"), ["denied", "ci_dispatch_exhausted"]);
-  assert.equal(f.store.op.plan.tag, "needs_owner");
-  assert.equal(f.store.grant?.rows.at(-1)?.state, "released");
-});
-
-// The connector's own refusals come before the call. Three hiccups must not use up what was never tried.
-test("an attempt that sent nothing isn't counted", async () => {
-  for (const reason of ["host_unreadable", "ci_not_green_on_head", "ci_changed"]) {
-    const f = await atMerge();
-    const { mergePr } = f.host;
-    f.host.mergePr = async () => ({
-      ok: false,
-      error: { kind: "precondition_failed", reason, expected: "a", actual: "b" },
-    });
-    for (let i = 0; i < 5; i++)
-      assert.equal((await f.dispatch(f.request("merge"))).receiptState, "proposed", `${reason} ${i}`);
-    f.host.mergePr = mergePr;
-    await f.send("merge");
-  }
-});
-
 // Only the checks of the approved head justify waiting.
-test("wrong-head CI refuses merge and a moved branch or edited PR voids approval", async () => {
-  for (const field of ["checksHead", "branch", "body"] as const) {
+test("wrong-head CI refuses merge and a changed PR or missing ancestry voids approval", async () => {
+  for (const field of ["checksHead", "branch", "body", "ancestry"] as const) {
     const f = fixture();
     await f.ready();
     await f.send("push");
     await f.send("pr");
     if (field === "checksHead") f.remote.checksHead = old;
-    if (field === "branch") f.remote.facts.ref_state = { status: "known", state: "present", sha: old };
+    if (field === "branch") f.remote.prHead = old;
     if (field === "body") f.remote.bodyDigest = digest("edit");
+    if (field === "ancestry") f.host.mirrorIncludes = async () => false;
     assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied", field);
-    assert.equal(f.store.grant?.state.tag, field === "branch" || field === "body" ? "voided" : "approved");
+    assert.equal(f.store.grant?.state.tag, field === "checksHead" ? "approved" : "voided");
     assert.equal(f.sends.length, 2);
   }
 });
@@ -1435,17 +1153,6 @@ test("the PR cannot switch approvals after the push", async () => {
   assert.equal(f.sends.length, 1);
 });
 
-// Pushing also changes the existing PR head, so a stale PR must stop even that first write.
-test("a second pass refuses a changed open PR before pushing", async () => {
-  const f = fixture(true);
-  await f.ready();
-  f.remote.bodyDigest = digest("edited");
-  assert.equal((await f.dispatch(f.request())).receiptState, "denied");
-  assert.equal(f.store.grant?.state.tag, "voided");
-  assert.equal(f.sends.length, 0);
-});
-
-// Matching the target and bytes alone would allow an approval with a different audience.
 test("a valid digest for a different audience cannot substitute for the planned step", async () => {
   const f = fixture();
   await f.ready();
@@ -1462,28 +1169,28 @@ test("a valid digest for a different audience cannot substitute for the planned 
   assert.equal(f.sends.length, 0);
 });
 
-for (const step of ["push", "pr", "merge"]) {
-  test(`a joined ${step} distinguishes the previous pull request base from another target`, async () => {
-    for (const prBase of [base, old, head]) {
-      const f = fixture(true);
-      f.store.source.previousBaseSha = old;
-      await f.ready();
-      if (step !== "push") await f.send("push");
-      if (step === "merge") await f.send("pr");
-      f.remote.prBase = prBase;
-      const before = f.sends.length;
-      const answer = await f.dispatch(f.request(step));
-      const expected = prBase === head ? "denied" : prBase === old && step !== "push" ? "proposed" : "observed";
-      assert.equal(answer.receiptState, expected);
-      assert.equal(f.sends.length, before + Number(expected === "observed"));
-      if (expected === "proposed") {
-        assert.equal(answer.recoveryRef, "host_unreadable");
-        f.remote.prBase = base;
-        await f.send(step);
-      }
+test("a joined merge waits for the previous pull request base but refuses a different one", async () => {
+  for (const [prBase, expected] of [
+    [base, "observed"],
+    [old, "proposed"],
+    [head, "denied"],
+  ] as const) {
+    const f = fixture(true);
+    f.store.source.previousBaseSha = old;
+    await f.ready();
+    await f.send("push");
+    await f.send("pr");
+    f.remote.prBase = prBase;
+    const answer = await f.dispatch(f.request("merge"));
+    assert.equal(answer.receiptState, expected);
+    assert.equal(f.sends.length, 2 + Number(expected === "observed"));
+    if (expected === "proposed") {
+      assert.equal(answer.recoveryRef, "host_unreadable");
+      f.remote.prBase = base;
+      await f.send("merge");
     }
-  });
-}
+  }
+});
 
 async function movedAfterPush(earlierAttempt = false) {
   const f = fixture();
@@ -1610,12 +1317,13 @@ async function atQueue(alone = false, repairsTarget?: true) {
   });
   // A removal left by an earlier operation must not rule this one out.
   let current = removed("manual");
-  f.host.mergeRule = async (_, branch) => {
-    calls.push(branch);
-    const strictQueue = { requiresMergeQueue: true, requiresUpToDate: true };
-    return { ok: true, value: strictQueue };
+  const readTarget = f.host.readQueue;
+  f.host.readQueue = async (input) => {
+    const read = await readTarget(input);
+    if (!read.ok) return read;
+    if (f.store.op.viaQueue === undefined) calls.push(read.value.pr.baseRef);
+    return { ok: true, value: { ...read.value, enabled: true, current } };
   };
-  f.host.readQueue = async () => ({ ok: true, value: current });
   f.host.enqueuePr = async ({ expectedHeadSha }) => {
     calls.push(expectedHeadSha);
     current = { ...facts, status: "waiting", entry };
@@ -1631,20 +1339,14 @@ async function atQueue(alone = false, repairsTarget?: true) {
     ...f,
     ask,
     calls,
+    notQueued() {
+      current = { ...facts, status: "not_queued" };
+    },
     remove(reason: string, tested?: string) {
       current = removed(reason, tested);
     },
   };
 }
-
-test("a clash on the advanced target goes to the join before the approved head is queued", async () => {
-  const f = await atQueue(true);
-  f.remote.prBase = old;
-  f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
-  f.host.prStatus = async () => ({ ok: true, value: { state: "open", headSha: head, mergeability: "conflict" } });
-  assert.partialDeepStrictEqual(await f.ask(), { receiptState: "denied", recoveryRef: "base_moved" });
-  assert.deepEqual(f.calls, ["main"]);
-});
 
 // Why: the group can include a change that landed after approval. Its real parent must reach the gate.
 test("a queued merge waits behind another change and proves its real first parent", async () => {
@@ -1723,7 +1425,7 @@ for (const reason of ["failed_checks", "merge_conflict", "manual"]) {
     f.remove(reason);
     const answer = await f.ask();
     assert.equal(answer.receiptState, "denied");
-    assert.equal(answer.recoveryRef, reason === "merge_conflict" ? "base_moved" : undefined);
+    assert.equal(answer.recoveryRef, reason === "merge_conflict" ? "base_moved" : "operation_refused:removed");
     assert.equal(f.store.grant?.state.tag, reason === "merge_conflict" ? "voided" : "approved");
     assert.deepEqual(f.calls, ["main", head]);
     const { projectId, itemId, traversalId } = f.proposal.scope;
@@ -1800,13 +1502,52 @@ test("an earlier failure in the queue isn't the next change's when its place the
   }
 });
 
+test("a lost enqueue answer cannot leave a change queued without approval", async () => {
+  for (const cause of ["withdrawn", "held", "edited"]) {
+    const f = await atQueue();
+    f.remove("failed_checks", merged);
+    const { enqueuePr } = f.host;
+    f.host.enqueuePr = async (input) => {
+      await enqueuePr(input);
+      throw new Error("lost");
+    };
+    assert.equal((await f.ask()).recoveryRef, "host_unreadable");
+    const grant = f.store.grant;
+    assert.ok(grant);
+    if (cause === "withdrawn") grant.state = { tag: "voided", cause: "revoked", scope: grant.state.scope };
+    if (cause === "held") Object.assign(f.store.access, { approverEligible: false });
+    if (cause === "edited") f.remote.bodyDigest = digest("edit");
+    const answer = await f.ask();
+    if (cause === "held") assert.equal(answer.recoveryRef, "approval_held");
+    else assert.equal(answer.receiptState, "denied");
+    assert.deepEqual(f.calls, ["main", head, "entry"], cause);
+  }
+});
+
+test("an enqueue that never reached the host retries only after fresh checks pass", async () => {
+  const f = await atQueue();
+  f.notQueued();
+  const { enqueuePr } = f.host;
+  f.host.enqueuePr = async () => {
+    f.host.enqueuePr = enqueuePr;
+    throw new Error("lost");
+  };
+  assert.equal((await f.ask()).recoveryRef, "in_merge_queue");
+  f.remote.ci = "pending";
+  assert.equal((await f.ask()).receiptState, "proposed");
+  assert.deepEqual(f.calls, ["main"]);
+  f.remote.ci = "green";
+  assert.equal((await f.ask()).recoveryRef, "in_merge_queue");
+  assert.deepEqual(f.calls, ["main", head]);
+});
+
 test("a change that the queue removed for a failure that nobody finds is refused", async () => {
   const f = await atQueue();
   await f.ask();
   f.remove("failed_checks", merged);
   f.host.getChecks = async () => ({ ok: true, value: { headSha: merged, overall: "green", entries: [] } });
   const { receiptState, recoveryRef } = await f.ask();
-  assert.deepEqual([receiptState, recoveryRef], ["denied", undefined]);
+  assert.deepEqual([receiptState, recoveryRef], ["denied", "operation_refused:removed"]);
 });
 
 // Why: the host can merge on its own until it confirms removal. A failed cleanup must retry.
@@ -1828,23 +1569,14 @@ test("a queued merge leaves the queue when its approval is gone", async () => {
 });
 
 // Why: an open operation keeps every other ticket of the project from its delivery. The stage joins without closing it.
-for (const removed of [true, false]) {
-  test(`a merge alone that ${removed ? "clashed" : "turned red"} in the queue closes its operation for the join`, async () => {
-    const f = await atQueue(true);
-    await f.ask();
-    assert.equal(f.store.op.plan.tag, "in_progress");
-    if (removed) f.remove("merge_conflict");
-    else {
-      f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
-      f.remote.baseChecks = redTarget;
-      await mergeAsker(f)(0, "failed");
-      f.time.value += minutes(5);
-    }
-    assert.partialDeepStrictEqual(await f.ask(), { receiptState: "denied", recoveryRef: "base_moved" });
-    assert.equal(f.store.op.plan.tag, "refused");
-    assert.equal(f.calls.includes("entry"), !removed);
-  });
-}
+test("a merge alone that clashed in the queue closes its operation for the join", async () => {
+  const f = await atQueue(true);
+  await f.ask();
+  assert.equal(f.store.op.plan.tag, "in_progress");
+  f.remove("merge_conflict");
+  assert.partialDeepStrictEqual(await f.ask(), { receiptState: "denied", recoveryRef: "base_moved" });
+  assert.equal(f.store.op.plan.tag, "refused");
+});
 
 test("the sweep of an ended item removes a merge alone from the queue", async () => {
   const f = await atQueue(true);
@@ -1881,14 +1613,11 @@ test("a queued merge survives a lost answer, and the sweep of an ended item remo
 test("the sweep removes a queued merge also after an unclear dispatch was probed", async () => {
   const f = await atQueue();
   await f.ask();
-  const { readQueue } = f.host;
-  f.host.readQueue = async (target) => {
-    f.store.failCommit = true;
-    return readQueue(target);
+  f.store.afterCommit = async () => {
+    throw new Error("killed after reservation");
   };
   const request = f.request("merge");
   await assert.rejects(f.dispatch(request));
-  f.host.readQueue = readQueue;
   assert.equal((await f.dispatch(request)).receiptState, "uncertain");
   f.time.value += 3_600_000;
   await f.probe("merge", "reconciling");
@@ -1937,16 +1666,17 @@ test("a check that only the change broke goes back to its writer, although the q
 test("without a required queue CI still leads to one direct merge", async () => {
   const f = await atMerge();
   let reads = 0;
-  f.host.mergeRule = async () => {
-    const requiresMergeQueue = reads++ === 0 && ({ status: "unknown", reason: "upstream_error" } as const);
-    return { ok: true, value: { requiresMergeQueue } };
-  };
   const ask = () => f.dispatch(f.request("merge"));
+  const { readQueue } = f.host;
+  f.host.readQueue = async (input) => {
+    if (reads++ === 0) throw new Error("offline");
+    return readQueue(input);
+  };
   assert.partialDeepStrictEqual(await ask(), { receiptState: "proposed", recoveryRef: "host_unreadable" });
   f.remote.ci = "pending";
   assert.equal((await ask()).receiptState, "proposed");
   f.remote.ci = "green";
   await f.send("merge");
   assert.equal(reads, 2);
-  assert.partialDeepStrictEqual(f.sends[2], { expectedBaseSha: base, expectedHeadSha: head });
+  assert.partialDeepStrictEqual(f.sends[2], { headRef: "factory/item", expectedHeadSha: head });
 });

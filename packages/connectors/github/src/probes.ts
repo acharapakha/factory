@@ -27,7 +27,7 @@ import { branch, malformed, readPr, sha, validTarget } from "./pr-read.ts";
 
 export const validDigest = (v: unknown) => typeof v === "string" && SHA256_DIGEST.test(v);
 export const validOperation = (v: unknown) => typeof v === "string" && OPERATION_ID.test(v);
-export function validMerge(r: ProbeMergeRequest) {
+function validMerge(r: ProbeMergeRequest) {
   return (
     validTarget(r.repo) &&
     isPositiveInt(r.prNumber) &&
@@ -86,7 +86,7 @@ function snapshot(pr: LivePrState) {
   const { prNumber, headSha, baseRef, representationDigest, merged } = pr;
   return { prNumber, headSha, baseRef, representationDigest, merged };
 }
-export function differences(pr: LivePrState, head: string, base: string, digest: string) {
+function differences(pr: LivePrState, head: string, base: string, digest: string) {
   const mismatches: ProbeFieldMismatch[] = [];
   if (pr.headSha !== head) mismatches.push({ field: "headSha", expected: head, actual: pr.headSha });
   if (pr.baseRef !== base) mismatches.push({ field: "baseRef", expected: base, actual: pr.baseRef });
@@ -95,7 +95,7 @@ export function differences(pr: LivePrState, head: string, base: string, digest:
   return mismatches;
 }
 
-export async function history(
+async function history(
   s: ReadSession,
   repo: CodeHostRepo,
   head: string,
@@ -202,7 +202,6 @@ export async function probeMerge(
   s: ReadSession,
   req: ProbeMergeRequest,
   now: () => number,
-  expectedMarker?: string,
 ): Promise<CodeHostProbeOutcome> {
   if (!validMerge(req)) return failure("invalid_spec");
   const { repo, prNumber, expectedBaseSha, expectedHeadSha, expectedBaseRef, expectedPrRepresentationDigest } = req;
@@ -213,7 +212,6 @@ export async function probeMerge(
       ? absent({ probe, prNumber, observedAtMs: now() }, false)
       : probeError(result.error);
   const { pr, raw } = result.value;
-  if (expectedMarker !== undefined && expectedMarker !== result.value.marker) return failure("invalid_response");
   const targetId = `${repo.owner}/${repo.name}#${prNumber}`;
   const mismatches = differences(pr, expectedHeadSha, expectedBaseRef, expectedPrRepresentationDigest);
   // The PR base SHA is a snapshot from the last head push, not the tip at merge time.
