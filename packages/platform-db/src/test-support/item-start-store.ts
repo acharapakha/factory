@@ -221,6 +221,7 @@ export class ItemStartStore {
     this.#on(items.factTimes, () => []);
     this.#on(items.usedTraversal, () => []);
     this.#on(items.pendingShipment, () => []);
+    this.#on(items.roundShipment, () => []);
     this.#on(items.activeTurns, () => []);
     this.#on(
       items.saveItem,

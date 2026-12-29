@@ -85,6 +85,8 @@ export function reads(tx: Tx, projectId: string) {
   const stageResult = async (itemId: string) => (await tx.query(researchResult, known(itemId), null))[0] ?? null;
   return Object.freeze({
     item: async (itemId: string) => (await tx.query(items.item, known(itemId)))[0] ?? null,
+    roundShipment: async (itemId: string, traversalId: string) =>
+      (await tx.query(items.roundShipment, known(itemId), known(traversalId)))[0] ?? null,
     canClosePublication: async (operationId: string) =>
       (await tx.query(items.endedPublications, known(operationId))).length > 0,
     publicationUpdates: (itemId: string) => tx.query(publicationUpdates, known(itemId)),

@@ -21,12 +21,11 @@ export function returnReason(
   // A review also starts again when its commit was joined with the target branch. That leaves no return and no finding.
   if (reviewing) return { finding: undefined, pushed: false, failedCheck: false };
   const { artifacts, run } = evidence;
-  const findings = artifacts.filter(
-    (a) => a.mediaKind === "stage_finding" && (!round || a.observedAt >= round.startedAt),
-  );
+  const findings = artifacts.filter((a) => a.mediaKind === "stage_finding");
   // A recorded finding and its return explain just one pass. Only a failed check or a publication proves a push.
   const recorded = returns.map(({ automatic, review }) => (automatic ?? review)?.artifactId);
-  const ordinary = findings.filter((a) => a.sourceObjectId === run.assignmentId && !recorded.includes(a.id));
+  const candidates = findings.filter((a) => a.sourceObjectId === run.assignmentId && !recorded.includes(a.id));
+  const ordinary = round ? [] : candidates;
   const pushed = published || returns.some(({ kind }) => kind === "automatic_return");
   const inRound = returns.slice(round?.priorReturns ?? 0);
   if (round && earlierPasses === 0 && inRound.length === 0) return { finding: undefined, pushed, failedCheck: false };
@@ -46,8 +45,8 @@ export function returnReason(
   if (!record) return null;
   const { itemId, assignmentId, number, artifactId, digest } = record;
   if (itemId !== run.itemId || number !== last.number) return null;
-  const finding = findings.find((a) => a.id === artifactId && a.digest === digest);
-  if (!finding || finding.sourceObjectId !== assignmentId) return null;
+  const finding = findings.find((a) => a.id === artifactId && a.digest === digest && a.sourceObjectId === assignmentId);
+  if (!finding) return null;
   if (assignmentId !== run.assignmentId)
     return { finding: extra > 0 ? ordinary.at(-1) : undefined, pushed: published, failedCheck: false };
   // The ship stage asks for an approval when it never learned of a review return. No pass followed that one.
@@ -60,8 +59,8 @@ export function returnReason(
   )
     return null;
   // Storage lists findings oldest first. A later finding matters only once another pass has started.
-  const before = ordinary.filter((a) => a.observedAt <= finding.observedAt);
-  if (extra > before.length) return { finding: ordinary.at(-1), pushed, failedCheck: false };
+  if (!round && extra > ordinary.filter((a) => a.observedAt <= finding.observedAt).length)
+    return { finding: ordinary.at(-1), pushed, failedCheck: false };
   return { finding, pushed, failedCheck, reviewReturn: !failedCheck };
 }
 
@@ -116,12 +115,18 @@ export function objectiveContent(
   ticket: string,
   finding: string | undefined,
   notes: readonly Citation[],
-  { pushed, failedCheck, reviewReturn }: { pushed: boolean; failedCheck: boolean; reviewReturn?: boolean },
+  {
+    pushed,
+    failedCheck,
+    reviewReturn,
+    carryOmitted,
+  }: { pushed: boolean; failedCheck: boolean; reviewReturn?: boolean; carryOmitted?: boolean },
   remarks: readonly (string | { question: string; selected: string })[],
   messages: TurnContent["messages"],
   delegation?: DelegationObjective,
 ) {
   const parts = [ticket];
+  if (carryOmitted) parts.push("Start from the refreshed base. The earlier change and its objection were left out.");
   if (pushed) parts.push("Make a new commit on top of HEAD. Never amend a pushed commit.");
   if (finding !== undefined) {
     const notice = failedCheck

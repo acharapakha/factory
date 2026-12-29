@@ -322,6 +322,7 @@ async function checkStep(
   const op = operation(tx, input);
   const previous = op.observations.findLast((o) => o.stepId === stepId);
   const state = receipt(op, stepId);
+  if (input.from === "round") return checkRound(deps, tx, op, stepId, previous);
   if (state.tag === "verified" || state.tag === "needs_owner") return { result: required(previous, "no_probe").result };
   // The step was released, but the reply that said so got lost.
   if (state.tag === "proposed" && previous && judgedProbe(previous.result) === "probe_absent_authoritative")
@@ -333,6 +334,51 @@ async function checkStep(
   const current = beginProbe(op, stepId);
   if (current.tag !== "observed" && current.tag !== "reconciling") throw new Refusal("step_not_dispatched");
   return recordProbe(deps, tx, op, await readProbe(deps, op, stepId, current), input.from === "observed");
+}
+
+/** A round has no further write to retry while the last one is unproved. */
+async function checkRound(
+  deps: Probes,
+  tx: BrokerTransaction,
+  op: BrokerOperation,
+  stepId: string,
+  previous: Observation | undefined,
+): ReturnType<typeof checkStep> {
+  const saved = receipt(op, stepId);
+  if (saved.tag === "needs_owner" && saved.invocation !== "released" && saved.lastDispatchAt !== undefined)
+    move(op, stepId, { type: "round_reconcile" });
+  else if (saved.tag === "needs_owner" && saved.invocation === "released" && saved.applied === "not_applied") {
+    const attempt = op.attempts.findLast(({ request }) => request.stepId === stepId);
+    if (attempt)
+      move(op, stepId, {
+        type: "round_absence_proved",
+        evidenceRef: previous?.ref ?? attempt.request.dispatchAttemptId,
+      });
+  }
+  const current = beginProbe(op, stepId);
+  if (current.tag === "observed" || current.tag === "reconciling") {
+    if (previous && judgedProbe(previous.result) === "probe_present_matching") {
+      await verify(tx, op, previous);
+      return { result: previous.result };
+    }
+    if (op.viaQueue && step(op, stepId).action === "merge") {
+      const prNumber = required(op.verifiedPrNumber, "missing_pr_proof");
+      const queue = await deps.host.readQueue({ repo: op.source.repo, prNumber }).catch(() => null);
+      if (!queue?.ok || queue.value.current.status === "waiting")
+        return { result: { code: "queue_unsettled", retryable: true } };
+    }
+    const proof = await readProbe(deps, op, stepId, current);
+    if (proof.type === "probe_present_matching") return recordProbe(deps, tx, op, proof, true);
+    if (proof.type === "probe_absent_authoritative") {
+      await settle(tx, op, stepId, false);
+      move(op, stepId, { type: "round_absence_proved", evidenceRef: proof.observation.ref });
+    }
+    // An inconclusive read leaves the reservation and receipt in place for the workflow's next round probe.
+    return { result: proof.observation.result };
+  }
+  const status = await recover(deps, tx, "round");
+  const found = op.observations.findLast((observation) => observation.stepId === stepId);
+  return { result: found?.result ?? { code: status, retryable: status !== "settled" } };
 }
 
 function beginProbe(op: BrokerOperation, stepId: string) {
@@ -723,19 +769,45 @@ async function closeEndedPull(
   );
 }
 
-export async function recover(deps: Probes, tx: BrokerTransaction): Promise<"pending" | "needs_owner" | "settled"> {
+export async function recover(
+  deps: Probes,
+  tx: BrokerTransaction,
+  from: "ended" | "round" = "ended",
+): Promise<"pending" | "needs_owner" | "settled"> {
   const op = required(tx.operation, "unknown_operation");
-  const owner = tx.verifiedOwner;
+  const owner = from === "ended" ? tx.verifiedOwner : undefined;
   const decisionRef = randomUUID();
   const merge = op.steps.find((s) => s.action === "merge");
-  // The item has ended, and the host would still merge a change that waits in its queue. The next sweep looks again.
+  // An ended item takes its entry out. A live round waits for the entry's result.
   if (op.viaQueue && op.verifiedPrNumber && merge && receipt(op, merge.facts.stepId).tag !== "verified") {
     const target = { repo: op.source.repo, prNumber: op.verifiedPrNumber };
     const queue = await deps.host.readQueue(target).catch(() => null);
     if (!queue?.ok) return !queue || unreadForNow(queue, []) ? "pending" : "needs_owner";
     if (queue.value.current.status === "waiting") {
-      await deps.host.dequeuePr({ ...target, entryId: queue.value.current.entry.id }).catch(() => null);
+      if (from === "ended")
+        await deps.host.dequeuePr({ ...target, entryId: queue.value.current.entry.id }).catch(() => null);
       return "pending";
+    }
+    const stepId = merge.facts.stepId;
+    const current = receipt(op, stepId);
+    if (from === "round" && current.tag === "proposed") {
+      if (
+        queue.value.current.status === "merged" &&
+        op.attempts.some(({ request, check }) => request.stepId === stepId && check?.result === "allowed")
+      ) {
+        const proof = await readProbe(deps, op, stepId, current);
+        const evidence = proof.observation.observation?.evidence;
+        if (
+          proof.type === "probe_present_matching" &&
+          evidence?.probe === "pr_merged_at_sha" &&
+          evidence.mergeCommitSha === queue.value.current.mergeCommitSha
+        ) {
+          move(op, stepId, { type: "queued_merge_verified" });
+          return "settled";
+        }
+        return "pending";
+      }
+      if (op.queued && queue.value.current.status !== "removed") return "pending";
     }
   }
   // Recheck released writes for late arrivals. Later edits cannot undo a verified step.

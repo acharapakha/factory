@@ -122,6 +122,37 @@ describe("recovery", () => {
     await f.send("pr");
   });
 
+  it("a round can still prove a sent merge after its ordinary probe budget was spent", async () => {
+    const f = fixture();
+    await f.ready();
+    await f.send("push");
+    await f.send("pr");
+    const send = f.host.mergePr;
+    f.host.mergePr = async (input) => {
+      const merged = await send(input);
+      f.store.failCommit = true;
+      return merged;
+    };
+    const { operationId, stepId, scope, ...rest } = f.request("merge");
+    await expect(f.dispatch({ operationId, stepId, scope, ...rest })).rejects.toThrow(/commit_failed/);
+    const probe = f.host.probeMerge;
+    f.host.probeMerge = async () => ({
+      ok: false,
+      failure: { code: "timeout", retryable: true, reason: "offline" },
+    });
+    f.time.value += 3 * 60 * MINUTE;
+    await f.probe("merge", "reconciling");
+    expect([receiptOf(f, stepId), uses(f)]).toStrictEqual(["needs_owner", "reserved"]);
+
+    const recover = () => f.api["effect.probe.v1"]({ operationId, stepId, scope, from: "round" });
+    await expect(recover()).resolves.toMatchObject({ code: "timeout" });
+    await expect(recover()).resolves.toMatchObject({ code: "timeout" });
+    expect([receiptOf(f, stepId), uses(f)]).toStrictEqual(["reconciling", "reserved"]);
+    f.host.probeMerge = probe;
+    await expect(recover()).resolves.toMatchObject({ variant: "present_matching" });
+    expect([f.store.op.plan.tag, uses(f), f.sends.length]).toStrictEqual(["complete", "consumed", 3]);
+  });
+
   // A lost open response must recover the PR number by operation marker, without another creation.
   it("ambiguous PR creation can recover the exact merge target", async () => {
     const f = fixture();

@@ -235,31 +235,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
             ? "alone"
             : "writer",
       snapshot,
-      workspace: (scope) =>
-        readTogether(context, async (read) => {
-          const { repository, baseRevision } = (await read.intake(scope.itemId)) ?? {};
-          if (!repository || !baseRevision) return undefined;
-          const item = await read.item(scope.itemId);
-
-          const round = item?.route.findLast((step) => step.round)?.round;
-          const fresh = !scope.delegation && round?.traversalId === scope.traversalId;
-          const start = fresh
-            ? undefined
-            : scope.delegation
-              ? await read.runStart(scope.delegation.parentRunId)
-              : await resolver.earlier(scope, read);
-          const continueFrom = await read.continuation(scope.runId);
-          const head = fresh && round.headRevision;
-          const earlier = head && !continueFrom ? await resolver.carry(scope.itemId, head, read) : undefined;
-          if (head && !continueFrom && !earlier) throw new Error("The earlier change is unavailable");
-          return {
-            repository,
-            baseRevision: round?.baseRevision ?? baseRevision,
-            ...(start && { start }),
-            ...(continueFrom && { continueFrom }),
-            ...(earlier && { earlier }),
-          };
-        }),
+      workspace: (scope) => readTogether(context, (read) => resolver.workspace(scope, read)),
       reviewed: (itemId, traversalId) => readTogether(context, (read) => resolver.reviewed(itemId, traversalId, read)),
       ...(ownRoot && {
         ownText: async (scope) => {

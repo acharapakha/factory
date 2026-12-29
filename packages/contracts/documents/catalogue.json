@@ -425,7 +425,7 @@
       "family": "effects",
       "name": "StepProbeRequest",
       "major": 1,
-      "digest": "sha256:79a405f43692abf99c87433ed7e78865b418efd319432dbba1f5d46b9e09dabd"
+      "digest": "sha256:df349964cd1ae60c3c03d348846709643ee3520f18c0f44a1dc14e780ac58070"
     },
     "urn:factory:effects:StepReconciliation:1": {
       "family": "effects",
@@ -1397,7 +1397,7 @@
       "family": "pipeline",
       "name": "RoundState",
       "major": 1,
-      "digest": "sha256:7565793beb937d18a0562282323204262d3552b2910e28e34f86068bfb0a4cfc"
+      "digest": "sha256:dde565a235dda266c6d062d3082fe9b11cbd7868b0ded4d85e8134a73a12eaf0"
     },
     "urn:factory:pipeline:RunWaitSignal:1": {
       "family": "pipeline",
@@ -3653,7 +3653,7 @@
       "callers": ["pipeline.WorkItemWorkflow", "promotion.PromotionWorkflow", "recovery.ReconcileWorkflow"],
       "receivers": [],
       "input": "urn:factory:effects:StepProbeRequest:1",
-      "inputDigest": "sha256:79a405f43692abf99c87433ed7e78865b418efd319432dbba1f5d46b9e09dabd",
+      "inputDigest": "sha256:df349964cd1ae60c3c03d348846709643ee3520f18c0f44a1dc14e780ac58070",
       "output": ["urn:factory:effects:ProbeResult:1", "urn:factory:effects:ProbeFailure:1"],
       "outputDigests": {
         "urn:factory:effects:ProbeResult:1": "sha256:a6007c95714622db9c80dc8408843e4aa223e5f5005d14bd01e8cb58f1736102",
@@ -4761,7 +4761,7 @@
       "inputDigest": "sha256:cca7329f140a260f87bf263931aaa4608c3998721ac0b7a3a81c58a00a6b7249",
       "output": ["urn:factory:pipeline:RoundState:1"],
       "outputDigests": {
-        "urn:factory:pipeline:RoundState:1": "sha256:7565793beb937d18a0562282323204262d3552b2910e28e34f86068bfb0a4cfc"
+        "urn:factory:pipeline:RoundState:1": "sha256:dde565a235dda266c6d062d3082fe9b11cbd7868b0ded4d85e8134a73a12eaf0"
       },
       "identity": "none",
       "authority": "workflowControl",

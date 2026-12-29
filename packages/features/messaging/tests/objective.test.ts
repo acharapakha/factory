@@ -78,7 +78,7 @@ const quote = JSON.stringify({ finding: text });
 
 describe("objective", () => {
   it("uses only this round's passes and findings to explain a return", () => {
-    const round = { sequence: 2, startedAt: "2026-01-01T04:00:00.000Z", priorReturns: 1 };
+    const round = { priorReturns: 1 };
     const first = { evidence, returns: [reviewed(1)], earlierPasses: 0, published: false, reviewing: false, round };
     expect(returnReason(first, [])?.finding).toBeUndefined();
     expect(returnReason(first, [])).not.toBeNull();
@@ -87,13 +87,61 @@ describe("objective", () => {
     const current = artifact("current", 5);
     const currentEvidence = { run, artifacts: [...evidence.artifacts, current] };
     expect(returnReason({ ...first, evidence: currentEvidence }, [])?.finding).toBeUndefined();
-    expect(returnReason({ ...repeated, evidence: currentEvidence }, [])?.finding).toBe(current);
+    expect(returnReason({ ...repeated, evidence: currentEvidence }, [])).toBeNull();
     const returned = {
       ...repeated,
       evidence: currentEvidence,
       returns: [reviewed(1), { ...reviewed(2), review: record(current, 2) }],
     };
     expect(returnReason(returned, [])?.finding).toBe(current);
+  });
+
+  it("matches an exact recorded finding even when the worker observed it before the database opened the round", () => {
+    const round = {
+      sequence: 2,
+      startedAt: "2026-01-01T04:00:00.000Z",
+      priorReturns: 1,
+    };
+    const result = returnReason(
+      { evidence, returns: [failed(1), reviewed(2)], earlierPasses: 1, published: false, reviewing: false, round },
+      [],
+    );
+    expect(result?.finding).toBe(review);
+  });
+
+  it("tells the writer when the earlier change and objection were left out", () => {
+    const start = { pushed: false, failedCheck: false, carryOmitted: true };
+    const { bytes } = objectiveContent(ticket, undefined, [], start, [], []);
+    expect(JSON.parse(bytes.toString())).toStrictEqual({
+      messages: [],
+      objective: `${ticket}\n\nStart from the refreshed base. The earlier change and its objection were left out.`,
+    });
+  });
+
+  it("uses the stored traversal scope of recorded findings despite skew in either direction", () => {
+    const old = artifact("old-traversal", 5);
+    const current = artifact("current-traversal", 1);
+    const round = {
+      sequence: 2,
+      startedAt: "2026-01-01T04:00:00.000Z",
+      priorReturns: 1,
+    };
+    expect(
+      returnReason(
+        {
+          evidence: { run, artifacts: [current, old] },
+          returns: [
+            { ...reviewed(1), review: record(old, 1) },
+            { ...reviewed(2), review: record(current, 2) },
+          ],
+          earlierPasses: 1,
+          published: false,
+          reviewing: false,
+          round,
+        },
+        [],
+      )?.finding,
+    ).toBe(current);
   });
 
   it("only the writer receives the exact review finding, without assuming a push", () => {

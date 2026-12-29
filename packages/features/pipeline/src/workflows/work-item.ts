@@ -15,7 +15,14 @@ import type {
   WorkDefinition,
 } from "@acharapakha/factory-contracts";
 import { type ItemEvent, type ValidWorkType, validateWorkType } from "@acharapakha/factory-domain/work";
-import { ApplicationFailure, allHandlersFinished, defineQuery, setHandler, workflowInfo } from "@temporalio/workflow";
+import {
+  ApplicationFailure,
+  allHandlersFinished,
+  defineQuery,
+  setHandler,
+  uuid4,
+  workflowInfo,
+} from "@temporalio/workflow";
 import {
   commandRefusal,
   hasEnded,
@@ -28,6 +35,7 @@ import {
   sameCommand,
 } from "./decisions.ts";
 import { continueAsNew, receiveSignal, receiveUpdate } from "./generated/calls.ts";
+import { orNull } from "./io.ts";
 import { ItemEnded, ItemRun, RoundEnded, reasonOf } from "./item-run.ts";
 import { type EndReason, reported } from "./reasons.ts";
 import { roundsEnabled } from "./round-patch.ts";
@@ -168,7 +176,10 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
       const def = validWorkType(config.workDefinition);
       const problem = planProblem(def, config.stagePlans);
       if (problem !== null) throw ApplicationFailure.nonRetryable(problem, "invalid_request");
-      goesOn = await work(run, def);
+      if (state.round?.settling && roundsEnabled()) {
+        delete state.round.settling;
+        goesOn = await restart(run, state.round.reason, true);
+      } else goesOn = await work(run, def);
     } catch (error) {
       if (!(error instanceof ItemEnded)) {
         if (!roundsEnabled()) return legacyFailure(run, error);
@@ -209,7 +220,15 @@ async function restart(run: ItemRun, reason: EndReason, retry = false): Promise<
         state.round ??= { reason, delayMs: 0 };
         await waitForRound(run, reason, state.round.headRevision);
       }
-      return await resumeStored(run, reason, retry);
+      const resumed = await resumeStored(run, reason, retry);
+      if (resumed !== null) return resumed;
+      const { historyLength, continueAsNewSuggested } = workflowInfo();
+      if (state.round && (historyLength >= state.historySoftLimit || continueAsNewSuggested)) {
+        await run.settle(allHandlersFinished);
+        state.round.settling = true;
+        return !isOver(state.item);
+      }
+      retry = true;
     } catch {
       retry = true;
     }
@@ -217,7 +236,7 @@ async function restart(run: ItemRun, reason: EndReason, retry = false): Promise<
 }
 
 /** No task, setup request or command handler can cross the round boundary. */
-async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): Promise<boolean> {
+async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): Promise<boolean | null> {
   const { state } = run;
   const { projectId, itemId } = state;
   await run.cancelTasks("workflow_failed").catch(() => run.tellRuns("workflow_failed"));
@@ -240,17 +259,31 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
     await run.item({ type: "pipeline_stopped", reasonRef: "workflow_failed" });
     return false;
   }
+  if (stored.mergedOperationId) run.merged ??= { operationId: stored.mergedOperationId };
   if (run.merged) {
     await run.runningAfterMerge();
     await run.item(
       { type: "pipeline_completed", committedOutputs: state.committedOutputs ?? [], dispositions: [] },
       { operationId: run.merged.operationId },
-      run.merged.evidence.acceptedRevisionRef ? run.merged.evidence : undefined,
+      run.merged.evidence?.acceptedRevisionRef ? run.merged.evidence : undefined,
       reason,
     );
     return false;
   }
   if (state.item.tag === "stopping") return false;
+  if (stored.shipment) {
+    const { traversalId, operationId, stepId, publication } = stored.shipment;
+    const scope = { projectId, itemId, traversalId };
+    if (publication) {
+      if (state.item.tag === "running")
+        await run.finish(
+          orNull(run.call.dispatchStep({ operationId, stepId, scope, ...publication, dispatchAttemptId: uuid4() })),
+        );
+    } else await run.finish(orNull(run.call.probeStep({ operationId, stepId, scope, from: "round" })));
+    if (!state.round || state.round.headRevision !== stored.headRevision)
+      state.round = nextRound(undefined, reason, stored.headRevision);
+    return null;
+  }
   if (stored.denied) {
     await run.item({ type: "human_cancel", openTasks: [] }, { causeRef: itemId });
     return false;

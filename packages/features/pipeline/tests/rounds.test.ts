@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import type { TransitionRecordRequest } from "@acharapakha/factory-contracts";
+import type { StepDispatchRequest, TransitionRecordRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { decisions, END_REASONS } from "../src/workflows/index.ts";
 
-import { approvalPending, approve, restless } from "./code-host.ts";
+import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
 import { healthy, Lab, SHIP, shippedType, stage, task } from "./harness.ts";
 
 const { nextRound } = decisions;
@@ -11,10 +11,15 @@ const writer = stage(task("writer"));
 
 describe("ticket rounds", () => {
   let lab: Lab;
+  let releaseProbe: (() => void) | undefined;
   beforeEach(async () => {
     lab = await Lab.open();
   });
-  afterEach(() => lab.env.teardown());
+  afterEach(() => {
+    releaseProbe?.();
+    releaseProbe = undefined;
+    return lab.env.teardown();
+  });
 
   it("every stop starts the same item again with its reason", async () => {
     let index = 0;
@@ -88,6 +93,124 @@ describe("ticket rounds", () => {
         await approve(item, "appr-1");
         const result = await item.result();
         expect([result.item.tag, result.lastEscalation]).toStrictEqual(["closed", "acceptance_not_recorded"]);
+      },
+    );
+  });
+
+  it("a lost dispatch answer waits for host proof under the old traversal and ships once", async () => {
+    const { host, fakes } = codeHost(["green"]);
+    const factory = healthy();
+    const read = factory["pipeline.readRound.v1"];
+    const dispatch = fakes["effect.dispatch.v1"];
+    const probe = fakes["effect.probe.v1"];
+    if (!read || !dispatch || !probe) expect.unreachable();
+    let readable = false;
+    let shipment: StepDispatchRequest | undefined;
+    let mergedOperationId: string | undefined;
+    await lab.item(
+      { stagePlans: { implement: writer, ship: SHIP } },
+      {
+        ...factory,
+        ...fakes,
+        "pipeline.readRound.v1": async (input) => {
+          const stored = await read(input);
+          if (mergedOperationId) return { ...stored, mergedOperationId };
+          if (!shipment?.scope.traversalId) return stored;
+          const {
+            operationId,
+            stepId,
+            scope: { traversalId },
+          } = shipment;
+          return { ...stored, shipment: { operationId, stepId, traversalId } };
+        },
+        "effect.dispatch.v1": async (input) => {
+          const result = await dispatch(input);
+          if (input.stepId === "merge") {
+            shipment = input;
+            throw ApplicationFailure.nonRetryable("lost", "invalid_request");
+          }
+          return result;
+        },
+        "effect.probe.v1": async (input) => {
+          if (input.stepId === "merge" && !readable) return { code: "probe_unavailable", retryable: true };
+          const result = await probe(input);
+          if (input.stepId === "merge") mergedOperationId = input.operationId;
+          return result;
+        },
+      },
+      async (item) => {
+        await approve(item, "appr-1");
+        await item.called("pipeline.readRound.v1");
+        expect(host.sent).toStrictEqual(["op-key-1 push", "op-key-1 pr", "op-key-1 merge"]);
+        expect(item.inputs("effect.probe.v1")).toContainEqual(
+          expect.objectContaining({ stepId: "merge", scope: expect.objectContaining({ itemId: item.itemId }) }),
+        );
+        await item.sleep("1 minute");
+        const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+        expect(records.filter((t) => t.enteredStage?.stageId === "implement")).toHaveLength(1);
+        expect(records.some((t) => t.toState === "failed")).toBe(false);
+        readable = true;
+        expect((await item.result()).item.tag).toBe("closed");
+        expect(host.sent).toStrictEqual(["op-key-1 push", "op-key-1 pr", "op-key-1 merge"]);
+        const merge = item.inputs("effect.dispatch.v1").at(-1) as StepDispatchRequest;
+        expect(item.inputs("effect.probe.v1").at(-1)).toMatchObject({
+          operationId: merge.operationId,
+          stepId: "merge",
+          scope: merge.scope,
+        });
+        expect(item.inputs("pipeline.readRound.v1").length).toBeGreaterThan(1);
+      },
+    );
+  });
+
+  it("a stored merge survives a throwing owner job without a second implementation", async () => {
+    const { host, fakes } = codeHost(["green"]);
+    const factory = healthy();
+    const read = factory["pipeline.readRound.v1"];
+    const record = factory["pipeline.recordTransition.v1"];
+    const probe = fakes["effect.probe.v1"];
+    if (!read || !record || !probe) expect.unreachable();
+    const merged = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    releaseProbe = answer.resolve;
+    let mergedOperationId: string | undefined;
+    await lab.item(
+      { stagePlans: { implement: writer, ship: SHIP } },
+      {
+        ...factory,
+        ...fakes,
+        "pipeline.readRound.v1": async (input) => ({
+          ...(await read(input)),
+          ...(mergedOperationId && { mergedOperationId }),
+        }),
+        "effect.probe.v1": async (input) => {
+          const result = await probe(input);
+          if (input.stepId === "merge") {
+            mergedOperationId = input.operationId;
+            merged.resolve();
+            await answer.promise;
+          }
+          return result;
+        },
+        "pipeline.recordTransition.v1": async (input) => {
+          if (input.toState === "paused") throw ApplicationFailure.nonRetryable("lost", "invalid_request");
+          return record(input);
+        },
+      },
+      async (item) => {
+        await approve(item, "appr-1");
+        await merged.promise;
+        expect((await item.command({ variant: "pause" })).variant).toBe("declined");
+        answer.resolve();
+        await item.called("pipeline.readRound.v1");
+        const transitions = () => item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+        expect(transitions().filter((t) => t.enteredStage?.stageId === "implement")).toHaveLength(1);
+        expect((await item.result()).item.tag).toBe("closed");
+        expect(transitions().find((t) => t.toState === "delivered")?.causation).toMatchObject({
+          variant: "operation",
+          operationId: mergedOperationId,
+        });
+        expect(host.sent).toStrictEqual(["op-key-1 push", "op-key-1 pr", "op-key-1 merge"]);
       },
     );
   });

@@ -362,22 +362,20 @@ export async function ship(
           continue;
         }
         // The operation proves the merge even if the separate acceptance write loses its answer.
-        run.merged = {
-          operationId: proposed.operationId,
-          evidence: {
-            ...scope,
-            stageId: state.nextStageId,
-            assessmentRef: verdict.assessmentRef,
-            outputs: [],
-            checkpoints: [],
-          },
+        const evidence = {
+          ...scope,
+          stageId: state.nextStageId,
+          assessmentRef: verdict.assessmentRef,
+          outputs: [],
+          checkpoints: [],
         };
+        run.merged = { operationId: proposed.operationId, evidence };
         const accepted = await run.finish(orNull(run.call.recordAccepted(acceptance)));
         // A stored revision proves this ship only when it names the approval just used.
         if (accepted?.integrityDecisionRef !== approvalId)
           return leave(run, "acceptance_missing", escalated("acceptance_not_recorded", approvalId));
         const { revisionRef } = accepted;
-        run.merged.evidence.acceptedRevisionRef = revisionRef;
+        run.merged.evidence = { ...evidence, acceptedRevisionRef: revisionRef };
         return verifyMain(run, scope, revisionRef);
       }
     }

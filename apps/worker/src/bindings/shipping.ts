@@ -121,6 +121,8 @@ interface ForRuns {
   ): Promise<
     ({ assignmentId: AssignmentId } & Pick<ChangeSummary, "headRevision" | "baseRevision" | "diffDigest">) | null
   >;
+  /** The clone and any eligible change to start the run with. */
+  workspace(scope: Parameters<AssemblyHost["workspace"]>[0], read: Reads): ReturnType<AssemblyHost["workspace"]>;
   /** The assignment's earlier change, or the first writer's change when the second begins. */
   earlier(
     scope: { readonly itemId: string; readonly assignmentId: string; readonly traversalId: string },
@@ -621,6 +623,29 @@ export function shipping(
       if (!change) return null;
       const { assignmentId, headRevision, baseRevision } = change;
       return { assignmentId, headRevision, baseRevision, diffDigest: change.summary.diffDigest };
+    },
+    async workspace(scope, read) {
+      const { repository, baseRevision } = (await read.intake(scope.itemId)) ?? {};
+      if (!repository || !baseRevision) return undefined;
+      const item = await read.item(scope.itemId);
+
+      const round = item?.route.findLast((step) => step.round)?.round;
+      const fresh = !scope.delegation && round?.traversalId === scope.traversalId;
+      const start = fresh
+        ? undefined
+        : scope.delegation
+          ? await read.runStart(scope.delegation.parentRunId)
+          : await this.earlier(scope, read);
+      const continueFrom = await read.continuation(scope.runId);
+      const head = fresh && round.headRevision;
+      const earlier = head && !continueFrom ? await this.carry(scope.itemId, head, read) : undefined;
+      return {
+        repository,
+        baseRevision: round?.baseRevision ?? baseRevision,
+        ...(start && { start }),
+        ...(continueFrom && { continueFrom }),
+        ...(earlier && { earlier }),
+      };
     },
     async earlier({ itemId, assignmentId, traversalId }, read) {
       const item = await read.item(itemId);

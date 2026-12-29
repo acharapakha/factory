@@ -700,7 +700,7 @@ describe("objective", () => {
       "Previous finding",
       untrusted("review"),
       "previous",
-      "2026-01-01T00:00:00.000Z",
+      "2026-01-03T00:00:00.000Z",
     );
     const approvalId = "previous-approval";
     const oldReview = await s.save("stage_finding", first, "Previous review", untrusted("old-review"));
@@ -742,17 +742,30 @@ describe("objective", () => {
     await restarted.end();
     const returned = await start("returned", 3);
     await expect(present(s, returned)).rejects.toMatchObject(refusal("invalid_request"));
-    await s.save(
+    const currentReview = await s.save(
       "stage_finding",
       restarted,
       "Current finding",
-      untrusted("new-review"),
+      untrusted("current"),
       "current",
-      "2026-01-02T01:00:00.000Z",
+      "2026-01-01T01:00:00.000Z",
     );
+    const currentApprovalId = "current-approval";
+    await keepShipRecord(s.context, "review_return", currentApprovalId, async () => ({
+      subjectId: restarted.itemId,
+      body: {
+        approvalId: currentApprovalId,
+        number: 2,
+        itemId: restarted.itemId,
+        assignmentId: restarted.assignmentId,
+        traversalId: round.traversalId,
+        ...currentReview,
+      },
+    }));
     const { objective } = (await present(s, returned)).content;
     expect(objective).toContain("Current finding");
     expect(objective).not.toContain("Previous finding");
+    expect(objective).not.toContain("Previous review");
   });
 
   // Why: a joined commit goes to review again although nobody sent it back. A refusal here would leave it unreviewed.

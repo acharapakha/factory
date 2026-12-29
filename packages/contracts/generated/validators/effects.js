@@ -5892,7 +5892,7 @@ const schema114 = {
   $comment:
     "lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.",
   description:
-    "The input of effect.probe.v1: probe a step's target from the state the step is in, observed or reconciling. The result is a ProbeResult, or a ProbeFailure as its declared failure alternative.",
+    "The input of effect.probe.v1: probe a step's target during dispatch or at a round boundary. The result is a ProbeResult, or a ProbeFailure as its declared failure alternative.",
   type: "object",
   additionalProperties: false,
   required: ["operationId", "stepId", "scope", "from"],
@@ -5900,7 +5900,7 @@ const schema114 = {
     operationId: { $ref: "urn:factory:common:Id:1" },
     stepId: { $ref: "urn:factory:common:Id:1" },
     scope: { $ref: "urn:factory:common:Scope:1" },
-    from: { type: "string", enum: ["observed", "reconciling"] },
+    from: { type: "string", enum: ["observed", "reconciling", "round"] },
   },
 };
 function validate42(
@@ -6094,7 +6094,7 @@ function validate42(
         }
         errors++;
       }
-      if (!(data3 === "observed" || data3 === "reconciling")) {
+      if (!(data3 === "observed" || data3 === "reconciling" || data3 === "round")) {
         const err10 = {
           instancePath: instancePath + "/from",
           schemaPath: "#/properties/from/enum",

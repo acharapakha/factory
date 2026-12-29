@@ -118,13 +118,29 @@ export function pipelineActivities({
   function readRound(itemId: ItemId): Promise<RoundState> {
     return readTogether(context, async (read) => {
       const item = await read.item(itemId);
-      const headRevision = await lastChange?.(itemId, read);
-      return {
+      const traversalId = item?.route.at(-1)?.traversalId;
+      const delivery = traversalId ? await read.roundShipment(itemId, traversalId) : null;
+      const position = {
         status: item?.status ?? "received",
         revision: item?.revision ?? 0,
         denied: await denied(read, itemId),
         implemented: item?.route.some(({ stageId }) => stageId === "implement") ?? false,
-        ...(headRevision && { headRevision }),
+      } satisfies RoundState;
+      if (delivery?.merged) return { ...position, mergedOperationId: delivery.operationId };
+      const headRevision = await lastChange?.(itemId, read);
+      const round = { ...position, ...(headRevision && { headRevision }) };
+      if (!delivery) return round;
+      const { operationId, traversalId: oldTraversal, stepId, operationKey } = delivery;
+      const approvalId = delivery.publication && traversalId === oldTraversal && (await read.latestApprovalId(itemId));
+      const approval = approvalId ? (await read.approval(approvalId))?.state : undefined;
+      const step =
+        approval?.tag === "approved" &&
+        approval.scope.steps.find((step) => step.operationKey === operationKey && step.stepId === stepId);
+      const publication = approvalId &&
+        step && { operationKey, approval: { approvalId, stepScopeDigest: step.stepScopeDigest } };
+      return {
+        ...round,
+        shipment: { operationId, traversalId: oldTraversal, stepId, ...(publication && { publication }) },
       };
     });
   }
