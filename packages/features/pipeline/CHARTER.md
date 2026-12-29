@@ -18,6 +18,7 @@ tables:
       stage_finals,
       work_intervals,
       research_directions,
+      suggestion_answers,
       untrusted_reproductions,
     ]
 external:

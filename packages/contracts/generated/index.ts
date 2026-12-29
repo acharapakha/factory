@@ -542,6 +542,7 @@ export type { SpendSubtotal } from "./types/usage/SpendSubtotal.ts";
 export type { SpendTotal } from "./types/usage/SpendTotal.ts";
 export type { UsageEntry } from "./types/usage/UsageEntry.ts";
 export type { UsageQuantity } from "./types/usage/UsageQuantity.ts";
+export type { AnswerSuggestion } from "./types/work/AnswerSuggestion.ts";
 export type { ArchitectureOutcome } from "./types/work/ArchitectureOutcome.ts";
 export type { ArchitectureOutcomeRef } from "./types/work/ArchitectureOutcomeRef.ts";
 export type { BugTest } from "./types/work/BugTest.ts";
@@ -564,6 +565,7 @@ export type { StageStatus } from "./types/work/StageStatus.ts";
 export type { StopWork } from "./types/work/StopWork.ts";
 export type { SubmitDirection } from "./types/work/SubmitDirection.ts";
 export type { SubmitSteer } from "./types/work/SubmitSteer.ts";
+export type { SuggestionList } from "./types/work/SuggestionList.ts";
 export type { TaskStatus } from "./types/work/TaskStatus.ts";
 export type { WorkDefinition } from "./types/work/WorkDefinition.ts";
 export type { WorkList } from "./types/work/WorkList.ts";
@@ -1179,6 +1181,7 @@ export {
   validateUsageQuantity,
 } from "./validators/usage.js";
 export {
+  validateAnswerSuggestion,
   validateArchitectureOutcome,
   validateArchitectureOutcomeRef,
   validateBugTest,
@@ -1201,6 +1204,7 @@ export {
   validateStopWork,
   validateSubmitDirection,
   validateSubmitSteer,
+  validateSuggestionList,
   validateTaskStatus,
   validateWorkDefinition,
   validateWorkList,

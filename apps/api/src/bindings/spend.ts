@@ -1,9 +1,17 @@
+import { PROVIDERS } from "@acharapakha/factory-connectors/providers";
 import { type SpendRollup, validateItemId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { projectSpend } from "@acharapakha/factory-features/session/api";
 import { type ProjectContext, readsAsOwner, readTogether } from "@acharapakha/factory-platform-db";
 import { open, openForOwnerOrChat, type Repositories } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
+
+const priceLists = PROVIDERS.flatMap(({ prices }) => (prices ? [prices] : []));
+const models = priceLists.flatMap(({ models }) => models);
+const checkedOn = priceLists.reduce(
+  (latest, list) => (list.checkedOn > latest ? list.checkedOn : latest),
+  PROVIDERS[0].prices.checkedOn,
+);
 
 /**
  * What an item has used. No cost is recorded, so each counted attempt is listed as one whose cost is unknown, and the
@@ -57,7 +65,7 @@ export function spendBindings(db: Repositories): readonly Binding[] {
       "GetProjectSpend",
       async (caller, _input, { projectId }) => {
         const context = await openForOwnerOrChat(db, caller, projectId);
-        return context && projectSpend(context);
+        return context && projectSpend(context, { models, checkedOn });
       },
     ],
     [

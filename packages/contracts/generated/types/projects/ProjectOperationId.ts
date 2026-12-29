@@ -71,6 +71,8 @@ export type ProjectOperationId =
   | "SubmitApprovalDecision"
   | "SubmitAttachInstruction"
   | "SubmitDirection"
+  | "ListSuggestions"
+  | "AnswerSuggestion"
   | "SubmitIntake"
   | "SubmitSteer"
   | "UpdateProjectSettings"

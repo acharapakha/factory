@@ -14,10 +14,12 @@ import {
   earlierLabels,
   lastReviews,
   type ReviewRow,
+  recentRetros,
   researchResult,
   runStart,
   type StoredReview,
   selectedRun,
+  suggestionAnswers,
   summary,
   workRuns,
 } from "../statements/assemblies.ts";
@@ -195,6 +197,18 @@ export function reads(tx: Tx, projectId: string) {
       (await tx.query(items.reproduction, known(itemId), known(traversalId)))[0] ?? null,
     stageResult,
     researchBrief: stageResult,
+    async retroReports(itemId: string | null) {
+      const reports = [];
+      for (const id of await tx.query(recentRetros, itemId)) {
+        const stored = await stageResult(id);
+        if (!stored) continue;
+        const answers = (await tx.query(suggestionAnswers, id)).filter(
+          (answer) => answer.resultDigest === stored.resultDigest,
+        );
+        reports.push({ itemId: id, stored, answers });
+      }
+      return reports;
+    },
     direction: async (itemId: string) => (await tx.query(direction, known(itemId)))[0] ?? null,
     chosenBrief: (itemId: string) => chosenBrief(tx, known(itemId)),
     /**

@@ -1,6 +1,7 @@
 // Generated from http/operations.yaml. Do not edit.
 import type {
   AnswerAsk,
+  AnswerSuggestion,
   AskDesk,
   AttachClosePayload,
   AttachInstructionPayload,
@@ -143,6 +144,7 @@ import {
 } from "../generated/validators/tools.js";
 import { validateProjectSpend, validateSpendRollup } from "../generated/validators/usage.js";
 import {
+  validateAnswerSuggestion,
   validateCancelWork,
   validateDeliveryOrder,
   validatePauseWork,
@@ -151,6 +153,7 @@ import {
   validateStopWork,
   validateSubmitDirection,
   validateSubmitSteer,
+  validateSuggestionList,
   validateWorkList,
   validateWorkListInput,
   validateWorkPath,
@@ -417,6 +420,51 @@ export function createClient(options: ClientOptions) {
         (result) => result.itemId === id,
         undefined,
         { schemaId: "urn:factory:work:WorkReview:1" },
+      );
+    },
+    async listSuggestions(call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/suggestions`,
+        "GET",
+        200,
+        validateSuggestionList,
+        call,
+        undefined,
+        undefined,
+        { schemaId: "urn:factory:work:SuggestionList:1", noStore: true },
+      );
+    },
+    async answerSuggestion(
+      id: string,
+      body: Command<AnswerSuggestion, "urn:factory:work:AnswerSuggestion:1">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:work:AnswerSuggestion:1" ||
+        !validateAnswerSuggestion(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/items/${segment(id)}/suggestions`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "AnswerSuggestion",
+        body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async submitDirection(

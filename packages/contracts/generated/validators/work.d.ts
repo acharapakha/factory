@@ -1,4 +1,5 @@
 import type { ErrorObject } from "ajv";
+import type { AnswerSuggestion } from "../types/work/AnswerSuggestion.ts";
 import type { ArchitectureOutcome } from "../types/work/ArchitectureOutcome.ts";
 import type { ArchitectureOutcomeRef } from "../types/work/ArchitectureOutcomeRef.ts";
 import type { BugTest } from "../types/work/BugTest.ts";
@@ -21,6 +22,7 @@ import type { StageStatus } from "../types/work/StageStatus.ts";
 import type { StopWork } from "../types/work/StopWork.ts";
 import type { SubmitDirection } from "../types/work/SubmitDirection.ts";
 import type { SubmitSteer } from "../types/work/SubmitSteer.ts";
+import type { SuggestionList } from "../types/work/SuggestionList.ts";
 import type { TaskStatus } from "../types/work/TaskStatus.ts";
 import type { WorkDefinition } from "../types/work/WorkDefinition.ts";
 import type { WorkList } from "../types/work/WorkList.ts";
@@ -40,6 +42,7 @@ interface Validator<T> {
   errors?: ErrorObject[] | null;
 }
 
+export declare const validateAnswerSuggestion: Validator<AnswerSuggestion>;
 export declare const validateArchitectureOutcome: Validator<ArchitectureOutcome>;
 export declare const validateArchitectureOutcomeRef: Validator<ArchitectureOutcomeRef>;
 export declare const validateBugTest: Validator<BugTest>;
@@ -62,6 +65,7 @@ export declare const validateStageStatus: Validator<StageStatus>;
 export declare const validateStopWork: Validator<StopWork>;
 export declare const validateSubmitDirection: Validator<SubmitDirection>;
 export declare const validateSubmitSteer: Validator<SubmitSteer>;
+export declare const validateSuggestionList: Validator<SuggestionList>;
 export declare const validateTaskStatus: Validator<TaskStatus>;
 export declare const validateWorkDefinition: Validator<WorkDefinition>;
 export declare const validateWorkList: Validator<WorkList>;

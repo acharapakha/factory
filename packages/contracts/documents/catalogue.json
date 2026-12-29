@@ -1505,7 +1505,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:e4a03bfd55ab5890696e242c3498975f914e41436cd90ceae4b8d6c93d0ff3d3"
+      "digest": "sha256:3a28417185fc5e3e1103b561f8af9d89568f6c639154eeca659a264c93a607ee"
     },
     "urn:factory:projects:ProjectRepository:1": {
       "family": "projects",
@@ -3265,6 +3265,12 @@
       "major": 1,
       "digest": "sha256:47db849fe7db091a8268fc62d9c8d61b8e1ac3f125cc0142fda5fb2eb475ddba"
     },
+    "urn:factory:work:AnswerSuggestion:1": {
+      "family": "work",
+      "name": "AnswerSuggestion",
+      "major": 1,
+      "digest": "sha256:ae5e1e6cc0265ce189ca76df67f965454b1c613be21380d55c6e354599fee36e"
+    },
     "urn:factory:work:ArchitectureOutcome:1": {
       "family": "work",
       "name": "ArchitectureOutcome",
@@ -3396,6 +3402,12 @@
       "name": "SubmitSteer",
       "major": 1,
       "digest": "sha256:450e4bf11a3a9dda2c7419584fd67b1bf9c17c5fcfdb00ad5fd2b96ef2318585"
+    },
+    "urn:factory:work:SuggestionList:1": {
+      "family": "work",
+      "name": "SuggestionList",
+      "major": 1,
+      "digest": "sha256:d69ff8dbcea15fdd462455b42ee8da3afb493650752cee77a923b7350faaf709"
     },
     "urn:factory:work:TaskStatus:1": {
       "family": "work",
@@ -6677,6 +6689,32 @@
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
+      "operationId": "AnswerSuggestion",
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/items/{id}/suggestions",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "POLICY_STORE_UNAVAILABLE",
+        "quarantined",
+        "scan_timeout",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:work:AnswerSuggestion:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "inputDigest": "sha256:ae5e1e6cc0265ce189ca76df67f965454b1c613be21380d55c6e354599fee36e",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
       "operationId": "AskDesk",
       "method": "POST",
       "path": "/v1/projects/{projectId}/work/{id}/conversation",
@@ -8035,6 +8073,27 @@
       "outputSchemaId": "urn:factory:tools:LeasePage:1",
       "inputDigest": "sha256:b4ab8ac0504d902a4a1f6a9d86003a15b2d4b13ec9f959c80757328dbb972d70",
       "outputDigest": "sha256:b1dfe6b171d9c29cc524f327d924d6366a3f02552fc2e8a0f0fc1f260c2be24b"
+    },
+    {
+      "operationId": "ListSuggestions",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/suggestions",
+      "noStore": true,
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:work:SuggestionList:1",
+      "outputDigest": "sha256:d69ff8dbcea15fdd462455b42ee8da3afb493650752cee77a923b7350faaf709"
     },
     {
       "operationId": "ListWork",

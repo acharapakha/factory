@@ -40,6 +40,7 @@ const WRITES = ["RequestProject", "SubmitIntake"];
 const REFUSED = [
   // The owner's approvals and settings, and what counts as the owner's words.
   "AnswerAsk",
+  "AnswerSuggestion",
   "AskDesk",
   "GetApprovalChallenge",
   "GetApprovalQuestion",
@@ -79,6 +80,7 @@ const REFUSED = [
   "GetRunOutput",
   "GetWorkPath",
   "GetWorkTiming",
+  "ListSuggestions",
   // Nothing serves these yet.
   "AcquireLease",
   "CloseAttach",

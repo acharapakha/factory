@@ -42,7 +42,7 @@ external:
   - { name: pg, verdict: direct, dev: true, reason: Seed projects for the control proof }
 entries: ["./activities", "./activities/host", "./api", "./workflows"]
 api:
-  imports: [contracts, domain-policy, domain-usage, platform-db]
+  imports: [contracts, domain-policy, domain-usage, domain-work, platform-db]
 activities:
   imports:
     [
@@ -215,6 +215,7 @@ A turn that nobody stopped can be lost with its host, for example when that cras
 
 - `context` is the project's resolved storage scope. `service` names the worker and build recorded with each fact.
 - `files.readJournal(journalId)` returns the journal file as the host wrote it. `files.readSummary(journalId, digest)` returns the change summary stored under the digest in the seal. `files.readAnswer(digest)` returns the answer of a review in the same way. Return `undefined` when a file is not there. The call is repeated, and after at least five misses over five minutes it fails for good with `journal_not_found`, `summary_not_found` or `answer_not_found`, which ends the run. A read that throws is no miss and is repeated without a limit. Worker and host must share these files.
+- `modelPrices` supplies the registered model prices for turn admission.
 - `tokenLifetimeMs` bounds a run token. A new attempt gets a new token.
 - `interruption(request)` answers what the stored command, cancel or fence named by the request asked for: a stop, a cancel, a fence with its reason, a resume or a successor. The request itself doesn't say. Without an answer the transition is refused with `invalid_request` before anything is recorded, so every fence signal needs its `causeRef`. A cancel by Temporal names the run itself and needs no lookup.
 - `session.prepareCommit.v1` checks the live reservation, the batch and the seal, and derives the command from the journal. It stores nothing. It refuses a journal that this attempt neither wrote nor took over. The checkpoint keeps the sealed summary digest even if another run adds labels to the same head. The checkpoint ID covers the turn and the seal, so `session.commitTurn.v1` can't store another completion than the prepared one.
@@ -251,7 +252,14 @@ For a capped start, the workflow calls `session.meterTurn.v1` after presentation
 
 ### Project spend
 
-`./api` exports `projectSpend(context)` for the HTTP binding after it opens the project for its owner or a chat of theirs. It reads starts and attempts in one snapshot and returns the usage domain's estimates, gaps and limit assessments.
+`./api` exports `projectSpend(context, prices)` for the HTTP binding after it opens the project for its owner or a chat of theirs.
+The binding supplies the registered model prices and the newest verification date.
+The API reads starts and attempts in one snapshot and returns the usage domain's estimates, gaps and limit assessments.
+
+### Retro suggestions
+
+`retroSuggestions` reads the suggestion block from a verified report, numbers the suggestions in order and reports their state from the stored answers.
+An accepted setting is shown as `done`.
 
 ### Retro numbers
 
@@ -330,7 +338,19 @@ One scan runs at a time beside the turn, with five seconds for each message and 
 `joinBase(host, request)` joins a finished change with a target branch that moved, as one commit on top of the branch with the messages of the change's commits. Before a push those commits stay behind because publishing them could show what a later one took out again. After a verified push, the pushed commit is the first parent and the new target the second. `onto` names the last push for a correction that doesn't hold it: the correction is merged with the new target alone, the pushed commit becomes the first parent, and only the messages since that push go on. The check compares each join with its target, also the earlier ones that `joins` names. Git runs in a new bare repository with none of the settings, hooks, filters or merge drivers of either side. The joined commit passes the same check as a push, once. An interruption throws, so that the activity tries the whole join again. A refusal is final, and an `untrusted_fetch` names its step in the answer. Only the comparison with the login is left out: the caller has no login, and all commits of the change passed it when its turn ended. Git joins by whole lines, and a login is one line, so a join can't put one together. Two sides whose objects are together larger than 4 GiB are refused (`too_large`), because a join copies them. What earlier attempts left behind doesn't count. The answer names the files of a clash.
 
 - Trusted composition supplies a frozen assignment clone, a new mirror path under private host storage, the repository, full base and head commit IDs, source and destination branch names, labels and a private diff reference. Git reads only the clone's object store. The host checks a fresh pack with strict fsck and refuses gitlinks, submodule declarations and incomplete history.
-- Supply the pinned scanner, the compiled policy's protected paths, masked directory roots, contract test paths, exact paths amended for this item and head, and all prior PoC records for the repository. The host checks the combined diff and individual changes, including commit metadata and raw changed blobs. A protected file in the combined diff goes on, because the ship gate names it to whoever approves. One that only an earlier commit touched, or that a link leads to, is refused. The exact scan limit applies to their aggregate. A scan failure or finding withholds the push and requests containment. The rules for secrets judge what a change adds: a finding counts unless each of its lines already stood in the same file, before every commit that brought this content. In a patch, added lines count. If a file is encoded too deeply to scan, it is scanned again with its old lines shortened: of a word that is too deep by itself only the end stays, at most 200 characters and as much as can be scanned. So a name at the end of an old line still counts for a new value on the next one. If the file is still too deep, the push is refused. The values in use are compared with everything, old lines included.
+- Supply the pinned scanner, the compiled policy's protected paths, masked directory roots, contract test paths, exact paths amended for this item and head, and all prior PoC records for the repository.
+  The host checks the combined diff and individual changes, including commit metadata and raw changed blobs.
+  A protected file in the combined diff goes on, because the ship gate names it to whoever approves.
+  One that only an earlier commit touched, or that a link leads to, is refused.
+  The host scans whole parts in portions of at most 8 MiB and refuses a single part above 8 MiB or a total above 64 MiB.
+  Every portion must pass, the scan digest covers all parts, and private quarantine holds at most the portion that failed.
+  A scan failure or finding withholds the push and requests containment.
+  The rules for secrets judge what a change adds: a finding counts unless each of its lines already stood in the same file, before every commit that brought this content.
+  In a patch, added lines count.
+  If a file is encoded too deeply to scan, it is scanned again with its old lines shortened: of a word that is too deep by itself only the end stays, at most 200 characters and as much as can be scanned.
+  So a name at the end of an old line still counts for a new value on the next one.
+  If the file is still too deep, the push is refused.
+  The values in use are compared with everything, old lines included.
 - For a `poc/*` destination, use the fork point as base and retain the returned commit and stable patch IDs, including the combined patch ID. A null ID means an empty diff. Ordinary pushes refuse PoC sources, ancestry and matching patches. Partial squashes and rewrites can have different patch IDs.
 - Only after all four checks pass does `stage` receive the validated `ChangeSummary` and corresponding diff bytes. The result binds the verdict digests to the checked head. Errors carry fixed codes.
 

@@ -20,28 +20,27 @@ const attempt: SpendRows["attempts"][number] = {
   itemId: start.itemId,
   runId: "run",
   turn: 1,
-  provider: "claude",
-  model: "claude-sonnet-5-6",
+  provider: "example",
+  model: "listed",
   counts: { newInputTokens: 1250, cachedInputTokens: 0, outputTokens: 0, cacheWriteTokens: 0 },
   decidedAt: "2026-01-31T23:59:59.999Z",
   receivedAt: "2026-02-01T00:00:00.000Z",
   pending: false,
 };
+const models = [{ provider: "example", model: "listed", rates: ["2", "2.50", "4", "0.10", "10"] }] as const;
+const rollup = (rows: SpendRows) => rollupSpend(rows, models);
 
 test("an attempt without its start cannot disappear from project spend", () => {
-  assert.throws(() => rollupSpend({ projectId, starts: [], attempts: [attempt] }), /missing spend start/i);
+  assert.throws(() => rollup({ projectId, starts: [], attempts: [attempt] }), /missing spend start/i);
 });
 
 test("a repeated start cannot count the same usage twice", () => {
-  assert.throws(
-    () => rollupSpend({ projectId, starts: [start, start], attempts: [attempt] }),
-    /duplicate spend start/i,
-  );
+  assert.throws(() => rollup({ projectId, starts: [start, start], attempts: [attempt] }), /duplicate spend start/i);
 });
 
 test("a restart shares the ticket subtotal but gets a fresh limit, even when its identifier changes", () => {
   const next = { ...start, itemId: item("next"), ticket: { ...ticket, ticketIdentifier: "later", tryNumber: 2 } };
-  const report = rollupSpend({
+  const report = rollup({
     projectId,
     starts: [
       start,
@@ -72,7 +71,7 @@ test("a restart shares the ticket subtotal but gets a fresh limit, even when its
 });
 
 test("admission month wins across midnight, receipt dates are labeled and old usage has no invented month", () => {
-  const report = rollupSpend({
+  const report = rollup({
     projectId,
     starts: [start],
     attempts: [
@@ -100,7 +99,7 @@ test("admission month wins across midnight, receipt dates are labeled and old us
 test("only valid counts qualify as reports, even when every attempt has a receipt time", () => {
   const received = { ...attempt, decidedAt: null };
   const invalid = { newInputTokens: 10, cachedInputTokens: 0, outputTokens: 0, cacheWriteTokens: 20 };
-  const { total } = rollupSpend({
+  const { total } = rollup({
     projectId,
     starts: [start],
     attempts: [
@@ -117,7 +116,7 @@ test("only valid counts qualify as reports, even when every attempt has a receip
 test("pending and missing calls and legacy turns with gaps keep the limit unknown", () => {
   const missing = { ...attempt, counts: null, receivedAt: null };
   const legacy = { ...missing, decidedAt: null, turn: 3 };
-  const report = rollupSpend({
+  const report = rollup({
     projectId,
     starts: [start],
     attempts: [missing, { ...missing, turn: 2, pending: true }, legacy, { ...legacy }],
@@ -131,7 +130,7 @@ test("pending and missing calls and legacy turns with gaps keep the limit unknow
 
 test("both supported ticket types warn on the soft token budget even with an unpriced model", () => {
   for (const workType of ["ticket_without_validation", "ticket_with_review"]) {
-    const report = rollupSpend({
+    const report = rollup({
       projectId,
       starts: [{ ...start, workType, settings: { cap: { variant: "off" }, warnThresholds: [0.5, 1] } }],
       attempts: [

@@ -1,4 +1,5 @@
 import type { ItemId } from "@acharapakha/factory-contracts";
+import type { ModelPrice } from "./prices.ts";
 import {
   type AttemptUsage,
   assessLimit,
@@ -75,7 +76,7 @@ function summarize(parts: readonly Monthly[]) {
   return { total: sum(months.map((part) => part.total)), months };
 }
 
-function byMonth(attempts: readonly Attempt[]) {
+function byMonth(attempts: readonly Attempt[], models: readonly ModelPrice[]) {
   const parts: Monthly[] = [];
   const legacy = new Set<string>();
   for (const attempt of attempts) {
@@ -87,7 +88,7 @@ function byMonth(attempts: readonly Attempt[]) {
       if (legacy.has(key)) continue;
       legacy.add(key);
     }
-    const usage = priceAttempt(attempt);
+    const usage = priceAttempt(attempt, models);
     const reported = usage.missingCounts === 0;
     parts.push({
       month: (decidedAt ?? receivedAt)?.slice(0, 7) ?? null,
@@ -114,13 +115,13 @@ function limitFor({ settings, workType }: Start): LimitSettings | null {
 }
 
 /** A restart gets its own limit. Only the combined totals cross start boundaries. */
-export function rollupSpend({ projectId, starts, attempts }: SpendRows) {
+export function rollupSpend({ projectId, starts, attempts }: SpendRows, models: readonly ModelPrice[]) {
   const byItem = Map.groupBy(attempts, (attempt) => attempt.itemId);
   const seen = new Set<ItemId>();
   const items = starts.map((start) => {
     if (seen.has(start.itemId)) throw new Error("Duplicate spend start");
     seen.add(start.itemId);
-    const spend = byMonth(byItem.get(start.itemId) ?? []);
+    const spend = byMonth(byItem.get(start.itemId) ?? [], models);
     byItem.delete(start.itemId);
     const settings = limitFor(start);
     return {

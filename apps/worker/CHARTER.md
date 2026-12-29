@@ -5,6 +5,7 @@ purpose: Start control workers for project workflows and control activities.
 imports:
   - connector-artifacts-fs
   - connector-github
+  - connector-providers
   - connector-secrets-file
   - contracts
   - feature-accounting

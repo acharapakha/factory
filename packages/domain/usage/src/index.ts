@@ -1,5 +1,5 @@
 export { type Decimal, formatUsd } from "./decimal.ts";
-export { claudePriceList, findModelPrice, type ModelPrice, type TokenRates } from "./prices.ts";
+export { findModelPrice, type ModelPrice, type TokenRates } from "./prices.ts";
 
 export { rollupSpend, type SpendRows, type SpendTotal } from "./rollup.ts";
 export {

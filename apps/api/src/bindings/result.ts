@@ -1,5 +1,7 @@
 import {
+  type Digest,
   type ItemId,
+  type ProjectId,
   type ResearchResult,
   validateItemId,
   validateSubmitDirection,
@@ -16,6 +18,25 @@ import {
   storeCommand,
 } from "./commands.ts";
 import { type Binding, type Handler, OperationProblem } from "./http.ts";
+
+export async function verifiedResult(
+  file: Awaited<ReturnType<ArtifactStore["get"]>> | undefined,
+  projectId: ProjectId,
+  itemId: ItemId,
+  { resultDigest, runId, traversalId }: { resultDigest: Digest; runId: string; traversalId: string },
+  cleanResult: Parameters<Handler>[5],
+) {
+  const result = file?.ok && readResearchResult(file.value, resultDigest);
+  if (
+    result &&
+    result.projectId === projectId &&
+    result.itemId === itemId &&
+    result.runId === runId &&
+    result.traversalId === traversalId &&
+    (await cleanResult?.(result))
+  )
+    return result;
+}
 
 export function resultBindings(
   db: Repositories,
@@ -52,22 +73,14 @@ export function resultBindings(
     if (snapshot === undefined) return undefined;
     if (!snapshot) return { ...scope, result: { variant: "none" } };
     const {
-      stored: { resultDigest, labels, runId, traversalId },
+      stored: { resultDigest, labels },
       expectedRevision,
     } = snapshot;
     const file = await files?.get(context.projectId, resultDigest);
     if (mode === "direction" && (!file || (!file.ok && file.error.kind === "io")))
       throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
-    const result = file?.ok && readResearchResult(file.value, resultDigest);
-    if (
-      !result ||
-      result.projectId !== context.projectId ||
-      result.itemId !== id ||
-      result.runId !== runId ||
-      result.traversalId !== traversalId ||
-      !(await cleanResult?.(result))
-    )
-      return { ...scope, result: { variant: "unavailable" } };
+    const result = await verifiedResult(file, context.projectId, id, snapshot.stored, cleanResult);
+    if (!result) return { ...scope, result: { variant: "unavailable" } };
     if (legacy && result.kind === "report") return { ...scope, result: { variant: "none" } };
     return {
       ...scope,
