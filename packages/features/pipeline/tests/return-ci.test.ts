@@ -9,7 +9,7 @@ import { ANOTHER_RUNTIME, AT, DIGEST, Lab, PROJECT, shippedType } from "./harnes
 describe("a merge denied for a failed check", () => {
   let lab: Lab;
   before(async () => {
-    lab = await Lab.open();
+    lab = await Lab.legacy();
   });
   after(() => lab.env.teardown());
 

@@ -180,13 +180,6 @@ export async function readTicket(
   });
 }
 
-/** Whether two objectives quote the same ticket. The tracker's revision also moves with the ticket's state. */
-export function sameTicket(a: string, b: string): boolean {
-  // A quote inside the ticket's own text is escaped, so this names only the fields around it.
-  const words = (text: string) => text.replaceAll(/"revision":"[^"]*"/g, "");
-  return words(a) === words(b);
-}
-
 interface Project extends Scope {
   provider: string;
   profileId: string;
@@ -373,8 +366,6 @@ export interface ReadyTicketQuery {
   readonly workTypes?: readonly WorkTypePackEntry[];
   readonly onLabelRefusal?: (reason: "conflicting_work_types" | "work_type_not_allowed", key: string) => void;
   readonly local?: ReadonlyMap<string, LocalCandidateState>;
-  /** The source IDs of tickets that start before the others of their priority. */
-  readonly first?: ReadonlySet<string>;
 }
 
 /** Require the same incoming dependency IDs in the final answer as in the queue. */
@@ -397,7 +388,6 @@ export async function selectReadyTicket({
   workTypes = [workType],
   onLabelRefusal,
   local,
-  first,
 }: ReadyTicketQuery) {
   const { projectId, connectorInstanceId, allowedTeamIds } = project;
   if (!validateId(connectorInstanceId) || reader.instanceId !== connectorInstanceId) return err("invalid_source");
@@ -405,7 +395,7 @@ export async function selectReadyTicket({
   const kind = kindOfWork(workType);
   if (project.workType === "research" || !kind.ok || kind.value.variant !== "change")
     return err("unsupported_work_type");
-  const read = await readCandidates(reader, true, first);
+  const read = await readCandidates(reader, true);
   if (!read.ok) return read;
   const { ordered, complete } = read.value;
   if (!complete) return ok({ variant: "none", reason: "incomplete_queue" } as const);

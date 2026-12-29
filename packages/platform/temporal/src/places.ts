@@ -92,6 +92,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   "pipeline.assessStage.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "pipeline.endWait.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "pipeline.readOperationDecision.v1": { ...itemOnly, project: PROJECT, item: ITEM },
+  "pipeline.readRound.v1": { ...itemOnly, project: PROJECT, item: ["itemId?"], run: ["runId?"] },
   "pipeline.recordTransition.v1": {
     ...itemOnly,
     project: ["projectId", "stageEvidence.projectId?"],

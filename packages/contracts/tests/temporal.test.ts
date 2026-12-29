@@ -552,6 +552,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "commandKey",
   },
   {
+    id: "pipeline.readRound.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
     id: "pipeline.recordTransition.v1",
     kind: "activity",
     execution: "control",

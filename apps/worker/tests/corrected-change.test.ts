@@ -162,6 +162,35 @@ const STEPS = `
 // Why: main moves several times an hour, so most changes are joined before they are pushed. Each correction has to go on
 // top of what was pushed, hold only the agent's own work, and correct the very lines that were pushed.
 for (const [name, script] of [
+  [
+    "a conflict resolved on the next round's base",
+    `
+  [main, head, pass] = [began, works[0], "first"];
+  const first = await resolves();
+  await publish(first);
+  main = mains[4];
+  assert.equal((await joined()).reason, "base_clash:ours");
+  const previous = await resolver.lastChange("item", read);
+  assert.equal(previous, first.headRevision);
+  writerVisit = "w2";
+  pass = "ship2";
+  head = works[3];
+  const round = {traversalId:writerVisit, baseRevision:main, headRevision:previous, reason:"base_clash:ours"};
+  const item = await read.item();
+  item.route[0].round = round;
+  read.item = async () => item;
+  read.changeJournal = async (_, id) => "of-" + id;
+  Object.assign(summaries.get(head), {repository:"repo", baseRevision:main});
+  const correction = await joined();
+  updates(correction,first);
+  assert.equal(correction.branch,first.branch);
+  check(correction,first,{headRevision:head});
+  const plan = planPublication({...scope(), requestId:pass},await resolver.source(scope(),read));
+  assert.deepEqual(plan.proposal.steps.map(s=>s.destination.effectClass),["git_push","update_pr"]);
+  await publish(correction);
+  assert.equal((await resolves()).headRevision,correction.headRevision);
+`,
+  ],
   // Why: an unsent join must disappear even when the last push came from a joined mirror. A return must still
   // start at the writer's commit and put the correction on the newest proved push.
   [
@@ -445,6 +474,7 @@ for (const [name, script] of [
     ]);
     const mains = chain(["Main 1", "Main 2", "Main 3", "Main 4"], (i) => ["0", `main only ${i}`]);
     mains.push(make("Main clash", "other", "main only 3", mains.at(-1)));
+    if (name.startsWith("a conflict")) works.push(make("First", "1", "main only 3", mains[4]));
     execFileSync(process.execPath, ["--input-type=module", "-"], {
       cwd: new URL("../", import.meta.url),
       env: { ...process.env, GIVEN: JSON.stringify({ root, source, began, mains, works }) },

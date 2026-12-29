@@ -33,7 +33,7 @@ for (const variant of ["repaired", "failed"] as const) {
         assert.equal(item.inputs(start).length, 1);
         assert.equal(polls, 2);
         assert.partialDeepStrictEqual(item.inputs(poll)[0], { repairItemId });
-        assert.equal(result.item.tag, variant === "repaired" ? "closed" : "failed");
+        assert.equal(result.item.tag, "closed");
         assert.equal(result.lastEscalation, variant === "repaired" ? null : "main_red:unit:repair-example");
         assert.equal(item.inputs("pipeline.assessStage.v1").length, variant === "repaired" ? 1 : 0);
       },
@@ -46,8 +46,8 @@ test("a cancel leaves the repair running without another poll", async () => {
     await item.called(poll);
     await item.command({ variant: "cancel" });
     const result = await item.result();
-    assert.equal(result.item.tag, "cancelled");
-    assert.equal(result.lastEscalation, "cancelled_after_merge");
+    assert.equal(result.item.tag, "closed");
+    assert.equal(result.lastEscalation, "main_red:unit:repair-example");
     assert.equal(item.inputs(poll).length, 1);
   });
 });
@@ -81,7 +81,7 @@ test("a refusal after draining leaves the original merged and red", async () => 
     async (item) => {
       await approve(item, "appr-1");
       const result = await item.result();
-      assert.equal(result.item.tag, "failed");
+      assert.equal(result.item.tag, "closed");
       assert.equal(result.lastEscalation, "main_red:unit");
       assert.equal(starts, 2);
       assert.equal(item.inputs(poll).length, 0);

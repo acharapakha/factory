@@ -18,7 +18,7 @@ const revocation: ReleaseRevoked = {
 describe("the owner's no beside a join and a revoked runtime", () => {
   let lab: Lab;
   before(async () => {
-    lab = await Lab.open();
+    lab = await Lab.legacy();
   });
   after(() => lab.env.teardown());
 

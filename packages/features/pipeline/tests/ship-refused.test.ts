@@ -7,10 +7,10 @@ import { approvalPending } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
 import { ACCEPTED, Lab, SHIP, shipPlan, stage, targetOf, task } from "./harness.ts";
 
-describe("the ends of the ship stage without a delivery", () => {
+describe("replaying histories that ended before same-item rounds", () => {
   let lab: Lab;
   before(async () => {
-    lab = await Lab.open();
+    lab = await Lab.legacy();
   });
   after(() => lab.env.teardown());
 

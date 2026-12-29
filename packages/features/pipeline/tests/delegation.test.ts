@@ -9,7 +9,7 @@ import { ANOTHER_RUNTIME, AT, DIGEST, type Item, Lab, PROJECT, stage, task } fro
 
 let lab: Lab;
 before(async () => {
-  lab = await Lab.open();
+  lab = await Lab.legacy();
 });
 after(() => lab.env.teardown());
 

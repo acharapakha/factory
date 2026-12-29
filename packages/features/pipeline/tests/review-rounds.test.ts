@@ -11,7 +11,7 @@ import { approvalScope, type Item, Lab, PROJECT, shippedType, stage, task } from
 describe("the shipped type with a review, beside a join and a return", () => {
   let lab: Lab;
   before(async () => {
-    lab = await Lab.open();
+    lab = await Lab.legacy();
   });
   after(() => lab.env.teardown());
 

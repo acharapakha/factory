@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { AssemblyReceipt, Fence, ProvisionDisposition } from "@acharapakha/factory-contracts";
 import { verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
@@ -8,7 +9,9 @@ import type { SessionHostOptions } from "./bindings.ts";
 import { attemptPath, Resources } from "./cleanup.ts";
 import { interrupted, RuntimeLoss } from "./execute.ts";
 import type { freshStarts } from "./fresh-start.ts";
+import { mirror } from "./git.ts";
 import { author, localSource, stageSkills } from "./materialize.ts";
+import { mirrorPath } from "./mirrors.ts";
 import { hash, privateParent, Refusal, read, requireHost, take } from "./private.ts";
 import type { checks } from "./probe.ts";
 import { attach } from "./proxy.ts";
@@ -105,6 +108,18 @@ export async function prepare(
     const folders = prepared.value;
     await resources.folders("made");
     requireHost(!!folders.workspace === !!workspace, "mount_mismatch");
+    if (review?.previousMirror && folders.workspace) {
+      // Only import objects, before mounting the read-only clone. Its checkout stays at the head being judged.
+      const name = review.previousMirror;
+      const path = /^journal-[0-9a-f]{64}$/.test(name)
+        ? mirrorPath(host.root, name)
+        : join(dirname(host.root), "joined", name);
+      await mirror(join(folders.workspace, ".git"), review.baseRevision.length).take(
+        path,
+        review.baseRevision,
+        4 * 1024 ** 3,
+      );
+    }
     await stageSkills(host, folders.skills, skills);
     const env = proxyToken ? await attach(host, network, source.hosts, proxyToken) : {};
     const container = made(

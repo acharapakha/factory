@@ -33,6 +33,8 @@ Owns per-project Temporal routing, namespace provisioning, scoped project client
 
 ## Interface
 
+`pipeline.readRound.v1` runs on the control queue and reads the item in the workflow's project.
+
 - For activities scheduled with a heartbeat timeout, `alive(work)` from `./heartbeat` sends a heartbeat immediately and every ten seconds until the work ends.
 - `assertNamespaceMode(mode)`: accepts `"per_project"`, refuses `"shared"` and unknown values.
 - `buildRoute(target)`: the one route of a work item, run, human step or reconciler. `verifyRoute(route)` derives a stored route again from its project and workflow ID, refuses any difference, and returns its target. All workflows use the `control` queue.

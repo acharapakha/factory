@@ -21,7 +21,7 @@ const revocation: ReleaseRevoked = {
 describe("a target branch that moved", () => {
   let lab: Lab;
   before(async () => {
-    lab = await Lab.open();
+    lab = await Lab.legacy();
   });
   after(() => lab.env.teardown());
 

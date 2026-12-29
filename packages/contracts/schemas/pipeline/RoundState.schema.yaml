@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:RoundState:1
+title: RoundState
+$comment: "lifecycle: draft."
+description: Stored item position, owner decision and last finished change before a new round.
+type: object
+additionalProperties: false
+required: [status, revision, denied]
+properties:
+  status: { $ref: "urn:factory:pipeline:ItemState:1" }
+  revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  denied: { type: boolean }
+  implemented: { type: boolean, description: Whether the stored route has reached implementation. }
+  headRevision: { $ref: "urn:factory:common:Id:1" }

@@ -569,6 +569,11 @@ for (const mode of ["clash", "no clash", "objected", "unusable", "gone", "reject
       },
       open: () => assert.fail("nothing is reproduced"),
     };
+    let saved: { baseRevision: string; headRevision: string; mirror: string } | undefined;
+    if (mode === "clash")
+      f.options.stage = async (_id, { baseRevision, headRevision }, _diff, mirror) => {
+        saved = { baseRevision, headRevision, mirror };
+      };
     const host = await f.open();
     const { earlierChangeResult } = await host.ready();
     const used = mode === "clash" || mode === "no clash" || mode === "objected";
@@ -589,7 +594,21 @@ for (const mode of ["clash", "no clash", "objected", "unusable", "gone", "reject
     assert.equal(f.errors.includes("The earlier change was applied"), used);
     const refused = f.errors.filter((line) => line.startsWith("The earlier change was not applied"));
     assert.deepEqual(refused, mode === "unusable" ? ["The earlier change was not applied: patch does not apply"] : []);
-    await host.run(execution);
+    if (mode === "clash") {
+      writeFileSync(path("file"), "theirs and mine\n");
+      git(f.workspace, "add", ".");
+      git(f.workspace, "commit", "-qm", "resolve");
+      f.state.head = git(f.workspace, "rev-parse", "HEAD");
+    }
+    const result = await host.run(execution);
+    if (mode === "clash") {
+      assert.equal(result.wipCommit, f.state.head);
+      await host.end();
+      assert.ok(saved);
+      assert.equal(saved.baseRevision, target);
+      assert.equal(saved.headRevision, f.state.head);
+      assert.equal(git(saved.mirror, "show", `${saved.headRevision}:file`), "theirs and mine");
+    }
     const objective = f.inputs[0]?.objective.text ?? "";
     if (!used) assert.equal(objective, text.objective);
     else if (mode === "objected") {
@@ -634,3 +653,33 @@ for (const reason of ["stopped", "deadline"] as const)
     assert.ok(journal.variant === "found" && journal.loss?.reason === reason);
     assert.ok(f.steps.includes("workspace"));
   });
+
+test("review compares against the last reviewed commit while checked out at the new head", async (t) => {
+  const f = watching(t);
+  const { git, source, baseRevision } = repository(f, "review");
+  const previousMirror = `journal-${"4".repeat(64)}`;
+  writeFileSync(join(source, "file"), "first pass");
+  git(source, "commit", "-qam", "first pass");
+  const previous = git(source, "rev-parse", "HEAD");
+  git(source, "clone", "--bare", "-q", source, join(f.root, `${previousMirror}.git`));
+  git(source, "reset", "--hard", baseRevision);
+  writeFileSync(join(source, "file"), "first pass");
+  writeFileSync(join(source, "correction"), "second pass");
+  git(source, "add", ".");
+  git(source, "commit", "-qm", "resolved");
+  const head = git(source, "rev-parse", "HEAD");
+  delete f.launch.writer;
+  f.state.head = head;
+  f.launch.workspace = { repository: "repo", baseRevision: head };
+  f.launch.review = {
+    baseRevision: previous,
+    previousMirror,
+    diffDigest: hash("diff"),
+    journalId: `journal-${"3".repeat(64)}`,
+  };
+  const host = await f.open();
+  await host.ready();
+  assert.equal(git(f.workspace, "rev-parse", "HEAD"), head);
+  assert.equal(git(f.workspace, "diff", "--name-only", previous, "HEAD"), "correction");
+  await host.end();
+});

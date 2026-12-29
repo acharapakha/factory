@@ -39,7 +39,7 @@ const revocation: ReleaseRevoked = {
 describe("the ship stage", () => {
   let lab: Lab;
   before(async () => {
-    lab = await Lab.open();
+    lab = await Lab.legacy();
   });
   after(() => lab.env.teardown());
 

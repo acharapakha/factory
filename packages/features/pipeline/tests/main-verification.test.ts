@@ -81,15 +81,8 @@ for (const outcome of [green, causedHere, pending]) {
         assert.equal((await item.state()).item.tag, "stopping");
         const result = await item.result();
         assert.ok(polls >= 2);
-        if (outcome !== causedHere) assert.equal(result.item.tag, "closed");
-        else {
-          assert.equal(result.item.tag, "cancelled");
-          assert.equal(result.lastEscalation, "cancelled_after_merge");
-          assert.partialDeepStrictEqual(item.inputs("pipeline.recordTransition.v1").at(-1), {
-            toState: "cancelled",
-            reasonRef: "cancelled_after_merge",
-          });
-        }
+        assert.equal(result.item.tag, "closed");
+        if (outcome === causedHere) assert.equal(result.lastEscalation, "main_red:unit");
         assert.equal(item.inputs("effect.dispatch.v1").length, 3);
       },
     );
@@ -120,7 +113,7 @@ for (const answer of [green, causedHere]) {
         );
         assert.equal(state.item.tag, "paused");
         await item.command({ variant: "resume" });
-        assert.equal((await item.result()).item.tag, answer.variant === "passed" ? "closed" : "failed");
+        assert.equal((await item.result()).item.tag, "closed");
         assert.equal(polls, 2);
         assert.equal(item.inputs("effect.dispatch.v1").length, 3);
       },

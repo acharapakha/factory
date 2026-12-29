@@ -126,17 +126,18 @@ test("a ticket text that can't be stored refuses the start and keeps the reason"
 });
 
 // Why: work on an old state of the repository would conflict or undo others' work, and nobody would know why.
-test("a failed fetch refuses the start and keeps the reason", async (t) => {
+test("a failed fetch leaves the same intake ready to resume", async (t) => {
   const { context, admission, texts } = await setup(t);
   await assert.rejects(
     admission({ updateSource: () => Promise.reject(new Error("the network is down")) })(),
     /the network is down/,
   );
-  const refused = { variant: "dismissed", reasonRef: "source_update_failed" };
-  assert.deepEqual(await admission({ updateSource: async () => ({ ok: false, error: "auth" }) })(), refused);
-  assert.deepEqual(await admission({})(), refused);
+  await assert.rejects(admission({ updateSource: async () => ({ ok: false, error: "auth" }) })(), {
+    type: "unroutable",
+  });
   assert.deepEqual(await texts(), []);
   assert.equal((await readWork(context, "item-1"))?.intake?.baseRevision, null);
+  assert.deepEqual(await admission({})(), { variant: "admit" });
   await assert.rejects(admission({})("intake-unknown"), { type: "invalid_request", nonRetryable: true });
 });
 

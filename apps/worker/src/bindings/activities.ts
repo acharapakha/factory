@@ -233,15 +233,22 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         readTogether(context, async (read) => {
           const { repository, baseRevision } = (await read.intake(scope.itemId)) ?? {};
           if (!repository || !baseRevision) return undefined;
-          const start = scope.delegation
-            ? await read.runStart(scope.delegation.parentRunId)
-            : await resolver.earlier(scope, read);
+          const item = await read.item(scope.itemId);
+
+          const round = item?.route.findLast((step) => step.round)?.round;
+          const fresh = !scope.delegation && round?.traversalId === scope.traversalId;
+          const start = fresh
+            ? undefined
+            : scope.delegation
+              ? await read.runStart(scope.delegation.parentRunId)
+              : await resolver.earlier(scope, read);
           const continueFrom = await read.continuation(scope.runId);
-          const earlier =
-            start || continueFrom || scope.delegation ? undefined : await resolver.clashed(scope.itemId, read);
+          const head = fresh && round.headRevision;
+          const earlier = head && !continueFrom ? await resolver.carry(scope.itemId, head, read) : undefined;
+          if (head && !continueFrom && !earlier) throw new Error("The earlier change is unavailable");
           return {
             repository,
-            baseRevision,
+            baseRevision: round?.baseRevision ?? baseRevision,
             ...(start && { start }),
             ...(continueFrom && { continueFrom }),
             ...(earlier && { earlier }),
@@ -290,6 +297,11 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         hostId: machineId,
         producer: service,
         servingBuild: build,
+        lastChange: resolver.lastChange,
+        refresh: async () => {
+          const result = await options.updateSource();
+          return result.ok ? result.value : undefined;
+        },
         closeApprovals: (itemId) => closeItemApprovals(context, itemId),
         isAccepted: acceptedLookup(context),
         readResult: journalFiles(options).readResult,
@@ -373,6 +385,7 @@ export const calledActivities: readonly ActivityName[] = [
   "pipeline.advanceDelegation.v1",
   "pipeline.assessStage.v1",
   "pipeline.endWait.v1",
+  "pipeline.readRound.v1",
   "pipeline.recordTransition.v1",
   "pipeline.startWait.v1",
   "pipeline.takeTurn.v1",

@@ -19,7 +19,7 @@ import {
 
 let lab: Lab;
 before(async () => {
-  lab = await Lab.open();
+  lab = await Lab.legacy();
 });
 after(() => lab.env.teardown());
 

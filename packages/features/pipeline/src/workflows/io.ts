@@ -149,8 +149,13 @@ export function declaredCalls(workflowId: string, count: () => number) {
       callActivity("releases.checkMigration.v1", CONTROL, i)) as Activity<"releases.checkMigration.v1">),
     snapshotSettings: counted(((i) =>
       callActivity("settings.snapshot.v1", CONTROL, i)) as Activity<"settings.snapshot.v1">),
+    readRound: counted(((i) => callActivity("pipeline.readRound.v1", CONTROL, i)) as Activity<"pipeline.readRound.v1">),
     recordTransition: sequenced(((i) =>
-      callActivity("pipeline.recordTransition.v1", CONTROL, i)) as Activity<"pipeline.recordTransition.v1">),
+      callActivity(
+        "pipeline.recordTransition.v1",
+        i.enteredStage && i.reasonRef ? { ...CONTROL, startToCloseTimeout: "30m" } : CONTROL,
+        i,
+      )) as Activity<"pipeline.recordTransition.v1">),
     takeTurn: counted(((i) => callActivity("pipeline.takeTurn.v1", CONTROL, i)) as Activity<"pipeline.takeTurn.v1">),
     startWait: counted(((i) => callActivity("pipeline.startWait.v1", CONTROL, i)) as Activity<"pipeline.startWait.v1">),
     endWait: counted(((i) => callActivity("pipeline.endWait.v1", CONTROL, i)) as Activity<"pipeline.endWait.v1">),

@@ -88,34 +88,6 @@ export const over = (item: ReturnType<typeof sql.latestTry.decode> | { status: I
 export const activeTries = async (query: Tx["query"]) =>
   (await query(sql.openTries)).filter((found) => found.status !== null || !over(found));
 
-const MAX_TRIES = 3;
-/** The owner's no or end, a protected value and a spending limit. Only a person may go on after one of these. */
-const FINAL = new Set([
-  "rejected",
-  "direction_declined",
-  // It can have been a no.
-  "answer_unreadable",
-  "workflow_gone",
-  "workflow_gone_while_shipping",
-  "workflow_end_unproven",
-  "protected_value_shown",
-  "spend_limit",
-  "spend_unknown",
-]);
-/** The repository could not be fetched, so the try ended before it had an item. */
-const NOT_FETCHED = "source_update_failed";
-
-/** Whether how a ticket's last try ended lets the factory start it again unasked. */
-function mayTryAgain(
-  { status, endReason, record }: Pick<ReturnType<typeof sql.latestTry.decode>, "status" | "endReason" | "record">,
-  counted: number | undefined,
-) {
-  if (counted === undefined || counted >= MAX_TRIES) return false;
-  if (status === null) return record.disposition === "dismissed" && record.rejectionRef === NOT_FETCHED;
-  // A reason can have a case after it, and that case can be the owner's no.
-  return status === "failed" && endReason !== null && !endReason.split(":").some((part) => FINAL.has(part));
-}
-
 /** The oldest ticket at work in this project, if there is one. */
 export const openTicket = async (query: Tx["query"]) => (await activeTries(query))[0];
 
@@ -322,14 +294,7 @@ function startIntake(
     const [last] = await tx.query(sql.latestTry, connectorInstanceId, sourceObjectId);
     const active = await activeTries(tx.query);
     const running = last !== undefined && active.some(({ itemId }) => itemId === last.itemId);
-    if (
-      auto &&
-      last &&
-      (connectorInstanceId === RETRO_SOURCE ||
-        running ||
-        !mayTryAgain(last, (await tx.query(sql.countedTries, connectorInstanceId, sourceObjectId))[0]) ||
-        (await tx.query(sql.ruledOut, last.itemId))[0])
-    )
+    if (auto && last)
       return { variant: "refused", reason: "earlier_try", itemId: last.itemId, intakeId: last.record.intakeId };
     const { working, count } = await takenPlaces(tx, active);
     if (auto) {
@@ -533,11 +498,6 @@ export async function intakeOf(tx: Tx, itemId: string) {
   const { status: _, ...intake } = row;
   return intake;
 }
-
-export const clashedTickets = async (tx: Tx, connectorInstanceId: string): Promise<ReadonlySet<string>> =>
-  new Set(await tx.query(sql.clashedTickets, connectorInstanceId));
-/** How the last earlier try of this item's ticket ended that had an item and wasn't cancelled, with its ticket. */
-export const tryBefore = async (tx: Tx, itemId: string) => (await tx.query(sql.tryBefore, itemId))[0] ?? null;
 
 export async function readIntake(ctx: ProjectContext, intakeId: string): Promise<sql.Intake | undefined> {
   if (!validateId(intakeId)) throw new Error("Invalid intake");

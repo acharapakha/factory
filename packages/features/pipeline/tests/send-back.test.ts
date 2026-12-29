@@ -10,7 +10,7 @@ import { approvalScope, Lab, scopeDigest, shippedType } from "./harness.ts";
 describe("the owner's answer to a finished change", () => {
   let lab: Lab;
   before(async () => {
-    lab = await Lab.open();
+    lab = await Lab.legacy();
   });
   after(() => lab.env.teardown());
   const { entry, stagePlans } = shippedType("ticket-first");

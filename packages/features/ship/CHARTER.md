@@ -40,6 +40,10 @@ The broker renders and dispatches steps and checks their conditions again before
 
 ## Interface
 
+For a route with review, the gate requires a completed answer for the current review traversal.
+The answer binds the full diff and head even when the reviewer compared against a previous round.
+A favourable answer on a parent can request review of a join and cannot approve it.
+
 `./activities` exports `shipActivities(store, host, ci?, reviews?, main?)` and the storage types.
 `shipStore(context, { source, join, closeForJoin, facts, privateText, shipment })` is the store on the project's database.
 The app resolves the source and the remaining facts through the `read` it receives, and passes

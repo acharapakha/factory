@@ -162,41 +162,6 @@ export const latestTry = declare<[string, string], LatestTry>(
   `${latest} i.connector_id=$1 and i.source_object_id=$2 order by i.try_number desc limit 1`,
   decodeTry,
 );
-/** How many tries a ticket has had. A cancelled one says nothing about the ticket, so it doesn't count. */
-export const countedTries = declare<[string, string], number>(
-  "callback",
-  `select count(*)::int as tries from public.intakes i
-   left join public.items_projection p on (p.project_id,p.item_id)=(i.project_id,i.item_id)
-   where i.try_number is not null and i.connector_id=$1 and i.source_object_id=$2 and p.status is distinct from 'cancelled'`,
-  ({ tries }) => {
-    if (typeof tries !== "number") throw new Error("Invalid stored intake");
-    return tries;
-  },
-);
-/**
- * What rules out another try whatever end was recorded: a merge that may have reached the host (its answer or a later look
- * can contradict a probe that found nothing), a cancelled run or a declined direction, and a turn refused for its cost.
- */
-export const ruledOut = declare<[string], boolean>(
-  "callback",
-  `select from public.operations o cross join lateral jsonb_array_elements(o.proposal->'steps') step
-   left join public.steps s on (s.project_id,s.operation_id,s.step_id)=(o.project_id,o.operation_id,step->>'stepId')
-   where o.proposal#>>'{scope,itemId}'=$1 and o.state<>'planned'
-     and step->>'actionContract'='merge' and (${MAY_HAVE_APPLIED}
-       or jsonb_path_exists(o.body,'$.attempts[*] ? (@.request.stepId==$id && exists(@.receipt))',
-         jsonb_build_object('id',step->'stepId'))
-       or (select seen->'result'->>'variant'<>'absent'
-         from jsonb_array_elements(o.body->'observations') with ordinality probes(seen,n)
-         where seen->>'stepId'=step->>'stepId'
-           and (seen->'result'->>'variant'<>'absent' or seen->'result'->'authoritative'='true'::jsonb)
-         order by n desc limit 1))
-   union all select from public.research_directions where item_id=$1 and choice='decline'
-   union all select from public.outbox where target_ref=$1 and contract='urn:factory:pipeline:OwnerCommand:1'
-     and payload->>'variant'='cancel' and payload ? 'runId' and delivery_outcome='applied'
-   union all select from public.turn_meter join public.runs using(project_id,run_id)
-     where item_id=$1 and decision<>'allow' limit 1`,
-  () => true,
-);
 /** Every try of the project that may still be at work. */
 export const openTries = declare<[], LatestTry>(
   "callback",
@@ -310,30 +275,6 @@ export const triesOfItems = declare<[readonly string[]], LatestTry>(
   "callback",
   `${latest} i.item_id=any($1)`,
   decodeTry,
-);
-
-/** The last earlier try of this item's ticket that had an item and wasn't cancelled. */
-export const tryBefore = declare<[string], LatestTry>(
-  "callback",
-  `${latest} p.status<>'cancelled' and exists(select from public.intakes mine
-   where mine.item_id=$1 and mine.try_number>i.try_number
-     and (mine.connector_id,mine.source_object_id)=(i.connector_id,i.source_object_id))
-   order by i.try_number desc limit 1`,
-  decodeTry,
-);
-
-/** The tickets whose last try ended because its finished change clashed with the target branch. */
-export const clashedTickets = declare<[string], string>(
-  "callback",
-  `select source_object_id from (
-    select distinct on (i.source_object_id) i.source_object_id,p.status,p.end_reason
-    from public.intakes i left join public.items_projection p on (p.project_id,p.item_id)=(i.project_id,i.item_id)
-    where i.try_number is not null and i.connector_id=$1 order by i.source_object_id,i.try_number desc) last
-   where status='failed' and split_part(end_reason,':',1)='base_clash'`,
-  ({ source_object_id: id }) => {
-    if (!validateId(id)) throw new Error("Invalid stored intake");
-    return id;
-  },
 );
 
 /** The items that were started after the named one in the list, the newest start first. No row's place ever changes. */

@@ -17,7 +17,7 @@ async function running(item: Item) {
 describe("replacing a run within its role binding", () => {
   let lab: Lab;
   before(async () => {
-    lab = await Lab.open();
+    lab = await Lab.legacy();
   });
   after(() => lab.env.teardown());
 

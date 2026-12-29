@@ -54,14 +54,15 @@ import {
 import { type ItemRun, RuntimeRevoked } from "./item-run.ts";
 import { beginRepair, waitForRepair } from "./main-repair.ts";
 import { type EndReason, reported } from "./reasons.ts";
+import { roundsEnabled } from "./round-patch.ts";
 import type { Approval, ShipPhase } from "./types.ts";
 
 /** A void sends the operation back to the gate with fresh facts; at this many the owner has to look. */
 const MAX_VOIDS = 3;
-/** Every approval an item ever asks for, whatever ended it: its history must not grow without end. */
+/** The approval allowance bounds one round's history. */
 const MAX_APPROVALS = 20;
 /**
- * How often an item joins its change with a target branch that moved, over all its passes through the stage. A move is no
+ * How often a round joins its change with a target branch that moved. A move is no
  * fault of the change, so this only keeps the history of one run within what the server takes: 51,200 events, and up to
  * about 1,300 for each join when its checks take the whole two hours.
  */
@@ -199,7 +200,7 @@ export async function ship(
     }
 
     if (verdict.variant === "owner_required" && verdict.reviewAfterJoin) {
-      // Past the limit the edge would end the ticket. An approval loses nothing.
+      // A vote on the parent cannot authorize the joined commit.
       const again = def.definition.edges.find(({ onOutcome }) => onOutcome === "review_after_join");
       if (again?.cap !== undefined && (state.edgeCounters[again.edgeId] ?? 0) < again.cap) {
         const denied = await recordedNo(run, scope);
@@ -208,9 +209,10 @@ export async function ship(
         const findingId = verdict.assessmentRef;
         return leave(run, "review_after_join", { result: "finding", findingId, kind: "review_after_join" });
       }
+      if (roundsEnabled()) return run.stop("review_after_join");
     }
 
-    // The writer never saw the joined commit, so a new try on today's target branch is the way on.
+    // The writer never saw the joined commit, so a new round on today's target branch is the way on.
     if (joinReviewed && verdict.variant === "owner_required" && verdict.reasons.includes("unfavourable"))
       return leaveUnsent(run, scope, "gate_failed", {
         result: "finding",
@@ -356,11 +358,23 @@ export async function ship(
           await run.operationClosed();
           continue;
         }
+        // The operation proves the merge even if the separate acceptance write loses its answer.
+        run.merged = {
+          operationId: proposed.operationId,
+          evidence: {
+            ...scope,
+            stageId: state.nextStageId,
+            assessmentRef: verdict.assessmentRef,
+            outputs: [],
+            checkpoints: [],
+          },
+        };
         const accepted = await run.finish(orNull(run.call.recordAccepted(acceptance)));
         // A stored revision proves this ship only when it names the approval just used.
         if (accepted?.integrityDecisionRef !== approvalId)
           return leave(run, "acceptance_missing", escalated("acceptance_not_recorded", approvalId));
         const { revisionRef } = accepted;
+        run.merged.evidence.acceptedRevisionRef = revisionRef;
         return verifyMain(run, scope, revisionRef);
       }
     }
@@ -544,7 +558,7 @@ async function join(
   pushed?: BaseJoinRequest["pushed"],
 ): Promise<"joined" | GateExit> {
   const { joins } = run.state;
-  const atLimit = joins >= MAX_JOINS;
+  const atLimit = joins - (run.state.joinsBeforeRound ?? 0) >= MAX_JOINS || joins >= 1000;
   if (!pushed && run.state.pushTried) {
     // A planned operation sent nothing. Only a proved earlier push can be its replacement's parent.
     if (atLimit || !run.state.pushProved) return leave(run, "target_moved", baseMoved(moved.findingId, true));
@@ -557,7 +571,7 @@ async function join(
   // A pass that began beside an unfinished join would plan the old commit, and the join would then change what ships.
   const asked = await run.outlast(orFailure(run.call.joinBase(request)));
   if ("failure" in asked) {
-    // After a timeout a worker can still be at it. Another pass could meet what it stores, so the ticket ends, also when
+    // After a timeout a worker can still be at it. Another pass could meet what it stores, so the round ends, also when
     // the runtime was revoked. Storage takes no join for an ended one.
     const revoked = await settledDespiteRevocation(run, scope);
     const denied = denialIn(run, scope);

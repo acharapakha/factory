@@ -230,6 +230,7 @@ export type { OperationDecisionRequest } from "./types/pipeline/OperationDecisio
 export type { OwnerCommand } from "./types/pipeline/OwnerCommand.ts";
 export type { OwnerCommandDisposition } from "./types/pipeline/OwnerCommandDisposition.ts";
 export type { PipelineApprovalResolved } from "./types/pipeline/PipelineApprovalResolved.ts";
+export type { RoundState } from "./types/pipeline/RoundState.ts";
 export type { RunWaitSignal } from "./types/pipeline/RunWaitSignal.ts";
 export type { SpawnRequestedSignal } from "./types/pipeline/SpawnRequestedSignal.ts";
 export type { StageAssessment } from "./types/pipeline/StageAssessment.ts";
@@ -840,6 +841,7 @@ export {
   validateOwnerCommand,
   validateOwnerCommandDisposition,
   validatePipelineApprovalResolved,
+  validateRoundState,
   validateRunWaitSignal,
   validateSpawnRequestedSignal,
   validateStageAssessment,

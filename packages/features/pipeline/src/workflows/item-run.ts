@@ -43,10 +43,19 @@ import { commandRefusal, failureLeadsOn, isOver, leaseRelease, runEnded } from "
 import { signalExternal, startChild } from "./generated/calls.ts";
 import { declaredCalls } from "./io.ts";
 import type { EndReason } from "./reasons.ts";
+import { roundsEnabled } from "./round-patch.ts";
 import type { WorkItemState } from "./types.ts";
 
 /** Thrown at a wait once the item has ended or is being cancelled, to leave whatever was going on. */
 export class ItemEnded extends Error {}
+
+export class RoundEnded extends Error {
+  readonly reason: EndReason;
+  constructor(reason: EndReason) {
+    super(reason);
+    this.reason = reason;
+  }
+}
 
 /** Thrown at a wait once the stage's runtime was revoked, so nothing done under it goes on. */
 export class RuntimeRevoked extends Error {
@@ -96,6 +105,9 @@ export class ItemRun {
   #revoked: ResolutionScope["trigger"] | null = null;
   /** A merge observed on the host needs acceptance and verification under the current traversal. */
   outsideMerged = false;
+  /** A lost receipt may have committed the move. Adopt it only if storage confirms it. */
+  pendingMove?: ItemState;
+  merged?: { operationId: string; evidence: StageEvidence };
   /** Once per traversal. While the gate records a return, keep the stage in gating as for a sent step. */
   reviewReturn: "available" | { revoked?: ReleaseRevoked } | null = null;
   /** A revocation that came while an effect was under way. */
@@ -122,6 +134,7 @@ export class ItemRun {
   takeIntakeSignal(): Id {
     const signal = this.intakeSignal;
     this.intakeSignal = null;
+    if (signal) this.state.admission = signal;
     if (signal === null) throw ApplicationFailure.nonRetryable("no intake signal", "invalid_request");
     return signal.intakeId;
   }
@@ -224,7 +237,12 @@ export class ItemRun {
   // Machines
 
   /** The item moves only once the move is stored, so a refused record leaves it where storage has it. */
-  async item(event: ItemEvent, cause?: Cause, stageEvidence?: StageEvidence, note?: EndReason): Promise<void> {
+  async item(
+    event: ItemEvent,
+    cause?: Cause | { operationId: string },
+    stageEvidence?: StageEvidence,
+    note?: EndReason,
+  ): Promise<void> {
     const { state } = this;
     const { state: next, effects } = accepted<ItemState>(itemTransition(state.item, event));
     const reasonRef =
@@ -237,13 +255,29 @@ export class ItemRun {
       // The stored command holds its own causation.
       ...(cause && "commandKey" in cause
         ? { commandKey: cause.commandKey }
-        : { causation: { variant: "root", correlationId: state.correlationId } as const }),
+        : cause && "operationId" in cause
+          ? {
+              causation: {
+                variant: "operation",
+                operationId: cause.operationId,
+                correlationId: state.correlationId,
+              } as const,
+            }
+          : cause && "causeRef" in cause
+            ? {
+                causation: {
+                  variant: "request",
+                  requestId: cause.causeRef,
+                  correlationId: state.correlationId,
+                } as const,
+              }
+            : { causation: { variant: "root", correlationId: state.correlationId } as const }),
       ...(stageEvidence === undefined ? {} : { stageEvidence }),
       ...(reasonRef === undefined ? {} : { reasonRef }),
     });
     if ((next.tag === "paused") !== (state.item.tag === "paused")) this.pauses += 1;
     state.item = next;
-    await this.#perform(effects, cause);
+    await this.#perform(effects, cause && "operationId" in cause ? undefined : cause);
   }
 
   /** Stores the move from the item's present state. Until when it waits for CI is stored with every move, so none outlives it. */
@@ -253,6 +287,7 @@ export class ItemRun {
   ): Promise<void> {
     const { state } = this;
     const { projectId, itemId, item, ciWaitUntil } = state;
+    this.pendingMove = to;
     const receipt = await this.call.recordTransition({
       projectId,
       itemId,
@@ -262,6 +297,7 @@ export class ItemRun {
       ...what,
       ...(ciWaitUntil === null || isOver(to) ? {} : { ciWaitUntil: new Date(ciWaitUntil).toISOString() }),
     });
+    delete this.pendingMove;
     state.revision = receipt.revision;
   }
 
@@ -273,11 +309,14 @@ export class ItemRun {
   }
 
   /** The running item goes into a stage. Its owner sees which, and the stage's evidence is checked against it. */
-  enterStage(enteredStage: NonNullable<TransitionRecordRequest["enteredStage"]>): Promise<void> {
-    return this.#record(this.state.item, {
-      causation: { variant: "root", correlationId: this.state.correlationId },
+  async enterStage(enteredStage: NonNullable<TransitionRecordRequest["enteredStage"]>): Promise<void> {
+    const { state } = this;
+    await this.#record(state.item, {
+      causation: { variant: "root", correlationId: state.correlationId },
       enteredStage,
+      ...(state.enteringRound && state.round && { reasonRef: state.round.reason }),
     });
+    delete state.enteringRound;
   }
 
   /** Sets until when the item waits for CI, or null. A pause or an end in the meantime is stored on its own. */
@@ -385,9 +424,10 @@ export class ItemRun {
     return state.tag;
   }
 
-  /** The item stops for good, as failed. */
+  /** Unwind the stage before cleaning up its children. Only old histories recorded a failure here. */
   async stop(reason: EndReason): Promise<never> {
     this.state.lastEscalation = reason;
+    if (roundsEnabled()) throw new RoundEnded(reason);
     await this.item({ type: "pipeline_stopped", reasonRef: reason });
     throw new ItemEnded();
   }

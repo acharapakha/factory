@@ -154,12 +154,6 @@ test("a ticket that cannot be read is named as a reason and leaves the next one 
   assert.deepEqual(lines, [refused(first, "malformed_payload"), started("EX-2")]);
 });
 
-// Why: finished work that waits behind untouched tickets clashes again.
-test("a ticket whose finished change clashed starts before the others of its priority, but after a more urgent one", async (t) => {
-  const { events } = await run(t, "clashed");
-  assert.deepEqual(events, ["minute", "queue", "submit EX-3", "submit EX-1", ...end]);
-});
-
 test("a ticket with an open dependency is not started", async (t) => {
   const { events, lines } = await run(t, "blocked");
   assert.deepEqual(events, ["minute", "queue", "submit EX-2", ...end]);

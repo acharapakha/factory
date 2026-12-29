@@ -260,7 +260,8 @@ export const ANOTHER_RUNTIME: Fakes = { "releases.resolveRuntime.v1": async () =
 
 /** The answers of a healthy factory. The broker's receipts are `observed`: only a probe verifies. */
 export function healthy(): Fakes {
-  const stored = { state: "received", revision: 0 };
+  let implemented = false;
+  const stored: { state: WorkItemSnapshot["item"]["tag"]; revision: number } = { state: "received", revision: 0 };
   return {
     "intake.dismissAdmission.v1": async ({ reason }) => ({ variant: "dismissed", reasonRef: reason }),
     "intake.prepareAdmission.v1": async () => ({ variant: "admit" }),
@@ -290,9 +291,16 @@ export function healthy(): Fakes {
       evidenceRef: "ev-1",
     }),
     // As storage does: a move from another state or number than the stored one is refused for good.
-    "pipeline.recordTransition.v1": async ({ itemId, fromState, toState, expectedRevision }) => {
+    "pipeline.readRound.v1": async () => ({
+      status: stored.state,
+      revision: stored.revision,
+      denied: false,
+      implemented,
+    }),
+    "pipeline.recordTransition.v1": async ({ itemId, fromState, toState, expectedRevision, enteredStage }) => {
       if (fromState !== stored.state || expectedRevision !== stored.revision)
         throw ApplicationFailure.nonRetryable(`the item is ${stored.state}, not ${fromState}`, "stale_revision");
+      implemented ||= enteredStage?.stageId === "implement";
       stored.state = toState;
       stored.revision += 1;
       return { itemId, revision: stored.revision, recordedAt: AT };
@@ -397,15 +405,35 @@ export class Lab {
   readonly #replayed: ReturnType<typeof forReplay>;
   #count = 0;
 
-  private constructor(env: TestWorkflowEnvironment, bundle: WorkflowBundleWithSourceMap) {
+  private constructor(env: TestWorkflowEnvironment, bundle: WorkflowBundleWithSourceMap, replay = bundle) {
     this.env = env;
     this.#bundle = bundle;
-    this.#replayed = forReplay(bundle);
+    this.#replayed = forReplay(replay);
   }
 
   static async open(workflowsPath?: string): Promise<Lab> {
     const code = workflowsPath ? await bundleWorkflowCode({ workflowsPath, logger: temporalLog }) : await bundle();
     return new Lab(await TestWorkflowEnvironment.createTimeSkipping(), code);
+  }
+
+  /** Scenarios that ended in failure before rounds. Replay those old histories with production code. */
+  static async legacy(): Promise<Lab> {
+    const old = await bundleWorkflowCode({
+      workflowsPath: fileURLToPath(new URL("./test-workflows.ts", import.meta.url)),
+      logger: temporalLog,
+      webpackConfigHook: (config) => ({
+        ...config,
+        devtool: "inline-nosources-source-map",
+        resolve: {
+          ...config.resolve,
+          alias: {
+            ...config.resolve?.alias,
+            "./round-patch.ts$": fileURLToPath(new URL("./pre-rounds.ts", import.meta.url)),
+          },
+        },
+      }),
+    });
+    return new Lab(await TestWorkflowEnvironment.createTimeSkipping(), old, await bundle());
   }
 
   async replayChild(workflowId: string) {

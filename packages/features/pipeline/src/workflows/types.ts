@@ -2,6 +2,7 @@
 // continue-as-new carries all of it and a new field cannot be forgotten.
 
 import type {
+  BoundIntakeSignal,
   CheckInOccurrence,
   HumanStepRefusal,
   HumanStepRequest,
@@ -128,6 +129,10 @@ export interface WorkItemState extends ItemConfig {
   effectSeq: number;
   itemManifestRef: Id | null;
   nextStageId: string;
+  admission?: BoundIntakeSignal;
+  round?: { reason: EndReason; delayMs: number; headRevision?: string };
+  enteringRound?: boolean;
+  joinsBeforeRound?: number;
   traversalSeq: number;
   /** The last traversal that closed: a migration is checked at its boundary. Null before the first stage. */
   closedTraversalId: Id | null;

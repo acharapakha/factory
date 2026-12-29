@@ -20,13 +20,13 @@ export interface LaunchContent {
       journalId: string;
     };
     /**
-     * The stored diff of the ticket's try before, after a clash with the target branch or an objection to the joined commit. The host lays it over the clone and gives the first turn any objection. The run takes over its labels.
+     * The stored diff of the last finished change. The host applies it to the round's clone and gives the first turn any verified objection. The run takes over its labels.
      */
     earlier?: {
       diffDigest: Digest;
       labels: Labels;
       /**
-       * Quoted JSON finding from the reviewer's objection to the joined commit.
+       * Quoted JSON finding from the reviewer's objection to that commit.
        */
       objection?: string;
     };
@@ -51,6 +51,10 @@ export interface LaunchContent {
    */
   review?: {
     baseRevision: string;
+    /**
+     * Sealed journal or checked join holding the last reviewed commit for the comparison only.
+     */
+    previousMirror?: string;
     joinedMirror?: Id;
     diffDigest: Digest;
     journalId: string;
