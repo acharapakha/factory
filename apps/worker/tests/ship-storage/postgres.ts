@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { before, type TestContext, test } from "node:test";
+import { before, beforeEach, type TestContext, test } from "node:test";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import {
   type ActorRef,
@@ -140,6 +140,9 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
     representationDigest: pr?.expectedRepresentationDigest ?? landed ?? digest("nothing"),
     observedAtMs: at,
   });
+  const noQueue = async (): Promise<never> => {
+    throw new Error("No merge queue");
+  };
   const host: BrokerDependencies["host"] = {
     manifest: () =>
       (["git_push", "open_pr", "update_pr", "merge"] as const).map((effectClass) => ({
@@ -235,6 +238,10 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string)
       }
       throw new Error("connection reset");
     },
+    mergeRule: async () => ({ ok: true, value: { requiresMergeQueue: false } }),
+    readQueue: noQueue,
+    enqueuePr: noQueue,
+    dequeuePr: noQueue,
     mergePr: async ({ expectedPrRepresentationDigest: representationDigest }) => {
       sent.push("merge");
       isMerged = true;
@@ -345,6 +352,13 @@ async function asOperator(text: string, values: readonly unknown[]) {
   }
 }
 /** More items like the seeded ones, copied before a test changes these. */
+// All tests share the project, and some leave a write with an unknown result. No merge is sent beside one.
+beforeEach(() =>
+  asOperator("update public.step_invocations set state='released' where project_id=$1 and state='reserved'", [
+    projectId,
+  ]),
+);
+
 before(async () => {
   for (const table of ["items_projection", "change_summaries"])
     for (const itemId of [

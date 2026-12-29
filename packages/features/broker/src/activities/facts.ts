@@ -167,14 +167,14 @@ export function laggingBase({ action, live }: Snapshot, { previousBaseSha, baseR
  * reason to refuse. Who sees the repository may stay unknown as it was when the owner approved. The jobs may be
  * unknown for a lasting reason. Whether that is still what the owner approved is decided with the other changes.
  */
-export function unread(current: Snapshot, planned: Snapshot, source: Omit<ShipSource, "mirror">) {
+export function unread(current: Snapshot, planned: Snapshot, { source, viaQueue }: BrokerOperation) {
   const { live, action } = current;
-  if (!live || laggingHead(current) || laggingBase(current, source)) return true;
+  if (!live || laggingHead(current) || (!viaQueue && laggingBase(current, source))) return true;
   const { repo_visibility, ref_state, headIncludesBase, pr_state, checks_on_head } = live;
   const needed = [
     repo_visibility,
     ref_state,
-    headIncludesBase,
+    ...(viaQueue ? [] : [headIncludesBase]),
     pr_state,
     ...(action === "merge" ? [checks_on_head] : []),
   ];
