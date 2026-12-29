@@ -14,7 +14,7 @@ export interface ProjectConfiguration {
   }[];
   connectors: {
     port: "code-host" | "work-source" | "secret-store";
-    connector: "connector-github" | "connector-linear" | "connector-secrets-file";
+    connector: string;
     slot: Id;
     requiredCapabilities: Id[];
     connectorInstanceId: Id;

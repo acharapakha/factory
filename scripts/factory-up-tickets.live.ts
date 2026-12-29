@@ -7,7 +7,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { factoryHome, run } from "./factory-up-home.ts";
-import { ownersTerminal, repository, until } from "./first-ticket-machine.ts";
+import { isPublished, ownersTerminal, repository, until } from "./first-ticket-machine.ts";
 
 // Why: a ticket can wait for its owner for days. What is updated and restarted meanwhile must neither lose it nor let
 // an agent go on with a program that nobody has checked.
@@ -55,7 +55,7 @@ test("open tickets stay through restarts and updates, and a changed program ends
     return code === 0 && is.test(text) ? true : undefined;
   };
   const waits = /"waitingApprovals":\["/;
-  await until("the approval request", 300_000, () => status(waits));
+  await until("the approval request", 300_000, () => (isPublished(outside, itemId) ? status(waits) : undefined));
   await stopWaiting();
 
   update("2.1.357");

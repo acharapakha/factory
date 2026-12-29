@@ -152,7 +152,8 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       program ? [{ approvalId, citationRef: program.citationRef }] : [],
     );
     const first = history.find(({ kind }) => kind === "automatic_return");
-    if (!first) return { sentBack, programs, firstFailed: undefined };
+    const returned = history.flatMap(({ kind, approvalId }) => (kind === "sent_back" ? [approvalId] : []));
+    if (!first) return { sentBack, returned, programs, firstFailed: undefined };
     const body = (await read.shipRecord(first.kind, first.recordId))?.body;
     if (
       !record(body) ||
@@ -164,7 +165,12 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       !GIT_OBJECT_ID.test(body.headRevision)
     )
       refuse("gate.assess.v1", "automatic_return");
-    return { sentBack, programs, firstFailed: { headRevision: body.headRevision, baseRevision: body.baseRevision } };
+    return {
+      sentBack,
+      returned,
+      programs,
+      firstFailed: { headRevision: body.headRevision, baseRevision: body.baseRevision },
+    };
   }
   async function inputs(
     read: Reads,
@@ -180,7 +186,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
     const reviewer =
       previous?.stageId === "review" ? { traversalId: previous.traversalId, run: await read.review(itemId) } : null;
     if (!reviewer && item.workType === "ticket_with_review") return null;
-    const { firstFailed, sentBack, programs } = await returnHistory(read, itemId);
+    const { firstFailed, sentBack, returned, programs } = await returnHistory(read, itemId);
     const { critical: observed, ...facts } = await resolver.facts(input, source, read, firstFailed);
     const critical = observed?.afterRed?.headRevision === firstFailed?.headRevision ? observed : null;
     return {
@@ -192,11 +198,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
         unanswered: await read.openQuestions(itemId),
         // A program note is untrusted ticket input. Only its own citation is accounted for here.
         ownSources: [...critical.ownSources, ...programs.map((p) => p.citationRef)],
-        takenBack: await takenBack(
-          read,
-          input.previousApprovalId,
-          programs.map((p) => p.approvalId),
-        ),
+        takenBack: await takenBack(read, input.previousApprovalId, returned),
         sentBack,
       },
       source,

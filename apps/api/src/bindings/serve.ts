@@ -3,18 +3,18 @@ import { startHttp } from "./http.ts";
 import { openItems } from "./items.ts";
 import { clientAuth } from "./logins.ts";
 import { startMcp } from "./mcp.ts";
-import { linearTracker, type OpenTracker } from "./project-source.ts";
 import { projectReadiness } from "./readiness.ts";
 import { startRunnerAnswers } from "./runner.ts";
 import { approvalNeedsCode, criticalPathsNow, programsMayApprove } from "./switches.ts";
+import { type TrackerEntry, trackers } from "./trackers.ts";
 
 /** The outside world of the service. A test on this machine brings its own tickets. */
 export interface Outside {
-  readonly tracker: OpenTracker;
+  readonly trackers: readonly TrackerEntry[];
 }
 
 /** Runs the service until a shutdown signal. */
-export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker: linearTracker(env) }) {
+export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { trackers: trackers(env) }) {
   const host = env.FACTORY_API_HOST ?? "127.0.0.1";
   const port = env.FACTORY_API_PORT ?? "8080";
   if (!host.trim()) throw new StartError("FACTORY_API_HOST must name a host");
@@ -24,7 +24,7 @@ export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker
   const passthrough = programsMayApprove(env, approvalCode);
   const criticalPaths = criticalPathsNow(env);
   const readiness = projectReadiness(env, passthrough);
-  const items = await openItems(env, outside.tracker, { approvalCode, passthrough, criticalPaths }, readiness);
+  const items = await openItems(env, outside.trackers, { approvalCode, passthrough, criticalPaths }, readiness);
   const server = await startHttp(
     {
       host,

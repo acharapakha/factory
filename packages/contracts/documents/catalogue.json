@@ -317,7 +317,7 @@
       "family": "configuration",
       "name": "ProjectConfiguration",
       "major": 1,
-      "digest": "sha256:ed0b857319241cd3321922ba31d31093a34e9bab379a894c88acec9207b589b0"
+      "digest": "sha256:9fdc864ada0fb226799d0a8192533ca8880295d308cec884e9e0ae7c0d6895f6"
     },
     "urn:factory:context:RecordSummaryRequest:1": {
       "family": "context",
@@ -2519,7 +2519,7 @@
       "family": "settings",
       "name": "EffectiveSettings",
       "major": 1,
-      "digest": "sha256:b340711bb69b8b21628a5f71594c3c81ef88da1f7cfea572b6af695c3d0c41e5"
+      "digest": "sha256:7cea5ac52c92c1647391a446d453d097d6f42855109f9487070b4ca8fafea2f6"
     },
     "urn:factory:settings:EnrollmentCheck:1": {
       "family": "settings",
@@ -2615,7 +2615,7 @@
       "family": "settings",
       "name": "SettingsPatch",
       "major": 1,
-      "digest": "sha256:bb8ab8aa5b442f7a09e542e37d9c6e2b02df30a0ae470f1b2b75944a35c32bf8"
+      "digest": "sha256:03165ee603c9e3e40e682ce8aae25cb0e7d0a6e8d508263c0cec87ceaaebec47"
     },
     "urn:factory:settings:SettingsPatchForMachine:1": {
       "family": "settings",
@@ -2693,7 +2693,7 @@
       "family": "settings",
       "name": "SettingsValues",
       "major": 1,
-      "digest": "sha256:bb2ac6041c4090008965a1f089aba1ea2dd3a5f4e283635e08bb532602b93a59"
+      "digest": "sha256:f960ec3489ec292f18621c8043127e5d30edff0bff6131f9ceec87f5f95fb2c7"
     },
     "urn:factory:settings:SettingsWriteCommand:1": {
       "family": "settings",
@@ -6042,7 +6042,7 @@
       "evidence": [],
       "failures": ["invalid_request", "POLICY_STORE_UNAVAILABLE", "stale_revision"],
       "lifecycle": "published",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
     {
       "id": "usage.observe.v1",
@@ -7153,7 +7153,7 @@
       "inputSchemaId": "urn:factory:settings:SettingsExplainRequest:1",
       "outputSchemaId": "urn:factory:settings:EffectiveSettings:1",
       "inputDigest": "sha256:c0b0edf1abb371c31e89ebeb98c5277086f7b6c0b4c521d7213ed2859618b28c",
-      "outputDigest": "sha256:b340711bb69b8b21628a5f71594c3c81ef88da1f7cfea572b6af695c3d0c41e5"
+      "outputDigest": "sha256:7cea5ac52c92c1647391a446d453d097d6f42855109f9487070b4ca8fafea2f6"
     },
     {
       "operationId": "GetEntryEvidence",
@@ -7288,7 +7288,7 @@
       "inputSchemaId": "urn:factory:settings:InstanceSettingsExplainRequest:1",
       "outputSchemaId": "urn:factory:settings:EffectiveSettings:1",
       "inputDigest": "sha256:d5276dcfd167b93e3353daadc6c92469d55693c4a88942c26ebc338b6a47c0c0",
-      "outputDigest": "sha256:b340711bb69b8b21628a5f71594c3c81ef88da1f7cfea572b6af695c3d0c41e5"
+      "outputDigest": "sha256:7cea5ac52c92c1647391a446d453d097d6f42855109f9487070b4ca8fafea2f6"
     },
     {
       "operationId": "GetInstanceSettingsChallenge",

@@ -89,7 +89,7 @@ export interface SettingsValues {
   "machine.providers.agy": { adapter: string; image: string };
   "machine.capabilities": string[];
   "user.model_profiles.{id}": {
-    [key: string]: { provider: "claude" | "codex" | "agy"; model: string; effort: string; modelClass: string };
+    [key: string]: { provider: string; model: string; effort: string; modelClass: string };
   };
   "project.bindings.{role}": { [key: string]: { chain: string[]; distinct_provider_from?: string } };
   "project.bindings.removal_mode": "drain" | "stop_now";

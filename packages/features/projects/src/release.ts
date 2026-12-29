@@ -178,14 +178,21 @@ export function runtimeManifest(
 
 /** One part of the release that open tickets started with and this machine no longer has. */
 export interface ReleaseChange {
-  readonly part: "claude" | "codex" | "agy" | "sandbox_image" | "session" | "factory";
+  readonly part: "program" | "sandbox_image" | "session" | "factory";
+  /** Whose program or session it is. */
+  readonly provider?: string | undefined;
   /** What the open tickets need: a version, an image's digest or a build. */
   readonly needed: string;
   /** Null when the required component is missing or unreadable. */
   readonly installed: string | null;
   readonly affectsTurn: boolean;
 }
-const parts = { cli: "claude", sandbox_image: "sandbox_image", adapter: "session", workflow_build: "factory" } as const;
+const parts = {
+  cli: "program",
+  sandbox_image: "sandbox_image",
+  adapter: "session",
+  workflow_build: "factory",
+} as const;
 const named = (kind: string): kind is keyof typeof parts => Object.hasOwn(parts, kind);
 
 /** What differs between two releases. Tools and packs come with the factory's build. */
@@ -198,8 +205,6 @@ export function releaseChanges(
   const active = needed.profiles.filter(({ profileId }) => selected.has(profileId));
   const changes = needed.components.flatMap(({ kind, family, version, digest: bytes }) => {
     if (!named(kind)) return [];
-    const part: ReleaseChange["part"] =
-      kind === "cli" && (family === "codex" || family === "agy") ? family : parts[kind];
     const missing = kind === "cli" && needed.profiles.some((p) => p.provider === family && !facts.pins[p.profileId]);
     const now = installed.components.find((c) => c.kind === kind && c.family === family);
     if (!missing && now && now.version === version && now.digest === bytes) return [];
@@ -211,16 +216,20 @@ export function releaseChanges(
       (kind === "adapter" && active.some((p) => p.adapter.family === family));
     return [
       {
-        part,
+        part: parts[kind],
+        provider: kind === "cli" ? family : session?.provider,
         needed: image ? bytes : version,
         installed: missing || !now ? null : image ? now.digest : now.version,
         affectsTurn,
-        provider: session?.provider,
       },
     ];
   });
   // A new program can change its own model catalogue and hence every session digest.
-  return changes.filter(({ provider }) => !provider || !changes.some(({ part }) => part === provider));
+  return changes.filter(
+    (change) =>
+      change.part !== "session" ||
+      !changes.some(({ part, provider }) => part === "program" && provider === change.provider),
+  );
 }
 
 /** The providers that a role of a project can use, also after a limit of another. */
@@ -265,7 +274,7 @@ export function githubRepository({ codeHostInstanceId, externalRepoId }: Reposit
 }
 
 /**
- * What only one project may work on: its repositories, and its teams within one Linear organization. Spelled as they
+ * What only one project may work on: its repositories, and its teams within one tracker. Spelled as they
  * were found, not as somebody typed them. A part is undefined if the configuration names something else.
  */
 export function claimsOf({
@@ -279,11 +288,13 @@ export function claimsOf({
     const remote = githubRepository(entry);
     return remote ? [`${remote.hostname}/${remote.repo.owner}/${remote.repo.name}`.toLowerCase()] : [];
   });
-  // Setup uses the first work-source binding. Its organization ID also survives a change of Linear address.
+  // Setup uses the first work-source binding. A Linear organization's ID also survives a change of address.
   const tracker = configuration.connectors.find(({ port }) => port === "work-source");
-  const organization =
-    tracker && /^linear:agent:([A-Za-z0-9_-]{1,64}):[A-Za-z0-9_-]{1,64}$/.exec(tracker.connectorInstanceId)?.[1];
-  const teams = organization ? allowedTeamIds.map((team) => JSON.stringify([organization, team])) : undefined;
+  const scope =
+    tracker?.connector === "connector-linear"
+      ? /^linear:agent:([A-Za-z0-9_-]{1,64}):[A-Za-z0-9_-]{1,64}$/.exec(tracker.connectorInstanceId)?.[1]
+      : tracker?.connectorInstanceId;
+  const teams = scope ? allowedTeamIds.map((team) => JSON.stringify([scope, team])) : undefined;
   return {
     repositories: repositories.length === configuration.repos.length ? repositories : undefined,
     teams: tracker ? teams : [],

@@ -14,7 +14,7 @@ import { instanceProjects } from "./instance-projects.ts";
 import { intakeBindings } from "./intake.ts";
 import { logins } from "./logins.ts";
 import { programReach } from "./program-reach.ts";
-import { type OpenTracker, projectSource } from "./project-source.ts";
+import { projectSource } from "./project-source.ts";
 import { type ProjectReadiness, parseRunnerProjects } from "./readiness.ts";
 import { resultBindings } from "./result.ts";
 import { runnerSettings } from "./runner.ts";
@@ -26,6 +26,7 @@ import { talkBindings } from "./talk.ts";
 import { ticketBindings } from "./tickets.ts";
 import { timingBindings } from "./timing.ts";
 import { trackerDelivery } from "./tracker-updates.ts";
+import { checkTrackers, type TrackerEntry } from "./trackers.ts";
 import { watchBindings } from "./watch.ts";
 import { workBindings } from "./work.ts";
 
@@ -55,7 +56,7 @@ export function servedProjects(database: Database, served: () => readonly Projec
  */
 export async function openItems(
   env: NodeJS.ProcessEnv,
-  tracker: OpenTracker,
+  trackers: readonly TrackerEntry[],
   {
     approvalCode,
     passthrough,
@@ -108,8 +109,11 @@ export async function openItems(
   const { db: opened, close } = await openDatabase(login, 8);
   const database = chatReach(opened, logins.owner);
   const db = servedProjects(database, () => [...(served?.() ?? []), ...archived]);
-  const { tickets, delivery } = await projectSource(tracker, db, env)
-    .then((tickets) => ({ tickets, delivery: trackerDelivery(env, db, tickets, readiness.configured) }))
+  const { tickets, delivery } = await projectSource(trackers, db, env)
+    .then(async (tickets) => {
+      await checkTrackers(trackers, db, env, [...new Set([...readiness.configured, ...(served?.() ?? [])])]);
+      return { tickets, delivery: trackerDelivery(env, db, tickets, readiness.configured) };
+    })
     .catch(async (error: unknown) => {
       await close();
       throw error;

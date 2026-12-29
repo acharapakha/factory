@@ -31,6 +31,8 @@ async function run(t: TestContext, mode: string, projects = [first], data = fals
         FACTORY_LINEAR_PLUGIN: folder,
         FACTORY_BOOT_ID: boot,
         FACTORY_READINESS_FILE: readiness,
+        // The launcher names its projects here. The check at the start needs it.
+        ...(mode === "no-tracker" && { FACTORY_PROJECTS: first }),
         // Without a folder for results, research can't run.
         ...(data && { FACTORY_DATA_ROOT: folder }),
       },
@@ -49,7 +51,7 @@ async function run(t: TestContext, mode: string, projects = [first], data = fals
       .join("")
       .split("\n")
       .flatMap((line) => (line.startsWith("event ") ? [line.slice(6)] : [])),
-    lines: stderr.split("\n").filter((line) => /automatic|tickets to start|by itself/.test(line)),
+    lines: stderr.split("\n").filter((line) => /automatic|tickets to start|by itself|No tickets for/.test(line)),
   };
 }
 
@@ -83,6 +85,13 @@ test("one look starts the most urgent ready ticket that is not at work, and only
     ...end,
   ]);
   assert.deepEqual(lines, [started("EX-1")]);
+});
+
+// Why: the first ticket would show it too late, and Linear must never be opened for another name.
+test("the start names a project whose tracker is missing before it looks for tickets", async (t) => {
+  const { events, lines } = await run(t, "no-tracker");
+  assert.deepEqual(events, ["minute", "closed"]);
+  assert.equal(lines[0], `No tickets for ${first}. The factory has no ticket tracker with the name connector-other.`);
 });
 
 test("one queue read fills both agent places in order and leaves the third ticket alone", async (t) => {

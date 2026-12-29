@@ -650,7 +650,7 @@ keys:
           {
             required:
               {
-                provider: { enum: [claude, codex, agy] },
+                provider: { string: { pattern: "^[a-z][a-z0-9_-]{0,63}$" } },
                 model: { string: { minLength: 1 } },
                 effort: { string: { pattern: "^[a-z][a-z0-9_-]{0,63}$" } },
                 modelClass: { string: { pattern: "^[a-z][a-z0-9_-]{0,63}$" } },
