@@ -122,6 +122,23 @@ test("GenAI usage and factory identities on a child span and correlated log", as
   assert.deepEqual(c.logs[0]?.resource.attributes, resource);
 });
 
+test("spans export only the configured public provider names", async (t) => {
+  const c = collect();
+  const h = start({ traceProviderNames: ["example.ai"] });
+  t.after(() => h.shutdown());
+  for (const providerName of ["example.ai", "private-provider", undefined])
+    await withGenAiSpan(
+      "session.turn",
+      { ...project, operationName: "invoke_agent", ...(providerName && { providerName }), requestModel: "unknown" },
+      async () => {},
+    );
+  await h.shutdown();
+  assert.deepEqual(
+    c.spans.map((span) => span.attributes["gen_ai.provider.name"]),
+    ["example.ai", undefined, undefined],
+  );
+});
+
 // Third-party SDK users can bypass every wrapper and add prose outside attributes.
 test("rebuilds third-party spans and logs from allowed fields only", async () => {
   const c = collect();

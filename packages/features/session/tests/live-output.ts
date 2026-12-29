@@ -6,12 +6,18 @@ import { type HostQuestions, serveHostQuestions } from "../src/api/index.ts";
 import { execution, fixtureHost } from "./host-fixture.ts";
 
 // Pause a stand-in runtime inside a tool call so the test reads the output while the turn is still live.
-export async function streamText(t: TestContext, store: HostQuestions, messages: string[][], target = execution) {
+export async function streamText(
+  t: TestContext,
+  store: HostQuestions,
+  messages: string[][],
+  target = execution,
+  provider?: string,
+) {
   const projectId = target.logicalTurn.projectId;
   const key = randomBytes(32).toString("base64url");
   const server = await serveHostQuestions(new Map([[projectId, store]]), key);
   t.after(() => server.close());
-  const f = fixtureHost(t, undefined, target);
+  const f = fixtureHost(t, undefined, target, provider);
   const worker = new Worker(new URL("./turn-observer.ts", import.meta.url), {
     workerData: { url: server.url, projectId, key },
   });

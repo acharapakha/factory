@@ -34,7 +34,7 @@ function clip(text: string) {
  * One scan at a time. Even a dropped message stays in the prefixes checked before the next release.
  * One turn can run the program twice. What was said and a failed check count for both.
  */
-export function liveOutput({ output, receipt }: Prepared) {
+export function liveOutput(output: Prepared["output"], fragmentedText = false) {
   const pending: { sequence: number; at: string; text: string; end: number; lineEnd: number }[] = [];
   let send: ((update: OutputUpdate) => void) | undefined;
   let failure: Failure | undefined;
@@ -107,8 +107,7 @@ export function liveOutput({ output, receipt }: Prepared) {
       joined += event.text;
       lines += lines ? `\n${event.text}` : event.text;
       message += event.text;
-      // Claude emits individual content blocks. Codex and Antigravity already wait for completion.
-      if (receipt.provider === "claude") return;
+      if (fragmentedText) return;
     }
     if (!message) return;
     const text = message;

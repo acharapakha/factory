@@ -305,7 +305,14 @@ The read-only researcher can also return a triage finding or a single test for t
 
 ### Live text
 
-Only complete `assistant.text` messages enter the live view. The host groups consecutive Claude blocks and accepts complete Codex and Antigravity messages. Before cutting a message or giving it to the observer worker, the host checks all text of the turn so far, both joined directly and with a line break between the pieces that the program gave. When the writer gets a second go in the same turn, its text is checked together with that of the first go, and a failed check still counts. Both the exact scan and the pattern scan must pass. A finding withholds this and all later messages. Missing, failed or late scans stop release. **Limit:** a fragment already shown before another message completes a secret cannot be recalled.
+Only complete `assistant.text` messages enter the live view.
+The host groups consecutive pieces for providers that declare fragmented text.
+Before cutting a message or giving it to the observer worker, the host checks all text of the turn so far, both joined directly and with a line break between the pieces that the program gave.
+When the writer gets a second go in the same turn, its text is checked together with that of the first go, and a failed check still counts.
+Both the exact scan and the pattern scan must pass.
+A finding withholds this and all later messages.
+Missing, failed or late scans stop release.
+**Limit:** a fragment already shown before another message completes a secret cannot be recalled.
 
 One scan runs at a time beside the turn, with five seconds for each message and room for eight waiting messages. A full queue drops the newest message and marks a gap. Its text still counts in later scans. The turn never waits for this view and a failed observation cannot fail it. The independent final transcript check still applies.
 
