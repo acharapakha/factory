@@ -42,7 +42,7 @@ export async function propose(deps: BrokerDependencies, input: EffectProposal): 
     if (kind === "merge" && (source.openPr === null || source.expectedOldRevision !== source.headRevision))
       throw new Refusal("invalid_target");
     const steps = await Promise.all(
-      proposal.steps.map((s, i) => inspect(deps, proposal, s, resolved, source.openPr, notNow, prior?.steps[i])),
+      proposal.steps.map((s) => inspect(deps, proposal, s, resolved, source.openPr, notNow)),
     );
     if (source.openPr !== null) {
       for (const { live } of steps) {

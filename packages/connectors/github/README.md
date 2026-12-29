@@ -48,7 +48,7 @@ Existing App callers keep passing `appId`, `installationId` and `auth.getPrivate
 
 The code-host port's charter, `CodeHostAuthKind` comment and conformance test describe non-human authentication. The CLI binding uses the existing `service_account` label for compatibility. Health omits App fields and revision provenance uses `github:gh:<hostname>:<account>`. The App keeps `github:installation:<id>`. Revision authorship remains unknown for both.
 
-The conformance fixture calls its bypass flag `appCanBypass`. The real guard checks the current actor's bypass rights for either binding. App installations in audience and integration facts describe other readers of the repository. App setup examples in handover and contract fixtures still apply to the App binding.
+The conformance fixture calls its bypass flag `appCanBypass`. The real guard checks the current actor's bypass rights for either binding. App setup examples in handover and contract fixtures still apply to the App binding.
 
 ## Tests
 

@@ -43,7 +43,7 @@ import {
   settleInvocation,
   targetChanged,
 } from "./authority.ts";
-import { inspect, mergeDigest, sourceProblem, unread } from "./facts.ts";
+import { bindingOf, inspect, mergeDigest, sourceProblem, unread } from "./facts.ts";
 import { refShows } from "./probe.ts";
 import { answered, move, operation, Refusal, receipt, required, step } from "./records.ts";
 import type {
@@ -335,11 +335,16 @@ async function reserve(
   }
   if (!covers(op, grant, attempt)) return refuse("scope_mismatch");
   const merged = current !== undefined && hasMerged(op, planned, current);
+  // An old approval can prove an earlier write, but cannot authorize a new one without its original checks.
+  if (!merged && op.bindingDigest !== bindingOf(op.source, op.steps)) {
+    invalidate(grant, "digest_changed");
+    return refuse("digest_changed", op.plan.tag === "planned" ? APPROVAL_WITHDRAWN : APPROVAL_OUTDATED);
+  }
   if (resolved && !attempt.snapshot) {
     invalidate(grant, "target_changed");
     return refuse(problem ?? "source_changed");
   }
-  const readable = current && (!unread(current, planned, op) || targetChanged(op, planned, current));
+  const readable = current && (!unread(current, op) || targetChanged(op, planned, current));
   const access = merged ? forDone(grant) : await tx.access(request, (current ?? planned).decision);
   const { identity, access: right, revocationClear, approverEligible } = access;
   const onlyApprover = identity === "valid" && right === "allow" && revocationClear && !approverEligible;

@@ -1,6 +1,5 @@
 import {
   CODE_HOST_EFFECT_CLASSES,
-  CODE_HOST_REACH_FACTS,
   type CodeHost,
   type CodeHostEffectDeclaration,
   type CodeHostProbeOutcome,
@@ -56,11 +55,11 @@ function manifest(): CodeHostEffectDeclaration[] {
   } as const;
   return CODE_HOST_EFFECT_CLASSES.map((effectClass) => ({
     effectClass,
-    reach_floor: effectClass === "merge" ? "project_active" : "project_inert",
+    reach_floor: "outside",
     shipping: effectClass === "merge",
     caller_controlled: [],
-    live_facts: [...CODE_HOST_REACH_FACTS],
-    triggers_executor: { probe: "workflow_triggers_for_ref", on_unknown: "project_active" },
+    live_facts: [],
+    triggers_executor: { probe: "workflow_triggers_for_ref", on_unknown: "outside" },
     probe: probes[effectClass],
     absenceAuthoritativeAfter: ABSENT_AFTER[effectClass],
     tier: effectClass === "merge" ? "T3" : "T1",
