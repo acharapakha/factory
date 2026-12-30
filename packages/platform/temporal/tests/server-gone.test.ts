@@ -1,32 +1,21 @@
 // The start of a worker against a Temporal server that isn't ready or is gone. A small gRPC server stands in for it.
 
-import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from "bun:test";
 import { once } from "node:events";
 import { createServer, type IncomingHttpHeaders, type ServerHttp2Session, type ServerHttp2Stream } from "node:http2";
 import type { AddressInfo } from "node:net";
 import { implementActivity, type ProjectId } from "@acharapakha/factory-contracts";
 import { connectProject, inspectTemporal, runWorkers } from "@acharapakha/factory-platform/temporal";
+import { Connection } from "@temporalio/client";
 
 const projectId = "11111111-aaaa-4111-8111-111111111111" as ProjectId;
 const otherProjectId = "22222222-bbbb-4222-8222-222222222222" as ProjectId;
 
-const TAKEN = "0";
 const BUSY = "8";
 
-const field = (tag: number, value: Buffer) => Buffer.concat([Buffer.from([tag, value.length]), value]);
-/** A list with one workflow: ListWorkflowExecutionsResponse.executions[0].execution.workflow_id. */
-const oneOpen = (id: string) => field(0x0a, field(0x0a, field(0x0a, Buffer.from(id))));
-const framed = (message: Buffer) => {
-  const head = Buffer.alloc(5);
-  head.writeUInt32BE(message.length, 1);
-  return Buffer.concat([head, message]);
-};
-
-/** Answers every call with an empty message, and a list with the open workflow. The one that makes a build current gets `status`, or no answer. */
+/** Answers every call with an empty message. The one that makes a build current gets `status`, or no answer. */
 async function server() {
   let status: string | undefined;
-  let open: string | undefined;
-  const moved: Buffer[] = [];
   const sessions = new Set<ServerHttp2Session>();
   const asked: ServerHttp2Stream[] = [];
   const first = Promise.withResolvers<ServerHttp2Stream>();
@@ -38,15 +27,12 @@ async function server() {
     if (String(headers[":path"]).endsWith("/SetWorkerDeploymentCurrentVersion")) {
       asked.push(stream);
       first.resolve(stream);
-      if (status !== undefined && status !== TAKEN)
-        stream.respond({ ...type, "grpc-status": status }, { endStream: true });
-      if (status !== TAKEN) return;
+      if (status !== undefined) stream.respond({ ...type, "grpc-status": status }, { endStream: true });
+      return;
     }
     stream.respond(type, { waitForTrailers: true });
     stream.on("wantTrailers", () => stream.sendTrailers({ "grpc-status": "0" }));
-    const path = String(headers[":path"]);
-    if (path.endsWith("/UpdateWorkflowExecutionOptions")) stream.on("data", (part: Buffer) => moved.push(part));
-    stream.end(open && path.endsWith("/ListWorkflowExecutions") ? framed(oneOpen(open)) : Buffer.alloc(5));
+    stream.end(Buffer.alloc(5));
   });
   http.listen(0, "127.0.0.1");
   await once(http, "listening");
@@ -54,10 +40,6 @@ async function server() {
     address: `127.0.0.1:${(http.address() as AddressInfo).port}`,
     asked,
     first: first.promise,
-    moved,
-    openWorkflow(id: string) {
-      open = id;
-    },
     respondWith(code: string) {
       status = code;
     },
@@ -119,6 +101,41 @@ describe("server gone", () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it("a new build moves only running pinned workflows to automatic upgrades", async () => {
+    const execution = { workflowId: "ticket-of-an-earlier-build", runId: "earlier-run" };
+    const register = jest.fn(async () => ({}));
+    const list = jest.fn(async () => ({ executions: [{ execution }] }));
+    const move = jest.fn(async () => ({}));
+    const connect = spyOn(Connection, "connect").mockResolvedValue({
+      workflowService: {
+        setWorkerDeploymentCurrentVersion: register,
+        listWorkflowExecutions: list,
+        updateWorkflowExecutionOptions: move,
+      },
+      withAbortSignal: (_: AbortSignal, call: () => Promise<unknown>) => call(),
+      close: async () => {},
+    } as unknown as Connection);
+    cleanups.push(() => connect.mockRestore());
+    const connection = await connectProject("unused", projectId);
+    cleanups.push(() => void connection.close());
+    await connection.serveBuild("build", new AbortController().signal);
+    const namespace = `proj-${projectId}`;
+    expect(register).toHaveBeenCalledWith(expect.objectContaining({ namespace, buildId: "build" }));
+    expect(list).toHaveBeenCalledWith({
+      namespace,
+      query: "ExecutionStatus = 'Running' AND TemporalWorkflowVersioningBehavior = 'Pinned'",
+    });
+    expect(move).toHaveBeenCalledTimes(1);
+    expect(move).toHaveBeenCalledWith(
+      expect.objectContaining({
+        namespace,
+        workflowExecution: execution,
+        workflowExecutionOptions: { versioningOverride: { autoUpgrade: true } },
+        updateMask: { paths: ["versioning_override"] },
+      }),
+    );
   });
 
   describe("", () => {
@@ -186,17 +203,6 @@ describe("server gone", () => {
       await result;
       expect(asked.length).toBe(1);
     }, 10_000);
-
-    // Why: a ticket that began on an earlier build would wait for that build for ever, and no update could reach it.
-    it("a new build takes over the workflows that are open", async () => {
-      peer.respondWith(TAKEN);
-      peer.openWorkflow("ticket-of-an-earlier-build");
-      const serveBuild = await project(peer.address);
-      await serveBuild("build", new AbortController().signal);
-      const sent = Buffer.concat(peer.moved).toString("latin1");
-      expect(sent).toContain("ticket-of-an-earlier-build");
-      expect(sent).toContain("versioning_override");
-    });
 
     // Why: a worker that was asked to stop must not make its build the one that new workflows start on.
     it("a stop ends the call, and after it none is made", async () => {

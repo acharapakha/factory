@@ -51,7 +51,10 @@ Owns host-runner process startup, the check of its environment, and binding host
   An own provider whose installed program offers no models is left out with its reason.
   The runner supplies only the named provider's program and the inputs for that profile.
 - **New tickets.** Before reading programs, the runner sends an empty report for every project. Only connected workers report available profiles. Withdrawing a profile triggers an immediate replacement. The runner retries an unanswered report every five seconds and refreshes confirmed reports every minute in case the API restarted. On shutdown it cancels pending reports and sends one final empty report with a one-second limit.
-- **Program updates.** The host compares the installed program and settings with the project's release directly before each launch. A difference refuses the launch and says to start the factory again. The runner does not poll while idle, so a ticket can be admitted before the host detects a self-update.
+- **Program updates.** Before launch the host checks the CLI, model, effort and current isolation evidence.
+  If the adapter version matches the release, its configuration digest must match too.
+  With a different shipped adapter version, the host uses the freshly checked configuration for the same model and effort.
+  The runner does not poll while idle, so a ticket can be admitted before the host detects a CLI self-update.
 - **Look before review.** For each look the session host draws one provider from the project's profiles with a configured program and short-question support.
   If there is no such provider, it skips the look.
   If the question fails, the host reports `lean_look_failed` and review continues.

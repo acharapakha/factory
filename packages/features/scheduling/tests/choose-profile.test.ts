@@ -150,7 +150,7 @@ const ITEMS = ["a", "b", "c", "d", "e", "f", "g", "h"];
 describe("choose profile", () => {
   afterEach(() => mock.restore());
 
-  it("a stage can pick its profile after the own work type file is removed", async () => {
+  it("a stage can pick its profile from the stored definition after a pack and adapter update", async () => {
     const itemId = "documentation-item";
     if (!validateItemId(itemId)) expect.unreachable();
     const reviewed: unknown = parse(
@@ -231,11 +231,6 @@ describe("choose profile", () => {
       packs: {
         roles: Object.values(roles),
         workTypes: [reviewed],
-        digests: Object.fromEntries(
-          manifest.components
-            .filter(({ kind }) => kind === "work_type_pack")
-            .map(({ family, digest }) => [family, digest]),
-        ),
       },
       writers: async () => expect.unreachable(),
     })["scheduling.chooseProfile.v1"];
@@ -250,7 +245,14 @@ describe("choose profile", () => {
         assignmentId,
         fence,
         role: "lead",
-        workerStatus,
+        workerStatus: {
+          ...workerStatus,
+          profiles: workerStatus.profiles.map((profile) => ({
+            ...profile,
+            adapterVersion: "updated-adapter",
+            configDigest: profile.cliDigest,
+          })),
+        },
       }),
     ).toMatchObject({ variant: "selected", profileId: "agy" });
   });

@@ -9,7 +9,8 @@ external:
 
 # platform-packs (platform)
 
-One way to read the shipped packs. Project setup writes each pack's digest into the runtime release, and the worker compares it with the packs it loaded. Two readers would give two digests.
+One way to read and validate the shipped packs.
+Project setup records the pack digests in the runtime release.
 
 ## Boundary
 

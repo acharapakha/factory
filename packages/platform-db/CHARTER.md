@@ -28,7 +28,7 @@ The route and the lookup of a completed writer's journal are internal reads.
 A round's reason does not become an item outcome.
 
 - `readiness(role)` at `.` starts closed. `selfCheck(login)` closes the old connection before verifying the new one. Check `open` before admission and call `close()` on shutdown. Losing the connection closes admission.
-- A migration with a new step is refused while a ticket is open. `run` then answers `{ openTicketsNeed: <build> }`, because that build refuses a newer schema and its tickets could never end.
+- `run` applies compatible schema expansions while tickets are open.
 - `keepReady(ready, login, lost)` checks a closed gate again every five seconds. It calls `lost` once when the database stayed away for a minute, so a service can end with that reason. It returns what ends the watch.
 - `openRepositories(options)` exposes `resolveScope` and `close`. Resolve a context from an authenticated actor or verified client principal. The caller handles authentication and policy. Only the original context works.
 - `recordActivity(context, { workflowId, effectSeq, operation, input }, write)` calls `write` with inbox and label operations. Return a JSON `result` and optional `entries`, `artifacts`, `intents` and `quotes`, the caller's own words, each under the rules of `recordCitation`. List every producing context in the nonempty `contexts` of each entry and artifact. Include all contexts raised in this transaction. Use `labelCursor()` after raising labels. A retry returns the saved result. A changed operation or input fails with `IDEMPOTENCY_CONFLICT`. A tool observation takes its identity from the logical turn and validated input. A fact uses its stable event ID. `listPositions(context)` gives the committed order. `readLedger(context, after, limit)` reads up to 100 bodies in that order, starting strictly after the given position. Start at zero.
@@ -128,7 +128,14 @@ The machine definitions live in `machines/` and their generated tables live in `
 
 ### Stage turns
 
-- `recoverStageTurns(context, options)` inspects active turns outside transactions. Only a recorded end, confirmed workflow and child closure, and settled operations allow release. For a claimed agent turn it commits run and approval cleanup before checking the host marker, then checks the item revision, runs and operations again under lock. A retained turn or unsettled shipment keeps the ticket, capacity slot and build in use, even after the item ends. An owner who accepts missing history with the exact cancel reason below can do so before or after the recorded end. Open workflows still block release. A merged item that already gave its delivery turn back is only inspected and reported when its workflow is gone. It takes no ticket place while it waits for the target branch or its repair, and it never asks for one again.
+- `recoverStageTurns(context, options)` inspects active turns outside transactions.
+  Only a recorded end, confirmed workflow and child closure, and settled operations allow release.
+  For a claimed agent turn it commits run and approval cleanup before checking the host marker, then checks the item revision, runs and operations again under lock.
+  A retained turn or unsettled shipment keeps the ticket and capacity slot in use, even after the item ends.
+  An owner who accepts missing history with the exact cancel reason below can do so before or after the recorded end.
+  Open workflows still block release.
+  A merged item that already gave its delivery turn back is only inspected and reported when its workflow is gone.
+  It takes no ticket place while it waits for the target branch or its repair, and it never asks for one again.
 
 - The same sweep passes verified opening operations of failed or cancelled items to the probe callback after their shipments settle.
   It excludes items with a merge that may have applied.
@@ -146,7 +153,21 @@ The machine definitions live in `machines/` and their generated tables live in `
 
 ### Starts
 
-- `submitIntake(context, request, source, build, refuse, ready?)` decides a start in one transaction, under a lock of the project. It checks the active lifecycle and the local readiness predicate under that lock. A project starts with room for one open ticket. During a drain, new start commands are refused with `admission_draining`. An earlier command still returns its receipt. The first start stores the ticket, its intake, the receipt and the start for the relay. A second start of its ticket with the same work type is stored as a duplicate, with a `running_item` receipt that names the item; one with another work type is refused with `work_type_mismatch:<itemId>`. At the limit, a start of another ticket is refused with `open_item:<itemId>` naming the oldest item occupying a place. When only requests to go on reserve the available places, the refusal is `open_item` without an ID. With `setupDigest`, a start made from another setup than the stored one is refused with `project_changed`. Release activation uses the same lock. With `releaseId`, the start checks under that lock that this release is still active and unrevoked (`work_type_release_mismatch`). After an end with no retained turn or unsettled shipment the next start is a new try with an item ID of its own. `build(tryNumber)` makes the start, and `refuse(reason)` turns a reason into the receipt's decline.
+- `submitIntake(context, request, source, build, refuse, ready?)` decides a start in one transaction, under a lock of the project.
+  It checks the active lifecycle and the local readiness predicate under that lock.
+  A project starts with room for one open ticket.
+  During a drain, new start commands are refused with `admission_draining`.
+  An earlier command still returns its receipt.
+  The first start stores the ticket, its intake, the receipt and the start for the relay.
+  A second start of its ticket with the same work type is stored as a duplicate, with a `running_item` receipt that names the item.
+  A duplicate with another work type is refused with `work_type_mismatch:<itemId>`.
+  At the limit, a start of another ticket is refused with `open_item:<itemId>` naming the oldest item occupying a place.
+  When only requests to go on reserve the available places, the refusal is `open_item` without an ID.
+  With `setupDigest`, a start made from another setup than the stored one is refused with `project_changed`.
+  Release activation uses the same lock.
+  With `releaseId`, the release read before intake and the active release must both exist and be unrevoked under that lock (`work_type_release_mismatch`).
+  After an end with no retained turn or unsettled shipment the next start is a new try with an item ID of its own.
+  `build(tryNumber)` makes the start, and `refuse(reason)` turns a reason into the receipt's decline.
 - `submitIntake(context, automatic)` takes a service context and the verified candidate, blocker IDs, account, deadline rule and start builder.
   It checks automatic mode under the same lock as owner starts.
   Any earlier intake of the ticket rules out an automatic start with `earlier_try`.
@@ -173,7 +194,15 @@ The machine definitions live in `machines/` and their generated tables live in `
 - Take `readTrackerVersion(context)` before reading the ticket and pass it to `submitIntake` as `source.trackerVersion`. A later confirmation for that issue declines a new try with `ticket_changed`. Without a version every confirmation counts as later.
 - `settleTrackerUpdates(context, switchedOff)` takes the same start lock and checks outstanding updates, including paused ones. The decision can leave a row alone, supersede it or refer it to the owner. The switch-off reason prevents requeuing that status. A late answer on the same sending claim adds its outcome to the reason without confirming or retrying the write.
 - `reconcileTrackerUpdates(context, decide, include?)` scans the latest admitted tries with a recorded team and initial state. The optional predicate excludes sources before queuing work. The intake rule selects the desired status from the item and its ship records. The scan persists each change once and returns pending, sending and verifying updates. It takes the project start lock.
-- `advanceTrackerUpdate(context, seen, decide, observe)` checks that the try, desired status, phase and claim count still match after the caller's read. An explicit miss on the same ticket or team can also settle a replacement pending update or a paused update. Only a new claim returns the issue and state IDs. Only a transition to `needs_owner` returns the desired status and reason. A send awaiting read-back prevents a new try of that issue (`tracker_write_unsettled`). A new try pauses unsent updates and reported conflicts until admission supersedes them. A dismissal or failed delivery lets the earlier try resume. Tracker updates do not count as open work for a drain. A permanent archive waits for updates that are pending, being sent or being verified. One that needs the owner is never sent again and does not block it.
+- `advanceTrackerUpdate(context, seen, decide, observe)` checks that the try, desired status, phase and claim count still match after the caller's read.
+  An explicit miss on the same ticket or team can also settle a replacement pending update or a paused update.
+  Only a new claim returns the issue and state IDs.
+  Only a transition to `needs_owner` returns the desired status and reason.
+  A send awaiting read-back prevents a new try of that issue (`tracker_write_unsettled`).
+  A new try pauses pending and resting updates until admission supersedes them.
+  A dismissal or failed delivery lets the earlier try resume.
+  Tracker updates do not count as open work for a drain.
+  A permanent archive waits for updates that are pending, being sent or being verified.
 
 ### Human steps
 

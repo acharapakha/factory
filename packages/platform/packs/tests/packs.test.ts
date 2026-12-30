@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { appendFileSync, cpSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -35,6 +35,12 @@ describe("packs", () => {
     const [core, ticket] = (await loadPacks(copy)).shippedPacks;
     expect(core?.digest).not.toBe(shippedPacks[0]?.digest);
     expect(ticket).toStrictEqual(shippedPacks[1]);
+
+    const header = join(root, "packages/packs/pack-core/pack.yaml");
+    const manifest = readFileSync(header, "utf8");
+    writeFileSync(header, manifest.replace("packId: core", "packId: ticket"));
+    await expect(loadPacks(copy)).rejects.toThrow(DamagedPacks);
+    writeFileSync(header, manifest);
 
     for (const damaged of ["roleId: lead\n", "a: [", undefined]) {
       if (damaged === undefined) rmSync(file);

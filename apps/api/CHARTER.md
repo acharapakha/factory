@@ -82,7 +82,18 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   The same minute timer reads open tickets even when automatic starts are off and logs each ticket that has not moved for 30 minutes without an active agent, at most once per hour.
 - `GetDeliveryOrder` tells the project's readers, chat logins included, which item holds the delivery turn, its stage and since when, and which items follow, or that the order is undecided. It grants nothing.
 - `GetTicket` asks the tracker for the current text and revision of one ticket, or the reason intake cannot read it. Only the owner in person can ask. The answer must never be cached.
-- `SubmitIntake` checks an optional `expectedRevision` against the same read it stores. An invalid digest gets `invalid_request` without a receipt. A change gets a stored `stale_revision` with reason `ticket_changed`. It starts a kind of work that changes the repository, or research. It uses the project file's work type when the owner leaves the choice out and refuses a choice that drops the project's review (`review_weakened`). Other types are refused with `unsupported_work_type`. The service checks that the loaded ticket and core packs match the project's active release (`work_type_release_mismatch`) before it reads the ticket, and checks the release again under the start lock. A duplicate start of an open ticket with another work type is declined with `work_type_mismatch:<itemId>`. A repeat of the command answers from storage. While the tracker gives no answer (a limit, a timeout, an outage), nothing is stored and the caller can repeat the command. Until something supplies a project's setup, each start is declined with `project_not_set_up`.
+- `SubmitIntake` checks an optional `expectedRevision` against the same read it stores.
+  An invalid digest gets `invalid_request` without a receipt.
+  A change gets a stored `stale_revision` with reason `ticket_changed`.
+  It starts a kind of work that changes the repository, or research.
+  It uses the project file's work type when the owner leaves the choice out and refuses a choice that drops the project's review (`review_weakened`).
+  Other types are refused with `unsupported_work_type`.
+  The service uses the installed work types and checks for a live release before it reads the ticket.
+  It checks release revocation again under the start lock.
+  A duplicate start of an open ticket with another work type is declined with `work_type_mismatch:<itemId>`.
+  A repeat of the command answers from storage.
+  While the tracker gives no answer (a limit, a timeout, an outage), nothing is stored and the caller can repeat the command.
+  Until something supplies a project's setup, each start is declined with `project_not_set_up`.
 - `GetWorkPath` gives a verified owner the item's stage visits, their queue and release times and the untrusted steps reported by its agents. Chat logins cannot read them.
 - `GetWorkStatus` answers what is stored and says `unknown` for the rest. `lastTransitionAt` is the time of the last transition, or of the start while there is none. `GetWorkReason` has why the item ended and until when it waits for CI. `GetWorkProgress` has the pull request, its merge commit and whether the item waits for a run slot, the checks, the code host or an approval that no longer counts (`approval`), or (`resume`) for a person who lets its stopped run go on. A cancel declined for missing history at this revision takes precedence in `waitsFor` as `workflow_missing`. It reads the stored delivery, broker and slot records and asks the code host nothing. `GetWorkReview` has what the last review of the change answered, or that it runs or is over without a valid answer. A review is over once the item has left its stage, also when its run broke. Once the change was sent back, its answer counts as none (`unanswered`), because it is about an earlier change, until the next review starts or the item moves on without one. At shipping, a pass without a reviewer turn or a recorded spending refusal reports `none`.
 - For the verified owner and the owner's chats, `ListWork` and `GetWorkStatus` can include a `Factory-Agent-Reports` response header.
@@ -309,15 +320,38 @@ The folder is `tickets/<name>` in `FACTORY_DATA_ROOT`, and setup says so if it i
 The factory never changes a file there.
 A delivered ticket doesn't start again by itself, but a ticket that waits for it stays blocked until its user sets it to `done`.
 
-Linear status changes are off by default. After checking the team's automations, the owner can add its ID to `trackerStatusTeamIds` in the project file and restart. This permits To Do, In Progress and Done for that team, including outstanding work. The launcher passes only those permissions as `FACTORY_TRACKER_STATUS`, a JSON array of objects with `projectId`, `connectorInstanceId` and `teamIds`. An empty array switches off updates for every configured project. A recovery-only start omits the setting and leaves outstanding updates alone.
+Tracker status changes are off by default.
+After checking the team's automations, the owner can add its ID to `trackerStatusTeamIds` in the project file and restart.
+This permits writes for the started, completed and unstarted steps on that team, including outstanding work, when the tracker supports status sync.
+The launcher passes only those permissions as `FACTORY_TRACKER_STATUS`, a JSON array of objects with `projectId`, `connectorInstanceId` and `teamIds`.
+An empty array switches off updates for every configured project.
+A recovery-only start omits the setting and leaves outstanding updates alone.
 
-The API checks each configured project at startup and retries until the project is active and served. With no permission it stops checking that project once settlement succeeds. Otherwise it checks again one minute after a successful pass. Only pending sends and unsettled writes need Linear. They share the project's tracker queue and quota. Background reads give the owner up to six turns to queue more calls. A claimed write and its read-back each join the queue immediately. A pass looks up each team's workflow at most once.
+The API checks each configured project at startup and retries until the project is active and served.
+With no permission it stops checking that project once settlement succeeds.
+Otherwise it checks again one minute after a successful pass.
+Only pending sends and unsettled writes use status sync.
+On Linear they share the project's tracker queue and quota.
+Linear background reads give the owner up to six turns to queue more calls.
+A Linear claimed write and its read-back each join the queue immediately.
+A pass looks up each team's workflow at most once.
 
 A connection failure, timeout, lost login or quota limit ends the pass and doubles the project delay up to 30 minutes. A failure confined to one ticket or team is logged and the pass continues. The API remembers failures in memory and doubles the delay for each affected ticket or team up to 30 minutes. Fresh work goes first, then retries in order of oldest failure. This lets other tickets through even when a refusal looks like a connection failure.
 
-A conflicting state, archive, missing ticket or team, or unclear mapping leaves the ticket for the owner. The API logs the item, desired status and reason on that transition. Correct the status in Linear. The factory leaves the ticket alone until the desired status changes, even after restart. Shutdown cancels reads, finishes a claim already in progress and waits for the write and read-back before closing storage. After a forced exit, verification resumes if the team is still enabled. An unsettled write blocks another try of that ticket.
+A conflicting state, archive, missing ticket or team, or ambiguous mapping leaves the ticket for the owner.
+The API logs the item, desired status and reason on that transition.
+Correct the status in the tracker.
+The factory leaves the ticket alone until the desired status changes, even after restart.
+An unclaimed step with no state of its kind rests quietly until the desired status changes.
+Shutdown cancels reads, finishes a claim already in progress and waits for the write and read-back before closing storage.
+After a forced exit, verification resumes if the team is still enabled.
+An unsettled write blocks another try of that ticket.
 
-Removing the team or tracker drops unsent updates. If a write might have gone out, the API logs `status_updates_off` for the owner to check in Linear. Both outcomes allow archive. Enabling the team again leaves those updates alone. The next change of desired status can go out as usual.
+Removing the team or tracker drops unsent updates.
+If a write might have gone out, the API logs `status_updates_off` for the owner to check in the tracker.
+Both outcomes allow archive.
+Enabling the team again leaves those updates alone.
+The next change of desired status can go out as usual.
 
 `project abandon <project ID>` is the launcher's, for an interrupted setup that can't be finished. It marks the project as failed at step `access`, so that it holds up no update or recovery. A project that isn't in provisioning stays as it is.
 

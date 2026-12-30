@@ -56,6 +56,64 @@ describe("check connector", () => {
     expect(run.output).toMatch(/listQueue gives .*expected .*cancelled.*got .*closed/);
   });
 
+  describe("status write-back", () => {
+    // Why: a read-only connector still passes and the same report lists every unchecked behavior.
+    it("reports an omitted method", async () => {
+      const readOnly = await checkWorkSourceCases(open);
+      expect(readOnly.status, readOnly.output).toBe(0);
+      expect(readOnly.output).toBe("Not checked: writing the status back.\n");
+      const run = await checkWorkSourceCases(async (canaries) => {
+        const harness = await openExample(canaries);
+        const { syncIssueStatus: _, ...source } = harness.source;
+        return { ...harness, source };
+      });
+      expect(run.status, run.output).toBe(0);
+      expect(run.output).toContain("Not checked: writing the status back, an unknown kind of status.\n");
+    });
+
+    // Why: each independent fault must fail the check even when the stand-in passes its other cases.
+    it.each([
+      ["Refused", "refused claim dispatches"],
+      ["Foreign", "foreign team dispatches"],
+      ["Archived", "archived ticket dispatches"],
+      ["Edited", "unexpected state dispatches"],
+      ["Lost reply", "lost reply dispatches"],
+      ["Success", "success read-back"],
+    ] as const)("fails a stand-in that breaks %s", async (fault, diagnostic) => {
+      const run = await checkWorkSourceCases(async (canaries) => {
+        const harness = await openExample(canaries);
+        const original = harness.source;
+        const sync = original.syncIssueStatus?.bind(original);
+        if (!sync) throw new Error("The example does not offer status write-back");
+        const titles = new Map<string, string>();
+        return {
+          ...harness,
+          seedIssue: async (input) => {
+            const ticket = await harness.seedIssue(input);
+            titles.set(ticket.id, input.title);
+            return ticket;
+          },
+          source: {
+            ...original,
+            syncIssueStatus: async (issueId, claim, writeFailed) => {
+              const result = await sync(issueId, claim, writeFailed);
+              if (!result.ok) return result;
+              const title = titles.get(issueId);
+              if (title === fault && (result.value === undefined || title === "Archived"))
+                await original.updateIssueStatus({ issueId, stateId: title === "Edited" ? "open" : "done" });
+              if (title === "Status" && result.value?.stateId === "open" && fault === "Lost reply")
+                await original.updateIssueStatus({ issueId, stateId: "open" });
+              if (result.value?.stateId === "done" && fault === "Success") return { ok: true, value: undefined };
+              return result;
+            },
+          },
+        };
+      });
+      expect(run.status).toBe(1);
+      expect(run.output).toContain(diagnostic);
+    });
+  });
+
   describe("admission for a tracker with open and done", () => {
     const gaps = "Declared tracker gaps: audience, queueLabelNames, revisionAuthor, teamVisibility, workflowStates.";
 

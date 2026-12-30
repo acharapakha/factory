@@ -293,9 +293,11 @@ export function launch(
           rehearse({
             ...(role === "runner" ? withPlaces(jobs.runner(p), states.get(p.projectId)?.places) : jobs.worker(p)),
             name: name(role, p),
-            ...(role === "runner" && { onLine: listen(p.projectId) }),
+            ...(role === "runner" && {
+              onLine: listen(p.projectId),
+              maySitOut: several || restored ? "continue" : true,
+            }),
             project: p.projectId,
-            maySitOut: several || (role === "runner" && restored) ? "continue" : true,
           }),
       );
     };
@@ -368,7 +370,7 @@ export function launch(
           setup,
         ]),
     services,
-    // Keep the original single-project recovery order. With several projects, exclude workers of another build first.
+    // Single-project recovery checks the runner first. Otherwise start runners for projects whose workers are ready.
     ...(runnerFirst ? [runner, workers] : [workers, runner]),
     admit,
     ...(afterUpdate ? [reopen] : []),

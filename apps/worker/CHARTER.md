@@ -69,7 +69,7 @@ Sandbox results identify the writer's commit, and the repository checks run on t
 | `PGHOST`, `PGPORT`, `PGDATABASE`, `FACTORY_SECRETS_ROOT`                 | The database, and the folder with its password                                                                                               |
 | `FACTORY_DATA_ROOT`                                                      | The runner's data folder                                                                                                                     |
 | `FACTORY_HOST_ID`                                                        | This machine, as the runner names it. Each release profile needs a pool on this machine                                                      |
-| `FACTORY_INSTANCE_ID`, `FACTORY_WORKFLOW_BUILD`, `FACTORY_SANDBOX_IMAGE` | As the project was set up. Another build or image is refused                                                                                 |
+| `FACTORY_INSTANCE_ID`, `FACTORY_WORKFLOW_BUILD`, `FACTORY_SANDBOX_IMAGE` | The running instance, build and configured sandbox image                                                                                     |
 | `FACTORY_CRITICAL_PATHS`                                                 | A JSON list of path patterns whose change is critical (`project_path`). Default none                                                         |
 | `FACTORY_HELPERS`                                                        | Optional. `on` lets the agent that writes a change split it among helpers. The launcher sets it from `helpers` in the project file           |
 | `FACTORY_OWN_ROOT`                                                       | Optional. The user's own folder. The worker adds its instructions and skills and, for writers with `own_tool`, approved tool texts to a run. |
@@ -105,7 +105,8 @@ Sandbox results identify the writer's commit, and the repository checks run on t
 
 The worker starts only for an active project. An archived one still opens for reading, so the worker checks this before it polls or publishes its build.
 
-Open tickets can only go on with the build they started on. For another build the worker ends with exit code 75, and a supervisor may let the rest run without it. A changed sandbox image is no reason to stop: the runner refuses turns that need the earlier one.
+The worker serves open tickets from earlier builds.
+The runner still requires the sandbox image selected for each session.
 
 A lost database is tried again. After a minute the worker ends with that reason. After any failure the cleanup gets five seconds, because a database that hangs would hold the reason back. Delivery of stored requests pauses meanwhile.
 
@@ -122,7 +123,7 @@ When a worker dies during dispatch, Temporal retries the same request after 30 s
   An unfinished check is reported in the pull request.
 - No setting names the required checks. The merge needs every check to be green, and at least one.
 - The broker treats every repository as outside the project.
-- An open item stays with the build it started on.
+- Open items continue on the current worker build.
 - Nothing revokes a release or starts a successor to a stopped run. The item can replace a run that safely gave up its role after a limit or outage.
 - A run that waits for a slot doesn't show in the item's status.
 

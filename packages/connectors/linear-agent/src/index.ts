@@ -7,8 +7,6 @@ import type {
   WorkSourceCapabilities,
   WorkSourceEffectClass,
   WorkSourceEffectDeclaration,
-  WorkSourceError,
-  WorkSourceResult,
 } from "@acharapakha/factory-ports/work-source";
 import { type AgentSettings, type Arguments, linearAgent, type linearAgentCalls } from "./agent.ts";
 import {
@@ -32,15 +30,7 @@ import { type AgentProcess, runAgentProcess } from "./process.ts";
 import { listQueue } from "./queue.ts";
 import { approved, render } from "./render.ts";
 import { id, type Scope, ticketReader } from "./tickets.ts";
-import { type IssueStatus, ticketWriter } from "./write.ts";
-
-export interface StatusSync {
-  syncIssueStatus(
-    issueId: string,
-    claim: (current: IssueStatus) => Promise<string | undefined>,
-    writeFailed?: (error: WorkSourceError) => void,
-  ): Promise<WorkSourceResult<IssueStatus | undefined>>;
-}
+import { ticketWriter } from "./write.ts";
 
 export {
   type AgentQuota,
@@ -226,7 +216,7 @@ export async function listLinearTeams(options: DiscoveryOptions) {
 /** Creates a work source bound to one workspace and its allowed teams. */
 export function linearAgentWorkSource(
   given: LinearAgentOptions,
-): Required<WorkSource> & QueueReader & StatusSync & { stopReads(): void; dispose(): Promise<void> } {
+): Required<WorkSource> & QueueReader & { stopReads(): void; dispose(): Promise<void> } {
   // Everything a caller hands in is copied once at the entry, so changing it later changes nothing here.
   const { now = Date.now, run = runAgentProcess, calls, ...settings } = given;
   const options = structuredClone(settings);

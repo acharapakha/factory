@@ -221,6 +221,23 @@ describe("factory up tickets", () => {
           expect(await statusOf(ticket, factory.at.home, "running")).toMatchObject({
             waitingApprovals: [waiting.scope.approvalId],
           });
+          const pin = initial.pins[profileId];
+          if (!pin) expect.unreachable();
+          const upgraded: RuntimeFacts = {
+            ...initial,
+            workflowBuild: "another-build",
+            pins: {
+              [profileId]: { ...pin, adapterVersion: "next-adapter", configDigest: digest("next-settings") },
+            },
+          };
+          expect(
+            releaseChanges(
+              needed,
+              runtimeManifest(project, upgraded, toolCatalogue, []),
+              upgraded,
+              new Set([profileId]),
+            ),
+          ).toStrictEqual([]);
           claude.update("2.1.357");
           const updated = await installed("first-build");
           const changes = releaseChanges(
@@ -247,10 +264,6 @@ describe("factory up tickets", () => {
           expect(
             releaseChanges(needed, runtimeManifest(project, other, toolCatalogue, []), other, new Set([profileId])),
           ).toStrictEqual(changes);
-          // The ticket belongs to no build: the next one starts its worker and says nothing about it.
-          const next = await factory.start("up");
-          expect(next.text).not.toMatch(/without its worker/);
-          expect(visible()).toEqual(waiting);
           expect(await ticket.command("cancel")).toBeNull();
           const { item } = await ticket.end();
           if (item.tag !== "cancelled") expect.unreachable(item.tag);
