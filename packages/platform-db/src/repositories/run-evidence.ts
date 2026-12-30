@@ -14,7 +14,7 @@ import { appendCheckpoint, checkpoints, visits } from "../statements/checkpoints
 import { byItem } from "../statements/citations.ts";
 import { hasPublication } from "../statements/effects.ts";
 import * as items from "../statements/items.ts";
-import { bindRemarks, pending } from "../statements/remarks.ts";
+import { bindRemarks, decisions, pending } from "../statements/remarks.ts";
 import * as sql from "../statements/run-evidence.ts";
 import { contentKey, maxItemEvidence } from "../statements/run-evidence.ts";
 import { shareFence } from "../statements/runs.ts";
@@ -602,6 +602,7 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
       };
     });
     const remarks = await ownerMail(tx, stored.run);
+    const decided = reviewing ? await tx.query(decisions, stored.run.itemId, round?.sequence ?? null) : [];
     const deliveries = await tx.query(mail, logicalTurn.assignmentId, null, fence.runId);
     const expired = await tx.query(fallback, stored.run.itemId, stored.run.assignmentId);
     if (expired.length || remarks.length || deliveries.length) await requireWriter(tx, fence, stored.run);
@@ -609,6 +610,7 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
       evidence: stored,
       expired,
       remarks,
+      decided,
       deliveries,
       earlierPasses,
       carryOmitted:

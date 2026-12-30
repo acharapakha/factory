@@ -304,7 +304,7 @@ export function messagingActivities({ context, files }: MessagingOptions) {
       received.push(labels);
       return { deliveryId: delivery.deliveryId, labels, body: JSON.stringify(value.data) };
     });
-    const citations = [...words, ...found.remarks.map((r) => r.citation)];
+    const citations = [...words, ...found.decided, ...found.remarks.map((r) => r.citation)];
     const derive = (labels: Labels) => objectiveDerivation(labels, used, helperReports, citations, received);
     if (withheld(found.evidence, derive(found.evidence.labels).labels))
       refuse("invalid_request", "Unsafe turn content");
@@ -312,7 +312,7 @@ export function messagingActivities({ context, files }: MessagingOptions) {
       work,
       reason,
       words,
-      { ...returned, carryOmitted: found.carryOmitted === true },
+      { ...returned, carryOmitted: found.carryOmitted === true, decided: found.decided.map(({ text }) => text) },
       remarks,
       messages,
       delegationObjective,

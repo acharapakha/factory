@@ -113,6 +113,22 @@ export const pending = declare<[string, string, string], Pending>(
     return { ...entry, answer: { askId, optionId } };
   },
 );
+/** What the owner told the writers of this round, delivered or not. A review only reads it. */
+export const decisions = declare<[string, number | null], C.Citation>(
+  "callback",
+  `select c.body from public.owner_remarks m
+   left join public.visible_citations c using(project_id,item_id,citation_id)
+   join public.runs r on (r.project_id,r.run_id)=(m.project_id,m.run_id)
+   left join public.stage_turns s on (s.project_id,s.item_id,s.traversal_id)=(r.project_id,r.item_id,r.traversal_id)
+   where m.item_id=$1 and ($2::bigint is null or s.sequence>=$2)
+   and not exists(select from public.asks a where a.project_id=m.project_id and a.answer_id=m.citation_id)
+   order by m.sequence`,
+  (row) => {
+    const citation = byItem.decode(row);
+    if (citation.kind !== "owner_verbatim") throw new Error("Invalid remark");
+    return citation;
+  },
+);
 export const bindRemarks = declare<[string, string, number, readonly string[]], string>(
   "callback",
   `update public.owner_remarks m set logical_turn_seq=$3 where ${addressed("$1")} and assignment_id=$2 and citation_id=any($4)

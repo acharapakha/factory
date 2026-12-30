@@ -1621,6 +1621,43 @@ describe("objective", () => {
     expect((await talk())?.entries.map((e) => e.state)).toStrictEqual(["cancelled"]);
   });
 
+  // Why: a reviewer who doesn't know what the owner decided repeats the same objection in every round.
+  it("a review quotes the owner's remarks of its round and leaves them for the writer", async () => {
+    const { s, run, post, talk, text, next, finish } = await writing();
+    const first = await present(s, run);
+    await post();
+    const reviews = "c".repeat(40);
+    const review = await startRun(s, "review", { item: "writing", assignment: "review", reviews });
+    expect((await present(s, review)).content.objective).toContain(JSON.stringify({ decisions: [text] }));
+    const other = await startRun(s, "other", { reviews });
+    await s.save("ticket_objective", other, "Change the color", untrusted("tracker"));
+    expect((await present(s, other)).content.objective).toBe("Change the color");
+
+    const later = await startRun(s, "later", { item: "writing", assignment: "later-review", reviews });
+    const traversalId = "traversal-later";
+    await s.asOwner("update public.items_projection set route=$2 where item_id=$1", [
+      run.itemId,
+      JSON.stringify([{ stageId: "review", traversalId, round: { traversalId, baseRevision, reason: "base_moved" } }]),
+    ]);
+    for (const [index, traversal] of ["traversal-writing", traversalId].entries())
+      await s.asOwner("insert into public.stage_turns values ($1,$2,$3,'agent',$4,false,false,$5,null,null,$5)", [
+        s.projectId,
+        run.itemId,
+        traversal,
+        index + 1,
+        now,
+      ]);
+    expect((await present(s, later)).content.objective).toBe("Change the name");
+
+    await s.asOwner("update public.items_projection set route=$2 where item_id=$1", [
+      run.itemId,
+      JSON.stringify([{ stageId: "build", traversalId: "traversal-writing" }]),
+    ]);
+    expect((await talk())?.entries.map((e) => e.state)).toStrictEqual(["pending"]);
+    await finish(first.execution, "continue");
+    expect((await next()).content.objective).toContain(JSON.stringify({ remarks: [text] }));
+  });
+
   // A remark must have an item and a place in its conversation even when written outside the command handler.
   it("remark rows require a positive sequence and an existing item", async () => {
     const { s, post } = await writing();
