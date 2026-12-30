@@ -85,21 +85,21 @@ export function readChange(body: unknown): { readonly pullRequest: StoredPullReq
 
 export function readChecks(body: unknown) {
   if (!isOperation(body)) return;
-  for (const attempt of body.attempts.toReversed()) {
-    const live = (attempt.refusal ?? attempt).snapshot?.live;
-    const fact = live?.checks_on_head;
-    // A rerun may still show the original failure. A later merge poll can lose its snapshot even on an approval hold.
-    if (body.rerun && (!attempt.answer || attempt.answer.receiptState === "proposed")) return;
-    if (!live && attempt.answer?.receiptState === "proposed" && attempt.request.stepId === "merge") return;
-    if (live && fact?.status === "known") {
-      const { overall, headSha, entries, awaited } = fact.checks;
-      return {
-        at: new Date(live.checkedAtMs).toISOString(),
-        overall,
-        headSha,
-        awaited,
-        entries: entries.map(({ name, status, conclusion }) => ({ name, status, conclusion })),
-      };
-    }
-  }
+  const attempt = body.attempts.findLast(({ request }) => request.stepId === "merge");
+  if (!attempt) return;
+  // A rerun may still show the original failure.
+  if (body.rerun && (!attempt.answer || attempt.answer.receiptState === "proposed")) return;
+  const live = (attempt.refusal ?? attempt).snapshot?.live;
+  if (!live) return;
+  const fact = live.checks_on_head;
+  const checks = attempt.refusal?.tested ?? (fact?.status === "known" ? fact.checks : undefined);
+  if (!checks) return;
+  const { overall, headSha, entries, awaited } = checks;
+  return {
+    at: new Date(live.checkedAtMs).toISOString(),
+    overall,
+    headSha,
+    awaited,
+    entries: entries.map(({ name, status, conclusion }) => ({ name, status, conclusion })),
+  };
 }

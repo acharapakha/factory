@@ -1339,7 +1339,7 @@ export function startedServiceTests(cli: {
       };
     }
 
-    it("withholds an awaiting_input writer's question quoting its sensitive start", async () => {
+    async function questionFixture() {
       const { s, item_id, head_revision, summary } = await changeFixture();
       s.finals.length = 0;
       s.returns.length = 0;
@@ -1388,6 +1388,27 @@ export function startedServiceTests(cli: {
           },
         },
       });
+      return { s, summary, text };
+    }
+
+    it("omits a question answered between the conversation and the work snapshot", async () => {
+      const { s, text } = await questionFixture();
+      let reads = 0;
+      s.questions[0] = {
+        ...s.questions[0],
+        get open() {
+          return ++reads === 1;
+        },
+      };
+      const prompt = await capturePrompt(s)("Any questions?");
+      const state = JSON.parse(prompt).facts.find((f: { id: string }) => f.id === "state");
+      expect(JSON.parse(state.text).unansweredQuestions).toBe(0);
+      expect(prompt).not.toContain("Awaiting owner answer");
+      expect(prompt).not.toContain(text);
+    });
+
+    it("withholds an awaiting_input writer's question quoting its sensitive start", async () => {
+      const { s, summary, text } = await questionFixture();
       const ask = capturePrompt(s);
       expect(await ask("Any questions?")).toContain(text);
       s.summaries[0] = {

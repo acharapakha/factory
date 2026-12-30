@@ -46,6 +46,7 @@ export function database(rows: Partial<Reads>): Reads {
     ledger: unexpected,
     changeSummary: unexpected,
     changeJournal: unexpected,
+    itemChangeLabels: unexpected,
     earlierLabels: unexpected,
     bugInput: unexpected,
     untrustedReproduction: unexpected,

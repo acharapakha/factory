@@ -143,7 +143,7 @@ async function ticketFacts(
   const thread = await writerConversation(ctx, latest).catch(() => undefined);
   const returns = new Map<ItemId, Returns>();
   for (const { itemId } of starts) returns.set(itemId, await readTicketReturns(ctx, itemId));
-  const { change, withheldItems, withheld, runs, ci, takenOver } = await readTogether(ctx, async (read) => {
+  const { change, withheldItems, withheld, runs, ci, takenOver, openIds } = await readTogether(ctx, async (read) => {
     const work = await read.work(latest);
     if (!work?.intake) throw new Error("Missing ticket");
     const withheldItems = new Set<ItemId>();
@@ -167,6 +167,7 @@ async function ticketFacts(
     const outside = (await outsideOf(read, [latest]))(latest);
     const { status, stage, lastTransitionAt } = statusOf(ctx, latest, work);
     const takenOver = status === "taken_over";
+    const openIds = takenOver ? undefined : await read.openQuestions(latest);
     const approvalId = takenOver ? undefined : await read.latestApprovalId(latest);
     const approval = approvalId ? await read.approval(approvalId) : null;
     const reason = reasonOf(ctx, latest, work);
@@ -184,7 +185,7 @@ async function ticketFacts(
           }
         : { ...reason, ...progress, round: work.traversal?.round, roundHistory: work.traversal?.roundHistory }),
       approval: approval?.state.tag,
-      unansweredQuestions: takenOver ? undefined : (await read.openQuestions(latest)).length,
+      unansweredQuestions: openIds?.length,
     });
     if (!withheld && approval?.state.tag === "pending") {
       const why = (await approvalCard(read, approval, programs, paths ?? [])).text.split("\n")[0];
@@ -220,7 +221,7 @@ async function ticketFacts(
       }
     }
     const ci = readChecks((await read.itemEffects([latest])).get(latest));
-    return { change, withheldItems, withheld, ci, runs: work.runs, takenOver };
+    return { change, withheldItems, withheld, ci, runs: work.runs, takenOver, openIds };
   });
   const live = !takenOver && !withheld;
   if (live) {
@@ -229,7 +230,8 @@ async function ticketFacts(
       add("human", "Owner step", { state: step.state, goal, whyHuman, agentReason });
     }
     for (const q of thread?.entries ?? [])
-      if (q.variant === "question" && q.state === "open") add(`q${q.sequence}`, "Awaiting owner answer", q, q.openedAt);
+      if (q.variant === "question" && openIds?.includes(q.id))
+        add(`q${q.sequence}`, "Awaiting owner answer", q, q.openedAt);
   }
   const repeat = ["state"];
   for (const start of starts) {

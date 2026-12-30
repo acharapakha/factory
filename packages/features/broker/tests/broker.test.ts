@@ -579,6 +579,17 @@ describe("broker", () => {
     });
   }
 
+  it("drops earlier green checks when a policy change denies a pending merge poll", async () => {
+    const f = await atMerge();
+    const ask = mergeAsker(f);
+    f.store.otherWrite = true;
+    expect(await ask(0, "green")).toStrictEqual(["proposed", undefined]);
+    expect(readChecks(f.store.op)?.overall).toBe("green");
+    Object.assign(f.store.access, { policyRevision: "next" });
+    expect(await ask(1, "pending")).toStrictEqual(["denied", "policy_changed"]);
+    expect(readChecks(f.store.op)).toBeUndefined();
+  });
+
   it("starts the rerun after the head and base settle, and waits for that job to pass", async () => {
     const f = await atMerge([]);
     const ask = mergeAsker(f);
@@ -1527,6 +1538,15 @@ describe("broker", () => {
           expect.unreachable();
     });
   }
+
+  it("reports the failed queue group over the green pull request", async () => {
+    const f = await atQueue();
+    await f.ask();
+    f.remove("failed_checks", merged);
+    f.host.getChecks = async () => ({ ok: true, value: { ...redTarget.value, headSha: merged } });
+    expect(await f.ask()).toMatchObject({ receiptState: "denied" });
+    expect(readChecks(f.store.op)).toMatchObject({ headSha: merged, overall: "failed" });
+  });
 
   // Why: only the queue tested the change on the newest target. Its writer has to hear what failed there, or the change is
   // joined and queued again and again.
