@@ -3,11 +3,13 @@
  */
 export type NonProjectOperationId =
   | "AddOwn"
+  | "ChooseNewVersion"
   | "CreateProject"
   | "GetCapabilities"
   | "GetInstanceEffectiveSettings"
   | "GetInstanceSettingsChallenge"
   | "GetMachineCommand"
+  | "GetNewVersion"
   | "GetVersions"
   | "IssueInstanceSettingsChallenge"
   | "ListInstanceProjects"

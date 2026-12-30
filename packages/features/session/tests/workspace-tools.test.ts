@@ -4,7 +4,11 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
 
 import { randomBytes } from "node:crypto";
+import * as fs from "node:fs";
 import { request } from "node:http";
+import { tmpdir } from "node:os";
+import { posix } from "node:path";
+import { runInNewContext } from "node:vm";
 import {
   serveWorkspaceTools,
   WORKSPACE_TOOL_NAMES,
@@ -17,6 +21,7 @@ const token = randomBytes(32).toString("base64url");
 const scope = { kind: "sandbox", projectId: "p", runId: "r", assignmentId: "a" } as const;
 
 interface Script {
+  readonly fileRoots?: WorkspaceToolsOptions["fileRoots"];
   readonly review?: WorkspaceToolsOptions["review"];
   /** What a command writes, once it is let go. */
   readonly output?: (command: string, argv: readonly string[], stdin?: Uint8Array) => string | Buffer | Promise<string>;
@@ -108,6 +113,7 @@ async function serve(
       watched.push(command);
       return undefined;
     },
+    fileRoots: script.fileRoots,
     ...(script.review && { review: script.review }),
   });
   if (!server.ok) expect.unreachable();
@@ -227,6 +233,66 @@ describe("workspace tools", () => {
       expect(await call("write_file", { path: "n/f", content: "x".repeat(1024 * 1024 + 1) })).toMatch(/larger than/);
       expect(log).toStrictEqual([]);
     });
+  });
+
+  it("without /proc only an OS sandbox can use resolved names for files and grep", async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(posix.join(tmpdir(), "tools-")));
+    cleanups.defer(() => fs.rmSync(root, { recursive: true }));
+    const fileRoots = { workspace: `${root}/work`, skills: `${root}/skills`, osSandboxed: true };
+    const { workspace, skills } = fileRoots;
+    for (const dir of [workspace, skills]) fs.mkdirSync(dir);
+    fs.writeFileSync(`${skills}/guide`, "instructions");
+    fs.writeFileSync(`${root}/other`, "outside both roots");
+    fs.symlinkSync(skills, `${workspace}/docs`);
+    fs.symlinkSync(root, `${workspace}/out`);
+    let status = 0;
+    const searches: string[][] = [];
+    function spawnSync(command: string, args: string[], { cwd }: { cwd: string }) {
+      if (args.at(-1) === "/dev/null") return { status: status === 2 ? 2 : 1 };
+      searches.push([command, cwd, ...args]);
+      return { status, signal: null, stdout: Buffer.from(status === 0 ? "guide:1:instructions\n" : "") };
+    }
+    // Run the actual node -e source with stand-ins for its imports and standard streams.
+    const output: Script["output"] = async (_, argv, stdin) => {
+      const files = {
+        ...fs,
+        existsSync: () => false,
+        readlinkSync: () => "/outside",
+        readFileSync: (fd: number) => (fd === 0 ? Buffer.from(stdin ?? []).toString() : fs.readFileSync(fd)),
+        openSync(path: string, flags: number) {
+          const fd = fs.openSync(path, flags);
+          cleanups.defer(() => fs.closeSync(fd));
+          return fd;
+        },
+      };
+      const modules = { "node:fs": files, "node:path": { posix }, "node:child_process": { spawnSync } };
+      const reply: string[] = [];
+      const process = { stdout: { write: (text: string) => reply.push(text) } };
+      const load = (name: keyof typeof modules) => modules[name];
+      const source = String(argv[2]).replaceAll("import(", "load(");
+      await runInNewContext(source, { process, Buffer, Error, TextDecoder, load });
+      return reply.join("");
+    };
+    const { call } = await serve(cleanups, { fileRoots, output });
+    const path = "new/f";
+    expect(await call("write_file", { path, content: "one" })).toBe("Written.");
+    expect(await call("edit_file", { path, old_text: "one", new_text: "two" })).toBe("Replaced.");
+    expect(await call("read_file", { path })).toContain("two");
+    expect(await call("read_file", { path: `${skills}/guide` })).toContain("instructions");
+    expect(await call("read_file", { path: "out/other" })).toMatch(/^Error: .*outside/);
+    expect(await call("write_file", { path: "docs/new/f", content: "" })).toContain("outside");
+    expect(fs.existsSync(`${skills}/new`)).toBe(false);
+    const search = () => call("search", { path: "docs", pattern: "ins", files: "g*" });
+    expect(await call("search", { path: "out", pattern: "ins" })).toContain("outside");
+    expect(await search()).toContain("guide:1:instructions");
+    const flags = ["-E", "-rnIs", "--exclude-dir=.git", "--exclude-dir=node_modules", "--include=g*"];
+    expect(searches).toEqual([["grep", skills, ...flags, "-e", "ins", "--", "."]]);
+    status = 1;
+    expect(await search()).toBe("No line matches.");
+    status = 2;
+    expect(await search()).toContain("not a valid");
+    const unsafe = await serve(cleanups, { fileRoots: { ...fileRoots, osSandboxed: false }, output });
+    expect(await unsafe.call("read_file", { path })).toMatch(/^Error:/);
   });
 
   it("a token that can be guessed is refused", async () => {

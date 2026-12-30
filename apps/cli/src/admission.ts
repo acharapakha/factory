@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { commandLine, PROGRAM } from "@acharapakha/factory-contracts/words";
 import type { createCommands } from "./commands.ts";
+import { versionLine } from "./commands.ts";
 import type { Verb } from "./index.ts";
 
 const MAX_OPEN = 2_147_483_647;
@@ -79,12 +80,18 @@ export function admissionVerb(commands: ReturnType<typeof createCommands>): Verb
         });
 
       if (action === "status" && id === undefined)
-        return commands.read(project, ["GetAdmission"], async ({ client }, call) => {
-          const data = await client.getAdmission(call);
+        return commands.read(project, ["GetAdmission"], async ({ client, version }, call) => {
+          const notice = await version();
+          const data = { ...(await client.getAdmission(call)), ...(notice?.choice && { newVersion: notice }) };
           const { draining, mode, maxOpen, activeItemIds } = data;
-          const state = draining ? "Draining. New starts are closed." : "Admission is open.";
+          const state = draining
+            ? "Draining. New starts are closed."
+            : notice?.choice === "once-idle"
+              ? ""
+              : "Admission is open.";
           const text = [state, `Mode: ${mode}. Open items: ${activeItemIds.length} of ${maxOpen}.`, ...activeItemIds];
-          return { status: "ok", data, text: text.join("\n") };
+          if (notice?.choice) text.push(versionLine(notice));
+          return { status: "ok", data, text: text.filter(Boolean).join("\n") };
         });
       if (action !== "drain" && action !== "abort") return usage;
       const draining = action === "drain";
