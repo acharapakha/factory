@@ -8,8 +8,7 @@ const REPOSITORY = join(import.meta.dirname, "../..");
 const COMMIT = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const stat = (file: string) => lstatSync(file, { throwIfNoEntry: false });
 
-function contents(file: string) {
-  const info = stat(file);
+function contents(file: string, info = stat(file)) {
   if (info?.isFile()) return [info.mode & 0o100 ? "program" : "file", readFileSync(file)] as const;
   if (info?.isSymbolicLink()) return ["link", readlinkSync(file)] as const;
   return ["other", ""] as const;
@@ -92,14 +91,17 @@ function archiveInventory(root: string) {
     for (const info of entries(root, folder)) {
       const path = join(folder, info.name);
       if (path === ".git" || path === "build.json") continue;
+      const file = join(root, path);
+      const entry = lstatSync(file);
+      const mode = entry.mode & 0o7777;
       paths.push(path);
-      if (info.isDirectory()) {
-        digest.update(`${JSON.stringify([path, "directory"])}\n`);
+      if (entry.isDirectory()) {
+        digest.update(`${JSON.stringify([path, "directory", mode])}\n`);
         visit(path);
       } else {
-        const [kind, content] = contents(join(root, path));
+        const [kind, content] = contents(file, entry);
         if (kind === "other") throw new Error(`Unsupported release file ${path}.`);
-        digest.update(`${JSON.stringify([path, kind, hash("sha256", content)])}\n`);
+        digest.update(`${JSON.stringify([path, kind, mode, hash("sha256", content)])}\n`);
       }
     }
   }

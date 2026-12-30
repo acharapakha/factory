@@ -93,6 +93,17 @@ it.each(["bin/factory", "node_modules/.pnpm/dep@1/node_modules/dep/index.js"])(
   },
 );
 
+it.each(["bin/factory", "packages/lib"])("refuses changed permissions on %s", async (path) => {
+  const { release, output } = fixture();
+  const entry = join(release, path);
+  chmodSync(entry, 0o755);
+  writeBuild(release, commit);
+  chmodSync(entry, 0o744);
+
+  await expect(packRelease(release, "1.2.3", output, () => expect.unreachable())).rejects.toThrow(/changed/);
+  expect(readdirSync(output)).toEqual([]);
+});
+
 it.each(["../../outside", "../../release/packages/lib", "relay/../outside"])(
   "refuses an unsafe link to %s even when it is recorded in the manifest",
   async (target) => {
