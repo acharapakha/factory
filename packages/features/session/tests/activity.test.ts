@@ -38,11 +38,12 @@ describe("activity", () => {
       first,
       { ...first, batch: 1, rows: [] },
       { ...first, batch: 3 },
-      { ...first, batch: 4, startedAtMs: 200, rows: [row(4)] },
+      { ...first, batch: 4, startedAtMs: 50, rows: [row(4)] },
     ])
       buffer.publish(update);
     if (buffer.read(target)?.freshness !== "running") expect.unreachable();
     expect(buffer.read(target)?.rows).toStrictEqual([row(3)]);
+    expect(buffer.agentActivity(target)?.lastEventAt).toBe(new Date(103).toISOString());
     now++;
     buffer.publish({ ...target, batch: 3, rows: [row(4)] }, 0);
     if (buffer.read(target)?.freshness !== "stale") expect.unreachable();
@@ -50,6 +51,7 @@ describe("activity", () => {
     buffer.publish({ ...target, batch: 3, rows: [] });
     if (buffer.read(target)?.freshness !== "running") expect.unreachable();
     expect(buffer.read(target)?.rows).toStrictEqual([]);
+    expect(buffer.agentActivity(target)?.lastEventAt).toBe(new Date(103).toISOString());
     const end = { ...row(5), phase: "turn", status: "finished", call: null, tool: null } as const;
     buffer.publish({ ...target, batch: 4, rows: [end] });
     buffer.publish({ ...target, batch: 5, rows: [row(6)] });
