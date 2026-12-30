@@ -1,10 +1,34 @@
 // The item and run workflows together, from intake to a merged change, on the activities of table.ts.
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type ChangeSummary, type ProjectId, validateAssignmentId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
+import { buildWorkItemStart, whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
+import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
+import { selectProfile } from "@acharapakha/factory-features/scheduling/activities";
+import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
+import { loadPacks } from "@acharapakha/factory-platform/packs";
+import type { Reads } from "@acharapakha/factory-platform-db";
+import * as db from "@acharapakha/factory-platform-db";
+import { aRelease } from "@acharapakha/factory-testkit";
+import { stringify } from "yaml";
+import { shipping, writesIn } from "../../src/bindings/shipping.ts";
+import {
+  attempt as fixtureAttempt,
+  change as fixtureChange,
+  item as fixtureItem,
+  read as fixtureRead,
+  secondWriterTurn,
+  options as shippingFixture,
+  stored as storedIntake,
+  twoWriterKind,
+} from "../shipping-fixture.ts";
 import { startFromTicket, ticketSource } from "./intake-start.ts";
-import { mergeOf, readRound, takeTurn } from "./item-stand-ins.ts";
-import { Lab, type Ticket } from "./lab.ts";
+import { assessStage, mergeOf, planShip, readRound, recordTransition, takeTurn } from "./item-stand-ins.ts";
+import { checked, Lab, type Ticket } from "./lab.ts";
 import * as run from "./run-stand-ins.ts";
 import { standIn, TABLE } from "./table.ts";
 import { commit } from "./world.ts";
@@ -307,5 +331,442 @@ describe("the whole path", () => {
         await ticket.end();
       },
     );
+  });
+
+  describe("an own kind with two writing stages", () => {
+    let ownRoot: string | undefined;
+    afterEach(async () => {
+      if (ownRoot) await rm(ownRoot, { recursive: true, force: true });
+      ownRoot = undefined;
+    });
+
+    async function loadTwoWriterKind() {
+      const packs = await loadPacks();
+      const base = packs.workTypes.find(({ definition }) => definition.typeId === "ticket_with_review");
+      if (!base) expect.unreachable();
+      const entry = twoWriterKind(packs.workTypes, "two-stage-change");
+      entry.description = "Write tests in implement and complete the implementation in complete.";
+
+      ownRoot = await mkdtemp(join(tmpdir(), "own-two-writers-"));
+      await mkdir(join(ownRoot, "work-types"));
+      await writeFile(join(ownRoot, "work-types", "two-stage-change.yaml"), stringify(entry));
+      const loaded = await loadOwnWorkTypes(ownRoot, packs, whyOwnWorkTypeCannotRun);
+      expect([...loaded.refused]).toStrictEqual([]);
+      const [own] = loaded.entries;
+      if (!own) expect.unreachable();
+      return { packs, own, single: { ...base, definition: { ...base.definition, typeId: own.definition.typeId } } };
+    }
+
+    async function runTwoWriters(scenario: {
+      providers?: string[];
+      firstExit: number;
+      secondCommit?: string;
+      secondExit?: number;
+      secondFailure?: "no_commit" | "change_checks_failed";
+      startedBeforeUpdate?: boolean;
+    }) {
+      const { packs, own, single } = await loadTwoWriterKind();
+      const pinned = scenario.startedBeforeUpdate ? single : own;
+      let installed = pinned;
+      const providers = scenario.providers ?? ["claude", "codex", "agy"];
+      const writerChain = providers.slice(0, 2).map((id) => `${id}-code`);
+      const reviewChain = providers.map((id) => `${id}-review`);
+      const bindings = { lead: { chain: writerChain }, validator: { chain: reviewChain } };
+      const allProfiles = [...writerChain, ...reviewChain];
+      const providerOf = (id: string) => id.split("-")[0] ?? id;
+      const { manifest } = aRelease({ profiles: allProfiles });
+      for (const p of manifest.profiles) p.provider = providerOf(p.profileId);
+      const profiles = Object.fromEntries(
+        allProfiles.map((id) => [
+          id,
+          {
+            provider: providerOf(id),
+            model: "model",
+            effort: "high",
+            modelClass: id.endsWith("review") ? "review" : "coding",
+          },
+        ]),
+      );
+      const workerProfiles = manifest.profiles.map(({ profileId, provider, cli, adapter }) => ({
+        variant: "ready" as const,
+        profileId,
+        provider,
+        providerAccountRef: `${provider}-account`,
+        pollQuota: false,
+        cliVersion: cli.version,
+        cliDigest: cli.digest,
+        adapterVersion: adapter.version,
+        configDigest: adapter.digest,
+      }));
+      const writes = writesIn(packs.roles);
+      const resolver = (projectId: ProjectId) =>
+        shipping({ ...shippingFixture, projectId, workTypes: [installed], writes });
+      const routeSteps: { stageId: string; traversalId: string; traversalSeq: number }[] = [];
+      const stageRuns = new Map<string, Awaited<ReturnType<Reads["traversalRuns"]>>[number]>();
+      const summaries = new Map<string, ChangeSummary>();
+      const journals = new Map<string, string>();
+      const chosenProviders: { stageId: string; provider: string }[] = [];
+      let seenStart: Awaited<ReturnType<ReturnType<typeof shipping>["earlier"]>>;
+      let seenReviewed: Awaited<ReturnType<ReturnType<typeof shipping>["reviewed"]>>;
+      function makeReads(itemId: string): Reads {
+        const current = routeSteps.at(-1);
+        const itemRow = { ...fixtureItem, workType: pinned.definition.typeId, route: routeSteps };
+        const intakeRow = {
+          ...storedIntake,
+          itemId,
+          workType: own.definition.typeId,
+          baseRevision: commit("0"),
+        };
+        return fixtureRead({
+          work: async () => ({
+            item: itemRow,
+            intake: intakeRow,
+            ...(current && { traversal: { stageId: current.stageId, traversalId: current.traversalId } }),
+            runs: current ? [stageRuns.get(current.traversalId)].filter((r) => r !== undefined) : [],
+          }),
+          itemWorkType: async () => ({ entry: pinned, own: true }),
+          item: async () => itemRow,
+          intake: async () => intakeRow,
+          traversalRuns: async (_, pass) => {
+            const found = stageRuns.get(pass);
+            return found ? [found] : [];
+          },
+          changeSummary: async (_, head) => summaries.get(head) ?? null,
+          runResult: async (runId) => journals.get(runId) ?? null,
+          runStart: async () => seenStart ?? null,
+          committedTurn: secondWriterTurn(commit("a"), scenario.secondFailure),
+          earlierPass: async () => null,
+          itemAttemptUsage: async () =>
+            [...stageRuns.entries()].map(([traversalId, row]) => {
+              const stageId = routeSteps.find((s) => s.traversalId === traversalId)?.stageId ?? null;
+              return {
+                ...fixtureAttempt(row, traversalId, stageId === "review"),
+                stageId,
+              };
+            }),
+        });
+      }
+
+      const changes = [
+        standIn("pipeline.recordTransition.v1", (world) => async (input) => {
+          if (input.enteredStage) {
+            const { stageId, traversalId } = input.enteredStage;
+            routeSteps.push({ stageId, traversalId, traversalSeq: routeSteps.length + 1 });
+            if (stageId === "review") installed = own;
+          }
+          return recordTransition(world)(input);
+        }),
+        standIn("session.workerStatus.v1", () => async (input) => ({ ...input, profiles: workerProfiles })),
+        standIn("scheduling.chooseProfile.v1", (world) => async (input) => {
+          const baseChoice = await run.chooseProfile(world)(input);
+          if (baseChoice.variant !== "selected") return baseChoice;
+          const currentStage = world.known(
+            routeSteps.find((s) => s.traversalId === input.traversalId),
+            "current stage",
+          );
+          if (currentStage.stageId === "implement") {
+            chosenProviders.push({ stageId: "implement", provider: "claude" });
+            return {
+              ...baseChoice,
+              profileId: "claude-code",
+              provider: "claude",
+              providerAccountRef: "claude-account",
+            };
+          }
+          const review = currentStage.stageId === "review";
+          if (review) {
+            const ship = resolver(world.projectId);
+            seenReviewed = await ship.reviewed(input.itemId, input.traversalId, makeReads(input.itemId));
+          }
+          const role = packs.roles.find((r) => r.roleId === (review ? "validator" : "lead"));
+          if (!role) return world.refuse("missing role");
+          const choice = await selectProfile(input, {
+            manifest,
+            role,
+            attempts: review ? undefined : await makeReads(input.itemId).itemAttemptUsage(input.itemId),
+            values: {
+              "user.model_profiles.{id}": profiles,
+              "project.bindings.{role}": bindings,
+            },
+            pools: async (id) => [
+              { provider: providerOf(id), providerAccountRef: `${providerOf(id)}-account`, totalSlots: 2 },
+            ],
+            earlier: async () => undefined,
+            writers: async () => seenReviewed?.writers,
+            quota: async (query) =>
+              query.provider === "codex"
+                ? {
+                    ...query,
+                    revision: 1,
+                    unavailableAt: null,
+                    outage: null,
+                    limit: null,
+                    readings: [
+                      {
+                        observedAt: new Date().toISOString(),
+                        measurementQuality: "reported",
+                        evidenceRef: "reading",
+                        window: { kind: "day", unit: "percent", remaining: 90, limitReached: false },
+                      },
+                    ],
+                  }
+                : undefined,
+          });
+          if (choice.variant === "selected")
+            chosenProviders.push({ stageId: currentStage.stageId, provider: choice.provider });
+          return choice;
+        }),
+        standIn("scheduling.admit.v1", (world) => async (input) => run.admitProfile(world, input.profileId)(input)),
+        standIn("session.runTurn.v1", (world) => async (input) => {
+          const live = world.live(input.fence);
+          const work = world.known(live.work, "run work");
+          const currentStage = world.known(
+            routeSteps.find((s) => s.traversalId === work.traversalId),
+            "turn stage",
+          );
+          const ship = resolver(world.projectId);
+          const read = makeReads(work.itemId);
+          const assignmentId = checked(work.assignmentId, validateAssignmentId);
+          if (currentStage.stageId === "complete") seenStart = await ship.earlier(work, read);
+          const done = await run.runTurn(world)(input);
+          if (done.variant !== "completed") return done;
+          const journalId = `journal-${String(journals.size + 1).repeat(64)}`;
+          journals.set(input.fence.runId, journalId);
+          const turnRow = world.turn(input.logicalTurn);
+          const isImplement = currentStage.stageId === "implement";
+          const head = isImplement
+            ? commit("a")
+            : currentStage.stageId === "complete"
+              ? scenario.secondCommit
+              : undefined;
+          const exitCode = isImplement ? scenario.firstExit : (scenario.secondExit ?? 0);
+          if (currentStage.stageId === "review") turnRow.review = "approve";
+          if (head) {
+            turnRow.journal = { ref: done.journalRef, digest: done.journalDigest, head };
+            summaries.set(head, {
+              ...fixtureChange,
+              baseRevision: commit("0"),
+              headRevision: head,
+              diffRef: `diff-${head}`,
+              diffDigest: digest(head),
+              commitCount: head === commit("a") ? 1 : 2,
+              checks: [{ command: "pnpm run check:changed", end: { variant: "exited", exitCode } }],
+            });
+          } else {
+            turnRow.journal = { ref: done.journalRef, digest: done.journalDigest };
+          }
+          stageRuns.set(work.traversalId, {
+            itemId: work.itemId,
+            runId: input.fence.runId,
+            assignmentId,
+            provider: world.known(chosenProviders.at(-1), "writer").provider,
+            phase: "completed",
+            headRevision: head ?? null,
+          });
+          if (!head) {
+            const { wipCommit: _, ...withoutCommit } = done;
+            return withoutCommit;
+          }
+          return { ...done, wipCommit: head };
+        }),
+        standIn("pipeline.assessStage.v1", (world) => async (input) => {
+          if (input.acceptedRevisionRef === undefined && writes(pinned.definition.typeId, input.stageId, pinned)) {
+            const spy = spyOn(db, "readTogether").mockImplementation(async (_, fn) => fn(makeReads(input.itemId)));
+            try {
+              const result = await pipelineActivities({
+                context: { projectId: world.projectId } as db.ProjectContext,
+                producer: { kind: "service", actorId: "worker", instanceId: "local" },
+                servingBuild: "test",
+                closeApprovals: async () => {},
+                workTypes: [installed],
+                writes,
+              })["pipeline.assessStage.v1"](input);
+              if (result.variant === "passed") world.traversal(input).assessmentRef = result.evidence.assessmentRef;
+              return result;
+            } finally {
+              spy.mockRestore();
+            }
+          }
+          return assessStage(world)(input);
+        }),
+        standIn("gate.planShip.v1", (world) => async (input) => {
+          const ship = resolver(world.projectId);
+          const source = await ship.source(
+            {
+              projectId: input.projectId,
+              itemId: input.itemId,
+              stageId: "ship",
+              traversalId: input.traversalId,
+              requestId: "ship",
+            },
+            makeReads(input.itemId),
+          );
+          if (!source) return world.refuse("no passing finished change to ship", "stale_revision");
+          return planShip(world)(input);
+        }),
+      ];
+
+      const table = TABLE.map((line) => changes.find((change) => change.name === line.name) ?? line);
+      const start = async (projectId: ProjectId) => {
+        const source = await ticketSource(projectId);
+        const built = buildWorkItemStart(
+          {
+            projectId,
+            connectorInstanceId: "tickets-1",
+            allowedTeamIds: ["team-1"],
+            provider: "claude",
+            profileId: "claude-code",
+            choices: {
+              bindings,
+              profiles,
+            },
+            workType: own.definition.typeId,
+            riskRef: "risk-1",
+            confidenceThreshold: 1,
+            observeWindowMs: 60 * 60 * 1000,
+            values: { "item.history_soft_limit": 10_000 },
+          },
+          pinned,
+          source.ticket,
+          1,
+          true,
+        );
+        if (!built.ok) expect.unreachable(JSON.stringify(built));
+        return built.value;
+      };
+      return {
+        table,
+        start,
+        chosenProviders,
+        summaries,
+        seen: () => ({ start: seenStart, reviewed: seenReviewed }),
+      };
+    }
+
+    it("delivers the combined change with an independent reviewer after the second writer repairs a red first stage", async () => {
+      const state = await runTwoWriters({ firstExit: 1, secondCommit: commit("b"), secondExit: 0 });
+      await lab.ticket(
+        state.table,
+        async (ticket) => {
+          await ticket.start();
+          const approval = await ticket.asked();
+          nothingShipped(ticket);
+          await ticket.resolve(approval, "approved");
+          const { item, lastEscalation } = await ticket.end();
+          expect([item.tag, lastEscalation]).toStrictEqual(["closed", null]);
+          expect(ticket.world.codeHost).toStrictEqual({
+            main: mergeOf(commit("b")),
+            branch: commit("b"),
+            pullRequest: "merged",
+          });
+          expect(ticket.world.count("gate.verifyMain.v1")).toBe(1);
+          expect(state.seen().start).toMatchObject({ headRevision: commit("a"), adoptable: true });
+          expect(state.summaries.get(commit("b"))?.commitCount).toBe(2);
+          expect(state.seen().reviewed).toMatchObject({
+            workspace: { baseRevision: commit("b") },
+            review: { baseRevision: commit("0"), diffDigest: digest(commit("b")) },
+            writers: { providers: ["codex", "claude"], delegated: false, twoStages: true },
+          });
+          expect(state.chosenProviders).toStrictEqual([
+            { stageId: "implement", provider: "claude" },
+            { stageId: "complete", provider: "codex" },
+            { stageId: "review", provider: "agy" },
+          ]);
+          clean(ticket);
+        },
+        state.start,
+      );
+    });
+
+    it("leaves a reviewer with two providers even when the other provider has more quota", async () => {
+      const state = await runTwoWriters({ providers: ["claude", "codex"], firstExit: 1, secondCommit: commit("b") });
+      await lab.ticket(
+        state.table,
+        async (ticket) => {
+          await ticket.start();
+          const approval = await ticket.asked();
+          expect(state.chosenProviders).toStrictEqual([
+            { stageId: "implement", provider: "claude" },
+            { stageId: "complete", provider: "claude" },
+            { stageId: "review", provider: "codex" },
+          ]);
+          await ticket.resolve(approval, "approved");
+          await ticket.end();
+          expect(ticket.world.codeHost.main).toBe(mergeOf(commit("b")));
+          clean(ticket);
+        },
+        state.start,
+      );
+    });
+
+    it("merges the first writer's passing commit when the second writer keeps it unchanged", async () => {
+      const state = await runTwoWriters({ providers: ["claude"], firstExit: 0 });
+      await lab.ticket(
+        state.table,
+        async (ticket) => {
+          await ticket.start();
+          await ticket.resolve(await ticket.asked(), "approved");
+          const { item, lastEscalation } = await ticket.end();
+          expect([item.tag, lastEscalation]).toStrictEqual(["closed", null]);
+          expect(ticket.world.codeHost.main).toBe(mergeOf(commit("a")));
+          expect(state.seen().reviewed).toMatchObject({
+            workspace: { baseRevision: commit("a") },
+            review: { baseRevision: commit("0") },
+            writers: { providers: ["claude"], delegated: false, twoStages: true },
+          });
+          expect(state.chosenProviders.at(-1)).toStrictEqual({ stageId: "review", provider: "claude" });
+          clean(ticket);
+        },
+        state.start,
+      );
+    });
+
+    for (const [description, scenario, reason] of [
+      [
+        "the final commit fails the check",
+        { firstExit: 1, secondCommit: commit("b"), secondExit: 1 },
+        "change_checks_failed",
+      ],
+      ["the second writer keeps a failing commit", { firstExit: 1 }, "change_checks_failed"],
+      [
+        "the check fails on an unchanged commit",
+        { firstExit: 0, secondFailure: "change_checks_failed" },
+        "change_checks_failed",
+      ],
+      ["the second writer leaves uncommitted edits", { firstExit: 0, secondFailure: "no_commit" }, "no_change_summary"],
+    ] as const) {
+      it(`withholds delivery when ${description}`, async () => {
+        const state = await runTwoWriters(scenario);
+        await lab.ticket(
+          state.table,
+          async (ticket) => {
+            await ticket.start();
+            expect(await ticket.world.roundStarted.next()).toBe(reason);
+            nothingShipped(ticket);
+            expect(state.chosenProviders.some(({ stageId }) => stageId === "review")).toBe(false);
+            await ticket.command("cancel");
+            await ticket.end();
+          },
+          state.start,
+        );
+      });
+    }
+
+    it("finishes an open ticket on its original single-writer plan after the kind changes", async () => {
+      const state = await runTwoWriters({ firstExit: 0, startedBeforeUpdate: true });
+      await lab.ticket(
+        state.table,
+        async (ticket) => {
+          await ticket.start();
+          await ticket.resolve(await ticket.asked(), "approved");
+          const { item, lastEscalation } = await ticket.end();
+          expect([item.tag, lastEscalation]).toStrictEqual(["closed", null]);
+          expect(ticket.world.codeHost.main).toBe(mergeOf(commit("a")));
+          expect(state.chosenProviders.map(({ stageId }) => stageId)).toStrictEqual(["implement", "review"]);
+          clean(ticket);
+        },
+        state.start,
+      );
+    });
   });
 });

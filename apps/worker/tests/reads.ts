@@ -29,6 +29,7 @@ export function database(rows: Partial<Reads>): Reads {
     traversalRuns: unexpected,
     earlierPass: unexpected,
     runResult: unexpected,
+    committedTurn: unexpected,
     runReport: unexpected,
     runStart: unexpected,
     continuation: unexpected,

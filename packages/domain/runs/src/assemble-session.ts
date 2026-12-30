@@ -28,6 +28,7 @@ import { soleProviderForReview } from "./next-profile.ts";
 export interface ReviewWriters {
   readonly providers: readonly string[];
   readonly delegated: boolean;
+  readonly twoStages?: boolean;
   readonly requireIndependent?: boolean;
 }
 
@@ -219,13 +220,13 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
   for (const binding of [input.binding, settings["project.bindings.{role}"]?.[role.roleId]])
     if (binding?.distinct_provider_from) distinct.add(binding.distinct_provider_from);
   if (input.writers) {
-    const { providers, delegated, requireIndependent } = input.writers;
+    const { providers, delegated, twoStages, requireIndependent } = input.writers;
     if (
       !isList(providers, validateId) ||
       !providers.length ||
       ((requireIndependent ||
         distinct.has("lead") ||
-        (delegated && !soleProviderForReview(manifest, settings, providers))) &&
+        ((delegated || twoStages) && !soleProviderForReview(manifest, settings, providers))) &&
         providers.includes(profile.provider))
     )
       return err([{ rejected: "provider_independence_unproven", role: "lead" }]);

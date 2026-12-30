@@ -810,4 +810,84 @@ describe("repository change checks", () => {
       if ((await w.finish()).head !== first) expect.unreachable();
       if (w.f.inputs.length !== 1) expect.unreachable();
     });
+
+  it("records a failed check on the first of two writers without asking for a retry or look", async () => {
+    const w = writer(objective("Write failing tests first."));
+    if (!w.f.launch.workspace) expect.unreachable();
+    w.f.launch.workspace.nextWriter = true;
+    let asked = false;
+    w.f.options.ask = async () => {
+      asked = true;
+      return '{"extra":false}';
+    };
+    const result = await w.finish();
+    expect<unknown>(result.head).toBe(w.f.state.head);
+    expect(result.checks?.[0]?.end).toStrictEqual(failed);
+    expect(w.f.inputs).toHaveLength(1);
+    expect(asked).toBe(false);
+  });
+
+  it("lets an adoptable second writer keep a passing start commit or fix a failing one", async () => {
+    const prepareSecond = (failing: boolean) => {
+      const w = writer(objective("Make the tests pass."));
+      const journalId = `journal-${"1".repeat(64)}`;
+      if (!w.f.launch.workspace) expect.unreachable();
+      if (!failing) {
+        w.write("value.mjs", "export const value = 1;\n");
+        w.f.state.head = w.commit();
+      }
+      const startHead = w.f.state.head;
+      if (!startHead) expect.unreachable();
+      git(w.f.workspace, "clone", "--quiet", "--bare", w.f.workspace, join(w.f.root, `${journalId}.git`));
+      w.f.launch.writer = true;
+      w.f.launch.workspace = {
+        ...w.f.launch.workspace,
+        start: { headRevision: startHead, journalId, adoptable: true },
+      };
+      return { w, startHead };
+    };
+
+    for (const [action, failing, failure] of [
+      ["keep", false, undefined],
+      ["edit", false, "no_commit"],
+      ["keep", true, "change_checks_failed"],
+      ["edit", true, "no_commit"],
+      ["commit", true, undefined],
+    ] as const) {
+      const { w, startHead } = prepareSecond(failing);
+      let goes = 0;
+      w.f.state.turn = async function* () {
+        yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
+        if (++goes === (failing ? 2 : 1) && action !== "keep") {
+          w.write("value.mjs", "export const value = 3;\n");
+          if (action === "commit") w.f.state.head = w.commit();
+        }
+        yield { type: "turn.completed", stopReason: "end" };
+      };
+      const host = await w.f.open();
+      await host.ready();
+      const activity = new MockActivityEnvironment({ startToCloseTimeoutMs: 60 * 60_000 });
+      const turnContentDigest = digest({ objective: objective("Make the tests pass."), messages: [] });
+      const result = await activity.run(host.run, { ...execution, turnContentDigest });
+      await host.end();
+      if (result.variant !== "completed") expect.unreachable();
+      expect(goes).toBe(failing ? 2 : 1);
+      expect(result.wipCommit).toBe(action === "commit" ? w.f.state.head : undefined);
+      if (action === "commit") expect(result.wipCommit).not.toBe(startHead);
+      expect(w.f.errors).toStrictEqual(action === "edit" ? ["no_commit"] : []);
+      expect(result.failureObservations).toStrictEqual(
+        failure
+          ? [
+              {
+                logicalTurn: execution.logicalTurn,
+                checkId: failure === "no_commit" ? "workspace" : "change_checks",
+                failureClass: failure,
+                targetId: startHead,
+                resultRef: result.journalRef,
+              },
+            ]
+          : [],
+      );
+    }
+  });
 });

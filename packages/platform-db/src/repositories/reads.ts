@@ -38,7 +38,15 @@ import { missingWorkflows } from "../statements/lost-items.ts";
 import { type ItemTiming, itemIntervals, itemTurnTimings } from "../statements/observations.ts";
 import { questionsHeld } from "../statements/releases.ts";
 import { continuation, openQuestions, remarks } from "../statements/remarks.ts";
-import { itemAttemptUsage, itemTurns, itemUsage, reviewLabels, runReport, runResult } from "../statements/runs.ts";
+import {
+  committedTurn,
+  itemAttemptUsage,
+  itemTurns,
+  itemUsage,
+  reviewLabels,
+  runReport,
+  runResult,
+} from "../statements/runs.ts";
 import { lastSnapshot, snapshotByRef } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
 import { itemSpendAttempts, runSpendAttempts, spendAttempts, spendRuns, spendStarts } from "../statements/spend.ts";
@@ -234,6 +242,9 @@ export function reads(tx: Tx, projectId: string) {
       null,
     /** The journal of the turn that gave the run's result. */
     runResult: async (runId: string) => (await tx.query(runResult, known(runId)))[0] ?? null,
+    /** The committed turn of the run that a checkpoint or result reference names. */
+    committedTurn: async (runId: string, reference: string) =>
+      (await tx.query(committedTurn, known(runId), known(reference)))[0] ?? null,
     /** The digest of a completed helper run's scanned report. */
     runReport: async (runId: string) => (await tx.query(runReport, known(runId)))[0] ?? null,
     /** The earlier-pass start commit pinned on a run's launch, if any. */
