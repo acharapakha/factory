@@ -178,6 +178,7 @@ function scenario() {
     stageFinal: async () => null,
     delegation: async () => null,
     earlierLabels: async () => [],
+    reviewRuns: async () => [],
     ownerInput: async () => [],
     earlierPass: async () => "w",
     traversalRuns: async () => [{ runId: head, phase: "completed", assignmentId: "writer", headRevision: head }],

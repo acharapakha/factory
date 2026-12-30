@@ -12,7 +12,13 @@ import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
 export async function localSource(host: SessionHostOptions, { workspace, review, research }: LaunchContent) {
   if (!workspace) return { hosts: [] };
   // Change reviews use the sealed mirror or a checked join. Plan reviews use the original revision.
-  if (review && (review.baseRevision !== workspace.baseRevision || review.joinedMirror || review.previousMirror)) {
+  if (
+    review &&
+    (review.baseRevision !== workspace.baseRevision ||
+      review.joinedMirror ||
+      review.previousMirror ||
+      review.fullBaseRevision)
+  ) {
     const path = review.joinedMirror
       ? join(dirname(host.root), "joined", review.joinedMirror)
       : mirrorPath(host.root, review.journalId);

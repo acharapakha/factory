@@ -9,6 +9,7 @@ import { closeHostFixtures, execution, fixtureHost, hash, lookup, text, turn } f
 
 const revision = "1".repeat(40);
 const moved = "2".repeat(40);
+const markedEdit = "<<<<<<< kept work\nfirst edit\n=======\ntarget edit\n>>>>>>> target\n";
 const retry = { ...execution, fence: lookup.fence, logicalTurn: turn(2) };
 const third = {
   ...retry,
@@ -49,6 +50,7 @@ function writer(root?: string, target = execution, base = revision) {
     skipPatch: false,
     rejectTree: false,
     conflicts: false,
+    ignoresNew: false,
   };
   function kept() {
     const folder = join(runs, "kept");
@@ -118,8 +120,9 @@ function writer(root?: string, target = execution, base = revision) {
         exitCode = 1;
       } else {
         engine.conflicts = argv[6] !== base;
-        writeFileSync(file, tracked);
+        writeFileSync(file, engine.conflicts && argv[4].includes("git merge-file") ? markedEdit : tracked);
         writeFileSync(extra, added);
+        if (engine.ignoresNew && argv[4].includes(" read-tree HEAD\n")) exitCode = 82;
       }
     } else return exec(id, scope, command);
     return ok({
@@ -232,7 +235,7 @@ describe("unfinished writer work", () => {
       next.engine.rejectPatch = true;
       const nextHost = await next.open();
       await nextHost.ready();
-      next.restored("first edit");
+      next.restored(base === moved ? markedEdit : "first edit");
       if (base === moved) expect(next.engine.conflicts).toBe(true);
       else {
         expect(next.advice).toContain(
@@ -248,6 +251,45 @@ describe("unfinished writer work", () => {
       await (await last.open()).ready();
       last.restored("second edit");
     });
+
+  it("keeps both sides of an unresolved text conflict after a second interruption", async () => {
+    const first = writer();
+    const host = await first.open();
+    await host.ready();
+    first.edit("first edit");
+    await host.end();
+
+    const next = writer(first.root, retry, moved);
+    const nextHost = await next.open();
+    await nextHost.ready();
+    await nextHost.end();
+
+    const last = writer(first.root, third, moved);
+    await (await last.open()).ready();
+    last.restored(markedEdit);
+  });
+
+  it("keeps the original when the new target would omit a restored addition on capture", async () => {
+    const first = writer();
+    const host = await first.open();
+    await host.ready();
+    first.edit("first edit");
+    await host.end();
+
+    const next = writer(first.root, retry, moved);
+    next.engine.ignoresNew = true;
+    const nextHost = await next.open();
+    expect(await nextHost.calls["session.provision.v1"](next.receipt)).toMatchObject({
+      variant: "provision_failed",
+      failingCheck: "unfinished_work_unusable",
+    });
+    expect(next.advice.join(" ")).toContain("a new capture would omit or change restored files");
+    await nextHost.end();
+
+    const last = writer(first.root, third);
+    await (await last.open()).ready();
+    last.restored("first edit");
+  });
 
   it("takes the newest state after a second interruption", async () => {
     const f = writer();

@@ -318,6 +318,11 @@ describe("projects that are asked for later", () => {
       const { problem } = await (await ask(name)).to("refused", up.text);
       expect(problem).toStrictEqual({ step: "checking", code, ...more });
     };
+    expect((await (await ask("docs", "Docs", ["unavailable"])).to("refused", up.text)).problem).toEqual({
+      step: "checking",
+      code: "provider_unavailable",
+    });
+    expect(lines("finds")).toEqual([]);
     put("not-found", "");
     await refused("team_not_found", { matches: [{ key: "DOC", name: "Docs" }] });
     remove("not-found");

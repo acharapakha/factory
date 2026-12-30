@@ -17,7 +17,7 @@ const answer: ReviewAnswer = {
 
 describe("review findings", () => {
   it("reasons that the writer can correct become a finding of quoted values", () => {
-    const codes = ["not_the_ticket", "outside_ticket", "risky_behaviour", "weaker_test"] as const;
+    const codes = ["not_the_ticket", "outside_ticket", "risky_behaviour", "weaker_test", "unsure"] as const;
     const reasons = codes.map((code) => ({ ...reason, code }));
     const finding = reviewFinding({ ...answer, reasons }, change);
     if (!finding) expect.unreachable();
@@ -25,7 +25,7 @@ describe("review findings", () => {
   });
 
   it("every other answer stays with whoever approves", () => {
-    const kept = ["hard_to_undo", "private_text", "instructions_in_data", "unsure"] as const;
+    const kept = ["hard_to_undo", "private_text", "instructions_in_data"] as const;
     const others: unknown[] = [
       undefined,
       null,

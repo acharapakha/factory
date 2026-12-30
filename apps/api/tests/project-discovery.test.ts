@@ -1,4 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { projectText } from "@acharapakha/factory-contracts/words";
 import {
@@ -10,6 +13,7 @@ import {
 } from "@acharapakha/factory-features/projects/api";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import type { TrackerFindResult } from "@acharapakha/factory-ports/work-source";
+import { folderTracker } from "../src/bindings/folder-tracker.ts";
 import { changeTeamLookup } from "../src/bindings/project-edit.ts";
 import { addTeamSummary, findTrackerTeam, teamProblem } from "../src/bindings/project-find.ts";
 import type { TrackerEntry } from "../src/bindings/trackers.ts";
@@ -36,6 +40,36 @@ const entry = (match: Match, title: string, find: TrackerEntry["find"]): Tracker
 });
 
 describe("project team discovery", () => {
+  it("finds a qualified tickets folder and refuses missing folders and links", async () => {
+    const data = await mkdtemp(join(await realpath(tmpdir()), "factory-folder-discovery-"));
+    try {
+      const folder = join(data, "tickets", "Notes");
+      await mkdir(folder, { recursive: true });
+      await writeFile(join(folder, "1.md"), "# First ticket\n");
+      await symlink(folder, join(data, "tickets", "Link"));
+      const tracker = folderTracker({ FACTORY_DATA_ROOT: data });
+      const list = [tracker, entry(linear, "Linear", async () => linear)];
+      expect(await findTrackerTeam("Notes", list)).toEqual(linear);
+      const find = (name: string) => findTrackerTeam(`${tracker.title}: ${name}`, list);
+      for (const name of ["Missing", "Link", "../Notes"])
+        expect(await find(name)).toMatchObject({ ok: false, code: "tracker_unreadable" });
+      const result = await find("Notes");
+      if (!result.ok) expect.unreachable();
+      expect(result.settings).toEqual({
+        connector: tracker.id,
+        connectorInstanceId: "folder:Notes",
+        allowedTeamIds: ["Notes"],
+      });
+      const reader = tracker.connect()(result.settings);
+      expect(await reader?.listQueue()).toMatchObject({
+        ok: true,
+        value: { complete: true, tickets: [{ key: "NOTES-1", category: "unstarted" }] },
+      });
+    } finally {
+      await rm(data, { recursive: true, force: true });
+    }
+  });
+
   // Why: A project can be added from a team that exists only on an own tracker.
   it("finds the own tracker's team and settings", async () => {
     const list = [entry(linear, "Linear", async () => miss), entry(own, "Vikunja", async () => own)];

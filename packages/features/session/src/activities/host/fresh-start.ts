@@ -85,27 +85,51 @@ while read -r -d '' oldmode mode old oid status; do
   fi
 done`;
 
-// The recovered tree is the worktree side of a conflict so even binary edits remain available in /workspace.
-const restoreTree = String.raw`export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1
+// Use the recovered tree as our side of the merge. It is already in the worktree after read-tree.
+const restoreTree = String.raw`export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1
+# Replace the image's system safe.directory entry for this host-owned mount.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=/workspace
 git unpack-objects -q
 git update-index -q --refresh
 git read-tree -m -u HEAD "$2"
 git read-tree -m -u "$1" "$2" HEAD
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-# The worktree must have the merged entries and our side of unresolved paths, including deletions.
+# Start the expected tree with the paths read-tree merged.
 git ls-files --stage -z |
 while IFS= read -r -d '' record; do
   info=${"$"}{record%%$'\t'*}
   path=${"$"}{record#*$'\t'}
   case "${"$"}{info##* }" in
-    0|2) printf '%s\t%s\0' "${"$"}{info% *}" "$path";;
+    0) printf '%s\t%s\0' "${"$"}{info% *}" "$path";;
   esac
 done | GIT_INDEX_FILE="$dir/index" git update-index -z --index-info
+
+git diff --name-only --diff-filter=U -z |
+while IFS= read -r -d '' path; do
+  stages=$(git --literal-pathspecs ls-files --format='%(stage):%(objectmode)' -- "$path")
+  case "$stages" in
+    *$'2:100644\n3:100644') mode=100644;;
+    *$'2:100755\n3:100755') mode=100755;;
+    *) exit 81;;
+  esac
+  base=$(git rev-parse --verify -q ":1:$path") || base=$(git hash-object -w --stdin </dev/null)
+  status=0
+  merged=$(git merge-file --quiet --object-id -L 'kept work' -L base -L target ":2:$path" "$base" ":3:$path") || status=$?
+  # Positive counts up to 127 mean Git wrote conflict markers. Binary files fail the merge.
+  if [ "$status" -gt 127 ] || [ -z "$merged" ]; then exit 81; fi
+  GIT_INDEX_FILE="$dir/index" git update-index --add --cacheinfo "$mode,$merged,$path"
+  GIT_INDEX_FILE="$dir/index" git checkout-index -f -- "$path"
+  if [ "$status" -eq 0 ]; then git update-index --cacheinfo "$mode,$merged,$path"; fi
+done
+
+# Rebuild the index the way the next kept-work capture will, so ignored additions cannot disappear.
 export GIT_INDEX_FILE="$dir/index"
 expected=$(git write-tree)
-git add -A
-test "$expected" = "$(git write-tree)"`;
+git -c core.hooksPath=/dev/null -c core.fsmonitor=false read-tree HEAD
+git -c core.hooksPath=/dev/null -c core.fsmonitor=false add -A
+actual=$(git write-tree)
+test "$expected" = "$actual" || exit 82`;
 
 const verifyPatch = `dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
@@ -162,6 +186,14 @@ function recoveryFailure(end: CommandEnd | undefined) {
   if (end?.kind === "exited" && end.outOfMemory) return "out of memory";
   const reason = reasonOf(end);
   return reason === "another reason" && end?.kind === "exited" ? `Git exited with code ${end.exitCode}` : reason;
+}
+
+function treeFailure(end: CommandEnd | undefined) {
+  if (end?.kind === "exited" && !end.outOfMemory) {
+    if (end.exitCode === 81) return "an unmerged path could not be represented as a text conflict";
+    if (end.exitCode === 82) return "a new capture would omit or change restored files";
+  }
+  return recoveryFailure(end);
 }
 
 interface Earlier {
@@ -362,11 +394,11 @@ export function freshStarts(host: SessionHostOptions) {
     if (!succeeded(restoredTree)) {
       note(
         "unfinished_work_unusable",
-        `the kept workspace files could not be restored and verified (${recoveryFailure(restoredTree)}).`,
+        `the kept workspace files could not be restored and verified (${treeFailure(restoredTree)}).`,
       );
       requireHost(false, "unfinished_work_unusable");
     }
-    return `${resume} Check \`git status\` and resolve any unmerged paths. Their worktree version is from the earlier attempt. ${goAhead}`;
+    return `${resume} Check \`git status\` and resolve any unmerged paths using the conflict markers. ${goAhead}`;
   }
 
   /** Lays the last finished change over this round's target. */

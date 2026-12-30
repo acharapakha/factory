@@ -3213,6 +3213,8 @@ export const PROJECT_PROBLEMS: ReadonlySet<unknown> = new Set<ProjectRequestProb
   "linear_login",
   "team_not_found",
   "team_ambiguous",
+  "tracker_unreadable",
+  "provider_unavailable",
   "team_in_use",
   "repository_in_use",
   "name_in_use",
