@@ -125,10 +125,13 @@ The typed contracts the factory uses for any product a user might swap: trackers
     It is absent if the tracker doesn't give them or cut the list.
   - For automatic choice, `QueueReader` names its instance, includes each ticket's source revision in the queue and supplies `getIssueFacts(ids)` in one tracker answer without ticket text or comments. A missing or out-of-scope issue refuses the batch.
   - Optional inbound synchronization separates raw-byte HMAC webhook authentication (`authenticateWebhook`, deduplicated by signed bytes) from async team-scope resolution (`resolveWebhookScope`), alongside bounded-window Relay polling (`pollChanges`).
+  - Optional `syncIssueStatus` reads scoped ticket status and asks for a committed claim before sending a status-only write.
+    It writes once and reads the status back even after a lost reply.
   - Writes validate rendered bytes and any supported client IDs against lowercase `UUID_V4`.
     Relation mutations are restricted to `blocks` with bidirectional conflict checks.
     Generic updates and comment creation are optional, as is reconciliation through `probe()`, which never maps errors to `absent`.
 - `./work-source/conformance`: `workSourceCases(open)` checks the tracker contract used by the product, including scoped reads, queue and batch facts for automatic start, workflow states, revision binding, disclosure facts, safe rendering, supported plan and status writes, and secret-canary non-leakage.
+  The check exercises status sync when offered and reports it as unchecked otherwise.
   The stand-in can declare a limited native state inventory, unavailable revision authorship, unknown visibility, unknown audience and unavailable queue label names, with required answers for each.
   `workSourceConformance(label, open)` registers the shared cases in Bun.
   `workSourceFullCases(open)` and `workSourceFullConformance(label, open)` retain complete protocol coverage for the existing connector fixtures, including effect declarations, integrations, exact comment edit times, generic updates, comment creation, UUIDs, milestones, probes, webhooks and polling.

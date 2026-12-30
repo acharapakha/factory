@@ -570,6 +570,31 @@ export function connect(
         return receipt(await api.update(issueId, { stateId }));
       }, "updateIssueStatus"),
 
+    syncIssueStatus: (issueId, claim, writeFailed) =>
+      attempt(async () => {
+        const read = async () => {
+          const [fact] = await api.issueFacts([issueId]);
+          if (fact?.ticket.id !== issueId || !allowed.has(fact.ticket.teamId)) return;
+          const { teamId, archived } = fact.ticket;
+          if (!fact.state || fact.state.teamId !== teamId) throw new Error("unknown state");
+          return { issueId, teamId, archived, stateId: fact.state.id };
+        };
+        const before = await read();
+        if (!before) return missing("issue", issueId);
+        const stateId = await claim(before);
+        if (stateId === undefined) return ok(undefined);
+        if (before.archived || before.stateId === stateId) return ok(before);
+        if (!(await api.states(before.teamId)).some((state) => state.id === stateId))
+          return invalid("stateId", "not a state of the issue's team");
+        try {
+          await api.update(issueId, { stateId });
+        } catch (cause) {
+          writeFailed?.(failure(cause, "syncIssueStatus"));
+        }
+        const after = await read();
+        return after ? ok(after) : missing("issue", issueId);
+      }),
+
     createBlockingRelation: async () => unsupported("blockingRelations"),
   };
 }

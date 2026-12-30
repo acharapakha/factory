@@ -153,7 +153,7 @@ function unsupported<T>(capability: string): WorkSourceResult<T> {
 }
 
 /** Creates a project-scoped Linear `WorkSource` connector instance. */
-export function linearWorkSource(options: LinearWorkSourceOptions): Required<WorkSource> {
+export function linearWorkSource(options: LinearWorkSourceOptions): Required<Omit<WorkSource, "syncIssueStatus">> {
   const instanceId = requireNonEmpty(options.instanceId, "instanceId");
   const organizationId = requireUuid(options.organizationId, "organizationId");
   const allowedTeamIds = validateAllowedTeamIds(options.allowedTeamIds);

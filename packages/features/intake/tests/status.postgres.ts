@@ -222,7 +222,15 @@ describe("status", () => {
     if ((await start("retry")).disposition !== "applied") expect.unreachable();
   });
 
-  for (const states of [read.states.slice(0, 2), read.states.concat(read.states)]) {
+  for (const states of [
+    [
+      ...read.states.filter((state) => state.category !== "started"),
+      { teamId: "team", id: "doing", name: "Doing", category: "started" as const },
+      { teamId: "team", id: "building", name: "Building", category: "started" as const },
+    ],
+    read.states.concat(read.states),
+  ]) {
+    // Why: an ambiguous wanted kind needs the owner until a new desired status replaces it.
     it(`a mapping with ${states.length} states waits for a new desired status`, async () => {
       const { context, admit, next, owner, projectItem } = await setup();
       await admit("first");
@@ -373,6 +381,26 @@ describe("status", () => {
     const states = read.states.map((s) => (s.id === "working" ? { ...s, id: "replacement" } : s));
     await observeTrackerUpdate(context, await next(), { ...read, states, stateId: "replacement" });
     await owner("state_mapping");
+  });
+
+  // Why: resting a skipped start must leave the admission state available for the Done claim.
+  it("a skipped start rests until Done is claimed from the admission state", async () => {
+    const { context, projectId, next, asOwner, owner } = await mergedItem();
+    const states = read.states.filter((state) => state.category !== "started");
+    const observation = { ...read, states };
+    expect(await observeTrackerUpdate(context, await next(), observation)).toStrictEqual({
+      desired: "started",
+      reason: "no_such_state",
+    });
+    await owner("no_such_state");
+    expect(await trackerUpdates(context)).toStrictEqual([]);
+    await asOwner("update public.items_projection set status='delivered' where project_id=$1", [projectId]);
+    const done = await next();
+    expect(done).toMatchObject({ desired: "completed", expectedStateId: "todo" });
+    expect(await observeTrackerUpdate(context, done, observation)).toStrictEqual({
+      issueId: "issue",
+      stateId: "done",
+    });
   });
 
   it("a merged ticket stays In Progress through later stages until delivery", async () => {
