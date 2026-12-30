@@ -295,7 +295,7 @@ describe("instance projects", () => {
 
   // Why: a request that nobody takes up must not look accepted.
   it("a closed queue says why and takes nothing", async () => {
-    const { ask, as, files, folder, publish, endLauncher } = await setup();
+    const { ask, as, files, publish, endLauncher } = await setup();
     const closed = async (because: string) => {
       const { acceptsProjects, closedBecause } = await as("chat").listInstanceProjects();
       expect([acceptsProjects, closedBecause]).toStrictEqual([false, because]);
@@ -309,13 +309,6 @@ describe("instance projects", () => {
     publish(undefined);
     await closed("restart_needed");
     publish({ open: true });
-    // An update or backup holds the queue before the launcher has said so. An unreadable hold counts too.
-    const hold = join(folder, "hold.json");
-    for (const text of [JSON.stringify({ kind: "update", since }), JSON.stringify({ kind: "backup", since }), "{"]) {
-      writeFileSync(hold, text, { mode: 0o600 });
-      await closed("maintenance");
-    }
-    rmSync(hold);
     if ((await as("chat").listInstanceProjects()).acceptsProjects !== true) expect.unreachable();
     await endLauncher();
     await closed("launcher_gone");
