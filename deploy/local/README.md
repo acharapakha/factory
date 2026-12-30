@@ -4,7 +4,7 @@
 
 With the Homebrew installation on your PATH, start Docker with Compose and use an existing login in `gh` and `codex`. Run `factory up` from any folder. Homebrew supplies Node, and the release includes the factory's Node dependencies.
 
-On the first start, the factory selects the repository and ticket source when there is only one of each. With Markdown, save tickets under `~/.factory/data/tickets/TASK`, starting with `1.md` and a heading. Wait for the API to confirm the runner's program checks before adding work.
+On the first start, the factory selects the repository and ticket source when there is only one of each. With Markdown and an empty ticket folder, it then asks in the terminal what the first ticket should do, saves your answer as `TASK-1` and starts it. Press Enter to skip. Save further tickets under `~/.factory/data/tickets/TASK` as numbered files with a heading, such as `2.md`. Tickets start once the API has confirmed the runner's program checks.
 
 Press Ctrl-C to stop. Run `factory up` again to use the same project and tickets. The project file, scanner downloads and work data live under `~/.factory` by default. To use the optional board, run `factory board install`.
 
@@ -32,7 +32,7 @@ pnpm factory:up
 On the first start it makes the private folders in `~/.factory`, lists what is still missing, and sets up the first project:
 
 - **Code:** the repository of the folder that you start it from, if you can push to it. Otherwise you choose from the repositories that you can push to. The factory's own folder doesn't count.
-- **Tickets:** your Linear team, or the folder `~/.factory/data/tickets/TASK`. Save each ticket there as a Markdown file with a heading, the first as `1.md`.
+- **Tickets:** your Linear team, or the folder `~/.factory/data/tickets/TASK`. Once the factory runs for the first time, it asks in the terminal for the first ticket if the folder is empty. Save each other ticket there as a Markdown file with a heading and a number as its name, such as `2.md`.
 - **Questions:** only if there is a choice, by name. Without a terminal nothing is asked: the start ends with one line of JSON that holds `missing` and `choose`.
 - **Starts:** ready tickets start by themselves, one at a time. If your tracker already has tickets marked as to do, it asks first.
 

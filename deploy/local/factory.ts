@@ -81,7 +81,7 @@ import { refreshModels, withMachineModels } from "./models.ts";
 import { ownCommand } from "./own.ts";
 import { checkConflicts, type Draft, ProjectConflict, readProjects } from "./projects.ts";
 import { installation, lastProjects, localReport, type recoveryReport, verifiedStorage } from "./recovery.ts";
-import { firstProject, hasProject, startTickets } from "./setup.ts";
+import { askLine, firstProject, hasProject, startTickets } from "./setup.ts";
 import { DEFAULT_STOP_WITHIN_MS, type Program, type Projects, type SupervisorSystem, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
@@ -1862,8 +1862,13 @@ export async function up(
               closed +
               `${boardStatus(logins.board, own.board, off)}\n`,
           );
-          if (kind === "start")
-            void (system.tickets ?? startTickets)(at, env, REPOSITORY).then((problem) => problem && say(problem));
+          if (kind === "start") {
+            const canAsk = process.stdin.isTTY && process.stdout.isTTY && !boot.added.missing().length;
+            const answer = canAsk ? (question: string) => askLine(question, stop.signal) : undefined;
+            void (system.tickets ?? startTickets)(at, env, REPOSITORY, system.run, answer, say).then(
+              (problem) => problem && say(problem),
+            );
+          }
         },
       },
       system.supervisor,

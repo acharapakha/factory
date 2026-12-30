@@ -100,7 +100,7 @@ const defaultConfig = stackConfig();
 export function recoveryHome(
   config = defaultConfig,
   standInFor?: typeof registerPrograms,
-  startOverrides: Pick<StartSystem, "repository" | "firstProject" | "refreshModels"> = {},
+  startOverrides: Pick<StartSystem, "repository" | "firstProject" | "refreshModels" | "tickets"> = {},
 ) {
   const user = home();
   const at = places(join(user, ".factory"));
