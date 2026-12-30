@@ -22,9 +22,11 @@ The connector imports the container-runtime port and Node built-ins.
 
 `machineProfile` renders the rules from the specification and, for Apple tools, the two resolved user folders.
 `checkMachine` returns a reason for unavailability or null after testing process discovery and termination.
-`machineCommands` implements only exec and stop for one run, regardless of the supplied container identifiers.
+`machineCommands` exposes a subset of the container-runtime port for one run per instance.
+The first call to `exec` or `stop` binds the instance to a container ID and scope, and both operations refuse any other ID or scope.
 The caller runs one command at a time and calls `endAll` to kill survivors before the next command.
-Cancellation kills the run's processes immediately and stop also permanently closes the run.
+`cancel`, abort and `stop` permanently close the run and request immediate termination without a grace period.
+`wait` waits for the child to exit and both output streams to end, and reports a failed input source as `exec_failed`.
 A command that needs an output scanner is refused.
 
 ## Threat model

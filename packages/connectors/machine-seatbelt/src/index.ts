@@ -2,12 +2,15 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempDisposableSync, realpathSync, writeFileSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { pipeline } from "node:stream/promises";
+import type { Readable, Writable } from "node:stream";
+import { finished, pipeline } from "node:stream/promises";
 import { setTimeout as pause } from "node:timers/promises";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import type {
   ContainerRuntime,
   ContainerRuntimeError,
+  ContainerRuntimeResult,
+  ContainerScope,
   ExecHandle,
   ExecSpec,
 } from "@acharapakha/factory-ports/container-runtime";
@@ -18,8 +21,11 @@ export { type MachineSpec, machineProfile };
 const sandbox = "/usr/bin/sandbox-exec";
 const python = "/usr/bin/python3";
 
-interface Child extends Pick<ExecHandle, "stdout" | "stderr"> {
+interface Child {
   pid: number;
+  stdin: Writable;
+  stdout: Readable;
+  stderr: Readable;
   exited: Promise<number>;
   kill(): void;
 }
@@ -38,7 +44,7 @@ const local: MachineDeps = {
   realpath: realpathSync.native,
   getconf: (key) => realpathSync.native(execFileSync("/usr/bin/getconf", [key], { encoding: "utf8" }).trim()),
   run: async (file, args) => (await promisify(execFile)(file, args, { timeout: 5000, env: {} })).stdout.trim(),
-  spawn(profile, cwd, env, { argv, stdin }) {
+  spawn(profile, cwd, env, { argv }) {
     const child = spawn(sandbox, ["-p", profile, "--", ...argv], {
       cwd,
       detached: true,
@@ -49,9 +55,7 @@ const local: MachineDeps = {
       child.once("exit", (code, signal) => resolve(code ?? 128 + (signal ? constants.signals[signal] : 0)));
     });
     const kill = () => child.kill("SIGKILL");
-    if (stdin && !(stdin instanceof Uint8Array)) void pipeline(stdin, child.stdin).catch(kill);
-    else child.stdin.on("error", () => {}).end(stdin);
-    return { pid: child.pid ?? 0, stdout: child.stdout, stderr: child.stderr, exited, kill };
+    return { pid: child.pid ?? 0, stdin: child.stdin, stdout: child.stdout, stderr: child.stderr, exited, kill };
   },
 };
 
@@ -93,7 +97,20 @@ export async function checkMachine(deps: MachineDeps = local): Promise<string | 
     const paths = { workspace: dir, home: dir, cache: dir, temp: dir, marker };
     const profile = machineProfile({ ...paths, localPorts: [], toolchains: [], apple: false });
     const probe = deps.spawn(profile, dir, {}, { argv: ["/bin/sleep", "10"] });
-    const [found, code] = await Promise.all([find(deps, marker).finally(() => probe.kill()), probe.exited]);
+    probe.stdin.on("error", () => {}).end();
+    let alive = true;
+    const exited = probe.exited.finally(() => {
+      alive = false;
+    });
+    async function discover() {
+      for (let i = 0; i < 10 && alive; i++) {
+        const found = await find(deps, marker);
+        if (found) return found;
+        if (alive) await pause(25);
+      }
+      return "";
+    }
+    const [found, code] = await Promise.all([discover().finally(() => probe.kill()), exited]);
     if (code !== 137) return "This Mac could not start a command under sandbox-exec.";
     return found === String(probe.pid) && !(await find(deps, marker)) ? null : failure;
   } catch {
@@ -102,7 +119,21 @@ export async function checkMachine(deps: MachineDeps = local): Promise<string | 
 }
 
 const fail = (error: ContainerRuntimeError) => ({ ok: false, error }) as const;
-type Commands = Pick<ContainerRuntime, "exec" | "stop"> & { endAll(): Promise<boolean> };
+interface MachineHandle extends Omit<ExecHandle, "cancel"> {
+  /** Kill the run immediately, with no grace period. */
+  cancel(): ReturnType<ExecHandle["cancel"]>;
+}
+
+interface Commands {
+  /** Aborting the command also kills the run immediately. */
+  exec(
+    id: string,
+    scope: ContainerScope,
+    cmd: ExecSpec & { readonly stopTimeoutMs?: never },
+  ): Promise<ContainerRuntimeResult<MachineHandle>>;
+  stop(id: string, scope: ContainerScope): ReturnType<ContainerRuntime["stop"]>;
+  endAll(): Promise<boolean>;
+}
 
 export function machineCommands(spec: MachineSpec, deps: MachineDeps = local): Commands {
   const profile = machineProfile(
@@ -112,6 +143,13 @@ export function machineCommands(spec: MachineSpec, deps: MachineDeps = local): C
   const { workspace, marker, home, temp } = spec;
   const active = new Set<Child>();
   let stopped = false;
+  let owner: { id: string; scope: ContainerScope } | undefined;
+
+  function checkOwner(id: string, scope: ContainerScope) {
+    owner ??= { id, scope: { ...scope } };
+    if (id !== owner.id || !isDeepStrictEqual(scope, owner.scope))
+      return fail({ kind: "policy_violation", rule: "ownership", reason: "Expected the same container and scope" });
+  }
 
   let sweeping: Promise<boolean> | undefined;
   const endAll = () =>
@@ -138,13 +176,18 @@ export function machineCommands(spec: MachineSpec, deps: MachineDeps = local): C
     fail({ kind: "termination_unconfirmed", id, reason: "Could not confirm cleanup" });
   return {
     endAll,
-    async stop(id) {
+    async stop(id, scope) {
+      const denied = checkOwner(id, scope);
+      if (denied) return denied;
       stopped = true;
       return (await endAll()) ? { ok: true, value: { exitCode: 0, oomKillSeen: false, error: null } } : unconfirmed(id);
     },
-    async exec(id, _scope, cmd) {
+    async exec(id, scope, cmd) {
+      const denied = checkOwner(id, scope);
+      if (denied) return denied;
+      if (stopped) return fail({ kind: "invalid_state", id, expected: "running", actual: "stopped" });
       const failed = fail({ kind: "exec_failed", id, reason: "Machine command could not run" });
-      if (stopped || sweeping || cmd.signal?.aborted || !cmd.argv[0] || !deps.exists(marker)) return failed;
+      if (sweeping || cmd.signal?.aborted || !cmd.argv[0] || !deps.exists(marker)) return failed;
       if (cmd.outputScanner)
         return fail({ kind: "unsupported", capability: "outputScanner", reason: "Machine output is unscanned" });
       try {
@@ -155,22 +198,43 @@ export function machineCommands(spec: MachineSpec, deps: MachineDeps = local): C
         const env = { ...spec.env, ...cmd.env, HOME: home, TMPDIR: temp };
         const child = deps.spawn(profile, cwd, env, cmd);
         active.add(child);
-        const cancel: ExecHandle["cancel"] = async () => {
+        async function terminate(): ReturnType<MachineHandle["cancel"]> {
+          stopped = true;
           const running = active.has(child);
-          if (running && !(await endAll())) return unconfirmed(id);
+          if (!(await endAll())) return unconfirmed(id);
           return { ok: true, value: { terminated: true, method: running ? "container_kill" : "exited_naturally" } };
-        };
+        }
+        let cancellation: ReturnType<MachineHandle["cancel"]> | undefined;
+        const cancel = () => (cancellation ??= terminate());
         const abort = () => void cancel();
         cmd.signal?.addEventListener("abort", abort);
-        const done = child.exited
-          .finally(() => {
-            active.delete(child);
-            cmd.signal?.removeEventListener("abort", abort);
-          })
-          .then(
-            (exitCode) => ({ ok: true, value: { exitCode, oomKilledDuringExec: null } }) as const,
-            () => failed,
-          );
+        let inputFailed = false;
+        const { stdin } = cmd;
+        if (stdin && !(stdin instanceof Uint8Array)) {
+          // A command may close its pipe early. Only a failure of the source invalidates its exit code.
+          async function* input(source: AsyncIterable<Uint8Array>) {
+            try {
+              yield* source;
+            } catch {
+              inputFailed = true;
+              child.kill();
+            }
+          }
+          void pipeline(input(stdin), child.stdin).catch(() => {});
+        } else child.stdin.on("error", () => {}).end(stdin);
+        const exited = child.exited.finally(() => {
+          active.delete(child);
+        });
+        const done = Promise.allSettled([
+          exited,
+          finished(child.stdout, { writable: false }),
+          finished(child.stderr, { writable: false }),
+        ]).then(([exit, out, err]) => {
+          cmd.signal?.removeEventListener("abort", abort);
+          if (inputFailed || exit.status === "rejected" || out.status === "rejected" || err.status === "rejected")
+            return failed;
+          return { ok: true, value: { exitCode: exit.value, oomKilledDuringExec: null } } as const;
+        });
         if (!child.pid) return failed;
         return {
           ok: true,
