@@ -12,6 +12,7 @@ import { loadTrackers, type OpenTracker, type TicketReader, type TrackerEntry, t
 type PlanCapable = TicketReader &
   Pick<
     WorkSource,
+    | "capabilities"
     | "render"
     | "liveFacts"
     | "getIssue"
@@ -25,6 +26,7 @@ type PlanCapable = TicketReader &
 function isPlanCapable(reader: TicketReader): reader is PlanCapable {
   const candidate = reader as Partial<WorkSource>;
   return (
+    typeof candidate.capabilities === "function" &&
     typeof candidate.render === "function" &&
     typeof candidate.liveFacts === "function" &&
     typeof candidate.getIssue === "function" &&
@@ -49,16 +51,19 @@ const unsupported = (capability: string) => async (): Promise<WorkSourceResult<n
 /** Locks a plan publisher to the plan's own team and checks both ends of every blocking link before it is made. */
 export function teamPublisher(raw: PlanCapable, teamId: string): WorkSource {
   return {
-    capabilities: () => ({
-      port: "work-source",
-      connector: "connector-linear",
-      webhooks: false,
-      polling: false,
-      clientSuppliedIds: false,
-      perRevisionAuthor: false,
-      blockingRelations: true,
-      milestones: false,
-    }),
+    capabilities: () => {
+      const { connector, clientSuppliedIds } = raw.capabilities();
+      return {
+        port: "work-source",
+        connector,
+        webhooks: false,
+        polling: false,
+        clientSuppliedIds: clientSuppliedIds === true,
+        perRevisionAuthor: false,
+        blockingRelations: true,
+        milestones: false,
+      };
+    },
     effectDeclarations: () => [],
     health: () => raw.health(),
     render(destination, payload, labels) {

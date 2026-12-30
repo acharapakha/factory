@@ -60,6 +60,14 @@ Request bodies are limited to 64 KiB, that of `AddOwn` to 2 MiB and 64 KiB, and 
 
 ### Items
 
+An approved research plan shows the number of tickets created and the next publication action in work progress.
+After three complete empty searches at least a minute apart and spanning at least five minutes, publication checks the ticket marker again immediately before one automatic replay.
+A failed or incomplete search is unknown.
+Publication reuses the saved tracker ID where available and asks for operator confirmation when the replay is unresolved.
+When publication asks for confirmation, an operator on the factory host who has verified the ticket is absent can run `node apps/api/src/bindings/confirm-plan-ticket-absent.ts <data-folder> <project-uuid> <item-id> <ticket-key>` from the repository root.
+The data folder is the API's `FACTORY_DATA_ROOT`.
+The confirmation applies to the current creation attempt and the publisher searches again before using it.
+
 When a live round design splits an item, the runner requests follow-up tickets through the private live-turn endpoint.
 The API uses the parent ticket's configured tracker and team and creates the follow-ups in backlog with a reference to the parent.
 It keeps the round's plan digest and gives each follow-up a fixed marker.

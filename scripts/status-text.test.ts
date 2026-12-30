@@ -5,6 +5,18 @@ import { statusFacts } from "./apple-words.ts";
 const now = Date.parse("2030-01-02T12:00:00Z");
 
 describe("status text", () => {
+  it("shows plan publication progress after the review passes", () => {
+    const facts = statusFacts({
+      status: "running",
+      stage: "review",
+      openApprovals: 0,
+      waitsFor: { kind: "plan_publication", reason: "3:5:confirm_absent:fourth" },
+    });
+    const [current, next] = workText(facts, now).split("\n");
+    expect(current).toBe("Plan review passed. 3 of 5 tickets created. Stopped at fourth.");
+    expect(next).toContain("confirm-plan-ticket-absent.ts");
+  });
+
   // Why: a stopped run needs both commands, even when another agent is still working.
   it("status puts a stopped run first and names the project in both commands", () => {
     const facts = statusFacts({
