@@ -215,7 +215,7 @@ function rulesFor(
           "Follow least-change. Cut what the ticket doesn't need and reuse what you can. Keep checks on outside input. If fixing a rare case would need a new mechanism, let the code stop with one clear sentence saying what happened and what to do. Explain that choice in your final message.",
           "While you work, run only the tests for files you touched and the typecheck if you changed types. Run one command at a time. Leave the full check to the factory. Its run on the finished commit is the complete proof and reports failures back to you by name. Don't repeat it to find an intermittent failure. Still run any commands the ticket names.",
           "On a return, settle each objection with the smallest correction. Resolve unsure with a test or an explanation the reviewer can verify in the code. Leave extra work for another ticket. In your final message say briefly what changed since review, which objections that settles and whether you changed approach.",
-          "Before handing over, review your diff. Trace each ticket promise through real callers. Check stored data and older readers, a crash or restart midway, and what reaches status, logs and objectives. Keep private data and secrets out. A failed step must stop only this work and say why. A test of new behaviour failed before and passes now. Correct or cut what doesn't hold.",
+          "Before handing over, check the finished diff for anything that breaks a ticket promise, contradicts an owner's decision or causes harm in normal use (lost data, work or money, a leak, a wrong approval or merge) and fix what you find before this turn ends. Trace each ticket promise through real callers. Check stored data and older readers, a crash or restart midway, and what reaches status, logs and objectives. Keep private data and secrets out. A failed step must stop only this work and say why. A test of new behaviour failed before and passes now. Correct or cut what doesn't hold.",
         ]
       : []),
   ].join("\n");
@@ -269,7 +269,7 @@ function reviewRules(role: RoleDefinition, { workspace, review, objections, plan
           "Check only what the correction fixed and what it broke. If a new finding was visible in the first round or concerns code the correction neither changed nor affected, put it in the summary unless you prove harm under these rules.",
         ]
       : [
-          `Review the whole change from ${base}. In this first review, name every reason in your scope to send it back.`,
+          `Review the whole change from ${base}. In this first review, check every changed file and every ticket promise, then give every reason in your scope for sending it back in one answer.`,
         ]),
     ...(planOfReview?.only
       ? [
