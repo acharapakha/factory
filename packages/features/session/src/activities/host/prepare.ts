@@ -225,7 +225,13 @@ async function prepareOnce(
         hosts: source.hosts,
         ...(research && { research: true }),
         ...(review &&
-          workspace && { review: { baseRevision: review.baseRevision, headRevision: workspace.baseRevision } }),
+          workspace && {
+            review: {
+              baseRevision: review.baseRevision,
+              headRevision: workspace.baseRevision,
+              ...(review.fullBaseRevision && { fullBaseRevision: review.fullBaseRevision }),
+            },
+          }),
         scan: async (bytes) => {
           const reason = await scan(output, bytes);
           if (reason) await withhold(output, bytes, reason);

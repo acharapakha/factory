@@ -485,6 +485,8 @@ By default it serves `read_file`, `write_file`, `edit_file`, `search` and `run`.
 The description of `run` names the optional `hosts` that the container's network allows, or says that there is no network.
 With `review: { baseRevision, headRevision }` it lists and accepts only `read_file`, `search` and `run`.
 Then `run` calls Git directly with the pinned revisions and accepts only `git diff BASE HEAD`, `git diff --stat BASE HEAD` and `git diff BASE HEAD -- PATH`.
+For a later review, BASE can also be the pinned `fullBaseRevision` if a rewrite requires a full review.
+Both comparisons use the original base for generated file attributes.
 Everything after `-- ` is one literal path.
 A path with no changes is refused.
 Git shows the diff as text even for files marked binary.

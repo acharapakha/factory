@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { type ReviewAnswer, type ReviewReturnRequest, validateItemId } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
+import { reviewFinding } from "@acharapakha/factory-features/ship/activities";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import { reviewReturns } from "../src/bindings/review-return.ts";
 import type { cleanFinding } from "../src/bindings/shipping.ts";
@@ -28,7 +29,7 @@ describe("review return", () => {
       diffDigest: change.diffDigest,
       answer: "ask_owner",
       summary: "Review",
-      reasons: [],
+      reasons: [{ code: "weaker_test", text: "Restore the assertion.", paths: [] }],
       lookedAt: [],
     };
     const review = { runId: ids.runId, phase: "completed", ...previous, headRevision: change.headRevision, answer };
@@ -69,7 +70,7 @@ describe("review return", () => {
     async function check({
       result = clean,
       during = () => {},
-      text = "finding",
+      text,
     }: {
       result?: Scan;
       during?: () => void;
@@ -83,7 +84,9 @@ describe("review return", () => {
           accountEmails: async () => ["reader@example.org"],
           scanner: {
             scan: async (input) => {
-              expect(input.toString()).toBe(text);
+              expect(input.toString()).toBe(
+                text ?? JSON.stringify({ summary: answer.summary, reasons: answer.reasons, omittedReasons: 0 }),
+              );
               during();
               return result;
             },
@@ -116,7 +119,9 @@ describe("review return", () => {
         },
       );
       const prepared = await binding.prepare(request);
-      return prepared?.record(text) ?? null;
+      if (!prepared) return null;
+      const finding = text ?? reviewFinding(prepared.answer, prepared);
+      return finding && prepared.record(finding);
     }
     async function none(options?: Parameters<typeof check>[0]) {
       expect([await check(options), bytes]).toEqual([null, null]);
@@ -167,7 +172,9 @@ describe("review return", () => {
     allowed = false;
     await none();
     allowed = true;
+    // The gate assesses the join, but the writer must still get both reasons about the original diff.
     joined = true;
+    answer.reasons.push({ code: "unsure", text: "Does this cover the empty case?", paths: [] });
     expect(await check()).toEqual(yes);
   });
 });

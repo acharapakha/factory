@@ -82,8 +82,12 @@ export async function serveWorkspaceTools(
   const { token, ...rest } = options;
   if (!/^[A-Za-z0-9_-]{43,512}$/.test(token)) return err({ kind: "weak_token" });
   if (rest.review) {
-    const { baseRevision, headRevision } = rest.review;
-    if (!objectId(baseRevision, headRevision.length) || !objectId(headRevision, baseRevision.length))
+    const { baseRevision, headRevision, fullBaseRevision } = rest.review;
+    if (
+      !objectId(baseRevision, headRevision.length) ||
+      !objectId(headRevision, baseRevision.length) ||
+      (fullBaseRevision !== undefined && !objectId(fullBaseRevision, headRevision.length))
+    )
       return err({ kind: "invalid_review" });
   }
   const expected = hash(`Bearer ${token}`);
