@@ -3,6 +3,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symli
 import fs from "node:fs/promises";
 import { join } from "node:path";
 import { type ChangeSummary, validateRunId } from "@acharapakha/factory-contracts";
+import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import { removeEndedMirrors } from "../src/activities/host/index.ts";
 import { git } from "./git.ts";
@@ -93,6 +94,116 @@ describe("host workspace", () => {
     } finally {
       mock.restore();
     }
+  });
+
+  it.each([3, 4, 6])("asks a separate designer before the writer at %i completed rounds", async (count) => {
+    const f = fixtureHost();
+    f.launch.writer = true;
+    f.launch.workspace = { repository: "repo", baseRevision: "a".repeat(40) };
+    f.state.head = f.launch.workspace.baseRevision;
+    f.launch.roundHistory = {
+      count,
+      ends: [{ reason: "change_checks_failed" }, { reason: "sent_back" }, { reason: "join_refused" }],
+    };
+    const calls: string[] = [];
+    f.options.ask = async ({ rules, text }) => {
+      if (!rules.includes("why the work keeps returning")) return '{"extra":false}';
+      expect(f.inputs).toHaveLength(0);
+      calls.push(text);
+      return "The adapter assumes the old target. Use the existing target adapter.";
+    };
+    const a = await f.open();
+    await a.ready();
+    await a.run(execution);
+    await a.end();
+    if (count === 4) {
+      expect(calls).toHaveLength(0);
+      expect(f.inputs[0]?.objective.text).toBe("private objective");
+    } else {
+      expect(calls).toHaveLength(1);
+      expect(JSON.parse(calls[0] ?? "null")).toMatchObject({
+        objective: "private objective",
+        roundHistory: {
+          count,
+          ends: [{ reason: "change_checks_failed" }, { reason: "sent_back" }, { reason: "join_refused" }],
+        },
+      });
+      expect(f.inputs[0]?.objective.text).toContain("Use the existing target adapter.");
+    }
+  });
+
+  it("gives the designer the diff of the sealed change a returned writer starts from", async () => {
+    const { baseRevision, parentHead, mirror } = await prepareParentHead();
+    const f = fixtureHost();
+    const journalId = `journal-${"0".repeat(64)}`;
+    cpSync(mirror, join(f.root, `${journalId}.git`), { recursive: true });
+    f.launch.writer = true;
+    f.launch.workspace = { repository: "repo", baseRevision, start: { headRevision: parentHead, journalId } };
+    f.state.head = parentHead;
+    const previousBase = "1".repeat(40);
+    const patch = "diff --git a/outside/writer.txt b/outside/writer.txt\n-base-out\n+writer-change\n";
+    const mainPatch = "diff --git a/config b/config\n-old-target\n+new-target\n";
+    const originalExec = f.options.containers.exec;
+    f.options.containers.exec = async (...args) => {
+      const result = await originalExec(...args);
+      if (result.ok && args[2].argv.includes(previousBase) && args[2].argv.includes(baseRevision)) {
+        return ok({
+          ...result.value,
+          stdout: (async function* () {
+            yield Buffer.from(mainPatch);
+          })(),
+        });
+      }
+      return result;
+    };
+    const end = {
+      reason: "sent_back",
+      headRevision: parentHead,
+      writerDiff: digestBytes(Buffer.from(patch)),
+      durationMs: 1200,
+      targetRevision: previousBase,
+    };
+    f.launch.roundHistory = { count: 12, ends: [...Array.from({ length: 11 }, () => end), { reason: "local_fix" }] };
+    f.launch.designStartDiff = end.writerDiff;
+    f.options.reproduction = {
+      read: async (digest) => (digest === f.launch.designStartDiff ? Buffer.from(patch) : undefined),
+      open: async () => expect.unreachable(),
+    };
+    const calls: unknown[] = [];
+    f.options.ask = async ({ text }) => {
+      calls.push(JSON.parse(text));
+      return "Correct the writer change.";
+    };
+    const a = await f.open();
+    await a.ready();
+    await a.run(execution);
+    await a.end();
+    expect(calls).toEqual([
+      expect.objectContaining({
+        baseRevision,
+        headRevision: parentHead,
+        diff: patch,
+        roundHistory: f.launch.roundHistory,
+        writerPatches: { [end.writerDiff]: patch },
+        mainChanges: [{ from: previousBase, to: baseRevision, patch: mainPatch }],
+      }),
+    ]);
+  });
+
+  it("withholds protected design advice before starting the writer", async () => {
+    const f = fixtureHost();
+    f.launch.writer = true;
+    f.launch.workspace = { repository: "repo", baseRevision: "a".repeat(40) };
+    f.state.head = f.launch.workspace.baseRevision;
+    f.launch.roundHistory = { count: 3, ends: [{ reason: "sent_back" }] };
+    f.options.accountEmails = [secondEmail];
+    f.options.ask = async () => `Send it to ${secondEmail}`;
+    const a = await f.open();
+    await a.ready();
+    await a.run(execution);
+    await a.end();
+    expect(f.errors).toContain("round_design_failed");
+    expect(f.inputs[0]?.objective.text).toBe("private objective");
   });
 
   // Losing the clone must never lose a checked commit needed for shipping.

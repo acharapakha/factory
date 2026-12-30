@@ -25,6 +25,7 @@ import { failed, failure, lossOf } from "./failures.ts";
 import { finish, keepMirror } from "./finish.ts";
 import { freshStarts } from "./fresh-start.ts";
 import { journal, readJournal } from "./journal.ts";
+import { roundDesign } from "./lean-look.ts";
 import { liveOutput } from "./live-output.ts";
 import { removeMirrors } from "./mirrors.ts";
 import { observations } from "./observer.ts";
@@ -253,8 +254,12 @@ export async function createSessionHost(options: SessionHostOptions) {
         tracing.start({ logicalTurn: { ...logicalTurn }, fence: { ...fence } }, p.receipt.provider, p.content.model),
       );
       const live = liveOutput(p.output, host.fragmentedText?.(p.receipt.provider));
-      const input = p.note ? { ...text, objective: `${text.objective}\n\n${p.note}` } : text;
+      const objective = [text.objective, p.note].filter(Boolean).join("\n\n");
       p.note = undefined;
+      const decision = p.designPending ? await roundDesign(host, p, text.objective, signal) : undefined;
+      p.designPending = false;
+      interrupted(signal);
+      const input = { ...text, objective: [objective, decision].filter(Boolean).join("\n\n") };
       const first = await execute(host, p, request, input, signal, usage, observe, live, () => {
         unsent = true;
       });
@@ -265,7 +270,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       const extra = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, extraUntil - Date.now()))]);
       async function again(note: string) {
         requireHost(p && text, "turn_lost");
-        const objective = `${text.objective}\n\n${note}`;
+        const objective = [text.objective, decision, note].filter(Boolean).join("\n\n");
         try {
           const input = { ...request, possiblySeen: true };
           return await execute(host, p, input, { ...text, objective }, extra, usage, observe, live, () => {});

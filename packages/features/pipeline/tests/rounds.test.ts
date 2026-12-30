@@ -121,7 +121,9 @@ describe("ticket rounds", () => {
         expect(times.slice(1).map((time, index) => time - (times[index] ?? NaN))).toEqual([0, 0, 0, 0]);
         expect(entries[3]?.enteredStage?.roundHistory).toEqual({
           count: 3,
-          ends: heads.slice(0, 3).map((headRevision) => ({ reason: "change_checks_failed", headRevision })),
+          ends: heads
+            .slice(0, 3)
+            .map((headRevision) => ({ reason: "change_checks_failed", headRevision, durationMs: 0 })),
         });
         expect(entries[4]?.enteredStage?.roundHistory).toBeUndefined();
         expect(item.inputs("gate.planPublication.v1")).toHaveLength(1);
@@ -597,7 +599,7 @@ describe("ticket rounds", () => {
       const history = records.flatMap((record) => record.enteredStage?.roundHistory ?? []).at(-1);
       expect(history?.count).toBe(12);
       expect(history?.ends.map(({ headRevision }) => headRevision)).toEqual(
-        Array.from({ length: 10 }, (_, index) => `head-${index + 3}`),
+        Array.from({ length: 12 }, (_, index) => `head-${index + 1}`),
       );
     });
   });
@@ -735,7 +737,7 @@ describe("ticket rounds", () => {
       },
       async (item) => {
         const { roundHistory } = await item.until("approval after review return", approvalPending);
-        expect(roundHistory).toEqual({ count: 1, ends: [{ reason: "local_fix" }] });
+        expect(roundHistory).toEqual({ count: 1, ends: [{ reason: "local_fix", durationMs: 0 }] });
         expect(item.inputs("pipeline.readRound.v1")).toHaveLength(1);
         await item.resolveApproval("denied");
         expect((await item.result()).item.tag).toBe("cancelled");
@@ -799,7 +801,11 @@ describe("ticket rounds", () => {
         {
           stageId: "revise",
           count: 3,
-          ends: Array.from({ length: 3 }, (_, i) => ({ reason: "sent_back", headRevision: `head-${i + 1}` })),
+          ends: Array.from({ length: 3 }, (_, i) => ({
+            reason: "sent_back",
+            headRevision: `head-${i + 1}`,
+            durationMs: 0,
+          })),
         },
       ]);
       if (!approval) expect.unreachable();
