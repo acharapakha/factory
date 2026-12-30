@@ -438,6 +438,7 @@ function projectLauncher() {
       run: async (file, args, settings) => {
         expect([file, ...args]).toStrictEqual(["docker", "compose", "config", "--format", "json"]);
         expect(settings.FACTORY_TOKEN).toBeUndefined();
+        expect(settings.OTHER).toBe(env.OTHER);
         return JSON.stringify({
           services: {
             postgres: { environment: { POSTGRES_DB: "demo" }, ports: [{ published: 5543 }] },
@@ -1254,6 +1255,7 @@ describe("factory", () => {
     no_proxy: "canary",
     NODE_USE_ENV_PROXY: "1",
     NODE_EXTRA_CA_CERTS: "canary",
+    NODE_USE_SYSTEM_CA: "1",
   };
 
   it("only a lasting launcher replaces its environment, once, keeping stack and download settings", async () => {
@@ -2190,6 +2192,21 @@ describe("factory", () => {
       return first;
     });
     expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  it("the candidate checks the same Compose project that startup resolves from exported variables", async () => {
+    const { env, system } = startMachine();
+    const caller = { ...env, BRANCH: "blue" };
+    const run = system.run ?? expect.unreachable();
+    const inspected: Record<string, NodeJS.ProcessEnv> = {};
+    await startCommand(["check"], caller, {
+      ...system,
+      async run(file, args, settings, raw) {
+        if (args[0] === "compose" && args[1]) inspected[args[1]] = settings;
+        return run(file, args, settings, raw);
+      },
+    });
+    expect(inspected).toMatchObject({ config: caller, ps: caller });
   });
 
   // The old build still owns the port. The candidate must check the project and tools without starting anything.

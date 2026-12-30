@@ -24,7 +24,7 @@ In the instructions and commands below, replace `~/.factory` and `$HOME/.factory
 
 Shell settings from `deploy/local/.env.example` still override the stack defaults. Put extra variables for a custom Compose overlay in `deploy/local/.env`. To keep stack passwords out of the launcher's environment, set them in that file and leave them unset in your shell.
 
-For board downloads, the launcher keeps `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and their lowercase forms, plus `NODE_USE_ENV_PROXY` and `NODE_EXTRA_CA_CERTS`. The worker and runner receive none of these variables.
+For board downloads, the launcher keeps `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and their lowercase forms, plus `NODE_USE_ENV_PROXY`, `NODE_EXTRA_CA_CERTS` and `NODE_USE_SYSTEM_CA`. The worker and runner receive none of these variables.
 
 ## 1. Sign in
 

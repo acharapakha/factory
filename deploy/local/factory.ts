@@ -861,8 +861,6 @@ function clearProxy(file: string) {
   writePrivate(file, JSON.stringify({ version: 1, runs: [] }), 0o644);
 }
 
-const compose = (env: NodeJS.ProcessEnv, ...args: string[]) => ask("docker", ["compose", ...args], forStack(env));
-
 /**
  * Whether every lasting service of the stack is healthy, or none runs. Anything else is neither the factory's to
  * start nor to stop.
@@ -1162,7 +1160,8 @@ export interface StartSystem {
 }
 
 function stackCommand(run: typeof ask, env: NodeJS.ProcessEnv, ...args: string[]) {
-  return run("docker", ["compose", ...args], forStack(env));
+  // Compose can use any exported variable to resolve the project name in .env.
+  return run("docker", ["compose", ...args], pick(env, Object.keys(env)));
 }
 
 async function lookAtMachine(
@@ -2039,11 +2038,7 @@ export async function runProject(
   }
   const choice = selected(at, stackEnv, undefined, system.docker);
   at = choice.at;
-  const config =
-    choice.config ??
-    (await (system.run
-      ? stackCommand(system.run, choice.env, "config", "--format", "json")
-      : compose(choice.env, "config", "--format", "json")));
+  const config = choice.config ?? (await stackCommand(system.run ?? ask, choice.env, "config", "--format", "json"));
   if (!config) throw new Error("Could not read the local stack's settings.");
   const stack = readStack(config);
   // An unreadable project file must not hide a setting, but nothing is allowed without it.
@@ -2206,6 +2201,7 @@ export async function restartEnvironment(command: string | undefined, env: NodeJ
       "no_proxy",
       "NODE_USE_ENV_PROXY",
       "NODE_EXTRA_CA_CERTS",
+      "NODE_USE_SYSTEM_CA",
       "FACTORY_PORT",
       "FACTORY_ALLOWED_HOSTS",
       "FACTORY_BOARD_APP",
@@ -2218,9 +2214,8 @@ export async function restartEnvironment(command: string | undefined, env: NodeJ
   };
   // Keep the startup refusal for test switches without carrying their values.
   for (const name of TEST_VARIABLES) if (env[name] !== undefined) clean[name] = "";
-  // An .env file can use any exported variable to name the project. Ask Compose with the original environment.
   if (env.COMPOSE_PROJECT_NAME === undefined && Object.keys(env).some((name) => env[name] !== stack[name])) {
-    const config = await run("docker", ["compose", "config", "--format", "json"], pick(env, Object.keys(env)));
+    const config = await stackCommand(run, env, "config", "--format", "json");
     const name = config && JSON.parse(config).name;
     if (typeof name !== "string" || !name) throw new Error("Cannot determine the local Compose project.");
     clean.COMPOSE_PROJECT_NAME = name;
