@@ -33,12 +33,58 @@ describe("check connector", () => {
     expect(run.status, run.output).toBe(0);
   });
 
-  it("a fault ends with 1 and names its case", async () => {
+  // Why: a tracker author needs the failed case, its expected value and the value the tracker returned.
+  it("a fault ends with 1 and names its case and mismatch", async () => {
     const run = await check("work-source", join(FIXTURES, "connector-faulty"), (file) =>
       basename(file) === "index.ts" ? faultyEntry : faultySuite,
     );
     expect(run.status, run.output).toBe(1);
-    expect(run.output).toMatch(/listQueue gives .*connector violated the port contract/);
+    expect(run.output).toMatch(/listQueue gives .*expected .*cancelled.*got .*closed/);
+  });
+
+  // Why: a returned value can contain a canary even when it fails a comparison outside the leak case.
+  it("withholds a returned value containing a canary", async () => {
+    const folder = join(FIXTURES, "connector-passing");
+    const seen: string[] = [];
+    const run = await check("work-source", folder, (file) =>
+      basename(file) === "index.ts"
+        ? passingEntry
+        : {
+            open: async (canaries: Parameters<typeof open>[0]) => {
+              const harness = await open(canaries);
+              seen.push(canaries.accessToken);
+              const capabilities = harness.source.capabilities();
+              harness.source.capabilities = () => ({
+                ...capabilities,
+                connector: `invalid ID with ${canaries.accessToken}`,
+              });
+              return harness;
+            },
+          },
+    );
+    expect(run.status).toBe(1);
+    expect(run.output).toContain("got [secret canary withheld]");
+    for (const canary of seen) expect(run.output).not.toContain(canary);
+  });
+
+  // Why: a missing stand-in hook belongs in conformance.ts, so the connector author needs that location.
+  it("names the function missing from the stand-in", async () => {
+    const folder = join(FIXTURES, "connector-passing");
+    const run = await check("work-source", folder, (file) =>
+      basename(file) === "index.ts"
+        ? passingEntry
+        : {
+            open: async (canaries: Parameters<typeof open>[0]) => {
+              const harness = await open(canaries);
+              Object.defineProperty(harness, "setTeamLiveState", { value: undefined });
+              return harness;
+            },
+          },
+    );
+    expect(run.status).toBe(1);
+    expect(run.output).toContain(
+      "liveFacts is uncached and fails closed to unknown on faults, truncation or scope denial — the stand-in in conformance.ts lacks the function setTeamLiveState.",
+    );
   });
 
   it("a work-source without a plain connector export is refused before the suite", async () => {
@@ -115,6 +161,32 @@ describe("check connector", () => {
     });
     expect(run.status, run.output).toBe(0);
     expect(run.output).toBe("Not checked: models, signed out, quota.\n");
+  });
+
+  // Why: a provider author needs to see which exit failed and what its stand-in returned.
+  it("reports the expected and returned values for a provider step", async () => {
+    const folder = join(FIXTURES, "connector-passing");
+    const connector = providerEntry(folder);
+    let failed = false;
+    const run = await check("worker-runtime", folder, (file) =>
+      basename(file) === "index.ts"
+        ? { connector }
+        : {
+            open: async () => openStandIn("lines"),
+            provider: () => ({
+              connector: { ...connector, ask: async () => (failed ? "unexpected answer" : "answer") },
+              env: { PATH: "/bin" },
+              signOut() {},
+              failQuestion() {
+                failed = true;
+              },
+            }),
+          },
+    );
+    expect(run.status).toBe(1);
+    expect(run.output).toContain(
+      "a short question requires a successful exit — failed exit: expected undefined, got 'unexpected answer'",
+    );
   });
 
   // Why: a real program must stay outside the lock even when a provider case calls into the stand-in.

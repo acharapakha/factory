@@ -1,7 +1,7 @@
 // These cases also run in the locked Node connector checker.
 
 import { createHash } from "node:crypto";
-import { inspect, isDeepStrictEqual } from "node:util";
+import { inspect } from "node:util";
 import {
   type AuthenticatedWebhookEvent,
   type AuthenticatedWebhookPayload,
@@ -27,7 +27,8 @@ import {
   type WorkSourceRelationType,
   type WorkSourceResult,
 } from "../work-source/index.ts";
-import { fail } from "./failure.ts";
+import { compare, mismatch } from "./failure.ts";
+import { CANARIES, LEAKS } from "./work-source-canaries.ts";
 
 /** Synthetic secret canaries injected into the connector under test to prove zero leakage. */
 export interface WorkSourceSecretCanaries {
@@ -187,52 +188,18 @@ export interface WorkSourceCase {
 
 const encode = (text: string): Uint8Array => new TextEncoder().encode(text);
 
-const CANARIES: WorkSourceSecretCanaries = {
-  clientId: "factory-app-client-id",
-  clientSecret: "ws-client-secret-canary-9a4e2b8c1d",
-  webhookSecret: "ws-webhook-secret-canary-3f7c5a1e9b",
-  accessToken: "ws-access-token-canary-6d2e8f4a0c",
-  binarySecret: Uint8Array.from([
-    0xca, 0xfe, 0xba, 0xbe, 0x00, 0xff, 0x42, 0x19, 0x87, 0x65, 0x11, 0x80, 0x7f, 0xd4, 0x3a,
-  ]),
-};
-
-/** Every encoding in which `bytes` might leak into logs, errors or serialized objects. */
-function forms(bytes: Uint8Array): string[] {
-  const buffer = Buffer.from(bytes);
-  const numbers = [...bytes].map(String);
-  return [
-    buffer.toString("utf8"),
-    buffer.toString("hex"),
-    buffer.toString("hex").toUpperCase(),
-    buffer.toString("base64"),
-    buffer.toString("base64url"),
-    numbers.join(", "),
-    numbers.join(","),
-  ];
-}
-
-const BASIC_PAIR = `${CANARIES.clientId}:${CANARIES.clientSecret}`;
-const LEAKS = [
-  ...forms(encode(CANARIES.clientSecret)),
-  ...forms(encode(CANARIES.webhookSecret)),
-  ...forms(encode(CANARIES.accessToken)),
-  ...forms(encode(BASIC_PAIR)),
-  ...forms(CANARIES.binarySecret),
-].filter((form) => form.length >= 8);
-
 function assertNoLeak(text: string, what: string): void {
   const leak = LEAKS.find((form) => text.includes(form));
-  if (!Object.is(leak, undefined)) fail(`${what} leaked a secret canary: ${text.slice(0, 200)}`);
+  compare(leak, "same", undefined, `${what} leaked a secret canary`);
 }
 
-function succeeded<T>(result: WorkSourceResult<T>): T {
-  if (!result.ok) fail(`expected success, got ${JSON.stringify(result.error)}`);
+function succeeded<T>(result: WorkSourceResult<T>, step = "operation result"): T {
+  if (!result.ok) mismatch(step, "success", result.error);
   return result.value;
 }
 
-function failed<T>(result: WorkSourceResult<T>): WorkSourceError {
-  if (result.ok) fail("expected failure, got success");
+function failed<T>(result: WorkSourceResult<T>, step = "operation result"): WorkSourceError {
+  if (result.ok) mismatch(step, "failure", result);
   return result.error;
 }
 
@@ -259,11 +226,11 @@ async function captureOutput(body: () => Promise<void>): Promise<string> {
   const saved = methods.map((name) => console[name]);
   process.stdout.write = (chunk: Uint8Array | string): boolean => {
     record(chunk);
-    return stdout.call(process.stdout, chunk);
+    return true;
   };
   process.stderr.write = (chunk: Uint8Array | string): boolean => {
     record(chunk);
-    return stderr.call(process.stderr, chunk);
+    return true;
   };
   for (const name of methods) {
     console[name] = (...args: unknown[]): void => {
@@ -318,22 +285,30 @@ function assertAbsenceAuthority(
   result: WorkSourceProbeResult,
   elapsedSinceDispatchMs: number | undefined,
 ): void {
-  if (!Object.is(result.variant, "absent")) fail(`${effectClasses.join("/")} probe must report absent`);
+  compare(result.variant, "same", "absent", `${effectClasses.join("/")} probe must report absent`);
   if (result.variant !== "absent") return;
   for (const effectClass of effectClasses) {
     const decl = harness.source.effectDeclarations().find((candidate) => candidate.effectClass === effectClass);
-    if (!(decl !== undefined)) fail(`missing effect declaration for ${effectClass}`);
+    compare(decl, "!==", undefined, `missing effect declaration for ${effectClass}`);
     const parsed = parseAbsenceDurationMs(decl.absenceAuthoritativeAfter);
-    if (Object.is(parsed, null)) fail(`${effectClass} declared invalid absenceAuthoritativeAfter`);
+    compare(parsed, "not same", null, `${effectClass} declared invalid absenceAuthoritativeAfter`);
     if (parsed === "never") {
-      if (!Object.is(result.authoritative, false))
-        fail(`${effectClass} with absenceAuthoritativeAfter=never must not authorize`);
+      compare(
+        result.authoritative,
+        "same",
+        false,
+        `${effectClass} with absenceAuthoritativeAfter=never must not authorize`,
+      );
     } else if (
       typeof parsed === "number" &&
       (elapsedSinceDispatchMs === undefined || elapsedSinceDispatchMs < parsed)
     ) {
-      if (!Object.is(result.authoritative, false))
-        fail(`${effectClass} must not report authoritative absence before ${decl.absenceAuthoritativeAfter}`);
+      compare(
+        result.authoritative,
+        "same",
+        false,
+        `${effectClass} must not report authoritative absence before ${decl.absenceAuthoritativeAfter}`,
+      );
     }
   }
 }
@@ -372,21 +347,23 @@ function assertAuthorshipMatches(
   },
   label: string,
 ): void {
-  if (!Object.is(actual.connectorInstanceId, expected.instanceId)) fail(`${label}: connectorInstanceId`);
-  if (!Object.is(actual.sourceObjectId, expected.sourceObjectId)) fail(`${label}: sourceObjectId`);
-  if (!Object.is(actual.objectKind, expected.objectKind)) fail(`${label}: objectKind`);
-  if (!Object.is(actual.sourceRevision, expected.sourceRevision)) fail(`${label}: sourceRevision`);
-  if (!Object.is(actual.verdict, expected.authorship.verdict)) fail(`${label}: verdict`);
+  compare(actual.connectorInstanceId, "same", expected.instanceId, `${label}: connectorInstanceId`);
+  compare(actual.sourceObjectId, "same", expected.sourceObjectId, `${label}: sourceObjectId`);
+  compare(actual.objectKind, "same", expected.objectKind, `${label}: objectKind`);
+  compare(actual.sourceRevision, "same", expected.sourceRevision, `${label}: sourceRevision`);
+  compare(actual.verdict, "same", expected.authorship.verdict, `${label}: verdict`);
   if (expected.authorship.verdict === "attributed") {
-    if (
-      !isDeepStrictEqual(actual.author, {
+    compare(
+      actual.author,
+      "deep equal",
+      {
         authorAccountId: expected.authorship.accountId,
         actorKind: "human",
-      })
-    )
-      fail(`${label}: attributed author`);
+      },
+      `${label}: attributed author`,
+    );
   } else if (expected.authorship.reason !== undefined) {
-    if (!Object.is(actual.unattributedReason, expected.authorship.reason)) fail(`${label}: unattributedReason`);
+    compare(actual.unattributedReason, "same", expected.authorship.reason, `${label}: unattributedReason`);
   }
 }
 
@@ -412,19 +389,19 @@ function assertIssueMatchesSeed(
   caps: WorkSourceCapabilities,
   instanceId: string,
 ): void {
-  if (!Object.is(actual.id, expected.id)) fail();
-  if (!Object.is(actual.identifier, expected.identifier)) fail();
-  if (!Object.is(actual.teamId, expected.teamId)) fail();
-  if (!Object.is(actual.title, expected.title)) fail();
-  if (!Object.is(actual.description, expected.description)) fail();
-  if (!Object.is(actual.state.id, expected.stateId)) fail();
-  if (!isDeepStrictEqual([...actual.labelIds].sort(), [...expected.labelIds].sort())) fail();
-  if (!Object.is(actual.priority, expected.priority)) fail();
-  if (!Object.is(actual.archived, expected.archived)) fail();
-  if (!Object.is(actual.createdAtMs, expected.createdAtMs)) fail();
-  if (!Object.is(actual.updatedAtMs, expected.updatedAtMs)) fail();
+  compare(actual.id, "same", expected.id, "actual.id");
+  compare(actual.identifier, "same", expected.identifier, "actual.identifier");
+  compare(actual.teamId, "same", expected.teamId, "actual.teamId");
+  compare(actual.title, "same", expected.title, "actual.title");
+  compare(actual.description, "same", expected.description, "actual.description");
+  compare(actual.state.id, "same", expected.stateId, "actual.state.id");
+  compare([...actual.labelIds].sort(), "deep equal", [...expected.labelIds].sort(), "[...actual.labelIds].sort()");
+  compare(actual.priority, "same", expected.priority, "actual.priority");
+  compare(actual.archived, "same", expected.archived, "actual.archived");
+  compare(actual.createdAtMs, "same", expected.createdAtMs, "actual.createdAtMs");
+  compare(actual.updatedAtMs, "same", expected.updatedAtMs, "actual.updatedAtMs");
   if (caps.milestones) {
-    if (!Object.is(actual.milestoneId, expected.milestoneId)) fail();
+    compare(actual.milestoneId, "same", expected.milestoneId, "actual.milestoneId");
   }
   assertAuthorshipMatches(
     actual.authorship,
@@ -455,13 +432,12 @@ function assertCommentMatchesSeed(
   expected: SeededCommentExpectation,
   instanceId: string,
 ): void {
-  if (!Object.is(actual.id, expected.id)) fail();
-  if (!Object.is(actual.issueId, expected.issueId)) fail();
-  if (!Object.is(actual.body, expected.body)) fail();
-  if (!Object.is(actual.createdAtMs, expected.createdAtMs)) fail();
-  if (!Object.is(actual.updatedAtMs, expected.updatedAtMs)) fail();
-  if (!Object.is(actual.editedAtMs, expected.editedAtMs))
-    fail(`comment edit time: expected ${expected.editedAtMs}, received ${actual.editedAtMs}`);
+  compare(actual.id, "same", expected.id, "actual.id");
+  compare(actual.issueId, "same", expected.issueId, "actual.issueId");
+  compare(actual.body, "same", expected.body, "actual.body");
+  compare(actual.createdAtMs, "same", expected.createdAtMs, "actual.createdAtMs");
+  compare(actual.updatedAtMs, "same", expected.updatedAtMs, "actual.updatedAtMs");
+  compare(actual.editedAtMs, "same", expected.editedAtMs, "comment edit time");
   assertAuthorshipMatches(
     actual.authorship,
     {
@@ -512,12 +488,12 @@ function assertWebhookAuthenticatedMatches(
     readonly payload: AuthenticatedWebhookPayload;
   },
 ): void {
-  if (!Object.is(actual.connectorInstanceId, expected.instanceId)) fail();
-  if (!Object.is(actual.organizationId, expected.organizationId)) fail();
-  if (!Object.is(actual.sourceEventId, expected.sourceEventId)) fail();
-  if (!Object.is(actual.action, expected.action)) fail();
-  if (!Object.is(actual.webhookTimestampMs, expected.timestampMs)) fail();
-  if (!isDeepStrictEqual(actual.payload, expected.payload)) fail();
+  compare(actual.connectorInstanceId, "same", expected.instanceId, "actual.connectorInstanceId");
+  compare(actual.organizationId, "same", expected.organizationId, "actual.organizationId");
+  compare(actual.sourceEventId, "same", expected.sourceEventId, "actual.sourceEventId");
+  compare(actual.action, "same", expected.action, "actual.action");
+  compare(actual.webhookTimestampMs, "same", expected.timestampMs, "actual.webhookTimestampMs");
+  compare(actual.payload, "deep equal", expected.payload, "actual.payload");
 }
 
 function assertWebhookScopedMatches(
@@ -526,9 +502,19 @@ function assertWebhookScopedMatches(
   expectedTeamIds: readonly string[],
   expectedIssueIds: readonly string[],
 ): void {
-  if (!isDeepStrictEqual(actual.event, expectedEvent)) fail();
-  if (!isDeepStrictEqual([...actual.resolvedTeamIds].sort(), [...expectedTeamIds].sort())) fail();
-  if (!isDeepStrictEqual([...actual.resolvedIssueIds].sort(), [...expectedIssueIds].sort())) fail();
+  compare(actual.event, "deep equal", expectedEvent, "actual.event");
+  compare(
+    [...actual.resolvedTeamIds].sort(),
+    "deep equal",
+    [...expectedTeamIds].sort(),
+    "[...actual.resolvedTeamIds].sort()",
+  );
+  compare(
+    [...actual.resolvedIssueIds].sort(),
+    "deep equal",
+    [...expectedIssueIds].sort(),
+    "[...actual.resolvedIssueIds].sort()",
+  );
 }
 
 interface WriteLifecycleEntry<R> {
@@ -545,56 +531,87 @@ interface WriteLifecycleEntry<R> {
 
 async function runWriteLifecycle<R>(harness: ConformanceWorkSource, entry: WriteLifecycleEntry<R>): Promise<void> {
   const before = harness.mutationDispatchCount();
-  const first = succeeded(await entry.runNormal());
+  const first = succeeded(await entry.runNormal(), `${entry.name} normal write`);
   const writes = harness.mutationDispatchCount() - before;
-  if (!(writes >= 1)) fail(`${entry.name}: normal write must dispatch`);
+  compare(writes, ">=", 1, `${entry.name}: normal write must dispatch`);
   await entry.verifyNormalRemote(first);
 
   const beforeReplay = harness.mutationDispatchCount();
   const replay = await entry.runNormal();
   if (entry.replayPolicy === "idempotent_no_dispatch") {
-    const replayed = succeeded(replay);
-    if (!Object.is(harness.mutationDispatchCount(), beforeReplay))
-      fail(`${entry.name}: identical replay must not dispatch a second write`);
+    const replayed = succeeded(replay, `${entry.name} replay`);
+    compare(
+      harness.mutationDispatchCount(),
+      "same",
+      beforeReplay,
+      `${entry.name}: identical replay must not dispatch a second write`,
+    );
     entry.assertSameReceipt(first, replayed);
   } else if (entry.replayPolicy === "idempotent_ok") {
-    const replayed = succeeded(replay);
-    if (!(harness.mutationDispatchCount() <= beforeReplay + writes))
-      fail(`${entry.name}: identical replay must never auto-retry`);
+    const replayed = succeeded(replay, `${entry.name} replay`);
+    compare(
+      harness.mutationDispatchCount(),
+      "<=",
+      beforeReplay + writes,
+      `${entry.name}: identical replay must never auto-retry`,
+    );
     entry.assertSameReceipt(first, replayed);
   } else {
     if (replay.ok) {
       entry.assertSameReceipt(first, replay.value);
     } else {
-      if (!Object.is(replay.error.kind, "conflict"))
-        fail(`${entry.name}: replay must return existing receipt or conflict`);
+      compare(replay.error.kind, "same", "conflict", `${entry.name}: replay must return existing receipt or conflict`);
     }
-    if (!(harness.mutationDispatchCount() <= beforeReplay + writes))
-      fail(`${entry.name}: identical replay must never auto-retry`);
+    compare(
+      harness.mutationDispatchCount(),
+      "<=",
+      beforeReplay + writes,
+      `${entry.name}: identical replay must never auto-retry`,
+    );
   }
   await entry.verifyNormalRemote(first);
 
   harness.setFault("post_commit_ambiguous", writes);
   const beforeLoss = harness.mutationDispatchCount();
-  const lossErr = failed(await entry.runPostCommit());
-  if (!Object.is(lossErr.kind, "ambiguous_uncertain"))
-    fail(`${entry.name}: post-commit response loss must classify as ambiguous_uncertain`);
-  if (!Object.is(harness.mutationDispatchCount(), beforeLoss + writes))
-    fail(`${entry.name}: post-commit response loss must dispatch as often as the normal write, without auto-retry`);
+  const lossErr = failed(await entry.runPostCommit(), `${entry.name} after losing the reply`);
+  compare(
+    lossErr.kind,
+    "same",
+    "ambiguous_uncertain",
+    `${entry.name}: post-commit response loss must classify as ambiguous_uncertain`,
+  );
+  compare(
+    harness.mutationDispatchCount(),
+    "same",
+    beforeLoss + writes,
+    `${entry.name}: post-commit response loss must dispatch as often as the normal write, without auto-retry`,
+  );
   harness.setFault(null);
 
-  const reconciled = succeeded(await entry.probePostCommit());
-  if (!Object.is(reconciled.variant, "present_matching"))
-    fail(`${entry.name}: probe must reconcile committed write after response loss`);
+  const reconciled = succeeded(await entry.probePostCommit(), `${entry.name} probe after losing the reply`);
+  compare(
+    reconciled.variant,
+    "same",
+    "present_matching",
+    `${entry.name}: probe must reconcile committed write after response loss`,
+  );
   await entry.verifyPostCommitRemote();
 
   harness.setFault("partial_error");
   const beforePartial = harness.mutationDispatchCount();
-  const partialErr = failed(await entry.runPartialError());
-  if (!Object.is(partialErr.kind, "ambiguous_uncertain"))
-    fail(`${entry.name}: partial_error must fail closed as ambiguous_uncertain`);
-  if (!(harness.mutationDispatchCount() <= beforePartial + writes))
-    fail(`${entry.name}: partial_error must never auto-retry`);
+  const partialErr = failed(await entry.runPartialError(), `${entry.name} with a partial error`);
+  compare(
+    partialErr.kind,
+    "same",
+    "ambiguous_uncertain",
+    `${entry.name}: partial_error must fail closed as ambiguous_uncertain`,
+  );
+  compare(
+    harness.mutationDispatchCount(),
+    "<=",
+    beforePartial + writes,
+    `${entry.name}: partial_error must never auto-retry`,
+  );
   harness.setFault(null);
 }
 
@@ -637,29 +654,30 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
       "registries and pre-flight checks inspect capabilities() and health() before admitting work; an unauthenticated connector must report unavailable without leaking credentials",
       async (harness) => {
         const caps = harness.source.capabilities();
-        if (caps.port !== "work-source") fail();
-        if (!/^[a-z][a-z0-9-]*$/.test(caps.connector)) fail();
-        if (typeof caps.webhooks !== "boolean") fail();
-        if (typeof caps.polling !== "boolean") fail();
-        if (typeof caps.clientSuppliedIds !== "boolean") fail();
-        if (typeof caps.perRevisionAuthor !== "boolean") fail();
-        if (typeof caps.blockingRelations !== "boolean") fail();
-        if (typeof caps.milestones !== "boolean") fail();
-        if (!(caps.webhooks || caps.polling)) fail("connector must support webhooks or polling");
+        compare(caps.port, "===", "work-source", "caps.port");
+        compare(/^[a-z][a-z0-9-]*$/, "test", caps.connector, "caps.connector");
+        compare(typeof caps.webhooks, "===", "boolean", "typeof caps.webhooks");
+        compare(typeof caps.polling, "===", "boolean", "typeof caps.polling");
+        compare(typeof caps.clientSuppliedIds, "===", "boolean", "typeof caps.clientSuppliedIds");
+        compare(typeof caps.perRevisionAuthor, "===", "boolean", "typeof caps.perRevisionAuthor");
+        compare(typeof caps.blockingRelations, "===", "boolean", "typeof caps.blockingRelations");
+        compare(typeof caps.milestones, "===", "boolean", "typeof caps.milestones");
+        if (!(caps.webhooks || caps.polling)) mismatch("capabilities", "webhooks or polling", caps);
 
         const healthy = await harness.source.health();
-        if (healthy.status !== "ok") fail();
+        compare(healthy.status, "===", "ok", "healthy.status");
         if (healthy.status === "ok") {
-          if (!Object.is(healthy.workspaceId, harness.organizationId)) fail();
-          if (!(healthy.actorId.length > 0)) fail();
-          if (!(healthy.actorKind === "app" || healthy.actorKind === "service")) fail();
+          compare(healthy.workspaceId, "same", harness.organizationId, "healthy.workspaceId");
+          compare(healthy.actorId.length, ">", 0, "healthy.actorId.length");
+          if (!(healthy.actorKind === "app" || healthy.actorKind === "service"))
+            mismatch("healthy.actorKind", "app or service", healthy.actorKind);
         }
 
         harness.setFault("unauthenticated");
         const unhealthy = await harness.source.health();
-        if (unhealthy.status !== "unavailable") fail();
+        compare(unhealthy.status, "===", "unavailable", "unhealthy.status");
         if (unhealthy.status === "unavailable") {
-          if (!(unhealthy.reason.length > 0)) fail();
+          compare(unhealthy.reason.length, ">", 0, "unhealthy.reason.length");
           assertNoLeak(unhealthy.reason, "health unavailable reason");
         }
       },
@@ -671,62 +689,80 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
       async (harness) => {
         const declarations = harness.source.effectDeclarations();
         const byClass = new Map(declarations.map((decl) => [decl.effectClass, decl]));
-        if (!Object.is(declarations.length, WORK_SOURCE_EFFECT_CLASSES.length)) fail();
+        compare(declarations.length, "same", WORK_SOURCE_EFFECT_CLASSES.length, "declarations.length");
         for (const effectClass of WORK_SOURCE_EFFECT_CLASSES) {
           const decl = byClass.get(effectClass);
-          if (!(decl !== undefined)) fail(`missing declaration for ${effectClass}`);
-          if (decl.reach_floor !== "project_inert") fail();
-          if (decl.shipping !== false) fail();
-          if (!decl.live_facts.includes("audience")) fail(`${effectClass} must declare audience`);
-          if (!decl.live_facts.includes("integrations")) fail(`${effectClass} must declare integrations`);
+          compare(decl, "!==", undefined, `missing declaration for ${effectClass}`);
+          compare(decl.reach_floor, "===", "project_inert", "decl.reach_floor");
+          compare(decl.shipping, "===", false, "decl.shipping");
+          compare(decl.live_facts, "includes", "audience", `${effectClass} must declare audience`);
+          compare(decl.live_facts, "includes", "integrations", `${effectClass} must declare integrations`);
           if (
             !decl.live_facts.every(
               (fact) => fact === "audience" || fact === "integrations" || fact === "triggers_executor",
             )
           )
-            fail(`${effectClass} declared unrecognized live fact`);
+            mismatch(`${effectClass} live facts`, "only audience, integrations or triggers_executor", decl.live_facts);
           if (
             !(decl.triggers_executor.on_unknown === "project_active" || decl.triggers_executor.on_unknown === "outside")
           )
-            fail();
-          if (!/^[a-z][a-z0-9_]{0,63}$/.test(decl.triggers_executor.probe)) fail();
-          if (!/^[a-z][a-z0-9_]{0,63}$/.test(decl.probe)) fail();
+            mismatch(`${effectClass} on_unknown`, "project_active or outside", decl.triggers_executor.on_unknown);
+          compare(/^[a-z][a-z0-9_]{0,63}$/, "test", decl.triggers_executor.probe, "decl.triggers_executor.probe");
+          compare(/^[a-z][a-z0-9_]{0,63}$/, "test", decl.probe, "decl.probe");
           if (harness.provenAuthoritativeAbsence === true) {
-            if (Object.is(parseAbsenceDurationMs(decl.absenceAuthoritativeAfter), null))
-              fail(`${effectClass} must declare never or a strictly positive settle duration`);
+            compare(
+              parseAbsenceDurationMs(decl.absenceAuthoritativeAfter),
+              "not same",
+              null,
+              `${effectClass} must declare never or a strictly positive settle duration`,
+            );
           } else {
-            if (!Object.is(decl.absenceAuthoritativeAfter, "never"))
-              fail(
-                `${effectClass} must declare absenceAuthoritativeAfter=never until consistency and expiry are proven`,
-              );
+            compare(
+              decl.absenceAuthoritativeAfter,
+              "same",
+              "never",
+              `${effectClass} must declare absenceAuthoritativeAfter=never until consistency and expiry are proven`,
+            );
           }
-          if (!Object.is(new Set(decl.caller_controlled).size, decl.caller_controlled.length)) fail();
-          if (!Object.is(new Set(decl.live_facts).size, decl.live_facts.length)) fail();
-          if (!Object.is(decl.tier, effectClass === "work_source_update_status" ? "T0" : "T1")) fail();
+          compare(
+            new Set(decl.caller_controlled).size,
+            "same",
+            decl.caller_controlled.length,
+            "new Set(decl.caller_controlled).size",
+          );
+          compare(new Set(decl.live_facts).size, "same", decl.live_facts.length, "new Set(decl.live_facts).size");
+          compare(decl.tier, "same", effectClass === "work_source_update_status" ? "T0" : "T1", "decl.tier");
         }
-        if (
-          !isDeepStrictEqual([...(byClass.get("work_source_create_issue")?.caller_controlled ?? [])].sort(), [
-            "description",
-            "labels",
-            "milestone",
-            "priority",
-            "title",
-          ])
-        )
-          fail();
-        if (
-          !isDeepStrictEqual([...(byClass.get("work_source_update_issue")?.caller_controlled ?? [])].sort(), [
-            "description",
-            "labels",
-            "milestone",
-            "priority",
-            "title",
-          ])
-        )
-          fail();
-        if (!isDeepStrictEqual(byClass.get("work_source_update_status")?.caller_controlled, [])) fail();
-        if (!isDeepStrictEqual(byClass.get("work_source_comment")?.caller_controlled, ["body"])) fail();
-        if (!isDeepStrictEqual(byClass.get("work_source_create_relation")?.caller_controlled, [])) fail();
+        compare(
+          [...(byClass.get("work_source_create_issue")?.caller_controlled ?? [])].sort(),
+          "deep equal",
+          ["description", "labels", "milestone", "priority", "title"],
+          '[...(byClass.get("work_source_create_issue")?.caller_controlled ?? [])].sort()',
+        );
+        compare(
+          [...(byClass.get("work_source_update_issue")?.caller_controlled ?? [])].sort(),
+          "deep equal",
+          ["description", "labels", "milestone", "priority", "title"],
+          '[...(byClass.get("work_source_update_issue")?.caller_controlled ?? [])].sort()',
+        );
+        compare(
+          byClass.get("work_source_update_status")?.caller_controlled,
+          "deep equal",
+          [],
+          'byClass.get("work_source_update_status")?.caller_controlled',
+        );
+        compare(
+          byClass.get("work_source_comment")?.caller_controlled,
+          "deep equal",
+          ["body"],
+          'byClass.get("work_source_comment")?.caller_controlled',
+        );
+        compare(
+          byClass.get("work_source_create_relation")?.caller_controlled,
+          "deep equal",
+          [],
+          'byClass.get("work_source_create_relation")?.caller_controlled',
+        );
       },
     ),
 
@@ -752,24 +788,44 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
 
         const first = succeeded(harness.source.render(dest, basePayload, CLEAN_LABELS));
         const second = succeeded(harness.source.render(dest, basePayload, CLEAN_LABELS));
-        if (!isDeepStrictEqual(first.bytes, second.bytes)) fail();
-        if (first.format !== "markdown") fail();
-        if (first.downgradedToPlain !== false) fail();
-        if (first.renderedFields.kind !== "create_issue") fail();
+        compare(first.bytes, "deep equal", second.bytes, "first.bytes");
+        compare(first.format, "===", "markdown", "first.format");
+        compare(first.downgradedToPlain, "===", false, "first.downgradedToPlain");
+        compare(first.renderedFields.kind, "===", "create_issue", "first.renderedFields.kind");
         if (first.renderedFields.kind === "create_issue") {
-          if (first.renderedFields.title !== "Build work-source port") fail();
-          if (!isDeepStrictEqual(first.renderedFields.labelIds, ["lbl-a", "lbl-b"].map(idFor).sort())) fail();
-          if (first.renderedFields.milestoneId !== "ms-1") fail();
-          if (first.renderedFields.priority !== 2) fail();
-          if (!first.renderedFields.description.includes("Line one\nLine two")) fail();
-          if (first.renderedFields.description.includes("\r\n")) fail();
-          if (!first.renderedFields.description.includes("<!-- factory:key=plan-1:node-1 -->")) fail();
+          compare(first.renderedFields.title, "===", "Build work-source port", "first.renderedFields.title");
+          compare(
+            first.renderedFields.labelIds,
+            "deep equal",
+            ["lbl-a", "lbl-b"].map(idFor).sort(),
+            "first.renderedFields.labelIds",
+          );
+          compare(first.renderedFields.milestoneId, "===", "ms-1", "first.renderedFields.milestoneId");
+          compare(first.renderedFields.priority, "===", 2, "first.renderedFields.priority");
+          compare(
+            first.renderedFields.description,
+            "includes",
+            "Line one\nLine two",
+            "first.renderedFields.description",
+          );
+          compare(first.renderedFields.description, "not includes", "\r\n", "first.renderedFields.description");
+          compare(
+            first.renderedFields.description,
+            "includes",
+            "<!-- factory:key=plan-1:node-1 -->",
+            "first.renderedFields.description",
+          );
         }
 
         const plain = succeeded(harness.source.render({ ...dest, format: "plain" }, basePayload, CLEAN_LABELS));
-        if (plain.format !== "plain") fail();
+        compare(plain.format, "===", "plain", "plain.format");
         if (plain.renderedFields.kind === "create_issue") {
-          if (!plain.renderedFields.description.includes("[factory:key=plan-1:node-1]")) fail();
+          compare(
+            plain.renderedFields.description,
+            "includes",
+            "[factory:key=plan-1:node-1]",
+            "plain.renderedFields.description",
+          );
         }
 
         const fieldVariants = [
@@ -781,8 +837,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         ] as const;
         for (const [fieldName, variant] of fieldVariants) {
           const renderedVariant = succeeded(harness.source.render(dest, variant, CLEAN_LABELS));
-          if (isDeepStrictEqual(first.bytes, renderedVariant.bytes))
-            fail(`${fieldName} must be bound into rendered bytes`);
+          compare(
+            first.bytes,
+            "not deep equal",
+            renderedVariant.bytes,
+            `${fieldName} must be bound into rendered bytes`,
+          );
         }
 
         const spoofed = failed(
@@ -792,12 +852,13 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             CLEAN_LABELS,
           ),
         );
-        if (!(spoofed.kind === "unsafe_content" || spoofed.kind === "invalid_input")) fail();
+        if (!(spoofed.kind === "unsafe_content" || spoofed.kind === "invalid_input"))
+          mismatch("spoofed marker", "unsafe_content or invalid_input", spoofed.kind);
 
         const badMarker = failed(
           harness.source.render(dest, { ...basePayload, markerKey: "bad-->marker\n" }, CLEAN_LABELS),
         );
-        if (badMarker.kind !== "invalid_input") fail();
+        compare(badMarker.kind, "===", "invalid_input", "badMarker.kind");
 
         const mismatched = failed(
           harness.source.render(
@@ -806,7 +867,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             CLEAN_LABELS,
           ),
         );
-        if (mismatched.kind !== "invalid_input") fail();
+        compare(mismatched.kind, "===", "invalid_input", "mismatched.kind");
       },
     ),
 
@@ -833,7 +894,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             TAINTED_SENSITIVE_LABELS,
           ),
         );
-        if (rejectedAmbiguous.kind !== "unsafe_content") fail();
+        compare(rejectedAmbiguous.kind, "===", "unsafe_content", "rejectedAmbiguous.kind");
 
         const strictOrStripped = harness.source.render(
           dest,
@@ -847,14 +908,34 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           TAINTED_SENSITIVE_LABELS,
         );
         if (strictOrStripped.ok) {
-          if (strictOrStripped.value.renderedFields.kind !== "create_issue") fail();
+          compare(
+            strictOrStripped.value.renderedFields.kind,
+            "===",
+            "create_issue",
+            "strictOrStripped.value.renderedFields.kind",
+          );
           if (strictOrStripped.value.renderedFields.kind === "create_issue") {
-            if (strictOrStripped.value.renderedFields.description.includes("evil.example")) fail();
-            if (strictOrStripped.value.renderedFields.description.includes("![")) fail();
-            if (!strictOrStripped.value.renderedFields.description.includes("factory:key=k-plan")) fail();
+            compare(
+              strictOrStripped.value.renderedFields.description,
+              "not includes",
+              "evil.example",
+              "strictOrStripped.value.renderedFields.description",
+            );
+            compare(
+              strictOrStripped.value.renderedFields.description,
+              "not includes",
+              "![",
+              "strictOrStripped.value.renderedFields.description",
+            );
+            compare(
+              strictOrStripped.value.renderedFields.description,
+              "includes",
+              "factory:key=k-plan",
+              "strictOrStripped.value.renderedFields.description",
+            );
           }
         } else {
-          if (strictOrStripped.error.kind !== "unsafe_content") fail();
+          compare(strictOrStripped.error.kind, "===", "unsafe_content", "strictOrStripped.error.kind");
         }
 
         const downgraded = succeeded(
@@ -871,15 +952,35 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             TAINTED_SENSITIVE_LABELS,
           ),
         );
-        if (downgraded.downgradedToPlain !== true) fail();
-        if (downgraded.format !== "plain") fail();
+        compare(downgraded.downgradedToPlain, "===", true, "downgraded.downgradedToPlain");
+        compare(downgraded.format, "===", "plain", "downgraded.format");
         if (downgraded.renderedFields.kind === "create_issue") {
-          if (downgraded.renderedFields.title.includes("\n")) fail();
-          if (downgraded.renderedFields.title.includes("<b>")) fail();
-          if (downgraded.renderedFields.title.includes("http://evil.example")) fail();
-          if (downgraded.renderedFields.description.includes("https://evil.example")) fail();
-          if (downgraded.renderedFields.description.includes("<img")) fail();
-          if (!downgraded.renderedFields.description.includes("[factory:key=k-2]")) fail();
+          compare(downgraded.renderedFields.title, "not includes", "\n", "downgraded.renderedFields.title");
+          compare(downgraded.renderedFields.title, "not includes", "<b>", "downgraded.renderedFields.title");
+          compare(
+            downgraded.renderedFields.title,
+            "not includes",
+            "http://evil.example",
+            "downgraded.renderedFields.title",
+          );
+          compare(
+            downgraded.renderedFields.description,
+            "not includes",
+            "https://evil.example",
+            "downgraded.renderedFields.description",
+          );
+          compare(
+            downgraded.renderedFields.description,
+            "not includes",
+            "<img",
+            "downgraded.renderedFields.description",
+          );
+          compare(
+            downgraded.renderedFields.description,
+            "includes",
+            "[factory:key=k-2]",
+            "downgraded.renderedFields.description",
+          );
         }
 
         const emptyAfterSanitize = failed(
@@ -894,7 +995,8 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             TAINTED_SENSITIVE_LABELS,
           ),
         );
-        if (!(emptyAfterSanitize.kind === "unsafe_content" || emptyAfterSanitize.kind === "invalid_input")) fail();
+        if (!(emptyAfterSanitize.kind === "unsafe_content" || emptyAfterSanitize.kind === "invalid_input"))
+          mismatch("empty after sanitization", "unsafe_content or invalid_input", emptyAfterSanitize.kind);
       },
     ),
 
@@ -910,10 +1012,14 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           integrations: [],
         });
         const initial = succeeded(await harness.source.liveFacts({ kind: "team", teamId: harness.inScopeTeamId }));
-        if (initial.teamVisibility !== "private") fail();
-        if (!isDeepStrictEqual(initial.audience, { memberAccountIds: [idFor("acct-1")], hasGuests: false })) fail();
-        if (!isDeepStrictEqual(initial.integrations, []))
-          fail(`initial integrations: expected [], received ${JSON.stringify(initial.integrations)}`);
+        compare(initial.teamVisibility, "===", "private", "initial.teamVisibility");
+        compare(
+          initial.audience,
+          "deep equal",
+          { memberAccountIds: [idFor("acct-1")], hasGuests: false },
+          "initial.audience",
+        );
+        compare(initial.integrations, "deep equal", [], "initial.integrations");
 
         const members = ["acct-1", "guest-1"].map(idFor).sort();
         const expectedIntegrations: readonly WorkSourceIntegrationSnapshot[] = [
@@ -926,20 +1032,28 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           integrations: expectedIntegrations,
         });
         const updated = succeeded(await harness.source.liveFacts({ kind: "team", teamId: harness.inScopeTeamId }));
-        if (updated.teamVisibility !== "workspace") fail();
-        if (!isDeepStrictEqual(updated.audience, { memberAccountIds: members, hasGuests: true })) fail();
-        if (!isDeepStrictEqual(updated.integrations, expectedIntegrations)) fail();
+        compare(updated.teamVisibility, "===", "workspace", "updated.teamVisibility");
+        compare(updated.audience, "deep equal", { memberAccountIds: members, hasGuests: true }, "updated.audience");
+        compare(updated.integrations, "deep equal", expectedIntegrations, "updated.integrations");
 
         for (const fault of ["unavailable", "partial_error", "truncated"] as const) {
           harness.setFault(fault);
           const degraded = await harness.source.liveFacts({ kind: "team", teamId: harness.inScopeTeamId });
           if (degraded.ok) {
-            if (!Object.is(degraded.value.audience, "unknown")) fail(`fault ${fault} must degrade audience to unknown`);
-            if (!Object.is(degraded.value.integrations, "unknown"))
-              fail(`fault ${fault} must degrade integrations to unknown`);
+            compare(degraded.value.audience, "same", "unknown", `fault ${fault} must degrade audience to unknown`);
+            compare(
+              degraded.value.integrations,
+              "same",
+              "unknown",
+              `fault ${fault} must degrade integrations to unknown`,
+            );
             if (fault !== "truncated") {
-              if (!Object.is(degraded.value.teamVisibility, "unknown"))
-                fail(`fault ${fault} must degrade teamVisibility to unknown`);
+              compare(
+                degraded.value.teamVisibility,
+                "same",
+                "unknown",
+                `fault ${fault} must degrade teamVisibility to unknown`,
+              );
             }
           }
           harness.setFault(null);
@@ -947,11 +1061,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
 
         const outOfScope = await harness.source.liveFacts({ kind: "team", teamId: harness.outOfScopeTeamId });
         if (outOfScope.ok) {
-          if (outOfScope.value.teamVisibility !== "unknown") fail();
-          if (outOfScope.value.audience !== "unknown") fail();
-          if (outOfScope.value.integrations !== "unknown") fail();
+          compare(outOfScope.value.teamVisibility, "===", "unknown", "outOfScope.value.teamVisibility");
+          compare(outOfScope.value.audience, "===", "unknown", "outOfScope.value.audience");
+          compare(outOfScope.value.integrations, "===", "unknown", "outOfScope.value.integrations");
         } else {
-          if (!(outOfScope.error.kind === "not_found" || outOfScope.error.kind === "scope_violation")) fail();
+          if (!(outOfScope.error.kind === "not_found" || outOfScope.error.kind === "scope_violation"))
+            mismatch("out-of-scope team", "not_found or scope_violation", outOfScope.error.kind);
         }
       },
     ),
@@ -963,12 +1078,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         const states = succeeded(await harness.source.listWorkflowStates(harness.inScopeTeamId));
         const categories = new Set(states.map((state) => state.category));
         for (const expected of WORKFLOW_STATE_CATEGORIES) {
-          if (!categories.has(expected)) fail(`missing workflow state category ${expected}`);
+          compare(categories, "has", expected, `missing workflow state category ${expected}`);
         }
 
         await harness.seedUnknownWorkflowState(harness.inScopeTeamId, "unexpected_vendor_category");
         const broken = failed(await harness.source.listWorkflowStates(harness.inScopeTeamId));
-        if (broken.kind !== "malformed_payload") fail();
+        compare(broken.kind, "===", "malformed_payload", "broken.kind");
       },
     ),
 
@@ -997,57 +1112,57 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         await harness.seedRelation({ issueId: started.id, relatedIssueId: waiting.id, type: "related" });
 
         const queue = succeeded(await harness.source.listQueue());
-        if (queue.complete !== true) fail();
-        if (!isDeepStrictEqual(queue.backlog, { count: 2, complete: true })) fail();
-        if (
-          !isDeepStrictEqual(
-            queue.tickets.map(({ key }) => key).sort(),
-            [waiting.identifier, started.identifier].sort(),
-          )
-        )
-          fail();
+        compare(queue.complete, "===", true, "queue.complete");
+        compare(queue.backlog, "deep equal", { count: 2, complete: true }, "queue.backlog");
+        compare(
+          queue.tickets.map(({ key }) => key).sort(),
+          "deep equal",
+          [waiting.identifier, started.identifier].sort(),
+          "queue.tickets.map(({ key }) => key).sort()",
+        );
         const find = (key: string) => queue.tickets.find((ticket) => ticket.key === key);
         const { url, dependsOn, sourceId, sourceRevision, ...ticket } =
-          find(waiting.identifier) ?? fail("the ticket is missing");
-        if (new URL(url).protocol !== "https:") fail();
-        if (sourceId !== undefined) if (!Object.is(sourceId, waiting.id)) fail();
+          find(waiting.identifier) ?? mismatch("queue ticket key", waiting.identifier, undefined);
+        compare(new URL(url).protocol, "===", "https:", "new URL(url).protocol");
+        if (sourceId !== undefined) compare(sourceId, "same", waiting.id, "sourceId");
         if (sourceRevision !== undefined) {
           const current = succeeded(await harness.source.getIssue({ kind: "id", id: waiting.id }));
-          if (!Object.is(sourceRevision, current.sourceRevision)) fail();
+          compare(sourceRevision, "same", current.sourceRevision, "sourceRevision");
         }
-        if (
-          !isDeepStrictEqual(ticket, {
+        compare(
+          ticket,
+          "deep equal",
+          {
             key: waiting.identifier,
             title: "Waiting",
             category: "unstarted",
             priority: 2,
             createdAtMs,
             ...(harness.labelName === undefined ? {} : { labels: [] }),
-          })
-        )
-          fail();
+          },
+          "ticket",
+        );
         const byKey = (a: { readonly key: string }, b: { readonly key: string }) => (a.key < b.key ? -1 : 1);
-        if (
-          !isDeepStrictEqual(
-            dependsOn.map(({ key, state }) => ({ key, state })).toSorted(byKey),
-            [
-              { key: later.identifier, state: "open" },
-              { key: done.identifier, state: "closed" },
-              { key: dropped.identifier, state: "cancelled" },
-              // Nothing names its original.
-              { key: double.identifier, state: "unknown" },
-            ].toSorted(byKey),
-          )
-        )
-          fail();
-        const { category, dependsOn: startedAfter } = find(started.identifier) ?? fail("the ticket is missing");
-        if (
-          !isDeepStrictEqual(
-            [category, startedAfter.map(({ key, state }) => ({ key, state }))],
-            ["started", [{ key: waiting.identifier, state: "open" }]],
-          )
-        )
-          fail();
+        compare(
+          dependsOn.map(({ key, state }) => ({ key, state })).toSorted(byKey),
+          "deep equal",
+          [
+            { key: later.identifier, state: "open" },
+            { key: done.identifier, state: "closed" },
+            { key: dropped.identifier, state: "cancelled" },
+            // Nothing names its original.
+            { key: double.identifier, state: "unknown" },
+          ].toSorted(byKey),
+          "dependsOn.map(({ key, state }) => ({ key, state })).toSorted(byKey)",
+        );
+        const { category, dependsOn: startedAfter } =
+          find(started.identifier) ?? mismatch("queue ticket key", started.identifier, undefined);
+        compare(
+          [category, startedAfter.map(({ key, state }) => ({ key, state }))],
+          "deep equal",
+          ["started", [{ key: waiting.identifier, state: "open" }]],
+          "[category, startedAfter.map(({ key, state }) => ({ key, state }))]",
+        );
 
         for (const fault of PROBE_FAULTS) {
           harness.setFault(fault);
@@ -1071,16 +1186,22 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             labelIds,
           });
           const { tickets } = succeeded(await harness.source.listQueue());
-          const ticket = tickets.find(({ key }) => key === identifier) ?? fail("the ticket is missing");
+          const ticket =
+            tickets.find(({ key }) => key === identifier) ?? mismatch("queue ticket key", identifier, undefined);
           return ticket.labels?.toSorted();
         };
         const idFor = idsOf(harness);
         const two = ["lbl-a", "lbl-b"].map(idFor);
         const many = Array.from({ length: 51 }, (_, index) => idFor(`lbl-${index}`));
-        if (!isDeepStrictEqual(await read(two), labelName && two.map(labelName).toSorted())) fail();
-        if (!isDeepStrictEqual(await read([]), labelName && [])) fail();
+        compare(
+          await read(two),
+          "deep equal",
+          labelName && two.map(labelName).toSorted(),
+          "labels with two seeded labels",
+        );
+        compare(await read([]), "deep equal", labelName && [], "labels without seeded labels");
         const long = await read(many);
-        if (long !== undefined) if (!isDeepStrictEqual(long, labelName && many.map(labelName).toSorted())) fail();
+        if (long !== undefined) compare(long, "deep equal", labelName && many.map(labelName).toSorted(), "long");
       },
     ),
 
@@ -1098,19 +1219,25 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
 
         const readForeign = failed(await harness.source.getIssue({ kind: "id", id: foreign.id }));
         const readMissing = failed(await harness.source.getIssue({ kind: "id", id: MISSING_ISSUE_ID }));
-        if (readForeign.kind !== "not_found") fail();
-        if (readMissing.kind !== "not_found") fail();
+        compare(readForeign.kind, "===", "not_found", "readForeign.kind");
+        compare(readMissing.kind, "===", "not_found", "readMissing.kind");
         if (readForeign.kind === "not_found" && readMissing.kind === "not_found") {
-          if (!Object.is(readForeign.resource, readMissing.resource)) fail();
+          compare(readForeign.resource, "same", readMissing.resource, "readForeign.resource");
         }
 
         const probeForeign = failed(
           await harness.source.probe({ kind: "issue_state", issueId: foreign.id, expectedStateId: "st-1" }),
         );
-        if (probeForeign.kind !== "not_found") fail();
+        compare(probeForeign.kind, "===", "not_found", "probeForeign.kind");
 
         const page = succeeded(await harness.source.listIssues({}));
-        if (!page.issues.every((issue) => issue.id !== foreign.id)) fail();
+        if (!page.issues.every((issue) => issue.id !== foreign.id))
+          mismatch(
+            "page issue IDs",
+            foreign.id,
+            page.issues.map(({ id }) => id),
+            "without ",
+          );
 
         const renderedOut = succeeded(
           harness.source.render(
@@ -1125,7 +1252,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           ),
         );
         const createOut = failed(await harness.source.createIssue({ rendered: renderedOut }));
-        if (createOut.kind !== "scope_violation") fail();
+        compare(createOut.kind, "===", "scope_violation", "createOut.kind");
       },
     ),
 
@@ -1259,15 +1386,15 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         );
 
         const commentById = new Map(loaded.comments.map((comment) => [comment.id, comment]));
-        if (!Object.is(loaded.comments.length, expectedComments.size + 1)) fail();
+        compare(loaded.comments.length, "same", expectedComments.size + 1, "loaded.comments.length");
         for (const [id, expected] of expectedComments) {
           const actual = commentById.get(id);
-          if (!(actual !== undefined)) fail(`missing seeded comment ${id}`);
+          compare(actual, "!==", undefined, `missing seeded comment ${id}`);
           assertCommentMatchesSeed(actual, expected, harness.instanceId);
         }
 
         const factoryComment = commentById.get(factoryCommentReceipt.commentId);
-        if (!(factoryComment !== undefined)) fail("missing factory-created comment");
+        compare(factoryComment, "!==", undefined, "missing factory-created comment");
         assertAuthorshipMatches(
           factoryComment.authorship,
           {
@@ -1288,8 +1415,8 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           }),
         );
         const afterStatus = succeeded(await harness.source.getIssue({ kind: "id", id: humanIssue.id }));
-        if (!Object.is(afterStatus.sourceRevision, statusReceipt.sourceRevision)) fail();
-        if (Object.is(afterStatus.sourceRevision, loaded.sourceRevision)) fail();
+        compare(afterStatus.sourceRevision, "same", statusReceipt.sourceRevision, "afterStatus.sourceRevision");
+        compare(afterStatus.sourceRevision, "not same", loaded.sourceRevision, "afterStatus.sourceRevision");
         assertAuthorshipMatches(
           afterStatus.authorship,
           {
@@ -1368,14 +1495,18 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         ]) {
           const bad = failed(await harness.source.createIssue({ rendered: renderedCreate, clientIssueId: badId }));
           if (!(bad.kind === "invalid_input" || (!caps.clientSuppliedIds && bad.kind === "unsupported")))
-            fail(`unexpected error ${bad.kind} for ${badId}`);
+            mismatch(
+              `create with ID ${badId}`,
+              caps.clientSuppliedIds ? "invalid_input" : "invalid_input or unsupported",
+              bad.kind,
+            );
         }
 
         if (!caps.clientSuppliedIds) {
           const unsupportedClientId = failed(
             await harness.source.createIssue({ rendered: renderedCreate, clientIssueId: CLIENT_ISSUE_ID }),
           );
-          if (unsupportedClientId.kind !== "unsupported") fail();
+          compare(unsupportedClientId.kind, "===", "unsupported", "unsupportedClientId.kind");
         }
 
         if (renderedCreate.renderedFields.kind === "create_issue") {
@@ -1383,7 +1514,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             ...renderedCreate,
             renderedFields: { ...renderedCreate.renderedFields, title: "Tampered post-approval title" },
           };
-          if (failed(await harness.source.createIssue({ rendered: tampered })).kind !== "invalid_input") fail();
+          compare(
+            failed(await harness.source.createIssue({ rendered: tampered })).kind,
+            "===",
+            "invalid_input",
+            "failed(await harness.source.createIssue({ rendered: tampered })).kind",
+          );
         }
 
         const renderedLossCreate = succeeded(
@@ -1440,32 +1576,36 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           replayPolicy: "idempotent_or_conflict",
           runNormal: () => harness.source.createIssue(createInput),
           assertSameReceipt: (a, b) => {
-            if (!Object.is(b.issueId, a.issueId)) fail();
+            compare(b.issueId, "same", a.issueId, "b.issueId");
           },
           verifyNormalRemote: async (receipt) => {
             createdIssueId = receipt.issueId;
             createdIdentifier = receipt.identifier;
-            if (caps.clientSuppliedIds) if (receipt.issueId !== CLIENT_ISSUE_ID) fail();
+            if (caps.clientSuppliedIds) compare(receipt.issueId, "===", CLIENT_ISSUE_ID, "receipt.issueId");
             const byMarker = succeeded(await harness.source.listIssues({ markerPrefix: "pub-1:node-a" }));
-            if (!Object.is(byMarker.issues.length, 1)) fail("createIssue must leave exactly one remote issue");
+            compare(byMarker.issues.length, "same", 1, "createIssue must leave exactly one remote issue");
             const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: receipt.issueId }));
             const byIdentifier = succeeded(
               await harness.source.getIssue({ kind: "identifier", identifier: createdIdentifier }),
             );
-            if (!Object.is(byIdentifier.id, receipt.issueId)) fail();
-            if (!Object.is(fetched.teamId, harness.inScopeTeamId)) fail();
-            if (fetched.title !== "Published plan ticket") fail();
-            if (
-              !Object.is(
-                fetched.description,
-                renderedCreate.renderedFields.kind === "create_issue" ? renderedCreate.renderedFields.description : "",
-              )
-            )
-              fail();
-            if (!Object.is(fetched.state.id, harness.workflowStateIdsByCategory.unstarted)) fail();
-            if (!isDeepStrictEqual([...fetched.labelIds].sort(), ["lbl-a", "lbl-b"].map(idFor).sort())) fail();
-            if (fetched.priority !== 1) fail();
-            if (caps.milestones) if (fetched.milestoneId !== "ms-create-1") fail();
+            compare(byIdentifier.id, "same", receipt.issueId, "byIdentifier.id");
+            compare(fetched.teamId, "same", harness.inScopeTeamId, "fetched.teamId");
+            compare(fetched.title, "===", "Published plan ticket", "fetched.title");
+            compare(
+              fetched.description,
+              "same",
+              renderedCreate.renderedFields.kind === "create_issue" ? renderedCreate.renderedFields.description : "",
+              "fetched.description",
+            );
+            compare(fetched.state.id, "same", harness.workflowStateIdsByCategory.unstarted, "fetched.state.id");
+            compare(
+              [...fetched.labelIds].sort(),
+              "deep equal",
+              ["lbl-a", "lbl-b"].map(idFor).sort(),
+              "[...fetched.labelIds].sort()",
+            );
+            compare(fetched.priority, "===", 1, "fetched.priority");
+            if (caps.milestones) compare(fetched.milestoneId, "===", "ms-create-1", "fetched.milestoneId");
           },
           runPostCommit: () => harness.source.createIssue(lossCreateInput),
           probePostCommit: () =>
@@ -1478,15 +1618,19 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             }),
           verifyPostCommitRemote: async () => {
             const listed = succeeded(await harness.source.listIssues({ markerPrefix: "ambig-1:node-1" }));
-            if (!Object.is(listed.issues.length, 1))
-              fail("post-commit createIssue must leave exactly one remote issue");
+            compare(listed.issues.length, "same", 1, "post-commit createIssue must leave exactly one remote issue");
             const item = listed.issues[0];
-            if (!(item !== undefined)) fail();
-            if (caps.clientSuppliedIds) if (item.id !== CLIENT_ISSUE_ID_LOSS) fail();
-            if (item.title !== "Committed before response loss") fail();
-            if (item.priority !== 3) fail();
-            if (!isDeepStrictEqual([...item.labelIds].sort(), ["lbl-a", "lbl-loss"].map(idFor).sort())) fail();
-            if (caps.milestones) if (item.milestoneId !== "ms-loss-1") fail();
+            compare(item, "!==", undefined, "item");
+            if (caps.clientSuppliedIds) compare(item.id, "===", CLIENT_ISSUE_ID_LOSS, "item.id");
+            compare(item.title, "===", "Committed before response loss", "item.title");
+            compare(item.priority, "===", 3, "item.priority");
+            compare(
+              [...item.labelIds].sort(),
+              "deep equal",
+              ["lbl-a", "lbl-loss"].map(idFor).sort(),
+              "[...item.labelIds].sort()",
+            );
+            if (caps.milestones) compare(item.milestoneId, "===", "ms-loss-1", "item.milestoneId");
           },
           runPartialError: () => harness.source.createIssue(partialCreateInput),
         });
@@ -1505,15 +1649,14 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             CLEAN_LABELS,
           );
           if (renderedWithMilestone.ok) {
-            if (
-              !Object.is(
-                failed(await harness.source.createIssue({ rendered: renderedWithMilestone.value })).kind,
-                "unsupported",
-              )
-            )
-              fail("createIssue with milestoneId must return unsupported when milestones capability is false");
+            compare(
+              failed(await harness.source.createIssue({ rendered: renderedWithMilestone.value })).kind,
+              "same",
+              "unsupported",
+              "createIssue with milestoneId must return unsupported when milestones capability is false",
+            );
           } else {
-            if (renderedWithMilestone.error.kind !== "unsupported") fail();
+            compare(renderedWithMilestone.error.kind, "===", "unsupported", "renderedWithMilestone.error.kind");
           }
           const renderedUpdateMilestone = harness.source.render(
             { effectClass: "work_source_update_issue", targetRef: createdIssueId },
@@ -1521,15 +1664,14 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             CLEAN_LABELS,
           );
           if (renderedUpdateMilestone.ok) {
-            if (
-              !Object.is(
-                failed(await harness.source.updateIssue({ rendered: renderedUpdateMilestone.value })).kind,
-                "unsupported",
-              )
-            )
-              fail("updateIssue with milestoneId must return unsupported when milestones capability is false");
+            compare(
+              failed(await harness.source.updateIssue({ rendered: renderedUpdateMilestone.value })).kind,
+              "same",
+              "unsupported",
+              "updateIssue with milestoneId must return unsupported when milestones capability is false",
+            );
           } else {
-            if (renderedUpdateMilestone.error.kind !== "unsupported") fail();
+            compare(renderedUpdateMilestone.error.kind, "===", "unsupported", "renderedUpdateMilestone.error.kind");
           }
         }
 
@@ -1582,16 +1724,21 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           replayPolicy: "idempotent_ok",
           runNormal: () => harness.source.updateIssue({ rendered: renderedUpdate }),
           assertSameReceipt: (a, b) => {
-            if (!Object.is(b.issueId, a.issueId)) fail();
+            compare(b.issueId, "same", a.issueId, "b.issueId");
           },
           verifyNormalRemote: async () => {
             const listed = succeeded(await harness.source.listIssues({ markerPrefix: "pub-1:node-a" }));
-            if (listed.issues.length !== 1) fail();
+            compare(listed.issues.length, "===", 1, "listed.issues.length");
             const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
-            if (fetched.title !== "Published plan ticket (updated)") fail();
-            if (fetched.priority !== 2) fail();
-            if (!isDeepStrictEqual([...fetched.labelIds].sort(), ["lbl-a", "lbl-c"].map(idFor).sort())) fail();
-            if (caps.milestones) if (fetched.milestoneId !== "ms-update-2") fail();
+            compare(fetched.title, "===", "Published plan ticket (updated)", "fetched.title");
+            compare(fetched.priority, "===", 2, "fetched.priority");
+            compare(
+              [...fetched.labelIds].sort(),
+              "deep equal",
+              ["lbl-a", "lbl-c"].map(idFor).sort(),
+              "[...fetched.labelIds].sort()",
+            );
+            if (caps.milestones) compare(fetched.milestoneId, "===", "ms-update-2", "fetched.milestoneId");
           },
           runPostCommit: () => harness.source.updateIssue({ rendered: renderedLossUpdate }),
           probePostCommit: () =>
@@ -1602,10 +1749,15 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             }),
           verifyPostCommitRemote: async () => {
             const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
-            if (fetched.title !== "Published plan ticket (post-commit)") fail();
-            if (fetched.priority !== 4) fail();
-            if (!isDeepStrictEqual([...fetched.labelIds].sort(), ["lbl-a", "lbl-d"].map(idFor).sort())) fail();
-            if (caps.milestones) if (fetched.milestoneId !== "ms-update-3") fail();
+            compare(fetched.title, "===", "Published plan ticket (post-commit)", "fetched.title");
+            compare(fetched.priority, "===", 4, "fetched.priority");
+            compare(
+              [...fetched.labelIds].sort(),
+              "deep equal",
+              ["lbl-a", "lbl-d"].map(idFor).sort(),
+              "[...fetched.labelIds].sort()",
+            );
+            if (caps.milestones) compare(fetched.milestoneId, "===", "ms-update-3", "fetched.milestoneId");
           },
           runPartialError: () => harness.source.updateIssue({ rendered: renderedPartialUpdate }),
         });
@@ -1620,8 +1772,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           );
           succeeded(await harness.source.updateIssue({ rendered: clearMilestone }));
           const cleared = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
-          if (!Object.is(cleared.milestoneId, undefined))
-            fail("updateIssue with milestoneId: null must clear milestone");
+          compare(cleared.milestoneId, "same", undefined, "updateIssue with milestoneId: null must clear milestone");
         }
 
         const statusStarted = {
@@ -1637,12 +1788,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           replayPolicy: "idempotent_ok",
           runNormal: () => harness.source.updateIssueStatus(statusStarted),
           assertSameReceipt: (a, b) => {
-            if (!Object.is(b.issueId, a.issueId)) fail();
+            compare(b.issueId, "same", a.issueId, "b.issueId");
           },
           verifyNormalRemote: async () => {
             const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
-            if (!Object.is(fetched.state.id, harness.workflowStateIdsByCategory.started)) fail();
-            if (fetched.state.category !== "started") fail();
+            compare(fetched.state.id, "same", harness.workflowStateIdsByCategory.started, "fetched.state.id");
+            compare(fetched.state.category, "===", "started", "fetched.state.category");
           },
           runPostCommit: () => harness.source.updateIssueStatus(statusCompleted),
           probePostCommit: () =>
@@ -1653,8 +1804,8 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             }),
           verifyPostCommitRemote: async () => {
             const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
-            if (!Object.is(fetched.state.id, harness.workflowStateIdsByCategory.completed)) fail();
-            if (fetched.state.category !== "completed") fail();
+            compare(fetched.state.id, "same", harness.workflowStateIdsByCategory.completed, "fetched.state.id");
+            compare(fetched.state.category, "===", "completed", "fetched.state.category");
           },
           runPartialError: () =>
             harness.source.updateIssueStatus({
@@ -1678,7 +1829,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               CLEAN_LABELS,
             ),
           );
-          if (renderedComment.format !== format) fail();
+          compare(renderedComment.format, "===", format, "renderedComment.format");
           const renderedLossComment = succeeded(
             harness.source.render(
               { effectClass: "work_source_comment", targetRef: createdIssueId, format },
@@ -1703,28 +1854,26 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               CLEAN_LABELS,
             ),
           );
-          if (renderedLossComment.format !== format) fail();
+          compare(renderedLossComment.format, "===", format, "renderedLossComment.format");
 
           await runWriteLifecycle(harness, {
             name: `createComment (${format})`,
             replayPolicy: "idempotent_or_conflict",
             runNormal: () => harness.source.createComment({ rendered: renderedComment }),
             assertSameReceipt: (a, b) => {
-              if (!Object.is(b.commentId, a.commentId)) fail();
+              compare(b.commentId, "same", a.commentId, "b.commentId");
             },
             verifyNormalRemote: async (receipt) => {
               const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
               const matching = fetched.comments.filter((comment) => comment.body.includes(normalMarkerKey));
-              if (!Object.is(matching.length, 1))
-                fail(`createComment (${format}) must leave exactly one remote comment`);
-              if (!Object.is(matching[0]?.id, receipt.commentId)) fail();
-              if (
-                !Object.is(
-                  matching[0]?.body,
-                  renderedComment.renderedFields.kind === "comment" ? renderedComment.renderedFields.body : "",
-                )
-              )
-                fail();
+              compare(matching.length, "same", 1, `createComment (${format}) must leave exactly one remote comment`);
+              compare(matching[0]?.id, "same", receipt.commentId, "matching[0]?.id");
+              compare(
+                matching[0]?.body,
+                "same",
+                renderedComment.renderedFields.kind === "comment" ? renderedComment.renderedFields.body : "",
+                "matching[0]?.body",
+              );
             },
             runPostCommit: () => harness.source.createComment({ rendered: renderedLossComment }),
             probePostCommit: () =>
@@ -1737,15 +1886,18 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             verifyPostCommitRemote: async () => {
               const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
               const matching = fetched.comments.filter((comment) => comment.body.includes(lossMarkerKey));
-              if (!Object.is(matching.length, 1))
-                fail(`post-commit createComment (${format}) must leave exactly one remote comment`);
-              if (
-                !Object.is(
-                  matching[0]?.body,
-                  renderedLossComment.renderedFields.kind === "comment" ? renderedLossComment.renderedFields.body : "",
-                )
-              )
-                fail();
+              compare(
+                matching.length,
+                "same",
+                1,
+                `post-commit createComment (${format}) must leave exactly one remote comment`,
+              );
+              compare(
+                matching[0]?.body,
+                "same",
+                renderedLossComment.renderedFields.kind === "comment" ? renderedLossComment.renderedFields.body : "",
+                "matching[0]?.body",
+              );
             },
             runPartialError: () => harness.source.createComment({ rendered: renderedPartialComment }),
           });
@@ -1773,25 +1925,29 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         });
 
         if (!caps.blockingRelations) {
-          if (
+          compare(
             failed(await harness.source.createBlockingRelation({ issueId: blocker.id, relatedIssueId: blocked.id }))
-              .kind !== "unsupported"
-          )
-            fail();
+              .kind,
+            "===",
+            "unsupported",
+            "blocking relation when unsupported",
+          );
           return;
         }
 
         if (!caps.clientSuppliedIds) {
-          if (
+          compare(
             failed(
               await harness.source.createBlockingRelation({
                 issueId: blocker.id,
                 relatedIssueId: blocked.id,
                 clientRelationId: CLIENT_RELATION_ID,
               }),
-            ).kind !== "unsupported"
-          )
-            fail();
+            ).kind,
+            "===",
+            "unsupported",
+            "client-supplied relation ID when unsupported",
+          );
         }
 
         const relInput = {
@@ -1815,11 +1971,11 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           replayPolicy: "idempotent_no_dispatch",
           runNormal: () => harness.source.createBlockingRelation(relInput),
           assertSameReceipt: (a, b) => {
-            if (!isDeepStrictEqual(b, a)) fail();
+            compare(b, "deep equal", a, "b");
           },
           verifyNormalRemote: async (receipt) => {
-            if (receipt.relationType !== "blocks") fail();
-            if (caps.clientSuppliedIds) if (receipt.relationId !== CLIENT_RELATION_ID) fail();
+            compare(receipt.relationType, "===", "blocks", "receipt.relationType");
+            if (caps.clientSuppliedIds) compare(receipt.relationId, "===", CLIENT_RELATION_ID, "receipt.relationId");
             const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: blocker.id }));
             const matching = fetched.relations.filter(
               (rel) =>
@@ -1828,8 +1984,8 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
                 rel.relatedIssueId === blocked.id &&
                 rel.type === "blocks",
             );
-            if (!Object.is(matching.length, 1)) fail("createBlockingRelation must leave exactly one remote edge");
-            if (!Object.is(matching[0]?.id, receipt.relationId)) fail();
+            compare(matching.length, "same", 1, "createBlockingRelation must leave exactly one remote edge");
+            compare(matching[0]?.id, "same", receipt.relationId, "matching[0]?.id");
           },
           runPostCommit: () => harness.source.createBlockingRelation(lossRelInput),
           probePostCommit: () =>
@@ -1847,9 +2003,13 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
                 rel.relatedIssueId === lossBlocked.id &&
                 rel.type === "blocks",
             );
-            if (!Object.is(matching.length, 1))
-              fail("post-commit createBlockingRelation must leave exactly one remote edge");
-            if (caps.clientSuppliedIds) if (matching[0]?.id !== CLIENT_RELATION_ID_LOSS) fail();
+            compare(
+              matching.length,
+              "same",
+              1,
+              "post-commit createBlockingRelation must leave exactly one remote edge",
+            );
+            if (caps.clientSuppliedIds) compare(matching[0]?.id, "===", CLIENT_RELATION_ID_LOSS, "matching[0]?.id");
           },
           runPartialError: () => harness.source.createBlockingRelation(partialRelInput),
         });
@@ -1878,19 +2038,21 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         });
 
         if (!caps.blockingRelations) {
-          if (
-            failed(await harness.source.createBlockingRelation({ issueId: first.id, relatedIssueId: second.id }))
-              .kind !== "unsupported"
-          )
-            fail();
+          compare(
+            failed(await harness.source.createBlockingRelation({ issueId: first.id, relatedIssueId: second.id })).kind,
+            "===",
+            "unsupported",
+            "blocking relation when unsupported",
+          );
           return;
         }
 
-        if (
-          failed(await harness.source.createBlockingRelation({ issueId: first.id, relatedIssueId: first.id })).kind !==
-          "invalid_input"
-        )
-          fail();
+        compare(
+          failed(await harness.source.createBlockingRelation({ issueId: first.id, relatedIssueId: first.id })).kind,
+          "===",
+          "invalid_input",
+          "self-blocking relation",
+        );
 
         const badUuid = failed(
           await harness.source.createBlockingRelation({
@@ -1899,7 +2061,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             clientRelationId: "UPPERCASE-NOT-VALID",
           }),
         );
-        if (!(badUuid.kind === "invalid_input" || (!caps.clientSuppliedIds && badUuid.kind === "unsupported"))) fail();
+        if (!(badUuid.kind === "invalid_input" || (!caps.clientSuppliedIds && badUuid.kind === "unsupported")))
+          mismatch(
+            "relation with invalid ID",
+            caps.clientSuppliedIds ? "invalid_input" : "invalid_input or unsupported",
+            badUuid.kind,
+          );
 
         succeeded(
           await harness.source.createBlockingRelation({
@@ -1909,18 +2076,20 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           }),
         );
 
-        if (
-          failed(await harness.source.createBlockingRelation({ issueId: second.id, relatedIssueId: first.id })).kind !==
-          "conflict"
-        )
-          fail();
+        compare(
+          failed(await harness.source.createBlockingRelation({ issueId: second.id, relatedIssueId: first.id })).kind,
+          "===",
+          "conflict",
+          "inverse blocking relation",
+        );
 
         await harness.seedRelation({ issueId: first.id, relatedIssueId: third.id, type: "related" });
-        if (
-          failed(await harness.source.createBlockingRelation({ issueId: first.id, relatedIssueId: third.id })).kind !==
-          "conflict"
-        )
-          fail();
+        compare(
+          failed(await harness.source.createBlockingRelation({ issueId: first.id, relatedIssueId: third.id })).kind,
+          "===",
+          "conflict",
+          "blocking relation conflicting with a related edge",
+        );
 
         const afterConflict = succeeded(await harness.source.getIssue({ kind: "id", id: first.id }));
         if (
@@ -1928,7 +2097,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             (rel) => rel.relatedIssueId === third.id && rel.type === "related" && rel.direction === "forward",
           )
         )
-          fail("conflicting related edge must remain untouched");
+          mismatch(
+            "conflicting related edge",
+            { relatedIssueId: third.id, type: "related", direction: "forward" },
+            afterConflict.relations,
+            "containing ",
+          );
       },
     ),
 
@@ -2069,7 +2243,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
 
         for (const row of probeRows) {
           if (!row.supported) {
-            if (failed(await harness.source.probe(row.existingQuery)).kind !== "unsupported") fail();
+            compare(
+              failed(await harness.source.probe(row.existingQuery)).kind,
+              "===",
+              "unsupported",
+              "failed(await harness.source.probe(row.existingQuery)).kind",
+            );
             continue;
           }
           for (const elapsed of ELAPSED_WINDOWS) {
@@ -2078,22 +2257,25 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               if (res.ok) {
                 assertAbsenceAuthority(harness, row.effectClasses, res.value, elapsed);
               } else {
-                if (!Object.is(res.error.kind, "not_found"))
-                  fail(`${row.kind} missing-target probe must return absent or not_found, got ${res.error.kind}`);
+                compare(
+                  res.error.kind,
+                  "same",
+                  "not_found",
+                  `${row.kind} missing-target probe must return absent or not_found, got ${res.error.kind}`,
+                );
               }
             }
           }
           for (const fault of PROBE_FAULTS) {
             harness.setFault(fault);
             const faulted = await harness.source.probe(row.existingQuery);
-            if (!Object.is(faulted.ok, false))
-              fail(`${row.kind} probe under ${fault} must return an error, never absent`);
+            compare(faulted.ok, "same", false, `${row.kind} probe under ${fault} must return an error, never absent`);
             harness.setFault(null);
           }
         }
 
         // Exact matches and field-level conflict detection across issue, issue_state, comment and relation probes.
-        if (
+        compare(
           succeeded(
             await harness.source.probe({
               kind: "issue",
@@ -2101,9 +2283,11 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               markerKey: "k10",
               expectedRendered: renderedIssue,
             }),
-          ).variant !== "present_matching"
-        )
-          fail();
+          ).variant,
+          "===",
+          "present_matching",
+          "issue probe with matching rendered fields",
+        );
 
         const issueDivergences = [
           ["title", { title: "Different expected title" }],
@@ -2137,9 +2321,9 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               expectedRendered: divergent,
             }),
           );
-          if (!Object.is(conflict.variant, "present_conflicting")) fail(`issue probe must detect ${field} conflict`);
+          compare(conflict.variant, "same", "present_conflicting", `issue probe must detect ${field} conflict`);
           if (conflict.variant === "present_conflicting" && conflict.conflict.kind === "fields") {
-            if (!conflict.conflict.fields.includes(field)) fail(`issue probe conflict must name ${field}`);
+            compare(conflict.conflict.fields, "includes", field, `issue probe conflict must name ${field}`);
           }
         }
 
@@ -2162,10 +2346,11 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             expectedRendered: unappliedUpdate,
           }),
         );
-        if (updateConflict.variant !== "present_conflicting") fail();
+        compare(updateConflict.variant, "===", "present_conflicting", "updateConflict.variant");
         if (updateConflict.variant === "present_conflicting" && updateConflict.conflict.kind === "fields") {
-          if (!updateConflict.conflict.fields.includes("priority")) fail();
-          if (caps.milestones) if (!updateConflict.conflict.fields.includes("milestoneId")) fail();
+          compare(updateConflict.conflict.fields, "includes", "priority", "updateConflict.conflict.fields");
+          if (caps.milestones)
+            compare(updateConflict.conflict.fields, "includes", "milestoneId", "updateConflict.conflict.fields");
         }
 
         const matchingUpdate = succeeded(
@@ -2181,16 +2366,18 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             CLEAN_LABELS,
           ),
         );
-        if (
+        compare(
           succeeded(
             await harness.source.probe({
               kind: "issue_state",
               issueId: receipt.issueId,
               expectedRendered: matchingUpdate,
             }),
-          ).variant !== "present_matching"
-        )
-          fail();
+          ).variant,
+          "===",
+          "present_matching",
+          "issue state probe with matching rendered update",
+        );
 
         // Rendered update_status on issue_state probe must compare stateId or reject incompatible queries, never report present_matching.
         const renderedCompletedStatus = succeeded(
@@ -2210,13 +2397,22 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           expectedRendered: renderedCompletedStatus,
         });
         if (statusRenderProbe.ok) {
-          if (!Object.is(statusRenderProbe.value.variant, "present_conflicting"))
-            fail("unstarted issue probed with rendered completed update_status must not report present_matching");
+          compare(
+            statusRenderProbe.value.variant,
+            "same",
+            "present_conflicting",
+            "unstarted issue probed with rendered completed update_status must not report present_matching",
+          );
           if (
             statusRenderProbe.value.variant === "present_conflicting" &&
             statusRenderProbe.value.conflict.kind === "fields"
           ) {
-            if (!statusRenderProbe.value.conflict.fields.includes("stateId")) fail();
+            compare(
+              statusRenderProbe.value.conflict.fields,
+              "includes",
+              "stateId",
+              "statusRenderProbe.value.conflict.fields",
+            );
           }
           const renderedMatchingStatus = succeeded(
             harness.source.render(
@@ -2229,18 +2425,20 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               CLEAN_LABELS,
             ),
           );
-          if (
+          compare(
             succeeded(
               await harness.source.probe({
                 kind: "issue_state",
                 issueId: receipt.issueId,
                 expectedRendered: renderedMatchingStatus,
               }),
-            ).variant !== "present_matching"
-          )
-            fail();
+            ).variant,
+            "===",
+            "present_matching",
+            "issue state probe with matching rendered status",
+          );
         } else {
-          if (statusRenderProbe.error.kind !== "invalid_input") fail();
+          compare(statusRenderProbe.error.kind, "===", "invalid_input", "statusRenderProbe.error.kind");
         }
 
         // Passing an incompatible rendered payload kind to issue, issue_state or comment probes must fail closed.
@@ -2278,22 +2476,28 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           { kind: "comment", issueId: receipt.issueId, markerKey: "c10", expectedRendered: wrongTargetComment },
         ];
         for (const badQuery of incompatibleProbes) {
-          if (!Object.is(failed(await harness.source.probe(badQuery)).kind, "invalid_input"))
-            fail(`${badQuery.kind} probe must reject incompatible or wrong-target expectedRendered`);
+          compare(
+            failed(await harness.source.probe(badQuery)).kind,
+            "same",
+            "invalid_input",
+            `${badQuery.kind} probe must reject incompatible or wrong-target expectedRendered`,
+          );
         }
 
-        if (
+        compare(
           succeeded(
             await harness.source.probe({
               kind: "issue_state",
               issueId: receipt.issueId,
               expectedStateId: harness.workflowStateIdsByCategory.completed,
             }),
-          ).variant !== "present_conflicting"
-        )
-          fail();
+          ).variant,
+          "===",
+          "present_conflicting",
+          "issue state probe with matching state ID",
+        );
 
-        if (
+        compare(
           succeeded(
             await harness.source.probe({
               kind: "comment",
@@ -2301,9 +2505,11 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               markerKey: "c10",
               expectedRendered: renderedComment,
             }),
-          ).variant !== "present_matching"
-        )
-          fail();
+          ).variant,
+          "===",
+          "present_matching",
+          "comment probe with matching rendered body",
+        );
         const divergentComment = succeeded(
           harness.source.render(
             { effectClass: "work_source_comment", targetRef: receipt.issueId },
@@ -2319,9 +2525,9 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             expectedRendered: divergentComment,
           }),
         );
-        if (commentConflict.variant !== "present_conflicting") fail();
+        compare(commentConflict.variant, "===", "present_conflicting", "commentConflict.variant");
         if (commentConflict.variant === "present_conflicting" && commentConflict.conflict.kind === "fields") {
-          if (!commentConflict.conflict.fields.includes("body")) fail();
+          compare(commentConflict.conflict.fields, "includes", "body", "commentConflict.conflict.fields");
         }
 
         if (caps.blockingRelations) {
@@ -2331,16 +2537,18 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               relatedIssueId: forwardTarget.id,
             }),
           );
-          if (
+          compare(
             succeeded(
               await harness.source.probe({
                 kind: "blocking_relation",
                 issueId: receipt.issueId,
                 relatedIssueId: forwardTarget.id,
               }),
-            ).variant !== "present_matching"
-          )
-            fail();
+            ).variant,
+            "===",
+            "present_matching",
+            "forward blocking relation probe",
+          );
 
           await harness.seedRelation({ issueId: peer.id, relatedIssueId: receipt.issueId, type: "blocks" });
           const reverseRelationProbe = succeeded(
@@ -2350,12 +2558,22 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
               relatedIssueId: peer.id,
             }),
           );
-          if (reverseRelationProbe.variant !== "present_conflicting") fail();
+          compare(reverseRelationProbe.variant, "===", "present_conflicting", "reverseRelationProbe.variant");
           if (reverseRelationProbe.variant === "present_conflicting") {
-            if (reverseRelationProbe.conflict.kind !== "relation") fail();
+            compare(reverseRelationProbe.conflict.kind, "===", "relation", "reverseRelationProbe.conflict.kind");
             if (reverseRelationProbe.conflict.kind === "relation") {
-              if (reverseRelationProbe.conflict.direction !== "inverse") fail();
-              if (reverseRelationProbe.conflict.relationType !== "blocks") fail();
+              compare(
+                reverseRelationProbe.conflict.direction,
+                "===",
+                "inverse",
+                "reverseRelationProbe.conflict.direction",
+              );
+              compare(
+                reverseRelationProbe.conflict.relationType,
+                "===",
+                "blocks",
+                "reverseRelationProbe.conflict.relationType",
+              );
             }
           }
         }
@@ -2369,12 +2587,13 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         const nowMs = 1_700_001_000_000;
 
         if (!harness.source.capabilities().webhooks) {
-          if (
-            failed(await harness.source.authenticateWebhook({ rawBody: encode("{}"), headers: {}, nowMs })).kind !==
-            "unsupported"
-          )
-            fail();
-          if (
+          compare(
+            failed(await harness.source.authenticateWebhook({ rawBody: encode("{}"), headers: {}, nowMs })).kind,
+            "===",
+            "unsupported",
+            'failed(await harness.source.authenticateWebhook({ rawBody: encode("{}"), headers: {}, nowMs })).kind',
+          );
+          compare(
             failed(
               await harness.source.resolveWebhookScope({
                 connectorInstanceId: harness.instanceId,
@@ -2384,15 +2603,21 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
                 webhookTimestampMs: nowMs,
                 payload: { entityType: "Issue", id: "iss-1", teamId: harness.inScopeTeamId },
               }),
-            ).kind !== "unsupported"
-          )
-            fail();
+            ).kind,
+            "===",
+            "unsupported",
+            "resolve webhook scope when webhooks are unsupported",
+          );
           return;
         }
 
         const webhooks = harness.webhooks;
-        if (!(webhooks !== undefined))
-          fail("connector advertising webhooks: true must supply harness.webhooks fixtures");
+        compare(
+          webhooks,
+          "!==",
+          undefined,
+          "connector advertising webhooks: true must supply harness.webhooks fixtures",
+        );
 
         const inScopeIssue = await harness.seedIssue({
           teamId: harness.inScopeTeamId,
@@ -2410,16 +2635,19 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           description: "Body",
         });
 
-        if (
+        compare(
           failed(await harness.source.authenticateWebhook(webhooks.buildMalformed({ nowMs, signature: "invalid" })))
-            .kind !== "invalid_signature"
-        )
-          fail();
-        if (
-          failed(await harness.source.authenticateWebhook(webhooks.buildMalformed({ nowMs, signature: "valid" })))
-            .kind !== "malformed_payload"
-        )
-          fail();
+            .kind,
+          "===",
+          "invalid_signature",
+          "malformed webhook with invalid signature",
+        );
+        compare(
+          failed(await harness.source.authenticateWebhook(webhooks.buildMalformed({ nowMs, signature: "valid" }))).kind,
+          "===",
+          "malformed_payload",
+          "malformed webhook with valid signature",
+        );
 
         // Table: every webhook entity x action (plus unsupported entities) goes through missing signature, wrong signature, changed bytes, stale timestamp and wrong org.
         const webhookActions = ["create", "update", "remove"] as const;
@@ -2451,62 +2679,55 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         ];
 
         for (const spec of entityNegativeSpecs) {
-          if (
-            !Object.is(
-              failed(
-                await harness.source.authenticateWebhook(webhooks.buildEvent(spec, { nowMs, signature: "missing" })),
-              ).kind,
-              "invalid_signature",
-            )
-          )
-            fail(`${spec.kind}:${spec.action}: missing signature must fail invalid_signature`);
-          if (
-            !Object.is(
-              failed(
-                await harness.source.authenticateWebhook(webhooks.buildEvent(spec, { nowMs, signature: "invalid" })),
-              ).kind,
-              "invalid_signature",
-            )
-          )
-            fail(`${spec.kind}:${spec.action}: wrong signature must fail invalid_signature`);
+          compare(
+            failed(await harness.source.authenticateWebhook(webhooks.buildEvent(spec, { nowMs, signature: "missing" })))
+              .kind,
+            "same",
+            "invalid_signature",
+            `${spec.kind}:${spec.action}: missing signature must fail invalid_signature`,
+          );
+          compare(
+            failed(await harness.source.authenticateWebhook(webhooks.buildEvent(spec, { nowMs, signature: "invalid" })))
+              .kind,
+            "same",
+            "invalid_signature",
+            `${spec.kind}:${spec.action}: wrong signature must fail invalid_signature`,
+          );
           const valid = webhooks.buildEvent(spec, { nowMs, signature: "valid" });
-          if (
-            !Object.is(
-              failed(
-                await harness.source.authenticateWebhook({
-                  ...valid,
-                  rawBody: appendSpaceByte(valid.rawBody),
-                }),
-              ).kind,
-              "invalid_signature",
-            )
-          )
-            fail(`${spec.kind}:${spec.action}: modified signed bytes must fail invalid_signature`);
-          if (
-            !Object.is(
-              failed(
-                await harness.source.authenticateWebhook(
-                  webhooks.buildEvent({ ...spec, timestampMs: nowMs - 61_000 }, { nowMs, signature: "valid" }),
+          compare(
+            failed(
+              await harness.source.authenticateWebhook({
+                ...valid,
+                rawBody: appendSpaceByte(valid.rawBody),
+              }),
+            ).kind,
+            "same",
+            "invalid_signature",
+            `${spec.kind}:${spec.action}: modified signed bytes must fail invalid_signature`,
+          );
+          compare(
+            failed(
+              await harness.source.authenticateWebhook(
+                webhooks.buildEvent({ ...spec, timestampMs: nowMs - 61_000 }, { nowMs, signature: "valid" }),
+              ),
+            ).kind,
+            "same",
+            "stale_timestamp",
+            `${spec.kind}:${spec.action}: stale timestamp must fail stale_timestamp`,
+          );
+          compare(
+            failed(
+              await harness.source.authenticateWebhook(
+                webhooks.buildEvent(
+                  { ...spec, organizationId: harness.otherOrganizationId },
+                  { nowMs, signature: "valid" },
                 ),
-              ).kind,
-              "stale_timestamp",
-            )
-          )
-            fail(`${spec.kind}:${spec.action}: stale timestamp must fail stale_timestamp`);
-          if (
-            !Object.is(
-              failed(
-                await harness.source.authenticateWebhook(
-                  webhooks.buildEvent(
-                    { ...spec, organizationId: harness.otherOrganizationId },
-                    { nowMs, signature: "valid" },
-                  ),
-                ),
-              ).kind,
-              "scope_violation",
-            )
-          )
-            fail(`${spec.kind}:${spec.action}: wrong organization must fail scope_violation`);
+              ),
+            ).kind,
+            "same",
+            "scope_violation",
+            `${spec.kind}:${spec.action}: wrong organization must fail scope_violation`,
+          );
         }
 
         const ignoredEntity = succeeded(
@@ -2517,7 +2738,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             ),
           ),
         );
-        if (ignoredEntity.kind !== "ignored") fail();
+        compare(ignoredEntity.kind, "===", "ignored", "ignoredEntity.kind");
 
         const authAndAssert = async (
           spec: Exclude<ConformanceWebhookEventSpec, { readonly kind: "unsupported_entity" }>,
@@ -2529,8 +2750,8 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             ...(deliveryId !== undefined ? { deliveryId } : {}),
           });
           const authed = succeeded(await harness.source.authenticateWebhook(input));
-          if (!Object.is(authed.kind, "authenticated")) fail(`expected authenticated for ${spec.kind}:${spec.action}`);
-          if (authed.kind !== "authenticated") fail("expected authenticated");
+          compare(authed.kind, "same", "authenticated", `expected authenticated for ${spec.kind}:${spec.action}`);
+          compare(authed.kind, "===", "authenticated", "expected authenticated");
           assertWebhookAuthenticatedMatches(authed.event, {
             instanceId: harness.instanceId,
             organizationId: spec.organizationId ?? harness.organizationId,
@@ -2579,7 +2800,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         for (const row of positiveTable) {
           const event = await authAndAssert(row.spec);
           const resolved = succeeded(await harness.source.resolveWebhookScope(event));
-          if (!Object.is(resolved.kind, "accepted")) fail(`${row.spec.kind}:${row.spec.action} must be accepted`);
+          compare(resolved.kind, "same", "accepted", `${row.spec.kind}:${row.spec.action} must be accepted`);
           if (resolved.kind === "accepted") {
             assertWebhookScopedMatches(resolved.scoped, event, row.teamIds, row.issueIds);
           }
@@ -2594,7 +2815,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           { kind: "comment", action: "update", id: "cmt-dedupe", issueId: inScopeIssue.id },
           "delivery-2-forged",
         );
-        if (!Object.is(firstEvent.sourceEventId, replayEvent.sourceEventId)) fail();
+        compare(firstEvent.sourceEventId, "same", replayEvent.sourceEventId, "firstEvent.sourceEventId");
 
         // Cross-scope and unresolvable removal checks across entities.
         const crossScopeSpecs: readonly Exclude<
@@ -2614,7 +2835,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         ];
         for (const spec of crossScopeSpecs) {
           const event = await authAndAssert(spec);
-          if (failed(await harness.source.resolveWebhookScope(event)).kind !== "scope_violation") fail();
+          compare(
+            failed(await harness.source.resolveWebhookScope(event)).kind,
+            "===",
+            "scope_violation",
+            "failed(await harness.source.resolveWebhookScope(event)).kind",
+          );
         }
 
         const unresolvableRemovals: readonly Exclude<
@@ -2634,8 +2860,8 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         for (const spec of unresolvableRemovals) {
           const event = await authAndAssert(spec);
           const resolved = succeeded(await harness.source.resolveWebhookScope(event));
-          if (resolved.kind !== "ignored") fail();
-          if (resolved.kind === "ignored") if (resolved.reason !== "unresolvable_removal") fail();
+          compare(resolved.kind, "===", "ignored", "resolved.kind");
+          if (resolved.kind === "ignored") compare(resolved.reason, "===", "unresolvable_removal", "resolved.reason");
         }
 
         const transientEvent = await authAndAssert({
@@ -2645,7 +2871,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           issueId: inScopeIssue.id,
         });
         harness.setFault("unavailable");
-        if (failed(await harness.source.resolveWebhookScope(transientEvent)).kind !== "unavailable") fail();
+        compare(
+          failed(await harness.source.resolveWebhookScope(transientEvent)).kind,
+          "===",
+          "unavailable",
+          "failed(await harness.source.resolveWebhookScope(transientEvent)).kind",
+        );
         harness.setFault(null);
       },
     ),
@@ -2657,7 +2888,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         const idFor = idsOf(harness);
         const caps = harness.source.capabilities();
         if (!caps.polling) {
-          if (failed(await harness.source.pollChanges({ watermarkMs: 0 })).kind !== "unsupported") fail();
+          compare(
+            failed(await harness.source.pollChanges({ watermarkMs: 0 })).kind,
+            "===",
+            "unsupported",
+            "failed(await harness.source.pollChanges({ watermarkMs: 0 })).kind",
+          );
           return;
         }
 
@@ -2796,38 +3032,56 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             if (batch.changes.some((change) => change.kind === "comment")) commentPages += 1;
 
             for (const change of batch.changes) {
-              if (!Object.is(seenEventIds.has(change.sourceEventId), false))
-                fail(`duplicate sourceEventId within one window drain: ${change.sourceEventId}`);
+              compare(
+                seenEventIds.has(change.sourceEventId),
+                "same",
+                false,
+                `duplicate sourceEventId within one window drain: ${change.sourceEventId}`,
+              );
               seenEventIds.add(change.sourceEventId);
               if (change.kind === "issue") {
-                if (Object.is(change.issue.id, foreignIssue.id)) fail();
+                compare(change.issue.id, "not same", foreignIssue.id, "change.issue.id");
                 const expected = expectedIssues.get(change.issue.id);
-                if (!(expected !== undefined)) fail(`unexpected polled issue ${change.issue.id}`);
-                if (!Object.is(change.observedAtMs, expected.updatedAtMs)) fail();
-                if (!Object.is(change.sourceEventId, `poll:issue:${expected.id}:${expected.updatedAtMs}`)) fail();
+                compare(expected, "!==", undefined, `unexpected polled issue ${change.issue.id}`);
+                compare(change.observedAtMs, "same", expected.updatedAtMs, "change.observedAtMs");
+                compare(
+                  change.sourceEventId,
+                  "same",
+                  `poll:issue:${expected.id}:${expected.updatedAtMs}`,
+                  "change.sourceEventId",
+                );
                 assertIssueMatchesSeed(change.issue, expected, caps, harness.instanceId);
                 issueCounts.set(change.issue.id, (issueCounts.get(change.issue.id) ?? 0) + 1);
                 issueEventIdById.set(change.issue.id, change.sourceEventId);
               } else {
-                if (Object.is(change.comment.id, foreignComment.id)) fail();
+                compare(change.comment.id, "not same", foreignComment.id, "change.comment.id");
                 const expected = expectedComments.get(change.comment.id);
-                if (!(expected !== undefined)) fail(`unexpected polled comment ${change.comment.id}`);
-                if (!Object.is(change.issueId, expected.issueId)) fail();
-                if (!Object.is(change.teamId, expected.teamId)) fail();
-                if (!Object.is(change.observedAtMs, expected.updatedAtMs)) fail();
-                if (!Object.is(change.sourceEventId, `poll:comment:${expected.id}:${expected.updatedAtMs}`)) fail();
+                compare(expected, "!==", undefined, `unexpected polled comment ${change.comment.id}`);
+                compare(change.issueId, "same", expected.issueId, "change.issueId");
+                compare(change.teamId, "same", expected.teamId, "change.teamId");
+                compare(change.observedAtMs, "same", expected.updatedAtMs, "change.observedAtMs");
+                compare(
+                  change.sourceEventId,
+                  "same",
+                  `poll:comment:${expected.id}:${expected.updatedAtMs}`,
+                  "change.sourceEventId",
+                );
                 assertCommentMatchesSeed(change.comment, expected, harness.instanceId);
                 commentCounts.set(change.comment.id, (commentCounts.get(change.comment.id) ?? 0) + 1);
                 commentEventIdById.set(change.comment.id, change.sourceEventId);
               }
             }
             if (!batch.windowCompleted) {
-              if (!Object.is(batch.nextCursor.watermarkMs, startCursor.watermarkMs))
-                fail("watermarkMs must not advance mid-window");
-              if (!(batch.nextCursor.inProgress !== undefined)) fail();
+              compare(
+                batch.nextCursor.watermarkMs,
+                "same",
+                startCursor.watermarkMs,
+                "watermarkMs must not advance mid-window",
+              );
+              compare(batch.nextCursor.inProgress, "!==", undefined, "batch.nextCursor.inProgress");
             } else {
-              if (batch.nextCursor.inProgress !== undefined) fail();
-              if (!(batch.nextCursor.watermarkMs >= startCursor.watermarkMs)) fail();
+              compare(batch.nextCursor.inProgress, "===", undefined, "batch.nextCursor.inProgress");
+              compare(batch.nextCursor.watermarkMs, ">=", startCursor.watermarkMs, "batch.nextCursor.watermarkMs");
             }
             cursor = batch.nextCursor;
             completed = batch.windowCompleted;
@@ -2846,17 +3100,17 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         };
 
         const firstDrain = await drainWindow({ watermarkMs: baseMs - 1_000 });
-        if (firstDrain.completed !== true) fail();
-        if (!(firstDrain.issuePages >= 2)) fail("55 issues must span multiple bounded pages");
-        if (!(firstDrain.commentPages >= 2)) fail("55 comments must span multiple bounded pages");
-        if (!(firstDrain.cursor.watermarkMs >= maxSeededUpdatedAtMs)) fail();
-        if (!Object.is(firstDrain.issueCounts.size, expectedIssues.size)) fail();
+        compare(firstDrain.completed, "===", true, "firstDrain.completed");
+        compare(firstDrain.issuePages, ">=", 2, "55 issues must span multiple bounded pages");
+        compare(firstDrain.commentPages, ">=", 2, "55 comments must span multiple bounded pages");
+        compare(firstDrain.cursor.watermarkMs, ">=", maxSeededUpdatedAtMs, "firstDrain.cursor.watermarkMs");
+        compare(firstDrain.issueCounts.size, "same", expectedIssues.size, "firstDrain.issueCounts.size");
         for (const id of expectedIssues.keys()) {
-          if (!Object.is(firstDrain.issueCounts.get(id), 1)) fail(`issue ${id} must be emitted exactly once`);
+          compare(firstDrain.issueCounts.get(id), "same", 1, `issue ${id} must be emitted exactly once`);
         }
-        if (!Object.is(firstDrain.commentCounts.size, expectedComments.size)) fail();
+        compare(firstDrain.commentCounts.size, "same", expectedComments.size, "firstDrain.commentCounts.size");
         for (const id of expectedComments.keys()) {
-          if (!Object.is(firstDrain.commentCounts.get(id), 1)) fail(`comment ${id} must be emitted exactly once`);
+          compare(firstDrain.commentCounts.get(id), "same", 1, `comment ${id} must be emitted exactly once`);
         }
 
         // Seed delayed changes across the five-second overlap before the watermark so shrinking the overlap loses them.
@@ -2916,7 +3170,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
 
         // Overlapping next window must include every recent and delayed issue and comment across the five-second overlap with identical sourceEventIds for prior items.
         const overlapDrain = await drainWindow(firstDrain.cursor);
-        if (overlapDrain.completed !== true) fail();
+        compare(overlapDrain.completed, "===", true, "overlapDrain.completed");
         const recentThresholdMs = firstDrain.cursor.watermarkMs - 5_000;
         const expectedOverlapIssueIds = [...expectedIssues.values()]
           .filter((item) => item.updatedAtMs >= recentThresholdMs)
@@ -2924,42 +3178,58 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         const expectedOverlapCommentIds = [...expectedComments.values()]
           .filter((item) => item.updatedAtMs >= recentThresholdMs)
           .map((item) => item.id);
-        if (!(expectedOverlapIssueIds.length >= 8))
-          fail("five-second overlap window must contain recent and delayed issues");
-        if (!(expectedOverlapCommentIds.length >= 8))
-          fail("five-second overlap window must contain recent and delayed comments");
+        compare(
+          expectedOverlapIssueIds.length,
+          ">=",
+          8,
+          "five-second overlap window must contain recent and delayed issues",
+        );
+        compare(
+          expectedOverlapCommentIds.length,
+          ">=",
+          8,
+          "five-second overlap window must contain recent and delayed comments",
+        );
 
         for (const id of expectedOverlapIssueIds) {
-          if (!Object.is(overlapDrain.issueCounts.get(id), 1)) fail(`overlapping window dropped issue ${id}`);
+          compare(overlapDrain.issueCounts.get(id), "same", 1, `overlapping window dropped issue ${id}`);
           const priorEventId = firstDrain.issueEventIdById.get(id);
           if (priorEventId !== undefined) {
-            if (!Object.is(overlapDrain.issueEventIdById.get(id), priorEventId))
-              fail(`overlapping replay changed event ID for issue ${id}`);
+            compare(
+              overlapDrain.issueEventIdById.get(id),
+              "same",
+              priorEventId,
+              `overlapping replay changed event ID for issue ${id}`,
+            );
           }
         }
         for (const id of expectedOverlapCommentIds) {
-          if (!Object.is(overlapDrain.commentCounts.get(id), 1)) fail(`overlapping window dropped comment ${id}`);
+          compare(overlapDrain.commentCounts.get(id), "same", 1, `overlapping window dropped comment ${id}`);
           const priorEventId = firstDrain.commentEventIdById.get(id);
           if (priorEventId !== undefined) {
-            if (!Object.is(overlapDrain.commentEventIdById.get(id), priorEventId))
-              fail(`overlapping replay changed event ID for comment ${id}`);
+            compare(
+              overlapDrain.commentEventIdById.get(id),
+              "same",
+              priorEventId,
+              `overlapping replay changed event ID for comment ${id}`,
+            );
           }
         }
         for (const [id, eventId] of overlapDrain.issueEventIdById) {
           const priorEventId = firstDrain.issueEventIdById.get(id);
-          if (priorEventId !== undefined) if (eventId !== priorEventId) fail();
-          if (!Object.is(overlapDrain.issueCounts.get(id), 1)) fail();
+          if (priorEventId !== undefined) compare(eventId, "===", priorEventId, "eventId");
+          compare(overlapDrain.issueCounts.get(id), "same", 1, "overlapDrain.issueCounts.get(id)");
         }
         for (const [id, eventId] of overlapDrain.commentEventIdById) {
           const priorEventId = firstDrain.commentEventIdById.get(id);
-          if (priorEventId !== undefined) if (eventId !== priorEventId) fail();
-          if (!Object.is(overlapDrain.commentCounts.get(id), 1)) fail();
+          if (priorEventId !== undefined) compare(eventId, "===", priorEventId, "eventId");
+          compare(overlapDrain.commentCounts.get(id), "same", 1, "overlapDrain.commentCounts.get(id)");
         }
 
         // Updating an issue must emit a new sourceEventId distinct from its prior revision and unattributed authorship.
         const mutatedIssueId = seededIssueIds.find((id) => issueTeamById.get(id) === harness.inScopeTeamId) ?? "";
         const priorExpectation = expectedIssues.get(mutatedIssueId);
-        if (!(priorExpectation !== undefined)) fail();
+        compare(priorExpectation, "!==", undefined, "priorExpectation");
         const updateReceipt = succeeded(
           await harness.source.updateIssueStatus({
             issueId: mutatedIssueId,
@@ -2973,11 +3243,15 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           authorship: { verdict: "unattributed" },
         });
         const afterUpdateDrain = await drainWindow(overlapDrain.cursor);
-        if (afterUpdateDrain.completed !== true) fail();
+        compare(afterUpdateDrain.completed, "===", true, "afterUpdateDrain.completed");
         const updatedEventId = afterUpdateDrain.issueEventIdById.get(mutatedIssueId);
-        if (!(updatedEventId !== undefined)) fail("updated issue must appear in subsequent poll");
-        if (Object.is(updatedEventId, firstDrain.issueEventIdById.get(mutatedIssueId)))
-          fail("new revision must emit a distinct sourceEventId");
+        compare(updatedEventId, "!==", undefined, "updated issue must appear in subsequent poll");
+        compare(
+          updatedEventId,
+          "not same",
+          firstDrain.issueEventIdById.get(mutatedIssueId),
+          "new revision must emit a distinct sourceEventId",
+        );
       },
     ),
 
@@ -3011,7 +3285,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
                 { nowMs, signature: "invalid" },
               ),
             );
-            if (failed(badSigRes).kind !== "invalid_signature") fail();
+            compare(failed(badSigRes).kind, "===", "invalid_signature", "failed(badSigRes).kind");
             seen.push(badSigRes);
             seen.push(
               await harness.source.authenticateWebhook(
@@ -3062,25 +3336,25 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
             const relTarget = relationTargets[idx] ?? relationTargets[0];
             harness.setFault(faultMode);
             const createRes = await harness.source.createIssue({ rendered: renderedCreate });
-            failed(createRes);
+            failed(createRes, `createIssue with ${faultMode}`);
             seen.push(createRes);
             const updateRes = await harness.source.updateIssue({ rendered: renderedUpdate });
-            failed(updateRes);
+            failed(updateRes, `updateIssue with ${faultMode}`);
             seen.push(updateRes);
             const statusRes = await harness.source.updateIssueStatus({
               issueId: seededTarget.id,
               stateId: harness.workflowStateIdsByCategory.started,
             });
-            failed(statusRes);
+            failed(statusRes, `updateIssueStatus with ${faultMode}`);
             seen.push(statusRes);
             const commentRes = await harness.source.createComment({ rendered: renderedComment });
-            failed(commentRes);
+            failed(commentRes, `createComment with ${faultMode}`);
             seen.push(commentRes);
             const relRes = await harness.source.createBlockingRelation({
               issueId: seededTarget.id,
               relatedIssueId: relTarget.id,
             });
-            failed(relRes);
+            failed(relRes, `createBlockingRelation with ${faultMode}`);
             seen.push(relRes);
           }
           harness.setFault("unauthenticated");
