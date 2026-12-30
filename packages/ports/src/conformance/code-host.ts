@@ -2179,7 +2179,8 @@ export function codeHostSharedCases(open: OpenCodeHost, reportGaps: (names: read
         }),
       );
       const request = { repo, prNumber: pr.prNumber };
-      errValue(await host.readQueue({ ...request, prNumber: 99999 }));
+      const missing = { repo, prNumber: 99999 };
+      errValue(await host.readQueue(missing));
       const target = okValue(await host.readQueue(request));
       compare(target.enabled, "same", !gaps?.mergeQueue, "queue enabled");
       compare(target.pr.prNumber, "same", pr.prNumber, "queue pull request");
@@ -2209,12 +2210,14 @@ export function codeHostSharedCases(open: OpenCodeHost, reportGaps: (names: read
           { name: "build", kind: "check_run", status: "completed", conclusion: "success" },
         ]);
         errValue(await host.enqueuePr({ ...enqueue, mergePolicy: "forbidden" }));
+        errValue(await host.enqueuePr({ ...enqueue, expectedHeadSha: baseSha }));
         const entry = okValue(await host.enqueuePr(enqueue));
         compare(entry.headSha, "same", nextSha, "queued head");
         const queued = okValue(await host.readQueue(request)).current;
         compare(queued.status, "===", "waiting", "queue status after entry");
         compare(queued.entry.id, "same", entry.id, "queue entry");
         errValue(await host.dequeuePr({ ...request, entryId: "" }));
+        errValue(await host.dequeuePr({ ...missing, entryId: entry.id }));
         okValue(await host.dequeuePr({ ...request, entryId: entry.id }));
         compare(
           okValue(await host.readQueue(request)).current.status,
