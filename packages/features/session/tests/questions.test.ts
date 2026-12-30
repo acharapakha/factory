@@ -337,12 +337,17 @@ describe("questions", () => {
     let now = 0;
     const clock = spyOn(performance, "now").mockImplementation(() => now);
     cleanups.defer(() => clock.mockRestore());
-    return runningCommand("check", {
+    let scannedAt = 0n;
+    const f = await runningCommand("check", {
       async scan(bytes) {
-        if (Buffer.from(bytes).toString() === "check") now += duration;
+        if (Buffer.from(bytes).toString() === "check") {
+          now += duration;
+          scannedAt ||= process.hrtime.bigint();
+        }
         return { ok: true, value: [] };
       },
     });
+    return { ...f, sinceScan: () => Number(process.hrtime.bigint() - scannedAt) / 1_000_000 };
   }
 
   // Why: A synchronous scan can finish after the deadline before the timeout callback gets to run.
@@ -357,13 +362,11 @@ describe("questions", () => {
 
   // Why: Repeated expensive scans share the command's event loop and can delay its answer.
   it("waits ten times the scan duration before observing new output", async () => {
-    const scheduled = spyOn(globalThis, "setTimeout");
-    cleanups.defer(() => scheduled.mockRestore());
     const f = await timedScan(200);
     await f.next();
-    expect(scheduled).toHaveBeenCalledWith(expect.any(Function), 2000);
     f.stdout.write("progress\n");
     expect((await f.next()).view).toMatchObject({ lines: ["progress"] });
+    expect(f.sinceScan()).toBeGreaterThanOrEqual(2000);
     f.stdout.end();
     await f.answer;
     f.finish();

@@ -68,8 +68,8 @@ function client(url: string, token: string) {
     if (!(inner !== undefined)) expect.unreachable(text);
     return inner;
   }
-  async function refused(name: string, args: object, reason: RegExp) {
-    const { text, isError } = await call(name, args);
+  async function refused(name: string, args: object, reason: RegExp, signal?: AbortSignal) {
+    const { text, isError } = await call(name, args, signal);
     expect(isError, text).toBe(true);
     expect(text).toMatch(reason);
   }
@@ -333,7 +333,7 @@ describe("workspace tools", () => {
   // Why: ending the container is the engine's only way to end a command. It would end the agent's whole run.
   it("a time limit ends the command and all it started, and the container goes on", async () => {
     const { call, output, processes, alive } = await engine().start("r");
-    const { text, isError } = await call("run", { command: escapee, timeout_seconds: 2 });
+    const { text, isError } = await call("run", { command: escapee, timeout_seconds: 2 }, AbortSignal.timeout(30_000));
     if (isError !== true) expect.unreachable();
     expect(text).toMatch(/^Error: the command was stopped at the time limit of 2 seconds[\s\S]*\nstarted\n/);
     expect(await processes()).toBe("");
@@ -401,7 +401,7 @@ describe("workspace tools", () => {
     const cut = await call("run", { command: "seq 1 100000" });
     expect(cut.text).toMatch(/^Exit code 0\. CUT: [\s\S]*\n1\n2\n[\s\S]*bytes are cut here[\s\S]*\n99999\n100000\n/);
     if (!(cut.text.length < 41_000)) expect.unreachable();
-    await refused("run", { command: "yes" }, /too much output/);
+    await refused("run", { command: "yes" }, /too much output/, AbortSignal.timeout(60_000));
     if (!(await alive())) expect.unreachable();
 
     await output("run", {

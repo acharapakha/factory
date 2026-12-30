@@ -1851,7 +1851,10 @@ exit 1
         while (!existsSync(file)) await pause(10);
         await projectCommand(["control", file], { ...env, FACTORY_SECRETS_ROOT: env.OPERATOR_ROOT });
         // The launcher still starts or ends the programs. The answer doesn't wait for that.
-        const receipt = await pending;
+        const now = Date.now;
+        const committed = now();
+        Date.now = () => committed;
+        const receipt = await pending.finally(() => { Date.now = now; });
         rmSync(file);
         assert.deepEqual(await send(), receipt);
         assert.equal((await call("GetAdmission")).projectId, projectId);

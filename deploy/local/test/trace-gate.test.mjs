@@ -341,7 +341,7 @@ describe("trace-gate", () => {
   });
 
   it("closes oversized gRPC uploads after the refusal without waiting for END_STREAM", async (t) => {
-    const { gate } = await createHarness(t, { maxRequestBytes: 16 });
+    const { gate } = await createHarness(t, { maxRequestBytes: 16, streamTimeout: 60_000 });
     const stream = openExport(grpcClient(t, gate));
     const closed = once(stream, "close", { signal: AbortSignal.timeout(30_000) });
     stream.write(grpcFrame(Buffer.alloc(17)));
@@ -374,7 +374,7 @@ describe("trace-gate", () => {
   });
 
   it("expires incomplete HTTP headers before the body deadline", async (t) => {
-    const { gate } = await createHarness(t, { headersTimeout: 40 });
+    const { gate } = await createHarness(t, { headersTimeout: 40, requestTimeout: 60_000 });
     assert.match(await partialHttp(gate.httpPort, partialHeaders), /^HTTP\/1.1 408 /);
   });
 

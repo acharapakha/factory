@@ -128,6 +128,7 @@ describe("limits", () => {
     const read = mock(options().handlers.evidence_read);
     const url = await listen({
       ...options(),
+      timeouts: { scan: 60_000 },
       handlers: { evidence_read: read },
       scanner: {
         async scan(_bytes, signal) {
