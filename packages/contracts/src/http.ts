@@ -27,7 +27,7 @@ export interface ClientOptions {
 }
 
 function readReports(header: string | null): AgentReport[] {
-  if (!header || header.length > 4096) return [];
+  if (!header || header.length > 65_536) return [];
   try {
     const rows: unknown = JSON.parse(header);
     if (!Array.isArray(rows)) return [];

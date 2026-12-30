@@ -8,15 +8,17 @@ const isId = (given: unknown): given is string | undefined =>
   given === undefined || (typeof given === "string" && REQUEST_ID.test(given));
 const text = (given: unknown) => (typeof given === "string" ? given : undefined);
 const string = { type: "string" } as const;
+const ADD = " <owner>/<repository> --team <team> [--provider <id>]... [--name <name>]";
 const CHANGE = "[--team <team>]... [--model <model>] [--effort <effort>] [--work-type <type>]";
 
 /** What is done with whole projects. Each further action is a case here, once the server offers it. */
 export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
   return {
     name: "project",
-    summary: `List or control projects with project list, project stop <name>, project start <name>, project change <name> ${CHANGE} or project add <owner>/<repository> --team <team> [--name <name>]. For project add, use "Tracker: Team" to search one tracker. Add --request-id <id> only to repeat a request to add a project whose outcome was pending or unknown.`,
+    summary: `List or control projects with project list, project stop <name>, project start <name>, project change <name> ${CHANGE} or project add${ADD}. Use "Tracker: Team" to search one tracker, or "The folder of tickets: Notes" to use the Notes folder. Add --request-id <id> only to repeat a request to add a project whose outcome was pending or unknown.`,
     options: {
       team: { type: "string", multiple: true },
+      provider: { type: "string", multiple: true },
       name: string,
       "request-id": string,
       model: string,
@@ -58,14 +60,21 @@ export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
         linearTeam &&
         teams.length === 1 &&
         isId(requestId) &&
-        only("team", "name", "request-id")
+        only("team", "provider", "name", "request-id")
       ) {
         const name = text(options.name);
-        return commands.addProject({ repository: target, linearTeam, ...(name !== undefined && { name }), requestId });
+        const providers = Array.isArray(options.provider) ? options.provider.map(String) : undefined;
+        return commands.addProject({
+          repository: target,
+          linearTeam,
+          ...(providers && { providers }),
+          ...(name !== undefined && { name }),
+          requestId,
+        });
       }
       return {
         status: "usage",
-        message: `use ${PROGRAM} project list, project stop|start <name>, project change <name> ${CHANGE}, or project add <owner>/<repository> --team <team> [--name <name>] [--request-id <id>]`,
+        message: `use ${PROGRAM} project list, project stop|start <name>, project change <name> ${CHANGE}, or project add${ADD} [--request-id <id>]`,
       };
     },
   };

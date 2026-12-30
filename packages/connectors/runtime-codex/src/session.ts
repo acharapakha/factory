@@ -20,10 +20,12 @@ import type {
   RuntimeValues,
   SessionHandle,
   SessionProfile,
+  UsageReport,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { type Cause, type Frame, RESOURCE_READERS, readFrames } from "./frames.ts";
 import { confirmProgram, type Program } from "./program.ts";
 import { createRunFolder, programArguments, sessionEnvironment } from "./settings.ts";
+import { added, codexCheckpoint } from "./usage.ts";
 
 export const isThreadId = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
 
@@ -75,12 +77,13 @@ function refusedStart(complaint: string): Ended {
   return failure("transient", "output_ended_early");
 }
 
-/** The program counts the whole thread. Only what this turn added is its own. */
-const added = (total: Usage, before: Usage): Usage =>
-  Object.fromEntries(Object.entries(total).map(([name, count]) => [name, count - (before[name as keyof Usage] ?? 0)]));
-
 /** The turn's events. Returns how the turn ended by its output alone. */
-async function* readTurn(plan: SessionPlan, reading: Reading, program: Program): AsyncGenerator<Event, Ended> {
+async function* readTurn(
+  plan: SessionPlan,
+  reading: Reading,
+  program: Program,
+  report?: UsageReport,
+): AsyncGenerator<Event, Ended> {
   const { thread } = plan;
   const open = new Map<string, string>();
   const seen = new Set<string>();
@@ -94,7 +97,17 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
   let result: Result | undefined;
   for await (const line of readLines(reading.running.output)) {
     for (const frame of readFrames(line)) {
-      if (reading.state === "stopping") continue;
+      if (reading.state === "stopping") {
+        if (begun && !result && (frame.kind === "completed" || frame.kind === "failed")) {
+          result = frame;
+          const usage = added(frame.usage, thread.used);
+          if (Object.values(usage).every((n) => n >= 0) && Object.values(usage).some(Boolean)) {
+            thread.used = { ...thread.used, ...frame.usage };
+            await report?.(usage);
+          }
+        }
+        continue;
+      }
       if (frame.kind === "session") {
         reading.started();
         if (thread.id !== undefined && thread.id !== frame.id) {
@@ -141,9 +154,13 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
           result = frame;
           reading.finished();
           const usage = added(frame.usage, thread.used);
-          thread.used = { ...thread.used, ...frame.usage };
-          if (frame.kind === "completed" || Object.values(usage).some(Boolean))
+          if (
+            Object.values(usage).every((n) => n >= 0) &&
+            (frame.kind === "completed" || Object.values(usage).some(Boolean))
+          ) {
+            thread.used = { ...thread.used, ...frame.usage };
             yield { type: "usage", ...usage, quality: "exact" };
+          }
           break;
         }
       }
@@ -166,6 +183,7 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
 /** A handle for one turn. Nothing is started, written or sent before `turn` is read. */
 export function openSession<V extends RuntimeValues>(plan: SessionPlan, start?: typeof launch): SessionHandle<V> {
   const { profile, tools, urls, rules, runDir } = plan;
+  let report: UsageReport | undefined;
   const handle = openTurn<Program, Event>({
     ...(start && { launch: start }),
     format: (parts) => parts.join("\n\n"),
@@ -191,8 +209,15 @@ export function openSession<V extends RuntimeValues>(plan: SessionPlan, start?: 
         },
       };
     },
-    read: (reading, program) => readTurn(plan, reading, program),
+    read: (reading, program) => readTurn(plan, reading, program, report),
   });
   // Only `rate_limit_observed` carries a value of V, and this connector never yields it.
-  return { ...handle, turn: (input) => handle.turn(input) as AsyncGenerator<RuntimeEvent<V>> };
+  return {
+    ...handle,
+    async measureUsage(observe) {
+      report = observe;
+      return codexCheckpoint(runDir, plan.thread);
+    },
+    turn: (input) => handle.turn(input) as AsyncGenerator<RuntimeEvent<V>>,
+  };
 }

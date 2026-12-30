@@ -28,6 +28,7 @@ import { type AdditionEffects, draftDigest, FactoryChanged } from "./additions.t
 import { type ChangeEffects, setupProblem } from "./changes.ts";
 import { folderProblem, type LocalProject, type Programs } from "./factory.ts";
 import { compatible, inventory, type launch, severalPassthrough, withPlaces } from "./launch.ts";
+import { readModels } from "./models.ts";
 import { type Draft, ProjectConflict, projectFileProblem } from "./projects.ts";
 import type { Program, Projects } from "./supervisor.ts";
 
@@ -483,6 +484,11 @@ export function additionEffects({
       } catch {
         return { problem: checking("project_files_invalid") };
       }
+      if (request.providers) {
+        const available = new Set(Object.values(readModels(home).latest ?? {}).map(({ provider }) => provider));
+        if (request.providers.some((provider) => !available.has(provider)))
+          return { problem: checking("provider_unavailable") };
+      }
       rmSync(paths.found, { force: true });
       return (await step(projectId, jobs.find(first, paths.request, projectId))) ?? answered(paths.found);
     },
@@ -494,7 +500,7 @@ export function additionEffects({
 
     async setup(work) {
       const project = await projectOf(work, false);
-      return step(work.projectId, jobs.setup({ ...project, file: work.draft }));
+      return step(work.projectId, jobs.setup({ ...project, file: work.draft }, true));
     },
 
     abandon: ({ projectId }) => step(projectId, jobs.abandon(projectId)),

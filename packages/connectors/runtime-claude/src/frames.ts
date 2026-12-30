@@ -17,7 +17,10 @@ import {
 export type RateLimitStatus = "allowed" | "allowed_warning" | "rejected";
 export type FieldReading<T> = { readonly kind: "present"; readonly value: T } | { readonly kind: "absent" | "invalid" };
 
+export const missingConversation = /No conversation found with session ID|Session not found/i;
+
 export type Frame =
+  | { readonly kind: "session_unknown" }
   | {
       readonly kind: "init";
       readonly sessionId: string;
@@ -30,6 +33,7 @@ export type Frame =
       readonly extras: number;
     }
   | { readonly kind: "working" }
+  | { readonly kind: "counts"; readonly id: string; readonly usage?: Required<Usage> }
   | { readonly kind: "text"; readonly text: string }
   /** The program tells a provider's error where an answer would stand. `alone`: the line holds nothing else. */
   | { readonly kind: "provider_error"; readonly alone: boolean }
@@ -118,7 +122,10 @@ function assistant(fields: Fields): Frame[] {
     }
   });
   // The program writes a provider's error as if the model had said it. The result frame carries it as a code.
-  if (typeof fields.error !== "string") return frames;
+  if (typeof fields.error !== "string") {
+    const measured = assistantCounts(fields);
+    return measured ? [measured, ...frames] : frames;
+  }
   const alone = blocks(fields).every((block) => block.type === "text");
   return [{ kind: "provider_error", alone }, ...frames.filter((frame) => frame.kind !== "text")];
 }
@@ -147,13 +154,54 @@ function user(fields: Fields): Frame[] {
   });
 }
 
-function result(fields: Fields): Frame {
-  const usage = fields.usage;
-  if (!isFields(usage) || typeof fields.is_error !== "boolean") throw unknown();
+function counts(usage: Fields): Usage {
   const fresh = count(usage, "input_tokens");
   const written = count(usage, "cache_creation_input_tokens");
   const cached = count(usage, "cache_read_input_tokens");
   const output = count(usage, "output_tokens");
+  return {
+    // With a part missing the sum would look whole and be too small.
+    ...(fresh === undefined || written === undefined || cached === undefined
+      ? {}
+      : { inputTokens: fresh + written + cached }),
+    ...(output === undefined ? {} : { outputTokens: output }),
+    ...(cached === undefined ? {} : { cachedTokens: cached }),
+    ...(written === undefined ? {} : { cacheWriteTokens: written }),
+  };
+}
+
+export function assistantCounts(fields: Fields): Extract<Frame, { kind: "counts" }> | undefined {
+  const { message } = fields;
+  if (
+    !isFields(message) ||
+    message.usage === undefined ||
+    message.model === "<synthetic>" ||
+    typeof fields.error === "string"
+  )
+    return;
+  const id = typeof message.id === "string" ? message.id : "";
+  const incomplete = { kind: "counts", id } as const;
+  if (!id || !isFields(message.usage)) return incomplete;
+  try {
+    const { inputTokens, cachedTokens, outputTokens, cacheWriteTokens } = counts(message.usage);
+    if (
+      inputTokens === undefined ||
+      cachedTokens === undefined ||
+      outputTokens === undefined ||
+      cacheWriteTokens === undefined ||
+      !(inputTokens || outputTokens)
+    )
+      return incomplete;
+    return { kind: "counts", id, usage: { inputTokens, cachedTokens, outputTokens, cacheWriteTokens } };
+  } catch {
+    // A malformed usage snapshot does not discard the assistant message.
+    return incomplete;
+  }
+}
+
+function result(fields: Fields): Frame {
+  const usage = fields.usage;
+  if (!isFields(usage) || typeof fields.is_error !== "boolean") throw unknown();
   return {
     kind: "result",
     sessionId: text(fields, "session_id"),
@@ -164,15 +212,7 @@ function result(fields: Fields): Frame {
     status: count(fields, "api_error_status"),
     rateLimited: fields.api_error_type === "rate_limit_error",
     loggedOut: fields.api_error === "no_credential",
-    usage: {
-      // With a part missing the sum would look whole and be too small.
-      ...(fresh === undefined || written === undefined || cached === undefined
-        ? {}
-        : { inputTokens: fresh + written + cached }),
-      ...(output === undefined ? {} : { outputTokens: output }),
-      ...(cached === undefined ? {} : { cachedTokens: cached }),
-      ...(written === undefined ? {} : { cacheWriteTokens: written }),
-    },
+    usage: counts(usage),
   };
 }
 
@@ -287,8 +327,17 @@ function rateLimit(fields: Fields): Frame {
 const ownLine = (fields: Fields): boolean => typeof fields.session_id === "string";
 
 /** What one line of session `sessionId` says. */
-export function readFrames(line: string, sessionId: string): readonly Frame[] {
+export function readFrames(line: string, sessionId: string, openingResume = false): readonly Frame[] {
   const fields = parseLine(line);
+  if (
+    openingResume &&
+    fields.type === "result" &&
+    fields.subtype === "error_during_execution" &&
+    fields.is_error === true &&
+    Array.isArray(fields.errors) &&
+    fields.errors.some((error) => typeof error === "string" && missingConversation.test(error))
+  )
+    return [{ kind: "session_unknown" }];
   if (fields.type === "rate_limit_event")
     return [fields.session_id === sessionId ? rateLimit(fields) : { kind: "quota_ignored" }];
   const own = fields.session_id ?? (fields.type === "assistant" || fields.type === "user" ? null : sessionId);

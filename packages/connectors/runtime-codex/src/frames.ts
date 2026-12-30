@@ -106,7 +106,7 @@ const CAUSES: readonly (readonly [words: RegExp, cause: Cause])[] = [
 ];
 
 /** The program already includes cache reads and writes in its input total. */
-function counts(usage: Fields): Usage {
+export function counts(usage: Fields): Usage {
   const input = count(usage, "input_tokens");
   const output = count(usage, "output_tokens");
   const cached = count(usage, "cached_input_tokens");

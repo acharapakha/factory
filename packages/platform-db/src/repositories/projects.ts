@@ -16,7 +16,7 @@ import { ProvisionError, StorageRefusal } from "../errors.ts";
 import { claimSetup } from "../runner.ts";
 import { blockers } from "../statements/archive.ts";
 import { installedPool } from "../statements/capacity.ts";
-import { lockStarts } from "../statements/intakes.ts";
+import { admissionPolicy, lockStarts, saveAdmissionPolicy } from "../statements/intakes.ts";
 import { projectActive, projectStatus } from "../statements/project-active.ts";
 import * as sql from "../statements/projects.ts";
 import { active, hasOpenItem, openItemId } from "../statements/releases.ts";
@@ -398,6 +398,7 @@ export function openDirectory(options: Options) {
       input: ProjectIdentities,
       next: (state: ProjectPosition) => ProjectPosition,
       settings?: ResolvedSettings,
+      automatic = false,
     ): Promise<ProjectPosition> {
       const { projectId } = input;
       const { ownerKey, members } = identities(input);
@@ -426,12 +427,16 @@ export function openDirectory(options: Options) {
           throw new ProvisionError("incomplete");
         }
         if (to.tag === "active") {
+          const firstActivation =
+            automatic && from.tag === "provisioning" && !(await run(sql.everActive, projectId))[0];
           for (const member of members) {
             await run(sql.addPrincipal, member);
             await run(sql.addGrant, member, projectId, grantKind.member);
           }
           await verify(run, projectId, ownerKey, members);
           if (!(await run(active))[0]) throw new ProvisionError("incomplete");
+          if (firstActivation && !(await run(admissionPolicy))[0])
+            await run(saveAdmissionPolicy, projectId, "auto", 1, 1, false);
         }
         if (to.tag !== from.tag) await run(sql.moveProject, projectId, lifecycle[to.tag]);
         const failed = to.tag === "provisioning_failed" ? (to.step ?? null) : null;

@@ -117,12 +117,11 @@ The program never puts a file into the prompt only because the prompt names it, 
   The stored reason uses only fixed names for the line type, step type and state, with `other` for unrecognized step types and states.
   Call `runCheck` for every new version of the program.
 - Cached input is part of the input, and thinking is part of the output.
-  A turn reports its tokens once, at its end.
-  They are the program's sum, or the tokens reported by the answer steps if those are higher.
-  After a failure a sum of zero is told only if the provider refused (a limit or a login) at the first try, before any line that can stand for work.
-  The program tries again by itself after too many requests, so such a turn reports no tokens.
-  Nothing is told before the session has started.
-  If the program ends without its sum, the turn reports no tokens, so a spending limit sees a gap and not a part as the whole.
+  Running counts are taken from the answer steps and a repeated report replaces the counts of that step.
+  The host can recover later counts from the program's native conversation database.
+  On a resumed conversation the connector reads the generations added after the invocation's starting position.
+  A measured result supersedes the running counts.
+  After a failure a sum of zero is told only if the provider refused at the first try, before any line that can stand for work.
 
 ## State
 

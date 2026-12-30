@@ -90,40 +90,6 @@ export function saveConversation(host: Pick<SessionHostOptions, "root">, runId: 
   return replace(conversationFile(host, runId), JSON.stringify(saved));
 }
 
-/** A usage checkpoint may have reached disk just before the runner could advance the conversation counters. */
-export async function recoverConversationUsage(
-  host: Pick<SessionHostOptions, "root">,
-  runId: RunId,
-  generation: number,
-  value: unknown,
-) {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    !("nativeSessionId" in value) ||
-    !("usage" in value) ||
-    !isCounters(value.usage)
-  )
-    return;
-  const raw = await read(conversationFile(host, runId));
-  if (!raw) return;
-  const saved: Conversation | null = JSON.parse(raw);
-  if (
-    saved?.generation !== generation ||
-    !saved.ref ||
-    saved.ref.nativeSessionId !== value.nativeSessionId ||
-    !isCounters(saved.ref.usage)
-  )
-    return;
-  const usage = value.usage;
-  const before = saved.ref.usage;
-  if (
-    Object.entries(before).every(([key, count]) => (usage[key] ?? 0) >= count) &&
-    Object.entries(usage).some(([key, count]) => count !== before[key])
-  )
-    await saveConversation(host, runId, { ...saved, ref: { ...saved.ref, usage } });
-}
-
 export async function forgetConversation(host: SessionHostOptions, runId: RunId) {
   const file = conversationFile(host, runId);
   if ((await read(file)) === undefined) return;

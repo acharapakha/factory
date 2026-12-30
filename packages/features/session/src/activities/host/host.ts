@@ -141,7 +141,9 @@ export async function createSessionHost(options: SessionHostOptions) {
       throw failure("host_recovery_failed");
     }
   }
-  const { retry: retryUsage, send } = await recoverUsage(host);
+  const { retry: retryUsage, send } = await recoverUsage(host, async (profileId, checkpoint) =>
+    profiles.get(profileId)?.runtime.readUsage?.(checkpoint),
+  );
   const resumable = ({ receipt: { sessionId }, check }: Prepared) =>
     check.sessions?.refs.has(sessionId) && { resumeRef: sessionId };
   async function cleanup(run: Run, resources: Resources) {
@@ -315,7 +317,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       const stall = loss.reason === "progress_silent" || loss.reason === "progress_loop" ? loss.reason : undefined;
       if (owned && p) {
         p.check.sessions?.refs.delete(p.receipt.sessionId);
-        if (stall || p.exposed.aborted)
+        if (stall || loss.reason === "conversation_too_long" || p.exposed.aborted)
           await p.resources.step("conversation_remove_failed", () => forgetConversation(host, request.fence.runId));
       }
       const earlier =

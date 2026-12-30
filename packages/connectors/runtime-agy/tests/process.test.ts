@@ -327,6 +327,46 @@ describe("process", () => {
       expect<unknown>((await play({ lines: [...lines, end()] })).at(-2)).toStrictEqual(usage(1));
     });
 
+    it("withdraws running counts after an incomplete answer", async () => {
+      const told = (id: number, usage: object) => step(id, "agent_response", "DONE", { text_delta: "Done.", usage });
+      const full = { ...NOTHING, input_tokens: 4 };
+      fake.set({ lines: [init, told(1, full), told(2, { input_tokens: 2 }), told(3, full), end({ status: "ERROR" })] });
+      const handle = openSession(fake.plan({ urls }), fake.host);
+      let latest: unknown;
+      await handle.measureUsage?.(async (counts) => {
+        latest = counts;
+      });
+      const events = await Array.fromAsync(handle.turn(input));
+      expect(events.some((event) => event.type === "usage")).toBe(false);
+      expect(latest).toEqual({});
+    });
+
+    it("leaves usage for native recovery when more cached input hides less fresh input", async () => {
+      const counts = { input_tokens: 40, output_tokens: 15, cache_read_tokens: 60 };
+      const told = step(9, "agent_response", "DONE", { text_delta: "Done.", usage: counts });
+      const sum = { ...counts, input_tokens: 30, cache_read_tokens: 80 };
+      fake.set({ lines: [init, told, end({ usage: sum })] });
+      const handle = openSession(fake.plan({ urls }), fake.host);
+      const reports: unknown[] = [];
+      await handle.measureUsage?.(async (counts) => {
+        reports.push(counts);
+      });
+      const events = await Array.fromAsync(handle.turn(input));
+      expect(events.some((event) => event.type === "usage")).toBe(false);
+      expect(reports).toEqual([{ inputTokens: 100, cachedTokens: 60, outputTokens: 15 }]);
+    });
+
+    it("keeps the answer counts when the result is smaller or incomplete", async () => {
+      const told = step(9, "agent_response", "DONE", {
+        text_delta: "Done.",
+        usage: { input_tokens: 40, output_tokens: 15, cache_read_tokens: 60 },
+      });
+      for (const sum of [{ input_tokens: 1, output_tokens: 2, cache_read_tokens: 0 }, { input_tokens: 1 }]) {
+        const events = await play({ lines: [init, told, end({ usage: sum })] });
+        expect<unknown>(events.at(-2)).toStrictEqual(usage(1));
+      }
+    });
+
     // Why: a spending limit takes a report as the whole. The answer that was cut off may have used the rest of it.
     it("a program that ends without its sum reports no counts", async () => {
       const counts = { usage: { input_tokens: 40, output_tokens: 15, cache_read_tokens: 60 } };

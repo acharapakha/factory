@@ -131,6 +131,7 @@ describe("unfinished writer work", () => {
     "crash",
     "stop",
     "program exit",
+    "conversation too long",
     "refused",
     "changed",
     "changed objective",
@@ -159,6 +160,8 @@ describe("unfinished writer work", () => {
         writeFileSync(join(first.workspace, ".git", "config"), "agent's checkout");
         entered.resolve();
         if (scenario === "program exit") yield { type: "error", errorClass: "transient", detail: "output_ended_early" };
+        else if (scenario === "conversation too long")
+          yield { type: "error", errorClass: "transient", detail: "conversation_too_long" };
         else await interrupted.promise;
       };
       const supportRestore = (f: ReturnType<typeof writer>) => {
@@ -167,11 +170,6 @@ describe("unfinished writer work", () => {
           const runtime = createRuntime(options);
           return {
             ...runtime,
-            sessionRef: (id) => {
-              const ref = runtime.sessionRef?.(id);
-              if (!ref) expect.unreachable();
-              return scenario === "crash" ? { ...ref, usage: {} } : ref;
-            },
             start: async (spec) => {
               f.steps.push("start fresh");
               return runtime.start(spec);
@@ -179,7 +177,6 @@ describe("unfinished writer work", () => {
             restore: async (ref, spec) => {
               expect(ref.nativeSessionId).toBe("native");
               f.steps.push("restore");
-              if (scenario === "crash") expect(ref.usage).toEqual({ inputTokens: 7, cachedTokens: 2, outputTokens: 3 });
               if (scenario === "refused")
                 return {
                   turn: async function* () {
@@ -201,6 +198,7 @@ describe("unfinished writer work", () => {
       const running = host.run(execution);
       await entered.promise;
       if (scenario === "program exit") await expect(running).rejects.toMatchObject({ type: "turn_lost" });
+      else if (scenario === "conversation too long") await expect(running).rejects.toMatchObject({ type: "turn_lost" });
       else if (scenario !== "crash") {
         const stopped = host.end();
         await expect(running).rejects.toMatchObject({ message: "stopped" });
@@ -208,29 +206,6 @@ describe("unfinished writer work", () => {
       }
       if (scenario === "missing files") rmSync(first.kept()[0] ?? "", { recursive: true });
       const next = writer(first.root, retry);
-      if (scenario === "crash") {
-        // The last measurement reached disk just before the runner could update the conversation checkpoint.
-        const { runId, generation } = execution.fence;
-        const file = join(
-          first.root,
-          "usage",
-          "pending",
-          first.options.hostId,
-          readdirSync(first.root).find((name) => /^journal-[a-f0-9]{64}\.json$/.test(name)) ?? expect.unreachable(),
-        );
-        const used = { runId, generation, turn: 1, newInputTokens: 5, cachedInputTokens: 2, outputTokens: 3 };
-        writeFileSync(
-          file,
-          JSON.stringify({
-            used,
-            conversation: { nativeSessionId: "native", usage: { inputTokens: 7, cachedTokens: 2, outputTokens: 3 } },
-          }),
-        );
-        next.options.used = async (value) => {
-          expect(value).toEqual(used);
-          return true;
-        };
-      }
       supportRestore(next);
       next.launch.objections = objections;
       if (next.launch.workspace) next.launch.workspace.earlier = earlier;
@@ -260,7 +235,7 @@ describe("unfinished writer work", () => {
       }
       expect((await second.ready()).tokenHash).not.toBe(original.tokenHash);
       const continued = ["crash", "stop", "program exit", "failed preparation"].includes(scenario);
-      if (continued || scenario === "refused" || scenario === "changed" || scenario === "changed objective") {
+      if (scenario !== "missing files") {
         expect(readFileSync(next.file, "utf8")).toBe("committed");
         expect(readFileSync(next.extra, "utf8")).toBe("uncommitted");
       }

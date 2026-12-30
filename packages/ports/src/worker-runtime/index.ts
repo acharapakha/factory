@@ -132,6 +132,10 @@ export interface TurnInput<V extends RuntimeValues> {
   readonly outputSchema?: V["ref"];
 }
 
+/** Running totals for one invocation. Each snapshot replaces the preceding one. */
+export type TokenCounts = Omit<Extract<RuntimeEvent<RuntimeValues>, { type: "usage" }>, "type" | "quality">;
+export type UsageReport = (counts: TokenCounts) => Promise<void>;
+
 /** Why a turn stopped normally. */
 export type StopReason = "end" | "waiting" | "max_steps";
 
@@ -187,6 +191,8 @@ export interface SessionHandle<V extends RuntimeValues> {
    * before the session opens is one `turn.limit` or `error` event alone.
    */
   turn(input: TurnInput<V>): AsyncIterable<RuntimeEvent<V>>;
+  /** Ask for running counts before starting. Returns an opaque checkpoint for rereading the native record. */
+  measureUsage?(report: UsageReport): Promise<string | undefined>;
   interrupt(reason: InterruptReason): Promise<void>;
   close(): Promise<void>;
   /** True only when it is certain that nothing of the input left, so the turn used no tokens. Absent: nobody knows. */
@@ -214,6 +220,8 @@ export interface WorkerRuntime<V extends RuntimeValues> {
    * A runtime declaring `resume: false` rejects with a fatal `resume_unsupported` fault.
    */
   resume(ref: V["sessionRef"], spec: SessionSpec<V>): Promise<SessionHandle<V>>;
+  /** Read more counts for the same invocation, including after its host restarts. */
+  readUsage?(checkpoint: string): Promise<TokenCounts | undefined>;
   /** Reads an account's quota; absent when the provider has no such reading. */
   pollQuota?(account: V["account"]): Promise<V["quota"] | null>;
 }

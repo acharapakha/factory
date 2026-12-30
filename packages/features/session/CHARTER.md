@@ -365,7 +365,13 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
 
 - `binding` says whether a token is bound to the live attempt. `original` gives the batch ID and content digest that a lost attempt of the same run was given, and an explicit `null` when it was given none. An attempt that never held the turn is refused, so a finished turn can't pass for one that never began. `policy` gives the protected paths, the run's labels and the name of the branch. `turn` gives the execution that is stored for the attempt's turn, so the host refuses a request with another batch or content. `staged` lists the messages the turn has staged. Each of these checks the live attempt first. `ended` takes up to 100 runs and names those whose item has ended. `used` is the one that writes: it stores what an attempt at a turn used. It takes the run's ID, the numbers of the attempt and the turn, and counts of new input, cached input and output tokens. An optional `cacheWriteTokens` counts the part of new input written to the cache. The first report and its receipt time stay together, even when a later report has more detail. It doesn't check the live attempt, since a replaced one has used its tokens, too.
 - `activity` accepts up to 32 mapped rows or an empty heartbeat for the live, reserved turn. Give each project's store the same `activityBuffer()` as `activity`. Its `read({ logicalTurn, fence })` returns the latest 200 rows and their freshness for that execution, or nothing. It grants no access. Check the reservation and the caller before reading. The buffer keeps ten executions. Six seconds of silence expires the rows. A newer batch can resume a stale turn. A finished turn stays finished.
-- `output` carries a scanned assistant message or a notice that messages were dropped, withheld or unavailable. Give the stores the same `outputBuffer()`. It keeps up to ten executions in memory. Each window holds the latest 100 messages within 64 KiB, up to 16 KiB per message. Silence leaves the window intact. Final timing clears it. A restart loses it.
+- `output` carries a scanned assistant message or a notice that messages were dropped, withheld or unavailable.
+  Give the stores the same `outputBuffer()`.
+  It keeps message windows for up to ten executions in memory, and the latest report of every live execution until the turn ends.
+  Each window holds the latest 100 messages within 64 KiB, up to 16 KiB per message.
+  Silence leaves the window intact.
+  Final timing clears it.
+  A restart loses it.
 - `readRunOutput(context, runId, output)` requires the verified owner's context. Both publication and reading check the live reservation and fence. An ended or replaced turn has no readable text. Show these untrusted statements as plain text with controls escaped. They prove nothing.
 - `readRunActivity(context, runId, activity)` takes a freshly authorized owner context and that same buffer. It reads the stored phase and fence on every call. Only a matching live reservation in `in_turn` can show observations. Without observations the answer has `absent` freshness and no rows.
 - `timing` stores the final counts and times against the executed turn's lineage, even after replacement. The app can pass separate repositories as `observations` to isolate these questions from the other calls.
@@ -434,18 +440,21 @@ The read-only researcher can also return a triage finding or a single test for t
   A writer's workspace must be the same directory that cleanup parked, and a read-only workspace is rebuilt at the pinned revision.
   A crash leaves the checkpoint available for recovery, even when the worker that noticed it is still running.
   An unavailable conversation, a changed binding, missing files or a progress interruption starts a new conversation with the current preparation notes.
+  A conversation that reached its length limit is forgotten while its workspace is kept for the replacement agent.
   Cleanup checks the saved directory identity before parking a workspace whose restoration was interrupted.
   A refusal before a session opens is handled in the same activity, after the old program has closed and its tool calls have ended.
   The runner log and live work status say which choice was made and why.
 - Supply private output sinks, the list of rotated secrets and a scanner. `facts` returns trusted failures, staged requests and outstanding waits. A normal end without a wait is a result. What a reviewer says after its last tool call is its answer, if it is exactly one valid `ReviewAnswer` of at most 64 KiB about this commit and diff. The host scans it, gives it to `keepArtifact` and seals its digest in the journal. Anything else is no answer: the host reports `review_unanswered`, and the run still completes.
 - Supply a stable `hostId` for the pending usage folder under `usage/pending` and a bounded `used` request.
-  The host checkpoints measured counts for each attempt before reading the next event and removes its checkpoint if a later measurement is invalid or the write fails.
-  When the stream ends, it sends the valid totals it has in memory.
-  An omitted cache-write count in any measurement leaves the total cache-write count unknown.
-  The host seals and cleans up the turn while the request runs.
+  The host saves running snapshot counts durably and keeps the connector's opaque recovery checkpoint until the invocation ends.
+  The host reads the native record when the invocation ends without usable counts or when recovering its checkpoint on startup.
+  Without a measurement the counts stay missing.
+  A final measurement replaces that invocation's snapshot, and a second invocation adds its own total to the attempt.
+  An omitted cache-write count in any invocation leaves the total cache-write count unknown.
+  The host sends one total for the attempt to the store.
   The activity waits for the request afterward, up to cancellation or the host's deadline.
-  When a connector reports cumulative counts, its new counters are checkpointed with the attempt's usage.
-  On startup the host first restores these local counters, then sends its pending usage in the background, one record at a time.
+  On startup the host recovers its own checkpoints in the background, one at a time.
+  When a connector reports cumulative counts, its saved conversation includes the latest counters reported by that connector.
   Call `retryUsage()` during periodic cleanup to resume a pass stopped by an unavailable store.
   Permanently refused, unreadable and invalid records are reported with fixed codes and discarded.
 - When a writer ends with a commit, `runChangeChecks` from `./activities/host` reads the root scripts from the pinned base revision and runs `pnpm run check:changed` if the base defines it.

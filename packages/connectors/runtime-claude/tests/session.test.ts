@@ -967,6 +967,19 @@ describe("session", () => {
   });
 
   describe("resume", () => {
+    for (const stream of ["result", "stderr"]) {
+      it(`privately recognizes a missing conversation from ${stream}`, async () => {
+        fake.set({ scenario: "completed" });
+        const ref = await startedRef(fake);
+        fake.set({ scenario: `missing-session-${stream}` });
+        const reopened = fake.open();
+        if (!reopened.restore) expect.unreachable();
+        expect(await read(await reopened.restore(ref, fake.spec))).toEqual([
+          { type: "error", errorClass: "transient", detail: "session_unknown" },
+        ]);
+      });
+    }
+
     // Why: the program would go on with the old rules, or another version would read a session it didn't write.
     it("is refused when the session, rules, project, program or settings differ", async () => {
       fake.set({ scenario: "completed" });

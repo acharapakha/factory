@@ -191,7 +191,7 @@ export async function execute(
     };
   }
   let nativeId: string | undefined;
-  async function checkpoint(ref = nativeId && sessions?.sessionRef(nativeId), measured = false) {
+  async function checkpoint(ref = nativeId && sessions?.sessionRef(nativeId)) {
     if (!sessions || !ref) return;
     sessions.refs.set(receipt.sessionId, ref);
     if (runtime.restore)
@@ -203,7 +203,6 @@ export async function execute(
         ...(p.directory && { directory: p.directory }),
       }).catch(() => {
         reportWork(host, "conversation_checkpoint_failed", "The conversation could not be saved");
-        if (measured) throw new Refusal("conversation_checkpoint_failed");
       });
   }
   async function* turnEvents() {
@@ -223,8 +222,11 @@ export async function execute(
       await resources.closeProgram();
       requireHost(resources.errors.length === 0, "cleanup_failed");
       await tools.endCalls();
+      await meter.finish(runtime, true);
       await replacement("refused");
       handle = await open();
+      meter = usage.invocation(p.check.profileId);
+      await meter.start(handle);
       if (handle.processInfo) resources.program = () => handle.processInfo?.();
     }
   }
@@ -252,6 +254,7 @@ export async function execute(
     end?: Extract<Event, { type: "turn.completed" | "turn.limit" | "error" }>;
     quota?: QuotaObservation;
   } = {};
+  let meter = usage.invocation(p.check.profileId);
   async function* events() {
     if (handle.processInfo) resources.program = () => handle.processInfo?.();
     try {
@@ -282,12 +285,12 @@ export async function execute(
           case "tool.requested":
             said = [];
             break;
-          case "usage": {
-            const ref = nativeId ? sessions?.sessionRef(nativeId) : undefined;
-            await usage.observe(event, runtime.restore ? ref : undefined);
-            if (ref?.usage) await checkpoint(ref, true);
+          case "usage":
+            if (event.quality !== "exact") break;
+            if (handle.measureUsage) await meter.final(event);
+            else await usage.observe(event);
+            await checkpoint();
             break;
-          }
           case "rate_limit_observed":
             requireHost(
               event.observation.provider === receipt.provider &&
@@ -309,6 +312,7 @@ export async function execute(
     }
   }
   try {
+    await meter.start(handle);
     interrupted(signal);
     const gate = await handleOutput(output, { kind: "transcript", events: events() });
     const { end, quota } = observed;
@@ -331,9 +335,11 @@ export async function execute(
     signal.removeEventListener("abort", stop);
     await stopping;
     // Only now: until a stop has ended, a preparation could still go on to the start.
-    if (!stalled && handle.unsent?.()) unsent();
+    const notSent = handle.unsent?.() === true;
+    if (!stalled && notSent) unsent();
     resources.local.closeProgram = () => handle.close();
     await resources.closeProgram();
+    await meter.finish(runtime, notSent);
     await resources.step("run_folder_failed", () => rm(runDir, { force: true, recursive: true }));
   }
 }

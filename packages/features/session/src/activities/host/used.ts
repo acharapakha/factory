@@ -1,24 +1,24 @@
 import { addAbortListener } from "node:events";
 import fs, { readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { TurnExecution } from "@acharapakha/factory-contracts";
+import type { SessionHandle, TokenCounts, WorkerRuntime } from "@acharapakha/factory-ports/worker-runtime";
 import { isUsage, type TurnUsed } from "../../questions.ts";
-import type { Resume, SessionHostOptions } from "./bindings.ts";
+import type { SessionHostOptions, Values } from "./bindings.ts";
 import { privateParent, Refusal, read, replace } from "./private.ts";
-import { recoverConversationUsage } from "./unfinished.ts";
 
 type UsageHost = Pick<SessionHostOptions, "root" | "hostId" | "used" | "report">;
-interface Reported {
-  /** All input, including cached input. Successive reports measure distinct usage. */
-  readonly inputTokens?: number;
-  readonly cachedTokens?: number;
-  readonly cacheWriteTokens?: number;
-  readonly outputTokens?: number;
+interface Source {
+  readonly profileId: string;
+  readonly checkpoint: string;
+  readonly before: TurnUsed;
 }
+type Reread = (profileId: string, checkpoint: string) => Promise<TokenCounts | undefined>;
 
 function add(
   { cacheWriteTokens: previousWrites, ...used }: TurnUsed,
-  { inputTokens, cachedTokens, cacheWriteTokens, outputTokens }: Reported,
+  { inputTokens, cachedTokens, cacheWriteTokens, outputTokens }: TokenCounts,
 ): TurnUsed | undefined {
   if (
     inputTokens === undefined ||
@@ -61,12 +61,43 @@ async function remove(host: UsageHost, file: string, code = "usage_recovery_fail
   await fs.rm(file, { force: true }).catch(() => report(host, code));
 }
 
-async function recoverRecord(host: UsageHost, file: string, restore = false): Promise<TurnUsed | undefined> {
+function newer(known: TurnUsed | undefined, measured: TurnUsed | undefined) {
+  return measured &&
+    (!known ||
+      (measured.newInputTokens >= known.newInputTokens &&
+        measured.cachedInputTokens >= known.cachedInputTokens &&
+        measured.outputTokens >= known.outputTokens))
+    ? measured
+    : undefined;
+}
+
+function isSource(value: unknown): value is Source {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    "before" in value &&
+    isUsage(value.before) &&
+    "profileId" in value &&
+    typeof value.profileId === "string" &&
+    "checkpoint" in value &&
+    typeof value.checkpoint === "string"
+  );
+}
+
+async function fromSource(host: UsageHost, source: Source, reread: Reread) {
+  try {
+    const counts = await reread(source.profileId, source.checkpoint);
+    return counts && add(source.before, counts);
+  } catch {
+    report(host, "usage_read_failed");
+  }
+}
+
+async function recoverRecord(host: UsageHost, file: string, reread: Reread): Promise<TurnUsed | undefined> {
   let text: string | undefined;
   try {
     text = await read(file);
   } catch {
-    if (restore) return;
     report(host, "usage_recovery_failed");
     await remove(host, file);
     return;
@@ -79,20 +110,31 @@ async function recoverRecord(host: UsageHost, file: string, restore = false): Pr
     // A malformed record is discarded like any other invalid value.
   }
   if (isUsage(used)) return used;
-  if (used && typeof used === "object" && "used" in used && "conversation" in used && isUsage(used.used)) {
-    if (restore)
-      await recoverConversationUsage(host, used.used.runId, used.used.generation, used.conversation).catch(() =>
-        report(host, "conversation_usage_recovery_failed"),
-      );
-    return used.used;
+  if (
+    used &&
+    typeof used === "object" &&
+    "source" in used &&
+    isSource(used.source) &&
+    "total" in used &&
+    (used.total === null || isUsage(used.total))
+  ) {
+    // Older checkpoints could still hold just the preceding invocation's total.
+    const previous = isDeepStrictEqual(used.total, used.source.before) ? undefined : (used.total ?? undefined);
+    const final = newer(previous, await fromSource(host, used.source, reread)) ?? previous;
+    if (final) {
+      // Retrying delivery should resend the same total without reading the session again.
+      await replace(file, JSON.stringify(final)).catch(() => report(host, "usage_checkpoint_failed"));
+      return final;
+    }
+    await remove(host, file);
+    return;
   }
-  if (restore) return;
   if (used !== null) report(host, "usage_record_invalid");
   await remove(host, file);
 }
 
 /** Start with old checkpoints. Only finished streams can add files to this pass. */
-export async function recoverUsage(host: UsageHost) {
+export async function recoverUsage(host: UsageHost, reread: Reread) {
   const usage = join(host.root, "usage");
   const parent = join(usage, "pending");
   const folder = pending(host);
@@ -129,13 +171,11 @@ export async function recoverUsage(host: UsageHost) {
       await remove(host, file);
     }
     for (const file of files) {
-      const used = await recoverRecord(host, file);
+      const used = await recoverRecord(host, file, reread);
       if (used && !(await send(file, used))) break;
       files.delete(file);
     }
   }
-  // Finish advancing the local counters before a restored turn can read them. Remote usage sends can wait.
-  for (const file of files) await recoverRecord(host, file, true);
   let pass: Promise<void> | undefined;
   const retry = () =>
     (pass ??= flush().finally(() => {
@@ -165,24 +205,86 @@ export function attemptUsage(
   let reported = false;
   let checkpointed = false;
   let published: Promise<boolean> | undefined;
+
+  async function discard() {
+    if (checkpointed) await remove(host, file, "usage_checkpoint_remove_failed");
+    checkpointed = false;
+  }
+
+  async function save(source?: Source) {
+    try {
+      await replace(file, JSON.stringify(source ? { source, total: reported ? total : null } : total));
+      checkpointed = true;
+    } catch {
+      checkpointed = false;
+      report(host, "usage_checkpoint_failed");
+      await remove(host, file, "usage_checkpoint_remove_failed");
+    }
+  }
+
   return {
-    async observe(event: Reported, ref?: Resume) {
+    /** Each invocation replaces its own snapshot. A writer's second go adds only its own counts. */
+    invocation(profileId: string) {
+      const before = total;
+      const previouslyReported = reported;
+      // Only a measurement of this invocation can make the combined total publishable.
+      reported = false;
+      let source: Source | undefined;
+      async function snapshot(counts: TokenCounts, final = false) {
+        if (!before || !total) return;
+        const measured = add(before, counts);
+        if (!measured) {
+          // Withdraw the earlier snapshot, keeping the native checkpoint for recovery.
+          if (!reported) return;
+          reported = false;
+          return source ? save(source) : discard();
+        }
+        if (final) source = undefined;
+        if (!final && reported && (!newer(total, measured) || isDeepStrictEqual(measured, total))) return;
+        reported = true;
+        total = measured;
+        await save(source);
+      }
+      return {
+        async start(handle: SessionHandle<Values>) {
+          try {
+            const checkpoint = await handle.measureUsage?.(snapshot);
+            if (checkpoint !== undefined && before) {
+              source = { profileId, checkpoint, before };
+              return save(source);
+            }
+          } catch {
+            report(host, "usage_read_failed");
+          }
+          // Without a native checkpoint, a crash must not expose the earlier total.
+          await discard();
+        },
+        final: (counts: TokenCounts) => snapshot(counts, true),
+        async finish(runtime: WorkerRuntime<Values>, unsent: boolean) {
+          if (!total) return;
+          if (unsent) {
+            total = before;
+            reported = previouslyReported;
+          } else if (source) {
+            const measured = await fromSource(host, source, async (_, checkpoint) => runtime.readUsage?.(checkpoint));
+            const latest = newer(reported ? total : undefined, measured);
+            if (latest) {
+              total = latest;
+              reported = true;
+            }
+          }
+          if (!reported) {
+            if (!unsent) total = undefined;
+            await discard();
+          } else if (source || unsent) await save();
+        },
+      };
+    },
+    async observe(event: TokenCounts) {
       if (!total) return;
       total = add(total, event);
-      if (total) {
-        try {
-          const conversation = ref?.usage && { nativeSessionId: ref.nativeSessionId, usage: ref.usage };
-          await replace(file, JSON.stringify(conversation ? { used: total, conversation } : total));
-          checkpointed = true;
-        } catch {
-          // If removal fails too, the file can still contain an earlier count.
-          checkpointed = false;
-          report(host, "usage_checkpoint_failed");
-          await remove(host, file, "usage_checkpoint_remove_failed");
-        }
-      } else if (reported) {
-        await remove(host, file, "usage_checkpoint_remove_failed");
-      }
+      if (total) await save();
+      else await discard();
       reported = true;
     },
     publish() {

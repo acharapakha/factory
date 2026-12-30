@@ -40,6 +40,7 @@ import { checkUserPrograms, confirmProgram, type Program, programReader, readVer
 import { askAgy } from "./question.ts";
 import { readQuota } from "./quota.ts";
 import { ADAPTER_VERSION, fixSettings, isConversationId } from "./settings.ts";
+import { readAgyUsage } from "./usage.ts";
 
 const faults = faultsOf(RuntimeFault);
 
@@ -182,6 +183,7 @@ export function agyRuntime(options: AgyRuntimeOptions, host?: AgyHost): AgyRunti
         return { status: "unavailable", checkId: "agy.program_missing" };
       }
     },
+    readUsage: (checkpoint) => readAgyUsage(host?.home ?? userHome(), checkpoint),
     start: (spec) => faults.outward(() => prepare(spec)),
     restore: (ref, spec) =>
       faults.outward(() => {

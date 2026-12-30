@@ -22,8 +22,9 @@ import type {
   RuntimeEvent,
   SessionHandle,
   SessionProfile,
+  UsageReport,
 } from "@acharapakha/factory-ports/worker-runtime";
-import { type Frame, readFrames } from "./frames.ts";
+import { type Frame, missingConversation, readFrames } from "./frames.ts";
 import type { ClaudeValues } from "./index.ts";
 import { confirmProgram, type Program } from "./program.ts";
 import {
@@ -33,6 +34,7 @@ import {
   programArguments,
   sessionEnvironment,
 } from "./settings.ts";
+import { claudeCheckpoint, claudeMeter } from "./usage.ts";
 
 export interface SessionPlan {
   readonly native: NativeSession;
@@ -135,8 +137,10 @@ async function* readTurn(
   reading: Reading,
   program: Program,
   foreign: Map<string, string>,
+  report?: UsageReport,
 ): AsyncGenerator<Event, Ended> {
   const open = new Map<string, string>();
+  const meter = claudeMeter();
   const seen = new Set<string>();
   const windows = new Map<string, QuotaWindow>();
   const unnamed: RateLimit[] = [];
@@ -146,10 +150,25 @@ async function* readTurn(
   let worked = false;
   let refusals = 0;
   for await (const line of readLines(reading.running.output)) {
-    const frames = readFrames(line, plan.native.id);
+    const frames = readFrames(line, plan.native.id, reading.state === "opening" && plan.native.mode === "resume");
     if (frames.length === 0) worked = true;
     for (const frame of frames) {
-      if (reading.state === "stopping") continue;
+      if (frame.kind === "session_unknown") return failure("transient", "session_unknown");
+      if (frame.kind === "counts") {
+        if (reading.state === "streaming" || reading.state === "stopping") {
+          worked = true;
+          const running = meter.observe(frame);
+          await report?.(running ?? {});
+        }
+        continue;
+      }
+      if (reading.state === "stopping") {
+        if (frame.kind === "result" && !result && Object.values(frame.usage).some(Boolean)) {
+          result = frame;
+          if (meter.covers(frame.usage)) await report?.(frame.usage);
+        }
+        continue;
+      }
       if (frame.kind === "provider_error") {
         if (!frame.alone || ++refusals > 1) worked = true;
         continue;
@@ -209,7 +228,10 @@ async function* readTurn(
           result = frame;
           reading.finished();
           // After a failure zeros are no measurement, unless the provider refused before the model did anything.
-          if (!frame.failed || Object.values(frame.usage).some(Boolean) || (turnedDown(frame) && !worked))
+          if (
+            meter.covers(frame.usage) &&
+            (!frame.failed || Object.values(frame.usage).some(Boolean) || (turnedDown(frame) && !worked))
+          )
             yield { type: "usage", ...frame.usage, quality: "exact" };
           break;
       }
@@ -219,7 +241,7 @@ async function* readTurn(
     if (
       reading.state === "opening" &&
       plan.native.mode === "resume" &&
-      /No conversation found with session ID|Session not found/i.test(await reading.running.complaint())
+      missingConversation.test(await reading.running.complaint())
     )
       return failure("transient", "session_unknown");
     return failure("transient", "output_ended_early");
@@ -265,7 +287,8 @@ async function* readTurn(
 /** A handle for one turn. Nothing is started, written or sent before `turn` is read. */
 export function openSession(plan: SessionPlan, start?: typeof launch): SessionHandle<ClaudeValues> {
   const { native, profile, runDir } = plan;
-  return openTurn<Program, Event>({
+  let report: UsageReport | undefined;
+  const handle = openTurn<Program, Event>({
     ...(start && { launch: start }),
     // One message. Every part starts with a fixed line, so no text of a ticket stands where the program looks for a command.
     format: (parts) => {
@@ -289,6 +312,7 @@ export function openSession(plan: SessionPlan, start?: typeof launch): SessionHa
           args: programArguments(profile, folder, native),
           env: closed,
           cwd: folder.cwd,
+          complaint: true,
         },
       };
     },
@@ -296,11 +320,18 @@ export function openSession(plan: SessionPlan, start?: typeof launch): SessionHa
       /** Calls of tools that aren't in the list, by ID, until the program has refused them. */
       const foreign = new Map<string, string>();
       try {
-        return yield* readTurn(plan, reading, program, foreign);
+        return yield* readTurn(plan, reading, program, foreign, report);
       } finally {
         // Also when the turn ended before the answer came: nothing then shows that the call was refused.
         if (foreign.size > 0) plan.forget();
       }
     },
   });
+  return {
+    ...handle,
+    async measureUsage(observe) {
+      report = observe;
+      return claudeCheckpoint(native);
+    },
+  };
 }

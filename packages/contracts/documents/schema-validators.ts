@@ -2146,6 +2146,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "providerAlternatives",
   "providerConnector",
   "providerSet",
+  "providers",
   "providers.cli_update_cadence",
   "provisioningOperationId",
   "publicWindowCheck",

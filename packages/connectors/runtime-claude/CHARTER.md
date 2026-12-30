@@ -66,13 +66,13 @@ During an open turn, `thinking_tokens`, thinking and redacted thinking blocks, a
 
 ## Tokens
 
-The tokens of a turn come from its result.
-They are the sum of all calls of the model in that turn, and of no earlier turn, also after a resume.
+Assistant messages report counts for the model calls so far, keyed by message ID so repeated frames update the same measurement.
+The native transcript can supply the last counts after an interruption, starting at its position before a resumed invocation.
+The result supersedes the running counts and applies to its own invocation, also after a resume.
 Each call sends the whole conversation again, so the same text counts once per call, mostly as cached input.
-The calls that shorten a long conversation are not in the result, so their tokens are missing.
-`tests/usage.test.ts` checks how the connector reports usage with recorded and synthetic events.
-
-A failed turn's zeros count only when the provider refused the first request (no login, a refused login, a limit) and no line shows work or another try. Otherwise the turn reports no tokens: after a stop the program was seen to give zeros for an answer that had begun.
+The calls that shorten a long conversation are omitted from the result.
+A failed result's zeros count only when the provider refused the first request and no line shows work or another try.
+The connector keeps measured running counts when a failed result gives no usable total.
 
 ## Limits of time
 
