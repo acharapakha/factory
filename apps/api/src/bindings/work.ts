@@ -45,7 +45,8 @@ type Task = Tasks["items"][number];
 /** The owner ended the work. What the owner wrote about it is kept with the command. */
 const OWNER_CANCELLED = "owner_cancelled";
 /** The run machine's states in which the run is over. */
-const ENDED = ["stopped", "cancelled", "failed", "superseded", "completed"];
+export const terminal: readonly string[] = ["cancelled", "failed", "superseded", "completed"];
+const ENDED = ["stopped", ...terminal];
 const MAX_TASKS = 200;
 
 /** Why the item never began, when it has no transition: its start was refused or could not be delivered. */

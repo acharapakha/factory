@@ -11,13 +11,18 @@ import {
 import { readRunState, readTogether } from "@acharapakha/factory-platform-db";
 import { openForOwner, type Repositories } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
-import { isWorking } from "./work.ts";
+import { isWorking, terminal } from "./work.ts";
 
 const cli = fileURLToPath(new URL("../../../cli/src/main.ts", import.meta.url));
 const quote = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
 const warning =
   "These are the agent's own files. It may see and overwrite your changes. Keep the editor in restricted mode.";
 const roles = { wrote: "writer", reviewed: "reviewer", planned: "researcher", helped: "helper" };
+
+function folderRefusal(state: string) {
+  if (terminal.includes(state)) return "This run has already ended.";
+  if (state === "provisioning") return "This agent's folder is still being prepared.";
+}
 
 export function runActionBindings(
   db: Repositories,
@@ -42,7 +47,7 @@ export function runActionBindings(
         return {
           projectId,
           runId: id,
-          canOpen: folders.supported && (await folders.exists(projectId, id)),
+          canOpen: folders.supported && !folderRefusal(run.state.tag) && (await folders.exists(projectId, id)),
           ...(working && {
             attachCommand: [process.execPath, cli, "--project", projectId, "attach", id].map(quote).join(" "),
           }),
@@ -71,17 +76,14 @@ export function runActionBindings(
           return refused(`Choose a working agent by run ID from ${choices.join(", ")}.`);
         }
         let selected = candidates[0];
-        if (!selected && !runId) {
-          // Only fall back to another run when nobody is working.
-          for (const run of runs.toReversed()) {
-            if (await folders.exists(project, run.runId)) {
-              selected = run;
-              break;
-            }
-          }
+        if (!selected) {
+          if (runId) return refused("This item has no such run.");
+          selected = runs.findLast((run) => !terminal.includes(run.state));
+          if (!selected || !(await folders.exists(project, selected.runId)))
+            return refused("This item has no remaining workspace folder.");
         }
-        if (!selected)
-          return refused(runId ? "This item has no such run." : "This item has no remaining workspace folder.");
+        const reason = folderRefusal(selected.state);
+        if (reason) return refused(reason);
         await checkLogin();
         const result = await folders.open(project, selected.runId, editor);
         if (result.reason !== undefined) return refused(result.reason);

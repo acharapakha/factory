@@ -68,7 +68,8 @@ A token is never read from the command line. The registry escapes control codes 
 - `factory open <item|ticket> [<run>] [--editor <name>]` opens the working agent's own folder on the local Mac.
   A ticket selects its newest item.
   When several agents are working, name one of the listed runs.
-  When none is working, the command opens the newest remaining workspace of that item.
+  Without a run ID and with no agent working, the command tries only the newest run that has not ended.
+  A folder can open only after preparation and before the run ends.
   The agent can see and overwrite edits, so keep the editor in restricted mode.
 - `factory attach <run>` opens the checkout’s local read-only tmux viewer on the terminal connected to standard input. Leave with Ctrl-B d. It takes no `--json`. The CLI sends the client binding over private IPC. Only the viewer draws the activity, and the registry prints the outcome.
 - `factory queue` shows the tickets to do in the tracker, by priority and then by age: which are ready, and what the others wait for. It says how old the answer is and whether the list is cut. A cancelled ticket still holds up the others, and the text says that somebody should look. `--refresh` asks the tracker now, at most once a minute for everybody. It starts nothing and doesn't say what is started next.

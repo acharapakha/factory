@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdirSync, rmdirSync, symlinkSync } from "node:fs";
+import { mkdirSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 import { workspaceEditor } from "@acharapakha/factory-connectors/workspace-clone";
 import { validateFence, validateOpenRunFolderInput } from "@acharapakha/factory-contracts";
@@ -38,7 +38,7 @@ function factory() {
     runActionBindings(database, async (who) => who.accountId === "owner", folders, true),
   );
   const workspace = (id: string) => join(root, "projects", projectId, "runs", id, "workspace");
-  function add(runId: string, state: "idle" | "completed", part = "wrote") {
+  function add(runId: string, state: "idle" | "completed" | "provisioning" | "awaiting_input", part = "wrote") {
     const fence = { runId, generation: 1, attemptId: "attempt" };
     if (!validateFence(fence)) throw new Error();
     project.runs.set(runId, { fence, state: { runId: fence.runId, tag: state } });
@@ -97,17 +97,24 @@ describe("local run actions", () => {
     ]);
   });
 
-  it("skips a replaced folder only for an implicit choice and offers no command after work ends", async () => {
+  it("tries only the newest unfinished run when nobody is working", async () => {
     const { add, owner, launches, workspace } = factory();
-    add("older", "completed");
-    add("newer", "completed");
-    add("gone", "completed");
-    rmdirSync(workspace("gone"));
-    symlinkSync(workspace("older"), workspace("gone"));
-    expect(await owner.actions("gone")).toMatchObject({ canOpen: false });
-    expect((await owner.actions("newer")).attachCommand).toBeUndefined();
-    expect(await owner.open("gone")).toMatchObject({ variant: "refused" });
+    add("older", "awaiting_input");
+    add("newer", "awaiting_input");
+    add("done", "completed");
+    const actions = await owner.actions("done");
+    expect(actions.canOpen).toBe(false);
+    expect(actions.attachCommand).toBeUndefined();
+    expect(await owner.open("done")).toEqual({ variant: "refused", reason: "This run has already ended." });
     expect(await owner.open()).toMatchObject({ variant: "opened", runId: "newer", editor: "Finder" });
+    rmdirSync(workspace("newer"));
+    expect(await owner.open()).toEqual({ variant: "refused", reason: "This item has no remaining workspace folder." });
+    add("starting", "provisioning");
+    expect((await owner.actions("starting")).canOpen).toBe(false);
+    expect(await owner.open("starting")).toEqual({
+      variant: "refused",
+      reason: "This agent's folder is still being prepared.",
+    });
     expect(launches).toEqual([["/usr/bin/open", "-a", "Finder", workspace("newer")]]);
   });
 
