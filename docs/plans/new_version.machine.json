@@ -2,7 +2,19 @@
   "initial": "current",
   "states": ["current", "available", "waiting", "due", "updating", "updated", "failed"],
   "final": [],
-  "events": ["found", "now", "once_idle", "cancel", "idle", "resumed", "began", "startup"],
+  "events": [
+    "found",
+    "now",
+    "once_idle",
+    "cancel",
+    "idle",
+    "resumed",
+    "began",
+    "startup",
+    "refused",
+    "included",
+    "rolled_back"
+  ],
   "transitions": [
     { "from": "current", "event": "found", "to": "available" },
     { "from": "updated", "event": "found", "to": "available" },
@@ -28,6 +40,12 @@
     { "from": "waiting", "event": "startup", "to": "waiting" },
     { "from": "due", "event": "startup", "guard": "installed", "to": "updated" },
     { "from": "due", "event": "startup", "to": "due" },
+    { "from": "updating", "event": "rolled_back", "to": "failed" },
+    { "from": "updated", "event": "rolled_back", "to": "failed" },
+    { "from": "failed", "event": "rolled_back", "to": "failed" },
+    { "from": "available", "event": "rolled_back", "to": "failed" },
+    { "from": "updating", "event": "refused", "to": "failed" },
+    { "from": "updating", "event": "included", "to": "updated" },
     { "from": "updating", "event": "startup", "guard": "installed", "to": "updated" },
     { "from": "updating", "event": "startup", "to": "failed" }
   ]

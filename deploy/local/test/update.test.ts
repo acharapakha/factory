@@ -88,11 +88,12 @@ function clock() {
 }
 
 /** Makes the installation a managed one. Gives what Docker says about its stack. */
-function manage(at: ReturnType<typeof places>) {
+function manage(at: ReturnType<typeof places>, data = "data") {
   const identity = { installation: "22222222-aaaa-4222-8222-222222222222", generation: 0 };
-  const pair = { ...identity, data: "data", project: "test", created: "yesterday" };
+  const pair = { ...identity, data, project: "test", created: "yesterday" };
   const record = { "x-factory": pair, volumes: { "postgres-data": { external: true, name: "db" } } };
-  for (const folder of [at.data, join(at.home, "maintenance")]) mkdirSync(folder, { recursive: true, mode: 0o700 });
+  for (const folder of [join(at.home, data), join(at.home, "maintenance")])
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
   const register = (incident: string) =>
     writePrivate(join(at.home, "maintenance/register.json"), JSON.stringify({ ...identity, incident }));
   register("clear");
@@ -164,6 +165,7 @@ function installation() {
     /** Each time the command waits. */
     onWait: () => {},
     onStart: async () => {},
+    onRollback: () => {},
     startEnv: undefined as NodeJS.ProcessEnv | undefined,
   };
   const { now, sleep } = clock();
@@ -231,9 +233,11 @@ function installation() {
         expect(() => launcher()).toThrow();
       }
       if (line === "git rev-parse FETCH_HEAD") return state.newest;
+      if (line === `git merge-base ${NEW} ${state.newest}`) return NEW;
       if (line.startsWith("git merge-base")) return OLD;
       if (line.startsWith("git remote")) return "git@github.com:octo/factory.git";
       if (line.startsWith("git reset")) state.version = args.at(-1) ?? "";
+      if (line === `git reset --quiet --keep ${OLD}`) state.onRollback();
       if (line.startsWith("git worktree add")) mkdirSync(join(args.at(-2) ?? "", "deploy/local"), { recursive: true });
       if (file === "gh") return JSON.stringify(state.checks);
       if (line.endsWith("main.ts inventory")) return JSON.stringify({ state: "complete", projects: state.stored });
@@ -288,8 +292,8 @@ function installation() {
     env,
     root,
     state,
-    manage: () => {
-      const { docker, register } = manage(at);
+    manage: (data?: string) => {
+      const { docker, register } = manage(at, data);
       Object.assign(system, { docker });
       return register;
     },
@@ -297,8 +301,8 @@ function installation() {
     said,
     requests,
     now,
-    update: async () => {
-      const status = await updateCommand([], env, system);
+    update: async (...args: string[]) => {
+      const status = await updateCommand(args, env, system);
       return { status, text: said.join("\n") };
     },
   };
@@ -334,6 +338,103 @@ describe("one command updates the factory", () => {
     expect(new Set(requests)).toStrictEqual(
       new Set(["GET /v1/capabilities", ...[PROJECT, id(2)].map((project) => `GET /v1/projects/${project}/work`)]),
     );
+  });
+
+  it("stops the full start before handing back, including after going back", async () => {
+    for (const broken of ["", "worker failed"]) {
+      const { state, at, requests, calls, update } = installation();
+      state.broken = broken;
+      mkdirSync(at.data);
+      const file = join(at.data, "new-version.json");
+      writePrivate(file, JSON.stringify({ state: "updating", choice: "once-idle", available: NEW, changes: [] }));
+      state.onStart = async () => {
+        // The API can start and clear the choice before a worker fails.
+        if (state.version === NEW) writePrivate(file, JSON.stringify({ state: "updated" }));
+      };
+      const { status, text } = await update(NEW, "--hand-back");
+      expect(state.startEnv?.FACTORY_HAND_BACK_TRIAL).toBe("1");
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(
+        broken ? { state: "failed", reason: expect.stringContaining(broken) } : { state: "updated" },
+      );
+      expect(status, text).toBe(0);
+      expect(calls.at(-1)).toBe(broken ? "SIGTERM old" : "SIGTERM new");
+      expect(requests.filter((line) => line.endsWith("capabilities"))).toHaveLength(1);
+      expect(text).not.toMatch(/goes on/);
+      using _free = new DatabaseSync(join(at.home, "start.lock"));
+      _free.exec("BEGIN EXCLUSIVE");
+      mock.restore();
+    }
+  });
+
+  it("rolls back and retries recording the failure when the trial leaves the writer lock", async () => {
+    const { state, at, update } = installation();
+    mkdirSync(at.data);
+    const file = join(at.data, "new-version.json");
+    state.broken = "worker failed";
+    state.onStart = async () => {
+      if (state.version === OLD) return rmSync(`${file}.writing`);
+      writePrivate(file, JSON.stringify({ state: "updated" }));
+      writePrivate(`${file}.writing`, "");
+    };
+    const { status, text } = await update(NEW, "--hand-back");
+    expect(status, text).toBe(0);
+    expect(text).toContain("EEXIST");
+    expect(state.version).toBe(OLD);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      state: "failed",
+      reason: expect.stringMatching(/worker failed.*previous version started again/),
+    });
+  });
+
+  it("records rollback only in the data folder selected before the stop", async () => {
+    const { state, at, manage, update } = installation();
+    manage("data-copy");
+    const active = join(at.home, "data-copy/new-version.json");
+    mkdirSync(at.data);
+    const inactive = join(at.data, "new-version.json");
+    const other = JSON.stringify({ state: "available", available: "c".repeat(40), changes: [] });
+    writePrivate(inactive, other);
+    state.broken = "worker failed";
+    state.onStart = async () => {
+      if (state.version === NEW) writePrivate(active, JSON.stringify({ state: "updated" }));
+    };
+    expect((await update(NEW, "--hand-back")).status).toBe(0);
+    expect(JSON.parse(readFileSync(active, "utf8"))).toEqual({
+      state: "failed",
+      reason: expect.stringMatching(/worker failed.*previous version started again/),
+    });
+    expect(readFileSync(inactive, "utf8")).toBe(other);
+  });
+
+  it("keeps the trial failure if Ctrl-C interrupts rollback before the previous version starts", async () => {
+    const { state, at, update } = installation();
+    mkdirSync(at.data);
+    const file = join(at.data, "new-version.json");
+    state.broken = "worker failed";
+    state.onStart = async () => writePrivate(file, JSON.stringify({ state: "updated" }));
+    state.onRollback = () => process.emit("SIGINT", "SIGINT");
+    await expect(update(NEW, "--hand-back")).rejects.toThrow(/update was interrupted/);
+    expect(state.version).toBe(OLD);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      state: "failed",
+      reason: expect.stringMatching(/worker failed$/),
+    });
+  });
+
+  it("checks and takes the chosen main commit even when main has moved", async () => {
+    const { state, calls, update } = installation();
+    state.newest = "c".repeat(40);
+    await expect(update("--help")).rejects.toThrow(/Usage/);
+    await expect(update(NEW, NEW)).rejects.toThrow(/Usage/);
+    await expect(update("d".repeat(40))).rejects.toThrow(/main/);
+    expect((await update(OLD)).status).toBe(0);
+    state.checks = green({ conclusion: "FAILURE" });
+    await expect(update(NEW)).rejects.toThrow(/not green/);
+    expect(calls).not.toContain("stop");
+    expect(calls.join("\n")).toContain(`sha=${NEW}`);
+    state.checks = green();
+    expect((await update(NEW)).status).toBe(0);
+    expect(state.version).toBe(NEW);
   });
 
   it("nothing is stopped for a version whose checks aren't green, or that can't be prepared", async () => {

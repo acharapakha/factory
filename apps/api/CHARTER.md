@@ -126,12 +126,16 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   A review is over once the item has left its stage, also when its run broke.
   Once the change was sent back, its answer counts as none (`unanswered`), because it is about an earlier change, until the next review starts or the item moves on without one.
   At shipping, a pass without a reviewer turn or a recorded spending refusal reports `none`.
+- For a start refused with `environment_refused`, `GetWorkReason` can include a `Factory-Environment-Failure` header only for the verified owner and the owner's chats.
+  The API checks the private build report again before sending its bounded untrusted text and forbids caching the response.
+  Missing or withheld reports leave the reason intact.
 - A verified owner can use `TakeOverWork` on a cancelled or failed item once any shipment has settled.
   Status and list then give `taken_over` with the first takeover time in `lastTransitionAt`.
   The reason and waits disappear, and timing keeps the original end.
 - `GetWorkReason` and each `ListWork` row report a scheduled round retry in the existing open reason code, with the time and the reason the last round ended.
 - For an open item that went back, they report the return in the same code: the failed checks and whether the merge queue ran them, the reviewer's kinds of objection, a person or program, or why the round began again.
-  It stays until an approval asked for after the return has been given.
+  Numbered returns carry their stored ordinal as the repair round.
+  The return stays until an approval asked for after it has been given.
   A return without a recorded reason is reported as unknown.
   A round's reason leaves out file and check names.
   A failed check is named only after its names passed the scan, and in a repository that isn't known to be public only for the owner's own login.

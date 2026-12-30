@@ -638,6 +638,7 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
       sentBack,
       returns,
       reviewing,
+      writes,
       delegation: launch.delegation,
     };
   });

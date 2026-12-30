@@ -13,11 +13,12 @@ const CORRECTABLE: ReadonlySet<ReviewAnswer["reasons"][number]["code"]> = new Se
 
 /**
  * The finding for the writer, or null when the objection is not the writer's to correct. It is JSON text, because
- * the reviewer read outside data: its words stay quoted values. A long one keeps the first reasons that fit.
+ * the reviewer read outside data: its words stay quoted values. By default the recorded finding keeps the first reasons that fit.
  */
 export function reviewFinding(
   answer: unknown,
   { headRevision, diffDigest }: Pick<ChangeSummary, "headRevision" | "diffDigest">,
+  maxBytes = MAX_REVIEW_FINDING_BYTES,
 ): string | null {
   if (
     !validateReviewAnswer(answer) ||
@@ -37,6 +38,6 @@ export function reviewFinding(
     });
   // The longest summary that the contract allows fits without any reason.
   let kept = reasons.length;
-  while (kept > 0 && Buffer.byteLength(cut(kept)) > MAX_REVIEW_FINDING_BYTES) kept--;
+  while (kept > 0 && Buffer.byteLength(cut(kept)) > maxBytes) kept--;
   return cut(kept);
 }

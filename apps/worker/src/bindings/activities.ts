@@ -313,7 +313,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         interruption: (request) => readInterruption(context, request),
       }),
     ),
-    ...listed(messagingActivities({ context, files })),
+    ...listed(messagingActivities({ context, files, openReview: resolver.openReview })),
     ...listed(
       intakeActivities({
         context,

@@ -45,6 +45,7 @@ Owns host-runner process startup, the check of its environment, and binding host
 - **Project environment.** The runner reads `FACTORY_ENVIRONMENT` for one project or `environment` in each project host.
   It imports only the projects host parser.
   Before admission it builds from the fetched target and keeps a private image pin by item for every session and reproduction.
+  For a failed build it checks the step, last lines and any advice about unlisted hosts before logging or keeping them for the ticket.
   See [the admission paths](../../packages/features/session/environment.md).
 - **Live network policy.** For a single local project, `FACTORY_PROJECT_FILE` points to the owner file.
   A new sandbox reads its `allowedHosts`, or uses the legacy environment fallback if the field is absent.
