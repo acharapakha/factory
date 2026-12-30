@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import type {
-  ChangeSummary,
-  ItemId,
-  RoundState,
-  StepDispatchRequest,
-  TransitionRecordRequest,
+import {
+  type ChangeSummary,
+  type ItemId,
+  type RoundState,
+  type StepDispatchRequest,
+  type TransitionRecordRequest,
+  validateItemId,
+  validateProjectId,
 } from "@acharapakha/factory-contracts";
+import { ItemStartStore } from "@acharapakha/factory-platform-db/started-service-store";
 import { ApplicationFailure } from "@temporalio/workflow";
-import { assessChangeCheck } from "../src/activities/index.ts";
+import { assessChangeCheck, pipelineActivities } from "../src/activities/index.ts";
 import { decisions, END_REASONS } from "../src/workflows/index.ts";
 
 import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
@@ -31,10 +34,17 @@ describe("ticket rounds", () => {
 
   it("every stop starts the same item again with its reason", async () => {
     let index = 0;
+    const times: number[] = [];
+    const fakes = healthy();
+    const read = fakes["pipeline.readRound.v1"];
+    if (!read) expect.unreachable();
     await lab.item(
       { stagePlans: { implement: writer } },
       {
+        ...fakes,
+        "pipeline.readRound.v1": async (request) => ({ ...(await read(request)), finishedRevision: `commit-${index}` }),
         "pipeline.assessStage.v1": async ({ requestId, ...scope }) => {
+          times.push(await lab.env.currentTimeMs());
           const reasonRef = END_REASONS[index++];
           return reasonRef
             ? { variant: "finding", kind: "rejected", findingId: requestId, reasonRef }
@@ -43,6 +53,7 @@ describe("ticket rounds", () => {
       },
       async (item) => {
         expect((await item.result()).item.tag).toBe("closed");
+        expect(times).toEqual(Array(END_REASONS.length + 1).fill(times[0]));
         const transitions = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
         expect(transitions.every((t) => t.itemId === item.itemId && t.toState !== "failed")).toBe(true);
         expect(transitions.filter((t) => t.enteredStage).map((t) => t.reasonRef)).toStrictEqual([
@@ -78,6 +89,7 @@ describe("ticket rounds", () => {
         "pipeline.readRound.v1": async (request) => ({
           ...(await readRound(request)),
           headRevision: heads[Math.min(assessments, heads.length) - 1] ?? expect.unreachable(),
+          finishedRevision: heads[Math.min(assessments, heads.length) - 1] ?? expect.unreachable(),
         }),
         "pipeline.assessStage.v1": async ({ requestId, ...scope }) => {
           if (scope.stageId === "implement") {
@@ -98,10 +110,6 @@ describe("ticket rounds", () => {
         },
       },
       async (item) => {
-        await item.until("round-four pause", (state) => state.roundHistory?.count === 3);
-        await item.sleep("1 minute");
-        await item.until("round-five pause", (state) => state.roundHistory?.count === 4);
-        await item.sleep("2 minutes");
         await item.until("approval", approvalPending);
         const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
         const entries = records.filter((record) => record.enteredStage);
@@ -110,7 +118,7 @@ describe("ticket rounds", () => {
           ...heads.map(() => [item.itemId, "implement", "change_checks_failed"]),
           [item.itemId, "ship", undefined],
         ]);
-        expect(times.slice(1).map((time, index) => time - (times[index] ?? NaN))).toEqual([0, 0, 60_000, 120_000]);
+        expect(times.slice(1).map((time, index) => time - (times[index] ?? NaN))).toEqual([0, 0, 0, 0]);
         expect(entries[3]?.enteredStage?.roundHistory).toEqual({
           count: 3,
           ends: heads.slice(0, 3).map((headRevision) => ({ reason: "change_checks_failed", headRevision })),
@@ -308,7 +316,7 @@ describe("ticket rounds", () => {
               const stored = await read(input);
               if (!lost?.scope.traversalId) return stored;
               if (proved) {
-                if (absent) return stored;
+                if (absent) return { ...stored, finishedRevision: "head-1" };
                 if (!lost.approval) expect.unreachable();
                 return {
                   ...stored,
@@ -493,17 +501,67 @@ describe("ticket rounds", () => {
     );
   });
 
-  it("the same head waits even when the reason changes, doubling to one hour", () => {
-    let round = nextRound(undefined, "host_unreadable", "one");
-    for (const minutes of [0, 1, 2, 4, 8, 16, 32, 60, 60]) {
-      expect(round.delayMs).toBe(minutes * 60_000);
-      round = nextRound(round, "host_unreadable", "one");
+  it("alternating reasons without a new finished commit double the delay up to ten minutes", () => {
+    for (const head of ["one", undefined]) {
+      let round = head ? nextRound(undefined, "host_unreadable", head) : undefined;
+      if (round) expect(round.delayMs).toBe(0);
+      for (const [index, minutes] of [0, 1, 2, 4, 8, 10, 10, 10, 10].entries()) {
+        round = nextRound(round, index % 2 ? "host_unreadable" : "workflow_failed", head);
+        expect(round.delayMs).toBe(minutes * 60_000);
+      }
+      const reset = nextRound(round, "host_unreadable", "two");
+      expect(reset.delayMs).toBe(0);
+      const unchanged = nextRound(reset, "workflow_failed", "two");
+      expect(unchanged.delayMs).toBe(0);
+      expect(nextRound(unchanged, "host_unreadable", "two").delayMs).toBe(60_000);
     }
-    expect(nextRound(round, "host_unreadable", "two").delayMs).toBe(0);
-    expect(nextRound(round, "workflow_failed", "one").delayMs).toBe(3_600_000);
+    const finished = nextRound(undefined, "host_unreadable", "one");
+    const unread = nextRound(finished, "host_unreadable");
+    expect(unread.delayMs).toBe(0);
+    expect(nextRound(unread, "workflow_failed", "one").delayMs).toBe(60_000);
   });
 
-  function changingHeads(returns: number, times: number[] = []): Fakes {
+  it("closes approvals before acknowledging the scheduled retry", async () => {
+    const projectId = "11111111-aaaa-4111-8111-000000000001";
+    const itemId = "item-1";
+    if (!validateProjectId(projectId) || !validateItemId(itemId)) expect.unreachable();
+    const { context, actor } = await new ItemStartStore(projectId).open();
+    let openApproval = false;
+    const record = pipelineActivities({
+      context,
+      producer: actor,
+      servingBuild: "test",
+      closeApprovals: async (target) => {
+        expect(target).toBe(itemId);
+        openApproval = false;
+      },
+    })["pipeline.recordTransition.v1"];
+    const start = {
+      projectId,
+      itemId,
+      workflowId: "wi/item-1",
+      causation: { variant: "root", correlationId: "corr-1" },
+      toState: "running",
+    } as const;
+    await record({
+      ...start,
+      fromState: "received",
+      expectedRevision: 0,
+      effectSeq: 1,
+      enteredStage: { stageId: "ship", traversalId: "trv-1" },
+    });
+    openApproval = true;
+    await record({
+      ...start,
+      fromState: "running",
+      expectedRevision: 1,
+      effectSeq: 2,
+      roundRetry: { at: "2099-01-02T05:04:05.000Z", reason: "host_unreadable" },
+    });
+    expect(openApproval).toBe(false);
+  });
+
+  function changingHeads(returns: number, times: number[] = [], repeated = false): Fakes {
     const fakes = healthy();
     const read = fakes["pipeline.readRound.v1"];
     const assess = fakes["pipeline.assessStage.v1"];
@@ -514,20 +572,27 @@ describe("ticket rounds", () => {
       "pipeline.assessStage.v1": async (input) => {
         times.push(await lab.env.currentTimeMs());
         return ++pass <= returns
-          ? { variant: "finding", kind: "rejected", reasonRef: "change_checks_failed", findingId: input.requestId }
+          ? {
+              variant: "finding",
+              kind: "rejected",
+              reasonRef: repeated && pass % 2 ? "host_unreadable" : "change_checks_failed",
+              findingId: input.requestId,
+            }
           : assess(input);
       },
-      "pipeline.readRound.v1": async (input) => ({ ...(await read(input)), headRevision: `head-${pass}` }),
+      "pipeline.readRound.v1": async (input) => ({
+        ...(await read(input)),
+        headRevision: `head-${pass}`,
+        finishedRevision: repeated ? "same-writer-commit" : `head-${pass}`,
+      }),
     };
   }
 
-  it("grows the wait between different commits and caps it at one hour", async () => {
+  it("starts at once after every new finished commit, including after many rounds", async () => {
     const times: number[] = [];
     await lab.item({ stagePlans: { implement: writer } }, changingHeads(12, times), async (item) => {
       expect((await item.result()).item.tag).toBe("closed");
-      expect(times.slice(1).map((time, index) => (time - (times[index] ?? NaN)) / 60_000)).toEqual([
-        0, 0, 1, 2, 4, 8, 16, 32, 60, 60, 60, 60,
-      ]);
+      expect(times).toEqual(Array(13).fill(times[0]));
       const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
       const history = records.flatMap((record) => record.enteredStage?.roundHistory ?? []).at(-1);
       expect(history?.count).toBe(12);
@@ -559,11 +624,9 @@ describe("ticket rounds", () => {
         },
       },
       async (item) => {
-        await item.until("round-four pause", (state) => state.roundHistory?.count === 3);
-        await item.sleep("1 minute");
         await item.until("open approval", approvalPending);
+        expect((await item.state()).roundHistory?.count).toBe(3);
         expect((await item.command({ variant: "pause" })).variant).toBe("declined");
-        await item.sleep("2 minutes");
         if (failedPauseAt === undefined) expect.unreachable();
         expect(await nextEntry.promise).toBe(failedPauseAt);
         await item.until("four counted round ends", (state) => state.roundHistory?.count === 4);
@@ -573,12 +636,47 @@ describe("ticket rounds", () => {
     );
   });
 
-  it("cancels during the fourth-round pause on a new commit", async () => {
-    await lab.item({ stagePlans: { implement: writer } }, changingHeads(3), async (item) => {
-      await item.until("round-four pause", (state) => state.roundHistory?.count === 3);
+  it("cancels during the fourth-round pause on a repeated writer commit", async () => {
+    await lab.item({ stagePlans: { implement: writer } }, changingHeads(3, [], true), async (item) => {
+      await item.until("round-four pause", (state) => state.roundHistory?.count === 3 && !!state.roundRetry);
       await item.command({ variant: "cancel" });
       expect((await item.result()).item.tag).toBe("cancelled");
       expect(item.inputs("pipeline.assessStage.v1")).toHaveLength(3);
+    });
+  });
+
+  it("backs off repeated writer commits even after new joins, and caps the wait at ten minutes", async () => {
+    const times: number[] = [];
+    await lab.item({ stagePlans: { implement: writer } }, changingHeads(9, times, true), async (item) => {
+      const { roundRetry } = await item.until("scheduled retry", (state) => state.roundRetry !== undefined);
+      if (!roundRetry) expect.unreachable();
+      expect(roundRetry).toEqual({
+        at: new Date((times[2] ?? NaN) + 60_000).toISOString(),
+        reason: "host_unreadable",
+      });
+      expect(item.inputs("pipeline.recordTransition.v1").at(-1)).toMatchObject({ roundRetry });
+      expect((await item.result()).item.tag).toBe("closed");
+      expect(times.slice(1).map((time, index) => (time - (times[index] ?? NaN)) / 60_000)).toEqual([
+        0, 0, 1, 2, 4, 8, 10, 10, 10,
+      ]);
+      expect(item.inputs("pipeline.recordTransition.v1").at(-1)).not.toHaveProperty("roundRetry");
+    });
+  });
+
+  it("an item resume starts the scheduled round without waiting for the timer", async () => {
+    const times: number[] = [];
+    await lab.item({ stagePlans: { implement: writer } }, changingHeads(3, times, true), async (item) => {
+      await item.until("scheduled retry", (state) => state.roundRetry !== undefined);
+      const commandKey = crypto.randomUUID();
+      expect(await item.command({ variant: "resume" }, commandKey)).toEqual({
+        variant: "applied",
+        operationRef: commandKey,
+      });
+      expect((await item.result()).item.tag).toBe("closed");
+      expect(times).toEqual(Array(4).fill(times[0]));
+      expect(item.inputs("pipeline.recordTransition.v1")).toContainEqual(
+        expect.objectContaining({ commandKey, fromState: "running", toState: "running" }),
+      );
     });
   });
 
@@ -589,6 +687,24 @@ describe("ticket rounds", () => {
         expect((await item.result()).item.tag).toBe("closed");
         const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
         expect(records.some((record) => record.enteredStage?.roundHistory)).toBe(false);
+      });
+    } finally {
+      await legacy.env.teardown();
+    }
+  });
+
+  it("replays an open history in the middle of the old count-based pause", async () => {
+    const legacy = await Lab.legacy("pre-progress-backoff.ts");
+    try {
+      await legacy.item({ stagePlans: { implement: writer } }, changingHeads(3), async (item) => {
+        await item.until("third round ended", (state) => state.roundHistory?.count === 3);
+        await legacy.env.idle();
+        expect(item.inputs("pipeline.assessStage.v1")).toHaveLength(3);
+        await legacy.replayWithCurrent(item);
+        const pausedAt = await legacy.env.currentTimeMs();
+        await item.called("pipeline.readRound.v1", 3);
+        expect((await item.result()).item.tag).toBe("closed");
+        expect((await legacy.env.currentTimeMs()) - pausedAt).toBe(61_000);
       });
     } finally {
       await legacy.env.teardown();
@@ -620,7 +736,7 @@ describe("ticket rounds", () => {
       async (item) => {
         const { roundHistory } = await item.until("approval after review return", approvalPending);
         expect(roundHistory).toEqual({ count: 1, ends: [{ reason: "local_fix" }] });
-        expect(item.inputs("pipeline.readRound.v1")).toHaveLength(0);
+        expect(item.inputs("pipeline.readRound.v1")).toHaveLength(1);
         await item.resolveApproval("denied");
         expect((await item.result()).item.tag).toBe("cancelled");
       },
@@ -648,7 +764,17 @@ describe("ticket rounds", () => {
       ],
     };
     const { host, fakes } = codeHost(["green"]);
-    await lab.item({ workDefinition, stagePlans: { ...stagePlans, revise: writer } }, fakes, async (item) => {
+    const read = healthy()["pipeline.readRound.v1"];
+    if (!read) expect.unreachable();
+    const withCommit: Fakes = {
+      ...fakes,
+      "pipeline.readRound.v1": async (request) => ({
+        ...(await read(request)),
+        finishedRevision: `head-${host.head - 1}`,
+      }),
+    };
+    await lab.item({ workDefinition, stagePlans: { ...stagePlans, revise: writer } }, withCommit, async (item) => {
+      const start = await lab.env.currentTimeMs();
       for (let count = 0; count < 3; count++) {
         const { approval } = await item.until(
           "approval to return",
@@ -659,17 +785,23 @@ describe("ticket rounds", () => {
         const { approvalId, scopeDigest } = approval;
         await item.resolveApproval("denied", { approvalId, scopeDigest, sentBack: true });
       }
-      await item.sleep("1 minute");
       const { approval } = await item.until(
         "approval after the third return",
         (state) => approvalPending(state) && state.usedApprovals.length === 4,
       );
+      expect(await lab.env.currentTimeMs()).toBe(start);
       const entries = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
       expect(
         entries.flatMap(({ enteredStage }) =>
           enteredStage?.roundHistory ? [{ stageId: enteredStage.stageId, ...enteredStage.roundHistory }] : [],
         ),
-      ).toEqual([{ stageId: "revise", count: 3, ends: Array.from({ length: 3 }, () => ({ reason: "sent_back" })) }]);
+      ).toEqual([
+        {
+          stageId: "revise",
+          count: 3,
+          ends: Array.from({ length: 3 }, (_, i) => ({ reason: "sent_back", headRevision: `head-${i + 1}` })),
+        },
+      ]);
       if (!approval) expect.unreachable();
       const { approvalId, scopeDigest } = approval;
       await item.resolveApproval("approved", { approvalId, scopeDigest });
@@ -690,7 +822,7 @@ describe("ticket rounds", () => {
       },
       async (item) => {
         await item.called("pipeline.readRound.v1", 2);
-        await item.until("backoff", (state) => state.round?.delayMs === 60_000);
+        await item.until("first backoff", (state) => state.round?.delayMs === 60_000 && !!state.roundRetry);
         await item.command({ variant: "cancel" });
         expect((await item.result()).item.tag).toBe("cancelled");
         expect(item.inputs("pipeline.assessStage.v1").length).toBe(2);

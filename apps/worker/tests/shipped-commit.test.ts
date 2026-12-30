@@ -293,8 +293,11 @@ describe("shipped commit", () => {
           head === joined.headRevision ? { ...change, ...joined, diffDigest: digest("joined") } : change,
       });
     const ship = resolver();
-    expect(await ship.lastChange(itemId, store("other"))).toBe(headRevision);
-    expect(await ship.lastChange(itemId, store(headRevision))).toBe(joined.headRevision);
+    expect(await ship.lastChange(itemId, store("other"))).toEqual({ headRevision, finishedRevision: headRevision });
+    expect(await ship.lastChange(itemId, store(headRevision))).toEqual({
+      headRevision: joined.headRevision,
+      finishedRevision: headRevision,
+    });
     expect(await ship.carry(itemId, joined.headRevision, store(headRevision))).toMatchObject({
       diffDigest: digest("joined"),
     });

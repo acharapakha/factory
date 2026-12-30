@@ -1409,7 +1409,7 @@
       "family": "pipeline",
       "name": "RoundState",
       "major": 1,
-      "digest": "sha256:0f6db828134764a0db167a1c9ec28e98e499a959c9119e364b29a8eeeb8142ea"
+      "digest": "sha256:8dce41f3141d2f554a6280aac507fed1e119262302397176ac2d2a00538cb583"
     },
     "urn:factory:pipeline:RunWaitSignal:1": {
       "family": "pipeline",
@@ -1481,7 +1481,7 @@
       "family": "pipeline",
       "name": "TransitionRecordRequest",
       "major": 1,
-      "digest": "sha256:284844e1c0d23fe46ab46887a2cf9830f2629e5de1a4595160ede2098a07822d"
+      "digest": "sha256:4dcb2bf6a21dc282e25c23413549583761309310a0a49fd962030976e5175317"
     },
     "urn:factory:projects:Capabilities:1": {
       "family": "projects",
@@ -4794,7 +4794,7 @@
       "inputDigest": "sha256:cca7329f140a260f87bf263931aaa4608c3998721ac0b7a3a81c58a00a6b7249",
       "output": ["urn:factory:pipeline:RoundState:1"],
       "outputDigests": {
-        "urn:factory:pipeline:RoundState:1": "sha256:0f6db828134764a0db167a1c9ec28e98e499a959c9119e364b29a8eeeb8142ea"
+        "urn:factory:pipeline:RoundState:1": "sha256:8dce41f3141d2f554a6280aac507fed1e119262302397176ac2d2a00538cb583"
       },
       "identity": "none",
       "authority": "workflowControl",
@@ -4811,7 +4811,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:pipeline:TransitionRecordRequest:1",
-      "inputDigest": "sha256:284844e1c0d23fe46ab46887a2cf9830f2629e5de1a4595160ede2098a07822d",
+      "inputDigest": "sha256:4dcb2bf6a21dc282e25c23413549583761309310a0a49fd962030976e5175317",
       "output": ["urn:factory:pipeline:TransitionRecordReceipt:1"],
       "outputDigests": {
         "urn:factory:pipeline:TransitionRecordReceipt:1": "sha256:fbef09b266bf68a252c90c2e0c327bfcbb862f75654cc550a30409f355b94318"

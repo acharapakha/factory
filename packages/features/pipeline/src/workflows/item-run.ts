@@ -315,7 +315,7 @@ export class ItemRun {
     what: Pick<TransitionRecordRequest, "commandKey" | "causation" | "stageEvidence" | "reasonRef" | "enteredStage">,
   ): Promise<void> {
     const { state } = this;
-    const { projectId, itemId, item, ciWaitUntil } = state;
+    const { projectId, itemId, item, ciWaitUntil, roundRetry } = state;
     this.pendingMove = to;
     const receipt = await this.call.recordTransition({
       projectId,
@@ -325,6 +325,7 @@ export class ItemRun {
       expectedRevision: state.revision ?? 0,
       ...what,
       ...(ciWaitUntil === null || isOver(to) ? {} : { ciWaitUntil: new Date(ciWaitUntil).toISOString() }),
+      ...(roundRetry && item.tag === "running" && to.tag === "running" && { roundRetry }),
     });
     delete this.pendingMove;
     state.revision = receipt.revision;
@@ -360,6 +361,20 @@ export class ItemRun {
     state.ciWaitUntil = until;
     if (state.item.tag === "running")
       await this.#record(state.item, { causation: { variant: "root", correlationId: state.correlationId } });
+  }
+
+  /** Store the scheduled retry while the item is between rounds. */
+  async waitsForRound(retry: WorkItemState["roundRetry"], commandKey?: string): Promise<void> {
+    const { state } = this;
+    if (retry) state.roundRetry = retry;
+    else delete state.roundRetry;
+    if (state.item.tag === "running")
+      await this.#record(
+        state.item,
+        commandKey === undefined
+          ? { causation: { variant: "root", correlationId: state.correlationId } }
+          : { commandKey },
+      );
   }
 
   /** Ends the cancelled item under the command that cancelled it. `left` says what stayed behind in its repository. */
@@ -978,6 +993,7 @@ export class ItemRun {
         for (const [runId] of this.openRuns()) await this.commandRun(runId, "stop", cause);
         return this.item({ type: "human_pause" }, cause);
       case "resume":
+        if (state.item.tag === "running" && state.roundRetry) return this.waitsForRound(undefined, command.commandKey);
         if (state.runsStopped) for (const [runId] of this.openRuns()) await this.commandRun(runId, "resume", cause);
         state.runsStopped = false;
         this.#pausedForReplacement = false;

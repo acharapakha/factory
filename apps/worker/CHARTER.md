@@ -50,6 +50,7 @@ Owns the process of the control worker: its settings, its connections, and the b
 ## Interface
 
 The worker refreshes the target on entry to a new round and finds the item's last finished change, including a recorded join.
+It supplies the finished writer commit separately for the comparison between rounds.
 The writer receives an eligible diff with its labels and any verified, scanned objection to the same change.
 For an open pull request, the worker names the last verified push and its sealed local copy in the continuing writer's launch.
 It asks the host to point out the ref when the carried summary has fewer files than the pushed summary.
