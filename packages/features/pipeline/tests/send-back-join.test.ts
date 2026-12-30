@@ -50,7 +50,7 @@ describe("the owner's no beside a join and a revoked runtime", () => {
   });
 
   // Why: a returned change meets the target branch again. Its joins must neither use up its returns nor end the ticket.
-  it("six joins leave both returns to the ticket", async () => {
+  it("six joins leave later corrections available", async () => {
     const both = restless(2, "gate");
     await lab.item(given, both.fakes, async (item) => {
       await sendBack(item, both, "appr-1.3", 2);
@@ -63,7 +63,7 @@ describe("the owner's no beside a join and a revoked runtime", () => {
   });
 
   // Why: the answer is stored, but its signal finds nobody who waits. The unchanged work would go back to the owner, their
-  // words would reach no agent, and one of the two returns would be gone.
+  // words would reach no agent.
   for (const sentBack of [true, false])
     it(`${sentBack ? "a return" : "a rejection"} that comes before the stage starts again counts`, async () => {
       const { host, fakes } = codeHost(["green"]);

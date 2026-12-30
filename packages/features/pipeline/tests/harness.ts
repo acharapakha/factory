@@ -159,6 +159,19 @@ export function shippedType(file: "ticket-first" | "ticket-with-review" | "resea
   return { entry, stagePlans };
 }
 
+/** The persisted definition used by a ticket started before the return caps were removed. */
+export function cappedTicket(definition: WorkDefinition): WorkDefinition {
+  return {
+    ...definition,
+    limits: { maxTransitions: definition.typeId === "ticket_with_review" ? 16 : 5 },
+    edges: definition.edges.map((edge) => {
+      if (edge.onOutcome === "sent_back") return { ...edge, cap: 2, onCap: "ship_rejected" };
+      if (edge.onOutcome === "second_look") return { ...edge, cap: 1, onCap: "ship_escalate" };
+      return edge;
+    }),
+  };
+}
+
 /** build → ship → delivered, with rework from ship to build; `stages` picks a prefix-free subset. */
 export function workType(...stageIds: string[]): WorkDefinition {
   const last = stageIds.at(-1) ?? "build";

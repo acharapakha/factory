@@ -132,12 +132,12 @@ The gate accepts GitHub's proof that the pull request merged exactly the approve
   the finding for the writer. A failed read can retry. Only the last attempt records an unavailable
   log. A repeat gets the first stored answer. Only a reference and ordinal or a
   fixed refusal cross the activity boundary. Without this binding the gate answers `ci_evidence_unsupported`.
-- `gate.returnReview.v1` returns a change before approval when the immediately preceding review
-  objects to the writer's commit and diff for reasons they can correct, also when a join followed. The worker supplies
-  `ReviewReturns` to scan the quoted finding and verify the change and review again under lock.
+- `gate.returnReview.v1` returns a change before approval when the immediately preceding review objects to the writer's commit and diff for reasons they can correct, also when a join followed.
+  The worker supplies `ReviewReturns` to scan the quoted finding and verify the change and review again under lock.
   A repeat gets the first answer, including `not_needed` for a withheld finding or an ineligible return.
-  The finding must be safe for the writer with the review run's labels. Only `returned` sends the
-  change back. A refusal, a spent allowance or a call that fails leaves the objection on the approval's card.
+  The finding must be safe for the writer with the review run's labels.
+  Only `returned` sends the change back.
+  A refusal or a call that fails leaves the objection on the approval's card.
 
 ## State
 

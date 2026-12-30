@@ -260,13 +260,13 @@ with fixed kinds and carry no turn content or decision evidence.
 - **A review can send a change back before approval.**
   When the preceding stage was `review` and the return edge still leads to a stage, the first assessment that would ask for approval calls `gate.returnReview.v1` once per traversal.
   A recorded finding takes the same edge as an owner or check return, even if the runtime was revoked during the call.
-  Before merge approval, the gate can ask for one `second_look` per item when the writer cannot correct the objection or has no return left.
+  Before merge approval, the gate can ask for one `second_look` per review when the writer cannot correct the objection.
   One reviewer checks the earlier reasons on the same change, even for a big change.
   Its answer goes straight to the ordinary approval process without another automatic return to the writer.
-- **A merge refused for a failed check** can go back on the same limited route as an owner's return.
+- **A merge refused for a failed check** can go back on the same route as an owner's return.
   Only the broker's denial identifies the attempt.
   Only a stored answer from `gate.returnCi.v1` starts another pass.
-  A refusal ends the round with its reason, a spent allowance with `ci_returns_exhausted`, and a missing answer with `ci_return_unconfirmed`.
+  A refusal ends the round with its reason, and a missing answer with `ci_return_unconfirmed`.
   The return is possible for a joined commit too.
 - **A correction of a pushed change is joined before it is planned**, because the agent's own commit lacks what a join added to the pushed one.
   The answer `unmoved` lets the pass go on.
@@ -303,7 +303,7 @@ with fixed kinds and carry no turn content or decision evidence.
   That is one more of the 25 joins.
   The join number stays unique across rounds.
 - **A round asks for at most 20 approvals**, so approvals that are revoked again and again cannot grow its history without end.
-  Each return adds one, so the last one can be sent back too.
+  Each return adds an approval for the next correction.
   An approval whose commit a join in the same pass replaced adds one as well, unless it was withdrawn or denied.
   So does one that only published.
 - **A run gets an answer to what it waits for.**
@@ -356,8 +356,9 @@ with fixed kinds and carry no turn content or decision evidence.
   The owner can cancel during the wait.
   A restart after a pass and a routed return to a writing stage both count, and the workflow carries the total and latest ten ends into its next run.
   Every third return supplies the history to the incoming writer.
-  From the third return, a round that ended before shipping waits at least one minute, doubling to an hour.
-  A round that ended in shipping has no such wait, because its approval could still be open. That includes an objection of the review, which shipping sends back.
+  From the third return, a round that ended before shipping or sent the change back waits at least one minute, doubling to an hour.
+  Other shipping exits skip this additional wait because their approval could still be open.
+  The `unlimited-ticket-returns` patch applies the current return and second-look routes even when a ticket's stored definition has caps on those edges or a smaller transition budget.
   A workflow exception takes the same path.
   An error reading the item or carrying out the restart gets the same growing wait before another read.
   Only a successful read showing that a stored record was lost or damaged permits failure.

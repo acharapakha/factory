@@ -636,7 +636,7 @@ describe("ticket rounds", () => {
         ...entry.definition.edges.map((edge) => {
           if (edge.edgeId === "impl_passed") return { ...edge, to: { variant: "stage" as const, stageId: "revise" } };
           if (edge.edgeId === "ship_sent_back")
-            return { ...edge, cap: 3, to: { variant: "stage" as const, stageId: "revise" } };
+            return { ...edge, to: { variant: "stage" as const, stageId: "revise" } };
           return edge;
         }),
         {

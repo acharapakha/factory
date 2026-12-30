@@ -1501,7 +1501,7 @@ const schema45 = {
     traversalId: { $ref: "urn:factory:common:Id:1" },
     stageId: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
     requestId: { $ref: "urn:factory:common:Id:1" },
-    number: { type: "integer", minimum: 1, maximum: 1000 },
+    number: { type: "integer", minimum: 1, maximum: 9007199254740991 },
     pushed: {
       type: "object",
       additionalProperties: false,
@@ -1830,13 +1830,13 @@ function validate23(
         errors++;
       }
       if (typeof data5 == "number" && isFinite(data5)) {
-        if (data5 > 1000 || isNaN(data5)) {
+        if (data5 > 9007199254740991 || isNaN(data5)) {
           const err18 = {
             instancePath: instancePath + "/number",
             schemaPath: "#/properties/number/maximum",
             keyword: "maximum",
-            params: { comparison: "<=", limit: 1000 },
-            message: "must be <= 1000",
+            params: { comparison: "<=", limit: 9007199254740991 },
+            message: "must be <= 9007199254740991",
           };
           if (vErrors === null) {
             vErrors = [err18];

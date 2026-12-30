@@ -79,18 +79,13 @@ function pullRequestLines({ pullRequest }: Partial<Progress>, over: boolean): st
 }
 
 function returnLines(approvalId: string, returns: Returns | undefined, project: string | undefined): string[] {
-  const times = returns && `${returns.used} of ${returns.limit} times`;
-  switch (returns?.state) {
-    case "possible":
-      return [
-        `  Send it back to the agent: ${commandLine(project, "send-back", approvalId)} "<what should be different>"`,
-        ...(returns.used > 0 ? [`  Sent back so far: ${times}`] : []),
-      ];
-    case "used_up":
-      return [`  Sent back so far: ${times}. It can't go back again.`];
-    default:
-      return [];
-  }
+  if (!returns) return [];
+  return [
+    ...(returns.state === "possible"
+      ? [`  Send it back to the agent: ${commandLine(project, "send-back", approvalId)} "<what should be different>"`]
+      : []),
+    ...(returns.used > 0 ? [`  Sent back so far: ${returns.used} ${returns.used === 1 ? "time" : "times"}`] : []),
+  ];
 }
 
 /** The approvals with the commands that decide them. */

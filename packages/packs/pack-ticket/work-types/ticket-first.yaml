@@ -36,16 +36,14 @@ definition:
       to:
         variant: terminate
         outcomeId: delivered
-    # The owner and eligible failed checks share two returns. The writer gets the owner's notes or the scanned check output.
+    # The writer gets the owner’s notes or the scanned finding.
     - edgeId: ship_sent_back
       from: ship
       onOutcome: sent_back
       to:
         variant: stage
         stageId: implement
-      cap: 2
-      onCap: ship_rejected
-    # A failed check ends the item here if it cannot trigger a return or both returns are spent.
+    # A failed check ends the round here if it cannot trigger a return.
     - edgeId: ship_ci_failed
       from: ship
       onOutcome: ship_condition_unmet
@@ -92,8 +90,7 @@ definition:
   lineageRules:
     maximumDepth: 3
   limits:
-    # implement to ship, and twice back and to ship again.
-    maxTransitions: 5
+    maxTransitions: 9007199254740991
 verificationLevel: minimal
 humanInteraction: gated
 # Without a validator no policy may ever merge this on its own.

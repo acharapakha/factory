@@ -55,7 +55,7 @@ import {
 import { type ItemRun, RuntimeRevoked } from "./item-run.ts";
 import { beginRepair, waitForRepair } from "./main-repair.ts";
 import { type EndReason, reported } from "./reasons.ts";
-import { roundsEnabled } from "./round-patch.ts";
+import { roundsEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
 import type { Approval, ShipPhase } from "./types.ts";
 
 /** A void sends the operation back to the gate with fresh facts; at this many the owner has to look. */
@@ -117,8 +117,9 @@ export async function ship(
   if (state.shipPhase === null || SHIP_ENDS.has(state.shipPhase)) {
     state.shipPhase = "planning";
     // The agent went on from its own commit, which can lack what a join added to the pushed one.
-    if (state.secondLookAt) delete state.secondLookAt;
-    else if (state.reviewingJoin) delete state.reviewingJoin;
+    if (state.secondLookAt) {
+      if (!unlimitedReturnsEnabled()) delete state.secondLookAt;
+    } else if (state.reviewingJoin) delete state.reviewingJoin;
     else if (state.pushProved) Object.assign(state, { pushTried: false, joinFirst: true });
   } else move(run, "runtime_revoked");
   passes: for (let voids = 0; ; ) {
@@ -257,7 +258,9 @@ export async function ship(
       }
       const before = state.usedApprovals.findLast((used) => used.traversalId === scope.traversalId);
       const decide =
-        !before && run.reviewReturn === "available" && reviewReturn(def, state.nextStageId, state.edgeCounters);
+        !before &&
+        run.reviewReturn === "available" &&
+        reviewReturn(run.correctionRoutes(def), state.nextStageId, state.edgeCounters);
       if (decide) {
         await run.running();
         run.reviewReturn = {};
@@ -273,11 +276,15 @@ export async function ship(
         await run.running();
       }
       if (mergeStepId && verdict.variant === "owner_required" && verdict.secondLook && state.closedTraversalId) {
-        const edge = def.definition.edges.find((e) => e.from === state.nextStageId && e.onOutcome === "second_look");
+        const edge = run
+          .correctionRoutes(def)
+          .definition.edges.find((e) => e.from === state.nextStageId && e.onOutcome === "second_look");
         if (
           edge?.to.variant === "stage" &&
           edge.to.stageId === "review" &&
-          !state.edgeCounters[edge.edgeId] &&
+          (edge.cap === undefined && unlimitedReturnsEnabled()
+            ? !state.secondLookAt
+            : !state.edgeCounters[edge.edgeId]) &&
           patched("second-look-before-approval")
         ) {
           const denied = await recordedNo(run, scope);
@@ -619,7 +626,8 @@ async function join(
   pushed?: BaseJoinRequest["pushed"],
 ): Promise<"joined" | GateExit> {
   const { joins } = run.state;
-  const atLimit = joins - (run.state.joinsBeforeRound ?? 0) >= MAX_JOINS || joins >= 1000;
+  const atLimit =
+    joins - (run.state.joinsBeforeRound ?? 0) >= MAX_JOINS || (joins >= 1000 && !unlimitedReturnsEnabled());
   if (!pushed && run.state.pushTried) {
     // A planned operation sent nothing. Only a proved earlier push can be its replacement's parent.
     if (atLimit || !run.state.pushProved) return leave(run, "target_moved", baseMoved(moved.findingId, true));
@@ -645,7 +653,7 @@ async function join(
   // Known before a revoked runtime can end this pass. The next one ships what is stored.
   const first = run.state.joinFirst;
   if (first && asked.answer.variant !== "refused") run.state.joinFirst = false;
-  // A withdrawal, a no and a return have limits of their own.
+  // An owner denial or withdrawal must carry forward to the next pass.
   const last = run.state.usedApprovals.at(-1);
   if (
     asked.answer.variant === "joined" &&
@@ -944,7 +952,7 @@ async function failedCheck(
     });
   const { state } = run;
   const back = route({
-    def,
+    def: run.correctionRoutes(def),
     stageId: state.nextStageId,
     outcome: "sent_back",
     counters: state.edgeCounters,

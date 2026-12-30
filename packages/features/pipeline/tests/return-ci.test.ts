@@ -3,7 +3,7 @@ import type { AutomaticReturn, AutomaticReturnRequest, StepDispatchRequest } fro
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approve, codeHost, restless, sendBack, withdraw } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { ANOTHER_RUNTIME, AT, DIGEST, Lab, PROJECT, shippedType } from "./harness.ts";
+import { ANOTHER_RUNTIME, AT, cappedTicket, DIGEST, Lab, PROJECT, shippedType } from "./harness.ts";
 
 describe("a merge denied for a failed check", () => {
   let lab: Lab;
@@ -118,19 +118,23 @@ describe("a merge denied for a failed check", () => {
         return returned;
       },
     };
-    await lab.item({ ...ticket, historySoftLimit: 1 }, fakes, async (item) => {
-      await item.called("approval.request.v1");
-      await approve(item, "appr-1");
-      await item.called("approval.request.v1", 2);
-      await sendBack(item, back, "appr-1-next", 0);
-      await item.called("approval.request.v1", 3);
-      await approve(item, "appr-1-next-next");
-      const { item: end, edgeCounters, continuedRuns } = await item.result();
-      if (!(continuedRuns > 0)) expect.unreachable();
-      expect(end).toMatchObject({ tag: "failed", reasonRef: "ci_returns_exhausted" });
-      expect(edgeCounters).toStrictEqual({ impl_passed: 3, ship_sent_back: 2, ship_ci_failed: 1 });
-      if (item.inputs("gate.returnCi.v1").length !== 1) expect.unreachable();
-    });
+    await lab.item(
+      { ...ticket, workDefinition: cappedTicket(entry.definition), historySoftLimit: 1 },
+      fakes,
+      async (item) => {
+        await item.called("approval.request.v1");
+        await approve(item, "appr-1");
+        await item.called("approval.request.v1", 2);
+        await sendBack(item, back, "appr-1-next", 0);
+        await item.called("approval.request.v1", 3);
+        await approve(item, "appr-1-next-next");
+        const { item: end, edgeCounters, continuedRuns } = await item.result();
+        if (!(continuedRuns > 0)) expect.unreachable();
+        expect(end).toMatchObject({ tag: "failed", reasonRef: "ci_returns_exhausted" });
+        expect(edgeCounters).toStrictEqual({ impl_passed: 3, ship_sent_back: 2, ship_ci_failed: 1 });
+        if (item.inputs("gate.returnCi.v1").length !== 1) expect.unreachable();
+      },
+    );
   });
 
   // Why: main moves several times an hour, and the agent went on from its own commit. An ended ticket costs the whole work.

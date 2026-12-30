@@ -2516,7 +2516,7 @@ describe("approvals", () => {
 
   // Why: what the owner sent back must never ship, and the item must hear of it once. With the request closed and the
   // item not told, or the other way round, a crash would leave a ticket that waits for ever or a change that still ships.
-  it("the owner sends a change back with their words, twice a ticket and never the same one again", async () => {
+  it("the owner sends a change back with their words, as often as needed and never the same approval again", async () => {
     const { admin, as, ask, challenge, decide, withdraw, sendBack, state, signals } = await open({
       approvalCode: false,
     });
@@ -2535,7 +2535,7 @@ describe("approvals", () => {
     };
 
     const first = await attempt(1);
-    expect(await returns(first)).toStrictEqual(["possible", 0, 2]);
+    expect(await returns(first)).toStrictEqual(["possible", 0, Number.MAX_SAFE_INTEGER]);
     const challengeId = await challenge(first);
     await expect(sendBack(first, { expectedDigest: digest("another change") })).rejects.toMatchObject(
       refused("stale_revision"),
@@ -2548,7 +2548,7 @@ describe("approvals", () => {
     if (receipt.disposition !== "applied") expect.unreachable();
     expect(await sendBack(first, { commandId })).toStrictEqual(receipt);
     expect(await state(first)).toBe("denied");
-    expect(await returns(first)).toStrictEqual(["sent_back", 1, 2]);
+    expect(await returns(first)).toStrictEqual(["sent_back", 1, Number.MAX_SAFE_INTEGER]);
     const [signal, ...more] = await signals(first);
     expect(signal?.payload).toMatchObject({ approvalId: first.approvalId, state: "denied", sentBack: true });
     expect(more).toStrictEqual([]);
@@ -2581,9 +2581,9 @@ describe("approvals", () => {
     expect(await state(first)).toBe("denied");
     if ((await signals(first)).length !== 1) expect.unreachable();
 
-    // Two at once are one return. Otherwise a second click would use up the ticket's last one.
+    // Two answers to the same approval can record only one return.
     let second = await attempt(2, first);
-    expect(await returns(second)).toStrictEqual(["possible", 1, 2]);
+    expect(await returns(second)).toStrictEqual(["possible", 1, Number.MAX_SAFE_INTEGER]);
     const plainNo = decide(second, { decision: "deny", note: "Plain no" });
     const both = await Promise.allSettled([sendBack(second), sendBack(second), plainNo]);
     if (both.filter(({ status }) => status === "fulfilled").length !== 1) expect.unreachable();
@@ -2609,26 +2609,37 @@ describe("approvals", () => {
     const third = await attempt(3, second);
     const { consequences } = await as("owner").getApproval(third.approvalId);
     expect(consequences.approve).toMatch(/^Not searched for: what you wrote when you sent this work back\./m);
-    expect(await returns(third)).toStrictEqual(["used_up", 2, 2]);
+    expect(await returns(third)).toStrictEqual(["possible", 2, Number.MAX_SAFE_INTEGER]);
     const before = await admin.query("select count(*) from public.citations where project_id=$1", [p1]);
-    await expect(sendBack(third)).rejects.toMatchObject(refused("invalid_request"));
+    await expect(sendBack(third, { expectedDigest: digest("stale change") })).rejects.toMatchObject(
+      refused("stale_revision"),
+    );
     expect((await admin.query("select count(*) from public.citations where project_id=$1", [p1])).rows).toStrictEqual(
       before.rows,
     );
     expect(await state(third)).toBe("pending");
-    await decide(third, { stepUp: { challengeId: await challenge(third), proof: "yes" } });
-    expect(await state(third)).toBe("approved");
-    expect(await returns(third)).toStrictEqual(["closed", 2, 2]);
+    await sendBack(third);
+    expect(await returns(third)).toStrictEqual(["sent_back", 3, Number.MAX_SAFE_INTEGER]);
+
+    const fourth = await attempt(5, third);
+    expect(await returns(fourth)).toStrictEqual(["possible", 3, Number.MAX_SAFE_INTEGER]);
+    await sendBack(fourth);
+    expect(await returns(fourth)).toStrictEqual(["sent_back", 4, Number.MAX_SAFE_INTEGER]);
+
+    const next = await attempt(6, fourth);
+    await decide(next, { stepUp: { challengeId: await challenge(next), proof: "yes" } });
+    expect(await state(next)).toBe("approved");
+    expect(await returns(next)).toStrictEqual(["closed", 4, Number.MAX_SAFE_INTEGER]);
 
     // The item of this one would not know what to do with it.
     const older = await ask("return-older");
-    expect(await returns(older)).toStrictEqual(["unsupported", 0, 2]);
+    expect(await returns(older)).toStrictEqual(["unsupported", 0, Number.MAX_SAFE_INTEGER]);
     await expect(sendBack(older)).rejects.toMatchObject(refused("invalid_request"));
     expect(await state(older)).toBe("pending");
 
     // It crossed with the end of the item. No run would come to read the words.
     const ending = await ask("return-ending", false, undefined, undefined, undefined, undefined, { mayReturn: true });
-    expect(await returns(ending)).toStrictEqual(["possible", 0, 2]);
+    expect(await returns(ending)).toStrictEqual(["possible", 0, Number.MAX_SAFE_INTEGER]);
     await admin.query("update public.items_projection set status='failed' where project_id=$1 and item_id=$2", [
       p1,
       ending.itemId,
@@ -2637,7 +2648,7 @@ describe("approvals", () => {
     expect(await state(ending)).toBe("pending");
   });
 
-  it("a review before approval spends the last return after a failed check and replays once", async () => {
+  it("a review before approval records a return after a failed check and replays once", async () => {
     const { admin, ask, challenge, ctx, decide, files } = await open({ approvalCode: false });
     const item = "review-return";
     const first = await ask(item, false, undefined, undefined, undefined, undefined, { mayReturn: true });
@@ -2707,8 +2718,10 @@ describe("approvals", () => {
       code: "IDEMPOTENCY_CONFLICT",
     });
     const { request: next, scanned: third } = await prepare("review-third", "4".repeat(40));
-    expect(await recordReviewReturn(ctx, next, third, verify)).toStrictEqual({ variant: "exhausted" });
-    expect(await readReviewReturn(ctx, next)).toStrictEqual({ variant: "exhausted" });
+    const thirdAnswer = await recordReviewReturn(ctx, next, third, verify);
+    if (thirdAnswer.variant !== "returned") expect.unreachable();
+    expect(thirdAnswer.number).toBe(3);
+    expect(await readReviewReturn(ctx, next)).toStrictEqual(thirdAnswer);
     expect(await readReviewReturn(ctx, request)).toStrictEqual(answer);
     expect(await save()).toStrictEqual(answer);
     const { request: declined, scanned: late } = await prepare("review-declined", "5".repeat(40));
@@ -2718,16 +2731,19 @@ describe("approvals", () => {
     expect(history.map(({ kind, number }) => [kind, number])).toStrictEqual([
       ["automatic_return", 1],
       ["review_return", 2],
+      ["review_return", 3],
     ]);
     const artifacts = await admin.query(
       `select a.id,a.media_kind from public.artifacts a join public.content_nodes n using (project_id,id,kind)
      where n.project_id=$1 and n.aggregate_id=$2 and a.media_kind='stage_finding'`,
       [p1, itemId],
     );
-    expect(artifacts.rows).toStrictEqual([{ id: answer.ref, media_kind: "stage_finding" }]);
+    expect(artifacts.rows).toHaveLength(2);
+    expect(artifacts.rows).toContainEqual({ id: answer.ref, media_kind: "stage_finding" });
+    expect(artifacts.rows).toContainEqual({ id: thirdAnswer.ref, media_kind: "stage_finding" });
   });
 
-  it("an automatic return and an owner return use the same allowance and only the owner has a citation", async () => {
+  it("an automatic return and an owner return share a count and only the owner has a citation", async () => {
     const { as, ask, challenge, ctx, decide, sendBack, state } = await open({ approvalCode: false });
     const no = { hits: [{ rule: "taken_back", reason: "You said no.", subjects: [], subjectCount: 0 }] };
     const attempt = (number: number, after?: string) =>
@@ -2757,10 +2773,18 @@ describe("approvals", () => {
       },
     }));
     const returns = (approvalId: string) => as("owner").getApprovalReturns(approvalId);
-    expect(await returns(first.approvalId)).toMatchObject({ state: "sent_back", used: 1, limit: 2 });
+    expect(await returns(first.approvalId)).toMatchObject({
+      state: "sent_back",
+      used: 1,
+      limit: Number.MAX_SAFE_INTEGER,
+    });
 
     const second = await attempt(2, first.approvalId);
-    expect(await returns(second.approvalId)).toMatchObject({ state: "possible", used: 1, limit: 2 });
+    expect(await returns(second.approvalId)).toMatchObject({
+      state: "possible",
+      used: 1,
+      limit: Number.MAX_SAFE_INTEGER,
+    });
     await sendBack(second);
     const history = await readTogether(ctx, async (read) => ({
       all: await read.returns(first.itemId),
@@ -2777,13 +2801,18 @@ describe("approvals", () => {
     // An older mark can name the denial alone. The return still calls for confirmation.
     const card = await as("owner").getApproval(third.approvalId);
     expect(card.consequences.approve).toMatch(/^You decide .*whether your instructions were met/);
-    expect(await returns(third.approvalId)).toMatchObject({ state: "used_up", used: 2, limit: 2 });
-    await expect(sendBack(third)).rejects.toMatchObject(refused("invalid_request"));
-    expect(await state(third)).toBe("pending");
+    expect(await returns(third.approvalId)).toMatchObject({
+      state: "possible",
+      used: 2,
+      limit: Number.MAX_SAFE_INTEGER,
+    });
+    await sendBack(third);
+    expect(await state(third)).toBe("denied");
+    expect(await returns(third.approvalId)).toMatchObject({ state: "sent_back", used: 3 });
   });
 
-  // Why: with two open requests the owner could answer the one that nobody waits for, and use up a return with it.
-  it("an item has one open request, and its last return is given once", async () => {
+  // Only the latest request should be pending, and any concurrent return writes must have distinct numbers.
+  it("an item has one open request and concurrent returns get distinct numbers", async () => {
     const { admin, ask, sendBack, state } = await open({ approvalCode: false });
     const attempt = (name: string, head: string, more: { item?: string; after?: string } = {}, later = false) =>
       ask(name, later, undefined, undefined, undefined, undefined, { mayReturn: true, head: head.repeat(40), ...more });
@@ -2803,13 +2832,12 @@ describe("approvals", () => {
       p1,
       pair.map(({ approvalId }) => approvalId),
     ]);
-    const both = await Promise.allSettled(pair.map((asked) => sendBack(asked)));
-    if (both.filter(({ status }) => status === "fulfilled").length !== 1) expect.unreachable();
+    await Promise.all(pair.map((asked) => sendBack(asked)));
     const { rows } = await admin.query(
       "select (body->>'number')::int as number from public.ship_records where kind='sent_back' and subject_id=$1 order by 1",
       [waiting.itemId],
     );
-    expect(rows).toStrictEqual([{ number: 1 }, { number: 2 }]);
+    expect(rows).toStrictEqual([{ number: 1 }, { number: 2 }, { number: 3 }]);
   });
 
   // A return is a denial to the workflow, but only a person's words are instructions to the writer.
@@ -2943,7 +2971,7 @@ describe("approvals", () => {
     );
     const returned = await terminal(["send-back", nearly.approvalId, "Keep the old name"]);
     expect(returned.status, returned.text).toBe(0);
-    expect(returned.text).toMatch(/Sent back\..* once more\./);
+    expect(returned.text).toMatch(/Sent back\..*the factory asks you again\./);
     expect(await state(nearly)).toBe("denied");
     const again = await terminal(["send-back", nearly.approvalId, "Keep the old name"]);
     if (again.status !== 1) expect.unreachable();

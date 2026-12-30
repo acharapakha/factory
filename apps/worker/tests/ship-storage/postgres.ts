@@ -3862,7 +3862,7 @@ describe("ship storage", () => {
   await db.close();
 `;
 
-  it("the worker returns only current review objections, once per pass and twice per item", async () => {
+  it("the worker returns only current review objections, once per pass across repeated objections", async () => {
     const item = "review-return";
     const itemId = `item-${item}`;
     const f = await factory(itemId);
@@ -3919,33 +3919,14 @@ describe("ship storage", () => {
       const ref = digest(["review_return", itemId, traversalId]);
       const stored = await readTogether(f.service, (read) => read.shipRecord("review_return", ref));
       const nodes = await asOperator("select labels,provenance_id from public.content_nodes where id=$1", [ref]);
-      if (outcome === "approve" || outcome === "stale" || outcome === "third") {
-        expect(answer).toStrictEqual({ variant: outcome === "third" ? "exhausted" : "not_needed" });
+      if (outcome === "approve" || outcome === "stale") {
+        expect(answer).toStrictEqual({ variant: "not_needed" });
         if (stored !== null) expect.unreachable();
         expect(nodes).toStrictEqual([]);
-        if (outcome !== "third") {
-          if (scans !== 0) expect.unreachable();
-        } else {
-          await ask();
-          const { api, person } = deskCallers(f);
-          const says = async () => {
-            const card = await api.get(person, approvalId);
-            if (!card.ok) expect.unreachable();
-            expect(card.value.consequences.approve).toMatch(/The reviewer still objects\. .* all 2 returns are used/);
-          };
-          await says();
-          // The answer about the last return was lost, so this approval was asked for under the ID in its record.
-          const moved = await asOperator(
-            `update public.ship_records set body=jsonb_set(body,'{approvalId}',to_jsonb($2::text))
-           where kind='review_return' and subject_id=$1 and body->>'number'='2' returning record_id`,
-            [itemId, approvalId],
-          );
-          if (moved.length !== 1) expect.unreachable();
-          await says();
-        }
+        if (scans !== 0) expect.unreachable();
         continue;
       }
-      const number = outcome === "first" ? 1 : 2;
+      const number = index - 1;
       expect(answer).toStrictEqual({ variant: "returned", ref, number });
       if (scans !== 1) expect.unreachable();
       const text = JSON.stringify({ summary: review.summary, reasons: review.reasons, omittedReasons: 0 });
@@ -3966,8 +3947,18 @@ describe("ship storage", () => {
       const node = nodes[0];
       if (!(node && validateLabels(node.labels) && validateId(node.provenance_id))) expect.unreachable();
       if (!(node.labels.untrusted && node.labels.uSources.includes(node.provenance_id))) expect.unreachable();
+      if (outcome === "third") {
+        // A lost return answer can leave an approval open under the same ID as the finding.
+        await ask();
+        const { api, person } = deskCallers(f);
+        const card = await api.get(person, approvalId);
+        if (!card.ok) expect.unreachable();
+        expect(card.value.consequences.approve).toMatch(/The reviewer raised an objection/);
+        const returns = await api.readReturns(person, approvalId);
+        expect(returns).toMatchObject({ ok: true, value: { state: "possible", used: 3 } });
+      }
     }
-    if ((await readTogether(f.service, (read) => read.returns(itemId))).length !== 2) expect.unreachable();
+    if ((await readTogether(f.service, (read) => read.returns(itemId))).length !== 3) expect.unreachable();
   });
 
   async function returnCheck(mode: string) {
@@ -4081,7 +4072,7 @@ describe("ship storage", () => {
     });
   }
 
-  it("an invalid proof still rules out a return when the allowance is spent", async () => {
+  it("an invalid proof still rules out a return after earlier corrections", async () => {
     const { f, request, finding } = await failedMerge("ci-full");
     for (const number of [1, 2]) {
       const approvalId = `earlier-${number}`;
@@ -4113,7 +4104,7 @@ describe("ship storage", () => {
     const { f, request, finding, proof } = await failedMerge("ci-finding");
     const ref = digest(["automatic_return", request.itemId, request.traversalId]);
     const number = await f.atDesk(async ({ area }) => {
-      const { result } = await area.automaticReturn(request, ref, 2, finding, async () => proof);
+      const { result } = await area.automaticReturn(request, ref, finding, async () => proof);
       return { result };
     });
     if (number !== 1) expect.unreachable();
@@ -4140,7 +4131,7 @@ describe("ship storage", () => {
     await expect(
       f.atDesk(async ({ area }) => {
         await area.close(request.approvalId, "digest_changed");
-        return area.automaticReturn(request, "late", 2, finding, async () => proof);
+        return area.automaticReturn(request, "late", finding, async () => proof);
       }),
     ).rejects.toMatchObject({ code: "lock_order" });
   });
@@ -4219,8 +4210,8 @@ describe("ship storage", () => {
       if ((await readTogether(f.service, (read) => read.item(item)))?.status !== "stopping") expect.unreachable();
     });
 
-    // Normally the desk replaces the old pending approval. Even with both present the last return is spent once.
-    it(`the ${automaticFirst ? "automatic" : "owner"} return takes the last place when it locks first`, async () => {
+    // Normally the desk replaces the old pending approval. Even with both present the lock serializes their numbers.
+    it(`the ${automaticFirst ? "automatic" : "owner"} return takes the next number when it locks first`, async () => {
       const item = automaticFirst ? "ci-last" : "ci-owner";
       const pending = await factory(automaticFirst ? "ci-old-last" : "ci-old-owner");
       const older = await asking(pending)({ head, base });
@@ -4249,15 +4240,15 @@ describe("ship storage", () => {
           schemaId: "urn:factory:human-desk:SendBackApproval:1",
           payload: { expectedDigest, note: "Fix this" },
         });
-        expect(result.ok).toBe(!automaticFirst);
-        if (!result.ok) if (result.error !== "invalid_request") expect.unreachable();
+        expect(result.ok).toBe(true);
       };
       await raceReturns(item, automaticFirst ? write : send, automaticFirst ? send : write);
-      expect((await write()).variant).toBe(automaticFirst ? "returned" : "exhausted");
-      expect((await approval())?.state.tag).toBe(automaticFirst ? "voided" : "approved");
+      expect((await write()).variant).toBe("returned");
+      expect((await approval())?.state.tag).toBe("voided");
       expect((await history()).map(({ kind, number }) => [kind, number])).toStrictEqual([
         ["sent_back", 1],
         [automaticFirst ? "automatic_return" : "sent_back", 2],
+        [automaticFirst ? "sent_back" : "automatic_return", 3],
       ]);
     });
   }

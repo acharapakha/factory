@@ -632,7 +632,8 @@ function replies(scenario: string) {
       () => {
         const [, state = "possible", used = "0"] = scenario.split(":");
         const { approvalId, scopeDigest } = pending.scope;
-        return { projectId: "proj-1", approvalId, scopeDigest, state, used: Number(used), limit: 2 };
+        const limit = state === "used_up" ? 2 : Number.MAX_SAFE_INTEGER;
+        return { projectId: "proj-1", approvalId, scopeDigest, state, used: Number(used), limit };
       },
     ],
     write("CancelWork"),

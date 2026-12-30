@@ -36,6 +36,8 @@ import {
   type TaskEvent,
   type TaskState,
   taskTransition,
+  type ValidWorkType,
+  validateWorkType,
   type WorkEffect,
 } from "@acharapakha/factory-domain/work";
 import { ApplicationFailure, condition, ParentClosePolicy, uuid4, WorkflowIdReusePolicy } from "@temporalio/workflow";
@@ -43,7 +45,7 @@ import { commandRefusal, failureLeadsOn, isOver, leaseRelease, runEnded } from "
 import { signalExternal, startChild } from "./generated/calls.ts";
 import { declaredCalls } from "./io.ts";
 import type { EndReason } from "./reasons.ts";
-import { roundsEnabled } from "./round-patch.ts";
+import { roundsEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
 import type { WorkItemState } from "./types.ts";
 
 /** Thrown at a wait once the item has ended or is being cancelled, to leave whatever was going on. */
@@ -130,6 +132,31 @@ export class ItemRun {
       this.state.effectSeq += 1;
       return this.state.effectSeq;
     });
+  }
+
+  /** Old tickets keep their stored definition. Use the current correction routes when deciding where to go. */
+  correctionRoutes(def: ValidWorkType): ValidWorkType {
+    const { typeId, limits, edges } = this.state.workDefinition;
+    if (
+      (typeId !== "ticket_with_review" && typeId !== "ticket_without_validation") ||
+      !unlimitedReturnsEnabled() ||
+      (limits.maxTransitions === Number.MAX_SAFE_INTEGER &&
+        !edges.some(
+          ({ onOutcome, cap }) => cap !== undefined && (onOutcome === "sent_back" || onOutcome === "second_look"),
+        ))
+    )
+      return def;
+    const updated = validateWorkType({
+      ...this.state.workDefinition,
+      limits: { maxTransitions: Number.MAX_SAFE_INTEGER },
+      edges: edges.map((edge) => {
+        if (edge.onOutcome !== "sent_back" && edge.onOutcome !== "second_look") return edge;
+        const { cap: _cap, onCap: _onCap, ...route } = edge;
+        return route;
+      }),
+    });
+    if (!updated.ok) throw ApplicationFailure.nonRetryable("invalid correction routes", "invalid_work_definition");
+    return updated.value;
   }
 
   takeIntakeSignal(): Id {

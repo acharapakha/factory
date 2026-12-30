@@ -27,12 +27,14 @@ Defines read-only research, a read-only retro and two ticket work types: one tha
   The desk may accept an independent review as approval of that exact version.
   Even a failed review leads to ship, where the change waits for another approval.
   Before approval the gate can send a correctable objection to the writer.
-  A returned change goes through review again, and so does one joined with its target branch after the review, up to three times.
-  Once per item, an objection that cannot go back to the writer can go through review again before merge approval.
+  A returned change goes through review again, and so does one joined with its target branch after the review, up to three times per round.
+  An objection that cannot go back to the writer can get a second look before merge approval.
 - `work-types/research.yaml` requires a brief, an owner direction and a report. Neither stage permits effects.
 - `work-types/retro.yaml` requires no output or checkpoint. Its one stage, `investigate`, runs the researcher and permits no effects, and a completed run delivers the item. The report's findings hold at most three suggestions.
 
-In both types, the owner and eligible failed checks share two returns to `implement` on `ship_sent_back`. With a review, the gate shares that same allowance for review findings. The writer receives the owner's notes, the scanned check output or the review finding. A failed check that cannot send the change back, including when both returns are spent, ends the item on `ship_ci_failed`.
+In both types, `ship_sent_back` routes corrections to `implement` as often as needed.
+The writer receives the owner's notes, the scanned check output or the review finding.
+A failed check that cannot send the change back ends the round on `ship_ci_failed`.
 
 ## State
 

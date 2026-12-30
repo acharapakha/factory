@@ -100,7 +100,6 @@ Reach, matrices, tiers and compiled policy (`EffectDeclaration` and `ToolCatalog
 - `mayPublish(hits, labels, actions)` allows only a push followed by opening or updating a pull request. Sensitive evidence, invalid labels or any hit outside the fixed list of merge concerns withhold approval. A yes clears no merge checks.
 - The mode guard covers how the project, launcher, worker, desk and storage grant, carry and recheck approval by review or by the publication rule.
 - `contentMatters(path)`: whether `criticalChange` needs the file's texts.
-- `MAX_RETURNS`: how often the owner can send a ticket's change back to its agent.
 - `outsideScope(paths: readonly string[], scope: readonly string[]): string[]` returns every path without a matching scope glob, in input order. It supports `*`, `**` as a whole segment and `?`, and matches exact Unicode code points. `src/**` covers what is below `src`, not `src` itself. Unreadable paths are outside, and invalid or unsupported globs cover nothing.
 - Types: `Reach`, `Fact`, `LiveFacts`, `TriggeredPath`, `EffectShape`, `ConfidentialityCell`, `IntegrityCell`, `Tier`, `TierHandling`, `ApprovalLevel`, `Decision`, `ValueSource`, `DeterministicConditionNumber`, `Eligibility`, `PolicyValues`, `HardDenyFloor`, `CompiledPolicy`, `ProtectedHit`; `widerReach`.
 

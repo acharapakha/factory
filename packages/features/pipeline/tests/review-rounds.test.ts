@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";
 import { approvalPending, approve, restless, sendBack } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { approvalScope, type Item, Lab, PROJECT, shippedType, stage, task } from "./harness.ts";
+import { approvalScope, cappedTicket, type Item, Lab, PROJECT, shippedType, stage, task } from "./harness.ts";
 
 describe("the shipped type with a review, beside a join and a return", () => {
   let lab: Lab;
@@ -194,10 +194,10 @@ describe("the shipped type with a review, beside a join and a return", () => {
     });
 
   // Why: a writer return gets its own fresh review and has an independent limit.
-  it("sent back twice, reviewed each time, joined and shipped, and a third return ends the ticket", async () => {
+  it("replays the old cap after two returns, with each correction reviewed and joined", async () => {
     for (const third of ["approved", "sent back"] as const) {
       const back = restless(0, "gate");
-      await lab.item(reviewed(), back.fakes, async (item) => {
+      await lab.item({ ...reviewed(), workDefinition: cappedTicket(entry.definition) }, back.fakes, async (item) => {
         await sendBack(item, back, "appr-1", 0);
         await sendBack(item, back, "appr-1-next", 1);
         const last = "appr-1-next-next";

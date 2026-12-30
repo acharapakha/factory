@@ -41,7 +41,7 @@ import { continueAsNew, receiveSignal, receiveUpdate } from "./generated/calls.t
 import { orNull } from "./io.ts";
 import { ItemEnded, ItemRun, RoundEnded, reasonOf } from "./item-run.ts";
 import { type EndReason, reported } from "./reasons.ts";
-import { roundsEnabled, roundThinkingEnabled } from "./round-patch.ts";
+import { roundsEnabled, roundThinkingEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
 import { finishMerge } from "./ship-stage.ts";
 import { resumePublication, routeShip, traverse } from "./traversal.ts";
 import {
@@ -485,7 +485,8 @@ async function advanceStage(run: ItemRun, next: NextStage): Promise<boolean> {
   if (next.to === "stage") {
     if (next.returnReason && roundThinkingEnabled()) {
       const history = endedRound(state.roundHistory, next.returnReason);
-      const count = pausingCount(state, history);
+      const count =
+        next.returnReason === "sent_back" && unlimitedReturnsEnabled() ? history.count : pausingCount(state, history);
       if (count >= 3) await pauseBeforeRound(run, 0, count);
       state.roundHistory = history;
     }
