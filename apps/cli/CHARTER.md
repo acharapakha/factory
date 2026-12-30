@@ -84,6 +84,8 @@ A token is never read from the command line. The registry escapes control codes 
   The queue marks a taken-over last try as “Taken over”.
 - `factory queue` shows the tickets to do in the tracker, by priority and then by age: which are ready, and what the others wait for. It says how old the answer is and whether the list is cut. A cancelled ticket still holds up the others, and the text says that somebody should look. `--refresh` asks the tracker now, at most once a minute for everybody. It starts nothing and doesn't say what is started next.
 - The queue gives one reason beside each ticket whose labels prevent an automatic start.
+- A ticket whose earlier try has ended is listed under “Cannot start automatically” with how that try ended and the command that starts it.
+  If the past tries can't be read, the line about the order says so.
 - `factory start <ticket>` starts a ticket, or names the item that already works on it. At a terminal it shows the full ticket and asks for a typed yes when the server offers `GetTicket`. A changed ticket needs another confirmation under a new command ID. With `--seen <digest>` it sends that revision without asking and refuses a server without `GetTicket`. Without a terminal or a preview on the server, a start without `--seen` keeps the original unguarded behaviour.
 - `factory spend [--month YYYY-MM]` shows the owner estimated costs by UTC month, ticket and start. For one month it lists only that month's totals and leaves out limits and warnings for whole starts. Usage and gaps with no known month appear separately, outside the selected total, under `undated` in `--json`.
 - `factory spend <item>` lists the runs of every start of the ticket, or just that item when unlinked.

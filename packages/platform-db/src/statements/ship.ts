@@ -136,3 +136,87 @@ export const sentBack = declare<[string], SentBack>(
   `select body from public.ship_records where kind='sent_back' and subject_id=$1 order by (body->>'number')::bigint`,
   ({ body }) => returnNote(body),
 );
+
+/** Why an item last went back. `round` is a round that began again without a stored return. */
+export interface LastReturn {
+  readonly itemId: string;
+  readonly kind: "sent_back" | "automatic_return" | "review_return" | "round" | "unknown";
+  readonly body: Partial<Record<string, unknown>>;
+  /** Why the round before the present one ended. */
+  readonly reason: string | null;
+  /** The stored merge that a failed check denied, for its owner to read. */
+  readonly operation: unknown;
+}
+
+const writing = "('implement','investigate')";
+/**
+ * The newest stored return or restart of each open item. It is over once an approval that was asked for after it has
+ * been given. A second turn of the writer that neither explains is unknown, also while its change is reviewed.
+ * A stored return names its merge. A restart names none, so it only gets one that is the only one it can be.
+ */
+export const lastReturns = declare<[readonly string[]], LastReturn>(
+  "callback",
+  `select i.item_id,
+     case when c.sequence is not null then 'unknown' when r.kind is not null then r.kind else 'round' end as kind,
+     r.body,b.reason,f.body as operation
+   from public.items_projection i
+   left join lateral (
+     select t.sequence,t.queued_at,e.step->'round'->>'reason' as reason,
+       (select p.traversal_id from public.stage_turns p where p.item_id=i.item_id and p.sequence<t.sequence
+        order by p.sequence desc limit 1) as ended
+     from jsonb_array_elements(i.route) with ordinality e(step,n)
+     join public.stage_turns t on t.item_id=i.item_id and t.traversal_id=e.step->'round'->>'traversalId'
+     order by e.n desc limit 1
+   ) b on true
+   left join lateral (
+     select s.kind,s.body,s.body->>'traversalId' as ended,n.sequence,n.queued_at
+     from public.ship_records s
+     left join public.approvals a on s.kind='sent_back' and a.item_id=s.subject_id and a.approval_id=s.record_id
+     left join lateral (
+       select t.sequence from public.stage_turns t where t.item_id=s.subject_id
+         and case when s.kind='sent_back' then extract(epoch from t.queued_at)*1000<=a.opened_at+1
+           else t.traversal_id=s.body->>'traversalId' end
+       order by t.sequence desc limit 1
+     ) d on true
+     left join lateral (
+       select t.sequence,t.queued_at from public.stage_turns t where t.item_id=s.subject_id and t.sequence>d.sequence
+       order by t.sequence limit 1
+     ) n on true
+     where s.subject_id=i.item_id and s.kind in ('sent_back','automatic_return','review_return')
+     order by (s.body->>'number')::bigint desc limit 1
+   ) r on b.sequence is null or r.sequence is null or r.sequence>b.sequence
+   left join lateral (
+     select t.sequence,t.queued_at from jsonb_array_elements(i.route) with ordinality e(step,n)
+     join public.stage_turns t on t.item_id=i.item_id and t.traversal_id=e.step->>'traversalId' and t.returned
+     where e.step->>'stageId' in ${writing} and exists(
+       select from jsonb_array_elements(i.route) with ordinality p(step,n)
+       where p.n<e.n and p.step->>'stageId'=e.step->>'stageId')
+     order by e.n desc limit 1
+   ) c on (r.kind is null or r.sequence is not null) and c.sequence>coalesce(greatest(b.sequence,r.sequence),0)
+   left join lateral (
+     select (array_agg(o.body))[1] as body from public.operations o
+     where o.proposal->'scope'->>'itemId'=i.item_id and o.state='superseded_by_route'
+       and o.proposal->'scope'->>'traversalId'=case when r.kind is null then b.ended else r.ended end
+       and case when r.kind is null then o.body->'attempts'->-1->'answer'->>'recoveryRef' ~ '^ci_failed(:|$)'
+         else o.operation_id=r.body->>'operationId' end
+     having count(*)=1
+   ) f on c.sequence is null and case when r.kind is null then b.reason ~ '^ci_' else r.kind='automatic_return' end
+   where i.item_id=any($1) and i.status not in ('delivered','closed','failed','cancelled','stopping')
+     and (c.sequence is not null or r.kind is not null or b.reason is not null)
+     and not exists(select from public.approvals a where a.item_id=i.item_id and a.run_id is null
+       and a.approver is not null and a.state<>'denied' and a.opened_at>=extract(epoch from
+         coalesce(c.queued_at,case when r.kind is null then b.queued_at else r.queued_at end))*1000)`,
+  ({ item_id: itemId, kind, body, reason, operation }) => {
+    if (
+      !validateId(itemId) ||
+      !(reason === null || validateId(reason)) ||
+      (kind !== "sent_back" &&
+        kind !== "automatic_return" &&
+        kind !== "review_return" &&
+        kind !== "round" &&
+        kind !== "unknown")
+    )
+      throw new Error("Invalid stored return");
+    return { itemId, kind, body: typeof body === "object" && body !== null ? body : {}, reason, operation };
+  },
+);

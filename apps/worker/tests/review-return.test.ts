@@ -109,6 +109,7 @@ describe("review return", () => {
               headRevision: commit.headRevision,
               diffDigest: commit.diffDigest,
               assignmentId: ids.assignmentId,
+              objections: joined ? ["weaker_test", "unsure"] : ["weaker_test"],
               provenance: { sourceRevision: change.headRevision },
             });
             const id = await verify(db, input);

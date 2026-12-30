@@ -352,6 +352,7 @@ export function httpHandler(
       route.operationId === "AskTicket" ||
       researchRead ||
       route.operationId === "GetWorkStatus" ||
+      route.operationId === "GetWorkReason" ||
       route.operationId === "GetWorkReview" ||
       route.operationId === "TakeOverWork" ||
       route.operationId === "ListWork" ||

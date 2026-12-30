@@ -58,6 +58,8 @@ A merge that runs out of attempts ends with `ci_dispatch_exhausted` and gives no
 `readChange(body)` from `./api` gives a reader the operation's pull request, its merge commit and what its last answer waits for.
 It reads the broker's own calls and probes, never the title or text of the change.
 A denial for failed checks names them while the item is returning the change to the writer.
+`readFailedCheck` names the checks that denied one attempt of the merge and says whether the merge queue tested them.
+It also gives what the caller needs before it shows a name: all names from the code host for a scan, and whether the repository was seen to be public.
 `readChecks` gives the last known check results without operation bodies.
 It omits the original failure while the broker waits for a rerun.
 

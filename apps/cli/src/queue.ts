@@ -9,8 +9,10 @@ type Ticket = NonNullable<Queue["answer"]>["list"]["tickets"][number];
 type Item = Awaited<ReturnType<Client["listWork"]>>["items"][number];
 type Admission = Awaited<ReturnType<Client["getAdmission"]>>;
 type Scope = { readonly client: Client; readonly operations: readonly string[] };
-/** A ticket to do whose newest item has ended. It isn't started by itself again. */
-type LastTry = { readonly key: string; readonly itemId: string; readonly ended: string };
+/** A ticket to do whose last try has ended. It isn't started by itself again. An old try has no item here. */
+type LastTry = { readonly key: string; readonly itemId?: string; readonly ended: string };
+
+const ENDS: Readonly<Record<string, string>> = { d: "Delivered", c: "Cancelled", f: "Failed" };
 
 const TITLE_LIMIT = 200;
 const NAMED_LIMIT = 10;
@@ -24,7 +26,7 @@ function quoted(title: string): string {
 }
 
 function ticketLines(
-  { key, title, url, priority, createdAt, dependsOn }: Ticket,
+  { key, title, url, priority, createdAt, ready, dependsOn }: Ticket,
   project: string | undefined,
   tries: readonly LastTry[],
   labelRefusal?: string,
@@ -37,7 +39,8 @@ function ticketLines(
     `    Priority: ${priority}. Created ${age(createdAt)} ago. ${url}`,
     ...(last
       ? [
-          `    An earlier try ended: ${last.ended}. It isn't started by itself again. See why with: ${commandLine(project, "status", last.itemId)}`,
+          `    An earlier try ended: ${last.ended}. It isn't started by itself again.${ready && !labelRefusal ? ` Start it with: ${commandLine(project, "start", key)}` : ""}`,
+          ...(last.itemId ? [`    See why with: ${commandLine(project, "status", last.itemId)}`] : []),
         ]
       : []),
     ...(labelRefusal ? [`    ${labelRefusal}`] : []),
@@ -55,15 +58,25 @@ const group = (name: string, tickets: readonly Ticket[], project: string | undef
   ...tickets.flatMap((ticket) => ticketLines(ticket, project, tries)),
 ];
 
-/** The newest start comes first, so the first item of a ticket is its last try. */
-function lastTries(tickets: readonly Ticket[], items: readonly Item[]): LastTry[] {
-  return tickets
-    .filter(({ state }) => state === "unstarted")
-    .flatMap(({ key }) => {
-      const newest = items.find(({ ticket }) => ticket.key === key);
-      const ended = newest && endWord(newest.status);
-      return ended ? [{ key, itemId: newest.status.itemId, ended }] : [];
-    });
+/**
+ * The newest start comes first, so the first item of a ticket is its last try. The items are only the latest ones, so
+ * the server's own answer adds the older tries. Undefined when neither is known.
+ */
+function lastTries(
+  tickets: readonly Ticket[],
+  items: readonly Item[] | undefined,
+  codes: string | undefined,
+): LastTry[] | undefined {
+  const told = codes?.length === tickets.length ? codes : undefined;
+  if (!items && !told) return undefined;
+  return tickets.flatMap(({ key, state }, index) => {
+    if (state !== "unstarted") return [];
+    const newest = items?.find(({ ticket }) => ticket.key === key);
+    const ended = newest && endWord(newest.status);
+    if (ended) return [{ key, itemId: newest.status.itemId, ended }];
+    const old = ENDS[told?.[index] ?? "-"];
+    return old ? [{ key, ended: old }] : [];
+  });
 }
 
 function inProgress(tickets: readonly Ticket[]): string {
@@ -123,7 +136,7 @@ export function queueText(
   open: Item | undefined,
   project: string | undefined,
   admission?: Admission,
-  tries: readonly LastTry[] = [],
+  lastTries?: readonly LastTry[],
   labelRefusals: ReadonlyMap<string, string> = new Map(),
 ): string {
   if (source === undefined) return "This project has no ticket tracker that the factory can read.";
@@ -140,10 +153,12 @@ export function queueText(
   if (!answer) return [...lines, "Nothing is known about its tickets yet."].join("\n");
   const { tickets, complete, backlog } = answer.list;
   const automatic = admission?.mode === "auto";
+  const tries = lastTries ?? [];
+  const ended = new Set(tries.map(({ key }) => key));
   const todo = tickets.filter(({ state }) => state === "unstarted");
   const dependencyReady = todo.filter(({ ready }) => ready);
-  const ready = dependencyReady.filter(({ key }) => !labelRefusals.has(key));
-  const refused = todo.filter(({ key }) => labelRefusals.has(key));
+  const refused = todo.filter(({ key, ready }) => labelRefusals.has(key) || (ready && ended.has(key)));
+  const ready = dependencyReady.filter((ticket) => !refused.includes(ticket));
   // A refresh refused as too early, or one already under way, leaves nothing to ask for now.
   const offer = refreshFrom === undefined && !asking ? ` Ask again now with: ${again} --refresh` : "";
   return [
@@ -152,7 +167,7 @@ export function queueText(
     `Order: by priority, then the oldest first. ${
       automatic
         ? complete
-          ? "The factory starts the ready ones by itself, in this order."
+          ? `The factory starts the ready ones by itself, in this order${lastTries ? "" : ", but none whose earlier try has ended. Which ones those are can't be read now"}.`
           : "No ticket starts by itself because the factory could not read all the open tickets. If this continues, move tickets that can wait to the backlog."
         : "The factory takes them by itself only if the owner switched that on."
     }`,
@@ -190,10 +205,14 @@ export function queueVerb(commands: ReturnType<typeof createCommands>): Verb {
       if (args.length !== 0) return { status: "usage", message: `use ${PROGRAM} queue [--refresh]` };
       return commands.read(project, ["GetTicketQueue"], async (scope, call) => {
         let codes: string | undefined;
+        let ends: string | undefined;
         const queue = await scope.client.getTicketQueue(options.refresh === true ? { refresh: "now" } : {}, {
           ...call,
           onTicketLabelRefusals: (value) => {
             codes = value;
+          },
+          onTicketEndedTries: (value) => {
+            ends = value;
           },
         });
         const tickets = queue.answer?.list.tickets;
@@ -212,7 +231,7 @@ export function queueVerb(commands: ReturnType<typeof createCommands>): Verb {
           : [];
         // The open item is named only at a limit of one. It is then the one started last, so the newest items hold it.
         const open = items?.find(({ status }) => !FREE.includes(status.status));
-        const tries = items && queue.answer && lastTries(queue.answer.list.tickets, items);
+        const tries = queue.answer && lastTries(queue.answer.list.tickets, items, ends);
         const data = { ...queue, ...(tries && { lastTries: tries }) };
         return { status: "ok", data, text: queueText(queue, open, project, admission, tries, labelRefusals) };
       });

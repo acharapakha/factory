@@ -170,7 +170,7 @@ async function ticketFacts(
     const openIds = takenOver ? undefined : await read.openQuestions(latest);
     const approvalId = takenOver ? undefined : await read.latestApprovalId(latest);
     const approval = approvalId ? await read.approval(approvalId) : null;
-    const reason = reasonOf(ctx, latest, work);
+    const reason = reasonOf(ctx, latest, work, outside);
     const progress = progressOf(ctx, latest, work, outside);
     add("state", "Work status", {
       status,

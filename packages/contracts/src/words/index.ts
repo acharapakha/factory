@@ -34,6 +34,7 @@ export {
   type Progress,
   type Reason,
   readRoundRetry,
+  returnReason,
   roundRetryReason,
   statusSentence,
   stoppedNext,
@@ -43,6 +44,12 @@ export { span, usageLines } from "./usage-text.ts";
 
 /** One character per ticket in the queue response, in list order. A dash means no refusal. */
 export const TICKET_LABEL_REFUSALS_HEADER = "Factory-Ticket-Label-Refusals";
+
+/**
+ * One character per ticket in the queue response, in list order, for its last try if that has ended: `d` delivered,
+ * `c` cancelled and `f` failed. Such a ticket isn't started by itself again. A dash means none.
+ */
+export const TICKET_ENDED_TRIES_HEADER = "Factory-Ticket-Ended-Tries";
 
 /** Comma-separated own-layer commit IDs for the suggestions in `ListSuggestionWork`, in list order. */
 export const SUGGESTION_OWN_COMMITS_HEADER = "Factory-Suggestion-Own-Commits";

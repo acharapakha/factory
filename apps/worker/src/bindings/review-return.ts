@@ -102,6 +102,7 @@ export function reviewReturns(
             diffDigest: assessed.diffDigest,
             digest: hash,
             size: bytes.length,
+            objections: [...new Set(review.answer?.reasons.map(({ code }) => code))],
             provenance: {
               provenanceId,
               sourceKind: "review",

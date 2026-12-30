@@ -83,6 +83,36 @@ export function readChange(body: unknown): { readonly pullRequest: StoredPullReq
   return { pullRequest: pullRequestOf(body), ...(wait && { wait }) };
 }
 
+export interface StoredFailedCheck {
+  readonly inQueue: boolean;
+  readonly names: readonly string[];
+  /** All names as the code host gave them, for a scan. Those in `names` can be cut. */
+  readonly hostNames: readonly string[];
+  /** Whether the repository was seen to be public when the merge was denied. */
+  readonly isPublic: boolean;
+}
+
+/** Which checks denied this merge attempt of a stored operation, or its last one if none is named. */
+export function readFailedCheck(body: unknown, dispatchAttemptId?: unknown): StoredFailedCheck | undefined {
+  if (!isOperation(body)) return undefined;
+  const attempt =
+    dispatchAttemptId === undefined
+      ? body.attempts.at(-1)
+      : body.attempts.find(({ request }) => request.dispatchAttemptId === dispatchAttemptId);
+  const [code, ...names] = attempt?.answer?.recoveryRef?.split(":") ?? [];
+  if (code !== CI_FAILED) return undefined;
+  const live = (attempt?.refusal ?? attempt)?.snapshot?.live;
+  const tested = attempt?.refusal?.tested;
+  const fact = live?.checks_on_head;
+  const checks = tested ?? (fact?.status === "known" ? fact.checks : undefined);
+  return {
+    inQueue: tested !== undefined,
+    names,
+    hostNames: checks?.entries.map(({ name }) => name) ?? [],
+    isPublic: live?.publicVisibility === true,
+  };
+}
+
 export function readChecks(body: unknown) {
   if (!isOperation(body)) return;
   const attempt = body.attempts.findLast((a) => a.request.stepId === "merge");

@@ -39,6 +39,7 @@ import {
   readShipment,
   recoverShipment,
 } from "@acharapakha/factory-features/broker/activities";
+import { readFailedCheck } from "@acharapakha/factory-features/broker/api";
 import {
   type AutomaticFinding,
   approvalActivities,
@@ -3937,6 +3938,7 @@ describe("ship storage", () => {
         number,
         artifactId: ref,
         digest: hash,
+        objections: ["weaker_test"],
       });
       const file = await fsArtifactStore({ root }).get(projectId, hash);
       if (!file.ok) expect.unreachable();
@@ -4034,6 +4036,11 @@ describe("ship storage", () => {
         body: "Body",
       }),
     });
+    const last = await readTogether(f.service, (read) => read.lastReturns([request.itemId]));
+    // This check host gives no name for the failed check.
+    expect(
+      readFailedCheck(last.get(request.itemId)?.operation, last.get(request.itemId)?.body.dispatchAttemptId),
+    ).toMatchObject({ inQueue: false, names: [], isPublic: false });
     const file = await fsArtifactStore({ root }).get(projectId, hash);
     if (!file.ok) expect.unreachable();
     expect(Buffer.from(file.value).toString()).toBe(extract);

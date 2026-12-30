@@ -2693,6 +2693,7 @@ describe("approvals", () => {
       assignmentId,
       digest: hash,
       size: bytes.length,
+      objections: ["weaker_test"],
       provenance: {
         provenanceId,
         sourceKind: "review",

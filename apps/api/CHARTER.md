@@ -131,6 +131,12 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   Status and list then give `taken_over` with the first takeover time in `lastTransitionAt`.
   The reason and waits disappear, and timing keeps the original end.
 - `GetWorkReason` and each `ListWork` row report a scheduled round retry in the existing open reason code, with the time and the reason the last round ended.
+- For an open item that went back, they report the return in the same code: the failed checks and whether the merge queue ran them, the reviewer's kinds of objection, a person or program, or why the round began again.
+  It stays until an approval asked for after the return has been given.
+  A return without a recorded reason is reported as unknown.
+  A round's reason leaves out file and check names.
+  A failed check is named only after its names passed the scan, and in a repository that isn't known to be public only for the owner's own login.
+  Everybody else reads that an unnamed check failed.
 - For the verified owner and the owner's chats, `ListWork` and `GetWorkStatus` can include a `Factory-Agent-Reports` response header.
   It holds a JSON array with entries for visible working runs.
   An entry carries the run ID and the time of a progress line or observed agent event.
@@ -167,6 +173,8 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
 - `GetTicketQueue` answers what the project's tracker last said about its open tickets, and when. All callers share one question and its answer, which is kept in memory. The tracker is asked when it was last asked ten minutes ago or more, or when a caller wants it now and the last question is at least a minute old. A refresh before that gives the stored answer and says from when on it asks again. While it fails, the old answer stays with its time. A refusal by the plan or a wait for its reset gives the reason `rate_limited`. Linear calls run one at a time per project, even across a change of project file. The gateway shares the project's Claude limit with the worker. If it cannot save a refusal, the service keeps the pause in memory. A changed project file closes the old reader and discards its answer, also for a caller who is already waiting. A ticket that this factory works on is `started`, looked up in one read for each call. If that read fails, so does the call. Stopping the service cancels a running question. Each call has 60 seconds at most, and one refresh can take up to 51 calls. After 20 seconds a caller gets what is known, and the question goes on. A member can read, so a member's `refresh` uses the owner's plan too.
 - When queue labels conflict or select a kind that cannot run, `GetTicketQueue` carries a `Factory-Ticket-Label-Refusals` response header.
   Each character corresponds to one ticket in answer order, with `c` for conflicting labels, `d` for a disallowed choice and `-` for no refusal.
+- When the tracker's answer holds tickets, `GetTicketQueue` also carries `Factory-Ticket-Ended-Tries`.
+  Each character says how the last try of one ticket to do ended, with `d` for delivered, `c` for cancelled, `f` for failed or never begun, and `-` for no ended try.
 - Every other command on an item is not registered, so clients report that it is not available.
 
 A decline has no field for a reason. Its code is in `recovery.recoveryRef`, such as `closed_ticket` or `open_item:<itemId>`. `project_changed` means that the project got another file while the ticket was read.

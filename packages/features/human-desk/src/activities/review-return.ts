@@ -28,6 +28,7 @@ export interface ReviewFinding {
   digest: Digest;
   size: number;
   provenance: Provenance;
+  objections: readonly string[];
 }
 
 function identity(ctx: ProjectContext, request: ReviewReturnRequest) {

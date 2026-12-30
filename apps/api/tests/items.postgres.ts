@@ -727,6 +727,11 @@ describe("items", () => {
       );
       expect(working.has(restart.issueId)).toBe(false);
       expect(takenOver.has(restart.issueId)).toBe(true);
+      const tries = await readTogether(context, (read) =>
+        read.lastTryStates(restart.connectorInstanceId, [restart.issueId, "never-tried"]),
+      );
+      expect<string | null | undefined>(tries.get(restart.issueId)).toBe(end);
+      expect(tries.size).toBe(1);
       if (end === "failed") {
         const [again] = await trackerUpdates(context);
         if (!again) expect.unreachable();

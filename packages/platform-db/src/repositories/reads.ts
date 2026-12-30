@@ -33,7 +33,14 @@ import { agentSeconds, waitingForSlot } from "../statements/capacity.ts";
 import { head, priorActivity } from "../statements/core.ts";
 import { helperReports, stageFinal } from "../statements/delegations.ts";
 import { bodiesOfItems, read as effect, publications, publicationUpdates } from "../statements/effects.ts";
-import { acceptedOnRoute, originalStart, repairWaits, startedItems, triesOfItems } from "../statements/intakes.ts";
+import {
+  acceptedOnRoute,
+  lastTryStates,
+  originalStart,
+  repairWaits,
+  startedItems,
+  triesOfItems,
+} from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
 import { missingWorkflows } from "../statements/lost-items.ts";
 import { type ItemTiming, itemIntervals, itemTurnTimings } from "../statements/observations.ts";
@@ -483,10 +490,18 @@ export function reads(tx: Tx, projectId: string) {
       (await tx.query(ship.returns, known(itemId))).map(({ body: _body, ...summary }) => summary),
     /** Returns with a note and its citation, the oldest first. */
     sentBack: (itemId: string) => tx.query(ship.sentBack, known(itemId)),
+    /** Why each of the open items last went back, until an approval after it was given. */
+    lastReturns: async (itemIds: readonly string[]) =>
+      new Map((await tx.query(ship.lastReturns, itemIds.map(known))).map((row) => [row.itemId, row])),
     automaticPlaces: () => automaticPlaces(tx),
     openIntakes: () => activeTries(tx.query),
     /** The keys of the tracker's tickets whose item can still do something. */
     ticketsAtWork: (connectorInstanceId: string) => ticketsAtWork(tx, known(connectorInstanceId)),
+    /** The state of the last try of each named source ID. One that was never tried is missing. */
+    lastTryStates: async (connectorInstanceId: string, sourceIds: readonly string[]) =>
+      new Map(
+        (await tx.query(lastTryStates, known(connectorInstanceId), sourceIds)).map(({ id, status }) => [id, status]),
+      ),
   });
 }
 export type Reads = ReturnType<typeof reads>;

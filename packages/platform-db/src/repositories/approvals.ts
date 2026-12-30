@@ -380,6 +380,8 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
           digest: C.Digest;
           size: number;
           provenance: C.Provenance;
+          /** The kinds of objection, for the item's status. Their words stay in the finding. */
+          objections: readonly string[];
         },
         verify: (read: Reads) => Promise<C.RunId | null>,
         joinLabels: LabelRules["joinLabels"],
@@ -425,7 +427,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         if (!runId) return { result: "stale_revision" };
         const number = (await read.returns(itemId)).length + 1;
         rejectNul(finding);
-        const { assignmentId, provenance, digest, size } = finding;
+        const { assignmentId, provenance, digest, size, objections } = finding;
         const { labels, provenanceId } = provenance;
         if (
           !labels.untrusted ||
@@ -462,7 +464,9 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
           artifactId: recordId,
           digest,
           assignmentId,
-        } satisfies FindingReturnRecord & Pick<C.ChangeSummary, "headRevision" | "diffDigest">;
+          objections,
+        } satisfies FindingReturnRecord &
+          Pick<C.ChangeSummary, "headRevision" | "diffDigest"> & { objections: readonly string[] };
         if (!(await tx.query(save, project, "review_return", recordId, itemId, JSON.stringify(body)))[0])
           refuse("IDEMPOTENCY_CONFLICT");
         await appendEntries(tx, project, repo.actor, [], [artifact]);

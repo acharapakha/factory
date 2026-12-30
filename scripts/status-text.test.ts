@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { workText } from "../apps/cli/src/status-text.ts";
+import { returnReason, roundRetryReason } from "../packages/contracts/src/words/index.ts";
 import { statusFacts } from "./apple-words.ts";
 
 const now = Date.parse("2030-01-02T12:00:00Z");
@@ -40,6 +41,50 @@ describe("status text", () => {
         "Item: item",
       ].join("\n"),
     );
+  });
+
+  // Why: an agent at work again looks like a first try, so the owner has to be told what went wrong.
+  it("status says why an item went back while the agent repairs it", () => {
+    const first = (endReason: string) =>
+      workText(
+        statusFacts({
+          status: "running",
+          stage: "implement",
+          tasks: [{ state: "running", phase: "in_turn" }],
+          openApprovals: 0,
+          endReason,
+        }),
+        now,
+      ).split("\n")[0];
+    const plain = first("");
+    for (const [code, said] of [
+      [
+        returnReason("queue_check", ["unit", "lint"]),
+        "The change was taken out of the merge queue because a check failed there: unit, lint.",
+      ],
+      [returnReason("check", ["unit"]), "The change went back because a check failed on the pull request: unit."],
+      [returnReason("check"), "The change went back because a check failed on the pull request: an unnamed check."],
+      [
+        returnReason("unnamed_check"),
+        "The change went back because a check failed, but which one and where is unknown.",
+      ],
+      [
+        returnReason("review", ["weaker_test", "new_code"]),
+        "The reviewer sent the change back with this objection: it weakens a test, new_code.",
+      ],
+      [returnReason("review"), "The reviewer sent the change back with this objection: what it was is unknown."],
+      [returnReason("person"), "A person read the change and sent it back."],
+      [returnReason("program", ["checker"]), "The program checker sent the change back."],
+      [returnReason("unknown"), "The change went back, and the reason is unknown."],
+      ["returned:from_a_newer_server", "The change went back, and the reason is unknown."],
+    ] as const)
+      expect(first(code)).toBe(`${plain} ${said}`);
+    expect(first(returnReason("round", ["base_clash:a.ts"]))).toMatch(
+      /The work went back and began again for this reason: .*target branch.*\(base_clash:a\.ts\)\.$/,
+    );
+    const names = Array.from({ length: 30 }, (_, index) => `check-${index}`);
+    const retry = roundRetryReason({ at: "2030-01-02T13:00:00.000Z", reason: returnReason("queue_check", names) });
+    expect(first(retry)).toContain("a check failed there: check-0, check-1");
   });
 
   // Why: on an older server the deadline alone distinguishes waiting from a worker that may have stopped.

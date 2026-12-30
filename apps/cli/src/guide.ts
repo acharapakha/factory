@@ -36,7 +36,10 @@ const GUIDE = [
       "project add <owner>/<repository> --team <team> [--provider <id>]... [--allowed-host <host>]...",
       'Add a running project and start its ready tickets. Use "Tracker: Team" or "The folder of tickets: Notes" for the ticket source.',
     ],
-    ["queue", "The tickets to do. `ready` ones wait for no other ticket."],
+    [
+      "queue",
+      "The tickets to do. `ready` ones wait for no other ticket. One whose earlier try has ended needs a new start.",
+    ],
     ["ticket <ticket>", "Read the ticket. The digest names exactly this text (`answer.revision` in JSON)."],
     [
       "start <ticket> --seen <digest>",

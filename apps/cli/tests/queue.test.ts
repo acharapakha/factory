@@ -55,10 +55,12 @@ describe("queue", () => {
     ).toBe(`Tickets in tracker, as of 3 h 0 min ago. Ask again now with: node apps/cli/src/main.ts queue --refresh
 Order: by priority, then the oldest first. The factory takes them by itself only if the owner switched that on.
 The list is not complete. The tracker has more tickets than are shown here, or it changed while it was read.
-Ready: 1
+Ready: None
+Cannot start automatically: 1
   EX-1: "Fix\\u001b[2J it\\nReady: None"
     Priority: urgent. Created 3 h 0 min ago. https://tracker.example/EX-1
-    An earlier try ended: Failed. It isn't started by itself again. See why with: node apps/cli/src/main.ts status item-1
+    An earlier try ended: Failed. It isn't started by itself again. Start it with: node apps/cli/src/main.ts start EX-1
+    See why with: node apps/cli/src/main.ts status item-1
 Waiting for other tickets: 1
   EX-2: "Title of EX-2"
     Priority: none. Created 3 h 0 min ago. https://tracker.example/EX-2

@@ -34,7 +34,7 @@ import * as relaySql from "../statements/relay.ts";
 import * as remarksSql from "../statements/remarks.ts";
 import { itemEvidence } from "../statements/run-evidence.ts";
 import * as runSql from "../statements/runs.ts";
-import { bySubject, returns } from "../statements/ship.ts";
+import { bySubject, lastReturns, returns } from "../statements/ship.ts";
 import * as spendSql from "../statements/spend.ts";
 import { clock } from "../statements/step-up.ts";
 import * as talkSql from "../statements/talk.ts";
@@ -358,6 +358,8 @@ function transaction(project: Project): ProjectTx {
       case deliverySql.recordChannel:
       case intakesSql.lockStarts:
       case intakesSql.supersedeTrackerUpdates:
+      case intakesSql.lastTryStates:
+      case lastReturns:
       case intakesSql.repairWaits:
       case itemsSql.pendingShipment:
       case itemsSql.anyShipment:

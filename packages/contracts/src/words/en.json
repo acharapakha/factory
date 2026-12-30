@@ -359,6 +359,25 @@
       "stopped": "somebody has to let it go on or end the item. If the agent hadn't finished this step, it starts the step again and its work so far is lost.",
       "ended": "the factory starts another one or ends the item.{nobody}"
     },
+    "returned": {
+      "queueCheck": "The change was taken out of the merge queue because a check failed there: {names}.",
+      "check": "The change went back because a check failed on the pull request: {names}.",
+      "unnamedCheck": "The change went back because a check failed, but which one and where is unknown.",
+      "noName": "an unnamed check",
+      "review": "The reviewer sent the change back with this objection: {objections}.",
+      "noObjection": "what it was is unknown",
+      "objections": {
+        "not_the_ticket": "it doesn't do what the ticket asks",
+        "outside_ticket": "it does more than the ticket asks",
+        "risky_behaviour": "it behaves in a risky way",
+        "weaker_test": "it weakens a test",
+        "unsure": "the reviewer wasn't sure about it"
+      },
+      "person": "A person read the change and sent it back.",
+      "program": "The program {name} sent the change back.",
+      "round": "The work went back and began again for this reason: {reason}.",
+      "unknown": "The change went back, and the reason is unknown."
+    },
     "pauses": {
       "run": " The run is stopped.",
       "work": " The work is paused."

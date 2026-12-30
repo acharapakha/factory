@@ -11,7 +11,7 @@ import {
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import { closeForJoin, readFailedMerge, readShipment, recoverShipment } from "../src/activities/index.ts";
-import { readChange, readChecks } from "../src/api/index.ts";
+import { readChange, readChecks, readFailedCheck } from "../src/api/index.ts";
 import { base, fixture, head, merged, old } from "./fakes.ts";
 
 const passedCheck = (name: string) =>
@@ -609,6 +609,7 @@ describe("broker", () => {
     expect(await ask(1, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
     f.store.access.approverEligible = false;
     expect(await ask(2, "failed")).toStrictEqual(["denied", "ci_failed:test"]);
+    expect(readFailedCheck(f.store.op)).toMatchObject({ inQueue: false, names: ["test"], isPublic: false });
     expect(readChecks(f.store.op)).toBeUndefined();
   });
 
@@ -1612,6 +1613,14 @@ describe("broker", () => {
       const { op } = f.store;
       expect(readFailedMerge(op, key)).toMatchObject({ headRevision: head, baseRevision: base, checks });
       expect(readFailedMerge({ ...op, queued: undefined }, key)).toBe(null);
+      const failed = { inQueue: true, names: ["test"], hostNames: checks.entries.map(({ name }) => name) };
+      expect(readFailedCheck(op)).toMatchObject(failed);
+      expect(readFailedCheck(op, request.dispatchAttemptId)).toMatchObject(failed);
+      // Another attempt was not denied by a check.
+      const other = op?.attempts.find((a) => a.request.dispatchAttemptId !== request.dispatchAttemptId);
+      if (!other) expect.unreachable();
+      expect(readFailedCheck(op, other.request.dispatchAttemptId)).toBeUndefined();
+      expect(readFailedCheck(op, "unknown")).toBeUndefined();
       expect(f.calls).toStrictEqual(["main", head]);
     });
   }

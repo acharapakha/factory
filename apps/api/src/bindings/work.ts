@@ -4,6 +4,7 @@ import {
   type OwnerCommand,
   type RunId,
   validateCancelWork,
+  validateId,
   validateItemId,
   validateResumeWork,
   validateStopWork,
@@ -20,10 +21,16 @@ import {
   AGENT_REPORTS_HEADER,
   type AgentReport,
   notMoving,
+  returnReason,
   roundRetryReason,
   WORK_FOLDER_HEADER,
 } from "@acharapakha/factory-contracts/words";
-import { readChange, type StoredWait } from "@acharapakha/factory-features/broker/api";
+import {
+  readChange,
+  readFailedCheck,
+  type StoredFailedCheck,
+  type StoredWait,
+} from "@acharapakha/factory-features/broker/api";
 import { parkedFolders } from "@acharapakha/factory-features/session/activities/host";
 import { CANCELLED_WORK_MS, readAgentStatus } from "@acharapakha/factory-features/session/api";
 import {
@@ -121,23 +128,90 @@ interface Outside {
   readonly waitsForSlot: boolean;
   readonly workflowMissing: boolean;
   readonly repair: string | undefined;
+  /** Why the item went back, as a code, until an approval after it was given. */
+  readonly returned: string | undefined;
+  /** The failed check of that return. The code leaves its names out, and only `checkNaming` adds them. */
+  readonly failedCheck: StoredFailedCheck | undefined;
+}
+type LastReturn = Awaited<ReturnType<Reads["lastReturns"]>> extends Map<string, infer Row> ? Row : never;
+
+const checkKind = ({ inQueue }: StoredFailedCheck) => (inQueue ? "queue_check" : "check");
+
+/** Says only what is stored. The rest is said to be unknown. */
+function returnedFor(
+  { kind, body: { via, objections }, reason }: LastReturn,
+  check: StoredFailedCheck | undefined,
+): string {
+  if (check) return returnReason(checkKind(check));
+  switch (kind) {
+    case "automatic_return":
+      return returnReason("unnamed_check");
+    case "review_return":
+      return returnReason("review", Array.isArray(objections) ? objections.filter(validateId) : []);
+    case "sent_back":
+      return validateId(via) ? returnReason("program", [via]) : returnReason("person");
+    case "round":
+      // What follows the colon can be file or check names from the code host.
+      return returnReason("round", reason?.split(":").slice(0, 1));
+    case "unknown":
+      return returnReason("unknown");
+  }
 }
 export async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(itemId: ItemId) => Outside> {
   const [effects, waiting] = [await read.itemEffects(itemIds), await read.waitingForSlot(itemIds)];
   const missing = await read.missingWorkflows(itemIds);
   const repairs = await read.repairWaits(itemIds);
-  return (itemId) => ({
-    workflowMissing: missing.has(itemId),
-    repair: repairs.get(itemId),
-    change: effects.has(itemId) ? readChange(effects.get(itemId)) : undefined,
-    waitsForSlot: waiting.has(itemId),
-  });
+  const returns = await read.lastReturns(itemIds);
+  return (itemId) => {
+    const last = returns.get(itemId);
+    const failedCheck = last && readFailedCheck(last.operation, last.body.dispatchAttemptId);
+    return {
+      workflowMissing: missing.has(itemId),
+      repair: repairs.get(itemId),
+      change: effects.has(itemId) ? readChange(effects.get(itemId)) : undefined,
+      waitsForSlot: waiting.has(itemId),
+      returned: last && returnedFor(last, failedCheck),
+      failedCheck,
+    };
+  };
 }
 
-export function reasonOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): WorkReason {
+/**
+ * Adds the names of the failed checks to a reason. The code host's names of a repository that isn't known to be public
+ * are only for the owner's own login. All of them have to pass the scan, or the check stays unnamed.
+ */
+function checkNaming(caller: ClientPrincipal, context: ProjectContext, clean: Parameters<Handler>[5]) {
+  const isOwnerLogin = !isChat(caller) && caller.verifiedOwnerChannel && isOwner(context);
+  return async (reason: WorkReason, { returned, failedCheck: check }: Outside): Promise<WorkReason> => {
+    const { endReason } = reason;
+    if (!check?.names.length || !returned || !endReason?.endsWith(returned)) return reason;
+    if (!(isOwnerLogin || check.isPublic) || !(await clean?.([check.names, check.hostNames]))) return reason;
+    return {
+      ...reason,
+      endReason: endReason.slice(0, -returned.length) + returnReason(checkKind(check), check.names),
+    };
+  };
+}
+
+function retryReason(reason: string, returned: string | undefined): string {
+  // The round ended with this very return, whose code says more.
+  if (reason === "sent_back" && returned) return returned;
+  // What follows the colon here are file or check names from the code host.
+  const [code = reason, ...names] = reason.split(":");
+  return names.length && (code === "base_clash" || code === "ci_failed") ? returnReason("round", [code]) : reason;
+}
+
+export function reasonOf(
+  { projectId }: ProjectContext,
+  itemId: ItemId,
+  work: Work,
+  { returned }: Pick<Outside, "returned">,
+): WorkReason {
   if (work.item?.takenOverAt) return { projectId, itemId };
   const retry = work.item?.status === "running" ? work.traversal?.roundRetry : undefined;
-  let endReason = retry ? roundRetryReason(retry) : (work.item?.endReason ?? neverBegan(work));
+  let endReason = retry
+    ? roundRetryReason({ ...retry, reason: retryReason(retry.reason, returned) })
+    : (returned ?? work.item?.endReason ?? neverBegan(work));
   if (!work.item && !endReason && work.intake) {
     const { record, delayed } = work.intake;
     endReason = record.rejectionRef ?? (delayed ? START_NOT_DELIVERED : undefined);
@@ -203,7 +277,7 @@ export function workNotMoving(context: ProjectContext, now: number) {
       const change = outside(itemId);
       const facts = {
         work: status,
-        reason: reasonOf(context, itemId, work),
+        reason: reasonOf(context, itemId, work, change),
         progress: progressOf(context, itemId, work, change),
       };
       if (!notMoving({ ...facts, openApprovals: null }, now)) continue;
@@ -221,13 +295,14 @@ const PAGE_SIZE = 25;
 const cursorOf = (itemId: string) => Buffer.from(itemId).toString("base64url");
 
 /** One page of the project's items, each as its own reads tell it. */
-const listOf = (
+async function listOf(
   context: ProjectContext,
   cursor: string | undefined,
   limit: number,
   includeTicketUrls: boolean,
-): Promise<WorkListWithTicketUrls> =>
-  readTogether(context, async (read) => {
+  named: ReturnType<typeof checkNaming>,
+): Promise<WorkListWithTicketUrls> {
+  const { page, outside } = await readTogether(context, async (read) => {
     const after = cursor === undefined ? null : Buffer.from(cursor, "base64url").toString();
     // Decoding skips what is no Base64, so only the exact text of a cursor counts.
     if (after !== null && !(cursorOf(after) === cursor && validateItemId(after) && (await read.intake(after))))
@@ -244,17 +319,22 @@ const listOf = (
         ticket: { key, ...(title && { title }), ...(includeTicketUrls && url && { url }), labels: objective.labels },
         startedAt: startedAt.toISOString(),
         status: statusOf(context, itemId, work),
-        reason: reasonOf(context, itemId, work),
+        reason: reasonOf(context, itemId, work, outside(itemId)),
         progress: progressOf(context, itemId, work, outside(itemId)),
       };
     });
     const last = items.at(-1)?.status.itemId;
-    return {
+    const page: WorkListWithTicketUrls = {
       projectId: context.projectId,
       items,
       ...(found.length > limit && last !== undefined && { next: cursorOf(last) }),
     };
+    return { page, outside };
   });
+  const items: WorkListWithTicketUrls["items"][number][] = [];
+  for (const row of page.items) items.push({ ...row, reason: await named(row.reason, outside(row.status.itemId)) });
+  return { ...page, items };
+}
 
 /** The latest review counts after its run completes and the item proceeds or delivers its research report. */
 async function reviewOf(
@@ -414,12 +494,16 @@ export function workBindings(
       const context = await open(db, caller, projectId);
       if (!context || !validateItemId(id)) return undefined;
       // One look, so the answer never mixes two moments.
-      const body = await readTogether(context, async (reads) => {
+      const found = await readTogether(context, async (reads) => {
         const work = await reads.work(id);
-        return work ? answer(context, id, work, (await outsideOf(reads, [id]))(id)) : undefined;
+        if (!work) return undefined;
+        const outside = (await outsideOf(reads, [id]))(id);
+        return { body: answer(context, id, work, outside), outside };
       });
-      if (!body) return undefined;
+      if (!found) return undefined;
+      const { body, outside } = found;
       if ("tasks" in body) return withReports(caller, context, body, clean);
+      if ("endReason" in body) return checkNaming(caller, context, clean)(body, outside);
       return after ? after(body) : body;
     };
 
@@ -473,7 +557,8 @@ export function workBindings(
       if (!validateWorkListInput(input)) throw new OperationProblem("invalid_request");
       const context = await open(db, caller, projectId);
       if (!context) return undefined;
-      const body = await listOf(context, input.cursor, input.limit ?? PAGE_SIZE, includeTicketUrls);
+      const named = checkNaming(caller, context, clean);
+      const body = await listOf(context, input.cursor, input.limit ?? PAGE_SIZE, includeTicketUrls, named);
       const items = await Promise.all(
         body.items.map(async (row) => ({ ...row, progress: await publicationWait(row.progress) })),
       );

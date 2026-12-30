@@ -49,6 +49,49 @@ export function readRoundRetry({ endReason }: Partial<Reason>) {
   return { at: new Date(Number(match[1])).toISOString(), reason: match[2] };
 }
 
+type ReturnKind = "queue_check" | "check" | "unnamed_check" | "review" | "person" | "program" | "round" | "unknown";
+
+/** Why an open item went back travels in the same code. It leaves room for the time of a retry. */
+export function returnReason(kind: ReturnKind, details: readonly string[] = []): string {
+  const kept = [...details];
+  while (kept.length > 1 && kept.join(":").length > 80) kept.pop();
+  return ["returned", kind, ...kept].join(":").slice(0, 100);
+}
+
+/** One sentence, or undefined for a code that says nothing about a return. */
+function returnText(code: string | undefined): string | undefined {
+  const [prefix, kind, ...details] = code?.split(":") ?? [];
+  if (prefix !== "returned") return undefined;
+  const { returned } = words.status;
+  const names = details.join(", ") || returned.noName;
+  switch (kind) {
+    case "queue_check":
+      return fill(returned.queueCheck, { names });
+    case "check":
+      return fill(returned.check, { names });
+    case "unnamed_check":
+      return returned.unnamedCheck;
+    case "review": {
+      const known: Readonly<Record<string, string>> = returned.objections;
+      return fill(returned.review, {
+        objections: details.map((one) => known[one] ?? one).join(", ") || returned.noObjection,
+      });
+    }
+    case "person":
+      return returned.person;
+    case "program":
+      return fill(returned.program, { name: names });
+    case "round": {
+      // What follows the first sentence speaks of an item that has ended.
+      const reason = details.join(":");
+      const [first = reason] = reasonText(reason).split(/\.? \(|\. /);
+      return fill(returned.round, { reason: first === reason ? reason : `${first} (${reason})` });
+    }
+    default:
+      return returned.unknown;
+  }
+}
+
 // Substitute only once. A value from a newer server can itself look like a placeholder.
 function fill(template: string, values: Readonly<Record<string, string>>): string {
   return template.replace(/\{(\w+)\}/g, (_, name: string) => values[name] ?? "");
@@ -253,8 +296,17 @@ export function notMovingLine({ since, waitingFor }: { since: string; waitingFor
   return `Not moving since ${minute(since)} (${duration}).${waitingFor ? ` ${waitingFor}` : ""}`;
 }
 
-/** What happens now, and what comes next or who has to act, at the given time in milliseconds. */
+/**
+ * What happens now, and what comes next or who has to act, at the given time in milliseconds. While an item that went
+ * back goes on, `now` ends with the reason.
+ */
 export function statusSentence(facts: Facts, at: number): Sentence {
+  const sentence = present(facts, at);
+  const returned = returnText(facts.reason.endReason);
+  return returned ? { ...sentence, now: `${sentence.now} ${returned}` } : sentence;
+}
+
+function present(facts: Facts, at: number): Sentence {
   const {
     work: { status, lastTransitionAt },
     progress,
@@ -295,7 +347,7 @@ export function statusSentence(facts: Facts, at: number): Sentence {
         ? now.roundReview
         : retry.reason === "sent_back"
           ? now.roundReturned
-          : reasonText(retry.reason);
+          : (returnText(retry.reason) ?? reasonText(retry.reason));
     return {
       now: retry.reason.startsWith("main_") ? reason : fill(now.roundRetry, { reason }),
       next: fill(next.roundRetry, { time: minute(retry.at) }),

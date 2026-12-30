@@ -270,6 +270,7 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
         waitingForSlot: async () => new Set(),
         missingWorkflows: async () => new Set(),
         repairWaits: async () => new Map(),
+        lastReturns: async () => new Map(),
         latestApprovalId: async () => "pending-approval",
         approval: async () => ({ state: { tag: "pending" } }),
         automaticPlaces: async () =>
@@ -332,6 +333,13 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
         returns: async () => [],
         shipRecords: async () => [],
         ticketsAtWork: async () => ({ working: new Map(atWork.get(projectId)), takenOver: new Map() }),
+        // The first ticket's last try failed, the second's never became an item, and the third is at work.
+        lastTryStates: async (_tracker: string, [first, second, third]: readonly string[]) =>
+          new Map([
+            [first, "failed"],
+            [second, null],
+            [third, "running"],
+          ]),
       }),
     readProjectSetup: async () => {
       const machine = mode === "retro";
@@ -535,7 +543,8 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
       const response = await fetch(`${baseUrl}/v1/projects/${first}/tickets`, {
         headers: { Authorization: "Bearer synthetic-owner" },
       });
-      record(`queue response ${response.status} ${response.headers.get("Factory-Ticket-Label-Refusals")}`);
+      const header = (name: string) => response.headers.get(`Factory-Ticket-${name}`);
+      record(`queue response ${response.status} ${header("Label-Refusals")} ${header("Ended-Tries")}`);
       await response.body?.cancel();
     } else if (mode === "not-moving") {
       admission.mode = "manual";
