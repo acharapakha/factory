@@ -1102,7 +1102,7 @@ function projectProblems(at: Places, projects: readonly LocalProject[]) {
   return listed(code && !existsSync(approvalCodeFile(at)) ? codeAdvice(at, code) : undefined);
 }
 
-export function providerRequirements(projects: readonly LocalProject[], env: NodeJS.ProcessEnv) {
+export function providerRequirements(projects: readonly LocalProject[], env: NodeJS.ProcessEnv, checkClaude = true) {
   const entries = trackers(env);
   const names = new Set(
     projects.map(
@@ -1128,7 +1128,7 @@ export function providerRequirements(projects: readonly LocalProject[], env: Nod
   if ((needsClaude || mayDiscoverClaude) && !apiEnv.FACTORY_CLAUDE_PROGRAM) {
     const claudeProgram = installed(env, "claude");
     if (claudeProgram) apiEnv.FACTORY_CLAUDE_PROGRAM = claudeProgram;
-    else if (needsClaude)
+    else if (needsClaude && checkClaude)
       requirements.add("The Claude program is not installed. Install Claude Code, run claude and enter /login");
   }
   return { requirements, apiEnv };
@@ -1194,7 +1194,9 @@ async function lookAtMachine(
   const endpoint = ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"];
   const dockerSocket = /^unix:\/\/(\/.*)$/.exec((await run("docker", endpoint, forDocker(env))) ?? "")?.[1];
   if (docker && !dockerSocket) missing.push("Docker must run on this machine, behind a local socket.");
-  const { requirements, apiEnv } = providerRequirements(projects, env);
+  // Setup checks the stored pins of an installed project even if Claude was removed from PATH.
+  const checkClaude = !verifiedBuild || !existsSync(join(at.home, "installation.json"));
+  const { requirements, apiEnv } = providerRequirements(projects, env, checkClaude);
   missing.push(...requirements);
   const needsGitHub =
     !projects.length ||
@@ -1582,6 +1584,7 @@ export async function up(
   kind: "start" | "after-update" | "resume" | "maintenance" = "start",
   newestBoard = false,
   system: StartSystem = {},
+  allowHeldCancellation = false,
 ): Promise<void> {
   const say = (line: string) => (system.output ?? console).log(line);
   const installed = await checkInstalledStart(system, env);
@@ -1656,6 +1659,7 @@ export async function up(
     );
   const binding = bind(projects);
   const restored = resume ? await binding.check(state === "up") : undefined;
+  if (installed && kind === "start") await binding.checkReplacement(state === "up");
   if (!resume && choice.pair) binding.checkStack(state === "up");
   const check = (selected: readonly LocalProject[]) => {
     const missing = projectProblems(at, selected);
@@ -1707,7 +1711,16 @@ export async function up(
       afterUpdate,
       room,
       managed: !!choice.pair,
+      installed: installed !== undefined,
+      allowHeldCancellation,
       refresh: (open) => (system.refreshModels ?? refreshModels)(at.home, open, { env, signal: stop.signal }, say),
+      // The launcher already checks discovered images. An explicit image can have been removed from Docker.
+      checkImage:
+        installed && env.FACTORY_SANDBOX_IMAGE
+          ? async () =>
+              (await (system.run ?? ask)("docker", ["image", "inspect", "--", machine.image], forDocker(env))) !==
+              undefined
+          : undefined,
     },
     { inventory: system.inventory ?? inventory, directory: system.directory ?? directory },
   );
@@ -1785,7 +1798,7 @@ export async function up(
         added,
         programs,
         read: async (draft) => (await readLocal(at, env, draft, system.packs)).projects,
-        record: (all, selected) => bind(all).save(selected),
+        record: (all, selected) => bind(all).save(selected, boot.hasDependencyHold()),
         unchanged,
         rehearse,
         say,
@@ -2108,7 +2121,8 @@ export async function factoryCommand(
   const options =
     command === "up" &&
     new Set(rest).size === rest.length &&
-    rest.every((option) => option === "--after-update" || option === "--newest-board");
+    rest.every((option) => ["--after-update", "--newest-board", "--allow-held-cancellation"].includes(option)) &&
+    !(rest.includes("--after-update") && rest.includes("--allow-held-cancellation"));
   const afterUpdate = options && rest.includes("--after-update");
   const newestBoard = options && rest.includes("--newest-board");
   const resume = command === "resume";
@@ -2141,7 +2155,7 @@ export async function factoryCommand(
       !["up", "resume", "recovery", "secrets"].includes(command ?? "")
     )
       throw new Error(
-        "Usage: factory.ts up [--after-update] [--newest-board]|resume|recovery|secrets|board [install [version]]|connector list [--json]|project",
+        "Usage: factory.ts up [--after-update | --allow-held-cancellation] [--newest-board]|resume|recovery|secrets|board [install [version]]|connector list [--json]|project",
       );
     else if (command === "secrets") output.log(makeSecrets(places(undefined, env)));
     else if (command === "recovery") {
@@ -2167,6 +2181,7 @@ export async function factoryCommand(
         temporary ? "maintenance" : resume ? "resume" : afterUpdate ? "after-update" : "start",
         newestBoard,
         system,
+        options && rest.includes("--allow-held-cancellation"),
       );
   } catch (error) {
     if (command === "recovery") output.error("Recovery check: incomplete.");

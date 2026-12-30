@@ -434,7 +434,11 @@ settings:
 
 Every new ticket requires profiles that are in the active release and available on the runner, including when every stage uses the primary profile. With role choices, the available profiles must satisfy all required differences between the active roles at once. A single profile fixes the choice. With several, the run chooses again after a plan limit or a confirmed outage. A refusal names the profile in `profile_missing:<id>` or `profile_not_checked:<id>`. The runner compares program and settings digests again before launch. A review added at ticket start to a project without validation uses the primary profile.
 
-While tickets are open, a project keeps the release they started with, also when a program, the image or the factory changed, or when a program cannot confirm its settings. The command then succeeds, writes nothing and says what is different, what still works and how to go back.
+While tickets are open, a project keeps the release they started with, also when a program, the image or the factory changed, or when a program cannot confirm its settings.
+The command then succeeds, writes nothing and says what is different and how to restore the dependency.
+When a change affects turns, setup reports that the project is waiting for pinned dependencies and lists its active ticket and item IDs.
+The local launcher uses that report to keep the project readable and hold its worker and runner until a full start checks the dependencies again.
+The owner can explicitly start the worker without the runner to deliver commands such as cancellation.
 
 The owner applies the project file. Its `workType` sets the project's rule, and a start cannot select a type below it. A changed file is taken while no ticket is open, for example with another `workType` or other settings. The project is closed until the setup has finished. While a ticket is open, the change is refused and the answer names that ticket. Once a ticket was started, `configuration` and `profileId` are fixed, and a file that loosens a protection, also by leaving out a stricter value, is refused. Another `projectId` makes a new project. Stop the services before the change: a worker and a runner read the setup only at their start.
 

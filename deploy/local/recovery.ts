@@ -1,7 +1,7 @@
 // A restart uses only what a successful setup left behind. Inspection never dispatches work.
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { readRequest, readState } from "../../apps/api/src/bindings/project-requests.ts";
@@ -182,6 +182,7 @@ function readRecord(path: string): {
   build: string;
   projectDigest: string;
   projectFiles?: ProjectFiles;
+  waitingForDependencies?: true;
 } {
   try {
     return JSON.parse(readFileSync(path, "utf8"));
@@ -254,13 +255,26 @@ export function installation(
     };
   };
   return {
+    async checkReplacement(running: boolean) {
+      if (!existsSync(path)) return;
+      const saved = readRecord(path);
+      if (saved.build === build) return;
+      checkSettings(resolved);
+      const current = await inspectVolumes(resolved, env, running ? "running" : "down");
+      const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
+      if (!isDeepStrictEqual([...saved.volumes].sort(byName), current.sort(byName)))
+        throw new Error(
+          "The Docker volumes differ from the last successful setup. Restore the original volumes and run factory up again.",
+        );
+    },
     checkStack(running: boolean) {
       checkSettings(resolved);
       volumes(resolved, env, running ? "running" : "down", directory, docker);
     },
-    async save(selected: readonly LocalProject[]) {
+    async save(selected: readonly LocalProject[], waitingForDependencies = false) {
       try {
-        write(path, JSON.stringify(await record("save", selected)));
+        const saved = await record("save", selected);
+        write(path, JSON.stringify({ ...saved, ...(waitingForDependencies && { waitingForDependencies: true }) }));
       } catch {
         let warning = "Warning: Setup was not recorded. Run up successfully again before using resume.";
         try {
@@ -273,6 +287,8 @@ export function installation(
     },
     async check(running: boolean) {
       const saved = readRecord(path);
+      if (saved.waitingForDependencies)
+        throw new Error("The last start held open work. Run factory up to check pinned dependencies again.");
       checkSettings(resolved);
       if (![image, proxyImage].every(pinned)) throw new Error("Recovery needs images pinned by digest.");
       const selected = projects.filter((p) => saved.projectId.split(",").includes(p.projectId));

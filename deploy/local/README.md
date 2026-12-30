@@ -6,7 +6,7 @@ With the Homebrew installation on your PATH, start Docker with Compose and use a
 
 On the first start, the factory selects the repository and ticket source when there is only one of each. With Markdown, save tickets under `~/.factory/data/tickets/TASK`, starting with `1.md` and a heading. Wait for the API to confirm the runner's program checks before adding work.
 
-Press Ctrl-C to stop. Run `factory up` again to use the same project and tickets. The project file, scanner downloads and work data live under `~/.factory` by default. To use the optional board, run `factory board install`.
+Press Ctrl-C to stop. To update an installed release, run `brew upgrade factory`, then `factory up` again. A compatible release continues open tickets with the same project, progress, automatic-start choice and open-ticket limit. Keep the same factory home and Docker volumes. The project file, scanner downloads and work data live under `~/.factory` by default. To use the optional board, run `factory board install`.
 
 ## Start from a development checkout
 
@@ -278,7 +278,7 @@ The command checks the project file, local prerequisites, stack health and datab
 
 If the check fails, keep the old build running. Even on success, check outstanding work separately with the installed build's `inventory` command. The candidate doesn't try provider logins or prove that work has ended.
 
-## Drain for an update
+## Drain for a managed checkout update
 
 Keep the installed checkout as your working directory. Use the same environment as at startup and an owner login in `FACTORY_TOKEN`. The update commands cover the projects in `FACTORY_PROJECTS`, defaulting to the project files. If the running API serves fewer projects than have files, such as after suspending one, the command names the served ones and how to continue. A start ignores this variable: it serves the project files.
 
@@ -320,12 +320,13 @@ After checking the preview, enter a six-digit code if any of those projects has 
 
 ## When something changed while a ticket is open
 
-Any factory build can continue an open ticket. A ticket keeps its agent CLI, sandbox image and model settings. Claude updates itself, so a start can find another version. The factory then starts anyway, and the line `Open tickets keep what they started with …` says what is different and how to go back.
+A compatible factory build can continue an open ticket. A ticket keeps its agent CLI, sandbox image and model settings. If setup finds a mismatch in a required dependency, `factory up` names the affected work and keeps the project available for status reads. Work waits with its progress saved. Restore the dependency named in the startup message, then stop the factory and run `factory up` again.
 
-- **Claude, the sandbox image or the model changed:** `status`, `approve`, `reject` and `cancel` work. An agent's next turn is refused, and that ends its ticket. This is also true after a `resume`.
-- **No profile is available at startup.** The runner needs a readable program and version for each profile it serves. The factory says `The factory runs without its runner`, and the line above says why and what to do. `status` and `cancel` work, but no agent does: a step that needs one fails after a minute, and that can end the ticket. Fix the reported program and restart the factory.
+A start with held work also blocks `factory resume`. Use `factory up` to check the dependencies again.
 
-Once no ticket is open, the next start takes what is installed.
+To end held work, submit `factory --project PROJECT cancel ITEM` while the factory is serving the held project. The command waits for delivery. Stop the factory and run `factory up --allow-held-cancellation` to deliver it. This starts the control workers for held projects and keeps their runners and new ticket starts off. Their workflows can process queued commands, and steps that need an agent can time out. In a checkout, use `node apps/cli/src/main.ts --project PROJECT cancel ITEM` and `pnpm factory:up --allow-held-cancellation`.
+
+Once no ticket is open, stop the factory and run `factory up` to use the installed dependencies.
 
 ## After a crash
 
