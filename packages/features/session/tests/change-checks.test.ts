@@ -214,6 +214,8 @@ describe("repository change checks", () => {
     const testFailure = "FAIL imported.test.ts\nexpected value 1, received 2";
     const seen: (readonly string[])[] = [];
     let lost = false;
+    let checkOutput = testFailure;
+    let withheld = false;
     const runtime: Parameters<typeof runChangeChecks>[0]["runtime"] = {
       async exec(_id, _scope, { argv }) {
         const program = argv.slice(4);
@@ -223,9 +225,13 @@ describe("repository change checks", () => {
           : program.includes("show")
             ? JSON.stringify({ scripts: BASE_SCRIPTS })
             : program.includes("pnpm")
-              ? testFailure
+              ? checkOutput
               : "";
         const check = program.includes("pnpm");
+        if (check)
+          expect(argv[2]).toContain(
+            "export NO_PROXY=localhost,127.0.0.1,::1,[::1] no_proxy=localhost,127.0.0.1,::1,[::1]",
+          );
         if (check && lost) return err({ kind: "io", statusCode: null, message: "sandbox lost" });
         return ok({
           id: "exec",
@@ -243,7 +249,7 @@ describe("repository change checks", () => {
       runChangeChecks(
         { runtime, containerId: "sandbox", scope: { kind: "sandbox", ...scope } },
         { baseRevision, revision },
-        async () => true,
+        async (output) => !withheld || !Buffer.from(output).includes("test with a failed request"),
         new AbortController().signal,
       );
     const red = await run();
@@ -258,6 +264,24 @@ describe("repository change checks", () => {
     ]);
     expect(await previousNote(red?.checks)).toContain(testFailure);
     expect(await previousNote(red?.checks)).toMatch(/untrusted-output/);
+    const failingTest = "(fail) local server > test with a failed request";
+    checkOutput = [
+      `\x1b[31m${failingTest}\x1b[0m`,
+      ...Array.from({ length: 200 }, () => "passed step ".repeat(10)),
+      "Failed checks: test:changed",
+    ].join("\n");
+    const early = await run();
+    if (!early) expect.unreachable();
+    expect(early.checks[0].output).toBe(`${failingTest}\nFailed checks: test:changed`);
+    expect(early.output).toContain(failingTest);
+    expect(await previousNote(early.checks)).toContain(failingTest);
+    withheld = true;
+    expect((await run())?.checks).toEqual([{ command: CHECK, end: failed }]);
+    withheld = false;
+    checkOutput = `${failingTest}\n${"passed step\n".repeat(30_000)}Failed checks: test:changed`;
+    const truncated = await run();
+    expect(truncated?.checks[0].output).toContain("Failed checks: test:changed");
+    expect(truncated?.checks[0].output).not.toContain(failingTest);
     lost = true;
     const unfinished = await run();
     expect(unfinished?.checks).toEqual([
@@ -408,7 +432,7 @@ describe("repository change checks", () => {
       if (w.f.inputs.length !== 2) expect.unreachable();
       const note = w.f.inputs[1]?.objective.text.split("More for the writer.")[1] ?? "";
       expect(note).toMatch(
-        shown ? /The end of its output:\n<untrusted-output id="[a-f0-9]{16}">\n/ : /Its output is withheld\./,
+        shown ? /Its check output:\n<untrusted-output id="[a-f0-9]{16}">\n/ : /Its output is withheld\./,
       );
       expect(note.includes("the cause 2")).toBe(shown);
       if (!(!note.includes("early value") && !note.includes("the cause 1"))) expect.unreachable();

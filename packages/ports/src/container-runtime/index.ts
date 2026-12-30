@@ -563,6 +563,7 @@ const SANDBOX_RUN_ENV_ALLOWLIST: ReadonlySet<string> = new Set([
   "HTTPS_PROXY",
   "HTTP_PROXY",
   "NO_PROXY",
+  "no_proxy",
   "FACTORY_GATEWAY_URL",
   "FACTORY_RUN_TOKEN",
 ]);

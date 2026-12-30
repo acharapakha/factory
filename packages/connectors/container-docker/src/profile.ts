@@ -6,7 +6,7 @@ import { fail, ok, record } from "./transport.ts";
 
 // Pin the reviewed schema and filter, independently of the supplied profile directory.
 // Formatting and JSON object key order do not affect a pin or an operation digest.
-const schemaDigest = "1654480ee7243fe02eacc2521b75c7810ea5dedad51870fd9f42a138f4aa133e";
+const schemaDigest = "23c80bed7b492055e4acf9cea94fef13b30932b7cab4dc63b156c7b3147f57c5";
 const filterDigest = "1bb2d830f91c1acd78dfe13e73de120c6d1fd2f6963a666617c40d29396f97d2";
 
 export function digest(value: unknown): string {

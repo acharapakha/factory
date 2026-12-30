@@ -340,15 +340,22 @@ The read-only researcher can also return a triage finding or a single test for t
   Resolve repository IDs to local paths and approved hosts.
   Supply skill files as relative names, executable bits and bytes.
   Use the private content store for launch, since the run has no bound bearer yet.
-- Provision returns the token hash. Control binds it to the project, fence and assembly. `binding(request)` must verify that complete binding against the live fence on every call. The proxy uses a separate random credential. Only the proxy hash, assigned network address and host list enter its settings file.
+- Provision returns the token hash.
+  Control binds it to the project, fence and assembly.
+  `binding(request)` must verify that complete binding against the live fence on every call.
+  The proxy uses a separate random credential.
+  Only the proxy hash, assigned network address and host list enter its settings file.
+  The sandbox's proxy environment bypasses the proxy for local loopback addresses.
 - `readTurn(execution)` authenticates the current reservation and returns its execution and stored objective plus ordered deliveries with IDs, labels and bodies. For recovery, `original(request)` verifies that the fence is live and that the named attempt held the turn, and returns the stored batch ID and content digest, or `undefined` for a turn that was never presented. The host takes the rest of the execution from the sealed journal and refuses one of another run, turn, attempt, batch or content, or from a later fence. The host keeps the native sessions in memory, under their session ID. A new attempt on the same worker continues its session. After a restart, or when the connector no longer knows the session, a new one starts. When the connector refuses the resume, the host itself marks the messages as possibly seen. After a restart that mark comes from the caller.
 - Supply private output sinks, the list of rotated secrets and a scanner. `facts` returns trusted failures, staged requests and outstanding waits. A normal end without a wait is a result. What a reviewer says after its last tool call is its answer, if it is exactly one valid `ReviewAnswer` of at most 64 KiB about this commit and diff. The host scans it, gives it to `keepArtifact` and seals its digest in the journal. Anything else is no answer: the host reports `review_unanswered`, and the run still completes.
 - Supply a stable `hostId` for the pending usage folder under `usage/pending` and a bounded `used` request. The host checkpoints measured counts for each attempt before reading the next event and removes its checkpoint if a later measurement is invalid or the write fails. When the stream ends, it sends the valid totals it has in memory. An omitted cache-write count in any measurement leaves the total cache-write count unknown. The host seals and cleans up the turn while the request runs. The activity waits for the request afterward, up to cancellation or the host's deadline. On startup it lists its own old checkpoints and recovers them in the background, one at a time. Call `retryUsage()` during periodic cleanup to resume a pass stopped by an unavailable store. Permanently refused, unreadable and invalid records are reported with fixed codes and discarded.
 - When a writer ends with a commit, `runChangeChecks` from `./activities/host` reads the root scripts from the pinned base revision and runs `pnpm run check:changed` if the base defines it.
   The command runs for up to ten minutes in a fresh home in the writer's sandbox, on the finished commit with ignored files kept and `BASE` set to the pinned revision.
+  It applies the same loopback proxy bypass to checks in existing sandboxes.
   The root scripts used during the check come from the base, including scripts called by `check:changed`.
   The summary's `checks` records how the command ended.
   For a nonzero exit it also carries up to 20 lines and 2,000 bytes of output after the exact and pattern scans pass on both the raw and cleaned bytes.
+  The retained output prefers lines naming failed tests and check steps.
   The result is evidence of mistakes in a workspace the writer also controlled.
   A nonzero exit gives the writer one correction turn in the same session, with up to 4 KB of scanned output framed as untrusted data.
   Without a clean scan the note says that the output is withheld.

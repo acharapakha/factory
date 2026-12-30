@@ -1,5 +1,6 @@
 import { stripVTControlCharacters } from "node:util";
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
+import { loopbackProxyEnv } from "./proxy.ts";
 import { type CommandEnd, commandRunner, type Sandbox } from "./workspace-tools/container.ts";
 import { framed, lastBytes, scanMargin } from "./workspace-tools/tools.ts";
 
@@ -30,6 +31,9 @@ if [[ -n $XDG_DATA_HOME ]]; then export XDG_DATA_HOME="$HOME/.local/share"; fi
 if [[ -n $XDG_STATE_HOME ]]; then export XDG_STATE_HOME="$HOME/.local/state"; fi
 if [[ -n $XDG_RUNTIME_DIR ]]; then export XDG_RUNTIME_DIR="$HOME"; fi
 export pnpm_config_pm_on_fail=ignore
+export ${Object.entries(loopbackProxyEnv)
+  .map(([key, value]) => `${key}=${value}`)
+  .join(" ")}
 "$@" 2>&1`;
 
 // Keep the image's system safe.directory for the mounted workspace.
@@ -69,7 +73,7 @@ export function correctionForCheck({ checks: [{ command, end }], output }: Ran):
     output === undefined
       ? "  Its output is withheld."
       : output.trim()
-        ? `  The end of its output:\n${framed(lastLines(output))}`
+        ? `  Its check output:\n${framed(lastLines(output))}`
         : "  It printed nothing.";
   return [
     "You have already committed your work on this ticket. The factory check failed on that commit:",
@@ -150,8 +154,19 @@ export async function runChangeChecks(
       // Check both forms. Removing terminal controls can bring two halves of a value together.
       const text = stripVTControlCharacters(Buffer.from(raw).toString()).replace(/(?![\n\t])\p{Cc}/gu, "");
       if ((await isClean(raw)) && (await isClean(text))) {
-        ran.output = text;
-        check.output = lastLines(text, STORED_BYTES, STORED_LINES);
+        // A truncated capture starts with the scan margin. Only the end of that capture is safe to show.
+        const failures =
+          result.output.dropped === 0
+            ? text
+                .split("\n")
+                .filter((line) => /^(?:\(fail\) |Failed checks: )/.test(line))
+                .join("\n")
+            : "";
+        // Scan the selected lines together as well, since filtering changes which text is adjacent.
+        if (!failures || (await isClean(failures))) {
+          ran.output = failures || text;
+          check.output = lastLines(ran.output, STORED_BYTES, STORED_LINES);
+        }
       }
     }
     return ran;

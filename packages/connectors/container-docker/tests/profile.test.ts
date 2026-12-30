@@ -202,7 +202,14 @@ describe("profile", () => {
 
   it("strict payload pins every field, ignores image labels and keeps the environment explicit", async () => {
     const { load, workspace, home, calls } = profile;
-    const body = success(await load().sandbox({ ...sandbox, limits: { cpus: 0.5 } }));
+    const bypass = "localhost,127.0.0.1,::1,[::1]";
+    const body = success(
+      await load().sandbox({
+        ...sandbox,
+        limits: { cpus: 0.5 },
+        env: { ...sandbox.env, NO_PROXY: bypass, no_proxy: bypass },
+      }),
+    );
     expect(body.Labels["factory.spec_digest"]).toMatch(/^[a-f0-9]{64}$/);
     expect(body.Labels["factory.created_at_ms"]).toMatch(/^\d+$/);
     expect<unknown>(body).toStrictEqual({
@@ -215,7 +222,7 @@ describe("profile", () => {
         "-c",
         "trap 'exit 0' TERM INT; exec 3<> <(:); : > /tmp/.keeper-ready; while :; do read -r -u 3 _; done",
       ],
-      Env: ["FACTORY_GATEWAY_URL=http://gateway"],
+      Env: ["FACTORY_GATEWAY_URL=http://gateway", `NO_PROXY=${bypass}`, `no_proxy=${bypass}`],
       Labels: {
         ...labels,
         "factory.kind": "sandbox",
