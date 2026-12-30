@@ -68,6 +68,7 @@ Shipping checks the pinned base of this round and retains the item's branch and 
 A return or a second writer starts from the finished work of the current round.
 A second writer on its initial pass may leave the first writer's commit unchanged.
 The reviewer must be independent of both writers unless the project permits review by its sole provider.
+An earlier run of the writer's assignment counts as a writer too, even if it ended without a result, because its files can be part of the change.
 A later reviewer gets the previous objections that pass the label and secret checks, quoted as untrusted data.
 It compares with the previous head only when the complete review still stands and every objection can be shown.
 A proved join supplies the comparison on a new base.

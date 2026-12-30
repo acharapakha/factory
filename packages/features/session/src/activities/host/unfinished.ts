@@ -117,13 +117,12 @@ export async function restoreWorkspace(workspace: string, slot: string, director
   return true;
 }
 
-export function workLocation(receipt: AssemblyReceipt, workspace: string, legacyRevision?: string) {
+/** `part`: work that every run may take (`searched`) or none (`unread`), or a revision in the old layout. */
+export function workLocation(receipt: AssemblyReceipt, workspace: string, part?: string) {
   const { projectId, assignmentId, runId } = receipt;
   const run = dirname(workspace);
   if (!isAbsolute(workspace) || basename(workspace) !== "workspace" || basename(run) !== runId) return;
-  const key = hash(JSON.stringify([projectId, runId, assignmentId, ...(legacyRevision ? [legacyRevision] : [])])).slice(
-    7,
-  );
+  const key = hash(JSON.stringify([projectId, runId, assignmentId, ...(part ? [part] : [])])).slice(7);
   return join(dirname(run), "kept", key);
 }
 
@@ -176,6 +175,36 @@ export async function parkedFolders(runs: string) {
     if (name && validateRunId(owner)) folders.set(owner, [...(folders.get(owner) ?? []), join(slot, name)]);
   }
   return folders;
+}
+
+/**
+ * Moves the newest work of the same step to this run's place, whichever provider wrote it. If not all output of its
+ * agents was searched, it stays where it is and nothing older is taken either.
+ */
+export async function inheritWork(receipt: AssemblyReceipt, workspace: string, slot: string) {
+  const runs = dirname(dirname(workspace));
+  let newest: { path: string; parkedAt: number; searched: boolean } | undefined;
+  for (const [runId, paths] of await parkedFolders(runs)) {
+    for (const part of ["searched", "unread", undefined]) {
+      const place = workLocation({ ...receipt, runId }, join(runs, runId, "workspace"), part);
+      const path = paths.find((path) => dirname(path) === place);
+      if (!path) continue;
+      const parkedAt = (await lstat(dirname(path))).mtimeMs;
+      if (!newest || parkedAt > newest.parkedAt) newest = { path, parkedAt, searched: part === "searched" };
+    }
+  }
+  if (!newest?.searched) return { unread: !!newest };
+  const name = `${receipt.runId}.${newest.path.slice(-64)}`;
+  await mkdir(slot, { recursive: true, mode: 0o700 });
+  await rename(newest.path, join(slot, name));
+  return { name };
+}
+
+/** The owner can still find it until the item ends, but no run looks for work in this place. */
+export async function setWorkAside(path: string) {
+  const place = join(dirname(dirname(path)), hash(randomUUID()).slice(7));
+  await mkdir(place, { recursive: true, mode: 0o700 });
+  await rename(path, join(place, basename(path)));
 }
 
 export async function removeEndedWork(

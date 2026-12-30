@@ -256,6 +256,17 @@ class Output {
     return held;
   }
 
+  /**
+   * Words that no answer will hold, for the host's search for protected values. They are told before anything that the
+   * model writes next, because a value can be split between them.
+   */
+  drop(last = ""): readonly Event[] {
+    const held = this.rest().map((event) => (event.type === "assistant.text" ? event.text : ""));
+    const text = [...held, this.#words, last].join("");
+    this.#words = "";
+    return text ? [{ type: "assistant.text", text, dropped: true }] : [];
+  }
+
   read(frame: Frame): readonly Event[] {
     if (frame.kind === "session") {
       if (this.#plan.conversation !== undefined && frame.id !== this.#plan.conversation)
@@ -282,12 +293,10 @@ class Output {
         this.#blank = false;
         // The program can ask again from the start. Drop the words that have not been told.
         this.#answered = false;
-        this.#held = [];
-        this.#words = "";
         this.#writing = undefined;
         this.#nextUpdate = 0;
         if (this.#empty >= EMPTY_ANSWERS) throw new OutputProblem("transient", "empty_answers");
-        return [];
+        return this.drop(frame.kind === "broken_answer" ? frame.text : "");
       case "tool":
         return this.#tool(frame);
       case "shortened":
@@ -296,8 +305,7 @@ class Output {
         this.#expectFinished();
         this.#answered = false;
         // The host isn't told of this call, so the words before it would join the answer.
-        this.#held = [];
-        return [];
+        return this.drop();
       default:
         this.#result = frame;
         this.#reading.finished();
@@ -343,10 +351,7 @@ class Output {
     this.#blank = false;
     this.#answered = false;
     this.#empty = 0;
-    if (INERT_TOOLS.includes(name)) {
-      this.#held = [];
-      return [];
-    }
+    if (INERT_TOOLS.includes(name)) return this.drop();
     const own = this.#own.get(name);
     const tool = own ?? name;
     if (state === "open") {
@@ -417,7 +422,12 @@ async function* readTurn(
         await tokens.read(frame, output.opened);
         if (frame.kind === "text" || frame.kind === "broken_answer") plan.heard?.("model", frame.text);
         if (host.ran(frame)) throw hostTool();
-        if (problem !== undefined || reading.state === "stopping") continue;
+        if (problem !== undefined) continue;
+        if (reading.state === "stopping") {
+          if (frame.kind === "text" || frame.kind === "broken_answer")
+            events.push(...output.rest(), ...output.drop(frame.text));
+          continue;
+        }
         events.push(...output.read(frame));
       }
     } catch (error) {
@@ -452,6 +462,7 @@ async function* readTurn(
     } catch (error) {
       fail(error);
     }
+  yield* output.drop();
   const usage = tokens.total(problem === undefined);
   if (usage && output.opened) yield { type: "usage", ...usage, quality: "exact" };
   if (problem !== undefined) throw problem;

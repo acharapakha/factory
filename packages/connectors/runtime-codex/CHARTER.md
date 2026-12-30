@@ -98,7 +98,8 @@ The time before a start, with the wait for the token, is one minute. A stop in t
 - A missing login and another account kind, such as an API key, are not told apart from a login that is refused: all are `login_refused`. Only reviewer discovery asks the program about its login. A session goes only to the address where the plan is served, so that a key that bills per token is refused and not used up.
 - A fixed answer shape: `output_schema_unsupported`.
 - The reset time in a turn's own limit event. The program tells that only in words without a time zone, so it is null. A separate poll can give the window's reset.
-- A line this connector doesn't know: `unknown_frame_<type>_<item type>`, or `unknown_frame` when it has no usable name.
+- A line this connector doesn't know: `unknown_frame_<type>_<item type>`, or `unknown_frame` when its type isn't on the connector's own list.
+  Only names on that list are taken over.
   `tests/codex.test.ts` checks the connector’s stream handling with a stand-in.
 - A swap of the program file by another process of the same user, in the moment between the last comparison of its digest and the start.
 - A process that leaves the process group on purpose. The script runner does, but ends by itself with the program.

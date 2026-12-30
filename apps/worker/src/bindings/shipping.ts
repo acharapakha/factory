@@ -499,11 +499,16 @@ export function shipping(
       for (const attempt of attempts) providers.add(attempt.provider);
       return { delegated, providers: [...providers], twoStages: true };
     }
-    if (itemRound(item) || (await read.returns(itemId)).length) {
-      const attempts = await read.itemAttemptUsage(itemId);
-      for (const pass of new Set(attempts.filter((a) => a.stageId === null).map((a) => a.traversalId))) {
-        const runs = await read.traversalRuns(itemId, pass);
-        if (!runs.some((r) => r.assignmentId === assignmentId)) continue;
+    const returned = itemRound(item) || (await read.returns(itemId)).length > 0;
+    const attempts = (await read.itemAttemptUsage(itemId)).filter(({ review }) => !review);
+    for (const pass of new Set(attempts.map((a) => a.traversalId))) {
+      const runs = await read.traversalRuns(itemId, pass);
+      if (!runs.some((r) => r.assignmentId === assignmentId)) continue;
+      // A run without a result can have written part of the change: the next one goes on from its files.
+      for (const run of runs)
+        if (run.assignmentId === assignmentId && attempts.some((a) => a.runId === run.runId))
+          providers.add(run.provider);
+      if (returned && attempts.some((a) => a.traversalId === pass && a.stageId === null)) {
         const prior = await stageChange(read, itemId, pass, runs, entry);
         if (prior === null) return undefined;
         if (prior?.reviewStage) delegated = true;

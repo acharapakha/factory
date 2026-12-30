@@ -8,7 +8,7 @@ import type { ContainerRuntimeResult } from "@acharapakha/factory-ports/containe
 import type { SessionHostOptions } from "./bindings.ts";
 import { attemptPath, Resources } from "./cleanup.ts";
 import { interrupted, type Replacement, RuntimeLoss } from "./execute.ts";
-import { changedWorkspacePaths, earlierObjection, type freshStarts } from "./fresh-start.ts";
+import { changedWorkspacePaths, earlierObjection, type freshStarts, resetWorkspace } from "./fresh-start.ts";
 import { mirror } from "./git.ts";
 import { liveCommands } from "./live-command.ts";
 import { author, keepPushed, localSource, stageSkills } from "./materialize.ts";
@@ -20,10 +20,12 @@ import { scan, withhold } from "./scan.ts";
 import {
   conversationBinding,
   directoryIdentity,
+  inheritWork,
   readConversation,
   reportWork,
   restoreWorkspace,
   retireWork,
+  setWorkAside,
   workLocation,
   workMember,
 } from "./unfinished.ts";
@@ -125,7 +127,11 @@ export async function prepare(
     const revision = source.repository?.baseRevision;
     const writable = resources.plan.workspace === "isolated_clone";
     const writer = content.writer && writable;
-    const slot = writer && revision && folders.workspace && workLocation(receipt, folders.workspace);
+    const place = (part?: string) =>
+      writer && revision && folders.workspace ? workLocation(receipt, folders.workspace, part) : undefined;
+    const searchedSlot = place("searched");
+    const searchedOwn = searchedSlot && (await workMember(searchedSlot)) ? searchedSlot : undefined;
+    const slot = searchedOwn ?? place();
     const conversationKey = conversationBinding(host, binding, check.providerAccountRef);
     const saved = await readConversation(host, receipt);
     let restart =
@@ -160,7 +166,12 @@ export async function prepare(
       if (slot && revision && folders.workspace && restart.directory) {
         try {
           // Record where to park the workspace if interrupted immediately after restoring it.
-          const work = { workspace: folders.workspace, revision, restoringDirectory: restart.directory };
+          const work = {
+            workspace: folders.workspace,
+            revision,
+            restoringDirectory: restart.directory,
+            ...(searchedOwn && { searched: true as const }),
+          };
           await resources.save({ ...resources.plan, work });
           resources.plan.work = work;
           if (!(await restoreWorkspace(folders.workspace, slot, restart.directory))) restart = undefined;
@@ -208,10 +219,14 @@ export async function prepare(
       quarantine: async (bytes: Uint8Array) => {
         // The proxy's login is in the container's environment, so a list of that shows nothing new.
         const reason = await scan(output, bytes);
-        if (reason === "exact_match" && (await scan({ ...output, activeValues: () => values(false) }, bytes))) {
+        const shown =
+          reason === "exact_match" ? await scan({ ...output, activeValues: () => values(false) }, bytes) : reason;
+        if (shown === "exact_match") {
           exposed.abort(new Refusal("protected_value_shown"));
+          // At once: after a crash a later run would otherwise get these files.
+          await resources.saveWork(undefined);
           host.report("protected_value_shown", "The agent had a value that no output may contain. The turn failed");
-        }
+        } else if (shown) throw new Error("The withheld output could not be searched");
         // The bytes stay here. Only the containment reason goes back to the runner.
       },
       contain: sink.contain.bind(sink),
@@ -222,18 +237,31 @@ export async function prepare(
     };
     let keptNote: string | undefined;
     let keptPath: string | undefined;
-    if (!restart && slot && revision && folders.workspace) {
-      const legacy = workLocation(receipt, folders.workspace, revision);
+    if (!restart && slot && searchedSlot && revision && folders.workspace) {
+      const legacy = place(revision);
       if (legacy) {
-        const name = await workMember(slot);
-        const old = !name && (await workMember(legacy));
-        keptPath = name ? join(slot, name) : old ? join(legacy, old) : undefined;
+        const own = await workMember(slot);
+        const old = !own && (await workMember(legacy));
+        const other = own || old ? undefined : await inheritWork(receipt, folders.workspace, searchedSlot);
+        const inherited = other?.name;
+        if (other?.unread) replacementReason = "work_unread";
+        const name = own ?? inherited;
+        keptPath = name ? join(own ? slot : searchedSlot, name) : old ? join(legacy, old) : undefined;
         if (keptPath) {
           const base = name ? name.slice(-revision.length) : revision;
-          keptNote = await fresh.recoverWork(resources, revision, keptPath, base, { box, output });
+          try {
+            keptNote = await fresh.recoverWork(resources, revision, keptPath, base, { box, output });
+          } catch (error) {
+            if (!inherited) throw error;
+            // What another run left must not keep every later run from starting.
+            await setWorkAside(keptPath);
+            keptPath = undefined;
+            requireHost(await resetWorkspace(box, revision), "unfinished_work_unusable");
+          }
         }
         // The replacement must itself survive a crash as soon as the kept copy is retired.
-        const work = { workspace: folders.workspace, revision };
+        const searched = own ? !!searchedOwn : !old;
+        const work = { workspace: folders.workspace, revision, ...(searched && { searched: true as const }) };
         await resources.save({ ...resources.plan, work });
         resources.plan.work = work;
         if (keptPath)
@@ -253,7 +281,7 @@ export async function prepare(
         ? await fresh.goOn(box, revision, earlier.diffDigest, earlier.objection)
         : undefined;
     const carriedPaths =
-      earlier && (restart || recoveryNote || continued?.result.variant === "applied")
+      writer && (restart || recoveryNote || continued?.result.variant === "applied")
         ? new Set(await changedWorkspacePaths(box, AbortSignal.timeout(30_000)))
         : undefined;
     const note =
@@ -291,6 +319,21 @@ export async function prepare(
           if (reason) await withhold(output, bytes, reason);
           return reason;
         },
+        ...(resources.plan.work && {
+          given: async (bytes) => {
+            const reason = bytes ? await scan(output, bytes) : "scan_failed";
+            const unsearched =
+              bytes && reason === "exact_match"
+                ? await output.quarantine(bytes).then(
+                    () => false,
+                    () => true,
+                  )
+                : !!reason;
+            const { work } = resources.plan;
+            if (unsearched && work) await resources.saveWork({ ...work, unread: true });
+            return !exposed.signal.aborted;
+          },
+        }),
       }),
       "tools_failed",
     );

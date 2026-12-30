@@ -128,6 +128,10 @@ export function fixtureHost(existingRoot?: string, target = execution, provider 
     turn?: SessionHandle<Values>["turn"];
     processInfo?: SessionHandle<Values>["processInfo"];
     reply?: string;
+    /** Part of the program's output was not read. */
+    unread?: boolean;
+    /** The stream stops without the event that a handle always ends with. */
+    cut?: boolean;
     /** What the runtime answers to a resume. */
     resumeFault?: string;
     interrupted?: () => void;
@@ -160,9 +164,15 @@ export function fixtureHost(existingRoot?: string, target = execution, provider 
           };
         return {
           ...(state.processInfo && { processInfo: state.processInfo }),
-          turn: (input) => {
+          unread: () => state.unread === true,
+          async *turn(input) {
             inputs.push(input);
-            return answer(input);
+            let ended = false;
+            for await (const event of answer(input)) {
+              ended = ["turn.completed", "turn.limit", "error"].includes(event.type);
+              yield event;
+            }
+            if (!ended && !state.cut) yield { type: "error", errorClass: "transient", detail: "interrupted_stop" };
           },
           close: async () => {
             steps.push("close");
@@ -412,21 +422,20 @@ export function fixtureHost(existingRoot?: string, target = execution, provider 
   };
 }
 
-export const callTool = (f: ReturnType<typeof fixtureHost>, command: string) =>
+type Served = Pick<ReturnType<typeof fixtureHost>, "specs" | "state">;
+export const callTool = (f: Served, command: string) =>
   askTools(f, "tools/call", { name: "run", arguments: { command } });
 
-export async function askTools(f: ReturnType<typeof fixtureHost>, method: string, params?: object) {
+export const askTools = (f: Served, method: string, params?: object) =>
+  postTools(f, JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }));
+
+export async function postTools(f: Served, body: string | Uint8Array<ArrayBuffer>) {
   const url = f.specs[0]?.workspaceToolsUrl;
   if (!url) expect.unreachable();
   const response = await fetch(url, {
     method: "POST",
     headers: { authorization: `Bearer ${f.state.token}`, "content-type": "application/json" },
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method,
-      params,
-    }),
+    body,
   });
   return response.text();
 }
