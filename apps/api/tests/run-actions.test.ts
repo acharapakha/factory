@@ -55,7 +55,7 @@ function factory() {
   }
   function add(
     runId: string,
-    state: "idle" | "in_turn" | "completed" | "provisioning" | "recovering" | "awaiting_input",
+    state: "idle" | "in_turn" | "completed" | "provisioning" | "recovering" | "awaiting_input" | "suspended",
     part = "wrote",
   ) {
     const fence = { runId, generation: 1, attemptId: "attempt" };
@@ -66,6 +66,7 @@ function factory() {
       state: {
         runId: fence.runId,
         tag: state,
+        ...(state === "suspended" && { provisioned: true }),
         ...((state === "recovering" || state === "in_turn") && { turn, attachActive: false }),
       },
       ...(state === "in_turn" && { reservation: { fence, logicalTurn: turn } }),
@@ -143,6 +144,16 @@ describe("local run actions", () => {
     expect(launches).toBeEmpty();
 
     recordTurn("writer", 3, 2);
+    expect((await owner.actions("writer")).canOpen).toBe(true);
+    expect(await owner.open("writer")).toMatchObject({ variant: "opened", runId: "writer" });
+  });
+
+  it("keeps a provisioned folder open when suspended before the new attempt's first turn", async () => {
+    const { add, owner } = factory();
+    const run = add("writer", "suspended");
+    const fresh = { runId: "writer", generation: 2, attemptId: "fresh" };
+    if (!validateFence(fresh)) throw new Error();
+    run.fence = fresh;
     expect((await owner.actions("writer")).canOpen).toBe(true);
     expect(await owner.open("writer")).toMatchObject({ variant: "opened", runId: "writer" });
   });

@@ -29,7 +29,9 @@ async function folderStatus(context: ProjectContext, id: RunId, itemId?: string)
     const state = run.state.tag;
     if (terminal.includes(state)) return { run, reason: "This run has already ended." };
     const heldTurn = turns.some((turn) => turn.runId === id && turn.generation === run.fence.generation);
-    if (run.active && !run.terminal && heldTurn && state !== "provisioning" && state !== "recovering") return { run };
+    const provisioned = heldTurn || (run.state.tag === "suspended" && run.state.provisioned);
+    if (run.active && !run.terminal && provisioned && state !== "provisioning" && state !== "recovering")
+      return { run };
   }
   return { run, reason: "This agent's folder is still being prepared." };
 }
