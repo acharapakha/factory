@@ -190,6 +190,18 @@ export function workspaceClone({ dataRoot }: WorkspaceCloneOptions, execute: Exe
   };
 }
 
+/** The host keeps a bare copy. Inspect only regular files in its target tree, without checking out untrusted code. */
+export async function branchDevcontainer(repository: string, branch: string, execute: Execute = run) {
+  const paths = [".devcontainer/devcontainer.json", ".devcontainer.json"] as const;
+  const { stdout } = await execute(
+    "git",
+    [...settings, "-C", repository, "ls-tree", "-z", `refs/heads/${branch}`, "--", ...paths],
+    { env, timeout: 2000, maxBuffer: 4096 },
+  );
+  const files = stdout.split("\0").filter((line) => /^100(?:644|755) blob /.test(line));
+  return paths.find((path) => files.some((line) => line.endsWith(`\t${path}`)));
+}
+
 /** Search the branch's files and commit history without putting private text in process arguments. */
 export async function showsText(repository: string, branch: string, values: readonly string[]): Promise<boolean> {
   if (!values.length || values.some((text) => !text || /[\0\r\n]/.test(text)))

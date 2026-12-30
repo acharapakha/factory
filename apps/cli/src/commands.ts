@@ -469,7 +469,9 @@ export function createCommands(
           payload.model || payload.effort
             ? ` If another project has the same profile name, this one has a profile of its own in its file now: p-${project.slice(0, 8)}.`
             : "";
-        const text = `${row.name}: The new settings count from the next ticket.${own}`;
+        const restart =
+          payload.environment !== undefined ? " Environment changes take effect after the project restarts." : "";
+        const text = `${row.name}: The new settings count from the next ticket.${own}${restart}`;
         return { status: "ok", data: { project: row, settled: true }, text };
       } catch (error) {
         return knownFailure(error) ?? unreachable(error) ?? { status: "refused", code: "request_failed" };
@@ -595,7 +597,7 @@ export function createCommands(
           };
         const { found } = project;
         const team = found && "team" in found ? found.team : undefined;
-        const summary = team ? `${now} Its tickets come from ${team.name}.` : now;
+        const summary = team ? now.replace(/^[^\n]*/, (line) => `${line} Its tickets come from ${team.name}.`) : now;
         const data = { project: { ...project, now: summary }, settled: true };
         return { status: "ok", data, text: `${project.name}: ${summary}` };
       } catch (error) {
@@ -704,6 +706,13 @@ export function createCommands(
             ? receiptOutcome(receipt, intent)
             : await resolveReceipt(client, receipt, intent, wait);
         } catch (error) {
+          if (
+            operation === "ChangeProject" &&
+            error instanceof ApiError &&
+            error.problem.code === "invalid_request" &&
+            error.problem.title !== "Invalid request"
+          )
+            return { status: "refused", code: error.problem.code, commandId, sentence: error.problem.title };
           if (operation === "SubmitIntake" && error instanceof ApiError && error.problem.code === "invalid_request") {
             const { title } = error.problem;
             if (title.startsWith('Own work type "'))

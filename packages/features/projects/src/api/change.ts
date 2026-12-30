@@ -2,11 +2,13 @@ import { isDeepStrictEqual } from "node:util";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
+import type { ProjectEnvironment } from "../environment.ts";
 import { readProjectYaml } from "../project-yaml.ts";
 import type { parseProjectFileWithLaunch } from "./index.ts";
 
 /** Everything that may change in a file without its owner's hand. What isn't named stays. */
 export interface ProjectFileChange {
+  readonly environment?: ProjectEnvironment | null;
   readonly teamIds?: readonly string[];
   readonly model?: string;
   readonly effort?: string;
@@ -51,11 +53,11 @@ export function generatedModel(project: Read["project"]) {
 }
 
 /** What a change must leave alone. Compared at the end, so that a mistake here changes no file. */
-function untouched({ project, launch }: Read) {
-  const { trackerStatus: _teams, ...switches } = launch;
+function untouched({ project, launch }: Read, environment: ProjectEnvironment | null = launch.environment ?? null) {
+  const { trackerStatus: _teams, environment: _previous, ...switches } = launch;
   const { [bindingsKey]: _bindings, ...settings } = project.settings;
   const { projectId, profileId, provider, configuration } = project;
-  return { switches, settings, projectId, profileId, provider, configuration };
+  return { switches, environment: environment ?? undefined, settings, projectId, profileId, provider, configuration };
 }
 
 /** What works in this project, or undefined if its owner chose several models or another program. */
@@ -83,7 +85,7 @@ function workingProfile({ project: { provider, bindings, profiles, explicit } }:
 export function changeFile(
   parse: Parse,
   text: string,
-  { teamIds, model, effort, workType }: ProjectFileChange,
+  { teamIds, model, effort, workType, environment }: ProjectFileChange,
   taken: readonly string[],
   defaults: ResolutionInputs,
 ) {
@@ -95,6 +97,25 @@ export function changeFile(
   const { project, launch } = before.value;
   const shared = Object.keys(project.profiles).some((id) => taken.includes(id));
   const own = ownProfile(project.projectId, taken);
+
+  if (environment === null) doc.delete("environment");
+  else if (environment) {
+    // Update retained scalars in place so their comments survive replacement.
+    const { commands, ...choice } = environment;
+    for (const key of ["run", "image", "devcontainer", "dockerfile", "instructions"] as const) {
+      if (choice[key] === undefined) doc.deleteIn(["environment", key]);
+      else doc.setIn(["environment", key], choice[key]);
+    }
+    if (!commands) doc.deleteIn(["environment", "commands"]);
+    else {
+      if (!launch.environment?.commands) doc.setIn(["environment", "commands"], doc.createNode({}));
+      for (const key of ["install", "build", "test"] as const) {
+        const path = ["environment", "commands", key];
+        if (commands[key] === undefined) doc.deleteIn(path);
+        else doc.setIn(path, commands[key]);
+      }
+    }
+  }
 
   if (teamIds && !isDeepStrictEqual(new Set(teamIds), new Set(project.allowedTeamIds))) {
     doc.set("allowedTeamIds", doc.createNode([...teamIds]));
@@ -148,7 +169,7 @@ export function changeFile(
   const next = doc.toString({ lineWidth: 0 });
   const after = parse(next, defaults);
   if (!after.ok) return after;
-  if (!isDeepStrictEqual(untouched(after.value), untouched(before.value)))
+  if (!isDeepStrictEqual(untouched(after.value), untouched(before.value, environment)))
     return err({ code: "changed_other_settings" });
   const isNew = Object.hasOwn(after.value.project.profiles, own) && !Object.hasOwn(project.profiles, own);
   return ok({
