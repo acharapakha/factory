@@ -72,12 +72,7 @@ const issue: WorkSourceIssue = {
   comments: [comment],
   relations: [],
 };
-function read(
-  changes: Partial<WorkSourceIssue> = {},
-  scope = project,
-  identifier = "EX-1",
-  workType?: WorkTypePackEntry,
-) {
+function read(changes: Partial<WorkSourceIssue> = {}, scope = project, identifier = "EX-1") {
   return readTicket(
     {
       async getIssue(ref: WorkSourceIssueRef) {
@@ -87,7 +82,6 @@ function read(
     },
     scope,
     identifier,
-    workType,
   );
 }
 
@@ -96,7 +90,7 @@ describe("ticket", () => {
   it("read one ticket and preserve its sources", async () => {
     const ticket = await read();
     if (!ticket.ok) expect.unreachable();
-    const { text, labels } = ticket.value.objective;
+    const { text, labels } = ticket.value.objective();
     expect(labels).toStrictEqual({ untrusted: true, sensitive: false, uSources: ["issue", "comment"], sSources: [] });
     expect(text).toMatch(/quoted untrusted/);
     const field = (text: string, objectId: string) => ({
@@ -173,7 +167,7 @@ describe("ticket", () => {
     if (!(first.ok && second.ok)) expect.unreachable();
     expect(first.value.revision).toBe(second.value.revision);
     expect(first.value.text.comments).toStrictEqual(["z", "a", "b"]);
-    const { text } = first.value.objective;
+    const { text } = first.value.objective();
     expect(JSON.parse(text.slice(text.indexOf("\n") + 1)).comments.map((c: { text: string }) => c.text)).toStrictEqual([
       "z",
       "a",
@@ -446,9 +440,9 @@ describe("ticket", () => {
 
   it("a ticket can request a one-stage report from a project that requires review", async () => {
     expect(chooseWorkType(project.workType, [reviewed, report], "overview")).toStrictEqual({ ok: true, value: report });
-    const result = await read({}, project, "EX-1", report);
+    const result = await read();
     if (!result.ok) expect.unreachable();
-    expect(result.value.objective.text).toMatch(/^Work on the ticket without changing anything\./);
+    expect(result.value.objective(report).text).toMatch(/^Work on the ticket without changing anything\./);
     const start = buildWorkItemStart({ ...project, workType: "overview" }, report, result.value);
     if (!start.ok) expect.unreachable(JSON.stringify(start));
     expect(Object.keys(start.value.stagePlans)).toStrictEqual(["investigate"]);

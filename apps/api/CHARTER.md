@@ -86,7 +86,8 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   An invalid digest gets `invalid_request` without a receipt.
   A change gets a stored `stale_revision` with reason `ticket_changed`.
   It starts a kind of work that changes the repository, or research.
-  It uses the project file's work type when the owner leaves the choice out and refuses a choice that drops the project's review (`review_weakened`).
+  It uses the same work type selection as automatic admission, giving an explicit choice precedence over a tracker label, a plan title and the project default.
+  It refuses a choice that drops the project's review (`review_weakened`).
   Other types are refused with `unsupported_work_type`.
   The service uses the installed work types and checks for a live release before it reads the ticket.
   It checks release revocation again under the start lock.

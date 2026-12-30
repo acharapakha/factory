@@ -132,7 +132,7 @@ describe("repair", () => {
       "issue",
     );
     if (!ticket.ok) return expect.unreachable(JSON.stringify(ticket.error));
-    const [firstLine, secondLine] = ticket.value.objective.text.split("\n");
+    const [firstLine, secondLine] = ticket.value.objective().text.split("\n");
     const fields: Record<string, unknown> = { ...JSON.parse(secondLine ?? ""), repair: "from ticket" };
     const text = `${firstLine}\n${JSON.stringify(fields)}`;
     const labels: Labels = { untrusted: true, sensitive: false, uSources: ["issue"], sSources: [] };

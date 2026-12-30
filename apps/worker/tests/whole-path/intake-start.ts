@@ -61,9 +61,10 @@ export async function ticketSource(
   };
   const ticket = await readTicket(reader, project, "EX-1");
   if (!ticket.ok) expect.unreachable(JSON.stringify(ticket));
-  if (ticket.value.objective.labels.untrusted !== true) expect.unreachable();
+  const objective = ticket.value.objective(entry);
+  if (objective.labels.untrusted !== true) expect.unreachable();
   return {
-    ticket: ticket.value,
+    ticket: { ...ticket.value, objective },
     workType: project.workType,
     build: (tryNumber: number) => buildWorkItemStart(project, entry, ticket.value, tryNumber),
   };
