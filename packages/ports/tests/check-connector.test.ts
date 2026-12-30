@@ -2,6 +2,8 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import type { OpenWorkSource } from "@acharapakha/factory-ports/work-source/conformance";
+import { checkConnector } from "../scripts/check-connector.ts";
 import { check } from "./fixtures/check-connector.ts";
 import * as faultySuite from "./fixtures/connector-faulty/conformance.ts";
 import * as faultyEntry from "./fixtures/connector-faulty/index.ts";
@@ -23,6 +25,17 @@ const entryFor = (folder: string) => ({
   connector: { id: basename(folder), title: "Tracker", open() {} },
 });
 
+async function checkWorkSourceCases(open: OpenWorkSource) {
+  let output = "";
+  const status = await checkConnector(["work-source", "connector-passing", "--locked"], {
+    load: async (file) => (basename(file) === "index.ts" ? passingEntry : { open }),
+    writeError: (message) => {
+      output += `${message}\n`;
+    },
+  });
+  return { status, output };
+}
+
 describe("check connector", () => {
   afterAll(() => rmSync(temporary, { recursive: true, force: true }));
 
@@ -33,12 +46,79 @@ describe("check connector", () => {
     expect(run.status, run.output).toBe(0);
   });
 
-  it("a fault ends with 1 and names its case", async () => {
+  // Why: a tracker author needs the failed case, its expected value and the value the tracker returned.
+  it("a fault ends with 1 and names its case and mismatch", async () => {
     const run = await check("work-source", join(FIXTURES, "connector-faulty"), (file) =>
       basename(file) === "index.ts" ? faultyEntry : faultySuite,
     );
     expect(run.status, run.output).toBe(1);
-    expect(run.output).toMatch(/listQueue gives .*connector violated the port contract/);
+    expect(run.output).toMatch(/listQueue gives .*expected .*cancelled.*got .*closed/);
+  });
+
+  // Why: formatting a large value with shared branches must finish within the ordinary test budget.
+  it("bounds the inspection of a large shared value", async () => {
+    let shared: unknown = "x".repeat(1_000);
+    for (let depth = 0; depth < 6; depth++) shared = [shared, shared, shared, shared];
+
+    const run = await checkWorkSourceCases(async (canaries) => {
+      const harness = await open(canaries);
+      const capabilities = harness.source.capabilities();
+      harness.source.capabilities = () => ({ ...capabilities, port: shared as "work-source" });
+      return harness;
+    });
+    expect(run.status).toBe(1);
+    expect(run.output).toMatch(/caps\.port: expected 'work-source', got (?=.{1,74}$)\[.*\[Array\]/m);
+  });
+
+  // Why: the checker's diagnostics must be safe to print in a terminal.
+  it("escapes control and text-direction characters in an error message", async () => {
+    const run = await checkWorkSourceCases(() => {
+      throw new Error("bad\u001b[31m\u202e\nnext\u2028line");
+    });
+    expect(run.status).toBe(1);
+    expect(run.output).toMatch(/got bad\\(?:x1[bB]|u001[bB])\[31m\\u202e\\nnext\\u2028line\n/);
+    expect(run.output.replaceAll("\n", "")).not.toMatch(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u);
+  });
+
+  // Why: a failure whose message cannot be read must still leave the remaining cases runnable.
+  it("keeps checking after an error message getter throws", async () => {
+    const unreadable = new Error();
+    Object.defineProperty(unreadable, "message", {
+      get() {
+        throw new Error("message getter threw");
+      },
+    });
+    let calls = 0;
+    const run = await checkWorkSourceCases((canaries) => {
+      calls++;
+      if (calls === 1) throw unreadable;
+      if (calls === 2) throw new Error("another case ran");
+      return open(canaries);
+    });
+    expect(run.status).toBe(1);
+    expect(run.output).toContain("got a value that can't be shown\n");
+    expect(run.output).toContain("got another case ran\n");
+    expect(calls).toBeGreaterThan(2);
+  });
+
+  // Why: a missing stand-in hook belongs in conformance.ts, so the connector author needs that location.
+  it("names the function missing from the stand-in", async () => {
+    const folder = join(FIXTURES, "connector-passing");
+    const run = await check("work-source", folder, (file) =>
+      basename(file) === "index.ts"
+        ? passingEntry
+        : {
+            open: async (canaries: Parameters<typeof open>[0]) => {
+              const harness = await open(canaries);
+              Object.defineProperty(harness, "setTeamLiveState", { value: undefined });
+              return harness;
+            },
+          },
+    );
+    expect(run.status).toBe(1);
+    expect(run.output).toContain(
+      "liveFacts is uncached and fails closed to unknown on faults, truncation or scope denial — the stand-in in conformance.ts lacks the function setTeamLiveState.",
+    );
   });
 
   it("a work-source without a plain connector export is refused before the suite", async () => {
@@ -115,6 +195,32 @@ describe("check connector", () => {
     });
     expect(run.status, run.output).toBe(0);
     expect(run.output).toBe("Not checked: models, signed out, quota.\n");
+  });
+
+  // Why: a provider author needs to see which exit failed and what its stand-in returned.
+  it("reports the expected and returned values for a provider step", async () => {
+    const folder = join(FIXTURES, "connector-passing");
+    const connector = providerEntry(folder);
+    let failed = false;
+    const run = await check("worker-runtime", folder, (file) =>
+      basename(file) === "index.ts"
+        ? { connector }
+        : {
+            open: async () => openStandIn("lines"),
+            provider: () => ({
+              connector: { ...connector, ask: async () => (failed ? "unexpected answer" : "answer") },
+              env: { PATH: "/bin" },
+              signOut() {},
+              failQuestion() {
+                failed = true;
+              },
+            }),
+          },
+    );
+    expect(run.status).toBe(1);
+    expect(run.output).toContain(
+      "a short question requires a successful exit — failed exit: expected undefined, got 'unexpected answer'",
+    );
   });
 
   // Why: a real program must stay outside the lock even when a provider case calls into the stand-in.

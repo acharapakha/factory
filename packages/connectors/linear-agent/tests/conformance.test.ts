@@ -9,17 +9,17 @@ const GAPS: readonly { readonly name: string; readonly missing: string; readonly
   {
     name: "liveFacts is uncached",
     missing: "the webhooks and integrations of a team",
-    stopsAt: /^initial integrations: expected \[\], received "unknown"$/,
+    stopsAt: /^initial\.integrations: expected \[\], got 'unknown'$/,
   },
   {
     name: "getIssue emits per-revision authorship evidence",
     missing: "a separate edit timestamp for comments",
-    stopsAt: /^comment edit time: expected null, received 1700000401500$/,
+    stopsAt: /^comment edit time: expected null, got 1700000401500$/,
   },
   {
     name: "pollChanges drains multi-page windows",
     missing: "a separate edit timestamp for comments",
-    stopsAt: /^comment edit time: expected null, received 1700002002400$/,
+    stopsAt: /^comment edit time: expected null, got 1700002002400$/,
   },
 ];
 

@@ -1,6 +1,7 @@
-import assert from "node:assert/strict";
 import { isAbsolute } from "node:path";
+import { types } from "node:util";
 import { type ProviderConnector, RuntimeFault } from "../worker-runtime/index.ts";
+import { compare, mismatch } from "./failure.ts";
 
 /** A provider under test, with a stand-in for its program. */
 export interface ConformanceProvider {
@@ -19,10 +20,15 @@ export const providerCases = (open: () => ConformanceProvider) => [
     name: "the program is found by its absolute path, and only where it is installed",
     run() {
       const { connector, env } = open();
-      assert.match(connector.id, /^[a-z][a-z0-9_-]{0,63}$/);
-      assert(connector.title && connector.install && connector.signIn);
-      assert(isAbsolute(connector.find(env) ?? ""));
-      assert.equal(connector.find({ PATH: "/nonexistent" }), undefined);
+      const idPattern = /^[a-z][a-z0-9_-]{0,63}$/;
+      if (typeof connector.id !== "string") mismatch("connector ID", idPattern, connector.id, "matching ");
+      compare(idPattern, "test", connector.id, "connector ID");
+      const { title, install, signIn } = connector;
+      if (!(title && install && signIn))
+        mismatch("connector metadata", "a title, install and sign-in instructions", { title, install, signIn });
+      const path = connector.find(env);
+      if (!isAbsolute(path ?? "")) mismatch("installed program", "an absolute path", path);
+      compare(connector.find({ PATH: "/nonexistent" }), "same", undefined, "program absent from PATH");
     },
   },
   {
@@ -32,9 +38,12 @@ export const providerCases = (open: () => ConformanceProvider) => [
     async run() {
       const { connector, env } = open();
       const models = await connector.models(connector.find(env) ?? "", new AbortController().signal);
-      assert(models.length > 0);
-      assert.equal(new Set(models.map(({ model }) => model)).size, models.length);
-      for (const { model, effort, description } of models) assert(model && effort && description);
+      compare(models.length, ">", 0, "number of models");
+      compare(new Set(models.map(({ model }) => model)).size, "same", models.length, "number of distinct models");
+      for (const { model, effort, description } of models) {
+        if (!(model && effort && description))
+          mismatch("model metadata", "a name, effort and description", { model, effort, description });
+      }
     },
   },
   {
@@ -44,10 +53,27 @@ export const providerCases = (open: () => ConformanceProvider) => [
     async run() {
       const { connector, env, signOut } = open();
       signOut();
-      await assert.rejects(
-        connector.models(connector.find(env) ?? "", new AbortController().signal),
-        (error) => error instanceof RuntimeFault && error.errorClass === "auth",
-      );
+      const signedOut: unknown = connector.models(connector.find(env) ?? "", new AbortController().signal);
+      const expected = "a rejection with an auth RuntimeFault";
+      if (
+        !types.isPromise(signedOut) &&
+        (!signedOut ||
+          typeof signedOut !== "object" ||
+          !("then" in signedOut) ||
+          typeof signedOut.then !== "function" ||
+          !("catch" in signedOut) ||
+          typeof signedOut.catch !== "function")
+      )
+        mismatch("models after sign-out", expected, signedOut);
+      let models: unknown;
+      try {
+        models = await signedOut;
+      } catch (error) {
+        if (!(error instanceof RuntimeFault && error.errorClass === "auth"))
+          mismatch("models after sign-out", expected, error);
+        return;
+      }
+      mismatch("models after sign-out", expected, models);
     },
   },
   {
@@ -57,12 +83,14 @@ export const providerCases = (open: () => ConformanceProvider) => [
       const { connector, env, failQuestion } = open();
       const ask = connector.ask?.bind(connector);
       if (!ask && !failQuestion) return;
-      assert(ask && failQuestion);
+      if (!ask) mismatch("connector.ask", "a function", ask);
+      if (!failQuestion)
+        mismatch("the stand-in in conformance.ts lacks the function failQuestion", "a function", failQuestion);
       const path = connector.find(env) ?? "";
       const question = { rules: "Answer briefly.", text: "Question for the model" };
-      assert.equal(await ask(path, question, 10_000, new AbortController().signal), "answer");
+      compare(await ask(path, question, 10_000, new AbortController().signal), "same", "answer", "successful exit");
       failQuestion();
-      assert.equal(await ask(path, question, 10_000, new AbortController().signal), undefined);
+      compare(await ask(path, question, 10_000, new AbortController().signal), "same", undefined, "failed exit");
     },
   },
   {
@@ -73,9 +101,10 @@ export const providerCases = (open: () => ConformanceProvider) => [
       const { connector, env, signOut } = open();
       const read = () => connector.quota(connector.find(env) ?? "", new AbortController().signal);
       const reading = await read();
-      assert(reading.variant === "observed" && reading.windows.length > 0);
+      if (!(reading.variant === "observed" && reading.windows.length > 0))
+        mismatch("quota before sign-out", "an observed quota with windows", reading);
       signOut();
-      assert.equal((await read()).variant, "unavailable");
+      compare((await read()).variant, "same", "unavailable", "quota after sign-out");
     },
   },
 ];

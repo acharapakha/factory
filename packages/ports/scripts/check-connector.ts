@@ -5,6 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { caseFailure } from "../src/conformance/failure.ts";
 import { type ConformanceProvider, providerCases } from "../src/conformance/provider.ts";
 import { type OpenWorkSource, workSourceCases } from "../src/conformance/work-source.ts";
 import { type OpenRuntime, workerRuntimeCases } from "../src/conformance/worker-runtime.ts";
@@ -78,7 +79,7 @@ export async function checkConnector(
       try {
         await runCase();
       } catch (error) {
-        status = fail(`${name} ${error instanceof Error ? error.message : "failed"}`);
+        status = fail(caseFailure(name, error));
       }
     }
     if (skipped.length) writeError(`Not checked: ${skipped.join(", ")}.`);
@@ -89,5 +90,23 @@ export async function checkConnector(
 }
 
 if (import.meta.main) {
-  process.exitCode = await checkConnector(process.argv.slice(2));
+  const args = process.argv.slice(2);
+  if (args[2] === "--locked") {
+    // The stand-in receives secret canaries. Only the checker's diagnostics reach the caller.
+    const report = process.stderr.write.bind(process.stderr);
+    const discard: typeof process.stdout.write = (
+      _chunk: string | Uint8Array,
+      encoding?: BufferEncoding | ((error?: Error | null) => void),
+      callback?: (error?: Error | null) => void,
+    ) => {
+      const done = typeof encoding === "function" ? encoding : callback;
+      if (done) queueMicrotask(done);
+      return true;
+    };
+    process.stdout.write = discard;
+    process.stderr.write = discard;
+    process.exitCode = await checkConnector(args, { writeError: (message) => report(`${message}\n`) });
+  } else {
+    process.exitCode = await checkConnector(args);
+  }
 }

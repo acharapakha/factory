@@ -1,6 +1,5 @@
 // These cases also run in the locked Node connector checker.
 
-import { isDeepStrictEqual } from "node:util";
 import {
   REASON_CODE,
   RUNTIME_ERROR_CLASSES,
@@ -12,7 +11,7 @@ import {
   type TurnInput,
   type WorkerRuntime,
 } from "../worker-runtime/index.ts";
-import { fail } from "./failure.ts";
+import { compare, mismatch } from "./failure.ts";
 
 /**
  * What the synthetic pipes of the next launch deliver. The connector renders each into its own
@@ -172,26 +171,25 @@ export function orderProblem<V extends RuntimeValues>(events: readonly RuntimeEv
 /** Asserts the turn kept the grammar, and returns its events. A fault is allowed only when `allowFault`. */
 function wellFormed<V extends RuntimeValues>(outcome: Outcome<V>, allowFault: boolean): RuntimeEvent<V>[] {
   if (outcome.fault !== undefined) {
-    if (!allowFault) fail(`the turn threw ${outcome.fault.reason} after the handle was returned`);
-    if (!isDeepStrictEqual(outcome.events, [])) fail("a refusal before streaming yields no event");
+    if (!allowFault) mismatch("turn after the handle was returned", "streamed events", outcome.fault.reason);
+    compare(outcome.events, "deep equal", [], "a refusal before streaming yields no event");
     return [];
   }
-  if (!Object.is(orderProblem(outcome.events), undefined)) fail();
+  compare(orderProblem(outcome.events), "same", undefined, "orderProblem(outcome.events)");
   return outcome.events;
 }
 
 /** Asserts the turn failed: a terminal error, and never a completion. */
 function assertFailed<V extends RuntimeValues>(outcome: Outcome<V>): RuntimeEvent<V> | undefined {
   const events = wellFormed(outcome, false);
-  if (
-    !Object.is(
-      events.some((event) => event.type === "turn.completed"),
-      false,
-    )
-  )
-    fail("a failing stream must not complete");
+  compare(
+    events.some((event) => event.type === "turn.completed"),
+    "same",
+    false,
+    "a failing stream must not complete",
+  );
   const last = events[events.length - 1];
-  if (last?.type !== "error") fail();
+  compare(last?.type, "===", "error", "last?.type");
   return last;
 }
 
@@ -199,13 +197,12 @@ function assertFailed<V extends RuntimeValues>(outcome: Outcome<V>): RuntimeEven
 function assertRefused<V extends RuntimeValues>(outcome: Outcome<V>): void {
   const events = wellFormed(outcome, true);
   if (outcome.fault === undefined)
-    if (
-      !isDeepStrictEqual(
-        events.map((event) => event.type),
-        ["error"],
-      )
-    )
-      fail("the turn must be refused");
+    compare(
+      events.map((event) => event.type),
+      "deep equal",
+      ["error"],
+      "the turn must be refused",
+    );
 }
 
 /** The events with each native session ID blanked: every new session has its own. */
@@ -260,21 +257,12 @@ export function workerRuntimeCases<V extends RuntimeValues>(
         const handle = await runtime.start(spec);
         const events = wellFormed(await settle(handle.turn(input)), false);
         const last = answersLast ? ["assistant.text"] : [];
-        if (
-          !isDeepStrictEqual(
-            events.filter((event) => event.type !== "working").map((event) => event.type),
-            [
-              "session.started",
-              "assistant.text",
-              "tool.requested",
-              "tool.completed",
-              ...last,
-              "usage",
-              "turn.completed",
-            ],
-          )
-        )
-          fail();
+        compare(
+          events.filter((event) => event.type !== "working").map((event) => event.type),
+          "deep equal",
+          ["session.started", "assistant.text", "tool.requested", "tool.completed", ...last, "usage", "turn.completed"],
+          'events.filter((event) => event.type !== "working").map((event) => event.type)',
+        );
         await handle.close();
       },
     ),
@@ -286,7 +274,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(
         const whole = wellFormed(await settle((await runtime.start(spec)).turn(input)), false);
         play("completed_split");
         const split = wellFormed(await settle((await runtime.start(spec)).turn(input)), false);
-        if (!isDeepStrictEqual(withoutSessionIds(split), withoutSessionIds(whole))) fail();
+        compare(withoutSessionIds(split), "deep equal", withoutSessionIds(whole), "withoutSessionIds(split)");
       },
     ),
     define(
@@ -295,14 +283,13 @@ export function workerRuntimeCases<V extends RuntimeValues>(
       async ({ runtime, spec, input, play }) => {
         play("limit");
         const events = wellFormed(await settle((await runtime.start(spec)).turn(input)), false);
-        if (events[events.length - 1]?.type !== "turn.limit") fail();
-        if (
-          !Object.is(
-            events.some((event) => event.type === "turn.completed"),
-            false,
-          )
-        )
-          fail();
+        compare(events[events.length - 1]?.type, "===", "turn.limit", "events[events.length - 1]?.type");
+        compare(
+          events.some((event) => event.type === "turn.completed"),
+          "same",
+          false,
+          'events.some((event) => event.type === "turn.completed")',
+        );
       },
     ),
     define(
@@ -325,7 +312,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(
             !("resume" in capabilities) ||
             capabilities.resume !== false
           )
-            fail("resume must be unsupported");
+            mismatch("resume capability", { resume: false }, capabilities);
           const problem = await within(runtime.resume(ref, spec), "resume refusal").catch((error: unknown) => error);
           if (
             !(
@@ -334,8 +321,8 @@ export function workerRuntimeCases<V extends RuntimeValues>(
               problem.reason === "resume_unsupported"
             )
           )
-            fail("expected resume_unsupported");
-          if (!Object.is(launches(), 0)) fail();
+            mismatch("resume refusal", { errorClass: "fatal", reason: "resume_unsupported" }, problem);
+          compare(launches(), "same", 0, "launches()");
           return;
         }
         play("wrong_session");
@@ -357,10 +344,21 @@ export function workerRuntimeCases<V extends RuntimeValues>(
         play("deceptive_text");
         const events = wellFormed(await settle((await runtime.start(spec)).turn(input)), false);
         const texts = events.flatMap((event) => (event.type === "assistant.text" ? [event.text] : []));
-        if (!texts.includes(DECEPTIVE_TEXT)) fail("the text must arrive unchanged");
-        if (!events.some((event) => event.type === "tool.completed")) fail("the turn must go on after the text");
-        if (events.filter((event) => isTerminal(event.type)).length !== 1) fail();
-        if (events[events.length - 1]?.type !== "turn.completed") fail();
+        compare(texts, "includes", DECEPTIVE_TEXT, "the text must arrive unchanged");
+        if (!events.some((event) => event.type === "tool.completed"))
+          mismatch(
+            "after deceptive text",
+            "tool.completed",
+            events.map(({ type }) => type),
+            "containing ",
+          );
+        compare(
+          events.filter((event) => isTerminal(event.type)).length,
+          "===",
+          1,
+          "events.filter((event) => isTerminal(event.type)).length",
+        );
+        compare(events[events.length - 1]?.type, "===", "turn.completed", "events[events.length - 1]?.type");
       },
     ),
     define(
@@ -369,7 +367,12 @@ export function workerRuntimeCases<V extends RuntimeValues>(
       async ({ runtime, spec, input, play }) => {
         play("unknown_frame");
         const last = assertFailed(await settle((await runtime.start(spec)).turn(input)));
-        if ((last?.type === "error" ? last.errorClass : undefined) !== "adapter_incompatible") fail();
+        compare(
+          last?.type === "error" ? last.errorClass : undefined,
+          "===",
+          "adapter_incompatible",
+          'last?.type === "error" ? last.errorClass : undefined',
+        );
       },
     ),
     define(
@@ -386,7 +389,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(
       async ({ runtime, spec, ref, launches, resumes }) => {
         await (await runtime.start(spec)).close();
         if (resumes !== false) await (await runtime.resume(ref, spec)).close();
-        if (!Object.is(launches(), 0)) fail();
+        compare(launches(), "same", 0, "launches()");
       },
     ),
     define(
@@ -397,9 +400,13 @@ export function workerRuntimeCases<V extends RuntimeValues>(
         const events = wellFormed(await settle((await runtime.start(spec)).turn(input)), false);
         const denied = distinguishesDenied === false ? "error" : "denied";
         const statuses = events.flatMap((event) => (event.type === "tool.completed" ? [event.status] : []));
-        if (!isDeepStrictEqual(statuses, ["ok", denied, "error"]))
-          fail(`expected ok for the successful call, ${denied} for the denied call, and error for the failed call`);
-        if (events[events.length - 1]?.type !== "turn.completed") fail();
+        compare(
+          statuses,
+          "deep equal",
+          ["ok", denied, "error"],
+          `expected ok for the successful call, ${denied} for the denied call, and error for the failed call`,
+        );
+        compare(events[events.length - 1]?.type, "===", "turn.completed", "events[events.length - 1]?.type");
       },
     ),
     define(
@@ -408,7 +415,12 @@ export function workerRuntimeCases<V extends RuntimeValues>(
       async ({ runtime, spec, input, play }) => {
         play("bad_utf8");
         const last = assertFailed(await settle((await runtime.start(spec)).turn(input)));
-        if ((last?.type === "error" ? last.errorClass : undefined) !== "adapter_incompatible") fail();
+        compare(
+          last?.type === "error" ? last.errorClass : undefined,
+          "===",
+          "adapter_incompatible",
+          'last?.type === "error" ? last.errorClass : undefined',
+        );
       },
     ),
     define(
@@ -428,7 +440,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(
         wellFormed(await settle(handle.turn(input)), false);
         play("completed");
         assertRefused(await settle(handle.turn(input)));
-        if (!Object.is(launches(), 1)) fail();
+        compare(launches(), "same", 1, "launches()");
       },
     ),
     define(
@@ -439,7 +451,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(
         const handle = await runtime.start(spec);
         await handle.close();
         assertRefused(await settle(handle.turn(input)));
-        if (!Object.is(launches(), 0)) fail();
+        compare(launches(), "same", 0, "launches()");
       },
     ),
     define(
@@ -452,8 +464,13 @@ export function workerRuntimeCases<V extends RuntimeValues>(
           for await (const event of handle.turn(input)) return event.type;
           return undefined;
         };
-        if (!Object.is(await within(readOne(), "breaking out of the turn"), "session.started")) fail();
-        if (!Object.is(running(), 0)) fail();
+        compare(
+          await within(readOne(), "breaking out of the turn"),
+          "same",
+          "session.started",
+          'await within(readOne(), "breaking out of the turn")',
+        );
+        compare(running(), "same", 0, "running()");
         await within(handle.close(), "close");
       },
     ),
@@ -465,7 +482,8 @@ export function workerRuntimeCases<V extends RuntimeValues>(
         const handle = await runtime.start(spec);
         const iterator = handle.turn(input)[Symbol.asyncIterator]();
         const first = await within(iterator.next(), "the first event");
-        if (!(!first.done && first.value.type === "session.started")) fail("the turn must be streaming");
+        if (!(!first.done && first.value.type === "session.started"))
+          mismatch("first streamed event", "session.started", first);
         const rest = settle({ [Symbol.asyncIterator]: () => iterator });
         await within(handle.interrupt("fence"), "interrupt");
         const outcome = await within(rest, "the interrupted turn");
@@ -488,7 +506,8 @@ export function workerRuntimeCases<V extends RuntimeValues>(
         await within(handle.interrupt("cancel"), "interrupt during launch");
         const outcome = await within(turn, "the cancelled turn");
         const events = wellFormed(outcome, true);
-        if (outcome.fault === undefined) if (events[events.length - 1]?.type !== "error") fail();
+        if (outcome.fault === undefined)
+          compare(events[events.length - 1]?.type, "===", "error", "events[events.length - 1]?.type");
         await within(handle.close(), "close");
       },
     ),
@@ -496,11 +515,12 @@ export function workerRuntimeCases<V extends RuntimeValues>(
       "a runtime names its provider, reports a safe health check and declares capabilities",
       "scheduling reads these before it trusts a runtime with a turn",
       async ({ runtime }) => {
-        if (!/^[a-z][a-z0-9-]*$/.test(runtime.provider)) fail();
+        compare(/^[a-z][a-z0-9-]*$/, "test", runtime.provider, "runtime.provider");
         const health = await runtime.health();
-        if (!(health.status === "ready" || health.status === "unavailable")) fail();
-        if (!/^[a-z][a-z0-9._-]*$/.test(health.checkId)) fail();
-        if (Object.is(runtime.capabilities(), undefined)) fail();
+        if (!(health.status === "ready" || health.status === "unavailable"))
+          mismatch("health.status", "ready or unavailable", health.status);
+        compare(/^[a-z][a-z0-9._-]*$/, "test", health.checkId, "health.checkId");
+        compare(runtime.capabilities(), "not same", undefined, "runtime.capabilities()");
       },
     ),
   ];
