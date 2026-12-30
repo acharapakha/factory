@@ -20,6 +20,7 @@ import {
   isReadOnlyTicketWork,
   type ReadyTicket,
   readTicket,
+  selectTicketWorkType,
 } from "@acharapakha/factory-features/intake/api";
 import { checkActiveBindings } from "@acharapakha/factory-features/projects/api";
 import { checkedProfile, profileCheck } from "@acharapakha/factory-features/session/api";
@@ -152,7 +153,8 @@ function prepare(
   ownWorkTypes: IntakeSource["ownWorkTypes"],
   profiles: IntakeSource["profiles"],
 ) {
-  const { connectorInstanceId, id, identifier, objective, title, teamId, stateId } = ticket;
+  const { connectorInstanceId, id, identifier, title, teamId, stateId } = ticket;
+  const objective = ticket.objective(chosen);
   const workType = chosen.definition.typeId;
   return {
     source: {
@@ -347,7 +349,7 @@ export async function admitAuto(
   const [first, ...others] = await roleAccounts(context, project, role, storage.readCapacityPools);
   if (!first) return refused("provider_unavailable");
   const trackerVersion = await storage.readTrackerVersion(context);
-  const ticket = await readTicket(reader, project, selected.identifier, chosen, selected);
+  const ticket = await readTicket(reader, project, selected.identifier, selected);
   if (!ticket.ok) return refused(ticket.error);
   const prepared = prepare(context, project, chosen, ticket.value, release, passed, ownWorkTypes, profiles);
   const submit = ({ account, profiles }: RoleAccount) =>
@@ -387,7 +389,7 @@ export function intakeBindings({
         // The project may no longer allow this team by the time the tracker answers.
         if ((await source(context))?.reader !== setup.reader) return refuse("project_changed");
         const { text, objective, revision } = ticket.value;
-        return { ...target, answer: { variant: "ticket", ...text, labels: objective.labels, revision } };
+        return { ...target, answer: { variant: "ticket", ...text, labels: objective().labels, revision } };
       },
     ],
     [
@@ -424,9 +426,9 @@ export function intakeBindings({
         const { reader, project, setupDigest, profiles, ownWorkTypes, refusedWorkTypes } = setup;
         const why = refusedWorkTypes?.get(workType ?? project.workType) ?? refusedWorkTypes?.get(project.workType);
         if (why) throw new OperationProblem("invalid_request", why);
-        const chosen = chooseWorkType(project.workType, setup.workTypes, workType);
-        if (!chosen.ok) {
-          if (chosen.error === "review_weakened") {
+        const initial = chooseWorkType(project.workType, setup.workTypes, workType);
+        if (!initial.ok) {
+          if (initial.error === "review_weakened") {
             const open = (await readTogether(context, (read) => read.openIntakes())).filter(
               (item) =>
                 item.record.sourceObject.connectorInstanceId === project.connectorInstanceId &&
@@ -445,20 +447,41 @@ export function intakeBindings({
               }
             }
           }
-          return decline(chosen.error);
+          return decline(initial.error);
         }
-        if (isReadOnlyTicketWork(chosen.value) && !researchAvailable) return decline("result_unavailable");
+        if (isReadOnlyTicketWork(initial.value) && !researchAvailable) return decline("result_unavailable");
         const release = await activeRelease(context);
         if (!release) return decline(WORK_TYPE_RELEASE_MISMATCH);
         const trackerVersion = await readTrackerVersion(context);
-        const ticket = await readTicket(reader, project, ticketRef, chosen.value);
+        const ticket = await readTicket(reader, project, ticketRef);
         if (!ticket.ok) {
           if (NO_ANSWER.includes(ticket.error)) throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
           return decline(ticket.error);
         }
         if (expectedRevision !== undefined && expectedRevision !== ticket.value.revision)
           return decline("ticket_changed", "stale_revision");
-        const prepared = prepare(context, project, chosen.value, ticket.value, release, passed, ownWorkTypes, profiles);
+        const choice = selectTicketWorkType(
+          { title: ticket.value.text.title, labels: ticket.value.labels },
+          initial.value,
+          setup.workTypes,
+          workType,
+          refusedWorkTypes,
+        );
+        if (!choice.ok) {
+          if (typeof choice.error === "string") return decline(choice.error);
+          throw new OperationProblem("invalid_request", choice.error.sentence);
+        }
+        const { workType: selected, labeled } = choice.value;
+        let chosen = labeled ?? initial.value;
+        if (selected !== chosen.definition.typeId) {
+          const why = refusedWorkTypes?.get(selected);
+          if (why) throw new OperationProblem("invalid_request", why);
+          const inferred = chooseWorkType(project.workType, setup.workTypes, selected);
+          if (!inferred.ok) return decline(inferred.error);
+          chosen = inferred.value;
+        }
+        if (isReadOnlyTicketWork(chosen) && !researchAvailable) return decline("result_unavailable");
+        const prepared = prepare(context, project, chosen, ticket.value, release, passed, ownWorkTypes, profiles);
         // The tracker can take a minute to answer. A login that ended meanwhile starts nothing.
         await checkLogin?.();
         return store(

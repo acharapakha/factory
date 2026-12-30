@@ -27,11 +27,18 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
 
 ## Interface
 
-- `readTicket(reader, scope, identifier, workType?)` asks for the owner's ticket in an allowed team and accepts triage, backlog, unstarted and started issues. The preview carries the raw text under the same untrusted labels as the quoted objective. Its revision covers the connector, ticket ID and key, raw title, description and comment IDs and bodies in the order the agent receives them. It is independent of tracker revisions and planning fields.
+- `readTicket(reader, scope, identifier, selected?)` asks for the owner's ticket in an allowed team and accepts triage, backlog, unstarted and started issues.
+  The preview carries the raw text under the same untrusted labels as the quoted objective.
+  The returned ticket supplies tracker label names when available and formats its objective for the chosen kind of work.
+  Its revision covers the connector, ticket ID and key, raw title, description and comment IDs and bodies in the order the agent receives them.
+  It is independent of tracker revisions and planning fields.
 - `readQueue(reader)` orders the open tickets through `domain-work` by priority (none last), age and key. It keeps source IDs separate from the display list. `withQueueWork` matches current work by source ID where available and by key otherwise, including dependencies the tracker reported closed.
 - `chooseLabeledWorkType(labels, projectKind, workTypes, refused?)` checks the label choice and whether the chosen kind can run.
   A label for a refused own work type carries its startup diagnostic.
   The automatic selector and queue use the same check.
+- `selectTicketWorkType(ticket, projectKind, workTypes, requested?, refused?)` serves both manual and automatic starts.
+  An explicit request takes precedence over a matching label.
+  Without either, a title starting with `Plan:` chooses research and other titles use the project's kind.
 - `selectReadyTicket(query)` requires a kind that `kindOfWork` of `domain-work` calls a change and a fresh complete queue from the project's connector.
   Missing ticket revisions, missing or invalid source IDs, conflicting identities and tracker failures end the choice.
   One read checks each eligible candidate and its blockers together without comments.
@@ -41,9 +48,8 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
   A ready answer carries the ticket identity, revision, blocker IDs, kind of work and try-one plan.
   An exact label match chooses a runnable read-only kind or a change that keeps every stage of the project's kind.
   Conflicting or disallowed labels report a refusal for that ticket and selection continues.
-  Without a match, a title starting with `Plan:` chooses research and other titles use the project's kind.
   The try-one plan is that of the project's kind and automatic admission builds the chosen kind's plan.
-  Pass the chosen work type entry and the selected ticket as the fourth and fifth arguments to `readTicket` for an automatic start.
+  Pass the selected ticket as the fourth argument to `readTicket` for an automatic start.
   The full read must still match the selected identity, revision, unstarted state and incoming blockers.
 - `chooseWorkType(projectWorkType, workTypes, requested?)` applies the rule set by the owner in the project file.
   A ticket can select a change, a report or the built-in `research` kind.

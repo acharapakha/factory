@@ -356,6 +356,8 @@ export interface WorkSourceIssue {
   readonly description: string;
   readonly state: WorkflowStateInfo;
   readonly labelIds: readonly string[];
+  /** The names of all its labels, as untrusted text, when the tracker supplies them. */
+  readonly labels?: readonly string[];
   readonly priority: number;
   readonly archived: boolean;
   readonly createdAtMs: number;

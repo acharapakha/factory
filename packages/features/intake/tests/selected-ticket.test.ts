@@ -20,9 +20,7 @@ describe("selected ticket", () => {
     };
     const reader = { getIssue: async () => expect.unreachable("unexpected tracker read") };
     for (const patch of [{ projectId }, { connectorInstanceId: "other" }, { identifier: "EX-3" }])
-      expect(
-        await readTicket(reader, project, ticket.identifier, project.workType, { ...ticket, ...patch }),
-      ).toStrictEqual({
+      expect(await readTicket(reader, project, ticket.identifier, { ...ticket, ...patch })).toStrictEqual({
         ok: false,
         error: "ticket_changed",
       });
@@ -102,7 +100,6 @@ describe("selected ticket", () => {
         { getIssue: async () => ({ ok: true, value: { ...issue, ...patch } }) },
         project,
         ticket.identifier,
-        project.workType,
         ticket,
       );
     if (!(await read({})).ok) expect.unreachable();
