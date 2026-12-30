@@ -39,6 +39,8 @@ export interface ProxyOptions {
   readonly log: (entry: Entry) => void;
   /** Own addresses where no run can arrive. A connection to one is closed at once and takes no place. */
   readonly closedAddresses?: readonly string[];
+  /** On the host, even a public address can lead back to this computer. */
+  readonly ownAddresses?: () => readonly string[];
   readonly resolve?: (host: string) => Promise<readonly string[]>;
   readonly dial?: (address: string, port: 80 | 443) => Wire;
   /** How long a connection may take until it is open. */
@@ -332,14 +334,18 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
     client.on("error", () => void end("broken"));
     client.on("close", () => void end(phase === "open" ? "done" : "broken"));
 
-    let addresses: readonly string[] = [];
+    let addresses: readonly string[];
+    let own: readonly string[] | undefined;
     try {
       addresses = await resolve(host);
-    } catch {}
+      own = options.ownAddresses?.();
+    } catch {
+      return refuseHere("name_not_found");
+    }
     const [address] = addresses;
     if (address === undefined) return refuseHere("name_not_found");
     // One private address among public ones is no reason to try the others.
-    const refused = addresses.find((ip) => !isPublic(ip));
+    const refused = addresses.find((ip) => !isPublic(ip) || own?.includes(ip));
     if (refused !== undefined) return refuseHere("private_address", refused);
     if (phase !== "checking") return;
     const dialChecked = (forward: (target: Wire) => void) => {

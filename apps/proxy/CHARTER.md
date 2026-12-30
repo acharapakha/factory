@@ -1,28 +1,30 @@
 ---
 kind: app
 name: proxy
-purpose: Give each run's container access only to the hosts its settings allow.
+purpose: Forward each run's requests only to the hosts its settings allow.
 imports: []
 external: []
 ---
 
 # proxy (app)
 
-Purpose: Give each run's container access only to the hosts its settings allow.
+Purpose: Forward each run's requests only to the hosts its settings allow.
 
 ## Boundary
 
 One forward proxy serves all runs.
 It accepts `CONNECT <host>:443` and passes the TLS connection on unopened, so a client sees the real certificate and needs no certificate setting.
 Only runs with `"hosts": "any"` may also send plain HTTP requests to absolute URLs of the form `http://<host>[:80]/path`.
-The caller supplies each run's hosts, token and network in the settings.
+The caller supplies each run's hosts, token digest and proxy address in the settings.
 
 Before opening an outside connection, the proxy checks the following conditions in order.
 
-1. It has the token of a run and arrived on that run's network.
+1. The request has the run's token and arrived at its proxy address from the same network.
+   On the host all runs share the loopback address, so only the token distinguishes them.
 2. The target is a valid DNS name on port 443 for CONNECT or port 80 for plain HTTP.
    The name must match a list entry exactly unless the run specifies `"hosts": "any"`.
 3. Every IPv4 address returned for the host is public.
+   When running directly on the host, the proxy also checks the computer's interfaces on each request and refuses any address of its own as `private_address`.
    The proxy connects directly to a checked address without a second lookup.
 4. For CONNECT, the server name in the TLS greeting is the requested host.
    A greeting without a name, with two names or with an encrypted part is refused.
@@ -38,11 +40,16 @@ List only hosts that you would trust with the run's files.
 Use `"hosts": "any"` only if the run may send those files to any public host.
 
 The proxy refuses other ports, addresses in place of names, name patterns and hosts with only an IPv6 address.
-Each run's proxy address admits up to 256 connections across both protocols and refuses more with `too_many`.
+Each proxy address admits up to 256 connections across both protocols and refuses more with `too_many`.
 
 ## Interface
 
-`pnpm start` listens on port 8080 of every address and reads `FACTORY_PROXY_SETTINGS`, the absolute path of a settings folder or a single JSON file:
+`pnpm start` listens on port 8080 of every address by default.
+To run directly on the host, set `FACTORY_PROXY_PORT` to a decimal integer from 1 through 65535.
+The proxy then listens only on `127.0.0.1` at that port and each run uses `127.0.0.1` as its `proxyAddress`.
+An invalid port stops startup.
+
+`FACTORY_PROXY_SETTINGS` gives the absolute path of a settings folder or a single JSON file.
 
 ```json
 {
@@ -50,7 +57,7 @@ Each run's proxy address admits up to 256 connections across both protocols and 
   "runs": [
     {
       "tokenSha256": "<SHA-256 of the run's token, in hex>",
-      "proxyAddress": "<the proxy's IPv4 address on the run's network>",
+      "proxyAddress": "<the proxy's IPv4 address for this run>",
       "hosts": ["registry.npmjs.org"]
     }
   ]
@@ -65,7 +72,9 @@ An authenticated `GET http://refused.proxy.invalid/` returns the run's last 20 r
 The proxy never resolves or connects to that name.
 Removing a run or moving it to another settings file discards its refusals.
 
-- The owner controls the folder and mounts it read-only. Node opens entries by path, so the owner must keep the folder and its parents stable. Replacing a folder with a link during a scan is outside this boundary.
+- The owner controls the folder and mounts it read-only when using a container.
+  Node opens entries by path, so the owner must keep the folder and its parents stable.
+  Replacing a folder with a link during a scan is outside this boundary.
 - A directory at startup selects folder mode. Otherwise the path names a single file, which may be created later. Changing the kind of path grants nothing. Folder mode reads only regular `settings.json` and lowercase `<project-uuid>.json` files and refuses symbolic links.
 - A file loses its grants if it exceeds 1 MiB, becomes invalid or unreadable, or disappears. The whole folder is refused above 64 settings files, 4 MiB of settings or 128 entries including temporary files. Repeating a token digest and address grants nothing for that pair.
 - Replace files by rename.
@@ -73,7 +82,7 @@ Removing a run or moving it to another settings file discards its refusals.
   Up to 32 unknown logins may wait for the next check for at most a second.
   Further unknown logins are refused immediately.
   It closes a connection within a second if its original file stops allowing it, even if another file allows it.
-- The sandbox gets `HTTP_PROXY` and `HTTPS_PROXY` set to `http://<token>@<proxyAddress>:8080`.
+- The run gets `HTTP_PROXY` and `HTTPS_PROXY` set to `http://<token>@<proxyAddress>:<port>`.
   The token is the user name and the password is empty.
   Only open runs also get `http_proxy` and `https_proxy` set to the same URL.
 - Each finished or refused connection is one JSON line on standard output with `host`, `sent`, `received` and `answer`. No header, content or token is logged. Any client chooses the host name in a refused line, so treat that name as untrusted text.
@@ -83,7 +92,9 @@ Removing a run or moving it to another settings file discards its refusals.
   Plain HTTP repeats the message in the body.
   Refusals after CONNECT succeeds close the connection.
 
-The proxy runs as a container, because a run's network has no way to the host. It needs no image of its own. Create the settings folder first and mount the folder, not the file:
+For sandbox containers, run the proxy in a container because a run's network has no way to the host.
+It needs no image of its own.
+Create the settings folder first and mount the whole folder.
 
 ```sh
 docker run --detach --user 10002:10002 --read-only --cap-drop ALL --security-opt no-new-privileges \
@@ -105,4 +116,4 @@ Then attach it to each run's network, read its address there and write the setti
 The proxy keeps the last settings, open connections and unread refusals in memory.
 A connection goes from checking to greeting (CONNECT only), connecting and open, and from each of them to closed.
 Only connecting reaches out.
-Replacing the container closes every connection and clears all refusals, and the new one reads the settings again.
+Replacing the proxy process closes every connection and clears all refusals, and the new one reads the settings again.
