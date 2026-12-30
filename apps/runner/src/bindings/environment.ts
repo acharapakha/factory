@@ -29,7 +29,7 @@ function hostAdvice(lines: string[], allowed: readonly string[]) {
   return Array.from(
     missing,
     (name) =>
-      `${name} is not allowed. If trusted, the owner can add it to allowedHosts in the project file. Keep existing entries. For an empty list use allowedHosts: [${name}]`,
+      `${name} is not allowed. If trusted, the owner can use this line in the project file: allowedHosts: [${[...allowed, name].join(", ")}]`,
   );
 }
 
@@ -135,7 +135,7 @@ export function projectImages(
           const local = result.lines.filter((line) => line.startsWith("Remove leftover "));
           if (local.length) await log(local);
           const step = output.findLastIndex((line) => /^Step \d+\/\d+ : /.test(line));
-          const advice = hostAdvice(output.slice(Math.max(0, step)), hosts);
+          const advice = step < 0 ? [] : hostAdvice(output.slice(step), hosts);
           if (step >= 0) output[step] = `Failed step — ${output[step]}`;
           return { failure: await log([result.sentence, ...output], advice) };
         }),

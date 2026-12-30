@@ -696,7 +696,12 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
         if (call.options.wait !== undefined && seconds === undefined)
           return { status: "usage", message: `Use --wait with 1 to ${MAX_WAIT_SECONDS} seconds.` };
         const outcome = await start.run(call);
-        if (seconds === undefined || outcome.status !== "applied") return outcome;
+        if (outcome.status !== "applied") return outcome;
+        if (seconds === undefined) {
+          const status = commandLine(outcome.project, "ticket", "status", outcome.result.id);
+          if (!call.options.json) call.show([`The project may still be preparing. Check with ${status}`]);
+          return outcome;
+        }
         call.show([`Applied: ${outcome.commandId} (${outcome.project}). Item: ${outcome.result.id}.`]);
         return showStatus(outcome.result.id, outcome.project, call.options.json === true, seconds);
       },

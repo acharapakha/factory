@@ -80,22 +80,12 @@ it("uses the factory base only for an absent pin and reports it once per item", 
   expect(log).toHaveLength(1);
 });
 
-// Why: readers need the failed step even when its output scrolls away, without leaking a secret or a past refusal.
-it("keeps only checked build output and the missing host for the refused item", async () => {
-  await using cleanup = new AsyncDisposableStack();
+async function buildFixture(cleanup: AsyncDisposableStack, action: "build" | "pull" = "build") {
   const { root, options, workspace } = fixtureHost(undefined, undefined, undefined, cleanup);
   const target = { itemId: "work", repository: "repo", baseRevision: "a".repeat(40) };
   const image = `sandbox-base@${hash("base")}`;
-  const step = "Step 2/3 : RUN install";
-  const tail = Array.from({ length: 19 }, (_, i) => `line ${i}`);
   const log: string[] = [];
-  let output: string | undefined = [
-    "Step 1/3 : FROM base",
-    step,
-    "old",
-    ...tail,
-    "\u001b[31mfailed\r\u202e https://open.example/pkg https://closed.example/pkg",
-  ].join("\n");
+  let output: string | undefined;
   options.proxy = { containerId: "proxy", settingsFile: join(root, "proxy.json") };
   options.repository = async () => ({ path: workspace, hosts: ["open.example"] });
   options.progress = (line) => log.push(line);
@@ -105,8 +95,8 @@ it("keeps only checked build output and the missing host for the refused item", 
     { readLaunch: async () => expect.unreachable() },
     () => expect.unreachable(),
     (line) => log.push(line),
-    async ([action]) => {
-      if (action === "network")
+    async ([command]) => {
+      if (command === "network")
         return {
           code: 0,
           output: JSON.stringify([
@@ -119,7 +109,8 @@ it("keeps only checked build output and the missing host for the refused item", 
             },
           ]),
         };
-      if (action === "build" && output !== undefined) return { code: 1, output };
+      if (action === "pull" && command === "image") return { code: 1, output: "No such image: debian" };
+      if (command === action && output !== undefined) return { code: 1, output };
       return { code: 0, output: JSON.stringify([{ Id: hash("base"), Config: {}, RepoDigests: [image] }]) };
     },
   );
@@ -139,27 +130,59 @@ it("keeps only checked build output and the missing host for the refused item", 
     "runner-key",
     cleanup,
   );
-  async function start() {
+  async function start(failure?: string) {
+    output = failure;
     mkdirSync(workspace, { recursive: true });
     return requestEnvironment(root, target);
   }
-  expect(await start()).toBe(false);
+  return { start, root, target, log };
+}
+
+it("reports a failed Docker pull without suggesting a sandbox grant for the registry", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { start, root, target } = await buildFixture(cleanup, "pull");
+  const error = 'Get "https://registry-1.docker.io/v2/": timeout';
+  expect(await start(error)).toBe(false);
+  const report = await environmentFailure(root, target.itemId);
+  expect(report).toContain(error);
+  expect(report).not.toContain("allowedHosts");
+});
+
+it("keeps existing grants in the suggested edit for a failed build step", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { start, root, target, log } = await buildFixture(cleanup);
+  expect(await start("Step 2/3 : RUN install\nhttps://open.example/pkg https://closed.example/pkg")).toBe(false);
+  const edit = "allowedHosts: [open.example, closed.example]";
+  expect(await environmentFailure(root, target.itemId)).toContain(edit);
+  expect(log.join(" ")).toContain(edit);
+});
+
+// Why: readers need the failed step even when its output scrolls away, without leaking a secret or a past refusal.
+it("keeps only checked build output for the refused item", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { start, root, target, log } = await buildFixture(cleanup);
+  const step = "Step 2/3 : RUN install";
+  const tail = Array.from({ length: 19 }, (_, i) => `line ${i}`);
+  const output = [
+    "Step 1/3 : FROM base",
+    step,
+    "old",
+    ...tail,
+    "\u001b[31mfailed\r\u202e https://open.example/pkg https://closed.example/pkg",
+  ].join("\n");
+  expect(await start(output)).toBe(false);
   const report = await environmentFailure(root, target.itemId);
   expect(report).toContain(step);
   expect(report).toContain(tail.join("\n"));
   expect(report).toContain("failed https://open.example/pkg");
   expect(report).not.toContain("old");
-  expect(report).toContain("allowedHosts: [closed.example]");
-  expect(report).not.toContain("allowedHosts: [open.example]");
-  expect(log.join(" ")).toContain("allowedHosts: [closed.example]");
   expect(await environmentFailure(root, "another")).toBeUndefined();
   for (const secret of ["runner-key", "pattern", "unavailable"]) {
-    output = `Step 1/2 : RUN echo ${secret}\n${"noise\n".repeat(24)}https://hidden.example`;
-    expect(await start()).toBe(false);
+    const unsafe = `Step 1/2 : RUN echo ${secret}\n${"noise\n".repeat(24)}https://hidden.example`;
+    expect(await start(unsafe)).toBe(false);
     expect(await environmentFailure(root, target.itemId)).toMatch(/^Project build output withheld/);
     expect(log.join(" ")).not.toContain("hidden.example");
   }
-  output = undefined;
   expect(await start()).toBe(true);
   expect(await environmentFailure(root, target.itemId)).toBeUndefined();
 });

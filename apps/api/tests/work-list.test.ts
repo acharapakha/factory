@@ -16,7 +16,7 @@ afterEach(async () => {
   await closeFixtures();
 });
 
-it("the list with ticket URLs shows live transitions and returns only scanned agent reports", async () => {
+async function workService(login: "owner" | "member") {
   const projectId = "proj-1";
   if (!validateProjectId(projectId)) expect.unreachable();
   const url = "https://tracker.example/issue/41/original";
@@ -63,20 +63,20 @@ it("the list with ticket URLs shows live transitions and returns only scanned ag
     lastReturns: async () => new Map(),
   } as unknown as db.Reads;
   spyOn(db, "readTogether").mockImplementation(async (_context, read) => read(reads));
-  spyOn(db, "isOwner").mockReturnValue(true);
+  spyOn(db, "isOwner").mockReturnValue(login === "owner");
   spyOn(session, "readAgentStatus").mockImplementation(async (_context, runId) =>
     runId === report.runId ? { finished: false, reports: [report] } : { finished: true, changedAt, reports: [] },
   );
-  let withhold = false;
+  const scanner = { withhold: false };
   const fetch = service(
     {
-      clientAuth: () => ({ authenticate: async () => ({ ok: true, value: principal("owner") }) }),
+      clientAuth: () => ({ authenticate: async () => ({ ok: true, value: principal(login) }) }),
       checks: {
         protectedValues: [],
         scanner: {
           scan: async () => ({
             ok: true,
-            value: withhold
+            value: scanner.withhold
               ? [{ kind: "rule", rule: "synthetic", startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 }]
               : [],
           }),
@@ -94,7 +94,19 @@ it("the list with ticket URLs shows live transitions and returns only scanned ag
     ),
   );
   const read = (path: string) =>
-    fetch(`/v1/projects/${projectId}/${path}`, { headers: { authorization: "Bearer synthetic-owner-credential" } });
+    fetch(`/v1/projects/${projectId}/${path}`, { headers: { authorization: `Bearer synthetic-${login}-credential` } });
+  return { read, projectId, report, url, changedAt, failure, scanner };
+}
+
+it("a project member can read the refusal reason without the private build output", async () => {
+  const { read, projectId } = await workService("member");
+  const reason = await read("work/item-2/reason");
+  expect(await reason.json()).toEqual({ projectId, itemId: "item-2", endReason: "environment_refused" });
+  expect(reason.headers.get("Factory-Environment-Failure")).toBeNull();
+});
+
+it("the list with ticket URLs shows live transitions and returns only scanned agent reports", async () => {
+  const { read, projectId, report, url, changedAt, failure, scanner } = await workService("owner");
   const original = await read("work");
   const linked = await read("work-with-ticket-urls");
   expect(linked.status, await linked.clone().text()).toBe(200);
@@ -117,7 +129,7 @@ it("the list with ticket URLs shows live transitions and returns only scanned ag
   expect(reason.headers.get("Factory-Environment-Failure")).toBe(Buffer.from(failure).toString("base64"));
   expect(reason.headers.get("cache-control")).toBe("no-store");
   expect(linked.headers.get("Factory-Environment-Failure")).toBeNull();
-  withhold = true;
+  scanner.withhold = true;
   expect((await read("work/item-2/reason")).headers.get("Factory-Environment-Failure")).toBeNull();
   const withheld = await read("work-with-ticket-urls");
   expect(withheld.headers.get(AGENT_REPORTS_HEADER)).toBeNull();
