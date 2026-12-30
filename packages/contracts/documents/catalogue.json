@@ -977,13 +977,13 @@
       "family": "human-desk",
       "name": "WriterConversation",
       "major": 1,
-      "digest": "sha256:29a816b2245167f715f4aef8ed8ed3628bcb3e002a0564f0569f31853dab594f"
+      "digest": "sha256:116ff1321d60926aa94e03e20a11201394e34fd0c76a713de46db7f8d5d9ff45"
     },
     "urn:factory:human-desk:WriterTalk:1": {
       "family": "human-desk",
       "name": "WriterTalk",
       "major": 1,
-      "digest": "sha256:31f41767b0f552f21b2f8b8aaf638491e70206897fd8f9da65e9a596dd93c617"
+      "digest": "sha256:bbabb89a5ecb8fb6829f78e249529e8ca1577b3c159e00e9c03bff4ccc58f344"
     },
     "urn:factory:intake:Admission:1": {
       "family": "intake",
@@ -8154,7 +8154,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:WriterConversation:1",
-      "outputDigest": "sha256:29a816b2245167f715f4aef8ed8ed3628bcb3e002a0564f0569f31853dab594f"
+      "outputDigest": "sha256:116ff1321d60926aa94e03e20a11201394e34fd0c76a713de46db7f8d5d9ff45"
     },
     {
       "operationId": "GetWriterTalk",
@@ -8175,7 +8175,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:WriterTalk:1",
-      "outputDigest": "sha256:31f41767b0f552f21b2f8b8aaf638491e70206897fd8f9da65e9a596dd93c617"
+      "outputDigest": "sha256:bbabb89a5ecb8fb6829f78e249529e8ca1577b3c159e00e9c03bff4ccc58f344"
     },
     {
       "operationId": "HumanReport",
