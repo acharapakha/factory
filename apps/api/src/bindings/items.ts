@@ -17,10 +17,11 @@ import { autoStarts } from "./auto-start.ts";
 import type { VisibleProjects } from "./capabilities.ts";
 import { chatReach } from "./chat-login.ts";
 import { commandBindings } from "./commands.ts";
-import { databaseLogin, openDatabase, StartError } from "./database.ts";
+import { databaseLogin, gateway, openDatabase, StartError } from "./database.ts";
 import { instanceProjects } from "./instance-projects.ts";
 import { intakeBindings } from "./intake.ts";
 import { loginsFor } from "./logins.ts";
+import { openVersions } from "./new-version.ts";
 import { ownBindings } from "./own.ts";
 import { planTickets } from "./plan-tickets.ts";
 import { programReach } from "./program-reach.ts";
@@ -43,7 +44,7 @@ import { timingBindings } from "./timing.ts";
 import { trackerDelivery } from "./tracker-updates.ts";
 import { checkTrackers, type TrackerEntry } from "./trackers.ts";
 import { watchBindings } from "./watch.ts";
-import { workBindings } from "./work.ts";
+import { ticketsBeforeRestart, workBindings } from "./work.ts";
 
 const servingBuild = "api";
 // Runners refresh every minute. Allow a missed refresh and time for a retry.
@@ -125,7 +126,7 @@ export async function openItems(
     return true;
   };
   const runner = runnerSettings(env);
-  const { db: opened, close } = await openDatabase(login, 8);
+  const { db: opened, close } = await openDatabase(login, 8, () => versions.paused());
   const database = chatReach(opened, logins.owner);
   const db = servedProjects(database, () => [...(served?.() ?? []), ...archived]);
   const files = data === undefined ? undefined : fsArtifactStore({ root: join(data, "artifacts") });
@@ -142,11 +143,12 @@ export async function openItems(
   const plans = planTickets(env, db, source, data, files, checks, readiness.configured);
   const delivery = {
     start() {
+      versions.start();
       statusDelivery.start();
       plans.start();
     },
     async stop() {
-      await Promise.all([statusDelivery.stop(), plans.stop()]);
+      await Promise.all([versions.stop(), statusDelivery.stop(), plans.stop()]);
     },
   };
   // Only approvals and a program's own receipts go through this.
@@ -157,6 +159,24 @@ export async function openItems(
     const instance = await opened.resolveScope(who, "_instance");
     return instance.ok && isOwner(instance.value);
   };
+  const principal = gateway(env);
+  const versions = await openVersions(env, ownsInstance, async () => {
+    const publication = readiness.publication();
+    if (!publication) throw new Error("Cannot list served projects.");
+    const open = await Promise.all(
+      publication.served
+        .filter((id) => !archived.has(id))
+        .map(async (id) => {
+          const scope = await db.resolveScope(principal, id);
+          if (!scope.ok) throw new Error("Cannot read open tickets.");
+          return ticketsBeforeRestart(scope.value);
+        }),
+    );
+    return {
+      waitingFor: open.flatMap((group) => group.waitingFor),
+      staysOpen: open.flatMap((group) => group.staysOpen),
+    };
+  });
   const auto = autoStarts(env, db, source, {
     served: () => served?.() ?? [],
     ready,
@@ -170,6 +190,7 @@ export async function openItems(
     }),
   });
   const bindings = [
+    ...versions.bindings,
     ...admissionBindings(db, servingBuild),
     settingsBinding(
       {

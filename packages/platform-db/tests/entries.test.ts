@@ -69,6 +69,7 @@ describe("entries", () => {
       "presentObjective",
       "readActiveRelease",
       "readAdmission",
+      "readAfterStarts",
       "readAgentRecords",
       "readApproval",
       "readApprovalChallenge",

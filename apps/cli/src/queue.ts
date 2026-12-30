@@ -1,6 +1,7 @@
 import type { CallOptions } from "@acharapakha/factory-contracts/sdk";
 import { commandLine, PROGRAM } from "@acharapakha/factory-contracts/words";
 import type { Client, createCommands } from "./commands.ts";
+import { versionLine } from "./commands.ts";
 import type { Verb } from "./index.ts";
 import { age, endWord } from "./status-text.ts";
 
@@ -138,6 +139,7 @@ export function queueText(
   admission?: Admission,
   lastTries?: readonly LastTry[],
   labelRefusals: ReadonlyMap<string, string> = new Map(),
+  paused = false,
 ): string {
   if (source === undefined) return "This project has no ticket tracker that the factory can read.";
   const again = commandLine(project, "queue");
@@ -152,7 +154,7 @@ export function queueText(
   ];
   if (!answer) return [...lines, "Nothing is known about its tickets yet."].join("\n");
   const { tickets, complete, backlog } = answer.list;
-  const automatic = admission?.mode === "auto";
+  const automatic = !paused && admission?.mode === "auto";
   const tries = lastTries ?? [];
   const ended = new Set(tries.map(({ key }) => key));
   const todo = tickets.filter(({ state }) => state === "unstarted");
@@ -191,7 +193,7 @@ export function queueText(
     ),
     `Already in progress, in the tracker or this factory: ${inProgress(tickets.filter(({ state }) => state !== "unstarted"))}`,
     `Not marked as to do (backlog and triage): ${backlog.complete ? backlog.count || "None" : `${backlog.count} or more`}`,
-    startLine(open, complete && dependencyReady.length === 0, project, admission),
+    ...(paused ? [] : [startLine(open, complete && dependencyReady.length === 0, project, admission)]),
   ].join("\n");
 }
 
@@ -232,8 +234,10 @@ export function queueVerb(commands: ReturnType<typeof createCommands>): Verb {
         // The open item is named only at a limit of one. It is then the one started last, so the newest items hold it.
         const open = items?.find(({ status }) => !FREE.includes(status.status));
         const tries = queue.answer && lastTries(queue.answer.list.tickets, items, ends);
-        const data = { ...queue, ...(tries && { lastTries: tries }) };
-        return { status: "ok", data, text: queueText(queue, open, project, admission, tries, labelRefusals) };
+        const notice = await scope.version();
+        const data = { ...queue, ...(tries && { lastTries: tries }), ...(notice?.choice && { newVersion: notice }) };
+        const text = queueText(queue, open, project, admission, tries, labelRefusals, notice?.choice === "once-idle");
+        return { status: "ok", data, text: notice?.choice ? `${text}\n${versionLine(notice)}` : text };
       });
     },
   };

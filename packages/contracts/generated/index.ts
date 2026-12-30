@@ -48,9 +48,12 @@ export type { Scope } from "./types/common/Scope.ts";
 export type { Text } from "./types/common/Text.ts";
 export type { TurnSeq } from "./types/common/TurnSeq.ts";
 export type { AddOwnInput } from "./types/configuration/AddOwnInput.ts";
+export type { ChooseNewVersionInput } from "./types/configuration/ChooseNewVersionInput.ts";
+export type { ChooseNewVersionResult } from "./types/configuration/ChooseNewVersionResult.ts";
 export type { ComposeConfiguration } from "./types/configuration/ComposeConfiguration.ts";
 export type { ConfigurationPreview } from "./types/configuration/ConfigurationPreview.ts";
 export type { EnrollmentPrepare } from "./types/configuration/EnrollmentPrepare.ts";
+export type { NewVersion } from "./types/configuration/NewVersion.ts";
 export type { OwnChange } from "./types/configuration/OwnChange.ts";
 export type { OwnList } from "./types/configuration/OwnList.ts";
 export type { ProjectConfiguration } from "./types/configuration/ProjectConfiguration.ts";
@@ -656,9 +659,12 @@ export {
 } from "./validators/common.js";
 export {
   validateAddOwnInput,
+  validateChooseNewVersionInput,
+  validateChooseNewVersionResult,
   validateComposeConfiguration,
   validateConfigurationPreview,
   validateEnrollmentPrepare,
+  validateNewVersion,
   validateOwnChange,
   validateOwnList,
   validateProjectConfiguration,
