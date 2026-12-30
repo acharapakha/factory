@@ -109,12 +109,16 @@ export function launch(
     managed,
     room,
     refresh,
+    checkImage,
+    installed,
   }: {
     readonly afterUpdate: boolean;
     readonly managed: boolean;
     readonly room: DockerRoom | undefined;
     /** Finds the models of this machine. The named projects have an open ticket and keep the ones they started with. */
     readonly refresh: (open: readonly string[]) => Promise<Models>;
+    readonly checkImage?: (() => Promise<boolean>) | undefined;
+    readonly installed?: boolean;
   },
   database: { inventory: typeof inventory; directory: typeof directory } = { inventory, directory },
 ) {
@@ -126,6 +130,7 @@ export function launch(
   /** Archived or suspended. The next start leaves them out too. */
   const idle = new Set<string>();
   const paused = new Set<string>();
+  const waitingForDependencies = new Set<string>();
   let additions: ProjectAdditions = { open: false, because: restored ? "restart_needed" : "maintenance" };
   let cleared = false;
   const publish = (ready: string[]) => {
@@ -183,16 +188,31 @@ export function launch(
     compatible(participants);
     check(selected);
     for (const project of selected) project.checkFile();
-    models = await refresh([...states].flatMap(([id, { openWork }]) => (openWork ? [id] : [])));
+    const open = [...states].flatMap(([id, { openWork }]) => (openWork ? [id] : []));
+    const imageMissing = open.length > 0 && checkImage && !(await checkImage());
+    models = await refresh(open);
     for (const project of withMachineModels(home, known, models)) added.replace(project);
     selected = known.filter((p) => !idle.has(p.projectId));
-    return selected.map(
-      (p): Program => ({
-        ...rehearse(withPlaces(jobs.setup(p), places)),
+    return selected.map((p): Program => {
+      const job = jobs.setup(p);
+      const env =
+        installed && open.includes(p.projectId)
+          ? {
+              ...job.env,
+              FACTORY_CHECK_PINNED_PROGRAMS: "true",
+              ...(imageMissing && { FACTORY_SANDBOX_IMAGE_MISSING: "true" }),
+            }
+          : job.env;
+      return {
+        ...rehearse(withPlaces({ ...job, env }, places)),
         name: name("project setup", p),
+        onLine(line) {
+          if (line === `Project ${p.projectId} is waiting for pinned dependencies.`)
+            waitingForDependencies.add(p.projectId);
+        },
         ...(several && { maySitOut: "continue", sitOutCode: 1 }),
-      }),
-    );
+      };
+    });
   };
 
   const services: ProgramStage = async ({ satOut }) => {
@@ -210,7 +230,7 @@ export function launch(
           );
       }
       if (models) saveModels(home, models);
-      await binding.save(selected);
+      await binding.save(selected, waitingForDependencies.size > 0);
     } else {
       try {
         states = await database.directory(jobs.migration.env);
@@ -286,7 +306,9 @@ export function launch(
     (role: "worker" | "runner"): ProgramStage =>
     (progress) => {
       if (progress.satOut.includes("recovery check")) return [];
-      const hosts = role === "runner" && !runnerFirst ? withWorker(progress) : selected;
+      const hosts = (role === "runner" && !runnerFirst ? withWorker(progress) : selected).filter(
+        ({ projectId }) => !waitingForDependencies.has(projectId),
+      );
       if (role === "worker") hosts.forEach(reviewNotice);
       return hosts.map(
         (p): Program =>
@@ -399,6 +421,8 @@ export function launch(
     },
     active: () => added.served().filter((p) => !idle.has(p.projectId) && !added.needsSetup(p.projectId)),
     checkResume(project: LocalProject) {
+      if (waitingForDependencies.has(project.projectId))
+        throw new Error("Run factory up to check pinned dependencies again.");
       project.checkFile(true);
       compatible(added.served());
       check([project]);
@@ -503,6 +527,7 @@ export function launch(
     status,
     apiOnly: () => !served.length || (!!restored && !selected.length),
     reopened: () => reopened,
+    hasDependencyHold: () => waitingForDependencies.size > 0,
     added,
   };
 }

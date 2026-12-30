@@ -128,11 +128,11 @@ export class Lab {
     table: readonly Line[],
     script: (ticket: Ticket) => Promise<void>,
     startOf?: (projectId: ProjectId) => Promise<WorkItemStart>,
+    id = `11111111-aaaa-4111-8111-${String(this.#count + 1).padStart(12, "0")}`,
   ): Promise<void> {
     await this.close();
     this.#count += 1;
     // A project of its own, so a workflow that a failed test leaves behind can't call into the next one's world.
-    const id = `11111111-aaaa-4111-8111-${String(this.#count).padStart(12, "0")}`;
     const projectId = checked(id, validateProjectId);
     // Keep each workflow's context isolated when the item and its child run exchange signals.
     const env = new MemoryTemporal(this.#bundle, activityNames, {
@@ -226,6 +226,11 @@ export class Ticket {
       ],
     });
     return { workflowId, firstExecutionRunId: signaledRunId };
+  }
+
+  /** A replacement worker restores the stored execution before receiving further input. */
+  replay(): Promise<void> {
+    return this.#env.replay(this.#route.workflowId);
   }
 
   end(): Promise<WorkItemResult> {
