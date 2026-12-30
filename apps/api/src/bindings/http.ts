@@ -355,6 +355,7 @@ export function httpHandler(
       route.operationId === "GetWorkReview" ||
       route.operationId === "TakeOverWork" ||
       route.operationId === "ListWork" ||
+      route.operationId === "ListWorkWithTicketUrls" ||
       route.operationId === "SubmitDirection" ||
       route.operationId === "ListSuggestions" ||
       route.operationId === "ListSuggestionWork" ||

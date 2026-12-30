@@ -1166,7 +1166,9 @@ export function workRules(
       : []),
     ...(schemaId === "urn:factory:work:WorkStatus:1" ? workStatus(node, path) : []),
     ...(schemaId === "urn:factory:work:DeliveryOrder:1" ? deliveryOrder(node, path) : []),
-    ...(schemaId === "urn:factory:work:WorkList:1" ? workList(node, path) : []),
+    ...(schemaId === "urn:factory:work:WorkList:1" || schemaId === "urn:factory:work:WorkListWithTicketUrls:1"
+      ? workList(node, path)
+      : []),
     ...(schemaId === "urn:factory:session:ActivityRow:1" ? activityRow(node, path) : []),
     ...(schemaId === "urn:factory:session:RunActivity:1" ? runActivity(node, path) : []),
     ...(schemaId === "urn:factory:work:WorkTiming:1" ? workTiming(node, path) : []),

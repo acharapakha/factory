@@ -12,6 +12,7 @@ import {
   validateItemId,
   validateItemState,
   validateLabels,
+  validateWorkTicketUrl,
 } from "@acharapakha/factory-contracts";
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
@@ -27,6 +28,7 @@ export interface IntakeTicket {
   readonly objective: { readonly text: string; readonly labels: Labels };
   /** Under the objective's labels. Absent for a start from before titles were kept. */
   readonly title?: string;
+  readonly url?: string;
   /** Original state of the issue. Absent for starts before status tracking. */
   readonly tracker?: { readonly teamId: string; readonly stateId: string };
 }
@@ -60,6 +62,7 @@ function isTicket(v: unknown): v is IntakeTicket {
       return false;
   }
   if ("title" in v && typeof v.title !== "string") return false;
+  if ("url" in v && !validateWorkTicketUrl(v.url)) return false;
   if (!validateId(identifier) || !objective || typeof objective !== "object") return false;
   return (
     "text" in objective &&

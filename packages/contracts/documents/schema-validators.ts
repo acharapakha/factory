@@ -587,6 +587,7 @@ import {
   validateWorkerStatusRequest,
   validateWorkList,
   validateWorkListInput,
+  validateWorkListWithTicketUrls,
   validateWorkPath,
   validateWorkProgress,
   validateWorkReason,
@@ -595,6 +596,7 @@ import {
   validateWorkRuns,
   validateWorkStatus,
   validateWorkSummary,
+  validateWorkTicketUrl,
   validateWorkTiming,
   validateWorkTypeBudget,
   validateWorkTypePackEntry,
@@ -1195,6 +1197,7 @@ export const SCHEMA_VALIDATORS = {
   "urn:factory:work:WorkDefinition:1": validateWorkDefinition,
   "urn:factory:work:WorkList:1": validateWorkList,
   "urn:factory:work:WorkListInput:1": validateWorkListInput,
+  "urn:factory:work:WorkListWithTicketUrls:1": validateWorkListWithTicketUrls,
   "urn:factory:work:WorkPath:1": validateWorkPath,
   "urn:factory:work:WorkProgress:1": validateWorkProgress,
   "urn:factory:work:WorkReason:1": validateWorkReason,
@@ -1202,6 +1205,7 @@ export const SCHEMA_VALIDATORS = {
   "urn:factory:work:WorkReview:1": validateWorkReview,
   "urn:factory:work:WorkRuns:1": validateWorkRuns,
   "urn:factory:work:WorkStatus:1": validateWorkStatus,
+  "urn:factory:work:WorkTicketUrl:1": validateWorkTicketUrl,
   "urn:factory:work:WorkTiming:1": validateWorkTiming,
 } as const satisfies Readonly<Record<string, SchemaValidator>>;
 

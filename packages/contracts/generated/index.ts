@@ -588,6 +588,7 @@ export type { TaskStatus } from "./types/work/TaskStatus.ts";
 export type { WorkDefinition } from "./types/work/WorkDefinition.ts";
 export type { WorkList } from "./types/work/WorkList.ts";
 export type { WorkListInput } from "./types/work/WorkListInput.ts";
+export type { WorkListWithTicketUrls } from "./types/work/WorkListWithTicketUrls.ts";
 export type { WorkPath } from "./types/work/WorkPath.ts";
 export type { WorkProgress } from "./types/work/WorkProgress.ts";
 export type { WorkReason } from "./types/work/WorkReason.ts";
@@ -595,6 +596,7 @@ export type { WorkResult } from "./types/work/WorkResult.ts";
 export type { WorkReview } from "./types/work/WorkReview.ts";
 export type { WorkRuns } from "./types/work/WorkRuns.ts";
 export type { WorkStatus } from "./types/work/WorkStatus.ts";
+export type { WorkTicketUrl } from "./types/work/WorkTicketUrl.ts";
 export type { WorkTiming } from "./types/work/WorkTiming.ts";
 export {
   validateAttachChangedEvent,
@@ -1245,6 +1247,7 @@ export {
   validateWorkDefinition,
   validateWorkList,
   validateWorkListInput,
+  validateWorkListWithTicketUrls,
   validateWorkPath,
   validateWorkProgress,
   validateWorkReason,
@@ -1252,5 +1255,6 @@ export {
   validateWorkReview,
   validateWorkRuns,
   validateWorkStatus,
+  validateWorkTicketUrl,
   validateWorkTiming,
 } from "./validators/work.js";

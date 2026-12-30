@@ -63,6 +63,7 @@ enum:
   - ListHumanSteps
   - ListLeases
   - ListWork
+  - ListWorkWithTicketUrls
   - PauseWork
   - PrepareEnrollment
   - RegisterResource

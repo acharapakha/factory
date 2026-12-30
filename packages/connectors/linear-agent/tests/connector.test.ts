@@ -50,6 +50,12 @@ describe("connector", () => {
     jest.useRealTimers();
   });
 
+  it("returns the tracker address from the full ticket read", async () => {
+    const { source, issue } = open();
+    const ticket = value(await source.getIssue({ kind: "id", id: issue.id }));
+    expect(ticket).toHaveProperty("url", `https://linear.app/${ORG.slug}/issue/${issue.identifier}/slug`);
+  });
+
   describe("what the agent may do", () => {
     // Why: everything the owner has on the machine is reachable for an agent that starts with one flag missing.
     it("a call starts with no other tool, hook, setting or project text", async () => {

@@ -35,6 +35,7 @@ const READS = [
   "ListHumanSteps",
   "ListInstanceProjects",
   "ListWork",
+  "ListWorkWithTicketUrls",
 ];
 const WRITES = ["RequestProject", "SubmitIntake"];
 const REFUSED = [

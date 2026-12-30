@@ -106,6 +106,18 @@ describe("ticket", () => {
     });
   });
 
+  it("keeps the supplied HTTPS address and omits unusable or absent addresses", async () => {
+    const url = "https://tracker.example/items/42/details";
+    const linked = await read({ url });
+    if (!linked.ok) expect.unreachable();
+    expect(linked.value).toHaveProperty("url", url);
+    for (const changes of [{}, { url: "javascript:alert(1)" }, { url: "https://user:secret@tracker.example/42" }]) {
+      const unlinked = await read(changes);
+      if (!unlinked.ok) expect.unreachable();
+      expect(unlinked.value).not.toHaveProperty("url");
+    }
+  });
+
   // Only changes to the ticket identity or the words the agent gets should require another confirmation.
   it("the revision covers ticket identity and text, not tracker metadata", async () => {
     const revision = async (changes: Partial<WorkSourceIssue> = {}, scope = project) => {

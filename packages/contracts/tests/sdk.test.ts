@@ -337,6 +337,7 @@ describe("sdk", () => {
       "listSuggestionWork",
       "listSuggestions",
       "listWork",
+      "listWorkWithTicketUrls",
       "openRunFolder",
       "pauseWork",
       "prepareEnrollment",
@@ -383,6 +384,29 @@ describe("sdk", () => {
     if (notices.length !== 1) expect.unreachable();
     if (!notices[0]?.includes(headers.Sunset)) expect.unreachable();
     if (!requests.every((request) => request.cache === "default")) expect.unreachable();
+  });
+
+  it("keeps ticket URLs on the work list operation that accepts them", async () => {
+    const client = sdk.createClient(options);
+    const page = fixture("work/WorkListWithTicketUrls/one-linked-item");
+    const original = fixture("work/WorkList/two-items");
+    const report = { runId: "run-1", at: "2026-01-02T03:04:05.000Z" };
+    const onAgentReports = mock();
+    const requests = replies(
+      Response.json(page, { headers: { "Factory-Agent-Reports": JSON.stringify([report]) } }),
+      Response.json(page),
+      Response.json(original),
+    );
+
+    expect<unknown>(await client.listWorkWithTicketUrls({}, { onAgentReports })).toStrictEqual(page);
+    expect(onAgentReports).toHaveBeenCalledWith([report]);
+    await expect(client.listWork()).rejects.toThrow("Invalid API response");
+    expect<unknown>(await client.listWork()).toStrictEqual(original);
+    expect(requests.map(({ url }) => url)).toStrictEqual([
+      `${baseUrl}/v1/projects/proj-1/work-with-ticket-urls`,
+      `${baseUrl}/v1/projects/proj-1/work`,
+      `${baseUrl}/v1/projects/proj-1/work`,
+    ]);
   });
 
   // Why: a successful HTTP status alone proves neither schema validity nor receipt identity.

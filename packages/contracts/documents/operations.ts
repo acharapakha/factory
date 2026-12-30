@@ -854,6 +854,21 @@ export const operations = [
     },
   },
   {
+    operationId: "ListWorkWithTicketUrls",
+    method: "GET",
+    path: "/v1/projects/{projectId}/work-with-ticket-urls",
+    scope: "project",
+    status: 200,
+    input: {
+      kind: "fields",
+      schemaId: "urn:factory:work:WorkListInput:1",
+      fields: [
+        { name: "limit", in: "query", integer: true },
+        { name: "cursor", in: "query", integer: false },
+      ],
+    },
+  },
+  {
     operationId: "OpenRunFolder",
     method: "POST",
     path: "/v1/instance/open-run-folder",

@@ -13,6 +13,7 @@ import {
   validateId,
   validateItemId,
   validateTakeOverWork,
+  validateWorkTicketUrl,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
@@ -344,6 +345,7 @@ function startIntake(
     throw new Error("Invalid intake source");
   if (ticket.tracker && (!validateId(ticket.tracker.teamId) || !validateId(ticket.tracker.stateId)))
     throw new Error("Invalid initial tracker state");
+  if (ticket.url !== undefined && !validateWorkTicketUrl(ticket.url)) throw new Error("Invalid tracker address");
   rejectNul(ticket);
   const refused = (reason: string): Decision => ({ variant: "refused", reason });
   return async (tx: Tx, command?: string): Promise<Decision> => {

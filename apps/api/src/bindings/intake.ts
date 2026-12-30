@@ -153,14 +153,20 @@ function prepare(
   ownWorkTypes: IntakeSource["ownWorkTypes"],
   profiles: IntakeSource["profiles"],
 ) {
-  const { connectorInstanceId, id, identifier, title, teamId, stateId } = ticket;
+  const { connectorInstanceId, id, identifier, title, url, teamId, stateId } = ticket;
   const objective = ticket.objective(chosen);
   const workType = chosen.definition.typeId;
   return {
     source: {
       connectorInstanceId,
       sourceObjectId: id,
-      ticket: { identifier, objective, tracker: { teamId, stateId }, ...(title !== undefined && { title }) },
+      ticket: {
+        identifier,
+        objective,
+        tracker: { teamId, stateId },
+        ...(title !== undefined && { title }),
+        ...(url !== undefined && { url }),
+      },
       workType,
       releaseId: release.releaseId,
     },

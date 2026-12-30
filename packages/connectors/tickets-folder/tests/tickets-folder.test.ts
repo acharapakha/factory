@@ -76,6 +76,7 @@ describe("tickets folder", () => {
     ]);
 
     const issue = value(await source.getIssue({ kind: "identifier", identifier: "SHOP-2" }));
+    expect(issue).not.toHaveProperty("url");
     expect([
       issue.id,
       issue.teamId,

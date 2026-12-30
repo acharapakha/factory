@@ -156,7 +156,7 @@ describe("openapi", () => {
   it("the gate reports each missing schema and only ready operations are published", async () => {
     const r = await runCli(["check", "--only", "http"]);
     expect(r.status, r.stdout + r.stderr).toBe(0);
-    if (rows.length !== 110) expect.unreachable();
+    if (rows.length !== 111) expect.unreachable();
     const pending = rows.filter((row) => row.includes("pending: true"));
     if (pending.length !== 11) expect.unreachable();
     for (const row of pending) {
@@ -190,6 +190,7 @@ describe("openapi", () => {
             "work/{id}/drafts/{draftId}/discard",
             "delivery-order",
             "work",
+            "work-with-ticket-urls",
             "work/{id}/path",
             "work/{id}/progress",
             "work/{id}/reason",

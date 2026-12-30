@@ -3647,6 +3647,7 @@ const schema71 = {
     "ListHumanSteps",
     "ListLeases",
     "ListWork",
+    "ListWorkWithTicketUrls",
     "PauseWork",
     "PrepareEnrollment",
     "RegisterResource",
