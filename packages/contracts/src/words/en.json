@@ -242,18 +242,26 @@
     "stages": {
       "implement": {
         "work": "the change",
+        "working": "An agent is writing the change.",
+        "workingMany": "{count} agents are writing the change.",
         "next": "the factory checks the change and asks for an approval."
       },
       "validate": {
         "work": "the validation of the change",
+        "working": "An agent is checking the change.",
+        "workingMany": "{count} agents are checking the change.",
         "next": "an approval is asked for, or the change is fixed first."
       },
       "review": {
         "work": "the review of the change",
+        "working": "An agent is reviewing the change.",
+        "workingMany": "{count} agents are reviewing the change.",
         "next": "an approval is asked for, whatever the review says."
       },
       "other": {
         "work": "the step \"{stage}\"",
+        "working": "An agent is working on {work}.",
+        "workingMany": "{count} agents are working on {work}.",
         "next": "what follows depends on the result."
       }
     },
@@ -284,13 +292,17 @@
       "approval": "The change is ready and waits for an approval.",
       "approvalHeld": "The merge is held: its approval doesn't count now.",
       "noStage": "The work is running. Its present step is unknown.",
-      "ship": "The factory is preparing or shipping the change.",
+      "ship": "The factory is shipping the change.",
+      "preparePullRequest": "The factory is preparing the pull request.",
+      "mergeQueue": "Waiting in the merge queue.",
       "roundRetry": "The factory is waiting after consecutive rounds ended the same way. {reason}",
       "roundReturned": "The change was sent back (sent_back).",
       "roundReview": "The review sent the change back (review_objected).",
       "noAgent": "No agent is recorded at work on {work} yet.",
       "preparing": "An agent is being made ready to work on {work}.",
       "working": "An agent is working on {work}.",
+      "betweenTurns": "The factory is between agent turns on {work}.",
+      "collectingResult": "The factory is collecting the result of {work}.",
       "interrupted": "The agent working on {work} was interrupted.",
       "question": "The agent has a question.",
       "writerQuestion": "The writer has a question for you.{pause}",
@@ -318,6 +330,7 @@
       "slot": "an agent starts as soon as another run ends.{nobody}",
       "checkFailed": "the factory tries to run the failed check once more and waits{until} for the result.",
       "checkReturn": "the factory checks whether it can send the failed check back to the writer. A corrected commit needs your approval.",
+      "mergeQueue": "the code host checks and merges the queued change.{nobody} If it isn't merged {inTime}, the factory takes it out of the queue.",
       "checks": "the change is merged when they are green.{nobody} If they are not green {inTime}, nothing is merged and the item ends.",
       "codeHost": "the factory asks again{until}.{nobody} If this lasts, check the connection and the login's rights.",
       "otherWait": "Unknown. The factory's server is newer than this program.",

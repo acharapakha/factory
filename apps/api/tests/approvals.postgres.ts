@@ -3010,6 +3010,9 @@ describe("approvals", () => {
     await record({ attempts: [attempt({ answer: { receiptState: "proposed", recoveryRef: "ci_never_started" } })] });
     expect(await status()).toMatch(/^Waiting for the checks on the pull request\. No check has appeared/);
 
+    await record({ attempts: [attempt({ answer: { receiptState: "proposed", recoveryRef: "in_merge_queue" } })] });
+    expect(await status()).toMatch(/^Waiting in the merge queue\./);
+
     // The item keeps its own deadline while the failed merge goes back to the writer.
     const end = async () => (await as("owner").getWorkReason(asked.itemId)).ciWaitUntil;
     const ownEnd = await end();
