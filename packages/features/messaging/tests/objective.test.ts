@@ -94,7 +94,7 @@ describe("objective", () => {
     expect(work).toContain(quote);
     expect(work.indexOf(quote)).toBeGreaterThan(work.indexOf("Restore the limit assertion."));
     expect(work).toContain(JSON.stringify({ finding: objection }));
-    expect(objective([reviewed(1)], {}, text).objective.split(quote)).toHaveLength(2);
+    expect(objective([reviewed(1)], {}, `${text} more`).objective.split("Check the limit.")).toHaveLength(2);
   });
 
   it("uses only this round's passes and findings to explain a return", () => {
