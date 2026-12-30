@@ -143,10 +143,7 @@ function succeeded(end: CommandEnd | undefined) {
 
 function workspaceCommand(box: Sandbox, argv: string[], stdin?: Uint8Array) {
   return commandRunner(box)
-    .run(
-      { argv, ...(stdin && { stdin }), limitMs, keep: { head: 4096, tail: 0 } },
-      AbortSignal.timeout(limitMs),
-    )
+    .run({ argv, ...(stdin && { stdin }), limitMs, keep: { head: 4096, tail: 0 } }, AbortSignal.timeout(limitMs))
     .catch(() => undefined);
 }
 
