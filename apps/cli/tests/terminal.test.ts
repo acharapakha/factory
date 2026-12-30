@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { span } from "@acharapakha/factory-contracts/words";
 import { main } from "../src/bindings/start.ts";
 import { closeCliFixtures, factoryEnvironment } from "./cli-fixture.ts";
 import { terminalServer } from "./scenario.ts";
@@ -44,6 +45,8 @@ async function approveInTerminal(scenario: string, answer: string) {
 }
 
 describe("terminal", () => {
+  const stalled = () =>
+    `Not moving since 2026-01-02 03:04 UTC (${span(Math.floor((Date.now() - Date.parse("2026-01-02T03:04:00Z")) / 60_000))}).`;
   afterEach(closeCliFixtures);
 
   for (const scenario of ["disconnect", "talk-lost"]) {
@@ -72,11 +75,11 @@ describe("terminal", () => {
     ],
     [
       "paused",
-      "The work is paused.\nNext: somebody has to let it go on.\n  Let it go on: node apps/cli/src/main.ts resume item-1\n",
+      `The work is paused.\nNext: somebody has to let it go on.\n${stalled()}\n  Let it go on: node apps/cli/src/main.ts resume item-1\n`,
     ],
     [
       "run-stopped",
-      "The agent's run on the change was stopped. It doesn't go on by itself.\nNext: somebody has to let it go on or end the item. If the agent hadn't finished this step, it starts the step again and its work so far is lost.\n  Let it go on: node apps/cli/src/main.ts resume item-1\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n",
+      `The agent's run on the change was stopped. It doesn't go on by itself.\nNext: somebody has to let it go on or end the item. If the agent hadn't finished this step, it starts the step again and its work so far is lost.\n${stalled()}\n  Let it go on: node apps/cli/src/main.ts resume item-1\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n`,
     ],
     // The apps take their own way to end the item from the last line, so it has to be there.
     [
@@ -103,7 +106,7 @@ describe("terminal", () => {
     ],
     [
       "other-item",
-      "The agent has a question.\nNext: it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n",
+      `The agent has a question.\nNext: it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.\n${stalled()}\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n`,
     ],
     [
       "reviewing",
@@ -116,7 +119,7 @@ describe("terminal", () => {
     ],
     [
       "red-wait",
-      "A check on the pull request failed: unit_test, ci-ok.\nNext: you can rerun the check at the code host. The factory waits until 2099-01-02 05:04 UTC for a new run to begin. If the check still fails, the factory may send the change back to the agent. A new commit needs your approval.\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n",
+      `A check on the pull request failed: unit_test, ci-ok.\nNext: you can rerun the check at the code host. The factory waits until 2099-01-02 05:04 UTC for a new run to begin. If the check still fails, the factory may send the change back to the agent. A new commit needs your approval.\n${stalled()}\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n`,
     ],
     // The end after a failure and the end of the whole wait come from different moments, an hour or more apart.
     [
@@ -253,7 +256,7 @@ describe("terminal", () => {
     const { stdout } = await (await setup("approval-wait")).run("status", "item-1", "--project", "proj-1");
     if (
       !stdout.startsWith(
-        "The change is ready and waits for an approval.\nNext: it has to be approved or rejected. Once approved, it is merged when the checks are green.\nApproval: appr-1\n  For commit: 0123456789abcdef0123456789abcdef01234567\n  Asked for: 2026-12-22 10:00 UTC, ",
+        `The change is ready and waits for an approval.\nNext: it has to be approved or rejected. Once approved, it is merged when the checks are green.\n${stalled()}\nApproval: appr-1\n  For commit: 0123456789abcdef0123456789abcdef01234567\n  Asked for: 2026-12-22 10:00 UTC, `,
       )
     )
       expect.unreachable(stdout);

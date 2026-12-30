@@ -168,7 +168,7 @@ export function workText(facts: Facts, clock = Date.now()): string {
   return [
     now,
     `Next: ${next}`,
-    ...(stalled ? [notMovingLine(stalled)] : []),
+    ...(stalled ? [notMovingLine(facts.summaryOnly ? stalled : { since: stalled.since }, clock)] : []),
     ...(missing && work.revision !== undefined
       ? [missingWorkflowCommand(work.projectId, work.itemId, work.revision)]
       : []),

@@ -69,11 +69,10 @@ describe("auto start", () => {
     const { events, stalled } = await run("not-moving");
     expect(minutesOf(events, "not moving")).toEqual([30, 90]);
     expect(events).not.toContain("queue");
-    expect(stalled).toEqual(
-      Array(2).fill(
-        'Ticket "TICKET" (waiting). Not moving since 2026-01-05 12:00 UTC. The change is ready and waits for an approval.',
-      ),
-    );
+    expect(stalled).toEqual([
+      'Ticket "TICKET" (waiting). Not moving since 2026-01-05 12:00 UTC (30 min). The change is ready and waits for an approval.',
+      'Ticket "TICKET" (waiting). Not moving since 2026-01-05 12:00 UTC (1 h 30 min). The change is ready and waits for an approval.',
+    ]);
   });
 
   it("automatic start reports the validation sentence for a broken own work type", async () => {

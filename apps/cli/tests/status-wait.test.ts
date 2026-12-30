@@ -119,7 +119,10 @@ describe("status wait", () => {
     for (const args of [["status", "item-1"], ["list"], ["waiting"]]) {
       const { status, stdout, stderr } = await read(...args);
       expect(status, stderr).toBe(0);
-      expect(stdout).toContain("Not moving since 2026-01-02 03:04 UTC. The change is ready and waits for an approval.");
+      const notice = stdout.split("\n").find((line) => line.includes("Not moving since"));
+      const time = String.raw`Not moving since 2026-01-02 03:04 UTC \(\d+ days\)\.`;
+      const reason = args[0] === "status" ? "" : String.raw` The change is ready and waits for an approval\.`;
+      expect(notice).toMatch(new RegExp(`${time}${reason}$`));
       const json = await read(...args, "--json");
       expect(json.status, json.stderr).toBe(0);
       expect(json.stdout).toContain('"waitingFor":"The change is ready and waits for an approval."');

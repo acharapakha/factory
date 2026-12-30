@@ -413,8 +413,9 @@ function readStatus(
     // Null when the conversation could not be read, and undefined when the item can have no question.
     const openQuestion = talk ? question !== undefined : talk;
     let step: string | undefined;
-    // A setup step also names what stalled work waits for in JSON.
+    // An explicit wait also checks steps because an open step ends the wait.
     if (
+      (!json || seen) &&
       work.status === "received" &&
       operations.includes("ListHumanSteps") &&
       operations.includes("GetHumanStepDetails")
@@ -479,7 +480,12 @@ function readStatus(
     );
     const data = {
       ...work,
-      ...(stalled && { notMoving: stalled }),
+      ...(stalled && {
+        notMoving:
+          json && work.status === "received" && progress.waitsFor?.kind !== "workflow_missing" && !approvals?.length
+            ? { since: stalled.since }
+            : stalled,
+      }),
       ...reason,
       ...progress,
       ...review,

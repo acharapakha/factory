@@ -7,6 +7,7 @@ import type {
 import { type AgentReport, agentNotes } from "./agent-report.ts";
 import words from "./en.json" with { type: "json" };
 import { reasonText } from "./reason-text.ts";
+import { span } from "./usage-text.ts";
 
 export type { Progress, Reason, Work };
 
@@ -214,8 +215,9 @@ export function notMoving(facts: Facts, at: number) {
   };
 }
 
-export function notMovingLine({ since, waitingFor }: NonNullable<ReturnType<typeof notMoving>>) {
-  return `Not moving since ${minute(since)}. ${waitingFor}`;
+export function notMovingLine({ since, waitingFor }: { since: string; waitingFor?: string }, at: number) {
+  const duration = span(Math.floor((at - Date.parse(since)) / 60_000));
+  return `Not moving since ${minute(since)} (${duration}).${waitingFor ? ` ${waitingFor}` : ""}`;
 }
 
 /** What happens now, and what comes next or who has to act, at the given time in milliseconds. */

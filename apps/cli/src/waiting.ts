@@ -178,7 +178,7 @@ export function waitingVerb(commands: ReturnType<typeof createCommands>): Verb {
             : []),
         ]),
         ...steps.found.map(({ stepId, goal }) => `Step ${stepId}: ${quoted(goal)}`),
-        ...stalled.map((row) => `${row.ticket} (${row.itemId}). ${notMovingLine(row)}`),
+        ...stalled.map((row) => `${row.ticket} (${row.itemId}). ${notMovingLine(row, clock)}`),
         ...stopped.found.flatMap(({ itemId, ticket, now, next }) => [
           `Stopped ${ticket} (${itemId}): ${now}`,
           `  Next: ${next}`,

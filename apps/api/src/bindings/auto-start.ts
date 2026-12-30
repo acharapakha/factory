@@ -310,7 +310,7 @@ ${quoteRetroData({ title, change, expect })}`,
         for (const row of await workNotMoving(opened.value, now)) {
           if (stopped) return;
           if (now - (reported.get(row.itemId) ?? -Infinity) < REPORT_MS) continue;
-          process.stderr.write(`Ticket ${JSON.stringify(row.ticket)} (${row.itemId}). ${notMovingLine(row)}\n`);
+          process.stderr.write(`Ticket ${JSON.stringify(row.ticket)} (${row.itemId}). ${notMovingLine(row, now)}\n`);
           reported.set(row.itemId, now);
         }
         for (const [itemId, at] of reported) if (now - at >= REPORT_MS) reported.delete(itemId);
