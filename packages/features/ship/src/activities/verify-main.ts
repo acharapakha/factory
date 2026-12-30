@@ -28,7 +28,7 @@ export interface MainStore {
   readRepair(input: RepairVerificationRequest): Promise<"waiting" | "failed" | { target: Target; proof: unknown }>;
   keepProof(
     ref: string,
-    body: Target & { time: string; repairItemId?: string; repairRevision?: string },
+    body: Target & { time: string; repairItemId?: string; repairRevision?: string; greenRevision?: string },
   ): Promise<unknown>;
 }
 type MainEvidence =
@@ -145,6 +145,7 @@ export async function verifyMain(
   store: MainStore,
   host: MainHost | undefined,
   input: MainVerificationRequest,
+  gate: Pick<CodeHost, "liveFacts">,
 ): Promise<MainVerification> {
   const data = await store.readMain(input);
   if (
@@ -168,6 +169,20 @@ export async function verifyMain(
   }
   if (!result.ok || result.value.headSha !== target.revision) return { variant: "unavailable" };
   const { overall } = result.value;
+  if (overall !== "green" && host.includesCommit) {
+    const { repo, branch } = parsed;
+    const live = await gate.liveFacts({ repo, branch, effectClass: "merge" }).catch(() => null);
+    const ref = live?.ok ? live.value.ref_state : undefined;
+    const head = ref?.status === "known" && ref.state === "present" && ref.sha;
+    if (head && head !== target.revision && GIT_OBJECT_ID.test(head)) {
+      const checks = await host.getChecks(repo, head, [], branch).catch(() => null);
+      const green = checks?.ok && checks.value.headSha === head && checks.value.overall === "green";
+      if (green && (await host.includesCommit(repo, branch, target.revision, head).catch(() => false))) {
+        const proof = { ...target, greenRevision: head, time: new Date().toISOString() };
+        return proved(target, await store.keepProof(input.revisionRef, proof));
+      }
+    }
+  }
   if (overall === "failed") return failure(host, parsed.repo, result.value);
   if (overall !== "green") return { variant: overall };
   return proved(target, await store.keepProof(input.revisionRef, { ...target, time: new Date().toISOString() }));

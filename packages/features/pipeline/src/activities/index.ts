@@ -14,7 +14,7 @@ import {
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import { digestBytes, readStageResult } from "@acharapakha/factory-contracts/digest";
-import { isBigChange, isPlanTitle } from "@acharapakha/factory-domain/work";
+import { decideItemEnd, isBigChange, isPlanTitle } from "@acharapakha/factory-domain/work";
 import {
   endDeliveryWait,
   type ProjectContext,
@@ -36,7 +36,7 @@ export { changeSize } from "@acharapakha/factory-domain/work";
 export { readHelperResult } from "./delegation.ts";
 export { readInterruption } from "./interruption.ts";
 export { workflowTiming } from "./timing.ts";
-export { assessChangeCheck, failedChangeCheck, isBigChange, stageChange };
+export { assessChangeCheck, decideItemEnd, failedChangeCheck, isBigChange, stageChange };
 
 export interface PipelineOptions {
   /** The one project this worker serves. */
@@ -222,19 +222,8 @@ export function pipelineActivities({
       (causation.requestId !== itemId || !(await readTogether(context, (read) => denied(read, itemId))))
     )
       return fail("invalid_request", "No stored refusal for this item");
-    if (request.toState === "delivered" && !request.stageEvidence) {
-      if (causation.variant !== "operation") return fail("invalid_request", "Missing merge proof");
-      const merged = await readTogether(context, async (read) => {
-        const effect = await read.effect(causation.operationId);
-        return (
-          effect?.state === "complete" &&
-          effect.proposal.effectClass === "merge" &&
-          effect.proposal.scope.itemId === itemId &&
-          effect.proposal.scope.traversalId === (await read.item(itemId))?.route.at(-1)?.traversalId
-        );
-      });
-      if (!merged) return fail("invalid_request", "Missing completed merge");
-    }
+    if (request.toState === "delivered" && !request.stageEvidence)
+      return fail("invalid_request", "Missing delivery evidence");
     const round = entry && request.reasonRef && (await restart(itemId, entry.traversalId, request.reasonRef));
     const receipt = await recordItemTransition(
       context,

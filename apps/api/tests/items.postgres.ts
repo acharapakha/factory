@@ -444,6 +444,7 @@ function resultsOf(projectId: string) {
 }
 
 const accepting: RelayTargets = {
+  decideItemEnd: () => "cancelled",
   canAbandon: async () => true,
   check: async () => "absent",
   dispatch: async () => "delivered",
@@ -473,7 +474,7 @@ async function lostItem(startReply: "delivered" | "uncertain" | "target_rejected
   };
   const neverAsked: RelayTargets["inspect"] = async () => expect.unreachable("only a cancel asks");
   expect<unknown>((await relay(neverAsked))?.state).toBe(
-    { delivered: "delivered", uncertain: "pending", target_rejected: "dead" }[startReply],
+    { delivered: "delivered", uncertain: "pending", target_rejected: "pending" }[startReply],
   );
   const cancel = async (name: string, reason?: string) => {
     const { revision } = await owner.getWorkStatus(id);
@@ -1316,13 +1317,11 @@ describe("items", () => {
     const relay = async () => {
       let sent: string | undefined;
       const targets = {
-        check: async () => "absent" as const,
+        ...accepting,
         dispatch: async ({ contract }: { contract: string }) => {
           sent = contract;
           return contract.includes("OwnerCommand") ? ("uncertain" as const) : ("delivered" as const);
         },
-        inspect: async () => ({ state: "open" }) as const,
-        publishWake: async () => {},
       };
       await relayOnce(context, targets, undefined, "dispatch");
       return sent;
@@ -2034,7 +2033,7 @@ describe("items", () => {
   });
 
   // A server that never answers a read must never get a send, even after several attempts.
-  it("an outage before the first send frees the ticket on expiry", async () => {
+  it("an outage before the first send keeps the ticket and warns after a minute", async () => {
     const { start, asOwner, context, owner } = await setup();
     const id = (await start("one")).resultingRef?.id;
     if (!validateItemId(id)) expect.unreachable();
@@ -2062,28 +2061,29 @@ describe("items", () => {
     ]);
     const expired = await relayOnce(context, offline);
     if (sends !== 0) expect.unreachable();
-    expect([expired?.state, expired?.code]).toStrictEqual(["dead", "retry_exhausted"]);
+    expect(expired?.state).toBe("pending");
+    expect((await owner.getWorkStatus(id)).status).toBe("received");
     if ((await owner.getWorkReason(id)).endReason !== "start_not_delivered") expect.unreachable();
-    expect(await hasOpenItems(context)).toBe(false);
-    if ((await start("again")).resultingRef?.kind !== "item") expect.unreachable();
+    expect(await hasOpenItems(context)).toBe(true);
+    if ((await start("again")).resultingRef?.kind !== "running_item") expect.unreachable();
   });
 
-  it("a refusal of the first send after an outage frees the ticket", async () => {
+  it("a refusal of the first send after an outage keeps the ticket", async () => {
     const { start, context } = await afterOutage();
     const refused = await relayOnce(context, { ...accepting, dispatch: async () => "target_rejected" });
-    if (refused?.code !== "target_rejected") expect.unreachable();
-    expect(await hasOpenItems(context)).toBe(false);
-    if ((await start("again")).resultingRef?.kind !== "item") expect.unreachable();
+    if (refused?.state !== "pending") expect.unreachable();
+    expect(await hasOpenItems(context)).toBe(true);
+    if ((await start("again")).resultingRef?.kind !== "running_item") expect.unreachable();
   });
 
-  it("a lost reply to the first send after an outage keeps the ticket even on expiry", async () => {
+  it("a lost reply to the first send after an outage keeps the ticket after a day", async () => {
     const { start, context, asOwner, id } = await afterOutage();
     const sent = await relayOnce(context, { ...accepting, dispatch: async () => "uncertain" });
     if (sent?.state !== "pending") expect.unreachable();
     await asOwner("update public.outbox set created_at=now()-interval '1 day',next_try=now() where target_ref=$1", [
       id,
     ]);
-    if ((await relayOnce(context, accepting))?.state !== "dead") expect.unreachable();
+    if ((await relayOnce(context, accepting))?.state !== "delivered") expect.unreachable();
     expect(await hasOpenItems(context)).toBe(true);
     if ((await start("again")).resultingRef?.id !== id) expect.unreachable();
   });
@@ -2102,56 +2102,97 @@ describe("items", () => {
       },
     });
     if (lost?.state !== "lost_claim") expect.unreachable();
-    if ((await relayOnce(context, accepting))?.state !== "dead") expect.unreachable();
+    if ((await relayOnce(context, accepting))?.state !== "delivered") expect.unreachable();
     expect(await hasOpenItems(context)).toBe(true);
   });
 
-  it("expiry on the first claim frees the ticket without a send", async () => {
+  it("an old first claim delivers and clears the warning", async () => {
     const { start, asOwner, context, owner } = await setup();
     const id = (await start("one")).resultingRef?.id;
     if (!validateItemId(id)) expect.unreachable();
     await asOwner("update public.outbox set created_at=now()-interval '1 day' where target_ref=$1", [id]);
-    const expired = await relayOnce(context, accepting);
-    expect([expired?.attempt, expired?.code]).toStrictEqual([1, "retry_exhausted"]);
-    if ((await owner.getWorkReason(id)).endReason !== "start_not_delivered") expect.unreachable();
-    expect(await hasOpenItems(context)).toBe(false);
+    expect((await owner.getWorkReason(id)).endReason).toBe("start_not_delivered");
+    expect((await relayOnce(context, accepting))?.state).toBe("delivered");
+    expect((await owner.getWorkReason(id)).endReason).toBeUndefined();
   });
 
   it("a refusal on retry cannot rule out an earlier send", async () => {
     const { id, context, owner, asOwner } = await lostItem("uncertain");
     await asOwner("update public.outbox set next_try=now() where target_ref=$1", [id]);
     const refused = await relayOnce(context, { ...accepting, dispatch: async () => "target_rejected" });
-    expect([refused?.attempt, refused?.outcome]).toStrictEqual([2, "target_rejected"]);
+    expect([refused?.attempt, refused?.state]).toStrictEqual([2, "pending"]);
     if ((await owner.getWorkStatus(id)).status !== "received") expect.unreachable();
     expect(await hasOpenItems(context)).toBe(true);
   });
 
   for (const outcome of ["target_rejected", "dismissed"] as const) {
     it(`cancel skips the search for an already ended start (${outcome})`, async () => {
-      const { id, intakeId, owner, context, cancel, relay } = await lostItem(
+      const { id, intakeId, owner, context, cancel, relay, asOwner } = await lostItem(
         outcome === "dismissed" ? "delivered" : outcome,
       );
       if (outcome === "dismissed")
         await recordAdmission(context, intakeId, { variant: "dismissed", reason: "closed_ticket" });
+      else await asOwner("update public.outbox set state=3 where target_ref=$1", [id]);
       if ((await owner.getWorkStatus(id)).status !== "failed") expect.unreachable();
       await cancel("end");
       if ((await relay(async () => ({ state: "missing" })))?.outcome !== "target_not_found") expect.unreachable();
     });
   }
 
+  it("an accepted cancel ends a repeatedly refused start and prevents a late send", async () => {
+    const { id, context, owner, cancel, asOwner, relay } = await lostItem("target_rejected");
+    expect((await relay(accepting.inspect))?.state).toBe("pending");
+    await asOwner("update public.outbox set created_at=now()-interval '1 minute',next_try=now() where target_ref=$1", [
+      id,
+    ]);
+    let sends = 0;
+    const targets: RelayTargets = {
+      ...accepting,
+      inspect: async () => ({ state: "missing" }),
+      dispatch: async ({ contract }) => {
+        if (contract.includes("OwnerCommand")) return "target_not_found";
+        sends++;
+        return "target_rejected";
+      },
+    };
+    const late = await relayOnce(context, {
+      ...targets,
+      async check() {
+        await cancel("accept", acceptMissing(id));
+        expect(await relayOnce(context, targets, undefined, "dispatch")).toBeNull();
+        await asOwner(
+          "update public.outbox set claim_until=now(),next_try=now()+interval '1 hour' where target_ref=$1 and claim_id is not null",
+          [id],
+        );
+        expect((await relayOnce(context, targets, undefined, "dispatch"))?.outcome).toBe("applied");
+        return "absent";
+      },
+    });
+    expect(late?.state).toBe("lost_claim");
+    expect((await owner.getWorkStatus(id)).status).toBe("cancelled");
+    await asOwner("update public.outbox set next_try=now() where target_ref=$1", [id]);
+    expect((await relayOnce(context, targets, undefined, "dispatch"))?.state).toBe("dead");
+    expect(sends).toBe(0);
+  });
+
   // A start can reach Temporal and lose its reply before the item stores its first transition.
   it("an unacknowledged start keeps the ticket until the owner can settle it", async () => {
     const { id, relay, cancel, start, owner, context, asOwner } = await lostItem("uncertain");
-    await asOwner("update public.outbox set created_at=now()-interval '1 day',next_try=now() where target_ref=$1", [
-      id,
-    ]);
+    await cancel("early");
+    await asOwner(
+      `update public.outbox set created_at=now()-interval '1 day',
+        next_try=case when receipt_key is null then now() else now()+interval '1 hour' end where target_ref=$1`,
+      [id],
+    );
     const expired = await relayOnce(context, {
       ...accepting,
       check: async () => {
         throw new Error("History unavailable");
       },
     });
-    if (expired?.outcome !== "retry_exhausted") expect.unreachable();
+    if (expired?.state !== "pending") expect.unreachable();
+    await asOwner("update public.outbox set next_try=now() where id=$1", [expired.id]);
+    expect((await relayOnce(context, { ...accepting, check: async () => "duplicate" }))?.state).toBe("delivered");
     const again = (await start("again")).resultingRef;
     expect([again?.kind, again?.id]).toStrictEqual(["running_item", id]);
     const other = await start("other", "EX-2");
@@ -2163,8 +2204,7 @@ describe("items", () => {
 
     // No fact or acknowledged delivery ties this start to a server, even after retention.
     const missing: RelayTargets["inspect"] = async () => ({ state: "missing" });
-    await cancel("early");
-    if ((await relay(missing))?.outcome !== "workflow_missing") expect.unreachable();
+    expect((await relay(missing))?.outcome).toBe("retry_exhausted");
     await asOwner("update public.outbox set next_try=now()-interval '8 days' where id=$1", [expired.id]);
     await cancel("late");
     if ((await relay(missing))?.outcome !== "workflow_missing") expect.unreachable();
@@ -2208,7 +2248,7 @@ describe("items", () => {
 
     if ((await relay(async () => closed))?.state !== "delivered") expect.unreachable();
     if ((await owner.getCommand("cancel")).disposition !== "applied") expect.unreachable();
-    if ((await owner.getWorkStatus(id)).status !== "failed") expect.unreachable();
+    if ((await owner.getWorkStatus(id)).status !== "cancelled") expect.unreachable();
     expect((await owner.getWorkReason(id)).endReason).toBe(`workflow_gone_while_shipping:${operation}`);
     const run = await readRunState(context, fence.runId);
     // A late turn of the attempt finds the run stopped.
@@ -2276,6 +2316,23 @@ describe("items", () => {
     await asOwner("update public.outbox set delivered_at=delivered_at-interval '8 days' where project_id=$1", [
       projectId,
     ]);
+    const sweep = (inspect: Parameters<typeof recoverStageTurns>[1]["inspect"]) =>
+      recoverStageTurns(context, {
+        inspect,
+        signal: new AbortController().signal,
+        clean: async () => true,
+        probe: async () => {},
+        report: () => {},
+      });
+    await sweep(async () => ({ state: "missing" }));
+    expect((await owner.getWorkProgress(id)).waitsFor?.kind).toBe("workflow_missing");
+    expect(await relayOnce(context, accepting)).toBeNull();
+    const closed = async () => ({ state: "closed", execution: "lost", runs: [] }) as const;
+    await sweep(closed);
+    await sweep(closed);
+    expect((await relayOnce(context, accepting))?.state).toBe("delivered");
+    expect(await relayOnce(context, accepting)).toBeNull();
+    expect((await owner.getWorkProgress(id)).waitsFor).toBeUndefined();
     await cancel("other");
     if ((await relay(server(new Set())))?.outcome !== "workflow_missing") expect.unreachable();
     expect((await owner.getCommand("other")).decline).toStrictEqual({

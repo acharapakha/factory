@@ -79,14 +79,23 @@ describe("verify main", () => {
     jest.useRealTimers();
   });
 
-  it("main verification asks for the accepted branch's checks before saving proof", async () => {
+  it("checks the accepted branch and requires ancestry for a later green head", async () => {
     const f = fixture({});
+    const sha = "4".repeat(40);
     f.host.getChecks = async (_, headSha, _required, branch) => ({
       ok: true,
-      value: { headSha, entries: [], overall: branch === "release/main" ? "pending" : "green" },
+      value: { headSha, entries: [], overall: branch === "release/main" && headSha !== sha ? "pending" : "green" },
     });
-    expect(await f.run()).toStrictEqual({ variant: "pending" });
+    const liveFacts = async () =>
+      ({ ok: true, value: { ...new Store().live, ref_state: { status: "known", state: "present", sha } } }) as const;
+    const verify = shipActivities(f.store, { liveFacts }, undefined, undefined, f.host)["gate.verifyMain.v1"];
+    f.host.includesCommit = async () => false;
+    expect(await verify(request)).toStrictEqual({ variant: "pending" });
     expect(f.saved()).toBe(null);
+    f.host.includesCommit = async (_, branch, base, head) =>
+      branch === "release/main" && base === merged && head === sha;
+    expect(await verify(request)).toEqual({ variant: "passed" });
+    expect(f.saved()).toMatchObject({ body: { ...target, greenRevision: sha } });
   });
 
   it("a green merge has durable proof for this branch and revision", async () => {

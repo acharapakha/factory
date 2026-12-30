@@ -171,7 +171,9 @@ export function waitingVerb(commands: ReturnType<typeof createCommands>): Verb {
           openApprovals: awaitingApproval.has(itemId) ? 1 : null,
           openQuestion: asking.has(itemId),
         };
-        if (work.status === "running" && readRoundRetry(reason) && progress.waitsFor?.kind !== "workflow_missing") {
+        const retry =
+          work.status === "running" ? readRoundRetry(reason) : work.status === "received" && reason.endReason;
+        if (retry || progress.waitsFor?.kind === "workflow_missing") {
           const { now, next } = statusSentence(facts, clock);
           retries.push({ itemId, ticket: ticket.key, now, next });
         } else {

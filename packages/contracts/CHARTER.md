@@ -75,7 +75,7 @@ What crosses every boundary of the factory: JSON Schema 2020-12 shapes, the Open
 The draft round read carries the stored position, decision, head and the finished writer commit before any join.
 A draft stage entry can carry the retained round ends and their total.
 A draft transition can carry the reason and time of a scheduled round retry.
-A transition can name a verified refusal as the cause of cancellation or a completed merge as proof of delivery with a note.
+A transition can name a verified refusal as the cause of cancellation or carry merge evidence for a verified delivery.
 The draft launch can name a previous mirror and a reviewed head for recreating a conflicted comparison tree without changing the review answer.
 The draft runtime resolution can name the earlier answers and the review required on a return.
 It can also name the sealed local copy of the last push for a continuing writer.

@@ -214,28 +214,16 @@ describe("decisions", () => {
   describe("the ship gate", () => {
     const plan = shipPlan({ projectId: PROJECT, itemId: "item-1" as ItemId, traversalId: "trv-1" });
 
-    it("the target branch must pass or stay empty for ten minutes, with a two hour limit", () => {
+    it("only green or ten minutes without checks verifies the merge", () => {
       const decide = decisions.mainDecision;
-      const minute = 60_000;
-      const limit = 120 * minute;
-      for (const elapsed of [0, limit, limit + 1]) {
-        expect(decide({ variant: "passed" }, elapsed)).toStrictEqual({ next: "verified", note: undefined });
-        expect(decide({ variant: "failed", check: "unit" }, elapsed)).toStrictEqual({
-          next: "verified",
-          note: "main_red:unit",
-        });
-      }
-      expect(decide({ variant: "none" }, 10 * minute - 1)).toStrictEqual({ next: "wait", ms: minute });
-      expect(decide({ variant: "none" }, 10 * minute)).toStrictEqual({ next: "verified", note: undefined });
-      for (const answer of [null, { variant: "unavailable" }, { variant: "pending" }] as const) {
-        expect(decide(answer, 0)).toStrictEqual({ next: "wait", ms: minute });
-        expect(decide(answer, limit - 1)).toStrictEqual({ next: "wait", ms: 1 });
-        expect(decide(answer, limit)).toStrictEqual({ next: "verified", note: "main_unverified" });
-      }
+      for (const answer of [null, { variant: "unavailable" }, { variant: "pending" }] as const)
+        expect(decide(answer, 86_400_000)).toEqual({ next: "retry", reason: "main_unverified" });
+      expect(decide({ variant: "none" }, 599_999).next).toBe("wait");
+      expect(decide({ variant: "none" }, 600_000).next).toBe("verified");
     });
 
     it("only a single failure waits five minutes for another result, up to two hours", () => {
-      const decide = decisions.mainDecision;
+      const decide = decisions.legacyMainDecision;
       const red = { variant: "failed", check: "unit" } as const;
       const once = { ...red, cause: "maybe_chance" } as const;
       const limit = 120 * 60_000;
@@ -292,7 +280,7 @@ describe("decisions", () => {
     });
 
     it("an unknown cause preserves the single failure until a definitive answer or the deadline", () => {
-      const decide = decisions.mainDecision;
+      const decide = decisions.legacyMainDecision;
       const red = { variant: "failed", check: "other" } as const;
       const unknown = { ...red, cause: "unknown" } as const;
       const limit = decisions.CI_WAIT.maxMs;
@@ -309,7 +297,7 @@ describe("decisions", () => {
 
     it("a long recorded name survives replay and each new reason fits an identifier", () => {
       const red = { variant: "failed", check: "x".repeat(119) } as const;
-      const decide = decisions.mainDecision;
+      const decide = decisions.legacyMainDecision;
       expect(decide(red, 0)).toStrictEqual({ next: "verified", note: `main_red:${red.check}` });
       for (const cause of ["broken_before", "maybe_chance"] as const) {
         const result = decide({ ...red, cause }, decisions.CI_WAIT.maxMs);

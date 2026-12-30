@@ -45,7 +45,7 @@ import { commandRefusal, failureLeadsOn, isOver, leaseRelease, runEnded } from "
 import { signalExternal, startChild } from "./generated/calls.ts";
 import { declaredCalls } from "./io.ts";
 import type { EndReason } from "./reasons.ts";
-import { planReviewReturnsEnabled, roundsEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
+import { itemEndEnabled, planReviewReturnsEnabled, roundsEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
 import type { WorkItemState } from "./types.ts";
 
 /** Thrown at a wait once the item has ended or is being cancelled, to leave whatever was going on. */
@@ -126,7 +126,9 @@ export class ItemRun {
   /** The setup requests the desk has not answered yet. */
   #setupRequests = 0;
 
-  constructor(state: WorkItemState) {
+  constructor(state: WorkItemState, commandKey?: string) {
+    if (state.item.tag === "stopping")
+      this.#cancelCause = commandKey ? { commandKey, reason: "owner_cancelled" } : { causeRef: state.itemId };
     this.state = state;
     this.call = declaredCalls(`wi/${state.itemId}`, () => {
       this.state.effectSeq += 1;
@@ -290,7 +292,13 @@ export class ItemRun {
     note?: EndReason,
   ): Promise<void> {
     const { state } = this;
-    const { state: next, effects } = accepted<ItemState>(itemTransition(state.item, event));
+    const { itemId } = state;
+    const { state: next, effects } =
+      event.type === "pipeline_stopped" && !itemEndEnabled()
+        ? { state: { tag: "failed", itemId, reasonRef: event.reasonRef } as const, effects: [] }
+        : event.type === "pipeline_completed" && !event.delivery && !itemEndEnabled()
+          ? { state: { tag: "delivered", itemId } as const, effects: [] }
+          : accepted<ItemState>(itemTransition(state.item, event));
     const reasonRef =
       event.type === "pipeline_stopped"
         ? event.reasonRef

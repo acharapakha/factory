@@ -107,9 +107,9 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   `lastTransitionAt` gives the latest recorded change of the item or any of its runs, or the start while there is none.
   A run whose turn reservation has ended is shown as idle until the next phase is recorded.
   A finished launch under a current reservation is shown as collecting the result until the turn advances or a correction launches.
-  `GetWorkReason` has why the item ended and until when it waits for CI.
+  `GetWorkReason` gives the end reason or the current wait, including delayed starts and held ticket storage.
   `GetWorkProgress` has the pull request, its merge commit and whether the item waits for a run slot, the checks, the code host or an approval that no longer counts (`approval`), or (`resume`) for a person who lets its stopped run go on.
-  A cancel declined for missing history at this revision takes precedence in `waitsFor` as `workflow_missing`.
+  Missing workflow history found by the sweep or a declined cancel at this revision takes precedence in `waitsFor` as `workflow_missing`.
   It reads the stored delivery, broker and slot records and asks the code host nothing.
   `GetWorkReview` has what the last review of the change answered, or that it runs or is over without a valid answer.
   A review is over once the item has left its stage, also when its run broke.

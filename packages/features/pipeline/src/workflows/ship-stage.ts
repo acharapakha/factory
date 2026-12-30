@@ -29,6 +29,7 @@ import {
   effectIntent,
   type GateExit,
   gateDecision,
+  legacyMainDecision,
   mainDecision,
   noteAnswer,
   reviewReturn,
@@ -55,7 +56,7 @@ import {
 import { type ItemRun, RuntimeRevoked } from "./item-run.ts";
 import { beginRepair, waitForRepair } from "./main-repair.ts";
 import { type EndReason, reported } from "./reasons.ts";
-import { firstPollCiWaitEnabled, roundsEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
+import { firstPollCiWaitEnabled, itemEndEnabled, roundsEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
 import type { Approval, ShipPhase } from "./types.ts";
 
 /** A void sends the operation back to the gate with fresh facts; at this many the owner has to look. */
@@ -479,11 +480,17 @@ export async function finishMerge(
 ): Promise<GateExit> {
   const { approvalId } = acceptance;
   run.merged = { operationId, evidence };
-  const accepted = await run.finish(orNull(run.call.recordAccepted(acceptance)));
-  // A stored revision proves this ship only when it names the approval just used.
-  if (accepted?.integrityDecisionRef !== approvalId)
-    return leave(run, "acceptance_missing", escalated("acceptance_not_recorded", approvalId));
-  const { revisionRef } = accepted;
+  run.state.merge ??= { operationId };
+  const { merge } = run.state;
+  merge.acceptance = acceptance;
+  if (!merge.acceptedRevisionRef || !itemEndEnabled()) {
+    const accepted = await run.finish(orNull(run.call.recordAccepted(acceptance)));
+    // A stored revision proves this ship only when it names the approval just used.
+    if (accepted?.integrityDecisionRef !== approvalId)
+      return leave(run, "acceptance_missing", escalated("acceptance_not_recorded", approvalId));
+    merge.acceptedRevisionRef = accepted.revisionRef;
+  }
+  const revisionRef = merge.acceptedRevisionRef;
   run.merged.evidence = { ...evidence, acceptedRevisionRef: revisionRef };
   return verifyMain(run, scope, revisionRef);
 }
@@ -500,13 +507,20 @@ async function verifyMain(
     afterMerge: true,
   });
   move(run, "acceptance_stored_unverified");
-  const started = now();
+  const merge = run.state.merge;
+  if (!merge) throw new Error("Missing merge");
+  merge.verificationStarted ??= now();
+  const started = merge.verificationStarted;
   const request = { projectId, itemId, traversalId, revisionRef };
   let failedOnce: string | undefined;
   for (;;) {
     const answer = await run.finish(orNull(run.call.verifyMain(request)));
-    const decision = mainDecision(answer, now() - started, failedOnce);
+    const decision = itemEndEnabled()
+      ? mainDecision(answer, now() - started, merge.repairFailed)
+      : legacyMainDecision(answer, now() - started, failedOnce);
     switch (decision.next) {
+      case "retry":
+        return leave(run, "main_failed", failed(decision.reason));
       case "verified":
         return leave(run, "main_verified", { result: "shipped", revisionRef, note: decision.note });
       case "repair": {
@@ -516,6 +530,7 @@ async function verifyMain(
           failedOnce = undefined;
           continue;
         }
+        merge.repairFailed = true;
         if (start.next === "red") return leave(run, "main_failed", failed(reason));
         move(run, "repair_started");
         const { repairItemId } = start;
@@ -529,6 +544,8 @@ async function verifyMain(
         );
       }
       case "wait":
+        if (itemEndEnabled() && run.state.item.tag === "stopping")
+          return leave(run, "main_failed", failed("main_unverified"));
         failedOnce = decision.failedOnce;
         await run.settle(() => false, decision.ms);
     }
