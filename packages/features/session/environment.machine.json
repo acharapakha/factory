@@ -1,0 +1,13 @@
+{
+  "initial": "requested",
+  "states": ["requested", "building", "ready", "refused"],
+  "events": ["reuse", "build", "pin", "fail"],
+  "final": ["ready", "refused"],
+  "transitions": [
+    { "from": "requested", "event": "reuse", "to": "ready" },
+    { "from": "requested", "event": "build", "to": "building" },
+    { "from": "requested", "event": "fail", "to": "refused" },
+    { "from": "building", "event": "pin", "to": "ready" },
+    { "from": "building", "event": "fail", "to": "refused" }
+  ]
+}
