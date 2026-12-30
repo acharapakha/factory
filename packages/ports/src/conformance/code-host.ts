@@ -1,8 +1,7 @@
 // Code-host cases shared by the locked Node checker and Bun.
 
-import { inspect } from "node:util";
+import { inspect, types } from "node:util";
 import {
-  type CheckEntry,
   CODE_HOST_EFFECT_CLASSES,
   type CodeHost,
   type CodeHostDestination,
@@ -17,77 +16,14 @@ import {
   GIT_OBJECT_ID,
   type GitObjectId,
   HEAD_SHA_MOVED,
-  type MergeQueue,
   PR_NOT_OPEN,
   type ProposerLabels,
   SHA256_DIGEST,
 } from "../code-host/index.ts";
+import type { CodeHostFixture, CodeHostStandIn, ConformanceCodeHost, OpenCodeHost } from "./code-host-stand-in.ts";
 import { compare, mismatch } from "./failure.ts";
 
-export type ConformanceProbeFaultKind = "timeout" | "upstream_unavailable";
-export type ConformanceWriteTimeoutTarget = "push_branch" | "open_pr" | "update_pr" | "merge_pr";
-
-/** A fresh, isolated code-host connector harness for one conformance case. */
-interface CodeHostFixture {
-  readonly host: CodeHost;
-  readonly gaps?: CodeHostGaps;
-  readonly repo: CodeHostRepo;
-  readonly mirrorPath: string;
-  readonly baseSha: GitObjectId;
-  readonly nextSha: GitObjectId;
-  readonly secondSha: GitObjectId;
-  readonly thirdSha: GitObjectId;
-  /**
-   * Secret values configured inside the connector (such as private key material or installation tokens). Conformance checks that none ever appears in output, receipts, probes or errors.
-   */
-  readonly canarySecrets: readonly (string | Uint8Array)[];
-  readonly observePr: (prNumber: number) => Promise<{
-    readonly state: "open" | "closed";
-    readonly merged: boolean;
-    readonly comments: readonly { readonly body: string }[];
-  }>;
-  readonly setChecksOnSha: (sha: GitObjectId, checks: readonly CheckEntry[]) => Promise<void>;
-  readonly mutateRemotePr: (
-    prNumber: number,
-    patch: {
-      readonly title?: string;
-      readonly body?: string;
-      readonly headSha?: GitObjectId;
-      readonly baseRef?: string;
-      readonly baseSha?: GitObjectId;
-      readonly merged?: boolean;
-      readonly mergeCommitSha?: GitObjectId | null;
-      readonly firstParentSha?: GitObjectId | null;
-    },
-  ) => Promise<void>;
-  /** Injects a one-shot failure on the next probe call; the connector must return a `CodeHostProbeFailure`, never `absent`. */
-  readonly injectNextProbeFailure: (kind: ConformanceProbeFaultKind) => Promise<void>;
-  /**
-   * Simulates a lost write response on the next call to `target`: the remote mutation commits,
-   * then the transport times out so the connector must return an uncertain error reconcilable by probe.
-   */
-  readonly injectNextWriteTimeout: (target: ConformanceWriteTimeoutTarget) => Promise<void>;
-  /** Returns how many remote merge mutations executed in this harness, detecting repeated merges that reuse one SHA. */
-  readonly getMergeMutationCount: () => Promise<number>;
-  /** Count actual remote pushes, including retries with the same SHA. */
-  readonly getPushMutationCount: () => Promise<number>;
-  readonly dispose: () => Promise<void>;
-}
-
-export interface ConformanceCodeHost extends CodeHostFixture {
-  /** Serves the fixture repository from a local Git repository, when a fixture supports real Git. */
-  readonly serveRepository: (folder: string) => Promise<void>;
-}
-
-/** Stand-in for the locked checker. All operations, including the mirror, run in memory. */
-export interface CodeHostStandIn extends CodeHostFixture {
-  readonly host: CodeHost & MergeQueue;
-  /** A change made on the remote to the branch that the mirror fetches. */
-  readonly setRemoteRef: (branch: string, revision: GitObjectId | null) => Promise<void>;
-}
-
 const CHECK_CANARY = "code-host-check-canary-78a954e6";
-export type OpenCodeHost = (canary: string) => Promise<CodeHostStandIn>;
 
 const GAP_NAMES = ["branchProtection", "hostChecks", "mergeQueue", "repoVisibility"];
 
@@ -199,7 +135,25 @@ function assertNoLeak(text: string, leaks: readonly string[], what: string): voi
   if (hit !== undefined) mismatch(what, "no secret value", "a configured secret");
 }
 
-async function captureOutput(body: () => Promise<void>): Promise<string> {
+function watchReturns<T extends CodeHost>(host: T, leaks: readonly string[]): T {
+  const check = (result: unknown) => {
+    for (const rendering of renderings(result)) assertNoLeak(rendering, leaks, "returned value or error");
+    return result;
+  };
+  // Use a separate proxy target so a fixture can supply a frozen host.
+  return new Proxy({} as T, {
+    get(_target, key) {
+      const method = Reflect.get(host, key);
+      if (typeof method !== "function") return method;
+      return (...args: unknown[]) => {
+        const result: unknown = Reflect.apply(method, host, args);
+        return types.isPromise(result) ? result.then(check) : check(result);
+      };
+    },
+  });
+}
+
+async function captureOutput(body: () => Promise<void>, leaks: readonly string[]): Promise<void> {
   const chunks: string[] = [];
   const record = (chunk: unknown): void => {
     chunks.push(chunk instanceof Uint8Array ? Buffer.from(chunk).toString("utf8") : String(chunk));
@@ -233,8 +187,8 @@ async function captureOutput(body: () => Promise<void>): Promise<string> {
       const method = saved[index];
       if (method !== undefined) console[name] = method;
     });
+    assertNoLeak(chunks.join(""), leaks, "captured output");
   }
-  return chunks.join("");
 }
 
 function sampleDestination(repo: CodeHostRepo, effectClass = "open_pr"): CodeHostDestination {
@@ -1276,6 +1230,11 @@ function buildCases(shared: boolean) {
           title: "Title edited during merge TOCTOU window",
         });
         if (probeObservation(await host.probeMerge(renewed)).variant !== "present_conflicting") unexpected();
+
+        await mutateRemotePr(pr.prNumber, { title: rendered.title, merged: false });
+        const closed = probeObservation(await host.probeMerge(renewed));
+        compare(closed.variant, "not same", "present_matching", "merge proof for a closed unmerged pull request");
+        compare(closed.evidence.merged, "not same", true, "merge evidence for a closed unmerged pull request");
       },
     );
 
@@ -1695,7 +1654,7 @@ function buildCases(shared: boolean) {
         unexpected("ConformanceCodeHost.canarySecrets must supply at least one 8+ byte canary secret");
 
       const seen: unknown[] = [];
-      const output = await captureOutput(async () => {
+      const exercise = async () => {
         seen.push(host.manifest());
 
         seen.push(
@@ -2089,9 +2048,8 @@ function buildCases(shared: boolean) {
         });
         if (mergeTimeout.ok !== false) unexpected();
         seen.push(mergeTimeout);
-      });
-
-      assertNoLeak(output, leaks, "captured output");
+      };
+      await captureOutput(exercise, leaks);
       for (const rendering of seen.flatMap(renderings)) {
         assertNoLeak(rendering, leaks, "returned value or error");
       }
@@ -2122,7 +2080,8 @@ export function codeHostSharedCases(open: OpenCodeHost, reportGaps: (names: read
             declared = structuredClone(gaps);
             reportGaps(Object.keys(gaps).sort());
           } else compare(gaps, "deep equal", declared, "stand-in gap declaration across cases");
-          await run(async () => fixture);
+          const watched = { ...fixture, host: watchReturns(fixture.host, leaks) };
+          await captureOutput(() => run(async () => watched), leaks);
         } finally {
           await fixture.dispose();
         }
@@ -2220,6 +2179,7 @@ export function codeHostSharedCases(open: OpenCodeHost, reportGaps: (names: read
         }),
       );
       const request = { repo, prNumber: pr.prNumber };
+      errValue(await host.readQueue({ ...request, prNumber: 99999 }));
       const target = okValue(await host.readQueue(request));
       compare(target.enabled, "same", !gaps?.mergeQueue, "queue enabled");
       compare(target.pr.prNumber, "same", pr.prNumber, "queue pull request");
@@ -2248,11 +2208,13 @@ export function codeHostSharedCases(open: OpenCodeHost, reportGaps: (names: read
         await setChecksOnSha(nextSha, [
           { name: "build", kind: "check_run", status: "completed", conclusion: "success" },
         ]);
+        errValue(await host.enqueuePr({ ...enqueue, mergePolicy: "forbidden" }));
         const entry = okValue(await host.enqueuePr(enqueue));
         compare(entry.headSha, "same", nextSha, "queued head");
         const queued = okValue(await host.readQueue(request)).current;
         compare(queued.status, "===", "waiting", "queue status after entry");
         compare(queued.entry.id, "same", entry.id, "queue entry");
+        errValue(await host.dequeuePr({ ...request, entryId: "" }));
         okValue(await host.dequeuePr({ ...request, entryId: entry.id }));
         compare(
           okValue(await host.readQueue(request)).current.status,
@@ -2263,8 +2225,8 @@ export function codeHostSharedCases(open: OpenCodeHost, reportGaps: (names: read
       }
       okValue(await host.pushBranch({ repo, mirrorPath, branch: base, headSha: secondSha, expectedOldSha: baseSha }));
       compare(okValue(await host.readQueue(request)).baseTip, "same", secondSha, "fresh queue base tip");
+      okValue(await host.closePr({ ...request, expectedHeadSha: nextSha, comment: "Closed for review" }));
       if (gaps?.mergeQueue) {
-        okValue(await host.closePr({ ...request, expectedHeadSha: nextSha, comment: "Closed for review" }));
         const closed = okValue(await host.readQueue(request));
         compare(closed.enabled, "same", false, "queue enabled after close");
         compare(closed.current.status, "same", "closed", "queue status after close");
@@ -2273,6 +2235,13 @@ export function codeHostSharedCases(open: OpenCodeHost, reportGaps: (names: read
         compare(merged.enabled, "same", false, "queue enabled after merge");
         compare(merged.current.status, "===", "merged", "queue status after merge");
         compare(merged.current.mergeCommitSha, "same", thirdSha, "queue merge commit");
+      }
+      await mutateRemotePr(pr.prNumber, { merged: false, mergeCommitSha: thirdSha, firstParentSha: secondSha });
+      const closed = await host.readQueue(request);
+      if (gaps?.mergeQueue) okValue(closed);
+      if (closed.ok) {
+        compare(closed.value.current.status, "same", "closed", "queue status for a closed unmerged pull request");
+        compare(closed.value.pr.merged, "same", false, "queue evidence for a closed unmerged pull request");
       }
     }),
   ];

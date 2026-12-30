@@ -510,9 +510,10 @@ export function connectorFor(remote: ReturnType<typeof memoryRemote>): CodeHostC
           const pr = pulls.get(req.prNumber);
           if (!pr) return missing("pr");
           const { headSha, baseRef, mergeCommitSha } = pr;
-          const result = mergeCommitSha
-            ? ({ status: "merged", mergeCommitSha } as const)
-            : ({ status: pr.state === "open" ? "not_queued" : "closed" } as const);
+          const result =
+            pr.merged && mergeCommitSha
+              ? ({ status: "merged", mergeCommitSha } as const)
+              : ({ status: pr.state === "open" ? "not_queued" : "closed" } as const);
           return ok({
             pr: livePr(pr),
             pullRequestId: String(pr.prNumber),

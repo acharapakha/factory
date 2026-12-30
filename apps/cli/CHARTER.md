@@ -36,6 +36,7 @@ A token is never read from the command line. The registry escapes control codes 
 - `FACTORY_HOME` names the factory's folder by absolute path and defaults to `~/.factory`.
 - `factory connector guide <kind>` shows how to build a `work-source`, `worker-runtime` or `code-host` connector with the skill `build-connector` and the interface types.
   It shows an example for `work-source` and `code-host` and both conformance suites and their stand-in types for `worker-runtime`.
+  The code-host guide also shows the stand-in types and `judgeChecks` source.
   `factory connector check <id>` runs `packages/ports/scripts/check-connector.ts` on `own/connectors/<id>` in the factory's folder with the kind from the line `kind:` of its `connector.yaml`.
   For trackers and code hosts it names the tool gaps declared by the stand-in, including when the check passes.
   For worker runtimes it names the provider cases that the locked process leaves unchecked.

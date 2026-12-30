@@ -1,15 +1,10 @@
 // Bun registration for the full code-host suite.
 import { afterEach, describe, it } from "bun:test";
-import { type ConformanceCodeHost, codeHostFullCases } from "../conformance/code-host.ts";
+import { codeHostFullCases } from "../conformance/code-host.ts";
+import type { ConformanceCodeHost } from "../conformance/code-host-stand-in.ts";
 
-export {
-  type CodeHostStandIn,
-  type ConformanceCodeHost,
-  type ConformanceProbeFaultKind,
-  type ConformanceWriteTimeoutTarget,
-  codeHostCases,
-  type OpenCodeHost,
-} from "../conformance/code-host.ts";
+export { codeHostCases } from "../conformance/code-host.ts";
+export type * from "../conformance/code-host-stand-in.ts";
 
 /** Registers the code-host conformance suite under `label`. */
 export function codeHostConformance(label: string, open: () => Promise<ConformanceCodeHost>): void {

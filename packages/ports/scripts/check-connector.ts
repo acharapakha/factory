@@ -5,7 +5,8 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { codeHostSharedCases, type OpenCodeHost } from "../src/conformance/code-host.ts";
+import { codeHostSharedCases } from "../src/conformance/code-host.ts";
+import type { OpenCodeHost } from "../src/conformance/code-host-stand-in.ts";
 import { caseFailure } from "../src/conformance/failure.ts";
 import { type ConformanceProvider, providerCases } from "../src/conformance/provider.ts";
 import { type OpenWorkSource, workSourceCases } from "../src/conformance/work-source.ts";

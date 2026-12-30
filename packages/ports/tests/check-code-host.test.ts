@@ -127,6 +127,71 @@ describe("check a code host", () => {
     expect(run.output).not.toContain(token);
   });
 
+  // Why: mirror can disclose its login in fetch output on success or in the error on failure.
+  it.each([
+    ["success", "captured output"],
+    ["failure", "returned value or error"],
+  ])("rejects a mirror login leak on %s", async (when, diagnostic) => {
+    let token = "";
+    const run = await checkHost(async (canary) => {
+      token = canary;
+      const standIn = await openExample(canary);
+      const { host } = standIn;
+      return {
+        ...standIn,
+        host: {
+          ...host,
+          async mirrorRepository(input) {
+            const result = await host.mirrorRepository(input);
+            if (result.ok && when === "success") process.stderr.write(canary);
+            if (!result.ok && when === "failure") return { ok: false, error: { ...result.error, reason: canary } };
+            return result;
+          },
+        },
+      };
+    });
+    expect(run.status).toBe(1);
+    expect(run.output).toContain(
+      `mirrorRepository reports the fetched revision and fails on a missing branch — ${diagnostic}`,
+    );
+    expect(run.output).not.toContain(token);
+  });
+
+  // Why: neither the merge probe nor the queue read can treat a speculative commit as a completed merge.
+  it("rejects false merge claims for a closed unmerged pull request in both reads", async () => {
+    const run = await checkHost(async (canary) => {
+      const standIn = await openExample(canary);
+      const { host } = standIn;
+      let closedUnmerged = false;
+      let matching: Awaited<ReturnType<Host["probeMerge"]>> | undefined;
+      return {
+        ...standIn,
+        async mutateRemotePr(prNumber, patch) {
+          await standIn.mutateRemotePr(prNumber, patch);
+          if (patch.merged === false) closedUnmerged = true;
+        },
+        host: {
+          ...host,
+          async probeMerge(input) {
+            if (closedUnmerged && matching) return matching;
+            const result = await host.probeMerge(input);
+            if (result.ok && result.result.variant === "present_matching") matching = result;
+            return result;
+          },
+          async readQueue(input) {
+            const result = await host.readQueue(input);
+            if (!closedUnmerged || !result.ok) return result;
+            const current = { ...result.value.current, status: "merged" as const, mergeCommitSha: standIn.thirdSha };
+            return { ok: true, value: { ...result.value, current } };
+          },
+        },
+      };
+    });
+    expect(run.status).toBe(1);
+    expect(run.output).toContain("merge proof for a closed unmerged pull request");
+    expect(run.output).toContain("queue status for a closed unmerged pull request");
+  });
+
   // Why: silently substituting the current head can merge a commit the owner never approved.
   it("rejects a merge of a different head than the one approved", async () => {
     const run = await checkHost(async (canary) => {

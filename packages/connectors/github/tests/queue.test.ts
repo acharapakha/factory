@@ -214,11 +214,12 @@ describe("queue", () => {
     expect(await host.readQueue(target)).toMatchObject({ value: { current: { status: "removed" } } });
   });
 
-  // Why: neither partial data nor an old removal proves absence.
+  // Why: partial or contradictory data proves neither absence nor a merge.
   it("incomplete or contradictory queue reads stay unknown", async () => {
     for (const fields of [
       { isInMergeQueue: true },
       { state: "MERGED" },
+      { state: "CLOSED", mergeCommit: { oid: group } },
       { timelineItems: timeline(added, removed, added) },
       { timelineItems: { nodes: [], pageInfo: { hasPreviousPage: true, hasNextPage: false } } },
       { timelineItems: timeline(null) },

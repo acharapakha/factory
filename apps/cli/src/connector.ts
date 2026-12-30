@@ -26,6 +26,7 @@ function guide(kind: string): Outcome {
   const files = [
     "guide/build-connector/SKILL.md",
     `src/${kind}/index.ts`,
+    ...(kind === "code-host" ? ["src/code-host/checks.ts", "src/conformance/code-host-stand-in.ts"] : []),
     ...(kind === "worker-runtime"
       ? ["src/worker-runtime/conformance.ts", "src/conformance/worker-runtime.ts", "src/conformance/provider.ts"]
       : ["connector.yaml", "index.ts", "conformance.ts"].map((name) => `guide/${kind}/${name}`)),

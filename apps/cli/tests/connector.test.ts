@@ -89,11 +89,13 @@ describe("connector", () => {
     expect(runtime.text).toContain("export interface ConformanceProvider");
   });
 
-  // Why: an agent needs the port and copyable files when it asks for the code-host guide.
+  // Why: an agent needs the port, stand-in hook signatures, check judgement and example to build a code host.
   it("serves the code-host skill, port and example through MCP", async () => {
     const { text } = await whole("connector_guide", { kind: "code-host" });
     expect(text).toContain("name: build-connector");
     expect(text).toContain("export interface CodeHostConnector");
+    expect(text).toContain(readFileSync(join(EXAMPLE, "../../src/conformance/code-host-stand-in.ts"), "utf8"));
+    expect(text).toContain(readFileSync(join(EXAMPLE, "../../src/code-host/checks.ts"), "utf8"));
     for (const file of ["connector.yaml", "index.ts", "conformance.ts"]) {
       expect(text).toContain(readFileSync(join(HOST_EXAMPLE, file), "utf8"));
     }
