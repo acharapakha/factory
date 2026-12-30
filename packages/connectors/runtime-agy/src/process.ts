@@ -182,19 +182,17 @@ function meter(report?: UsageReport) {
       const running = this.running();
       if (running) {
         const { inputTokens, cachedTokens, outputTokens } = sum;
-        // Leave the host free to read later native counts when the sum is unusable.
         if (
-          inputTokens === undefined ||
-          cachedTokens === undefined ||
-          outputTokens === undefined ||
-          !(inputTokens || outputTokens)
+          inputTokens !== undefined &&
+          cachedTokens !== undefined &&
+          outputTokens !== undefined &&
+          inputTokens - cachedTokens >= running.inputTokens - running.cachedTokens &&
+          cachedTokens >= running.cachedTokens &&
+          outputTokens >= running.outputTokens
         )
-          return report ? undefined : running;
-        return {
-          inputTokens: Math.max(inputTokens, running.inputTokens),
-          cachedTokens: Math.max(cachedTokens, running.cachedTokens),
-          outputTokens: Math.max(outputTokens, running.outputTokens),
-        };
+          return sum;
+        // Leave the host free to read later native counts when the sum is unusable.
+        return report ? undefined : running;
       }
       if (Object.values(sum).some(Boolean)) return sum;
       const refused = result.kind === "failed" && ["quota", "rate", "login"].includes(result.cause);

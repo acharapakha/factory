@@ -393,6 +393,22 @@ describe("session", () => {
       });
     });
 
+    it("ignores a resumed failure reporting zeros and keeps the previous counts", async () => {
+      fake.set({ scenario: "completed" });
+      const ref = await startedRef(fake);
+      const usage = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
+      fake.set({ scenario: "result", frame: { type: "turn.failed", error: { message: "Quota exceeded." }, usage } });
+      const failed = await read(await fake.runtime.resume(ref, fake.spec));
+      expect(failed.some((event) => event.type === "usage")).toBe(false);
+      fake.set({ scenario: "completed" });
+      const next = await read(await fake.runtime.resume(ref, fake.spec));
+      expect(next.find((event) => event.type === "usage")).toMatchObject({
+        inputTokens: 5,
+        cachedTokens: 2,
+        outputTokens: 3,
+      });
+    });
+
     it("ignores a zero failure while stopping and keeps the baseline for the next turn", async () => {
       fake.set({ scenario: "completed" });
       const ref = await startedRef(fake);

@@ -327,6 +327,21 @@ describe("process", () => {
       expect<unknown>((await play({ lines: [...lines, end()] })).at(-2)).toStrictEqual(usage(1));
     });
 
+    it("leaves usage for native recovery when more cached input hides less fresh input", async () => {
+      const counts = { input_tokens: 40, output_tokens: 15, cache_read_tokens: 60 };
+      const told = step(9, "agent_response", "DONE", { text_delta: "Done.", usage: counts });
+      const sum = { ...counts, input_tokens: 30, cache_read_tokens: 80 };
+      fake.set({ lines: [init, told, end({ usage: sum })] });
+      const handle = openSession(fake.plan({ urls }), fake.host);
+      const reports: unknown[] = [];
+      await handle.measureUsage?.(async (counts) => {
+        reports.push(counts);
+      });
+      const events = await Array.fromAsync(handle.turn(input));
+      expect(events.some((event) => event.type === "usage")).toBe(false);
+      expect(reports).toEqual([{ inputTokens: 100, cachedTokens: 60, outputTokens: 15 }]);
+    });
+
     it("keeps the answer counts when the result is smaller or incomplete", async () => {
       const told = step(9, "agent_response", "DONE", {
         text_delta: "Done.",

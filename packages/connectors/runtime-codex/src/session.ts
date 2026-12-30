@@ -153,9 +153,13 @@ async function* readTurn(
           result = frame;
           reading.finished();
           const usage = added(frame.usage, thread.used);
-          thread.used = { ...thread.used, ...frame.usage };
-          if (frame.kind === "completed" || Object.values(usage).some(Boolean))
+          if (
+            Object.values(usage).every((n) => n >= 0) &&
+            (frame.kind === "completed" || Object.values(usage).some(Boolean))
+          ) {
+            thread.used = { ...thread.used, ...frame.usage };
             yield { type: "usage", ...usage, quality: "exact" };
+          }
           break;
         }
       }
