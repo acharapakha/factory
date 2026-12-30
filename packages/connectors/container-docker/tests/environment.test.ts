@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -38,6 +38,8 @@ it("offers only a devcontainer and keeps the base until selected", async () => {
 });
 
 const image = `factory-environment@sha256:${"b".repeat(64)}`;
+const parentId = `sha256:${"c".repeat(64)}`;
+const absent = { code: 1, output: "[]\nError response from daemon: No such image: missing" };
 const isolated = {
   Internal: true,
   Containers: { proxy: { IPv4Address: "172.20.0.2/16" } },
@@ -59,8 +61,8 @@ function engine() {
       local.add(image);
     }
     if (args[0] === "image" && args[1] === "inspect") {
-      if (args.at(-1) === image && !local.has(image)) return { code: 1, output: "No such image" };
-      return { code: 0, output: JSON.stringify([{ Config: {}, RepoDigests: [image] }]) };
+      if (args.at(-1) === image && !local.has(image)) return absent;
+      return { code: 0, output: JSON.stringify([{ Id: parentId, Config: {}, RepoDigests: [image] }]) };
     }
     return { code: 0, output: "" };
   };
@@ -89,6 +91,123 @@ it("reuses a checked digest until inputs change or the image disappears", async 
   expect(builds.length).toBe(8);
 });
 
+// Why: a tag can move between requests or between inspection and the build.
+it("keys and builds every external stage by its local image ID", async () => {
+  const { docker, builds } = engine();
+  input.choice = { dockerfile: "Dockerfile" };
+  file(
+    "Dockerfile",
+    "FROM scratch AS empty\nFROM tools:\\\ndev AS tools\nFROM tools\nFROM runtime\nRUN echo tools:dev",
+  );
+  let tools = `sha256:${"d".repeat(64)}`;
+  const build = () =>
+    buildEnvironment(input, async (...call) => {
+      const [args] = call;
+      if (args[1] === "inspect" && args[2] === "tools:dev")
+        return { code: 0, output: JSON.stringify([{ Id: tools, Config: {} }]) };
+      return docker(...call);
+    });
+  expect(await build()).toMatchObject({ image });
+  tools = `sha256:${"e".repeat(64)}`;
+  expect(await build()).toMatchObject({ image });
+  expect(builds).toHaveLength(4);
+  expect(builds[2]?.[3]).toBe(
+    `FROM scratch AS empty\nFROM ${tools} AS tools\nFROM tools\nFROM ${parentId}\nRUN echo tools:dev`,
+  );
+});
+
+// Why: only a missing image warrants a pull or an expensive rebuild.
+it("reports inspection problems without pulling or rebuilding", async () => {
+  const { docker, builds } = engine();
+  input.choice = { image: "tools:dev" };
+  await buildEnvironment(input, docker);
+  const pulls: string[] = [];
+  for (const name of ["tools:dev", image]) {
+    const result = await buildEnvironment(input, async (...call) => {
+      const [args] = call;
+      if (args[0] === "pull") pulls.push(name);
+      if (args[1] === "inspect" && args[2] === name) return { code: 1, output: "daemon busy" };
+      return docker(...call);
+    });
+    expect(result).toMatchObject({ sentence: expect.stringMatching(/inspect/i), lines: ["daemon busy"] });
+  }
+  const invalid = await buildEnvironment(input, async (...call) =>
+    call[0][2] === image ? { code: 0, output: "invalid" } : docker(...call),
+  );
+  expect(invalid).toMatchObject({ sentence: expect.stringMatching(/inspect/i) });
+  expect(pulls).toEqual([]);
+  expect(builds).toHaveLength(2);
+});
+
+it("reports the failed parent pull with sanitized diagnostics", async () => {
+  const { docker } = engine();
+  input.choice = { image: "tools:missing" };
+  const result = await buildEnvironment(input, async (...call) => {
+    const [args] = call;
+    if (args[0] === "pull") return { code: 1, output: `\u001b[0mmanifest unknown ${proxy} token\n` };
+    if (args[2] === "tools:missing") return absent;
+    return docker(...call);
+  });
+  expect(result).toMatchObject({
+    sentence: expect.stringMatching(/pull.*tools:missing/i),
+    lines: ["manifest unknown [proxy] [proxy]"],
+  });
+});
+
+it("honors cancellation as Docker confirms a cached digest", async () => {
+  const { docker } = engine();
+  input.choice = { image: "tools:dev" };
+  await buildEnvironment(input, docker);
+  const cancel = new AbortController();
+  const result = await buildEnvironment({ ...input, signal: cancel.signal }, async (...call) => {
+    const reply = await docker(...call);
+    if (call[0][2] === image) cancel.abort();
+    return reply;
+  });
+  expect(result).toMatchObject({ sentence: expect.stringContaining("cancelled") });
+});
+
+// Why: Docker can create a tag before the caller observes cancellation.
+for (const stage of [1, 2]) {
+  it(`removes all unpublished tags on cancellation after build ${stage}`, async () => {
+    const { docker } = engine();
+    const cancel = new AbortController();
+    const tags: string[] = [];
+    const removed: string[] = [];
+    input.choice = { image: "tools:dev" };
+    const result = await buildEnvironment({ ...input, signal: cancel.signal }, async (...call) => {
+      const [args] = call;
+      const reply = await docker(...call);
+      if (args[0] === "build") {
+        tags.push(args[args.indexOf("-t") + 1] ?? "");
+        if (tags.length === stage) cancel.abort();
+      }
+      if (args[1] === "rm") removed.push(args[2] ?? "");
+      return reply;
+    });
+    expect(result).toMatchObject({ sentence: expect.stringContaining("cancelled") });
+    expect(removed).toEqual(tags.reverse());
+  });
+}
+
+it("keeps the original error and names a lock that could not be removed", async () => {
+  const { docker } = engine();
+  input.choice = { image: "tools:dev" };
+  let lock = "";
+  const result = await buildEnvironment(input, async (...call) => {
+    if (call[0][0] !== "build") return docker(...call);
+    lock = readdirSync(input.cache).find((name) => name.endsWith(".lock")) ?? "";
+    renameSync(input.cache, join(root, "moved"));
+    writeFileSync(input.cache, "");
+    return { code: 1, output: "factory-missing-git\n" };
+  });
+  expect(lock).toEndWith(".lock");
+  expect(result).toMatchObject({
+    sentence: expect.stringContaining("git"),
+    lines: expect.arrayContaining(["factory-missing-git", expect.stringContaining(lock)]),
+  });
+});
+
 // Why: Docker pulls missing parents outside the isolated build network.
 it("pulls public images but requires local registry images to be present", async () => {
   const { docker, local } = engine();
@@ -100,7 +219,7 @@ it("pulls public images but requires local registry images to be present", async
         pulls.push(args[1]);
         local.add(args[1]);
       }
-      if (args[1] === "inspect" && args[2] === parent && !local.has(parent)) return { code: 1, output: "" };
+      if (args[1] === "inspect" && args[2] === parent && !local.has(parent)) return absent;
       return docker(...call);
     });
   const allowed = "node:26 org/tool mcr.microsoft.com/devcontainers/java ghcr.io/org/tool reg.example:5000/tool".split(
@@ -140,6 +259,7 @@ it("builds a selected JSONC target with no inherited Docker settings and reports
     expect(args.join(" ")).not.toMatch(/--(secret|ssh|mount)/);
   }
   expect(builds[0]?.[0]).toEqual(expect.arrayContaining(["--target", "tools", "MODE=dev"]));
+  expect(builds[1]?.[3]).toStartWith(`FROM ${parentId} AS factory\n`);
   expect(builds[1]?.[3]).toContain("RUN echo extra");
 });
 
@@ -180,7 +300,10 @@ it("returns the last twenty lines with corrective advice", async () => {
   input.choice = { image: "debian" };
   const lines = Array.from({ length: 25 }, (_, i) => `line ${i}`);
   const fail = (output: string) =>
-    buildEnvironment(input, async (...params) => (params[0][0] === "build" ? { code: 1, output } : docker(...params)));
+    buildEnvironment(input, async (...params) => {
+      if (params[0][1] === "rm") return absent;
+      return params[0][0] === "build" ? { code: 1, output } : docker(...params);
+    });
   expect(await fail(`${lines.join("\n")}\n`)).toEqual({
     sentence: expect.stringMatching(/allowedHosts.*https/),
     lines: lines.slice(-20),
@@ -204,7 +327,7 @@ it("declines inherited volumes and missing repository digests", async () => {
     const result = await buildEnvironment(input, async (...params) => {
       if (params[0][1] === "rm") removed.push(params[0][2] ?? "");
       return params[0][0] === "image" && params[0][1] === "inspect"
-        ? { code: 0, output: JSON.stringify([{ Config }]) }
+        ? { code: 0, output: JSON.stringify([{ Id: parentId, Config }]) }
         : docker(...params);
     });
     expect(result).toMatchObject({ sentence: expect.stringContaining(reason) });

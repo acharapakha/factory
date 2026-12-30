@@ -1,6 +1,18 @@
 import { spawn } from "node:child_process";
 import { createHash, hash, randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  readlink,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { isIPv4 } from "node:net";
 import { join, sep } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -70,11 +82,13 @@ function localRegistry(parent: string) {
 }
 
 const proxies = ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"] as const;
+const noImage = /^(?:Error(?: response from daemon)?: )?No such image(?::|$)/im;
 function first(output: string) {
-  const rows: unknown = JSON.parse(output);
-  if (!Array.isArray(rows) || rows.length !== 1 || !record(rows[0]))
-    throw new Refusal("Check Docker's inspection response.");
-  return rows[0];
+  try {
+    const rows: unknown = JSON.parse(output);
+    if (Array.isArray(rows) && rows.length === 1 && record(rows[0])) return rows[0];
+  } catch {}
+  throw new Refusal("Check Docker's inspection response.");
 }
 function buildOptions(network: EnvironmentBuild["network"], net: Record<string, unknown>) {
   const options = net.Options;
@@ -121,9 +135,11 @@ export async function buildEnvironment(
   const notes: string[] = [];
   const signal = AbortSignal.any([AbortSignal.timeout(900000), ...(cancel ? [cancel] : [])]);
   let lines: string[] = [];
-  let temp: string | undefined;
+  let dockerConfig: string | undefined;
+  let lock: string | undefined;
   let phase: Phase = "cached";
   const ready = (image: string, event: "reuse" | "verified") => {
+    signal.throwIfAborted();
     phase = transition(phase, event);
     return { image, notes };
   };
@@ -133,47 +149,35 @@ export async function buildEnvironment(
     const selected = [choice.dockerfile, choice.devcontainer, choice.image].filter((x) => x !== undefined);
     if (selected.length > 1) throw new Refusal("Choose at most one image, Dockerfile or devcontainer.");
     if (!selected.length && !choice.instructions?.trim()) return ready(base, "reuse");
-    const { text, context, flags, parents } = await source(snapshot, notes);
-    const layer = (project: string) => factoryLayer(base, project, choice.instructions);
-    const key = digest([base, choice, text, flags, await content(context, signal), layer("project")]);
+    const { text, context, flags, parents, projectFile, instructions } = await source(snapshot, notes);
     await mkdir(cache, { recursive: true });
-    const entry = join(await realpath(cache), key);
-    if (entry.startsWith(context + sep)) throw new Refusal("Keep the cache outside the exported repository.");
-    // One writer per digest, even when two host processes miss together.
-    while (!temp) {
-      signal.throwIfAborted();
-      try {
-        await mkdir(`${entry}.lock`, { mode: 0o700 });
-        temp = `${entry}.lock`;
-      } catch (e) {
-        if (!(e instanceof Error && "code" in e && e.code === "EEXIST")) throw e;
-        const held = await stat(`${entry}.lock`).catch(() => undefined);
-        if (held && Date.now() - held.mtimeMs > 900000)
-          throw new Refusal("Check for a stopped builder and clear its stale cache lock.");
-        await pause(100, undefined, { signal });
-      }
-    }
+    const dir = await realpath(cache);
+    if (dir === context || dir.startsWith(context + sep))
+      throw new Refusal("Keep the cache outside the exported repository.");
+    dockerConfig = await mkdtemp(join(dir, "docker-"));
     const socket = snapshot.host?.DOCKER_HOST ?? "unix:///var/run/docker.sock";
     if (!/^unix:\/\/\/[^/?#\s][^?#\s]*$/.test(socket)) throw new Refusal("Choose a local Docker socket.");
     const env = {
       PATH: snapshot.host?.PATH ?? "/usr/local/bin:/usr/bin:/bin",
       DOCKER_HOST: socket,
       DOCKER_BUILDKIT: "0",
-      DOCKER_CONFIG: temp,
+      DOCKER_CONFIG: dockerConfig,
     };
+    function diagnostics(output: string) {
+      const proxy = network.env.HTTPS_PROXY;
+      return output
+        .replaceAll(proxy, "[proxy]")
+        .replaceAll(new URL(proxy).username || proxy, "[proxy]")
+        .trimEnd()
+        .split("\n")
+        .slice(-20);
+    }
     async function run(args: string[], file?: string) {
       const { code, output: raw } = await docker(args, env, signal, file);
       const output = stripVTControlCharacters(raw);
-      if (args[0] === "build") {
-        const proxy = network.env.HTTPS_PROXY;
-        lines = output
-          .replaceAll(proxy, "[proxy]")
-          .replaceAll(new URL(proxy).username || proxy, "[proxy]")
-          .trimEnd()
-          .split("\n")
-          .slice(-20);
-      }
+      if (args[0] === "build" || (code && args[0] === "pull")) lines = diagnostics(output);
       signal.throwIfAborted();
+      if (code && args[0] === "pull") throw new Refusal(`Docker could not pull ${args[1]}.`);
       if (code && args[0] === "build") {
         if (output.includes("factory-uid-conflict\n"))
           throw new Refusal("Free uid 10001 and the sandbox user name in your image.");
@@ -188,35 +192,62 @@ export async function buildEnvironment(
           "Check the Dockerfile, allow the host in the project's allowedHosts and use https package sources.",
         );
       }
-      if (code)
-        throw new Refusal(
-          args[0] === "network" ? "Supply an existing isolated Docker network." : "Check Docker and retry the build.",
-        );
+      if (code) throw new Refusal("Supply an existing isolated Docker network.");
       return output;
     }
 
+    async function inspect(name: string) {
+      const { code, output } = await docker(["image", "inspect", name], env, signal);
+      signal.throwIfAborted();
+      if (!code) return first(output);
+      if (noImage.test(output)) return undefined;
+      lines = diagnostics(stripVTControlCharacters(output));
+      throw new Refusal(`Docker could not inspect ${name}.`);
+    }
+    const ids = new Map<string, string>();
+    for (const parent of parents) {
+      let metadata = await inspect(parent);
+      if (!metadata) {
+        if (localRegistry(parent)) throw new Refusal("Pull this base image yourself before building.");
+        await run(["pull", parent]);
+        metadata = await inspect(parent);
+      }
+      if (typeof metadata?.Id !== "string" || !/^sha256:[a-f0-9]{64}$/.test(metadata.Id))
+        throw new Refusal(`Check Docker's image ID for ${parent}.`);
+      const config = metadata.Config;
+      if (!record(config) || (Array.isArray(config.OnBuild) && config.OnBuild.length))
+        throw new Refusal("Use a local parent image without ONBUILD instructions.");
+      ids.set(parent, metadata.Id);
+    }
+    const extra = instructions(ids);
+    const layer = (project: string) => factoryLayer(ids.get(base) ?? base, project, extra);
+    const key = digest([base, choice, text, flags, [...ids], await content(context, signal), layer("project")]);
+    const entry = join(dir, key);
+    // One writer per digest, even when two host processes miss together.
+    while (!lock) {
+      signal.throwIfAborted();
+      try {
+        await mkdir(`${entry}.lock`, { mode: 0o700 });
+        lock = `${entry}.lock`;
+      } catch (e) {
+        if (!(e instanceof Error && "code" in e && e.code === "EEXIST")) throw e;
+        const held = await stat(`${entry}.lock`).catch(() => undefined);
+        if (held && Date.now() - held.mtimeMs > 900000)
+          throw new Refusal("Check for a stopped builder and clear its stale cache lock.");
+        await pause(100, undefined, { signal });
+      }
+    }
     const saved = await readFile(entry, "utf8").catch(missing);
-    const inspect = (name: string) => ["image", "inspect", name];
     if (pinned.test(saved)) {
-      const hit = await docker(inspect(saved), env, signal);
-      if (!hit.code) {
-        const refs = first(hit.output).RepoDigests;
-        if (Array.isArray(refs) && refs.includes(saved)) return ready(saved, "reuse");
+      const hit = await inspect(saved);
+      if (hit) {
+        if (!Array.isArray(hit.RepoDigests) || !hit.RepoDigests.includes(saved))
+          throw new Refusal("Check Docker's inspection of the cached repository digest.");
+        return ready(saved, "reuse");
       }
     }
     if (!network?.name || !/^\w[\w.-]*$/.test(network.name)) throw new Refusal("Supply an isolated build network.");
     const options = buildOptions(network, first(await run(["network", "inspect", network.name])));
-    for (const parent of parents) {
-      let reply = await docker(inspect(parent), env, signal);
-      if (reply.code) {
-        if (localRegistry(parent)) throw new Refusal("Pull this base image yourself before building.");
-        await run(["pull", parent]);
-        reply = await docker(inspect(parent), env, signal);
-      }
-      const config = reply.code ? null : first(reply.output).Config;
-      if (!record(config) || (Array.isArray(config.OnBuild) && config.OnBuild.length))
-        throw new Refusal("Use a local parent image without ONBUILD instructions.");
-    }
     const id = randomUUID();
     const project = `factory-project:${id}`;
     const result = `factory-environment-${id}`;
@@ -224,25 +255,33 @@ export async function buildEnvironment(
       run(["build", ...options, ...extra, "-t", tag, "-f", "-", context], file);
     phase = transition(phase, "miss");
     const remove = async (tag: string) => {
-      const reply = await docker(["image", "rm", tag], env, AbortSignal.timeout(10000)).catch(() => ({ code: 1 }));
-      if (reply.code) (phase === "ready" ? notes : lines).push(`Remove leftover build tag ${tag}.`);
+      const reply = await docker(["image", "rm", tag], env, AbortSignal.timeout(10000)).catch(() => ({
+        code: 1,
+        output: "",
+      }));
+      if (reply.code && !noImage.test(reply.output))
+        (phase === "ready" ? notes : lines).push(`Remove leftover build tag ${tag}.`);
     };
-    await build(project, text, flags);
+    let resultStarted = false;
     try {
+      await build(project, projectFile(ids), flags);
+      resultStarted = true;
       await build(result, layer(project));
       phase = transition(phase, "built");
-      const metadata = first(await run(inspect(result)));
+      const metadata = await inspect(result);
+      if (!metadata) throw new Refusal("Check Docker for the built image.");
       if (!record(metadata.Config) || metadata.Config.Volumes)
         throw new Refusal("Choose an image without VOLUME mounts.");
       const image: unknown = Array.isArray(metadata.RepoDigests) ? metadata.RepoDigests[0] : undefined;
       if (typeof image !== "string" || !pinned.test(image))
         throw new Refusal("Turn on Docker’s containerd image store and rebuild to get a repository digest.");
-      const path = join(temp, "digest");
+      const path = join(lock, "digest");
       await writeFile(path, image);
+      signal.throwIfAborted();
       await rename(path, entry);
       return ready(image, "verified");
     } finally {
-      if (phase === "checking") await remove(result);
+      if (resultStarted && phase !== "ready") await remove(result);
       await remove(project);
     }
   } catch (error) {
@@ -256,7 +295,13 @@ export async function buildEnvironment(
       lines,
     };
   } finally {
-    if (temp) await rm(temp, { recursive: true, force: true });
+    for (const path of [lock, dockerConfig]) {
+      if (path)
+        await rm(path, { recursive: true, force: true }).catch(() => {
+          const kind = path === lock ? "cache lock" : "Docker configuration";
+          (phase === "ready" ? notes : lines).push(`Remove leftover ${kind} at ${path}.`);
+        });
+    }
   }
 }
 

@@ -82,16 +82,39 @@ export async function source({ repository, choice, base }: EnvironmentBuild, not
   if (/^\s*#\s*escape\s*=/im.test(raw)) throw new Refusal("Use the default Dockerfile escape character.");
   if (/\\\\[ \t]*\r?$/m.test(raw))
     throw new Refusal("Avoid ambiguous double backslashes at the end of Dockerfile lines.");
-  const lines = raw.replace(/^[ \t]*(?:#.*)?\r?\n/gm, "").replace(/\\[ \t]*\r?\n/g, "");
-  if (/^\s*(ADD|ONBUILD)\s/im.test(lines)) throw new Refusal("Replace ADD or ONBUILD with COPY or an explicit RUN.");
-  const parents = new Set<string>();
+  const parents = new Set([base]);
+  const projectFile = check(text, parents);
+  const instructions = check(choice.instructions ?? "", parents);
+  return { context, text, flags, parents, projectFile, instructions };
+}
+
+function check(file: string, parents: Set<string>) {
   const stages = new Set(["scratch"]);
-  for (const line of lines.split("\n")) {
+  // Keep the original text outside external FROM instructions, including continued RUN lines.
+  const rows: (string | ((ids: Map<string, string>) => string))[] = [];
+  let continued = "";
+  let start = 0;
+  for (const row of file.split("\n")) {
+    rows.push(row);
+    if (/^\s*(#|$)/.test(row)) continue;
+    if (!continued) start = rows.length - 1;
+    const line = continued + row;
+    if (/\\[ \t]*\r?$/.test(row)) {
+      continued = line.replace(/\\[ \t]*\r?$/, "");
+      continue;
+    }
+    continued = "";
+    if (/^\s*(ADD|ONBUILD)\s/i.test(line)) throw new Refusal("Replace ADD or ONBUILD with COPY or an explicit RUN.");
     if (/^\s*from\s/i.test(line)) {
       const match = /^\s*from\s+(\S+)(?:\s+as\s+([\w.-]+))?\s*$/i.exec(line);
       if (!match?.[1] || !reference.test(match[1]))
         throw new Refusal("Use a literal FROM image so the factory can check it before building.");
-      if (!stages.has(match[1])) parents.add(match[1]);
+      if (!stages.has(match[1])) {
+        const parent = match[1];
+        parents.add(parent);
+        rows.length = start;
+        rows.push((ids) => line.replace(/^(\s*from\s+)\S+/i, `$1${ids.get(parent)}`));
+      }
       if (match[2]) stages.add(match[2]);
     }
     if (/^\s*copy\s/i.test(line)) {
@@ -101,9 +124,10 @@ export async function source({ repository, choice, base }: EnvironmentBuild, not
           throw new Refusal("Use COPY with only --chown or --from naming a build stage.");
       }
     }
+    if (/^\s*VOLUME\s/i.test(line)) throw new Refusal("Remove VOLUME from the Dockerfile.");
+    if (/^\s*ARG\s+.*\b(https?|no|all|ftp)_proxy\b/i.test(line))
+      throw new Refusal("Remove the proxy ARG declaration so Docker omits it from history.");
   }
-  if (/^\s*VOLUME\s/im.test(lines)) throw new Refusal("Remove VOLUME from the Dockerfile.");
-  if (/^\s*ARG\s+.*\b(https?|no|all|ftp)_proxy\b/im.test(lines))
-    throw new Refusal("Remove the proxy ARG declaration so Docker omits it from history.");
-  return { context, text, flags, parents };
+  if (continued) throw new Refusal("Finish the last Dockerfile instruction.");
+  return (ids: Map<string, string>) => rows.map((row) => (typeof row === "string" ? row : row(ids))).join("\n");
 }

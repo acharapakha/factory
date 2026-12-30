@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,21 +40,28 @@ auth = base64.b64encode((p.username + ":").encode()).decode()
 conn.request("CONNECT", "192.168.1.1:443", headers={"Proxy-Authorization":"Basic " + auth})
 assert conn.getresponse().status == 403`;
 
-// Skip when Docker is unavailable or its image store gives sandbox-base:local no repository digest.
-const base =
-  spawnSync("docker", ["info"]).status === 0
-    ? docker("image", "inspect", "--format", "{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}", "sandbox-base:local")
-    : "";
+const available = spawnSync("docker", ["info"]).status === 0;
 // Why: only real builds show whether package downloads stay on the proxy and tests still run offline.
-it.skipIf(!base)(
+it.skipIf(!available && !process.env.CI)(
   "builds isolated Java and Python sandboxes",
   async () => {
+    if (!available) throw Error("The images job requires a running Docker daemon.");
+    const base = docker(
+      "image",
+      "inspect",
+      "--format",
+      "{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}",
+      "sandbox-base:local",
+    );
+    if (!base)
+      throw Error("Enable Docker's containerd image store and rebuild sandbox-base:local for a repository digest.");
     const root = mkdtempSync(join(tmpdir(), "build-live-"));
     const repository = join(root, "repo");
     const settings = join(root, "settings");
     const cache = join(root, "cache");
     mkdirSync(repository);
     mkdirSync(settings);
+    chmodSync(settings, 0o755); // The mounted directory must be readable by the proxy (uid 10002).
     const write = (path: string, data: string) => writeFileSync(join(repository, path), data);
     const instanceId = randomUUID();
     const token = randomUUID();
@@ -68,7 +75,7 @@ it.skipIf(!base)(
         }),
       );
     const projectId = "sample",
-      runId = "build";
+      runId = randomUUID();
     const cleanup: string[][] = [];
     let reached = false;
     const server = createServer((socket) => {
@@ -110,6 +117,7 @@ it.skipIf(!base)(
         join(settings, "settings.json"),
         JSON.stringify({ version: 1, runs: [{ tokenSha256, proxyAddress, hosts }] }),
       );
+      chmodSync(join(settings, "settings.json"), 0o644);
       await wait('"settings":"applied"');
       const url = `http://${token}:@${proxyAddress}:8080`;
       const network = {
@@ -193,5 +201,5 @@ RUN python probe.py ${address.port} ${proxyAddress.replace(/\.\d+$/, ".1")} ${ad
       expect(failed).toEqual([]);
     }
   },
-  1200000,
+  600_000,
 );
