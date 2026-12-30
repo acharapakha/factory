@@ -12,6 +12,7 @@ import {
   bindBatch,
   type ProjectContext,
   presentObjective,
+  type Reads,
   type RunEvidence,
   readPlanAnswer,
   readTogether,
@@ -35,6 +36,7 @@ import {
 export interface MessagingOptions {
   /** The one project this worker serves. */
   readonly context: ProjectContext;
+  readonly openReview?: (itemId: string, read: Reads) => Promise<{ objection: string; labels: Labels } | undefined>;
   readonly files: Pick<ArtifactStore, "put" | "get">;
 }
 
@@ -63,7 +65,7 @@ function receive(evidence: RunEvidence, content: Labels) {
 }
 
 /** Assemble the objective and the run's pending mail once, in publication order. */
-export function messagingActivities({ context, files }: MessagingOptions) {
+export function messagingActivities({ context, files, openReview }: MessagingOptions) {
   const { projectId } = context;
 
   async function bytes(hash: string) {
@@ -105,9 +107,13 @@ export function messagingActivities({ context, files }: MessagingOptions) {
     const returned = returnReason(correction ? { ...found, earlierPasses: 0 } : found, words);
     if (!returned) refuse("invalid_request", "This stage started again, but nothing says why it was sent back");
     const { finding } = returned;
-    let work = await text(ticket.digest);
+    const ticketText = await text(ticket.digest);
+    let work = "";
     const used = finding ? [ticket, finding] : [ticket];
     const received: Labels[] = [];
+    const open =
+      found.writes && openReview ? await readTogether(context, (read) => openReview(run.itemId, read)) : undefined;
+    if (open) received.push(receive(found.evidence, open.labels));
     if (item.workType === "bug" && (stage === "reproduce" || stage === "implement")) {
       const { prior, intake } = await readTogether(context, async (read) => ({
         prior: await read.bugInput(run.itemId, stage),
@@ -209,7 +215,7 @@ export function messagingActivities({ context, files }: MessagingOptions) {
       }
     }
     const reason = finding && (await text(finding.digest));
-    if (!work.trim() || (reason !== undefined && !reason.trim()))
+    if (!ticketText.trim() || (reason !== undefined && !reason.trim()))
       refuse("invalid_request", "The stored ticket text or finding is empty");
     const helperReports: RunEvidence["artifacts"][number][] = [];
     let delegationObjective: DelegationObjective | undefined;
@@ -309,10 +315,16 @@ export function messagingActivities({ context, files }: MessagingOptions) {
     if (withheld(found.evidence, derive(found.evidence.labels).labels))
       refuse("invalid_request", "Unsafe turn content");
     const content = objectiveContent(
-      work,
+      ticketText,
       reason,
       words,
-      { ...returned, carryOmitted: found.carryOmitted === true, decided: found.decided.map(({ text }) => text) },
+      {
+        ...returned,
+        openReview: open?.objection,
+        additional: work,
+        carryOmitted: found.carryOmitted === true,
+        decided: found.decided.map(({ text }) => text),
+      },
       remarks,
       messages,
       delegationObjective,

@@ -5,7 +5,7 @@ import { connectTools } from "./tool-client.ts";
 afterEach(closeCliFixtures);
 
 // Why: A choice is installation-wide and must remain visible even when the tracker has no queue.
-it("shows the choice and the manual step across the terminal, never offering an agent tool", async () => {
+it("keeps an automatic update out of what waits for the owner, never offering an agent tool", async () => {
   const versions = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
   const projectId = "proj-1";
   const notice = { running: "abc", available: "d".repeat(40), changes: ["Faster reads"], staysOpen: [] };
@@ -48,9 +48,9 @@ it("shows the choice and the manual step across the terminal, never offering an 
           state: waiting ? "waiting" : choice ? "due" : "available",
           waitingFor: waiting ? [{ projectId, itemId: "one", ticket: "EX-1" }] : [],
           sentence: waiting
-            ? "New starts are paused for the update. Tickets still open: 1."
+            ? "New starts are paused for the update. Waiting for EX-1."
             : choice
-              ? "Update by hand: stop the factory. Take the choice back with: factory new-version cancel."
+              ? "The factory is updating now. Running agents are interrupted twice within a minute or two. Open tickets go on after the restart."
               : "New version available.",
         };
         return input ? send({ requestId: input.requestId, answer }, 202) : send(answer);
@@ -69,12 +69,11 @@ it("shows the choice and the manual step across the terminal, never offering an 
   expect(await run("project", "list")).toContain("New version available");
   expect(await run("new-version", "once-idle")).toContain("EX-1");
   for (const args of [["queue"], ["admission", "status"]])
-    expect(await run(...args)).toMatch(/paused for the update.*still open: 1.*new-version cancel\s*$/);
+    expect(await run(...args)).toMatch(/paused for the update.*Waiting for EX-1.*new-version cancel\s*$/);
   busy = false;
-  const due = await run("waiting");
-  expect(due).toMatch(/Update by hand:.*new-version cancel/);
-  expect(due.match(/new-version cancel/g)).toHaveLength(1);
-  expect(await run("new-version", "now")).toContain("Update by hand");
+  expect(await run("waiting")).not.toContain("updating");
+  expect(await run("waiting", "--json")).not.toContain("newVersion");
+  expect(await run("new-version", "now")).toContain("Running agents are interrupted twice within a minute or two.");
   expect(await run("new-version", "cancel")).toContain("New version available");
   const client = await connectTools(env);
   try {
