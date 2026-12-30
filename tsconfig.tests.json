@@ -10,6 +10,7 @@
       "@acharapakha/factory-connectors/github": ["./packages/connectors/github/src/index.ts"],
       "@acharapakha/factory-connectors/linear": ["./packages/connectors/linear/src/index.ts"],
       "@acharapakha/factory-connectors/linear-agent": ["./packages/connectors/linear-agent/src/index.ts"],
+      "@acharapakha/factory-connectors/machine-seatbelt": ["./packages/connectors/machine-seatbelt/src/index.ts"],
       "@acharapakha/factory-connectors/providers": ["./packages/connectors/providers/src/index.ts"],
       "@acharapakha/factory-connectors/runtime-agy": ["./packages/connectors/runtime-agy/src/index.ts"],
       "@acharapakha/factory-connectors/runtime-claude": ["./packages/connectors/runtime-claude/src/index.ts"],
