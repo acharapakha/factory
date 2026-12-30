@@ -84,11 +84,35 @@ function inventory(root: string) {
   return { files, modules: modulesDigest(root, modules.sort()) };
 }
 
+// Packaging reads dependency contents once. The runtime build check keeps its cheaper installation check.
+function archiveInventory(root: string) {
+  const paths: string[] = [];
+  const digest = createHash("sha256");
+  function visit(folder: string) {
+    for (const info of entries(root, folder)) {
+      const path = join(folder, info.name);
+      if (path === ".git" || path === "build.json") continue;
+      paths.push(path);
+      if (info.isDirectory()) {
+        digest.update(`${JSON.stringify([path, "directory"])}\n`);
+        visit(path);
+      } else {
+        const [kind, content] = contents(join(root, path));
+        if (kind === "other") throw new Error(`Unsupported release file ${path}.`);
+        digest.update(`${JSON.stringify([path, kind, hash("sha256", content)])}\n`);
+      }
+    }
+  }
+  visit("");
+  return { paths, archive: digest.digest("hex") };
+}
+
 /** Record the finished release, including its installed dependencies. */
 export function writeBuild(root: string, commit: string) {
   if (!COMMIT.test(commit)) throw new Error("build.json needs a full commit.");
   const { files, modules } = inventory(root);
-  const build = { version: 1, commit, files: Object.fromEntries(files), modules };
+  const { archive } = archiveInventory(root);
+  const build = { version: 2, commit, files: Object.fromEntries(files), modules, archive };
   writeFileSync(join(root, "build.json"), `${JSON.stringify(build, null, 2)}\n`, { flag: "wx" });
 }
 
@@ -106,8 +130,10 @@ function manifest(file: string) {
   }
   if (
     !record(value) ||
-    Object.keys(value).length !== 4 ||
-    value.version !== 1 ||
+    !(
+      (value.version === 1 && Object.keys(value).length === 4) ||
+      (value.version === 2 && Object.keys(value).length === 5 && digest(value.archive))
+    ) ||
     typeof value.commit !== "string" ||
     !COMMIT.test(value.commit) ||
     !digest(value.modules) ||
@@ -127,11 +153,16 @@ function manifest(file: string) {
       throw new Error(`Invalid entry in build.json: ${path}`);
     files.set(path, { kind: entry.kind, digest: entry.digest });
   }
-  return { commit: value.commit, modules: value.modules, files };
+  return {
+    commit: value.commit,
+    modules: value.modules,
+    files,
+    archive: value.version === 2 ? value.archive : undefined,
+  };
 }
 
 function release(root: string, file: string) {
-  const { commit, files, modules } = manifest(file);
+  const { commit, files, modules, archive } = manifest(file);
   const actual = inventory(root);
   const paths = new Set([...files.keys(), ...actual.files.keys()]);
   for (const path of [...paths].sort()) {
@@ -147,14 +178,27 @@ function release(root: string, file: string) {
       throw new Error(`Release file ${path} changed.`);
   }
   if (actual.modules !== modules) throw new Error("The release's node_modules changed.");
-  return { commit, build: commit.slice(0, 12) };
+  return { commit, archive };
+}
+
+/** Verify everything eligible to ship and return the explicit archive entries. */
+export function releaseArchivePaths(root: string): string[] {
+  if (stat(join(root, ".git"))) throw new Error("Cannot pack a Git checkout.");
+  const { archive } = release(root, join(root, "build.json"));
+  if (!archive) throw new Error("Restage the release to record its archive inventory in build.json.");
+  const actual = archiveInventory(root);
+  if (actual.archive !== archive) throw new Error("The release's archive contents changed.");
+  return [...actual.paths, "build.json"];
 }
 
 /** Git can find a parent checkout, so select the release before asking Git anything. */
 export async function readBuild(env: NodeJS.ProcessEnv, repository = REPOSITORY, run: typeof ask = ask) {
   const manifestPath = join(repository, "build.json");
   const own = stat(join(repository, ".git"));
-  if (!own && stat(manifestPath)) return release(repository, manifestPath);
+  if (!own && stat(manifestPath)) {
+    const { commit } = release(repository, manifestPath);
+    return { commit, build: commit.slice(0, 12) };
+  }
 
   // A broken .git of its own must not lead to the repository above it.
   const settings = { ...pick(env, PLAIN), ...(own && { GIT_CEILING_DIRECTORIES: dirname(repository) }) };
