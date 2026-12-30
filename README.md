@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/mark-dark.svg">
+  <img src="docs/mark-light.svg" width="64" alt="Factory mark: three blocks that form an F">
+</picture>
+
 # factory
 
 A self-hosted software development factory: coding agents orchestrated on a durable backbone, taking work from issue to reviewed pull request.
