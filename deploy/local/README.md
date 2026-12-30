@@ -20,6 +20,8 @@ To keep this factory elsewhere, export `FACTORY_HOME` with an absolute path in e
 Leave `HOME` alone so Codex and `gh` can find their logins.
 In the instructions and commands below, replace `~/.factory` and `$HOME/.factory` with `$FACTORY_HOME` when you set it.
 
+`up` and `resume` keep only selected shell variables. Shell settings from `deploy/local/.env.example` still override the stack defaults. Put extra variables for a custom Compose overlay in `deploy/local/.env`. To keep stack passwords out of the launcher's environment, set them in that file and leave them unset in your shell.
+
 ## 1. Sign in
 
 You need Node 26, pnpm, Docker with Compose (on a Mac: OrbStack), `gh`, and at least one program that does the work: Claude Code, Codex or Antigravity. Tickets come from Linear, if Claude Code has a plugin that brings Linear's server, or from a folder of Markdown files.

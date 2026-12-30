@@ -42,6 +42,7 @@ import {
   previousStart,
   readProject,
   readStack,
+  restartEnvironment,
   runProject,
   type StartSystem,
   stackState,
@@ -1244,6 +1245,33 @@ describe("factory", () => {
     expect(pids.filter(alive)).toStrictEqual([]);
   });
 
+  it("only a lasting launcher replaces its environment, once, without losing stack overrides", () => {
+    const example = readFileSync(new URL("../.env.example", import.meta.url), "utf8");
+    const stack: NodeJS.ProcessEnv = {};
+    for (const [, name, value] of example.matchAll(/^(?:# )?([A-Z_]+)=(.*)$/gm)) if (name) stack[name] = value;
+    const settings = {
+      ...stack,
+      FACTORY_HOME: "/factory",
+      FACTORY_PORT: "18090",
+      FACTORY_ALLOWED_HOSTS: "example.org",
+      FACTORY_BOARD_APP: "/board",
+      FACTORY_CODEX_PROGRAM: "/codex",
+      FACTORY_AGY_PROGRAM: "/agy",
+      FACTORY_LINEAR_PLUGIN: "/plugin",
+      FACTORY_SANDBOX_IMAGE: machine.image,
+      FACTORY_TELEMETRY: "true",
+      DOCKER_CONTEXT: "local",
+      LC_ALL: "C",
+    };
+    const caller = { ...settings, FACTORY_TOKEN: "private", NODE_OPTIONS: "private", OTHER: "private" };
+    for (const command of ["up", "resume"]) {
+      expect(restartEnvironment(command, caller)).toStrictEqual(settings);
+      expect(restartEnvironment(command, settings)).toBeUndefined();
+    }
+    expect(restartEnvironment("project", caller)).toBeUndefined();
+    expect(restartEnvironment("up", { FACTORY_TEST_STAND_INS: "private" })).toEqual({ FACTORY_TEST_STAND_INS: "" });
+  });
+
   // Why: a password that reaches the runner reaches a program that a model steers, and an address other than loopback
   // opens the factory to the network.
   it("the runner gets no secret, every address is loopback and no port is used twice", () => {
@@ -1252,6 +1280,13 @@ describe("factory", () => {
       PATH: "/bin",
       GITHUB_TOKEN: "canary",
       DOCKER_HOST: "unix:///d",
+      LC_TIME: "C",
+      COMPOSE_FILE: "compose.yaml:overlay.yaml",
+      POSTGRES_PASSWORD: "stack-only",
+      HTTPS_PROXY: "canary",
+      FACTORY_TOKEN: "canary",
+      FACTORY_UNRELATED: "canary",
+      COMPOSE_UNRELATED: "canary",
       NODE_OPTIONS: "canary",
       FACTORY_CLAUDE_PROGRAM: "canary",
       FACTORY_TEST_STAND_INS: "canary",
@@ -1290,8 +1325,12 @@ describe("factory", () => {
     expect(programs.flatMap(({ name, aside }) => (aside === undefined ? [] : [name]))).toStrictEqual(["board"]);
     // Without these two the API still shows and cancels open tickets. Without anything else nothing works.
     expect(programs.flatMap(({ name, maySitOut }) => (maySitOut ? [name] : []))).toStrictEqual(["runner"]);
-    // The stack itself is started as by hand, with the caller's variables. No other program gets one of them.
-    for (const { name, env, command } of programs.slice(1)) {
+    for (const { name, env, command } of programs) {
+      const local = name === "local stack";
+      expect(env.LC_TIME).toBe("C");
+      expect(env.DOCKER_HOST).toBe(local || name === "proxy" ? caller.DOCKER_HOST : undefined);
+      expect(env.COMPOSE_FILE).toBe(local ? caller.COMPOSE_FILE : undefined);
+      expect(env.POSTGRES_PASSWORD).toBe(local ? caller.POSTGRES_PASSWORD : undefined);
       const values = JSON.stringify([env, command]);
       if (values.includes("canary")) expect.unreachable(name);
       for (const password of Object.values(stack.passwords)) if (values.includes(password)) expect.unreachable(name);
@@ -1307,6 +1346,7 @@ describe("factory", () => {
     const api = programs.find(({ name }) => name === "API")?.env ?? {};
     if (api.FACTORY_PROJECTS !== PROJECT) expect.unreachable();
     const board = programs.find(({ name }) => name === "board")?.env ?? {};
+    expect(board.FACTORY_TOKEN).toBe("board-login");
     const ports = [api.FACTORY_API_PORT, api.FACTORY_MCP_PORT, api.FACTORY_RUNNER_PORT, board.FACTORY_BOARD_PORT];
     expect(new Set([...used, ...ports]).size).toBe(new Set(used).size + 4);
     expect(board.FACTORY_API_URL).toBe(`http://127.0.0.1:${api.FACTORY_API_PORT}`);
@@ -1580,11 +1620,12 @@ describe("factory", () => {
 
   // Why: the first upgrade creates an open policy. Even a brief API start before closing it would admit work.
   it("an update closes the project before the API listens and reopens only after the runner", async () => {
+    const settings = { FACTORY_PORT: "18090", FACTORY_ALLOWED_HOSTS: "example.org" };
     const programs = plan(
       places(home()),
       readStack(config),
       machine,
-      {},
+      { ...settings, FACTORY_TOKEN: "unrelated" },
       {
         stackRuns: true,
         token: "owner",
@@ -1611,6 +1652,7 @@ describe("factory", () => {
     expect(noted.indexOf("reopen admission")).toBeGreaterThan(noted.indexOf("start runner"));
     if (programs.at(-2)?.name !== "runner") expect.unreachable();
     if (programs.at(-1)?.name !== "reopen admission") expect.unreachable();
+    expect(programs.at(-1)?.env).toMatchObject({ ...settings, FACTORY_TOKEN: "owner" });
     // Discovery, reopen and its read, then rollback and its read, with room for process startup.
     if (!((programs.at(-1)?.withinMs ?? 60_000) > 5 * 15_000)) expect.unreachable();
   });

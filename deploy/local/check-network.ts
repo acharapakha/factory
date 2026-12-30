@@ -14,13 +14,15 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { answer, type Probe } from "./check-peer.ts";
+import { forDocker, forStack } from "./command.ts";
 
 const run = promisify(execFile);
 // What may be printed: a sentence written here. Docker's and Node's own errors can quote values.
 class Refusal extends Error {}
 const command = async (args: string[]) => {
   try {
-    return (await run("docker", args, { cwd: import.meta.dirname, timeout: 60_000 })).stdout.trim();
+    const env = args[0] === "compose" ? forStack(process.env) : forDocker(process.env);
+    return (await run("docker", args, { cwd: import.meta.dirname, env, timeout: 60_000 })).stdout.trim();
   } catch {
     const words = args[0] === "compose" || args[0] === "network" ? 2 : 1;
     throw new Refusal(`docker ${args.slice(0, words).join(" ")} failed`);
