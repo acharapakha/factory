@@ -292,8 +292,8 @@ export async function finish(
     final && revision && content.workspace && !isHelper && !delegating
       ? await runChangeChecks(box, { baseRevision: content.workspace.baseRevision, revision }, clean, extra)
       : undefined;
-  const leftOver = async ({ final, wipCommit }: typeof now) =>
-    final && wipCommit && p.carriedPaths?.size
+  const leftOver = async ({ final, wipCommit, delegating }: typeof now) =>
+    final && (wipCommit || delegating) && p.carriedPaths?.size
       ? (await changedWorkspacePaths(box, signal)).filter((path) => p.carriedPaths?.has(path))
       : [];
   let left = await leftOver(now);
@@ -337,11 +337,9 @@ export async function finish(
   if (left.length) {
     host.report(
       "carried_work_uncommitted",
-      "The partial commit was declined. The next round will carry the earlier change again",
+      "The writer's result was declined. The next round will carry the earlier change again",
     );
     // Let stage assessment take its existing no-summary route, so the round keeps its last finished change.
-    // A delegation must not go ahead from this workspace either.
-    requireHost(!now.delegating, "carried_work_uncommitted");
     now = { ...now, wipCommit: undefined };
   }
   const { end, facts, turnOutcome, final, isHelper, wipCommit, helperStartHead } = now;
@@ -389,7 +387,7 @@ export async function finish(
       journalRef: journalId,
       journalDigest: hash(""),
       consumedDeliveryIds: request.deliveryIds,
-      stagedRequests: facts.stagedRequests,
+      stagedRequests: left.length ? [] : facts.stagedRequests,
       failureObservations: facts.failureObservations,
       stopReason: end.stopReason,
       turnOutcome,

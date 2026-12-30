@@ -428,6 +428,53 @@ describe("repository change checks", () => {
     },
   );
 
+  it("gives a delegating writer a correction and completes without its request while carried work is dirty", async () => {
+    const f = fixtureHost();
+    const baseRevision = "a".repeat(40);
+    const diffDigest = digest("earlier diff");
+    f.launch.workspace = { repository: "repo", baseRevision, earlier: { diffDigest, labels: publicLabels } };
+    f.launch.writer = true;
+    f.state.head = baseRevision;
+    f.options.reproduction = {
+      read: async () => Buffer.from("earlier diff"),
+      open: async () => expect.unreachable(),
+    };
+    const exec = f.options.containers.exec;
+    f.options.containers.exec = async (id, scope, command) => {
+      const result = await exec(id, scope, command);
+      if (!result.ok || !command.argv.includes("--porcelain=v1")) return result;
+      return ok({
+        ...result.value,
+        stdout: (async function* () {
+          yield Buffer.from("M  carried.mjs\0?? added.mjs\0");
+        })(),
+      });
+    };
+    f.options.facts = async () => ({
+      stagedRequests: [{ logicalTurn: execution.logicalTurn, publicationSlot: 1 }],
+      failureObservations: [],
+    });
+
+    const host = await f.open();
+    expect((await host.ready()).earlierChangeResult).toEqual({ variant: "applied" });
+    const result = await host.run(execution);
+    expect(f.inputs).toHaveLength(2);
+    expect(f.inputs[1]?.objective.text).toContain(
+      'Part of the previous round\'s change is still uncommitted in these files:\n"carried.mjs"\n"added.mjs"',
+    );
+    expect(result).toMatchObject({
+      variant: "completed",
+      turnOutcome: "result",
+      stagedRequests: [],
+      failureObservations: [],
+    });
+    expect(result.wipCommit).toBeUndefined();
+    expect(await host.read()).toMatchObject({ variant: "found", phase: "completed", result });
+    expect(f.steps).not.toContain("stage");
+    expect(f.errors).toContain("carried_work_uncommitted");
+    await host.end();
+  });
+
   // Why: a writer recovering missing work can inspect the published commit without a network or a different checkout.
   it("provisions the last pushed commit under a local ref and names it to the writer", async () => {
     const w = writer(objective("Recover the missing work."), {});
