@@ -71,10 +71,10 @@ It compares with the previous head only when the complete review still stands an
 A proved join supplies the comparison on a new base.
 Otherwise the reviewer checks the target's interaction with the change or the resolution against Git's conflicted tree.
 An identical complete patch can keep an approval on the same base or when Git reproduces it with identical changed entries on the new base.
-If one of a pair objected and every edit stays in the disputed files on that base, that reviewer checks the whole correction and its effects for both concerns.
+For a review item with one objector, that reviewer alone checks the whole correction and its effects for both concerns.
 The other approval covers only what stayed unchanged.
-Both return for changes outside those files or an uncertain comparison.
-A rewrite gets a full review when source additions and deletions between heads exceed half the sum of those counts in both versions.
+A rewrite gets a full review when source additions and deletions exceed half the sum of those counts in both versions.
+After a conflict the worker measures edits from Git's conflicted tree.
 This uses the same source filter as change size and ignores whitespace-only differences for that decision.
 A missing trusted review or comparison copy requires a full review.
 The answer always covers the current head.

@@ -224,7 +224,7 @@ export type ReviewPlan = NonNullable<Extract<C.RuntimeResolution, { variant: "re
 export const reviewPlan = declare<[string, string | null], { traversalId: string; plan: ReviewPlan }>(
   "callback",
   `select p.traversal_id,a.result from public.stage_runtime_pins p
-  join public.activity_results a on a.project_id=p.project_id and a.workflow_id='wi/'||p.item_id
+  join public.activity_results a on a.workflow_id='wi/'||p.item_id
     and a.operation='releases.resolveRuntime.v1' and a.result->>'stageRuntimeRef'=p.stage_runtime_ref
   where p.item_id=$1 and p.traversal_id=coalesce($2, (select route->-2->>'traversalId' from public.items_projection
     where item_id=$1 and route->-2->>'stageId'='review' and route->-1->>'stageId'='ship'))

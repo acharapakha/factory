@@ -252,6 +252,7 @@ describe("review return", () => {
       only: "design",
       priorDigest: digest("missing"),
     };
+    let answered = false;
     const { ctx } = await session([], (sql, params) => {
       if (sql.includes("planOfReview"))
         return params[1] === "before"
@@ -269,7 +270,8 @@ describe("review return", () => {
                 },
               },
             ];
-      if (sql.includes("visible_launch_content")) return params[1] === "before" ? prior : [current];
+      if (sql.includes("visible_launch_content"))
+        return params[1] === "before" ? prior : [answered ? current : { ...current, answer: null }];
       if (sql.includes("candidates")) return [{ run_id: params[1] === "before" ? "two" : "again" }];
     });
     const read = () => readTogether(ctx, (db) => db.review(itemId));
@@ -277,6 +279,14 @@ describe("review return", () => {
     planOfReview.priorDigest = await readTogether(ctx, async (db) =>
       reviewDigest(await db.reviewRuns(itemId, "before")),
     );
+    // A silent return leaves the original objection for the next round, under its own run and commit.
+    expect(await read()).toMatchObject({ runId: "again", answer: null });
+    const previous = () => readTogether(ctx, (db) => db.reviewRuns(itemId, "next", true));
+    expect(await previous()).toContainEqual(
+      expect.objectContaining({ runId: "two", headRevision: change.headRevision, answer: prior[1]?.answer }),
+    );
+    answered = true;
+    expect(await previous()).toMatchObject([{ runId: "again", answer: current.answer }]);
     expect(await read()).toMatchObject({
       runId: "again",
       answer: current.answer,

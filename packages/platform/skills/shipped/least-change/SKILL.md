@@ -33,9 +33,8 @@ Object only when the change breaks the ticket's main flow, loses work, leaks inf
 Unneeded code is itself a reason to say “remove this”. Name the case, the question it fails, and the smaller or clearer way.
 Accept a clear error for a rare case. If a fix would expand the ticket, suggest a separate ticket and let this one pass.
 
-On a return, check each earlier objection and only what changed since the last review and what those lines affect.
+On a return, check each earlier objection, the assigned diff and what those lines affect.
 Raise a new objection to unchanged code only for lost work, a leak or a wrong merge.
-Review the whole change again only for a rewrite, or when the earlier review cannot be relied on.
 
 - **Too much:** an interface with one implementation, a setting that never changes, a retry or cache without a measured need, a check for a state that the types rule out.
 - **Silent failure:** an empty `catch`, a default that hides missing data, an early return that says nothing, an error turned into a boolean.

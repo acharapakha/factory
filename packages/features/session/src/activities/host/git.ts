@@ -490,11 +490,12 @@ export async function reviewChanges(
     );
     await git.init();
     let base = previous.head;
+    let conflictTree: string | undefined;
     if (target) {
       const result = await git.merge(target, previous.head);
-      if ("clashes" in result) return { conflictTree: result.tree };
+      if ("clashes" in result) conflictTree = result.tree;
       // A fresh writer on the new target has no stored join. Apply the same proof as joinBase.
-      if (result.tree === (await git.treeOf(head))) {
+      else if (result.tree === (await git.treeOf(head))) {
         const unchanged =
           (await git.descends(previous.base, target)) &&
           (await git.changedEntries(previous.base, previous.head)) === (await git.changedEntries(target, head));
@@ -504,7 +505,7 @@ export async function reviewChanges(
       base = result.tree;
     }
     const { files } = await git.changes(base, head);
-    return { files, whitespaceOnly: await git.whitespaceOnly(base, head) };
+    return { files, whitespaceOnly: await git.whitespaceOnly(base, head), ...(conflictTree && { conflictTree }) };
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }

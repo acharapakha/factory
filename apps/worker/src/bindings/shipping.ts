@@ -423,7 +423,6 @@ export function shipping(
               return undefined;
             })
           : { files: [], whitespaceOnly: true, conflictTree: undefined, unchanged: false };
-      if (delta?.conflictTree) return { ...input, kind: "resolution", conflictTree: delta.conflictTree };
       if (
         identical &&
         !sameBase &&
@@ -434,19 +433,11 @@ export function shipping(
       // A replacement counts once on each side. At half, keep the short review.
       if (files && !delta.whitespaceOnly && 2 * lines(files) > lines(before) + lines(summary.files))
         return { ...input, kind: "rewrite" };
+      if (delta?.conflictTree) return { ...input, kind: "resolution", conflictTree: delta.conflictTree };
       if (moved) return { ...input, kind: "join" };
       const open = rows.filter((r) => r.answer?.answer === "ask_owner");
-      const one = open.length === 1 ? open[0] : undefined;
-      const focus = one?.focus;
-      // The remaining reviewer checks both concerns on the entire delta. The other approval covers only the rest.
-      if (
-        sameBase &&
-        files &&
-        one &&
-        (focus === "correctness" || focus === "design") &&
-        files.every(({ path }) => one.answer?.reasons.some((reason) => reason.paths.includes(path)))
-      )
-        return { ...input, kind: "item", only: focus };
+      const focus = open.length === 1 && open[0]?.focus;
+      if (focus === "correctness" || focus === "design") return { ...input, kind: "item", only: focus };
       return { ...input, kind: "item" };
     }
     const planOfReview = saved ?? (await decide());

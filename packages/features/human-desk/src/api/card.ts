@@ -493,7 +493,7 @@ export async function card(
         mechanical: "Mechanical. The complete patch matches the approved version on a verified base.",
         item:
           result.other && result.other.answer?.headRevision !== result.headRevision
-            ? "Review item. Only the objector checked the correction in the disputed files."
+            ? "Review item. Only the objector checked the whole correction."
             : "Review item. The reviewers checked the changes since the previous review and any open objections.",
         join: "Review item. The new target may affect the reviewed change.",
         resolution: "Review item. The reviewers checked the conflict resolution against Git’s merge.",

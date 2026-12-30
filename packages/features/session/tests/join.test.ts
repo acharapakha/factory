@@ -103,16 +103,20 @@ describe("join", () => {
     for (const clash of [true, false]) {
       const pair = fixture(
         { f: NINE },
-        { f: NINE.replace("1", "one") },
-        { f: NINE.replace(clash ? "1" : "9", "other") },
+        { f: NINE.replace("1", "one"), kept: NINE },
+        { f: NINE.replace(clash ? "1" : "9", "other"), target: NINE },
       );
       const before = { path: pair.change, head: pair.headRevision, base: pair.baseRevision };
-      const current = { path: pair.main, head: pair.revision };
+      const head = clash ? pair.commit({ f: "resolved\n", kept: NINE }, "resolve") : pair.revision;
+      const current = { path: join(pair.source, ".git"), head };
       const result = await reviewChanges(before, { ...current, target: pair.revision }, runGit);
-      if (clash) expect(result.conflictTree).toMatch(/^[a-f0-9]{64}$/);
-      else expect(result.conflictTree).toBeUndefined();
-      const delta = await reviewChanges(before, current, runGit);
-      expect(delta.files?.map(({ path }) => path)).toEqual(["f"]);
+      if (clash) {
+        expect(result.conflictTree).toMatch(/^[a-f0-9]{64}$/);
+        expect(result.files).toMatchObject([{ path: "f", additions: 1 }]);
+        expect(result.whitespaceOnly).toBeFalse();
+      } else expect(result.conflictTree).toBeUndefined();
+      const delta = await reviewChanges(before, { path: pair.main, head: pair.revision }, runGit);
+      expect(delta.files?.map(({ path }) => path)).toEqual(["f", "kept", "target"]);
     }
   });
 

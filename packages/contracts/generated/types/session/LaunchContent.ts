@@ -67,7 +67,7 @@ export interface LaunchContent {
   review?: {
     baseRevision: string;
     /**
-     * Original base for a full review if the changes since baseRevision are a rewrite.
+     * Original base for generated file attributes and recreating a conflicted tree.
      */
     fullBaseRevision?: string;
     /**

@@ -265,7 +265,7 @@ describe("earlier try", () => {
         return saved && { ...saved, files: [file] };
       },
     };
-    let delta = [{ ...file, additions: 1 }];
+    let delta = [{ ...file, path: "elsewhere.ts", additions: 1 }];
     const judge = shipping(options, undefined, async () => ({ files: delta }));
     for (const focus of ["design", "correctness"]) {
       previous = [
@@ -276,8 +276,6 @@ describe("earlier try", () => {
       expect(next?.planOfReview).toMatchObject({ kind: "item", only: focus });
       expect(next?.big).toBeUndefined();
       expect(next?.review.baseRevision).toBe(joined);
-      delta = [{ ...file, path: "elsewhere.ts", additions: 1 }];
-      expect((await judge.reviewed(first, "review", fixes))?.big).toBeTrue();
       delta = [file];
       expect((await judge.reviewed(first, "review", fixes))?.planOfReview?.kind).toBe("item");
       delta = [{ ...file, additions: 801 }];
@@ -338,14 +336,15 @@ describe("earlier try", () => {
     const tree = "f".repeat(40);
     for (const conflictTree of [undefined, tree]) {
       previous = [{ ...approved, headRevision, answer: { ...approved.answer, headRevision, diffDigest: diff } }];
-      const movedReview = await shipping(options, undefined, async () =>
-        conflictTree ? { conflictTree } : {},
-      ).reviewed(first, "review", {
+      const movedDb: Reads = {
         ...reads({}, { joins: [join] }),
         reviewRuns: async () => previous,
         selectedRun: async () => reviewer,
         changeJournal: async () => "previous",
-      });
+      };
+      const movedReview = await shipping(options, undefined, async () =>
+        conflictTree ? { conflictTree } : {},
+      ).reviewed(first, "review", movedDb);
       expect(movedReview?.planOfReview?.kind).toBe(conflictTree ? "resolution" : "join");
       expect(movedReview?.review).toMatchObject({
         baseRevision: conflictTree ?? headRevision,
@@ -353,6 +352,10 @@ describe("earlier try", () => {
         diffDigest: joinedDiff,
       });
       expect(movedReview?.review.mergeHead).toBe(conflictTree ? headRevision : undefined);
+      if (conflictTree) {
+        const large = shipping(options, undefined, async () => ({ conflictTree, files: [file] }));
+        expect((await large.reviewed(first, "review", movedDb))?.planOfReview?.kind).toBe("rewrite");
+      }
     }
     // A restart may pick up the target of an earlier join. Only its proof can exclude the target's edits.
     const corrected = "e".repeat(40);

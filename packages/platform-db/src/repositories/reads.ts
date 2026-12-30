@@ -102,6 +102,7 @@ export function reads(tx: Tx, projectId: string) {
   async function covered(
     itemId: string,
     rows: readonly ReviewRow[],
+    previous = false,
     seen = new Set<string>(),
   ): Promise<readonly ReviewRow[]> {
     const first = rows[0];
@@ -119,7 +120,7 @@ export function reads(tx: Tx, projectId: string) {
       return [];
     seen.add(traversalId);
     if (plan.kind !== "rewrite") {
-      const earlier = await covered(itemId, await tx.query(lastReviews, itemId, plan.previous, null), seen);
+      const earlier = await covered(itemId, await tx.query(lastReviews, itemId, plan.previous, null), false, seen);
       const [selected] = await tx.query(selectedRun, itemId, plan.previous);
       if (
         !earlier.some((r) => r.runId === selected) ||
@@ -133,6 +134,8 @@ export function reads(tx: Tx, projectId: string) {
           earlier.find((row) => row.focus !== plan.only && row.answer?.answer === "approve") ?? objector?.other;
         if (!objector || other?.answer?.answer !== "approve" || rows.length !== 1 || first.focus !== plan.only)
           return [];
+        // A silent correction settles nothing. Keep its own outcome for the gate.
+        if (previous && (!first.answer || first.phase !== "completed" || first.refusal)) return earlier;
         return [{ ...first, judgement: plan.kind, other: { runId: other.runId, answer: other.answer } }];
       }
     }
@@ -302,6 +305,7 @@ export function reads(tx: Tx, projectId: string) {
       return covered(
         itemId,
         rows.filter((row) => row.traversalId === rows[0]?.traversalId),
+        true,
       );
     },
     /**

@@ -14067,7 +14067,7 @@ const schema163 = {
       properties: {
         baseRevision: { type: "string", pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" },
         fullBaseRevision: {
-          description: "Original base for a full review if the changes since baseRevision are a rewrite.",
+          description: "Original base for generated file attributes and recreating a conflicted tree.",
           type: "string",
           pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$",
         },

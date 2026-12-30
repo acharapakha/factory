@@ -254,7 +254,9 @@ function reviewRules(role: RoleDefinition, { workspace, review, objections, plan
         ]
       : []),
     ...(planOfReview?.only
-      ? []
+      ? [
+          `You raised the ${planOfReview.only} objection. Check the entire correction for correctness, security and design, including its effects on unchanged code. Nobody else is reviewing it.`,
+        ]
       : focus === "correctness"
         ? [
             "Focus on the ticket's main flow and the tests that demonstrate it. Another reviewer checks security and design.",
@@ -268,11 +270,7 @@ function reviewRules(role: RoleDefinition, { workspace, review, objections, plan
     ...(fullBaseRevision
       ? [
           `Review only what changed since the last reviewed version (${base}) and what those lines affect. If the commit is unchanged, check only the objections.`,
-          ...(planOfReview?.only
-            ? [
-                `You raised the ${planOfReview.only} objection. Check the entire correction for correctness, security and design, including its effects on unchanged code. Nobody else is reviewing it.`,
-              ]
-            : []),
+          "Check formatting and regenerated files briefly.",
           ...(planOfReview?.kind === "join"
             ? [
                 "The target moved. Check the correction and how the target edits interact with the change. Ignore unrelated target edits.",
