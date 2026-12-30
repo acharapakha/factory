@@ -269,7 +269,7 @@ async function openTunnelFixture(
           method,
           headers: { ...headers, ...(authorization && { "proxy-authorization": authorization }) },
           forward(upstream, path, fields) {
-            expect(reached.at(-1)).toBe(upstream);
+            expect(Object.is(reached.at(-1), upstream)).toBe(true);
             client.write(`HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ path, headers: fields })}`);
           },
         });
