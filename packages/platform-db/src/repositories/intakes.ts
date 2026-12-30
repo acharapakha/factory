@@ -12,6 +12,7 @@ import {
   validateContract,
   validateId,
   validateItemId,
+  validateTakeOverWork,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
@@ -67,7 +68,7 @@ interface Start {
   readonly [field: string]: unknown;
 }
 
-function itemRef(projectId: string, kind: "item" | "running_item", itemId: string, intakeId: string): Ref {
+function itemRef(projectId: string, kind: "item" | "running_item", itemId: string, provenanceRef: string): Ref {
   const labels: Labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
   const ref = {
     projectId,
@@ -75,15 +76,36 @@ function itemRef(projectId: string, kind: "item" | "running_item", itemId: strin
     id: itemId,
     schemaId: "urn:factory:work:WorkStatus:1",
     labels,
-    provenanceRef: intakeId,
+    provenanceRef,
   };
   if (!isRef(ref)) throw new Error("Invalid item reference");
   return ref;
 }
 const isRef = (value: object): value is Ref => validateContract("urn:factory:common:Ref:1", value).ok;
 
+/** The first command keeps its time and location, including when a repeat uses a fresh command ID. */
+export function takeOverWork(ctx: ProjectContext, request: CommandRequest) {
+  const { owner, ownerChannel } = repository(ctx);
+  if (!owner || !ownerChannel) invalid("Verified owner required");
+  const { target, payload, operationName } = request;
+  if (operationName !== "TakeOverWork" || !validateItemId(target) || !validateTakeOverWork(payload))
+    invalid("Invalid takeover");
+  const location = payload.where ?? null;
+  return disposeCommand(ctx, request, async (tx, key) => {
+    await tx.query(sql.lockStarts, ctx.projectId);
+    if (!(await tx.query(sql.lockEndedItem, target))[0])
+      return {
+        variant: "declined",
+        decline: { code: "invalid_request", recovery: { variant: "ref", recoveryRef: "takeover_requires_end" } },
+      };
+    await tx.query(sql.takeOver, ctx.projectId, target, key, location);
+    await tx.query(sql.supersedeTrackerUpdates, target, "pending");
+    return { variant: "applied", resultingRef: itemRef(ctx.projectId, "item", target, key) };
+  });
+}
+
 /** Whether an item can't do anything any more, so that a new one may start. */
-export const over = (item: ReturnType<typeof sql.latestTry.decode> | { status: ItemState }) =>
+export const over = (item: ReturnType<typeof sql.openTries.decode> | { status: ItemState }) =>
   item.status === null ? item.record.disposition === "dismissed" || item.undelivered : ended.includes(item.status);
 
 export const activeTries = async (query: Tx["query"]) =>
@@ -119,6 +141,7 @@ function mayTryAgain(
 
 async function canRetry(tx: Tx, id: string, last: ReturnType<typeof sql.latestTry.decode>) {
   return (
+    !last.takenOver &&
     mayTryAgain(last, (await tx.query(sql.countedSuggestionTries, SUGGESTION_SOURCE, id))[0]) &&
     !(await tx.query(sql.ruledOut, last.itemId))[0]
   );
@@ -130,7 +153,7 @@ export async function suggestionTry(tx: Tx, id: string) {
   if (!last) return null;
   const { itemId, status } = last;
   if (!validateItemId(itemId)) throw new Error("Invalid suggestion work item");
-  const failed = status === "failed" || status === "cancelled" || (status === null && over(last));
+  const failed = !last.takenOver && (status === "failed" || status === "cancelled" || (status === null && over(last)));
   return { itemId, status, failed, retryable: failed && (await canRetry(tx, id, last)) };
 }
 

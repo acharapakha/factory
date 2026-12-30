@@ -49,6 +49,12 @@ function divide(rows: Partial<Rows>, item = done, end: number | null = 1000, now
 const parts = ({ buckets }: WorkTiming) => Object.fromEntries(buckets.map(({ kind, ms }) => [kind, ms]));
 
 describe("timing", () => {
+  it("a takeover still ends the clock at the recorded end", () => {
+    const answer = divide({}, { ...done, status: "taken_over" });
+    expect(answer.totalMs).toBe(1_000_000);
+    expect(answer.endedAt).toBe(new Date(T0 + 1_000_000).toISOString());
+  });
+
   it("a wait, a preparation and a turn with its tools divide the total", () => {
     const answer = divide({
       intervals: [interval("slot", 0, 60), interval("preparation", 60, 180), interval("run_turn", 180, 790)],

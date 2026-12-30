@@ -174,6 +174,7 @@ describe("entries", () => {
       "submitHumanReport",
       "submitIntake",
       "submitRepair",
+      "takeOverWork",
       "takeStageTurn",
       "withheld",
       "writerTalk",

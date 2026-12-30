@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:57d9d72d4a9bfcd3f53453f77d2291ea7630e043274f7ade1b9f434dbc3d8bec",
+    "http/v1/openapi.public.v1.json": "sha256:c52e1fdc1ce75552b66018017cb880dc8d79328e53eee141607fad64f6a3b675",
     "http/v1/openapi.instance.v1.json": "sha256:f81772fd0693db6eaa3586b4a14cfa7e64c5ec38e37c51cd18009e35f752bf50",
-    "compat/v1/openapi.compat.v1.json": "sha256:e6fa8fa5388c6c698aa0801cef1ccfcf6d3e580939fc6b10d53ed01866d91082"
+    "compat/v1/openapi.compat.v1.json": "sha256:dd919bc23801877d273e3d7b7e94cbcc950851c1a2c88fa819bcdb27053af488"
   },
   "families": {
     "attach/v1": {
@@ -24540,6 +24540,19 @@
               }
             }
           }
+        },
+        "urn:factory:work:TakeOverWork:1": {
+          "name": "TakeOverWork",
+          "digest": "sha256:330fb4e9370fbeaa40b1631e6e8958bc4700c4554fb48d7be54bf1c2db5dbcd0",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:work:TakeOverWork:1",
+            "title": "TakeOverWork",
+            "description": "Record the owner's takeover of a cancelled or failed item and optionally where work continues.",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": { "where": { "type": "string", "minLength": 1, "maxLength": 4096 } }
+          }
         }
       },
       "declarations": {},
@@ -25202,7 +25215,8 @@
               ]
             }
           }
-        ]
+        ],
+        "urn:factory:work:TakeOverWork:1": [{ "name": "branch", "value": { "where": "local branch" } }]
       }
     }
   },

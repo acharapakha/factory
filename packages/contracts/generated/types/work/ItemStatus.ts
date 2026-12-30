@@ -1,5 +1,5 @@
 /**
- * State of the item machine, or unknown when the reader has no reliable state.
+ * Item state, taken_over after an owner takeover, or unknown.
  */
 export type ItemStatus =
   | "received"
@@ -15,5 +15,6 @@ export type ItemStatus =
   | "failed"
   | "closed"
   | "cancelled"
+  | "taken_over"
   | "unknown"
   | (string & {});

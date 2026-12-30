@@ -5644,6 +5644,21 @@
           }
         }
       }
+    },
+    "/schemas/work/TakeOverWork/v1": {
+      "post": {
+        "operationId": "TakeOverWork_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TakeOverWork_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TakeOverWork_v1" } } }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -14196,6 +14211,13 @@
             }
           }
         }
+      },
+      "TakeOverWork_v1": {
+        "title": "TakeOverWork",
+        "description": "Record the owner's takeover of a cancelled or failed item and optionally where work continues.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": { "where": { "type": "string", "minLength": 1, "maxLength": 4096 } }
       },
       "TaskStatus_v1": {
         "title": "TaskStatus",

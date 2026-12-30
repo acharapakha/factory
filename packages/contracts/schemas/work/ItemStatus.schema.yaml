@@ -2,7 +2,7 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:work:ItemStatus:1
 title: ItemStatus
-description: State of the item machine, or unknown when the reader has no reliable state.
+description: Item state, taken_over after an owner takeover, or unknown.
 type: string
 pattern: ^[a-z][a-z0-9_]{0,63}$
 enum:
@@ -19,5 +19,6 @@ enum:
   - failed
   - closed
   - cancelled
+  - taken_over
   - unknown
 x-factory-open: true

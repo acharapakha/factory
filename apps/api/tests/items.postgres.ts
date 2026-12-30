@@ -23,7 +23,11 @@ import {
 import { canonicalJson, digest } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import { stepActivities } from "@acharapakha/factory-features/human-desk/activities";
-import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
+import {
+  observeTrackerUpdate,
+  trackerUpdates,
+  whyOwnWorkTypeCannotRun,
+} from "@acharapakha/factory-features/intake/api";
 import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import {
@@ -610,6 +614,94 @@ describe("items", () => {
   afterEach(closeLiveProjects);
 
   afterEach(() => closeFixtures());
+
+  for (const end of ["cancelled", "failed"]) {
+    it(`only the verified owner can take over a ${end} item and keep its publication`, async () => {
+      const { projectId, context, owner, member, stranger, unverified, client, start, asOwner } = await setup({
+        scan: true,
+      });
+      const ref = (await start("first")).resultingRef;
+      const id = ref?.id;
+      if (!validateItemId(id) || !ref?.provenanceRef) expect.unreachable();
+      const take = (who: typeof owner, commandId: string, where = "local branch") => {
+        if (!validateCommandId(commandId)) expect.unreachable();
+        return who.takeOverWork(id, { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: { where } });
+      };
+      expect((await take(owner, "early")).decline?.recovery).toEqual({
+        variant: "ref",
+        recoveryRef: "takeover_requires_end",
+      });
+      await recordAdmission(context, ref.provenanceRef, {
+        variant: "admitted",
+        repository: "repo",
+        baseRevision: "base",
+      });
+      await asOwner(
+        `update public.intakes set ticket=ticket || '{"tracker":{"teamId":"team","stateId":"working"}}'::jsonb where item_id=$1`,
+        [id],
+      );
+      await asOwner(
+        `insert into public.items_projection values ($1,$2,'task',$3,0,'{"variant":"stable"}','manifest','[]',1,'origin','old_reason')`,
+        [projectId, id, end],
+      );
+      for (const who of [member, stranger, unverified, client("chat")])
+        await expect(take(who, "forbidden")).rejects.toMatchObject(problem("access_denied"));
+      await expect(take(owner, "unsafe", "protected-command")).rejects.toMatchObject(problem("quarantined"));
+      expect((await owner.getWorkStatus(id)).status).toBe(end);
+      expect((await owner.getWorkReason(id)).endReason).toBe("old_reason");
+      const [pending] = await trackerUpdates(context);
+      if (pending?.desired !== "unstarted") expect.unreachable();
+      await asOwner(
+        `insert into public.operations values ($1,'publish','publish','digest',$2,'complete','digest','{}')`,
+        [projectId, JSON.stringify({ scope: { itemId: id }, effectClass: "open_pr" })],
+      );
+      await asOwner(
+        `insert into public.steps values ($1,'publish','open',1,'{"action":"open_pr"}','{"tag":"verified"}')`,
+        [projectId],
+      );
+      const sweep = async () => {
+        const operations: string[] = [];
+        await recoverStageTurns(context, {
+          signal: new AbortController().signal,
+          inspect: async () => expect.unreachable(),
+          clean: async () => true,
+          probe: async (operation) => {
+            operations.push(operation);
+          },
+          report: (line) => expect.unreachable(line),
+        });
+        return operations;
+      };
+      expect(await sweep()).toEqual(["publish"]);
+      const receipt = await take(owner, "take");
+      expect(receipt.disposition).toBe("applied");
+      const status = await member.getWorkStatus(id);
+      expect(status.status).toBe("taken_over");
+      expect(status.lastTransitionAt).toBeDefined();
+      expect(await take(owner, "take")).toEqual(receipt);
+      expect((await take(owner, "repeat", "another branch")).disposition).toBe("applied");
+      expect(await owner.getWorkStatus(id)).toEqual(status);
+      expect(await asOwner("select location from public.item_takeovers")).toEqual([{ location: "local branch" }]);
+      expect(await owner.getWorkReason(id)).toEqual({ projectId, itemId: id });
+      expect((await owner.getWorkProgress(id)).waitsFor).toBeUndefined();
+      expect((await owner.getWorkTiming(id)).status).toBe("taken_over");
+      const page = await member.listWork({});
+      expect(page.items[0]?.status).toEqual(status);
+      expect(page.items[0]?.reason).toEqual({ projectId, itemId: id });
+      expect(JSON.stringify(page)).not.toContain("local branch");
+      expect(await trackerUpdates(context)).toEqual([]);
+      expect(
+        await observeTrackerUpdate(context, pending, {
+          ...pending,
+          stateId: "working",
+          authorized: true,
+          states: [{ teamId: "team", id: "ready", category: "unstarted", name: "Todo" }],
+        }),
+      ).toBeUndefined();
+      expect(await sweep()).toEqual([]);
+      expect(await readTogether(context, (read) => read.canClosePublication("publish"))).toBe(false);
+    });
+  }
   // Why: a drain must account for starts beyond the first page, even while the relay still has them all.
   it("only the owner can drain and reopen admission, and a replay cannot close it again", async () => {
     const { projectId, owner, member, unverified, stranger, start, asOwner } = await setup({ scan: true });

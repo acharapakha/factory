@@ -15,7 +15,7 @@ type LastTry = { readonly key: string; readonly itemId: string; readonly ended: 
 const TITLE_LIMIT = 200;
 const NAMED_LIMIT = 10;
 /** An item in one of these states lets another ticket start. A delivered one does not yet. */
-const FREE: readonly string[] = ["closed", "failed", "cancelled"];
+const FREE: readonly string[] = ["closed", "failed", "cancelled", "taken_over"];
 
 /** Quoted on one line, so that no title can pass for a line of the factory. */
 function quoted(title: string): string {

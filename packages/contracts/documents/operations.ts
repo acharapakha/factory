@@ -1128,6 +1128,25 @@ export const operations = [
     },
   },
   {
+    operationId: "TakeOverWork",
+    method: "POST",
+    path: "/v1/projects/{projectId}/items/{id}/take-over",
+    scope: "project",
+    status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:work:TakeOverWork:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:work:TakeOverWork:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
+  },
+  {
     operationId: "UndoOwn",
     method: "POST",
     path: "/v1/instance/own/undo",

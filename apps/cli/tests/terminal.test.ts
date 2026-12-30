@@ -49,6 +49,30 @@ describe("terminal", () => {
     `Not moving since 2026-01-02 03:04 UTC (${span(Math.floor((Date.now() - Date.parse("2026-01-02T03:04:00Z")) / 60_000))}).`;
   afterEach(closeCliFixtures);
 
+  it("take-over records a location and the terminal shows the ended item without actions", async () => {
+    const { run, observed } = await setup("takeover");
+    const result = await run("take-over", "item-1", "--where", "local branch");
+    expect(result.status, result.stderr).toBe(0);
+    expect((await observed()).writes).toMatchObject([
+      { operationName: "TakeOverWork", payload: { where: "local branch" } },
+    ]);
+    for (const verb of ["status", "list", "queue"]) {
+      const shown = await run(verb, ...(verb === "status" ? ["item-1"] : []));
+      expect(shown.stdout).toContain("Taken over");
+      if (verb !== "queue") expect(shown.stdout).toMatch(/ago|2026-/);
+      expect(shown.stdout).not.toMatch(/ci_failed|resume item-1|cancel item-1|approve appr-|withdraw appr-/);
+    }
+    const queue = JSON.parse((await run("queue", "--json")).stdout);
+    expect(queue.lastTries[0].ended).toBe("Taken over");
+  });
+
+  it("take-over explains why an active item is refused", async () => {
+    const { run } = await setup("still-running");
+    const result = await run("take-over", "item-1");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Only a cancelled or failed item can be taken over.");
+  });
+
   for (const scenario of ["disconnect", "talk-lost"]) {
     it(`status --json reports a connection lost after discovery: ${scenario}`, async () => {
       const { run } = await setup(scenario);

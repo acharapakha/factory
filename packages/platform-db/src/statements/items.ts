@@ -36,6 +36,7 @@ export interface Traversal {
 }
 export interface Item {
   status: ItemState;
+  takenOverAt?: string;
   depth: number;
   workType: string | null;
   cohort: Cohort;
@@ -89,6 +90,7 @@ export const factTimes = declare<[readonly string[]], { factRef: string; at: Dat
 );
 const anItem = `
 select status,depth,work_type,cohort,manifest_id,route,revision,fact_ref,end_reason,ci_wait_until,item_id,
+ (select taken_at from public.item_takeovers where item_id=i.item_id) taken_at,
  array(select jsonb_build_object('edgeId',edge_id,'count',taken,'cap',cap,'revision',e.revision)
  from public.edge_counter_projection e where e.project_id=i.project_id and e.item_id=i.item_id order by edge_id) edges,
  array(select jsonb_build_object('projectId',project_id,'sourceItemId',from_item,'targetItemId',to_item,'kind',kind,'evidenceRef',cause)
@@ -109,6 +111,7 @@ function decodeItem(row: Readonly<Record<string, unknown>>): Item {
     ci_wait_until: ciWaitUntil,
   } = row;
   if (
+    (row.taken_at != null && !(row.taken_at instanceof Date)) ||
     !validateItemState(status) ||
     typeof depth !== "number" ||
     !validateCohort(cohort) ||
@@ -138,6 +141,7 @@ function decodeItem(row: Readonly<Record<string, unknown>>): Item {
     cohort,
     manifestId,
     route,
+    ...(row.taken_at && { takenOverAt: row.taken_at.toISOString() }),
     revision: counter(row.revision),
     factRef,
     edges,
@@ -345,6 +349,7 @@ export const endedPublications = declare<[string | null], string>(
   `select o.operation_id from public.operations o
    join public.items_projection i on i.project_id=o.project_id and i.item_id=o.proposal->'scope'->>'itemId'
    where ($1::text is null or o.operation_id=$1) and i.status in ('failed','cancelled')
+     and not exists(select from public.item_takeovers where item_id=i.item_id)
      and i.end_reason is distinct from 'cancelled_after_merge'
      and o.state in ('complete','abandoned','superseded_by_route')
      and not exists(select from public.activity_results a where a.workflow_id='publication-cleanup/'||o.operation_id and a.effect_seq=0

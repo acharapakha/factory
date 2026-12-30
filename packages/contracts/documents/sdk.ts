@@ -44,6 +44,7 @@ import type {
   SubmitDirection,
   SubmitIntake,
   SubmitSteer,
+  TakeOverWork,
   TicketQueueInput,
   UndoOwnInput,
   UpdateMachineSettings,
@@ -164,6 +165,7 @@ import {
   validateSubmitSteer,
   validateSuggestionList,
   validateSuggestionWorkList,
+  validateTakeOverWork,
   validateWorkList,
   validateWorkListInput,
   validateWorkPath,
@@ -891,6 +893,36 @@ export function createClient(options: ClientOptions) {
           result.commandId === body.commandId &&
           result.originalSchemaId === body.schemaId &&
           result.operationName === "ResumeWork",
+        body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
+      );
+    },
+    async takeOverWork(id: string, body: Command<TakeOverWork, "urn:factory:work:TakeOverWork:1">, call?: CallOptions) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:work:TakeOverWork:1" ||
+        !validateTakeOverWork(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/items/${segment(id)}/take-over`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "TakeOverWork" &&
+          (result.resultingRef === undefined || result.resultingRef.schemaId === "urn:factory:work:WorkStatus:1"),
         body,
         { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );

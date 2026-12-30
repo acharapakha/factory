@@ -14,7 +14,7 @@ import { effects, handledEffects, joinedEffects } from "./effects.ts";
 import { factTime } from "./fact-time.ts";
 import { humanSteps } from "./human-steps.ts";
 import { intakes } from "./intakes.ts";
-import { items } from "./items.ts";
+import { items, takeovers } from "./items.ts";
 import { lastRecorded } from "./last-recorded.ts";
 import { platform } from "./platform.ts";
 import { projectChanges } from "./project-changes.ts";
@@ -93,4 +93,5 @@ export const migrations: readonly Expansion[] = [
   suggestions,
   earlierChangeResult,
   joinedEffects,
+  takeovers,
 ];

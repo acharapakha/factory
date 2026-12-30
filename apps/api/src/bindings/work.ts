@@ -6,6 +6,7 @@ import {
   validateItemId,
   validateResumeWork,
   validateStopWork,
+  validateTakeOverWork,
   validateWorkListInput,
   type WorkList,
   type WorkProgress,
@@ -31,6 +32,7 @@ import {
   readWork,
   readWorkPath,
   START_NOT_DELIVERED,
+  takeOverWork,
 } from "@acharapakha/factory-platform-db";
 import { isChat } from "./chat-login.ts";
 import { pullRequestUrl } from "./code-hosts.ts";
@@ -81,13 +83,15 @@ function statusOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): Wo
   const { item, movedAt, intake, traversal } = work;
   // Before its first transition the item is where its start put it, so the start's time counts.
   const begins = !item && neverBegan(work) === undefined ? intake?.record.sourceEvent.observedAt : undefined;
-  const lastTransitionAt = movedAt?.toISOString() ?? begins;
+  const lastTransitionAt = item?.takenOverAt ?? movedAt?.toISOString() ?? begins;
   const workTypeId = item?.workType ?? intake?.workType;
   return {
     projectId,
     itemId,
     revision: String(item?.revision ?? 0),
-    status: item?.status ?? (neverBegan(work) === undefined ? "received" : "failed"),
+    status: item?.takenOverAt
+      ? "taken_over"
+      : (item?.status ?? (neverBegan(work) === undefined ? "received" : "failed")),
     ...(workTypeId !== undefined && { workTypeId }),
     ...(lastTransitionAt !== undefined && { lastTransitionAt }),
     ...(traversal?.traversalSeq !== undefined && {
@@ -125,6 +129,7 @@ async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(item
 }
 
 function reasonOf({ projectId }: ProjectContext, itemId: ItemId, work: Work, { change }: Outside): WorkReason {
+  if (work.item?.takenOverAt) return { projectId, itemId };
   const retry = work.item?.status === "running" ? work.traversal?.roundRetry : undefined;
   const endReason = retry ? roundRetryReason(retry) : (work.item?.endReason ?? neverBegan(work));
   // Once the rerun window closes the worker still has the item's own time to return the change.
@@ -168,7 +173,7 @@ function progressOf(
     projectId,
     itemId,
     pullRequest: pullRequest.variant === "known" ? shown(pullRequest) : { variant: pullRequest.variant },
-    ...(waitsFor && { waitsFor }),
+    ...(waitsFor && !item?.takenOverAt && { waitsFor }),
   };
 }
 
@@ -305,10 +310,7 @@ function shown({
   };
 }
 
-/**
- * Reads items, stops a run, lets a stopped one go on and cancels work. Every other command on an item stays
- * unregistered, so clients say so.
- */
+/** Read items, control active work and record an owner's takeover after work ends. */
 export function workBindings(
   db: Repositories,
   servingBuild: string,
@@ -459,6 +461,24 @@ export function workBindings(
     ["StopWork", control("StopWork", "stop")],
     ["ResumeWork", control("ResumeWork", "resume")],
     ["CancelWork", control("CancelWork", "cancel")],
+    [
+      "TakeOverWork",
+      async (caller, input, { projectId, id }, _stepUp, check) => {
+        const context = await openForOwner(db, caller, projectId);
+        if (!context || !validateItemId(id) || !(await readWork(context, id))) return undefined;
+        const command = readCommand(input);
+        if (
+          command.expectedRevision !== undefined ||
+          !validateTakeOverWork(command.payload) ||
+          command.payload.where?.includes("\0")
+        )
+          throw new OperationProblem("invalid_request");
+        await check?.();
+        return storeCommand(
+          takeOverWork(context, commandRequest("TakeOverWork", id, command, { ...command.payload }, servingBuild)),
+        );
+      },
+    ],
   ];
 }
 
