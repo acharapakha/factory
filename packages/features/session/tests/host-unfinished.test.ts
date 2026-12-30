@@ -208,6 +208,11 @@ describe("unfinished writer work", () => {
     const stopped = host.end();
     await expect(running).rejects.toMatchObject({ message: "stopped" });
     await stopped;
+    // Cancelling the stopped run can ask for teardown again.
+    const [folder] = f.kept();
+    if (!folder) expect.unreachable();
+    expect((await host.end()).disposition).toBe("absent");
+    expect(readFileSync(join(folder, "new"), "utf8")).toBe("uncommitted");
     const next = writer(f.root, retry);
     await (await next.open()).ready();
     next.restored();

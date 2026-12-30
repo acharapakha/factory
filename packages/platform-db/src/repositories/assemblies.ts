@@ -4,7 +4,7 @@ import { digest, sortSet, verifyLaunchContent } from "@acharapakha/factory-contr
 import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/assemblies.ts";
 import * as releases from "../statements/releases.ts";
-import type { StoredTurn } from "../statements/runs.ts";
+import { reservedWork, type StoredTurn } from "../statements/runs.ts";
 import { runSnapshot, tokenAndPolicy } from "../statements/settings.ts";
 import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
@@ -224,8 +224,8 @@ export async function checkRunTokenBinding(
     if (!live) return "attempt_superseded";
     const [found] = await tx.query(sql.lookupToken, bytes(tokenHash));
     if (matches(found, request)) return "bound";
-    // An ended run can't bind any more, also when its fence could not be stopped.
-    return live.ended ? "attempt_superseded" : "unbound";
+    // A fresh provision would restore or retire the owner's parked workspace. An existing session can still stop.
+    return live.ended || (await tx.query(reservedWork, fence.runId)).length ? "attempt_superseded" : "unbound";
   });
 }
 function matches(found: sql.RunToken | undefined, { projectId, fence, assemblyDigest }: C.BindRunTokenRequest) {

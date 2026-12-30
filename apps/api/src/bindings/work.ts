@@ -1,3 +1,5 @@
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   type ClientPrincipal,
   type OwnerCommand,
@@ -20,8 +22,10 @@ import {
   type AgentReport,
   notMoving,
   roundRetryReason,
+  WORK_FOLDER_HEADER,
 } from "@acharapakha/factory-contracts/words";
 import { readChange, type StoredWait } from "@acharapakha/factory-features/broker/api";
+import { hostClean, writerWork } from "@acharapakha/factory-features/session/activities/host";
 import { readAgentStatus } from "@acharapakha/factory-features/session/api";
 import {
   acceptCommand,
@@ -306,11 +310,12 @@ function shown({
   };
 }
 
-/** Read items, control active work and record an owner's takeover after work ends. */
+/** Read items, control active work and record an owner's takeover. */
 export function workBindings(
   db: Repositories,
   servingBuild: string,
   live?: Parameters<typeof readAgentStatus>[2],
+  host?: { data: string; ownsInstance(caller: ClientPrincipal): Promise<boolean>; now?: () => number },
 ): readonly Binding[] {
   async function withReports(
     caller: ClientPrincipal,
@@ -491,14 +496,78 @@ export function workBindings(
     ["CancelWork", control("CancelWork", "cancel")],
     [
       "TakeOverWork",
-      async (caller, input, { projectId, id }, _stepUp, check) => {
+      async (caller, input, { projectId, id }, _stepUp, check, clean, checkLogin) => {
         const context = await openForOwner(db, caller, projectId);
         if (!context || !validateItemId(id) || !(await readWork(context, id))) return undefined;
         const command = readCommand(input);
         if (command.expectedRevision !== undefined || !validateTakeOverWork(command.payload))
           throw new OperationProblem("invalid_request");
         await check?.();
-        return storeCommand(takeOverWork(context, commandRequest("TakeOverWork", id, command, {}, servingBuild)));
+        const request = commandRequest("TakeOverWork", id, command, {}, servingBuild);
+        if (!host || !(await host.ownsInstance(caller))) return storeCommand(takeOverWork(context, request));
+        const { data, now = Date.now } = host;
+        // Leave the last second of the command's 30 seconds for the reply.
+        const until = now() + 29_000;
+        const root = join(data, context.projectId, "host");
+        const runs = join(data, "projects", context.projectId, "runs");
+        const snapshot = () =>
+          readTogether(context, async (read) => ({
+            item: await read.item(id),
+            runs: await read.traversalRuns(id, null),
+          }));
+        let current = await snapshot();
+        const inspect = () =>
+          Promise.all(current.runs.map((run) => writerWork(runs, { projectId: context.projectId, ...run })));
+        const ids = () => current.runs.map((run) => run.runId);
+        const writers = new Set<RunId>();
+        if (
+          current.item &&
+          !["cancelled", "failed"].includes(current.item.status) &&
+          current.runs.length &&
+          !(await hostClean(root, ids(), (runId) => writers.add(runId)))
+        )
+          throw new OperationProblem(
+            "invalid_request",
+            "The host cannot confirm that stop will keep the workspace, so check the run before retrying.",
+          );
+        if ((await inspect()).some((work) => work.live && work.folder))
+          throw new OperationProblem(
+            "invalid_request",
+            "Stopping would discard a second workspace, so save the live workspace first.",
+          );
+        const active = () => current.runs.filter((run) => !ENDED.includes(run.phase)).map((run) => run.runId);
+        const wait = async () => {
+          for (;;) {
+            current = await snapshot();
+            if (
+              current.item?.status !== "running" &&
+              !active().length &&
+              (!current.runs.length || (await hostClean(root, ids()))) &&
+              (await inspect()).every((work) => !work.live && (!writers.has(work.runId) || work.folder))
+            )
+              break;
+            if (now() >= until)
+              throw new OperationProblem(
+                "invalid_request",
+                "The workspace has not been parked yet, so leave the item stopped and repeat take-over.",
+              );
+            await delay(250);
+          }
+          await checkLogin?.();
+          if (!(await host.ownsInstance(caller))) throw new OperationProblem("access_denied");
+        };
+        const receipt = await storeCommand(takeOverWork(context, request, { open: active(), wait }));
+        if (receipt.disposition !== "applied") return receipt;
+        const folder = (await inspect()).findLast((work) => work.folder)?.folder;
+        if (folder && !(await clean?.(folder)))
+          throw new OperationProblem(
+            "POLICY_STORE_UNAVAILABLE",
+            "Taken over, but the kept folder path failed its privacy check.",
+          );
+        return new JsonWithHeaders(receipt, {
+          [WORK_FOLDER_HEADER]: folder ? encodeURIComponent(folder) : "none",
+          "cache-control": "no-store",
+        });
       },
     ],
   ];

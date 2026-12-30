@@ -6,7 +6,11 @@ import { MAX_RUNS } from "../../questions.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { hash } from "./private.ts";
 
-export function workLocation(receipt: AssemblyReceipt, workspace: string, legacyRevision?: string) {
+export function workLocation(
+  receipt: Pick<AssemblyReceipt, "projectId" | "runId" | "assignmentId">,
+  workspace: string,
+  legacyRevision?: string,
+) {
   const { projectId, assignmentId, runId } = receipt;
   const run = dirname(workspace);
   if (!isAbsolute(workspace) || basename(workspace) !== "workspace" || basename(run) !== runId) return;
@@ -53,6 +57,16 @@ export async function parkWork(workspace: string, slot: string, name: string) {
 }
 
 export const workMember = async (slot: string) => (await entries(slot)).find((name) => member.test(name));
+
+/** Inspect the same slot that cleanup would park into. A second workspace cannot be parked there. */
+export async function writerWork(runs: string, run: Parameters<typeof workLocation>[0]) {
+  const workspace = join(runs, run.runId, "workspace");
+  const slot = workLocation(run, workspace);
+  if (!slot) throw new Error("Invalid workspace");
+  const name = await workMember(slot);
+  const live = await lstat(workspace).catch((error) => (absent(error) ? undefined : Promise.reject(error)));
+  return { runId: run.runId, live: !!live, folder: name && join(slot, name) };
+}
 
 export async function removeEndedWork(
   runs: string,

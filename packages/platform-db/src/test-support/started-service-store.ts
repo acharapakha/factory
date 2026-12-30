@@ -69,6 +69,7 @@ export function openMemoryProject(id: string = crypto.randomUUID()) {
     grants: new Map<string, number>(),
     intakes: new Map<string, IntakeRow>(),
     items: new Map<string, Row>(),
+    requested: new Set<string>(),
     traversalRuns: [] as Row[],
     spendStarts: [] as Row[],
     spendRuns: [] as Row[],
@@ -164,10 +165,25 @@ function transaction(project: Project): ProjectTx {
       }
       case intakesSql.heldTickets:
         return [...intakes.values()].filter((i) => project.items.get(i.item_id)?.taken_at);
-      case intakesSql.lockEndedItem: {
-        const item = project.items.get(String(first));
-        return item?.status === "failed" || item?.status === "cancelled" ? [{}] : [];
-      }
+      case intakesSql.lockTakeover:
+        return [...project.items.values()]
+          .filter(({ item_id }) => item_id === first)
+          .map((item) => ({ ...item, taken: !!item.taken_at }));
+      case intakesSql.reserveTakeover:
+        project.requested.add(String(second));
+        return [{}];
+      case intakesSql.takeoverRequested:
+        return project.requested.has(String(first)) ? [{}] : [];
+      case runSql.endedRuns:
+        return project.traversalRuns.filter(({ item_id, run_id }) => {
+          const item = project.items.get(String(item_id));
+          return (
+            Array.isArray(first) &&
+            first.includes(run_id) &&
+            ["failed", "cancelled", "delivered", "closed"].includes(String(item?.status)) &&
+            (second || (!item?.taken_at && !project.requested.has(String(item_id))))
+          );
+        });
       case intakesSql.takeOver: {
         const item = project.items.get(String(second));
         if (!item) throw new Error("Missing item");
@@ -234,8 +250,9 @@ function transaction(project: Project): ProjectTx {
           .filter(
             ({ item_id, traversal_id }) =>
               Array.isArray(first) &&
-              Array.isArray(second) &&
-              first.some((id, i) => id === item_id && second[i] === traversal_id),
+              first.some(
+                (id, i) => id === item_id && (second === null || (Array.isArray(second) && second[i] === traversal_id)),
+              ),
           )
           .map((row) => ({
             ...row,

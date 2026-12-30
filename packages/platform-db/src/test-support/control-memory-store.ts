@@ -89,6 +89,7 @@ export class ControlMemory {
     };
     const held = (d: ReturnType<typeof tables>, run: string) => one(d.fences.get(run));
     on(runs.lockCreation, () => []);
+    on(runs.reservedWork, () => []);
     on(runs.shareFence, held);
     on(runs.lockFence, held);
     on(runs.openRun, (d, _, run) => {

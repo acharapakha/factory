@@ -108,7 +108,9 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   A review is over once the item has left its stage, also when its run broke.
   Once the change was sent back, its answer counts as none (`unanswered`), because it is about an earlier change, until the next review starts or the item moves on without one.
   At shipping, a pass without a reviewer turn or a recorded spending refusal reports `none`.
-- A verified owner can use `TakeOverWork` on a cancelled or failed item once any shipment has settled.
+- A verified project owner can use `TakeOverWork` on a cancelled or failed item once any shipment has settled.
+  With the installation owner's login and the local data root, the operation also stops open work and waits for the host to park unfinished work before recording takeover and queuing cancel.
+  Only that owner gets the scanned path in the uncached `Factory-Kept-Folder` header, or `none` if no folder remains.
   Status and list then give `taken_over` with the first takeover time in `lastTransitionAt`.
   The reason and waits disappear, and timing keeps the original end.
 - `GetWorkReason` and each `ListWork` row report a scheduled round retry in the existing open reason code, with the time and the reason the last round ended.

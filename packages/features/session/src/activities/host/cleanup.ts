@@ -43,7 +43,11 @@ async function finished(root: string, journal: string) {
 }
 
 /** Reproductions and legacy markers have no independent run index. They still block the whole host. */
-export async function hostClean(root: string, runs?: readonly string[]) {
+export async function hostClean(
+  root: string,
+  runs?: readonly string[],
+  willPark?: (runId: AssemblyReceipt["runId"]) => void,
+) {
   const list = (folder: string) =>
     readdir(folder).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return [];
@@ -55,7 +59,14 @@ export async function hostClean(root: string, runs?: readonly string[]) {
       const data = await read(join(root, name));
       if (data === undefined) continue;
       const plan = parsed(data);
-      if (!validPlan(plan) || name !== markerName(plan.receipt) || runs.includes(plan.receipt.runId)) return false;
+      if (!validPlan(plan) || name !== markerName(plan.receipt)) return false;
+      if (!runs.includes(plan.receipt.runId)) continue;
+      if (!willPark) return false;
+      if (plan.workspace === "isolated_clone") {
+        const { work, receipt } = plan;
+        if (!work || !workLocation(receipt, work.workspace) || work.finalJournal) return false;
+        willPark(receipt.runId);
+      }
     }
     if (name.startsWith(REPRODUCTIONS) && (await list(join(root, name))).length) return false;
   }

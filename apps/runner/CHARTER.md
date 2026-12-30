@@ -59,6 +59,7 @@ Owns host-runner process startup, the check of its environment, and binding host
   If there is no such provider, it skips the look.
   If the question fails, the host reports `lean_look_failed` and review continues.
 - If the runner dies, a separate watcher ends each host program's process group, including those that only answer a question.
+- On startup and hourly, the runner asks separately about Git mirrors and kept work so that takeover protects only kept work.
 - **Live questions:** the runner names the host's project in every request, including when it recovers pending usage. It asks the API whether a run is still the live one, what a lost attempt was told to run, what a push must respect, which messages a turn staged, which runs belong to ended items, and whether a ticket is open. Before a turn it compares the whole execution with the stored one. Without an answer the host doesn't go on. Everything else it reads from the project's file store, where it also puts a change's summary and diff.
 - **Agent inventory.** The session host periodically publishes its child handles, recent activity and managed container IDs in the project's private host directory.
   The runner applies comparison orders only to that inventory's runner instance.

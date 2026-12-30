@@ -53,6 +53,7 @@ export interface StoredPolicy {
 export type TurnOrigin = Pick<TurnExecution, "batchId" | "turnContentDigest">;
 /** At most `MAX_RUNS` runs of one project. */
 export interface RunsQuestion {
+  readonly mirrors?: true;
   readonly projectId: ProjectId;
   readonly runIds: readonly RunId[];
 }
@@ -130,7 +131,7 @@ const areRuns = (value: unknown): value is RunId[] =>
   isList(value) && value.length <= MAX_RUNS && value.every(validateRunId);
 const asksForRuns = (value: unknown): value is RunsQuestion =>
   isObject(value) &&
-  Object.keys(value).length === 2 &&
+  Object.keys(value).length === ("mirrors" in value && value.mirrors === true ? 3 : 2) &&
   "projectId" in value &&
   validateProjectId(value.projectId) &&
   "runIds" in value &&

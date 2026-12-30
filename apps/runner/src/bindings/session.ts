@@ -422,7 +422,7 @@ export async function openSessionHost(
 
   // A failure only leaves copies of the repository on the disk until the next round.
   const tidy = () =>
-    removeEndedMirrors(root, (runIds) => answers.ended({ projectId, runIds })).then(
+    removeEndedMirrors(root, (runIds) => answers.ended({ projectId, runIds, mirrors: true })).then(
       (unknown) => {
         if (unknown.length > 0) report(`${unknown.length} Git mirrors in ${root} have no whole journal and stay`);
       },

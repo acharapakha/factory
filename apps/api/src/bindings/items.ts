@@ -170,7 +170,7 @@ export async function openItems(
     ...resultBindings(db, files, servingBuild),
     ...suggestionBindings(db, files, servingBuild, ownRoot === undefined ? undefined : { root: ownRoot, ownsInstance }),
     ...intakeBindings({ db, servingBuild, source, ready, passed, researchAvailable }),
-    ...workBindings(db, servingBuild, runner),
+    ...workBindings(db, servingBuild, runner, data ? { data, ownsInstance } : undefined),
     ...talkBindings(db, servingBuild),
     ...(runner ? watchBindings(db, runner.activity, runner.output) : []),
     ...spendBindings(db),

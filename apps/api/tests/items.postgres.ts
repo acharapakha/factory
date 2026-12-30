@@ -32,10 +32,12 @@ import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import {
   admitCapacitySlot,
+  checkRunTokenBinding,
   fenceAttempt,
   hasOpenItems,
   type RelayTargets,
   readAdmission,
+  readEndedRuns,
   readItemIntake,
   readRunState,
   readTogether,
@@ -163,7 +165,9 @@ async function setup({ defaultWorkType = "ticket_without_validation", scan = fal
         // Simulate removing this setup before EX-10 returns to the preview binding.
         source: async () => source.asked.has("EX-10") ? undefined : source,
       }),
-      ...workBindings(db, "test"),
+      ...workBindings(db, "test", undefined, process.env.TEST_TAKE_ROOT && {
+        data: process.env.TEST_TAKE_ROOT, ownsInstance: async () => true,
+      }),
       ...talkBindings(db, "test"),
       ...spendBindings(db),
       ...timingBindings(db),
@@ -614,6 +618,71 @@ describe("items", () => {
   afterEach(closeLiveProjects);
 
   afterEach(() => closeFixtures());
+
+  it("a takeover refuses a pending shipment, then protects the writer before cancel is delivered", async () => {
+    const root = await mkdtemp(join(tmpdir(), "take-over-"));
+    fixtureCleanups.push(() => rm(root, { recursive: true, force: true }));
+    const project = await setup({ scan: true, env: { TEST_TAKE_ROOT: root } });
+    const { projectId, context, owner, asOwner } = project;
+    const { itemId, runId, assignmentId, fence, receipt } = await startRun(project, "writer", {
+      writing: "b".repeat(40),
+    });
+    let kept: string | null | undefined;
+    const take = (commandId: string) => {
+      if (!validateCommandId(commandId)) expect.unreachable();
+      return owner.takeOverWork(
+        itemId,
+        { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: {} },
+        {
+          onKeptFolder: (value) => {
+            kept = value;
+          },
+        },
+      );
+    };
+    await asOwner(
+      `insert into public.operations values ($1,'publish','publish','digest',$2,'in_progress','digest','{}')`,
+      [projectId, JSON.stringify({ scope: { itemId }, effectClass: "open_pr" })],
+    );
+    expect((await take("busy")).decline?.recovery).toMatchObject({ recoveryRef: "takeover_pending_shipment" });
+    expect(await asOwner("select item_id from public.takeover_requests")).toEqual([]);
+    await asOwner("update public.operations set state='complete' where operation_id='publish'");
+    await asOwner("update public.items_projection set status='paused' where item_id=$1", [itemId]);
+    await asOwner("update public.run_fences set run_state=$2 where run_id=$1", [
+      runId,
+      JSON.stringify({ tag: "stopped", runId }),
+    ]);
+    const folder = join(
+      root,
+      "projects",
+      projectId,
+      "runs",
+      "kept",
+      digest([projectId, runId, assignmentId]).slice(7),
+      `${runId}.${"1".repeat(64)}`,
+    );
+    await mkdir(folder, { recursive: true });
+    expect((await take("take")).disposition).toBe("applied");
+    expect(kept).toBe(folder);
+    expect((await take("again")).disposition).toBe("applied");
+    expect(
+      await asOwner(
+        "select payload->>'variant' as action from public.outbox where target_ref=$1 and contract='urn:factory:pipeline:OwnerCommand:1'",
+        [itemId],
+      ),
+    ).toEqual([{ action: "cancel" }]);
+    expect(
+      await checkRunTokenBinding(context, {
+        projectId,
+        fence,
+        assemblyDigest: receipt.assemblyDigest,
+        tokenHash: digest("new"),
+      }),
+    ).toBe("attempt_superseded");
+    await asOwner("update public.items_projection set status='cancelled' where item_id=$1", [itemId]);
+    expect(await readEndedRuns(context, [runId])).toEqual([]);
+    expect(await readEndedRuns(context, [runId], true)).toEqual([runId]);
+  });
 
   for (const end of ["cancelled", "failed"]) {
     it(`only the verified owner can take over a ${end} item and keep its publication`, async () => {

@@ -603,11 +603,11 @@ export interface TraversalRun {
   readonly headRevision: string | null;
 }
 /**
- * The runs of one traversal of each named item: the two lists go together. The last run of each assignment is the one
+ * The runs of one traversal per item, or all traversals for a null list. The last run of each assignment is the one
  * that began last, whether it took a turn or not.
  */
 export const traversalRuns = declare<
-  [items: readonly string[], traversals: readonly string[]],
+  [items: readonly string[], traversals: readonly string[] | null],
   TraversalRun & { readonly reserved: boolean }
 >(
   "callback",
@@ -619,7 +619,7 @@ export const traversalRuns = declare<
      and to_jsonb(t.logical_turn_seq)=(f.run_state#>'{turn,logicalTurnSeq}')) as reserved
  from public.runs r join public.run_fences f on (f.project_id,f.run_id)=(r.project_id,r.run_id)
  left join public.visible_change_summaries s on (s.project_id,s.item_id,s.head_revision)=(r.project_id,r.item_id,r.head_revision)
- where (r.item_id,r.traversal_id) in (select * from unnest($1::varchar[],$2::varchar[]))
+ where ($2::varchar[] is null and r.item_id=any($1::varchar[])) or (r.item_id,r.traversal_id) in (select * from unnest($1::varchar[],$2::varchar[]))
  order by r.assignment_id,public.run_began_at(r.run_id),r.run_id`,
   ({
     item_id: itemId,

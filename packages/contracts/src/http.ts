@@ -12,6 +12,7 @@ import {
   progressLine,
   SUGGESTION_OWN_COMMITS_HEADER,
   TICKET_LABEL_REFUSALS_HEADER,
+  WORK_FOLDER_HEADER,
 } from "./words/index.ts";
 
 export interface ClientOptions {
@@ -43,6 +44,7 @@ function readReports(header: string | null): AgentReport[] {
 }
 
 export interface CallOptions {
+  readonly onKeptFolder?: (folder: string | null) => void;
   /** Live activity and estimates for this list or status only. Empty also on an older server. */
   readonly onAgentReports?: (reports: readonly AgentReport[]) => void;
   readonly signal?: AbortSignal;
@@ -248,6 +250,16 @@ export function transport({
     };
     if (!validate(value) || checkRules(value, context).length) throw new Error(invalid);
     if (matches && !matches(value)) throw new Error("Invalid response target");
+    if (
+      call.onKeptFolder &&
+      validateCommandReceipt(value) &&
+      value.operationName === "TakeOverWork" &&
+      value.disposition === "applied"
+    ) {
+      const folder = response.headers.get(WORK_FOLDER_HEADER);
+      if (folder === "none") call.onKeptFolder(null);
+      else if (folder?.startsWith("%2F")) call.onKeptFolder(decodeURIComponent(folder));
+    }
     if (schemaId === "urn:factory:work:WorkList:1" || schemaId === "urn:factory:work:WorkStatus:1")
       call.onAgentReports?.(readReports(response.headers.get(AGENT_REPORTS_HEADER)));
     if (schemaId === "urn:factory:intake:TicketQueue:1" && call.onTicketLabelRefusals) {

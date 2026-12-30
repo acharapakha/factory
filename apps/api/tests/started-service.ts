@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from "bun:test";
-import { chmodSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -15,6 +25,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import { removeEndedWork } from "@acharapakha/factory-features/session/activities/host";
 import { hostStore } from "@acharapakha/factory-features/session/api";
 import { openScanner } from "@acharapakha/factory-platform/scan";
 import { isOwner, submitIntake } from "@acharapakha/factory-platform-db";
@@ -132,6 +143,15 @@ export function startedServiceTests(cli: {
     };
     const source = async () => undefined;
     const build = "api";
+    let time = 0;
+    const host = {
+      data: home,
+      now: () => (time += 30_000),
+      ownsInstance: async (caller: ActorRef | ClientPrincipal) => {
+        const scope = await database.resolveScope(caller, "_instance");
+        return scope.ok && isOwner(scope.value);
+      },
+    };
     const bindings = [
       ...admissionBindings(db, build),
       ...approvalBindings({
@@ -152,10 +172,7 @@ export function startedServiceTests(cli: {
         folder: env.FACTORY_PROJECT_REQUESTS,
         db,
         bootId: env.FACTORY_BOOT_ID,
-        ownsInstance: async (caller) => {
-          const scope = await database.resolveScope(caller, "_instance");
-          return scope.ok && isOwner(scope.value);
-        },
+        ownsInstance: host.ownsInstance,
         listProjects: db.listProjects,
       }),
       ...intakeBindings({
@@ -181,7 +198,7 @@ export function startedServiceTests(cli: {
       runner = runnerSettings(env);
       const handle = service(options, [
         ...bindings,
-        ...workBindings(db, build, runner),
+        ...workBindings(db, build, runner, host),
         ...(runner ? watchBindings(db, runner.activity, runner.output) : []),
       ]);
       send = handle;
@@ -230,6 +247,7 @@ export function startedServiceTests(cli: {
     };
     return {
       ...project,
+      home,
       grant,
       grantInstance,
       async seedItem(itemId: string, target = project) {
@@ -811,13 +829,89 @@ export function startedServiceTests(cli: {
     it("the owner and their chat ask for a project once the owner owns the installation", projectRequests);
     it("the API serves only FACTORY_PROJECTS and drains each project separately", separateDrains);
     it("the API follows only the current boot’s published projects for reads and commands", publishedProjects);
+    it("stops, waits for parking and keeps the writer's folder through cancel and both sweeps", async () => {
+      const { home, grant, grantInstance, seedItem, factory, items, outbox, projectId, traversalRuns, observations } =
+        await watchService();
+      grant(1);
+      const id = "item-1";
+      await seedItem(id);
+      const item = {
+        item_id: id,
+        status: "running",
+        depth: 0,
+        work_type: "ticket-first",
+        cohort: { variant: "stable" },
+        manifest_id: null,
+        fact_ref: "start",
+        revision: "1",
+        route: [{ stageId: "write", traversalId: "visit" }],
+        edges: [],
+        links: [],
+        end_reason: null,
+        ci_wait_until: null,
+      };
+      items.set(id, item);
+      const run = {
+        item_id: id,
+        traversal_id: "visit",
+        run_id: "writer",
+        assignment_id: "task",
+        phase: "in_turn",
+        provider: "codex",
+        head_revision: null,
+      };
+      traversalRuns.push(run);
+      const take = () => factory("take-over", id);
+      expect((await take()).code).toBe(1);
+      grantInstance();
+      const runs = join(home, "projects", projectId, "runs");
+      const workspace = join(runs, "writer", "workspace");
+      mkdirSync(workspace, { recursive: true });
+      const sent = outbox.length;
+      const waiting = await take();
+      expect(waiting.output).toContain("leave the item stopped and repeat take-over");
+      expect(outbox.slice(sent)).toMatchObject([{ payload: { variant: "stop", itemId: id } }]);
+      items.set(id, { ...item, status: "paused" });
+      run.phase = "stopped";
+      expect((await take()).code).toBe(1);
+      expect(items.get(id)?.taken_at).toBeUndefined();
+      expect(outbox).toHaveLength(sent + 1);
+      const key = createHash("sha256")
+        .update(JSON.stringify([projectId, "writer", "task"]))
+        .digest("hex");
+      const folder = join(runs, "kept", key, `writer.${"1".repeat(64)}`);
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, "edit"), "unfinished");
+      expect((await take()).output).toContain("Stopping would discard");
+      rmSync(workspace, { recursive: true });
+      const result = await take();
+      expect(result.output).toContain(folder);
+      expect(result.code).toBe(0);
+      expect(outbox.slice(sent + 1)).toMatchObject([{ payload: { variant: "cancel", itemId: id } }]);
+      const taken = items.get(id);
+      expect(taken?.taken_at).toBeDefined();
+      items.set(id, { ...taken, status: "cancelled" });
+      const host = observations();
+      for (let pass = 0; pass < 2; pass++) {
+        await removeEndedWork(
+          runs,
+          (runIds) => host.ended({ projectId, runIds }),
+          (line) => expect.unreachable(line),
+        );
+        expect(readFileSync(join(folder, "edit"), "utf8")).toBe("unfinished");
+      }
+      expect((await take()).output).toContain(folder);
+      rmSync(folder, { recursive: true });
+      expect((await take()).output).toContain("No kept folder was found.");
+    });
+
     it("the terminal lets only the project owner take over ended work without dispatching anything", async () => {
       const { grant, seedItem, factory, owner, items, outbox, enableChat, terminalOf } = await setup();
       grant(1);
       const id = "item-1";
       await seedItem(id);
       const take = () => factory("take-over", id);
-      expect((await take()).output).toContain("Only a cancelled or failed item can be taken over.");
+      expect((await take()).output).toContain("A start that never became an item cannot be taken over.");
       items.set(id, {
         item_id: id,
         status: "cancelled",

@@ -67,7 +67,7 @@ describe("terminal", () => {
     const { run } = await setup("still-running");
     const result = await run("take-over", "item-1");
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("Only a cancelled or failed item can be taken over.");
+    expect(result.stderr).toContain("installation owner");
     expect(result.stderr).toContain("A start that never became an item cannot be taken over.");
   });
 

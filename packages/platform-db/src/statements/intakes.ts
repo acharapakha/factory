@@ -95,9 +95,27 @@ function decode(row: Readonly<Record<string, unknown>>): Intake {
   return { record, ticket, itemId, tryNumber, workType, repository, baseRevision };
 }
 
-export const lockEndedItem = declare<[string], boolean>(
+export const lockTakeover = declare<[string], ItemState | "taken">(
   "callback",
-  "select from public.items_projection where item_id=$1 and status in ('cancelled','failed') for update",
+  `select status,exists(select from public.item_takeovers where item_id=$1) taken
+   from public.items_projection where item_id=$1 for update`,
+  ({ status, taken }) => {
+    if (taken === true) return "taken";
+    if (!validateItemState(status)) throw new Error("Invalid item");
+    return status;
+  },
+);
+export const reserveTakeover = declare<[string, string], boolean>(
+  "callback",
+  `insert into public.takeover_requests(project_id,item_id)
+   select $1::uuid,$2::varchar where not exists(select from public.outbox o join public.command_receipts c on c.command_key=o.receipt_key
+     where o.target_ref=$2 and o.payload->>'variant' in ('resume','cancel') and c.receipt->>'disposition'='accepted')
+   on conflict do nothing returning item_id`,
+  () => true,
+);
+export const takeoverRequested = declare<[string], boolean>(
+  "callback",
+  "select from public.takeover_requests where item_id=$1",
   () => true,
 );
 export const takeOver = declare<[string, string, string], void>(

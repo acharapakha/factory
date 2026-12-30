@@ -334,11 +334,21 @@ export const itemTurns = declare<[string], { turns: number; uncounted: number }>
  from public.turns t join public.runs r using(project_id,run_id) where r.item_id=$1`,
   (row) => ({ turns: counter(row.turns), uncounted: counter(row.uncounted) }),
 );
-/** Runs of these whose item has ended. An item that is stopping has not. */
-export const endedRuns = declare<[readonly string[]], C.RunId>(
+// Both a new attempt and the ended-work sweep can consume a parked folder.
+const ownerWork =
+  "r.item_id in (select item_id from public.item_takeovers union all select item_id from public.takeover_requests)";
+export const reservedWork = declare<[string], boolean>(
+  "callback",
+  `select from public.runs r where r.run_id=$1 and ${ownerWork}`,
+  () => true,
+);
+/** Runs of these whose item has ended. Only mirrors can be discarded after takeover. */
+export const endedRuns = declare<[readonly string[], boolean], C.RunId>(
   "callback",
   `select r.run_id from public.runs r join public.items_projection i on (i.project_id,i.item_id)=(r.project_id,r.item_id)
- where r.run_id=any($1::varchar[]) and i.status in ('delivered','failed','closed','cancelled') order by r.run_id`,
+ where r.run_id=any($1::varchar[]) and i.status in ('delivered','failed','closed','cancelled')
+   and ($2 or not (${ownerWork}))
+ order by r.run_id`,
   ({ run_id: runId }) => {
     if (!C.validateRunId(runId)) throw new Error("Invalid stored run");
     return runId;

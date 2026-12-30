@@ -673,7 +673,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     cancelVerb(commands),
     {
       name: "take-over",
-      summary: "Record that the owner took over a cancelled or failed item.",
+      summary: "Stop and take over work, or mark a cancelled or failed item taken over.",
       options: commandOption,
       async run({ args, options, project }) {
         const [id] = args;
@@ -683,15 +683,25 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
             status: "usage",
             message: `use ${PROGRAM} take-over <item> [--command-id <id>]`,
           };
+        let note = "Taken over.";
         const outcome = await commands.submit({
           commandId,
           project,
           operation: "TakeOverWork",
           input: { id },
           send: (client, commandId, { id }, call) =>
-            client.takeOverWork(id, { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: {} }, call),
+            client.takeOverWork(
+              id,
+              { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: {} },
+              {
+                ...call,
+                onKeptFolder(folder) {
+                  note = folder ? `Taken over. Kept folder: ${folder}` : "Taken over. No kept folder was found.";
+                },
+              },
+            ),
         });
-        return outcome.status === "applied" ? { ...outcome, note: "Taken over." } : outcome;
+        return outcome.status === "applied" ? { ...outcome, note } : outcome;
       },
     },
     diffVerb(commands),

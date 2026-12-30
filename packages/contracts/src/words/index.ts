@@ -34,6 +34,8 @@ export {
 } from "./status-sentence.ts";
 export { span, usageLines } from "./usage-text.ts";
 
+export const WORK_FOLDER_HEADER = "Factory-Kept-Folder";
+
 /** One character per ticket in the queue response, in list order. A dash means no refusal. */
 export const TICKET_LABEL_REFUSALS_HEADER = "Factory-Ticket-Label-Refusals";
 

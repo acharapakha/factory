@@ -432,11 +432,11 @@ export async function recordTurnUsage(ctx: ProjectContext, usage: sql.TurnUsage)
     await tx.query(sql.saveUsage, ctx.projectId, runId, ...numbers, cacheWriteTokens ?? null);
   });
 }
-/** The runs among these whose item has ended. A run that isn't stored is not among them. */
-export async function readEndedRuns(ctx: ProjectContext, runIds: readonly string[]) {
+/** Ended items' runs eligible for cleanup. Only mirrors can be removed after takeover. */
+export async function readEndedRuns(ctx: ProjectContext, runIds: readonly string[], mirrors = false) {
   const asked = [...runIds];
   if (asked.length > 100 || !asked.every((id) => C.validateRunId(id))) invalid("runs");
-  return repository(ctx).run((tx) => tx.query(sql.endedRuns, asked));
+  return repository(ctx).run((tx) => tx.query(sql.endedRuns, asked, mirrors));
 }
 /**
  * What the original attempt was given, read by a later attempt under its own live fence. `undefined` means only that

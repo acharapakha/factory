@@ -153,9 +153,11 @@ The machine definitions live in `machines/` and their generated tables live in `
   A merged item that already gave its delivery turn back is only inspected and reported when its workflow is gone.
   It takes no ticket place while it waits for the target branch or its repair, and it never asks for one again.
 
-- `takeOverWork` records a verified owner's first takeover of a failed or cancelled item with the command key and time.
+- `takeOverWork` records a verified owner's first takeover with the command key and time.
   It refuses takeover while a shipment is unsettled.
-  It leaves the item state and transition time intact.
+  For open work it reserves the item against resume and cancel while the host stops, including across a timeout and retry.
+  The mark commits with the internal cancel for open work and leaves failed and cancelled items as they are.
+  A reservation or mark excludes a run from kept workspace cleanup and prevents a fresh session from taking that workspace.
   A takeover prevents both manual and automatic starts of the ticket.
   Tracker reconciliation replaces a pending return to Todo and checks a write already sent.
 
@@ -356,7 +358,16 @@ A final refusal is a `StorageRefusal`. Its `code` is `invalid_request`, `attempt
   Supply the verified completion journal to adopt without provisioning.
   A later attempt can adopt the same sealed result again.
   `abandonTurn(ctx, request, runs)` keeps the number and only changes the turn, also after several bumps.
-- `bindBatch(ctx, request, batch, channel, objectiveDigest?)` saves one immutable binding, including empty results. `readBinding(ctx, request)` reads it under the reservation. `readTurnOrigin(ctx, request)` tells a later attempt, under its own live fence, which batch and content digest the original attempt got. `undefined` means that nothing was bound. A wrong attempt is refused, and so is one that only took a sealed turn over. `readTurnSeal(ctx, request)` names the attempt that wrote the journal and the digest of an adopted completion. `readRunItem(ctx, runId)` names the item of a run, once its first session is assembled. `readEndedRuns(ctx, runIds)` names those of at most 100 runs whose item is delivered, failed, closed or cancelled. `stageMessage(ctx, request, proposal, channel)` reuses a tool and input digest within a turn.
+- `bindBatch(ctx, request, batch, channel, objectiveDigest?)` saves one immutable binding, including empty results.
+  `readBinding(ctx, request)` reads it under the reservation.
+  `readTurnOrigin(ctx, request)` tells a later attempt, under its own live fence, which batch and content digest the original attempt got.
+  `undefined` means that nothing was bound.
+  A wrong attempt is refused, and so is one that only took a sealed turn over.
+  `readTurnSeal(ctx, request)` names the attempt that wrote the journal and the digest of an adopted completion.
+  `readRunItem(ctx, runId)` names the item of a run, once its first session is assembled.
+  `readEndedRuns(ctx, runIds)` names those of at most 100 runs whose item is delivered, failed, closed or cancelled and whose kept work can be removed.
+  Pass `true` as the third argument for mirrors, which are removed even after takeover.
+  `stageMessage(ctx, request, proposal, channel)` reuses a tool and input digest within a turn.
 - `readConversation(ctx, itemId)` gives a verified owner the current writer and the posted thread on one snapshot. The pipeline ID is the item ID. The revision is the last sequence as a string, starting at `"0"`. Both `postRemark` and checkpoint publication take the project label lock before finding the next sequence across owner citations and writer messages. `writerTalk` keeps the remarks-only response. `answerAsk(ctx, command)` stores the owner's choice as a citation and queues one wake-up with the receipt. `resolveOwnerWait(ctx, request)` observes, expires or cancels a question. Both lock the question before reading the database clock, so only one of them ends it. In `readTogether`, `ownerInput(itemId)` gives the gate citation IDs and digests, delivery states and the question and option IDs of answers, without text.
 - `scanMailbox(ctx, request, channel)` returns the deliveries of abandoned turns to the mailbox and ends their staged rows. Scan at the start of each turn, before binding. It lists the staged rows abandoned since the last checkpoint, so a repeated scan gives the same answer. A dead-run scan needs an ended run. `readMailbox(ctx, { logicalTurn, fence })` returns the waiting mail, the bound mail in presentation order and the staged rows. Repair scans and `redirectDelivery` are refused.
 - `stageResult(itemId)` also reads sealed bug findings and tests. `recordReproduction` stores the first untrusted test report or refusal for a reproduction traversal. `bugInput` reads only outputs from the active route. A red report from untrusted code can only let the writer begin.

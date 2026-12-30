@@ -348,6 +348,7 @@ export function httpHandler(
       route.operationId === "GetWorkStatus" ||
       route.operationId === "GetWorkReview" ||
       route.operationId === "ListWork" ||
+      route.operationId === "TakeOverWork" ||
       route.operationId === "SubmitDirection" ||
       route.operationId === "ListSuggestions" ||
       route.operationId === "ListSuggestionWork" ||

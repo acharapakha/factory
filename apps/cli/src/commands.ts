@@ -648,7 +648,7 @@ export function createCommands(
               return { status: "refused", code: error.problem.code, commandId, sentence: title };
           }
           if (
-            operation === "AnswerSuggestion" &&
+            (operation === "AnswerSuggestion" || operation === "TakeOverWork") &&
             error instanceof ApiError &&
             (error.problem.code === "invalid_request" || error.problem.code === "POLICY_STORE_UNAVAILABLE") &&
             error.problem.title.endsWith(".")

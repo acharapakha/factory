@@ -116,8 +116,8 @@ export function hostStore({
         return checked(question);
       },
     }),
-    ended: async ({ projectId, runIds }) => {
-      const ended = await readEndedRuns(await scopeOf(projectId), runIds);
+    ended: async ({ projectId, runIds, mirrors }) => {
+      const ended = await readEndedRuns(await scopeOf(projectId), runIds, mirrors);
       for (const runId of ended) output?.keep(projectId, runId, null);
       return ended;
     },
