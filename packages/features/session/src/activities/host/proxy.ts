@@ -1,10 +1,10 @@
 import { isIPv4 } from "node:net";
 import { resolve } from "node:path";
 import type { NetworkHandle } from "@acharapakha/factory-ports/container-runtime";
-import type { SessionHostOptions } from "./bindings.ts";
+import type { SandboxHosts, SessionHostOptions } from "./bindings.ts";
 import { hash, Refusal, read, replace, requireHost, take } from "./private.ts";
 
-type Entry = { tokenSha256: string; proxyAddress: string; hosts: readonly string[] };
+type Entry = { tokenSha256: string; proxyAddress: string; hosts: SandboxHosts };
 const loopback = "localhost,127.0.0.1,::1,[::1]";
 export const loopbackProxyEnv = { NO_PROXY: loopback, no_proxy: loopback } as const;
 
@@ -20,8 +20,7 @@ function entry(value: unknown): value is Entry {
     typeof value.proxyAddress === "string" &&
     isIPv4(value.proxyAddress) &&
     "hosts" in value &&
-    Array.isArray(value.hosts) &&
-    value.hosts.every((h) => typeof h === "string")
+    (value.hosts === "any" || (Array.isArray(value.hosts) && value.hosts.every((h) => typeof h === "string")))
   );
 }
 
@@ -87,12 +86,7 @@ export async function publish(host: SessionHostOptions, key: string, add?: Entry
   writer.tail = settled;
   return next;
 }
-export async function attach(
-  host: SessionHostOptions,
-  network: NetworkHandle,
-  hosts: readonly string[],
-  token: string,
-) {
+export async function attach(host: SessionHostOptions, network: NetworkHandle, hosts: SandboxHosts, token: string) {
   const { containers, proxy } = host;
   requireHost(proxy, "proxy_missing");
   const { containerId } = proxy;
@@ -106,5 +100,10 @@ export async function attach(
   const tokenSha256 = hash(token).slice(7);
   await publish(host, tokenSha256, { tokenSha256, proxyAddress, hosts });
   const url = `http://${token}@${proxyAddress}:8080`;
-  return { HTTPS_PROXY: url, HTTP_PROXY: url, ...loopbackProxyEnv };
+  return {
+    HTTPS_PROXY: url,
+    HTTP_PROXY: url,
+    ...(hosts === "any" && { https_proxy: url, http_proxy: url }),
+    ...loopbackProxyEnv,
+  };
 }

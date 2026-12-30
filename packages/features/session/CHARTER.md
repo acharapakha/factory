@@ -639,7 +639,11 @@ A clash still returns the conflicting files.
 
 `serveWorkspaceTools({ runtime, containerId, scope, token, scan, review })` returns `{ url, names, identicalFailures, endCalls, close }`.
 By default it serves `read_file`, `write_file`, `edit_file`, `search` and `run`.
-The description of `run` names the optional `hosts` that the container's network allows, or says that there is no network.
+The description of `run` names the allowed hosts, describes public internet access for `hosts: "any"`, or says that there is no network.
+Only with `hosts: "any"` does `run` use Node in the sandbox to ask the run's proxy for recent refusals after a command.
+The request has two seconds and a failed lookup adds nothing to the answer.
+Host names can come from the command, so up to 20 scanned lines appear in their own untrusted frame under the fixed heading `Proxy refusals`.
+The command keeps its full 40,000-byte output budget.
 With `review: { baseRevision, headRevision }` it lists and accepts only `read_file`, `search` and `run`.
 Then `run` calls Git directly with the pinned revisions and accepts only `git diff BASE HEAD`, `git diff --stat BASE HEAD` and `git diff BASE HEAD -- PATH`.
 A later review uses `fullBaseRevision` only for generated file attributes.

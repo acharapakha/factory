@@ -104,6 +104,7 @@ describe("process", () => {
         working,
         working,
         { type: "assistant.text", text: "I look first." },
+        { type: "assistant.text", text: "\n", dropped: true },
         { type: "tool.requested", tool: SANDBOX, callId: `${ID}/2` },
         { type: "tool.completed", tool: SANDBOX, callId: `${ID}/2`, status: "ok" },
         { type: "tool.requested", tool: FACTORY, callId: `${ID}/3` },
@@ -111,6 +112,7 @@ describe("process", () => {
         working,
         working,
         { type: "assistant.text", text: "The word is heron." },
+        { type: "assistant.text", text: "\n", dropped: true },
         usage(2),
         completed,
       ]);
@@ -133,6 +135,7 @@ describe("process", () => {
         working,
         working,
         { type: "assistant.text", text: "Nothing." },
+        { type: "assistant.text", text: "\n", dropped: true },
         usage(2),
         completed,
       ]);
@@ -277,6 +280,7 @@ describe("process", () => {
       );
       expect(events.filter(({ type }) => type === "assistant.text")).toStrictEqual([
         { type: "assistant.text", text: "Done." },
+        { type: "assistant.text", text: "\n", dropped: true },
         { type: "assistant.text", text: "Partly discarded.", dropped: true },
         { type: "assistant.text", text: "Recovered." },
       ]);
@@ -291,7 +295,7 @@ describe("process", () => {
       });
       expect<unknown>(events.at(-1)).toStrictEqual(error("transient", "provider_unavailable"));
       expect(events.filter(({ type }) => type === "assistant.text")).toStrictEqual([
-        { type: "assistant.text", text: "Done.Discarded.", dropped: true },
+        { type: "assistant.text", text: "Done.\nDiscarded.", dropped: true },
       ]);
     });
 
@@ -328,6 +332,23 @@ describe("process", () => {
       expect(events.flatMap((event) => (event.type === "assistant.text" ? [event.text] : [])).join("")).toBe(
         "private@example.invalid",
       );
+    });
+
+    // Why: a protected value can be split at a space, and only the shown copy of a finished answer is trimmed.
+    it("the space around finished answers is told when the model is asked again", async () => {
+      for (const parts of [
+        ["private ", "value"],
+        ["private", " ", "value"],
+      ]) {
+        const lines = parts.flatMap((text_delta, at) => [
+          step(2 * at + 1, "error_message", "DONE"),
+          step(2 * at + 2, "agent_response", "DONE", { text_delta }),
+        ]);
+        const events = await play({ lines: [init, ...lines, end()] });
+        const texts = events.filter((event) => event.type === "assistant.text");
+        expect(texts.map(({ text }) => text).join("")).toBe("private value");
+        expect(texts.filter(({ dropped }) => !dropped).map(({ text }) => text)).toStrictEqual(["value"]);
+      }
     });
 
     // Why: the host refuses text that it can't search exactly. A repaired copy would pass for searched.
@@ -553,6 +574,7 @@ describe("process", () => {
       "tool.requested",
       "tool.completed",
       "working",
+      "assistant.text",
       "assistant.text",
       "usage",
       "turn.completed",

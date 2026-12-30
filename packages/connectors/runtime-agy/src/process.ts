@@ -332,12 +332,15 @@ class Output {
     }
     this.#nextUpdate = 0;
     const words = this.#words.trimEnd();
+    const space = this.#words.slice(words.length);
     this.#words = "";
-    this.#answered = words.trim() !== "";
+    this.#answered = words !== "";
     this.#blank = !this.#answered;
+    if (words) this.#held.push({ type: "assistant.text", text: words });
+    // Only the shown copy is trimmed. A protected value can be split at this space, so the host searches it too.
+    if (space) this.#held.push({ type: "assistant.text", text: space, dropped: true });
     if (this.#blank) return [];
     this.#empty = 0;
-    this.#held.push({ type: "assistant.text", text: words });
     return [{ type: "working" }];
   }
 

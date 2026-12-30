@@ -108,6 +108,7 @@ The program never puts a file into the prompt only because the prompt names it, 
 - The words of an answer are told once it is clear that they stay.
   If the program asks the model again, or calls a tool that the host isn't told of, the earlier words are dropped: the host joins all words since the last call it knows.
   The dropped and unfinished words are told as `dropped` in the place where the model wrote them, so that the host can search them for protected values.
+  The space at the end of a finished answer isn't shown and is told in the same way.
 - After an empty answer the program asks the model again at once, without end. The fifth in a row ends the turn with `empty_answers`.
 - A call of a name that the program doesn't have is recorded as denied. Any other line about a tool of the host ends the turn with `host_tool_answered`. The lines are read to the end for this, also after another problem or a stop.
 - The program doesn't name a call of its two resource readers: the line is of the type `unknown`. It is passed over, so a host tool with such a line would not be seen here. Only the check by hand can find one.

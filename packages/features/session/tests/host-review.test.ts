@@ -116,7 +116,7 @@ describe("host review", () => {
     const f = reviewing(JSON.stringify(answer));
     f.launch.review = { baseRevision: head, diffDigest, journalId: review.journalId };
     const path = join(f.root, "original");
-    f.options.repository = async () => ({ path, hosts: ["example.com"] });
+    f.options.repository = async () => ({ path, hosts: "any" });
     const { prepare } = f.options.workspace;
     f.options.workspace.prepare = (request) => {
       expect(request.repository).toStrictEqual({ path, baseRevision: head });

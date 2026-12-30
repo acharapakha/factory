@@ -59,6 +59,7 @@ export interface TurnFacts {
   failureObservations: FailureObservations;
   waiting?: boolean;
 }
+export type SandboxHosts = readonly string[] | "any";
 export interface SessionHostOptions {
   pause?: (ms: number) => Promise<void>;
   /** Resident sessions, including preparation and cleanup. Defaults to one. */
@@ -107,7 +108,7 @@ export interface SessionHostOptions {
     ): (failed: boolean) => void;
   };
   proxy?: { containerId: string; settingsFile: string };
-  repository(id: string): Promise<{ path: string; hosts: readonly string[] }>;
+  repository(id: string): Promise<{ path: string; hosts: SandboxHosts }>;
   skill(id: string, digest: string): Promise<readonly { path: string; bytes: Uint8Array; executable: boolean }[]>;
   readLaunch(receipt: AssemblyReceipt): Promise<LaunchBinding>;
   readTurn(execution: TurnExecution): Promise<{ execution: TurnExecution; content: unknown }>;
