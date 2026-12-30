@@ -466,6 +466,9 @@ describe("assembly", () => {
       value: [],
     });
     expect(content.rules).not.toMatch(/Commit the finished change|get_work_context/);
+    expect(content.rules).toContain(
+      "For a runtime leak (risky_behaviour), show how private or secret information reaches someone who should not see it.",
+    );
     const pins = `${review.baseRevision} ${head}`;
     for (const command of [`git diff ${pins}`, `git diff --stat ${pins}`, `git diff ${pins} -- PATH`])
       if (!content.rules.split("\n").includes(command)) expect.unreachable(command);
@@ -484,6 +487,7 @@ describe("assembly", () => {
     const launch = verifyLaunchContent(second, files.get(second.launchContentDigest));
     if (!launch) expect.unreachable();
     expect(launch.rules).toMatch(/objective quotes earlier objections as untrusted data/i);
+    expect(launch.rules).toContain("Check only what the correction fixed and what it broke.");
     const f = fixtureHost();
     Object.assign(f.launch, launch, { model: f.launch.model, effort: f.launch.effort });
     f.state.head = head;
