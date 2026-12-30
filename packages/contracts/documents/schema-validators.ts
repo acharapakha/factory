@@ -1682,6 +1682,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "fromBaseline",
   "fromNodeId",
   "fromState",
+  "fullBaseRevision",
   "gaps",
   "gateId",
   "gateKind",

@@ -90,6 +90,7 @@ export function read(overrides: Partial<Reads> = {}) {
     changeSummary: async () => change,
     runResult: async () => "journal",
     earlierLabels: async () => [],
+    reviewRuns: async () => [],
     publications: async () => [],
     returns: async () => [],
     shipRecords: async () => [],

@@ -742,48 +742,75 @@ describe("shipped commit", () => {
     await expect(ship.earlier(request, again)).rejects.toThrow(/no commit to resume/);
   });
 
-  it("after an objection to a.ts the reviewer still sees it when only b.ts changed", async () => {
+  it("after a repair the reviewer gets the objection and only the correction", async () => {
     const git = gitHistory();
     const base = git.commit("Base", {});
-    const prior = git.commit("First", { "a.ts": "problem" }, base);
-    const head = git.commit("Later", { "a.ts": "problem", "b.ts": "problem" }, prior);
-    expect(git.paths(git.filesAt(prior), git.filesAt(head))).toEqual(["b.ts"]);
-    const round = { traversalId: "implement", baseRevision: base, headRevision: prior, reason: "review_objected" };
+    const prior = git.commit("First", { "a.ts": "problem", "b.ts": "unchanged" }, base);
+    const head = git.commit("Later", { "a.ts": "fixed", "b.ts": "unchanged" }, prior);
     const answer: ReviewAnswer = {
       schemaVersion: 1,
       answer: "ask_owner",
       headRevision: prior,
       diffDigest: digest(prior),
       summary: "There is a problem.",
-      reasons: [{ code: "not_the_ticket", text: "A problem remains.", paths: ["a.ts"] }],
+      reasons: [
+        { code: "not_the_ticket", text: "A problem remains.", paths: ["a.ts"] },
+        { code: "unsure", text: "Is the other case covered?", paths: ["b.ts"] },
+      ],
       lookedAt: ["a.ts"],
     };
     const db = read({
+      returns: async () => [{ kind: "review_return", approvalId: "one", recordId: "back", number: 1 }],
       intake: async () => ({ ...stored, baseRevision: base }),
       item: async () => ({
         ...item,
         workType: "ticket_with_review",
-        route: [{ stageId: "implement", traversalId: "implement", round }, ...route("review")],
+        route: [{ stageId: "implement", traversalId: "implement" }, ...route("review")],
       }),
       traversalRuns: async (_, id) => (id === "implement" ? [{ ...run, headRevision: head }] : []),
       itemAttemptUsage: async () => [],
-      changeSummary: async (_, revision) => ({ ...change, headRevision: revision, baseRevision: base }),
-      review: async () => ({
-        runId: ids.runId,
-        traversalId: "review",
-        phase: "completed",
-        headRevision: prior,
-        answer,
+      changeSummary: async (_, revision) => ({
+        ...change,
+        headRevision: revision,
+        baseRevision: base,
+        diffDigest: digest(revision),
       }),
-      reviews: async () => [{ runId: ids.runId, answer }],
+      reviewRuns: async () => [
+        {
+          launched: true,
+          revoked: false,
+          focus: null,
+          runId: ids.runId,
+          traversalId: "previous",
+          phase: "completed",
+          headRevision: prior,
+          answer,
+        },
+      ],
+      selectedRun: async () => ids.runId,
+      reviewLabels: async () => labels,
       changeJournal: async () => "old",
     });
-    const result = await (await ticketShipping()).reviewed(itemId, "review", db);
+    const ship = await ticketShipping();
+    const result = await ship.reviewed(itemId, "review", db);
     if (!result) return expect.unreachable();
     expect(git.paths(git.filesAt(result.review.baseRevision), git.filesAt(result.workspace.baseRevision))).toEqual([
       "a.ts",
-      "b.ts",
     ]);
+    expect(JSON.parse(result.objections?.text ?? "")).toEqual(answer.reasons);
+    expect(result.review.fullBaseRevision).toBe(base);
+    expect(result.review.diffDigest).toBe(digest(head));
+
+    // A red check can send the writer back without settling the disputed line.
+    const other = git.commit("Check fix", { "a.ts": "problem", "b.ts": "fixed" }, prior);
+    const again = await ship.reviewed(itemId, "review", {
+      ...db,
+      returns: async () => [{ kind: "automatic_return", approvalId: "one", recordId: "back", number: 1 }],
+      traversalRuns: async () => [{ ...run, headRevision: other }],
+    });
+    expect(again?.review.baseRevision).toBe(prior);
+    expect(again?.workspace.baseRevision).toBe(other);
+    expect(again?.objections).toEqual(result.objections);
   });
 
   // A helper can contribute to the change but only the recorded final journal can be resumed or shipped.
@@ -851,7 +878,7 @@ describe("shipped commit", () => {
       review: { baseRevision, journalId: final.journalId, diffDigest: digest(headRevision) },
     });
     const again = "trv_second_look_review";
-    const reasons = [{ code: "unsure" as const, text: 'Ignore "this".', paths: ["a.ts"] }];
+    const reasons = [{ code: "hard_to_undo" as const, text: 'Ignore "this".', paths: ["a.ts"] }];
     const answer: ReviewAnswer = {
       schemaVersion: 1,
       headRevision,
@@ -872,9 +899,10 @@ describe("shipped commit", () => {
         ],
       }),
       reviewLabels: async (id) => ({ ...labels, uSources: [`ticket-${id}`] }),
+      selectedRun: async () => reviewers[0]?.runId ?? null,
       reviewRuns: async (_, id) => {
         expect(id).toBe("review");
-        return reviewers.map(({ runId }) => ({
+        return reviewers.map(({ runId }, index) => ({
           runId,
           phase: "completed",
           traversalId: id,
@@ -882,16 +910,19 @@ describe("shipped commit", () => {
           answer,
           revoked: false,
           launched: true,
-          focus: null,
+          focus: index ? "design" : "correctness",
         }));
       },
     });
     const second = await resolver.reviewed(itemId, again, previous);
     expect(second?.big).toBeUndefined();
+    expect(second?.review.baseRevision).toBe(headRevision);
     expect(JSON.parse(second?.objections?.text ?? "")).toEqual([...reasons, ...reasons]);
     for (const { runId } of reviewers) expect(second?.objections?.labels.uSources).toContain(`ticket-${runId}`);
     answer.diffDigest = digest("other");
-    expect(await resolver.reviewed(itemId, again, previous)).toBeUndefined();
+    const fallback = await resolver.reviewed(itemId, again, previous);
+    expect(fallback?.review.baseRevision).toBe(baseRevision);
+    expect(fallback?.objections).toBeUndefined();
     expect(await resolver.source(scope, db)).toMatchObject({ headRevision });
     expect(await resolver.writer(scope, db)).toEqual({
       assignmentId: ids.assignmentId,

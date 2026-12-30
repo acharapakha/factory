@@ -503,8 +503,8 @@ describe("assembly", () => {
 
   // Why: two reviewers with the same task would find the same things.
   for (const [suffix, focus, task] of [
-    ["", "correctness", /Your task is whether it is correct/],
-    ["-design", "design", /Your task is its security and design/],
+    ["", "correctness", /Focus on the ticket's main flow/],
+    ["-design", "design", /Focus on security and design/],
   ] as const)
     it(`a big change has a reviewer for its ${focus}`, async () => {
       const { attempt, assemble, files, current } = await setup({ at: [withReview.definition.typeId, "review"] });
