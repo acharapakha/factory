@@ -320,6 +320,7 @@ export async function prepare(
       revision,
       carriedPaths,
       note,
+      designPending: Boolean(content.roundHistory && !workspace?.continueFrom),
       restart,
       replacementReason,
       conversationKey,

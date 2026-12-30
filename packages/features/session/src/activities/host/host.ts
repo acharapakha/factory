@@ -25,6 +25,7 @@ import { failed, failure, lossOf } from "./failures.ts";
 import { finish, keepMirror } from "./finish.ts";
 import { freshStarts } from "./fresh-start.ts";
 import { journal, readJournal } from "./journal.ts";
+import { roundDesign } from "./lean-look.ts";
 import { liveOutput } from "./live-output.ts";
 import { removeMirrors } from "./mirrors.ts";
 import { observations } from "./observer.ts";
@@ -254,6 +255,11 @@ export async function createSessionHost(options: SessionHostOptions) {
         tracing.start({ logicalTurn: { ...logicalTurn }, fence: { ...fence } }, p.receipt.provider, p.content.model),
       );
       const live = liveOutput(p.output, host.fragmentedText?.(p.receipt.provider));
+      const decision = p.designPending ? await roundDesign(host, p, request, text.objective, signal) : undefined;
+      p.designPending = false;
+      interrupted(signal);
+      // A resumed conversation already holds the decision. A new one gets it with the preparation's note.
+      p.note = [p.note, decision].filter(Boolean).join("\n\n") || undefined;
       const objective = hash(text.objective);
       const first = await execute(host, p, request, text, objective, signal, usage, observe, live, () => {
         unsent = true;
@@ -265,7 +271,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       const extra = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, extraUntil - Date.now()))]);
       async function again(note: string) {
         requireHost(p && text, "turn_lost");
-        const extraObjective = `${text.objective}\n\n${note}`;
+        const extraObjective = [text.objective, decision, note].filter(Boolean).join("\n\n");
         try {
           const input = { ...request, possiblySeen: true };
           return await execute(

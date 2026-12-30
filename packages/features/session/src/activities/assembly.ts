@@ -156,7 +156,7 @@ export function rulesWithRoundHistory(
     `This ticket has gone round ${history.count} times.`,
     ...ends,
     "Before editing, find out why it keeps going round and write that down in your answer. Do not repeat what failed.",
-    "Then choose exactly one of these options.",
+    "Follow the separate design turn's choice if it is supported by the evidence and allowed by these rules. For a split, deliver the first part and report any unconfirmed follow-up tickets. Otherwise choose exactly one of these options.",
     "- Try another approach.",
     "- Do only the first small part that can go in by itself and name what is left.",
     ...(canAsk ? ["- Ask the user one question through the question tool if only they can decide."] : []),
@@ -735,7 +735,52 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
       if (note) content.rules += `\n${note}`;
     }
   }
-  content.rules = rulesWithRoundHistory(content, canAsk, stage.roundHistory);
+  const roundRules = rulesWithRoundHistory(content, canAsk, stage.roundHistory);
+  if (stage.roundHistory && roundRules !== content.rules && workspace && !content.review) {
+    const history = stage.roundHistory;
+    const evidence = await stored(
+      readTogether(context, async (read) => {
+        async function summary(head: string | undefined) {
+          return head ? read.changeSummary(itemId, head) : null;
+        }
+        async function visibleChange(change: NonNullable<Awaited<ReturnType<typeof summary>>>) {
+          return (
+            !change.truncated &&
+            !change.labels.sensitive &&
+            !(await read.earlierLabels(itemId, change.headRevision)).some(({ sensitive }) => sensitive)
+          );
+        }
+        const ends = await Promise.all(
+          history.ends.map(async (end, index) => {
+            const { headRevision, writerRevision = headRevision } = end;
+            // A round that finished no commit carries an earlier head, which says nothing about its own target.
+            const carried = history.ends
+              .slice(0, index)
+              .some(
+                (past) =>
+                  past.headRevision === headRevision || (past.writerRevision ?? past.headRevision) === writerRevision,
+              );
+            if (carried) return end;
+            const change = await summary(headRevision);
+            const writer = end.writerRevision ? await summary(end.writerRevision) : change;
+            const safeWriter = writer && (await visibleChange(writer));
+            return {
+              ...end,
+              ...(change && { targetRevision: change.baseRevision }),
+              ...(safeWriter && { writerDiff: writer.diffDigest }),
+            };
+          }),
+        );
+        const start = await summary(workspace.start?.headRevision);
+        const designStartDiff = start && (await visibleChange(start)) ? start.diffDigest : undefined;
+        return { ends, designStartDiff };
+      }),
+      // The designer is told which evidence is missing. The writer starts in any case.
+    ).catch(() => ({ ends: history.ends, designStartDiff: undefined }));
+    content.roundHistory = { count: history.count, ends: evidence.ends };
+    if (evidence.designStartDiff) content.designStartDiff = evidence.designStartDiff;
+  }
+  content.rules = roundRules;
   const text = await ownText(host, request, {
     roleId: role.roleId,
     stageId,
