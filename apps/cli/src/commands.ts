@@ -592,9 +592,8 @@ export function createCommands(
 
         const { state: last, stopped, project } = await follow(client, requestId, { name, state, ...input });
         if (stopped) return { status: "refused", ...stopped };
-        const { found } = project;
         // A replay can predate the open default, and an older server can report an explicit empty list.
-        if (!earlier && !input.allowedHosts && !project.problem && !(found && "approvedHosts" in found))
+        if (!earlier && !input.allowedHosts && !project.problem && !(project.found && "approvedHosts" in project.found))
           project.now += ` ${OPEN_INTERNET_NOTICE}`;
         const { now } = project;
         if (last !== "ready")
@@ -605,6 +604,7 @@ export function createCommands(
             project,
             message: `The factory has the request. ${now}`,
           };
+        const { found } = project;
         const team = found && "team" in found ? found.team : undefined;
         const summary = team ? now.replace(/^[^\n]*/, (line) => `${line} Its tickets come from ${team.name}.`) : now;
         const data = { project: { ...project, now: summary }, settled: true };
