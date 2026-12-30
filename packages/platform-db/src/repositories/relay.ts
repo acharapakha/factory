@@ -69,6 +69,7 @@ async function deliver(
   row: Claim,
   targets: RelayTargets,
   limit: DeliveryLimit,
+  dispatchDeadline: number,
 ): Promise<Result | Lost> {
   const { intent, attempt, receiptKey } = row;
   if (intent.kind === "wake") {
@@ -99,7 +100,7 @@ async function deliver(
     const [allowed] = await repository(ctx).run((tx) => tx.query(sql.canSendStart, row.id, row.nonce));
     if (!allowed || limit.signal.aborted) return "uncertain";
   }
-  if (prior === "absent" && Date.now() >= limit.deadline) return "uncertain";
+  if (prior === "absent" && performance.now() >= dispatchDeadline) return "uncertain";
   // The timeout can win while dispatch is still in flight. Drop the proof before calling it.
   if (prior === "absent") row.neverSent = false;
   const result = prior === "absent" ? await targets.dispatch(intent, limit) : prior;
@@ -224,26 +225,23 @@ export async function relayOnce(
 ) {
   if (!Number.isSafeInteger(leaseMs) || leaseMs < 1 || leaseMs > 300_000) throw new Error("Invalid relay lease");
   const { run } = repository(ctx);
-  const started = Date.now();
+  const dispatchDeadline = performance.now() + Math.ceil(leaseMs * 0.8);
   const [row] = await run((tx) =>
     tx.query(sql.claim, ctx.projectId, leaseMs, kind === "dispatch" ? 1 : kind === "wake" ? 2 : null),
   );
   if (!row) return null;
   const { id, attempt, nonce, receiptKey, intent, age, neverSent: noEarlierSend } = row;
   const controller = new AbortController();
-  const duration = Math.ceil(leaseMs * 0.8);
-  const limit = { signal: controller.signal, deadline: started + duration };
+  const remaining = Math.max(0, dispatchDeadline - performance.now());
+  const limit = { signal: controller.signal, deadline: Date.now() + remaining };
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<"uncertain">((resolve) => {
-    timer = setTimeout(
-      () => {
-        controller.abort();
-        resolve("uncertain");
-      },
-      Math.max(0, limit.deadline - Date.now()),
-    );
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve("uncertain");
+    }, remaining);
   });
-  const answer = await Promise.race([deliver(ctx, row, targets, limit), timeout])
+  const answer = await Promise.race([deliver(ctx, row, targets, limit, dispatchDeadline), timeout])
     .catch((error: unknown) => {
       if (error instanceof Error && "nonRetryable" in error && error.nonRetryable === true)
         return intent.kind === "wake" ? ("publication_rejected" as const) : ("target_rejected" as const);
