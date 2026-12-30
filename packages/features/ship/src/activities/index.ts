@@ -103,7 +103,7 @@ export function shipActivities(
     }),
     implementActivity("gate.recordAccepted.v1", (input) => accept(store, host, input)),
     implementActivity("gate.verifyRepair.v1", (input) => verifyRepair(store, main, input)),
-    implementActivity("gate.verifyMain.v1", (input) => verifyMain(store, main, input)),
+    implementActivity("gate.verifyMain.v1", (input) => verifyMain(store, main, input, host)),
     implementActivity("gate.returnCi.v1", async (input) =>
       ci ? returnCi(ci, input) : { variant: "ineligible" as const, reason: "ci_evidence_unsupported" as const },
     ),

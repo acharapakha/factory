@@ -1461,6 +1461,7 @@ describe("temporal", () => {
     });
     expect(await outboxSink(clientFor(connection, P1)).inspect({ kind: "work_item", itemId: "i1" })).toStrictEqual({
       state: "closed",
+      execution: "last",
       runs: ["two", "one"],
     });
   });

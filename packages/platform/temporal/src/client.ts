@@ -13,6 +13,7 @@ import {
   WorkflowUpdateRPCTimeoutOrCancelledError,
 } from "@temporalio/client";
 
+import { recoveryOf } from "./item-start.ts";
 import { type ContractKind, type StartName, verifyContract } from "./places.ts";
 import {
   parseWorkflowId,
@@ -113,7 +114,8 @@ interface ChildHistory {
   readonly missingPredecessor?: string;
 }
 
-export type WorkflowPresence = { readonly state: "open" | "missing" } | ({ readonly state: "closed" } & ChildHistory);
+export type WorkflowPresence =
+  { readonly state: "open" | "missing" } | ({ readonly state: "closed"; readonly execution?: string } & ChildHistory);
 
 export type WorkflowDetails =
   | { readonly state: "missing" }
@@ -348,13 +350,19 @@ export function scopedClient(
       check(route, "signal", signal, payload);
       if (deliveryId !== undefined) {
         const { workflowId } = route;
+        const recovery = workflow === "WorkItemWorkflow" && recoveryOf(input);
+        if (recovery) {
+          const latest = await rpc(limit, () => describeLatest(workflowId));
+          if (latest?.runId !== recovery || !isClosedStatus(latest.status.name))
+            throw new Error("Cannot confirm the closed execution");
+        }
         const { runId } = await rpc(limit, () =>
           connection.workflowService.signalWithStartWorkflowExecution({
             namespace,
             workflowId,
             workflowType: { name: workflow },
             taskQueue: { name: route.taskQueue, kind: 1 },
-            workflowIdReusePolicy: 3, // Temporal WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE
+            workflowIdReusePolicy: recovery ? 1 : 3, // ALLOW_DUPLICATE only for this closed execution
             requestId: deliveryId,
             identity: deliveryIdentity(deliveryId),
             input: { payloads: [defaultPayloadConverter.toPayload(input)] },
@@ -527,7 +535,7 @@ export function scopedClient(
           const latest = await describeLatest(workflowId);
           if (!latest) return { state: "missing" };
           if (!isClosedStatus(latest.status.name)) return { state: "open" };
-          return { state: "closed", ...(await childHistory(workflowId, latest, limit)) };
+          return { state: "closed", execution: latest.runId, ...(await childHistory(workflowId, latest, limit)) };
         },
         updateTimeoutMs,
       );

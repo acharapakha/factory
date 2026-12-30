@@ -19,7 +19,6 @@ import { ofItem } from "../statements/human-steps.ts";
 import {
   activeTurns,
   endedPublications,
-  mergedAtWork,
   pendingShipment,
   releaseStageTurn,
   item as storedItem,
@@ -48,7 +47,7 @@ export type WorkflowTarget =
 /** What the workflow server says. `runs` are those that a closed item started. Reject when it can't be asked. */
 export type WorkflowPresence =
   | { readonly state: "open" | "missing" }
-  | { readonly state: "closed" | "incomplete"; readonly runs: readonly string[] };
+  | { readonly state: "closed" | "incomplete"; readonly execution?: string; readonly runs: readonly string[] };
 type Inspect = (target: WorkflowTarget) => Promise<WorkflowPresence>;
 
 type Reservation = ReturnType<typeof sql.reserved.decode>;
@@ -75,6 +74,7 @@ interface LostItem {
   readonly itemId: string;
   readonly status: ItemState;
   readonly revision: number;
+  readonly execution: string | undefined;
   readonly unproven: boolean;
   readonly abandon: readonly Reservation[];
   /** Runs to stop, in the order of their IDs. */
@@ -187,7 +187,9 @@ async function confirmClosed(
     for (const candidate of await run((tx) => tx.query(sql.reserved, alreadyEnded)))
       if (await canRecover(candidate, check)) abandon.push(candidate);
   }
-  return { ...item, unproven, isolated, runs: unfinishedOf(known), abandon, inspected: known.map((r) => r.runId) };
+  const execution = "execution" in found ? found.execution : undefined;
+  const inspected = known.map((r) => r.runId);
+  return { ...item, execution, unproven, isolated, runs: unfinishedOf(known), abandon, inspected };
 }
 
 /**
@@ -245,10 +247,9 @@ async function stopRuns(tx: Tx, { unfinished, fences, abandon }: Held) {
   for (const candidate of abandon) await abandonTurn(tx, candidate);
 }
 
-const closedWhileOpen = (itemId: string) => `Workflow closed for open item ${itemId}. The owner can cancel it.`;
 const unconfirmedClosure = (itemId: string) => `Cannot confirm workflow closure for ${itemId}`;
 
-/** Inspect outside transactions. Only a recorded end permits recovery without the owner's cancel. */
+/** Inspect outside transactions. Restart open items only after confirmed closure and cleanup. */
 export async function recoverStageTurns(
   ctx: ProjectContext,
   options: {
@@ -274,17 +275,16 @@ export async function recoverStageTurns(
     try {
       const accepted =
         turn.endReason?.split(":")[0] === WORKFLOW_END_UNPROVEN || turn.acceptedReason === acceptMissingReason(itemId);
-      const confirmed = await confirmClosed(ctx, turn, accepted, inspect, check);
+      const ended = over(turn);
+      const confirmed = await confirmClosed(ctx, turn, ended && accepted, inspect, check);
+      if (!ended)
+        await run((tx) => tx.query(sql.markMissing, itemId, confirmed === WORKFLOW_MISSING ? WORKFLOW_MISSING : null));
       if (confirmed === "uncertain") continue;
       if (confirmed === WORKFLOW_MISSING) {
         options.report(unconfirmedClosure(itemId));
         continue;
       }
-      if (!over(turn)) {
-        options.report(closedWhileOpen(itemId));
-        continue;
-      }
-      for (const id of await run((tx) => tx.query(pendingShipment, itemId))) {
+      for (const id of ended ? await run((tx) => tx.query(pendingShipment, itemId)) : []) {
         if (options.signal.aborted) return;
         probed.add(id);
         await options.probe(id);
@@ -293,18 +293,25 @@ export async function recoverStageTurns(
       // Check the host again after committing the fence. A delayed provision checks it after writing its marker.
       const ready = await run(async (tx) => {
         const held = await holdLost(tx, confirmed);
-        if (!held || (await tx.query(pendingShipment, itemId)).length) return false;
+        if (!held || (ended && (await tx.query(pendingShipment, itemId)).length)) return false;
         await stopRuns(tx, held);
+        if (!ended) return true;
         for (const { scope } of held.approvals)
           await saveApproval(tx, ctx.projectId, { tag: "voided", scope, cause: "item_cancelled" });
-        if (!turn.needsHost) await tx.query(releaseStageTurn, itemId, traversalId);
+        if (!turn.needsHost && traversalId) await tx.query(releaseStageTurn, itemId, traversalId);
         return turn.needsHost;
       });
-      if (!ready || options.signal.aborted || !(await options.clean(confirmed.inspected))) continue;
+      if (!ready || options.signal.aborted) continue;
+      if ((ended || confirmed.inspected.length) && !(await options.clean(confirmed.inspected))) continue;
       await run(async (tx) => {
         const held = await holdLost(tx, confirmed);
-        if (!held || held.unfinished.length || held.approvals.length) return;
-        if (!(await tx.query(pendingShipment, itemId)).length) await tx.query(releaseStageTurn, itemId, traversalId);
+        if (!held || held.unfinished.length || options.signal.aborted) return;
+        if (!ended) {
+          const id = confirmed.execution;
+          if (!id || !(await tx.query(sql.restart, itemId, id))[0])
+            options.report(`Cannot recover ${itemId}: missing execution ID, start or position. Will retry.`);
+        } else if (traversalId && !held.approvals.length && !(await tx.query(pendingShipment, itemId)).length)
+          await tx.query(releaseStageTurn, itemId, traversalId);
       });
     } catch (error) {
       rethrowInterruption(error, options.signal);
@@ -320,20 +327,6 @@ export async function recoverStageTurns(
     } catch (error) {
       rethrowInterruption(error, options.signal);
       options.report(`Publication cleanup failed for operation ${id}. Will retry.`);
-    }
-  }
-  // A merged item has no turn left to give back, but its lost workflow must still be reported.
-  for (const itemId of await run((tx) => tx.query(mergedAtWork))) {
-    if (options.signal.aborted) break;
-    try {
-      const { state } = await inspect({ kind: "work_item", itemId });
-      if (state === "open") continue;
-      // The workflow can have stored its end and closed since the list was read.
-      if (!(await run((tx) => tx.query(mergedAtWork))).includes(itemId)) continue;
-      options.report(state === "closed" ? closedWhileOpen(itemId) : unconfirmedClosure(itemId));
-    } catch (error) {
-      rethrowInterruption(error, options.signal);
-      options.report(`Stage turn inspection failed for ${itemId}. Will retry.`);
     }
   }
   // A later stage can have released the claim before the run gave back its logical turn.
@@ -393,6 +386,7 @@ export async function endLost(
   held: Held,
   receipt: CommandReceipt,
   commandKey: string,
+  end: "cancelled",
 ) {
   const { projectId } = ctx;
   const { approvals: open, cursor, unfinished } = held;
@@ -413,7 +407,7 @@ export async function endLost(
     expectedRevision: revision,
     commandKey,
     // Closing a delivered item keeps the delivery and its outline.
-    toState: status === "delivered" ? "closed" : "failed",
+    toState: status === "delivered" ? "closed" : end,
     ...((status !== "delivered" || unproven) && {
       reasonRef: operationId === undefined ? reason : `${reason}:${operationId}`,
     }),

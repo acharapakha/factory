@@ -15,8 +15,10 @@ export const missingWorkflows = declare<[readonly string[]], string>(
   "callback",
   `select distinct o.target_ref from public.outbox o
  left join public.items_projection i on (i.project_id,i.item_id)=(o.project_id,o.target_ref)
- where o.kind=1 and o.target_ref=any($1::varchar[]) and o.state=3 and o.delivery_outcome='workflow_missing'
-   and o.payload->>'expectedRevision'=coalesce(i.revision,0)::text
+ where o.kind=1 and o.target_ref=any($1::varchar[]) and (
+   (o.state=2 and o.failure_code='workflow_missing' and coalesce(i.status,'received') not in ('closed','cancelled','failed'))
+   or (o.state=3 and o.delivery_outcome='workflow_missing'
+   and o.payload->>'expectedRevision'=coalesce(i.revision,0)::text))
    and not exists(select from public.outbox a
      where (a.project_id,a.kind,a.target_ref,a.contract)=(o.project_id,1,o.target_ref,o.contract)
        and a.state=2 and a.delivery_outcome='applied' and a.payload->>'variant'='cancel'
@@ -25,6 +27,50 @@ export const missingWorkflows = declare<[readonly string[]], string>(
     if (!validateId(id)) throw new Error("Invalid stored item");
     return id;
   },
+);
+
+export const markMissing = declare<[string, string | null], void>(
+  "callback",
+  `update public.outbox set failure_code=$2 where target_ref=$1 and state=2
+    and contract='urn:factory:pipeline:BoundIntakeSignal:1' and dedupe_key=payload->>'intakeId'
+    and failure_code is distinct from $2`,
+  () => {},
+);
+
+// Only the original start supplies input. Concurrent sweeps share the outbox key of the closed execution.
+export const restart = declare<[string, string], boolean>(
+  "callback",
+  `with source as (
+    select o.*,o.preconditions->'start' as input,coalesce(p.status,'received') as status,
+      coalesce(p.revision,0) as revision,p.route,p.manifest_id,p.route->-1 as visit,
+      case when p.status='stopping' then (select e#>'{body,data,value}'
+        from jsonb_array_elements(public.item_evidence($1,5000)->'entries') e where e->>'id'=p.fact_ref) end as cancel
+    from public.intakes i join public.outbox o on (o.project_id,o.target_ref,o.dedupe_key)=(i.project_id,i.item_id,i.intake_id)
+    left join public.items_projection p on (p.project_id,p.item_id)=(i.project_id,i.item_id)
+    where i.item_id=$1 and i.try_number is not null and o.state=2 and o.contract='urn:factory:pipeline:BoundIntakeSignal:1'
+  ), valid as (
+    select * from source where input->>'kind'='start' and input->>'itemId'=$1 and input->>'projectId'=project_id::text
+      and jsonb_typeof(input->'waiters')='array' and not input ? 'state'
+      and jsonb_typeof(input#>'{workDefinition,requiredOutputs}')='array' and input->'stagePlans' ? (input#>>'{workDefinition,initialStage}')
+      and input#>>'{intake,projectId}'=project_id::text and input#>>'{intake,sourceObjectId}' is not null
+      and (visit is null or (visit ? 'traversalSeq' and input->'stagePlans' ? (visit->>'stageId')))
+      and (status not in ('running','paused') or manifest_id is not null)
+      and (status<>'stopping' or cancel->>'toState'='stopping')
+  ), queued as (
+    insert into public.outbox(project_id,id,kind,dedupe_key,target_ref,contract,payload,preconditions,state,created_at,next_try,attempt_count)
+    select project_id,gen_random_uuid(),1,'recover-'||$2,target_ref,contract,payload,
+      jsonb_set(preconditions,'{start,recovery}',jsonb_build_object(
+        'execution',$2::text,'status',status,'revision',revision,'manifestId',manifest_id,'visit',visit,
+        'commandKey',cancel->>'commandKey','effectSeq',(select coalesce(max(effect_seq),0)
+          from public.activity_results where workflow_id='wi/'||$1),
+        'committedOutputs',array(select output_id from public.stage_outputs where item_id=$1
+          and traversal_id in (select step->>'traversalId' from jsonb_array_elements(route) step)))),
+      1,statement_timestamp(),statement_timestamp(),0 from valid
+    where not exists(select from public.outbox where state=1 and target_ref=$1
+      and contract='urn:factory:pipeline:OwnerCommand:1' and payload->>'variant'='cancel' and not payload ? 'runId')
+    on conflict (project_id,kind,target_ref,topic,dedupe_key) do nothing
+  ) select from valid`,
+  () => true,
 );
 
 export const otherWork = declare<[string], boolean>(

@@ -110,6 +110,7 @@ const dispatch = {
 const answer = (sql: string, row: object) =>
   sql.includes("with due") ? [row] : sql.includes("public.human_steps") ? [] : [{}];
 const targets: RelayTargets = {
+  decideItemEnd: () => "cancelled",
   async check() {
     return "absent";
   },
@@ -899,6 +900,7 @@ describe("activity", () => {
     let sends = 0;
     const late = Promise.withResolvers<void>();
     const slow: RelayTargets = {
+      decideItemEnd: () => "cancelled",
       async check(_, limit) {
         seen.push(limit.signal);
         jest.advanceTimersByTime(20);
@@ -1154,7 +1156,7 @@ describe("activity", () => {
     state.route = [{ stageId: "implement", traversalId: "trv-1" }];
     const result = await relay({ "item-1": closed("run-1"), "run-1": closed() }, "target_not_found");
     if (result?.state !== "delivered") expect.unreachable();
-    expect([saved.item?.[3], saved.item?.[10], saved.receipt]).toStrictEqual(["failed", "workflow_gone", "applied"]);
+    expect([saved.item?.[3], saved.item?.[10], saved.receipt]).toStrictEqual(["cancelled", "workflow_gone", "applied"]);
     // The stored end of the run gives its slot to the next item.
     expect(saved.ended).toStrictEqual(["run-1", "cancelled"]);
     // A turn that comes late finds no live attempt.
@@ -1167,7 +1169,7 @@ describe("activity", () => {
     if (transition.body.factType !== "item.transition") expect.unreachable();
     if (transition.body.statement !== '{"endedWithoutWorkflow":true,"cancelledRuns":["run-1"]}') expect.unreachable();
     if (outline.body.factType !== "item.outline") expect.unreachable();
-    if (outline.body.statement !== "Failed. Stage: implement. Reason: workflow_gone.") expect.unreachable();
+    if (outline.body.statement !== "Cancelled. Stage: implement. Reason: workflow_gone.") expect.unreachable();
     expect(outline.inputs).toStrictEqual([{ kind: "ledger", id: transition.id }]);
     expect(outline.provenance.parentRefs).toStrictEqual([transition.id]);
   });
@@ -1230,7 +1232,7 @@ describe("activity", () => {
       if (path === "relay") {
         const result = await relay({ "item-1": closed(), "run-1": closed(), "run-2": closed() }, "target_not_found");
         if (result?.state !== "delivered") expect.unreachable();
-        if (saved.item?.[3] !== "failed") expect.unreachable();
+        if (saved.item?.[3] !== "cancelled") expect.unreachable();
       } else {
         state.status = "failed";
         state.active = true;
@@ -1376,7 +1378,7 @@ describe("activity", () => {
     state.operation = `sha256:${"cd".repeat(32)}`;
     await relay({ "item-1": closed() }, "target_not_found");
     expect(saved.item?.[10]).toBe(`workflow_gone_while_shipping:${state.operation}`);
-    if (facts[1]?.body.statement !== "Failed. Reason: workflow_gone_while_shipping.") expect.unreachable();
+    if (facts[1]?.body.statement !== "Cancelled. Reason: workflow_gone_while_shipping.") expect.unreachable();
   });
 
   // Why: a delivered item was merged, so its lost workflow must not turn it into a failure.
@@ -1477,7 +1479,7 @@ describe("activity", () => {
     if ((await ask(closed()))?.state !== "delivered") expect.unreachable();
     if (saved.item?.[10] !== "workflow_end_unproven:op-1") expect.unreachable();
     if (JSON.parse(facts[0]?.body.statement ?? "{}").workflowEndUnproven !== true) expect.unreachable();
-    if (facts[1]?.body.statement !== "Failed. Reason: workflow_end_unproven.") expect.unreachable();
+    if (facts[1]?.body.statement !== "Cancelled. Reason: workflow_end_unproven.") expect.unreachable();
   });
 
   // Why: only the owner's cancel of the whole item may end it, and only when the workflow is gone.

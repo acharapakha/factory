@@ -43,6 +43,7 @@ interface DeliveryLimit {
   readonly deadline: number;
 }
 export interface RelayTargets {
+  decideItemEnd(facts: { ownerCancelled: true }): "cancelled" | "delivered" | "failed" | "warning";
   publishWake(topic: string, eventId: string, signal: AbortSignal): Promise<void>;
   check(intent: sql.Dispatch, limit: DeliveryLimit): Promise<RelayAnswer | "absent">;
   dispatch(intent: sql.Dispatch, limit: DeliveryLimit): Promise<RelayAnswer>;
@@ -56,6 +57,7 @@ export interface RelayTargets {
 
 // Leave ample margin before Temporal drops history after seven days.
 const maxAgeSeconds = 24 * 60 * 60;
+const expired = (row: Claim) => !row.openStart && row.age >= maxAgeSeconds;
 type Result = RelayAnswer | "publication_rejected" | "retry_exhausted" | typeof WORKFLOW_MISSING;
 const invalid = "invalid_dispatch_contract";
 interface Lost {
@@ -70,7 +72,7 @@ async function deliver(
 ): Promise<Result | Lost> {
   const { intent, attempt, receiptKey } = row;
   if (intent.kind === "wake") {
-    if (row.age >= maxAgeSeconds) return "retry_exhausted";
+    if (expired(row)) return "retry_exhausted";
     await targets.publishWake(intent.topic, intent.eventId, limit.signal);
     return "delivered";
   }
@@ -85,13 +87,13 @@ async function deliver(
   if (receiptKey !== null && receiptKey !== dedupeKey) return invalid;
   if (update && (!validateOwnerCommand(payload) || payload.commandKey !== dedupeKey)) return invalid;
   // Check Temporal read-only even before the first send. A failed read leaves proof that nothing was sent.
-  if (row.neverSent && row.age >= maxAgeSeconds) return "retry_exhausted";
+  if (row.neverSent && expired(row)) return "retry_exhausted";
   const prior =
     row.neverSent || attempt > 1 || row.ended ? await targets.check(structuredClone(intent), limit) : "absent";
   if (limit.signal.aborted) return "uncertain";
   // A completed item can still have an open workflow settling its last handlers.
   if (row.ended) return prior === "duplicate" ? prior : "target_rejected";
-  if (prior === "absent" && row.age >= maxAgeSeconds) return "retry_exhausted";
+  if (prior === "absent" && expired(row)) return "retry_exhausted";
   // The timeout can win while dispatch is still in flight. Drop the proof before calling it.
   if (prior === "absent") row.neverSent = false;
   const result = prior === "absent" ? await targets.dispatch(intent, limit) : prior;
@@ -239,7 +241,8 @@ export async function relayOnce(
     })
     .finally(() => clearTimeout(timer));
   const settled = (given: Result) => {
-    const result = given === "uncertain" && age >= maxAgeSeconds ? "retry_exhausted" : given;
+    if (row.openStart && (given === "target_rejected" || given === "target_not_found")) given = "uncertain";
+    const result = given === "uncertain" && expired(row) ? "retry_exhausted" : given;
     const next = transition(intent.kind, result);
     if (!next) throw new Error("Invalid relay transition");
     const state = next.to;
@@ -292,7 +295,11 @@ export async function relayOnce(
       if (receiptKey && state !== "pending") {
         if (typeof result === "object") {
           const receipt = await settle(tx, receiptKey, result, ctx.projectId, id);
-          if (lost && held) await endLost(tx, ctx, lost, held, receipt, receiptKey);
+          if (lost && held) {
+            const end = targets.decideItemEnd({ ownerCancelled: true });
+            if (end !== "cancelled") throw new Error("Missing cancellation decision");
+            await endLost(tx, ctx, lost, held, receipt, receiptKey, end);
+          }
         } else if (failure)
           await settle(
             tx,

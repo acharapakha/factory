@@ -67,7 +67,7 @@ describe("terminal", () => {
     // A stopped relay and a slow worker look the same here.
     [
       "not-taken-up",
-      "The ticket is accepted. No progress is recorded.\nNext: check that the factory's worker runs. The factory may have stopped trying to start the item. If the workflow is missing, check the server and namespace before deciding whether to end the item.\n  Request cancellation: node apps/cli/src/main.ts cancel item-1 --revision rev-4\nLast change: ",
+      "The ticket is accepted. No progress is recorded.\nNext: the factory continues automatically when the worker is ready.\nLast change: ",
     ],
     [
       "received-before",
@@ -409,7 +409,8 @@ describe("terminal", () => {
     expect(result.status, result.stderr).toBe(1);
     expect(result.stderr).toMatch(/workflow_missing/);
     const status = await run("--project", "proj-1", "status", "item-1");
-    expect(status.stdout).toMatch(/--project proj-1 cancel item-1 "End item-1 .*" --revision rev-4$/m);
+    expect(status.stdout).toContain("continues automatically");
+    expect(status.stdout).not.toContain("cancel item-1");
     expect(result.stderr.split("\n").filter((line) => line.includes("node "))).toStrictEqual([
       'node apps/cli/src/main.ts --project proj-1 cancel item-1 "End item-1 even though its workflows may still run and publish" --revision 5',
     ]);

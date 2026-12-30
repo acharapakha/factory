@@ -13,6 +13,7 @@ import type {
   OwnerCommand,
   OwnerCommandDisposition,
   PipelineApprovalResolved,
+  RecordAcceptedInput,
   RoundHistory,
   RunStart,
   StageBinding,
@@ -75,6 +76,16 @@ interface ItemConfig {
 
 export interface WorkItemStart extends ItemConfig {
   readonly kind: "start";
+  readonly recovery?: {
+    execution: string;
+    status: Exclude<ItemState["tag"], "failed" | "cancelled" | "closed">;
+    revision: number;
+    effectSeq: number;
+    manifestId?: Id;
+    visit?: { stageId: string; traversalSeq: number; traversalId: Id; roundHistory?: RoundHistory };
+    committedOutputs: readonly string[];
+    commandKey?: string;
+  };
   readonly intake: IntakeRecordRef;
   /** The items waiting on this one. */
   readonly waiters: readonly ItemId[];
@@ -135,6 +146,14 @@ export interface WorkItemState extends ItemConfig {
   round?: { reason: EndReason; delayMs: number; headRevision?: string; noProgress?: true; settling?: true };
   roundRetry?: { at: string; reason: EndReason };
   settlingRoundReason?: EndReason;
+  behind?: true;
+  merge?: {
+    operationId: Id;
+    acceptance?: RecordAcceptedInput;
+    verificationStarted?: number;
+    repairFailed?: boolean;
+    delay?: number;
+  };
   enteringRound?: boolean;
   joinsBeforeRound?: number;
   traversalSeq: number;

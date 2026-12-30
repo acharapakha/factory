@@ -5,6 +5,7 @@ import type { Id, LinkedOutcome } from "@acharapakha/factory-contracts";
 import {
   type AssignmentId,
   type Builders,
+  err,
   type InvalidTransition,
   type ItemId,
   machine,
@@ -53,6 +54,18 @@ export type ItemState =
   | { readonly tag: "closed"; readonly itemId: ItemId }
   | { readonly tag: "cancelled"; readonly itemId: ItemId };
 
+type Delivery =
+  { kind: "change"; merged: boolean; targetGreen: boolean } | { kind: "report"; outputsComplete: boolean };
+
+type EndFacts = { delivery?: Delivery; ownerCancelled?: boolean; permanentLoss?: boolean; reason?: string };
+
+export function decideItemEnd({ delivery, ownerCancelled, permanentLoss }: EndFacts) {
+  if (delivery?.kind === "change" ? delivery.merged && delivery.targetGreen : delivery?.outputsComplete)
+    return "delivered";
+  if (ownerCancelled) return "cancelled";
+  return permanentLoss ? "failed" : "warning";
+}
+
 export type ItemEvent =
   | { readonly type: "triage_started" }
   | {
@@ -68,12 +81,13 @@ export type ItemEvent =
   | { readonly type: "human_resume" }
   | {
       readonly type: "pipeline_completed";
+      readonly delivery?: Delivery;
       /** Outputs whose evidence is committed. */
       readonly committedOutputs: readonly string[];
       /** The delivered outcome's disposition for each waiter it names. */
       readonly dispositions: LinkedOutcome["waitingItems"];
     }
-  | { readonly type: "pipeline_stopped"; readonly reasonRef: Id }
+  | { readonly type: "pipeline_stopped"; readonly permanentLoss?: boolean; readonly reasonRef: Id }
   | { readonly type: "observe_window_elapsed" }
   | { readonly type: "human_cancel"; readonly openTasks: readonly AssignmentId[] }
   /** Nothing the cancelled item started is open any more, and it delivered nothing. */
@@ -87,6 +101,7 @@ const guards: Record<ItemGuard, (s: ItemState, e: ItemEvent) => boolean> = {
   confident: (_, e) => e.type === "type_proposed" && e.confidence >= e.confidenceThreshold,
   outcomes_complete: (s, e) =>
     e.type === "pipeline_completed" &&
+    decideItemEnd(e) === "delivered" &&
     (s.tag === "running" || s.tag === "stopping") &&
     s.workType?.requiredOutputs.every((output) => e.committedOutputs.includes(output)) === true,
 };
@@ -210,8 +225,13 @@ const build: Builders<ItemState, ItemEvent, WorkEffect, ItemTransitionId> = {
   "parked_runtime.human_cancel.stopping": cancel,
 };
 
-export const itemTransition: Transition<ItemState, ItemEvent, WorkEffect, InvalidTransition> = machine(
-  itemStep,
-  guards,
-  build,
-);
+const transition = machine(itemStep, guards, build);
+
+export const itemTransition: Transition<ItemState, ItemEvent, WorkEffect, InvalidTransition> = (state, event) => {
+  if (event.type === "pipeline_stopped" || event.type === "cancel_finished") {
+    const end = decideItemEnd({ ...event, ownerCancelled: state.tag === "stopping" });
+    if (end !== (event.type === "pipeline_stopped" ? "failed" : "cancelled"))
+      return err({ rejected: "invalid_transition", state, event });
+  }
+  return transition(state, event);
+};

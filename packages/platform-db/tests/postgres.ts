@@ -1930,16 +1930,18 @@ describe("platform-db", () => {
     await move(1, "received", "failed", winner);
     expect([await start("Left", "ticket-4"), await start("Right", "ticket-5")]).toStrictEqual(pair);
 
-    // A start refused on its first attempt never ran.
+    // A new refusal retries. Only an old dead first attempt frees the ticket.
     await start("Seven", "ticket-2");
     await owner.query("update public.outbox set next_try=now()+interval '1 day' where target_ref<>'item-ticket-2-1'");
     const target = {
       check: async () => "absent" as const,
       dispatch: async () => "target_rejected" as const,
+      decideItemEnd: () => "cancelled" as const,
       inspect: stillOpen,
       publishWake: async () => {},
     };
-    if ((await relayOnce(control, target))?.state !== "dead") expect.unreachable();
+    if ((await relayOnce(control, target))?.state !== "pending") expect.unreachable();
+    await owner.query("update public.outbox set state=3 where target_ref='item-ticket-2-1'");
     if ((await readWork(control, "item-ticket-2-1"))?.intake?.undelivered !== true) expect.unreachable();
     // Earlier starts are still pending in this fixture. Only the dead first send is accounted for.
     expect(await session.hasOpenItems(control)).toBe(true);
@@ -4710,6 +4712,7 @@ describe("platform-db", () => {
         calls.push("dispatch");
         return "delivered" as const;
       },
+      decideItemEnd: () => "cancelled" as const,
       inspect: stillOpen,
       async publishWake(topic: string, event: string) {
         calls.push(topic, event);
@@ -4819,6 +4822,7 @@ describe("platform-db", () => {
         calls.push("send");
         return "delivered" as const;
       },
+      decideItemEnd: () => "cancelled" as const,
       inspect: stillOpen,
       async publishWake() {
         calls.push("wake");
@@ -5001,6 +5005,7 @@ describe("platform-db", () => {
       async dispatch() {
         return "delivered" as const;
       },
+      decideItemEnd: () => "cancelled" as const,
       inspect: stillOpen,
       async publishWake() {},
     };
@@ -5195,6 +5200,7 @@ describe("platform-db", () => {
           sent.push(target);
           return contract.includes("OwnerCommand") ? "target_not_found" : "delivered";
         },
+        decideItemEnd: () => "cancelled" as const,
         inspect: async () => ({ state: "closed", runs: [] }),
         publishWake: async () => {},
       });
@@ -5250,7 +5256,7 @@ describe("platform-db", () => {
     if ((await relay())?.outcome !== "target_rejected") expect.unreachable();
     if (sent.length !== 3) expect.unreachable();
     const item = await session.readItem(ctx, "ticket");
-    expect([item?.status, item?.endReason, item?.revision]).toStrictEqual(["failed", "workflow_gone", 2]);
+    expect([item?.status, item?.endReason, item?.revision]).toStrictEqual(["cancelled", "workflow_gone", 2]);
     expect((await owner.query("select state,void_cause from public.approvals")).rows).toStrictEqual([
       { state: "voided", void_cause: "item_cancelled" },
     ]);
@@ -7368,7 +7374,9 @@ describe("platform-db", () => {
       return reports;
     };
     expect(await lost("open")).toStrictEqual([]);
-    expect(await lost("closed")).toStrictEqual([`Workflow closed for open item ${a.itemId}. The owner can cancel it.`]);
+    expect(await lost("closed")).toStrictEqual([
+      `Cannot recover ${a.itemId}: missing execution ID, start or position. Will retry.`,
+    ]);
     expect(await lost("missing")).toStrictEqual([`Cannot confirm workflow closure for ${a.itemId}`]);
     // The merged item gave up its place, so another ticket starts. It is still open for everything else.
     if ((await start("third", "third")).disposition !== "applied") expect.unreachable();
@@ -7620,7 +7628,9 @@ describe("platform-db", () => {
       return reports;
     };
     // A delivered item keeps its place until it is closed, so a workflow lost in between must show.
-    expect(await lost()).toStrictEqual([`Workflow closed for open item ${a.itemId}. The owner can cancel it.`]);
+    expect(await lost()).toStrictEqual([
+      `Cannot recover ${a.itemId}: missing execution ID, start or position. Will retry.`,
+    ]);
     // The end can be stored between the list and the look at the workflow.
     expect(await lost(() => a.move(5, "delivered", "closed"))).toStrictEqual([]);
     expect(await delivered()).toStrictEqual(deliveredAt);

@@ -2,12 +2,13 @@
 // cancel reaching every child, parking, and the typed outcome every linked waiter receives.
 
 import { describe, expect, it } from "bun:test";
-import { type ItemEvent, type ItemState, itemTransition, type WorkTypeRef } from "../src/index.ts";
+import { decideItemEnd, type ItemEvent, type ItemState, itemTransition, type WorkTypeRef } from "../src/index.ts";
 import { assignmentId, itemId } from "./ids.ts";
 
 const item = itemId("item-1");
 const waiter = itemId("item-0");
 const bugFix: WorkTypeRef = { id: "bug-fix", requiredOutputs: ["patch", "test-report"] };
+const delivery = { kind: "change", merged: true, targetGreen: true } as const;
 const running: ItemState = { tag: "running", itemId: item, waiters: [waiter], workType: bugFix };
 
 function step(state: ItemState, event: ItemEvent) {
@@ -34,6 +35,7 @@ describe("item", () => {
     state = step(state, { type: "pipeline_started" }).state;
     const delivered = step(state, {
       type: "pipeline_completed",
+      delivery,
       committedOutputs: ["test-report", "patch"],
       dispositions: [
         { itemId: waiter, disposition: { variant: "resume", criteriaRef: "c-1", inputRefs: ["input-1", "input-2"] } },
@@ -72,7 +74,7 @@ describe("item", () => {
   // Why: guard outcomes_complete (false); completing without a required output's committed evidence is a
   // sender bug and must be refused, not delivered.
   it("completion with a required output missing is refused", () => {
-    const event: ItemEvent = { type: "pipeline_completed", committedOutputs: ["patch"], dispositions: [] };
+    const event: ItemEvent = { type: "pipeline_completed", delivery, committedOutputs: ["patch"], dispositions: [] };
     expect(itemTransition(running, event)).toStrictEqual({
       ok: false,
       error: { rejected: "invalid_transition", state: running, event },
@@ -86,6 +88,7 @@ describe("item", () => {
     const state: ItemState = { ...running, waiters: [waiter, other] };
     const delivered = step(state, {
       type: "pipeline_completed",
+      delivery,
       committedOutputs: ["patch", "test-report"],
       dispositions: [{ itemId: waiter, disposition: { variant: "superseded_by", itemIds: [itemId("item-5")] } }],
     });
@@ -116,17 +119,21 @@ describe("item", () => {
   it("an item that is being cancelled can still be delivered, though not without a work type", () => {
     const completed: ItemEvent = {
       type: "pipeline_completed",
+      delivery,
       committedOutputs: bugFix.requiredOutputs,
       dispositions: [],
     };
     const stopping: ItemState = { ...running, tag: "stopping" };
+    expect(itemTransition(stopping, { ...completed, delivery: { ...delivery, targetGreen: false } }).ok).toBe(false);
     expect(step(stopping, completed).state).toStrictEqual({ tag: "delivered", itemId: item });
     if (itemTransition({ tag: "stopping", itemId: item, waiters: [] }, completed).ok !== false) expect.unreachable();
   });
 
-  // Why: a stopped pipeline fails the item, and its waiter must hear it rather than wait forever.
-  it("a stopped pipeline fails the item and leaves its waiter unresolved", () => {
-    const next = step(running, { type: "pipeline_stopped", reasonRef: "stop-1" });
+  it("permanent loss fails the item and leaves its waiter unresolved", () => {
+    const event = { type: "pipeline_stopped", reasonRef: "stop-1" } as const;
+    expect(decideItemEnd({ reason: "unfamiliar" })).toBe("warning");
+    expect(itemTransition(running, event).ok).toBe(false);
+    const next = step(running, { ...event, permanentLoss: true });
     expect(next.state).toStrictEqual({ tag: "failed", itemId: item, reasonRef: "stop-1" });
     expect(next.effects).toStrictEqual([
       { kind: "signal_waiter", waiter, source: item, signal: "linked_ended_unresolved" },
@@ -134,7 +141,7 @@ describe("item", () => {
   });
 
   // Why: an item can lose what works on it at any point. One left open would block the next ticket for ever.
-  it("a stop fails an item in every state before its outcome", () => {
+  it("permanent loss fails an open item", () => {
     const { itemId, waiters } = running;
     const open: ItemState[] = [
       { tag: "received", itemId, waiters },
@@ -144,10 +151,9 @@ describe("item", () => {
       { ...running, tag: "paused", by: "human" },
       { ...running, tag: "parked_migration" },
       { ...running, tag: "parked_runtime" },
-      { ...running, tag: "stopping" },
     ];
     for (const state of open)
-      expect(step(state, { type: "pipeline_stopped", reasonRef: "stop-1" })).toStrictEqual({
+      expect(step(state, { type: "pipeline_stopped", permanentLoss: true, reasonRef: "stop-1" })).toStrictEqual({
         state: { tag: "failed", itemId: item, reasonRef: "stop-1" },
         effects: [{ kind: "signal_waiter", waiter, source: item, signal: "linked_ended_unresolved" }],
       });

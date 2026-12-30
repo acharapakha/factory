@@ -142,20 +142,24 @@ interface LatestTry extends Intake {
   readonly endReason: string | null;
   /** The relay knows the start never arrived. */
   readonly undelivered: boolean;
+  readonly delayed?: boolean;
 }
 const undelivered = (alias: "i" | "newer") => `exists(select from public.outbox o
   where o.project_id=${alias}.project_id and o.kind=1
   and o.target_ref=${alias}.item_id and o.dedupe_key=${alias}.intake_id and o.state=3
   and ${unsent})`;
 export const UNDELIVERED = undelivered("i");
-const latest = `select i.${columns.replaceAll(",", ",i.")},p.status,p.end_reason,${UNDELIVERED} as undelivered
+const latest = `select i.${columns.replaceAll(",", ",i.")},p.status,p.end_reason,${UNDELIVERED} as undelivered,
+ exists(select from public.outbox o where o.project_id=i.project_id and o.target_ref=i.item_id
+   and o.dedupe_key=i.intake_id and o.kind=1 and o.state=1
+   and o.created_at<=statement_timestamp()-interval '1 minute') as delayed
  from public.intakes i left join public.items_projection p on (p.project_id,p.item_id)=(i.project_id,i.item_id)
  where i.try_number is not null and`;
 function decodeTry(row: Readonly<Record<string, unknown>>): LatestTry {
   const { status, end_reason: endReason, undelivered } = row;
   if ((status !== null && !validateItemState(status)) || !optional(endReason) || typeof undelivered !== "boolean")
     throw new Error("Invalid stored intake");
-  return { ...decode(row), status, endReason, undelivered };
+  return { ...decode(row), status, endReason, undelivered, delayed: row.delayed === true };
 }
 export const latestTry = declare<[string, string], LatestTry>(
   "callback",
@@ -557,6 +561,6 @@ export const lockOrigin = declare<[string], void>(
 export const dismissObserved = declare<[string, string], void>(
   "callback",
   `update public.intakes set record=record || jsonb_build_object('disposition','dismissed','rejectionRef',$2::text)
-   where item_id=$1 and try_number is not null and record->>'disposition'='observed'`,
+   where item_id=$1 and try_number is not null and record->>'disposition' in ('observed','held')`,
   () => {},
 );

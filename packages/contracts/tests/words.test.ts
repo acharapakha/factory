@@ -59,6 +59,15 @@ describe("words", () => {
       reason: {},
       openApprovals: 1,
     };
+    for (const endReason of ["ticket_not_stored", "start_not_delivered"]) {
+      const received = {
+        work: { ...work, status: "received" as const },
+        progress: {},
+        reason: { endReason },
+        openApprovals: 0,
+      };
+      expect(statusSentence(received, 0).now).toContain("retries automatically");
+    }
     expect(notMoving(facts, Date.parse(work.lastTransitionAt) + 30 * 60_000)).toEqual({
       since: work.lastTransitionAt,
       waitingFor: expect.stringContaining("The factory could not find a workflow"),

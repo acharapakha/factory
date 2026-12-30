@@ -76,9 +76,9 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
   `intake.dismissAdmission.v1` ends that wait if the desk refuses or access fails again.
   A failed fetch leaves the observed intake in place for the next round.
   The worker never uses a stale copy.
-  A file store that can never keep the text ends it with `ticket_not_stored`.
+  A file store refusal holds the intake with `ticket_not_stored` until a retry saves the text or the owner cancels.
   A thrown failure is tried again.
-  The first outcome stays.
+  The first admission or dismissal stays.
   Updates run one after another, so a try that Temporal gave up never works on the copy together with the next one, and a heartbeat every ten seconds shows that a long one is alive.
 
 - `intake.startRepair.v1` calls `startRepair`, which reads the accepted merge and asks the worker for a fresh scanned finding. A repeated failure starts an independent item with the original plans and fresh task IDs. A synthetic source names the original item and has no tracker state. The quoted ticket keeps its top-level fields, with the finding under `repair`. If the worker withholds the log, the objective asks the agent to run the check. Admission keeps all original labels and adds the untrusted source of the check.

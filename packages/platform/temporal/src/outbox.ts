@@ -14,6 +14,7 @@ import {
 } from "@temporalio/client";
 import { type DeliveryLimit, missingTarget, type ProjectTemporalClient, type UpdateOutcome } from "./client.ts";
 import { checkIntake, DispatchContractError, type DispatchIntent, dispatchSink } from "./dispatch.ts";
+import { recoveryOf } from "./item-start.ts";
 import { contractPlaces, verifyContract } from "./places.ts";
 import { buildRoute, RouteMismatchError } from "./routes.ts";
 
@@ -163,7 +164,7 @@ export function outboxSink(client: ProjectTemporalClient) {
       // A child without a database record is known only through its item's history.
       const runs = found.started.filter((id) => id.startsWith(RUN)).map((id) => id.slice(RUN.length));
       if (target.kind === "work_item" && found.missingPredecessor) return { state: "incomplete" as const, runs };
-      return { state: found.state, runs };
+      return { state: found.state, runs, ...(found.execution && { execution: found.execution }) };
     },
     async check(row: StoredDispatch, limit?: DeliveryLimit) {
       try {
@@ -183,6 +184,9 @@ export function outboxSink(client: ProjectTemporalClient) {
         }
         const prior = await client.lookup(route, row.id, kind, row.dedupeKey, limit);
         if (typeof prior === "object") return disposition(prior);
+        const recovery = intent.kind === "signalWithStart" && recoveryOf(intent.input);
+        if (recovery && prior !== "duplicate" && row.dedupeKey === `recover-${recovery}`)
+          return prior === "closed" ? ("absent" as const) : ("uncertain" as const);
         if (prior !== "closed") return prior;
         return intent.kind === "update" ? ("target_not_found" as const) : ("target_rejected" as const);
       } catch (error) {
