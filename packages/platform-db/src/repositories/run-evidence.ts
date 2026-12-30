@@ -530,14 +530,18 @@ function batchRequest(input: C.BatchRequest) {
   return request;
 }
 
-async function requireWriter(tx: Tx, fence: C.Fence, { runId, itemId, assignmentId }: RunEvidence["run"]) {
+async function isWriter(tx: Tx, fence: C.Fence, { runId, itemId, assignmentId }: RunEvidence["run"]) {
   const [launch] = await tx.query(launchOf, ...execution(fence));
-  if (!launch?.writer || launch.review || launch.research) superseded();
-  if (!(await currentWriter(tx, runId, assignmentId, itemId))) superseded();
+  if (!launch?.writer || launch.review || launch.research) return false;
+  return currentWriter(tx, runId, assignmentId, itemId);
 }
 
-async function ownerMail(tx: Tx, { runId, assignmentId, itemId }: RunEvidence["run"]) {
-  const rows = await tx.query(pending, runId, assignmentId, itemId);
+async function requireWriter(tx: Tx, fence: C.Fence, run: RunEvidence["run"]) {
+  if (!(await isWriter(tx, fence, run))) superseded();
+}
+
+async function ownerMail(tx: Tx, { runId, assignmentId, itemId }: RunEvidence["run"], writes: boolean) {
+  const rows = await tx.query(pending, runId, assignmentId, writes);
   const questions = rows.some((r) => r.answer) ? await tx.query(sql.answered, itemId, assignmentId) : [];
   return rows.map(({ citation, possiblySeen, sequence, answer }) => {
     const base = { citation, possiblySeen };
@@ -601,11 +605,12 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
         review: !reviewing && kind === "review_return" ? stored : undefined,
       };
     });
-    const remarks = await ownerMail(tx, stored.run);
+    const writes = await isWriter(tx, fence, stored.run);
+    const remarks = await ownerMail(tx, stored.run, writes);
     const decided = reviewing ? await tx.query(decisions, stored.run.itemId, round?.sequence ?? null) : [];
     const deliveries = await tx.query(mail, logicalTurn.assignmentId, null, fence.runId);
     const expired = await tx.query(fallback, stored.run.itemId, stored.run.assignmentId);
-    if (expired.length || remarks.length || deliveries.length) await requireWriter(tx, fence, stored.run);
+    if (!writes && (expired.length || remarks.length || deliveries.length)) superseded();
     return {
       evidence: stored,
       expired,

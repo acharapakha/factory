@@ -3,9 +3,11 @@ import { byItem } from "./citations.ts";
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
 
+// A helper works on one part of a change, so the owner's words wait for a writer of the whole change.
 const writing = (run: "r.run_id" | "replacement.run_id") => `exists(
  select from public.session_assemblies a join public.visible_launch_content v using(project_id,session_id)
- where a.run_id=${run} and v.launch_content->>'writer'='true' and v.launch_content->'review' is null)`;
+ where a.run_id=${run} and v.launch_content->>'writer'='true' and v.launch_content->'review' is null
+ and v.launch_content->'delegation'->>'variant' is distinct from 'helper')`;
 
 // A stop can be resumed. The same fence bump on exit from an error leaves no turn to receive a remark.
 const writers = (includeHandoff: boolean) => `select r.run_id,r.assignment_id from public.runs r
@@ -38,7 +40,7 @@ type Remark = C.WriterTalk["entries"][number] & { sequence: number; digest: C.Di
     | { kind: "answer"; askId: string; optionId: string }
   );
 
-// Keep the original addressee. Only a new writer on the same pass can take over after a fenced failover.
+// An answer keeps its original addressee. Only a new writer on the same pass can take over after a fenced failover.
 const addressed = (run: "$1" | "w.run_id") => `(m.run_id=${run} or exists(
  select from public.runs prior join public.run_fences f using(project_id,run_id)
  join public.runs replacement using(project_id,item_id,assignment_id,traversal_id)
@@ -46,17 +48,29 @@ const addressed = (run: "$1" | "w.run_id") => `(m.run_id=${run} or exists(
  and replacement.run_id=${run} and public.run_began_at(replacement.run_id)>public.run_began_at(prior.run_id)
  and ${writing("replacement.run_id")}))`;
 
+const answers = "exists(select from public.asks a where a.project_id=m.project_id and a.answer_id=m.citation_id)";
+/** What run $1 on assignment $2 can receive. A direct remark belongs to its item until a turn that quotes it commits.
+ * How the run it was given to ended doesn't matter. A turn that quotes it keeps it until abandoned, which is final:
+ * a reserved turn can still commit its copy. */
+const receivable = `m.item_id=(select item_id from public.runs where run_id=$1)
+ and (not ${answers} or (m.assignment_id=$2 and ${addressed("$1")}))
+ and not exists(select from public.turns t where t.assignment_id=m.assignment_id
+   and t.logical_turn_seq=m.logical_turn_seq and t.abandon_reason is null)`;
+
 export const remarks = declare<[string], Remark>(
   "callback",
   `with writers as (${writers(true)})
- select m.project_id,m.item_id,m.citation_id,m.run_id,m.sequence,c.body,a.ask_id,a.option_id,a.run_id as asker,
+ select m.project_id,m.item_id,m.citation_id,m.sequence,c.body,a.ask_id,a.option_id,a.run_id as asker,
+ case when a.ask_id is null and t.checkpoint_id is not null then t.run_id else m.run_id end as run_id,
  case when t.checkpoint_id is not null then 'received'
  when w.run_id is not null then 'pending'
+ when a.ask_id is null and i.status in ('running','paused','parked_migration','parked_runtime') then 'pending'
  else 'cancelled' end as state
- from public.owner_remarks m left join public.visible_citations c using(project_id,item_id,citation_id)
+ from public.owner_remarks m join public.items_projection i using(project_id,item_id)
+ left join public.visible_citations c using(project_id,item_id,citation_id)
  left join public.turns t using(project_id,assignment_id,logical_turn_seq)
- left join writers w on ${addressed("w.run_id")}
  left join public.asks a on a.project_id=m.project_id and a.answer_id=m.citation_id
+ left join writers w on a.ask_id is not null and ${addressed("w.run_id")}
  where m.item_id=$1 order by m.sequence`,
   (row) => {
     const { citation_id: id, run_id: runId, state, ask_id: askId, option_id: optionId } = row;
@@ -88,14 +102,13 @@ interface Pending {
   sequence: number;
   answer?: { askId: string; optionId: string };
 }
-export const pending = declare<[string, string, string], Pending>(
+/** $3 tells whether the run is the item's writer. For another run no direct remark is read. */
+export const pending = declare<[string, string, boolean], Pending>(
   "callback",
   `select c.body,m.run_id,a.run_id as asker,m.citation_id,m.item_id,m.project_id,m.sequence,m.logical_turn_seq,a.ask_id,a.option_id
    from public.owner_remarks m left join public.visible_citations c using(project_id,item_id,citation_id)
    left join public.asks a on a.project_id=m.project_id and a.answer_id=m.citation_id
-   where ${addressed("$1")} and m.assignment_id=$2 and m.item_id=$3
-   and not exists(select from public.turns t where t.assignment_id=m.assignment_id
-   and t.logical_turn_seq=m.logical_turn_seq and t.checkpoint_id is not null) order by m.sequence`,
+   where ${receivable} and ($3::boolean or ${answers}) order by m.sequence`,
   (row) => {
     const citation = byItem.decode(row);
     if (
@@ -129,21 +142,18 @@ export const decisions = declare<[string, number | null], C.Citation>(
     return citation;
   },
 );
+/** The run that is shown a direct remark takes it over. An answer keeps the run that asked. */
 export const bindRemarks = declare<[string, string, number, readonly string[]], string>(
   "callback",
-  `update public.owner_remarks m set logical_turn_seq=$3 where ${addressed("$1")} and assignment_id=$2 and citation_id=any($4)
- and (logical_turn_seq is null or exists(select from public.turns t where t.assignment_id=m.assignment_id
-   and t.logical_turn_seq=m.logical_turn_seq and t.abandon_reason is not null))
+  `update public.owner_remarks m set run_id=case when ${answers} then m.run_id else $1 end,assignment_id=$2,logical_turn_seq=$3
+ where citation_id=any($4) and ${receivable}
  returning citation_id`,
   (r) => String(r.citation_id),
 );
-export const waiting = declare<[string, number, string], boolean>(
+export const waiting = declare<[string, string], boolean>(
   "callback",
-  `select from public.owner_remarks m where ${addressed("$1")} and assignment_id=$3 and logical_turn_seq is distinct from $2
- and item_id=(select item_id from public.runs where run_id=$1)
- and not exists(select from public.turns t where t.assignment_id=m.assignment_id
-  and t.logical_turn_seq=m.logical_turn_seq and t.checkpoint_id is not null)
- union all select from public.deliveries where assignment_id=$3 and delivery->>'resolvedRunId'=$1
+  `select from public.owner_remarks m where ${receivable}
+ union all select from public.deliveries where assignment_id=$2 and delivery->>'resolvedRunId'=$1
   and logical_turn_seq is null and delivery->>'state'='pending' limit 1`,
   () => true,
 );
