@@ -660,8 +660,8 @@ export function nextStage(
 export function nextRound(previous: WorkItemState["round"], reason: EndReason, finishedRevision?: string) {
   const headRevision = finishedRevision ?? previous?.headRevision;
   const progressed = finishedRevision !== undefined && finishedRevision !== previous?.headRevision;
-  const delayMs = progressed ? 0 : retryDelay(previous?.delayMs ?? 0);
-  return { reason, delayMs, ...(headRevision && { headRevision }) };
+  const delayMs = !progressed && previous?.noProgress ? retryDelay(previous.delayMs) : 0;
+  return { reason, delayMs, ...(headRevision && { headRevision }), ...(!progressed && { noProgress: true as const }) };
 }
 
 export const retryDelay = (previous: number) => Math.min(600_000, Math.max(60_000, previous * 2));

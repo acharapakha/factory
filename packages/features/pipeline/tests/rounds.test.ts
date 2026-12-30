@@ -505,15 +505,20 @@ describe("ticket rounds", () => {
     for (const head of ["one", undefined]) {
       let round = head ? nextRound(undefined, "host_unreadable", head) : undefined;
       if (round) expect(round.delayMs).toBe(0);
-      for (const [index, minutes] of [1, 2, 4, 8, 10, 10, 10, 10].entries()) {
+      for (const [index, minutes] of [0, 1, 2, 4, 8, 10, 10, 10, 10].entries()) {
         round = nextRound(round, index % 2 ? "host_unreadable" : "workflow_failed", head);
         expect(round.delayMs).toBe(minutes * 60_000);
       }
-      expect(nextRound(round, "host_unreadable", "two").delayMs).toBe(0);
+      const reset = nextRound(round, "host_unreadable", "two");
+      expect(reset.delayMs).toBe(0);
+      const unchanged = nextRound(reset, "workflow_failed", "two");
+      expect(unchanged.delayMs).toBe(0);
+      expect(nextRound(unchanged, "host_unreadable", "two").delayMs).toBe(60_000);
     }
     const finished = nextRound(undefined, "host_unreadable", "one");
     const unread = nextRound(finished, "host_unreadable");
-    expect(nextRound(unread, "workflow_failed", "one").delayMs).toBe(120_000);
+    expect(unread.delayMs).toBe(0);
+    expect(nextRound(unread, "workflow_failed", "one").delayMs).toBe(60_000);
   });
 
   it("closes approvals before acknowledging the scheduled retry", async () => {
@@ -633,8 +638,6 @@ describe("ticket rounds", () => {
 
   it("cancels during the fourth-round pause on a repeated writer commit", async () => {
     await lab.item({ stagePlans: { implement: writer } }, changingHeads(3, [], true), async (item) => {
-      await item.until("first repeated round", (state) => state.roundRetry !== undefined);
-      await item.sleep("1 minute");
       await item.until("round-four pause", (state) => state.roundHistory?.count === 3 && !!state.roundRetry);
       await item.command({ variant: "cancel" });
       expect((await item.result()).item.tag).toBe("cancelled");
@@ -644,17 +647,17 @@ describe("ticket rounds", () => {
 
   it("backs off repeated writer commits even after new joins, and caps the wait at ten minutes", async () => {
     const times: number[] = [];
-    await lab.item({ stagePlans: { implement: writer } }, changingHeads(8, times, true), async (item) => {
+    await lab.item({ stagePlans: { implement: writer } }, changingHeads(9, times, true), async (item) => {
       const { roundRetry } = await item.until("scheduled retry", (state) => state.roundRetry !== undefined);
       if (!roundRetry) expect.unreachable();
       expect(roundRetry).toEqual({
-        at: new Date((times[1] ?? NaN) + 60_000).toISOString(),
-        reason: "change_checks_failed",
+        at: new Date((times[2] ?? NaN) + 60_000).toISOString(),
+        reason: "host_unreadable",
       });
       expect(item.inputs("pipeline.recordTransition.v1").at(-1)).toMatchObject({ roundRetry });
       expect((await item.result()).item.tag).toBe("closed");
       expect(times.slice(1).map((time, index) => (time - (times[index] ?? NaN)) / 60_000)).toEqual([
-        0, 1, 2, 4, 8, 10, 10, 10,
+        0, 0, 1, 2, 4, 8, 10, 10, 10,
       ]);
       expect(item.inputs("pipeline.recordTransition.v1").at(-1)).not.toHaveProperty("roundRetry");
     });
@@ -662,7 +665,7 @@ describe("ticket rounds", () => {
 
   it("an item resume starts the scheduled round without waiting for the timer", async () => {
     const times: number[] = [];
-    await lab.item({ stagePlans: { implement: writer } }, changingHeads(2, times, true), async (item) => {
+    await lab.item({ stagePlans: { implement: writer } }, changingHeads(3, times, true), async (item) => {
       await item.until("scheduled retry", (state) => state.roundRetry !== undefined);
       const commandKey = crypto.randomUUID();
       expect(await item.command({ variant: "resume" }, commandKey)).toEqual({
@@ -670,7 +673,7 @@ describe("ticket rounds", () => {
         operationRef: commandKey,
       });
       expect((await item.result()).item.tag).toBe("closed");
-      expect(times).toEqual(Array(3).fill(times[0]));
+      expect(times).toEqual(Array(4).fill(times[0]));
       expect(item.inputs("pipeline.recordTransition.v1")).toContainEqual(
         expect.objectContaining({ commandKey, fromState: "running", toState: "running" }),
       );
@@ -731,8 +734,6 @@ describe("ticket rounds", () => {
         },
       },
       async (item) => {
-        await item.until("scheduled review return", (state) => !!state.roundRetry);
-        await item.sleep("1 minute");
         const { roundHistory } = await item.until("approval after review return", approvalPending);
         expect(roundHistory).toEqual({ count: 1, ends: [{ reason: "local_fix" }] });
         expect(item.inputs("pipeline.readRound.v1")).toHaveLength(1);
@@ -820,10 +821,8 @@ describe("ticket rounds", () => {
         }),
       },
       async (item) => {
-        await item.until("first backoff", (state) => state.round?.delayMs === 60_000);
-        await item.sleep("1 minute");
         await item.called("pipeline.readRound.v1", 2);
-        await item.until("second backoff", (state) => state.round?.delayMs === 120_000);
+        await item.until("first backoff", (state) => state.round?.delayMs === 60_000 && !!state.roundRetry);
         await item.command({ variant: "cancel" });
         expect((await item.result()).item.tag).toBe("cancelled");
         expect(item.inputs("pipeline.assessStage.v1").length).toBe(2);
@@ -838,8 +837,6 @@ describe("ticket rounds", () => {
       return { variant: "refused", reason: "base_clash:src_a.ts" };
     });
     await lab.item({ stagePlans, workDefinition: entry.definition }, fakes, async (item) => {
-      await item.until("scheduled retry after conflict", (state) => !!state.roundRetry);
-      await item.sleep("1 minute");
       await approve(item, "appr-2");
       expect((await item.result()).item.tag).toBe("closed");
       const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
@@ -985,8 +982,6 @@ describe("ticket rounds", () => {
       },
       async (item) => {
         await approve(item, "appr-1");
-        await item.until("scheduled retry after the push", (state) => !!state.roundRetry);
-        await item.sleep("1 minute");
         await approve(item, "appr-1-next");
         expect((await item.result()).item.tag).toBe("closed");
         expect(

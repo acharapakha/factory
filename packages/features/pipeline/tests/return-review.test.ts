@@ -245,7 +245,7 @@ describe("a review before approval", () => {
         at: new Date((await lab.env.currentTimeMs()) + 60_000).toISOString(),
         reason: "sent_back",
       });
-      expect(item.inputs("gate.returnReview.v1")).toHaveLength(2);
+      expect(item.inputs("gate.returnReview.v1")).toHaveLength(3);
       expect(item.inputs("approval.request.v1")).toHaveLength(0);
       await item.command({ variant: "cancel" });
       expect((await item.result()).item.tag).toBe("cancelled");

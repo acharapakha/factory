@@ -400,13 +400,7 @@ describe("a change that is published first", () => {
       "gate.joinBase.v1": async () => ({ variant: "unmoved" }),
     };
     await lab.item(given, returning, async (item) => {
-      for (let n = 0; n < 4; n += 1) {
-        await approve(item, `publish-1${"-next".repeat(n)}`);
-        if (n === 1) {
-          await item.until("scheduled check return", (state) => !!state.roundRetry);
-          await item.sleep("1 minute");
-        }
-      }
+      for (let n = 0; n < 4; n += 1) await approve(item, `publish-1${"-next".repeat(n)}`);
       if ((await item.result()).item.tag !== "closed") expect.unreachable();
       expect(host.sent).toStrictEqual([
         "publish-1 push",

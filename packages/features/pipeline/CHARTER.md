@@ -353,8 +353,9 @@ with fixed kinds and carry no turn content or decision evidence.
   The workflow closes outstanding work, reads storage and continues as new on the same item.
   The next stage is `implement` once reached and the initial stage otherwise.
   Entry refreshes the target and pins the last finished change, base and reason together.
-  The next round starts immediately after a new finished writer commit.
-  Without a new finished writer commit, the wait starts at one minute and doubles up to ten minutes across consecutive rounds, regardless of their reasons.
+  The first round without a new finished writer commit starts immediately.
+  Further consecutive rounds without a new finished writer commit wait one, two, four, eight, then ten minutes, regardless of their reasons.
+  A new finished writer commit starts the next round immediately and resets the wait sequence.
   The workflow records the reason and next try time, and the transition activity closes open approvals before the timer starts.
   The retry appears in status once the item has entered its first stage.
   The owner can resume or cancel during the wait.
