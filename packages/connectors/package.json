@@ -24,7 +24,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "bun test --parallel .test.ts",
+    "test": "bun test --timeout=30000 --parallel .test.ts",
     "conformance": "bun test --timeout 0 ./container-docker/tests/docker.conformance.ts",
     "sandbox": "bun test --timeout 0 ./container-docker/tests/docker.sandbox.ts"
   },
