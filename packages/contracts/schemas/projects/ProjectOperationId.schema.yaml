@@ -9,6 +9,7 @@ enum:
   - AcquireLease
   - AnswerAsk
   - AskDesk
+  - AskTicket
   - CancelWork
   - ChangeProject
   - CloseAttach
@@ -44,6 +45,7 @@ enum:
   - GetSettingsChallenge
   - GetSpend
   - GetTicket
+  - GetTicketChat
   - GetTicketQueue
   - GetWorkContext
   - GetWorkPath

@@ -42,6 +42,8 @@ const REFUSED = [
   "AnswerAsk",
   "AnswerSuggestion",
   "AskDesk",
+  "AskTicket",
+  "GetTicketChat",
   "GetApprovalChallenge",
   "GetApprovalQuestion",
   "GetApprovalReturns",

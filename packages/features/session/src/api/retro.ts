@@ -158,10 +158,14 @@ export function retroNumbers(items: readonly RetroItem[], from: number, to: numb
 interface JoinBody {
   readonly request?: { readonly traversalId?: string; readonly number?: number };
   readonly result?: { readonly variant?: string; readonly headRevision?: string };
+  readonly joined?: { readonly headRevision?: string; readonly from?: string };
   readonly writerTraversalId?: string;
 }
 
-type ShipReads = Pick<Reads, "traversalRuns" | "stageFinal" | "delegation" | "changeSummary">;
+type ShipReads = Pick<
+  Reads,
+  "traversalRuns" | "stageFinal" | "delegation" | "changeSummary" | "runStart" | "runResult" | "committedTurn"
+>;
 
 /** The commit that a pass without a stored final one ships: that of its one writer that wasn't replaced. */
 async function soleHead(read: ShipReads, runs: Awaited<ReturnType<Reads["traversalRuns"]>>) {
@@ -169,13 +173,25 @@ async function soleHead(read: ShipReads, runs: Awaited<ReturnType<Reads["travers
   for (const { runId, phase, headRevision } of runs)
     if (phase === "completed" && headRevision !== null && !(await read.delegation(runId))?.replaced)
       heads.push(headRevision);
-  return heads.length === 1 ? heads[0] : undefined;
+  if (heads.length) return heads.length === 1 ? heads[0] : undefined;
+
+  // A second writer can keep its start without making a commit. Match a successful keptStageRun.
+  const run = runs.at(-1);
+  if (run?.phase !== "completed" || run.headRevision !== null) return;
+  if (runs.some((other) => other.assignmentId !== run.assignmentId || (other !== run && other.phase === "completed")))
+    return;
+  if (await read.delegation(run.runId)) return;
+  const start = await read.runStart(run.runId);
+  if (!start?.adoptable) return;
+  const journal = await read.runResult(run.runId);
+  if (!journal) return;
+  const turn = await read.committedTurn(run.runId, journal);
+  if (turn?.turnOutcome === "result" && turn.resultRef === journal && !turn.failureObservations.length)
+    return start.headRevision;
 }
 
 /**
- * The summary of what the try would ship, chosen as shipping chooses it. A joined commit is no run's, so the last join
- * counts first. A join of a pass that the route no longer has was of an earlier change. Without a join, the last writing
- * pass that had a run counts.
+ * The last writing pass owns the change, even before its first run. A join can replace its commit.
  */
 export async function shippedSummary(
   read: ShipReads,
@@ -183,20 +199,22 @@ export async function shippedSummary(
   route: readonly { readonly traversalId: string; readonly stageId: string }[],
   joins: readonly JoinBody[],
 ) {
-  const passes = new Set<string | undefined>(route.map(({ traversalId }) => traversalId));
+  const writer = route.findLast(({ stageId }) => stageId !== "review" && stageId !== "ship");
+  if (!writer) return null;
+  const { traversalId } = writer;
   const [last] = joins
-    .filter((one) => passes.has(one.writerTraversalId) || passes.has(one.request?.traversalId))
+    .filter((one) =>
+      one.writerTraversalId
+        ? one.writerTraversalId === traversalId
+        : route.some((step) => step.stageId === "ship" && step.traversalId === one.request?.traversalId),
+    )
     .toSorted((a, b) => (b.request?.number ?? 0) - (a.request?.number ?? 0));
   const joinedHead = last?.result?.headRevision;
   if (joinedHead) return read.changeSummary(itemId, joinedHead);
-  for (const { traversalId, stageId } of route.toReversed()) {
-    if (stageId === "review" || stageId === "ship") continue;
-    const runs = await read.traversalRuns(itemId, traversalId);
-    if (!runs.length) continue;
-    const head = (await read.stageFinal(itemId, traversalId))?.headRevision ?? (await soleHead(read, runs));
-    return head ? read.changeSummary(itemId, head) : null;
-  }
-  return null;
+  const runs = await read.traversalRuns(itemId, traversalId);
+  if (!runs.length) return null;
+  const head = (await read.stageFinal(itemId, traversalId))?.headRevision ?? (await soleHead(read, runs));
+  return head ? read.changeSummary(itemId, head) : null;
 }
 
 type Started = Awaited<ReturnType<Reads["startedWork"]>>[number];

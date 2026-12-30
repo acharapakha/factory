@@ -458,6 +458,33 @@ export const summary = declare<[string, string], C.ChangeSummary>(
   },
 );
 
+// A return can replace the route and a later turn can replace a run's head. Keep every summary,
+// and keep starts and results even when their summary is missing.
+export const itemChangeLabels = declare<[string], { head: string; labels: C.Labels | null }>(
+  "callback",
+  `with heads as (
+    select head_revision from public.runs where item_id=$1 and head_revision is not null
+    union
+    select scope#>>'{steps,0,artifactRevision}' from public.approvals
+    where item_id=$1 and run_id is null and scope#>'{steps,0,artifactRevision}' is not null
+    union
+    select v.launch_content#>>'{workspace,start,headRevision}' from public.runs r
+    join public.session_assemblies a using(project_id,run_id)
+    join public.visible_launch_content v using(project_id,session_id)
+    where r.item_id=$1 and v.launch_content#>'{workspace,start}' is not null
+  )
+  select head_revision,body->>'headRevision' as revision,body->'labels' as labels
+  from heads full join (select head_revision,body from public.visible_change_summaries where item_id=$1) s
+  using(head_revision)`,
+  ({ head_revision: head, revision, labels }) => {
+    if (!C.validateId(head)) throw new Error("Invalid change head");
+    return {
+      head,
+      labels: revision === head && C.validateLabels(labels) && !C.checkRules(labels).length ? labels : null,
+    };
+  },
+);
+
 // A return replaces the route. The writer's launch keeps the actual starting commit, even after another return.
 // UNION visits a head only once. A named start without its summary must fail the read.
 export const earlierLabels = declare<[item: string, head: string], C.Labels>(
@@ -529,10 +556,10 @@ export const saveDirection = declare<[string, string, string, string, string, st
 );
 
 /** Every completed review of the item with a valid answer for its commit and diff, the oldest first. */
-export const itemReviews = declare<[string], { readonly runId: C.RunId; readonly answer: C.ReviewAnswer | null }>(
+export const itemReviews = declare<[string], Pick<StoredReview, "runId" | "traversalId" | "answer">>(
   "callback",
   `select * from (select distinct on (r.run_id) public.run_began_at(r.run_id) as began,
- r.run_id,v.launch_content->'workspace'->>'baseRevision' as head_revision,
+ r.run_id,r.traversal_id,v.launch_content->'workspace'->>'baseRevision' as head_revision,
  v.launch_content->'review'->>'diffDigest' as diff_digest,
  (select t.checkpoint->'review' from public.turns t where t.project_id=r.project_id and t.run_id=r.run_id and t.checkpoint->'review' is not null
   order by t.logical_turn_seq desc limit 1) as answer
@@ -542,14 +569,19 @@ export const itemReviews = declare<[string], { readonly runId: C.RunId; readonly
  where r.item_id=$1 and f.run_state->>'tag'='completed' and v.launch_content->'review' is not null
  order by r.run_id,a.generation desc
  ) reviews order by began nulls last,run_id`,
-  ({ run_id: runId, head_revision: headRevision, diff_digest: diffDigest, answer }) => {
-    if (!C.validateRunId(runId) || !C.validateId(headRevision) || !C.validateDigest(diffDigest))
+  ({ run_id: runId, traversal_id: traversalId, head_revision: headRevision, diff_digest: diffDigest, answer }) => {
+    if (
+      !C.validateRunId(runId) ||
+      !C.validateId(traversalId) ||
+      !C.validateId(headRevision) ||
+      !C.validateDigest(diffDigest)
+    )
       throw new Error("Invalid stored review");
     const valid =
       C.validateReviewAnswer(answer) &&
       answer.headRevision === headRevision &&
       answer.diffDigest === diffDigest &&
       (answer.answer === "approve") === (answer.reasons.length === 0);
-    return valid ? { runId, answer } : { runId, answer: null };
+    return valid ? { runId, traversalId, answer } : { runId, traversalId, answer: null };
   },
 );

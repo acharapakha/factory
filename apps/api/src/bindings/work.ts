@@ -85,7 +85,7 @@ function tasksOf({ runs }: Work): WorkStatus["tasks"] {
   return { variant: "known", items: rows.slice(0, MAX_TASKS), omitted: Math.max(0, rows.length - MAX_TASKS) };
 }
 
-function statusOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): WorkStatus {
+export function statusOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): WorkStatus {
   const { item, movedAt, intake, traversal } = work;
   // Before its first transition the item is where its start put it, so the start's time counts.
   const begins = !item && neverBegan(work) === undefined ? intake?.record.sourceEvent.observedAt : undefined;
@@ -118,7 +118,7 @@ interface Outside {
   readonly workflowMissing: boolean;
   readonly repair: string | undefined;
 }
-async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(itemId: ItemId) => Outside> {
+export async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(itemId: ItemId) => Outside> {
   const [effects, waiting] = [await read.itemEffects(itemIds), await read.waitingForSlot(itemIds)];
   const missing = await read.missingWorkflows(itemIds);
   const repairs = await read.repairWaits(itemIds);
@@ -130,7 +130,7 @@ async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(item
   });
 }
 
-function reasonOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): WorkReason {
+export function reasonOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): WorkReason {
   if (work.item?.takenOverAt) return { projectId, itemId };
   const retry = work.item?.status === "running" ? work.traversal?.roundRetry : undefined;
   let endReason = retry ? roundRetryReason(retry) : (work.item?.endReason ?? neverBegan(work));
@@ -150,7 +150,7 @@ function reasonOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): Wo
 /** The states of an item in which it waits for nothing any more. */
 const OVER = ["delivered", "failed", "closed", "cancelled"];
 
-function progressOf(
+export function progressOf(
   { projectId }: ProjectContext,
   itemId: ItemId,
   { item, runs }: Work,
