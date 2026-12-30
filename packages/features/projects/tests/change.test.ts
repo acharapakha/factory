@@ -214,6 +214,27 @@ describe("change", () => {
     });
   });
 
+  it("a new project uses only the host list given for this addition", () => {
+    const first = read(file);
+    const { project } = first;
+    const stored = { digest: setupDigest(project), values: project.values };
+    const draft = (allowedHosts?: string[]) => {
+      const result = draftProjectFile(first, defaults, stored, {
+        projectId: "11111111-aaaa-4111-8111-111111111111",
+        allowedTeamIds: ["new"],
+        configuration: project.configuration,
+        ...(allowedHosts && { allowedHosts }),
+      });
+      if (!result) expect.unreachable();
+      return read(result.text).launch;
+    };
+    const open = draft();
+    expect(open.internet).toBe("open");
+    expect(open.ignoredAllowedHosts).toBeUndefined();
+    for (const allowedHosts of [[], ["docs.example.org"]])
+      expect(draft(allowedHosts)).toMatchObject({ internet: "listed", allowedHosts });
+  });
+
   it("a new project inherits review without inheriting the automatic reviewer", () => {
     const first = read(changed(automatic, { model: "another" }, ["main"]).text);
     const { project } = first;

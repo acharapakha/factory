@@ -3403,17 +3403,20 @@ if [ -f "$0.seen" ]; then echo '2.1.0 (Claude Code)'; else touch "$0.seen"; echo
     expect(result.stdout).toMatch(/^\+new$/m);
   });
 
-  it("find refuses missing package hosts and writes only the owner's approvals into the draft", async () => {
+  it("find requires package hosts only when the owner supplies a list", async () => {
     const { file, run } = project("first");
     await run();
     const packageHosts = ["registry.npmjs.org"];
-    const blocked = await find(file, "Docs", { packageHosts });
+    const open = await find(file, "Docs", { packageHosts });
+    expect((await readDraft(open.draft)).launch.internet).toBe("open");
+
+    const blocked = await find(file, "Docs", { packageHosts }, []);
     expect(blocked.found).toStrictEqual({ ok: false, code: "package_hosts_missing", missingHosts: packageHosts });
     expect(existsSync(blocked.draft)).toBe(false);
 
     const approved = await find(file, "Docs", { packageHosts }, packageHosts);
     expect(approved.found).toMatchObject({ ok: true, packageHosts, approvedHosts: packageHosts });
-    expect((await readDraft(approved.draft)).launch.allowedHosts).toStrictEqual(packageHosts);
+    expect((await readDraft(approved.draft)).launch).toMatchObject({ internet: "listed", allowedHosts: packageHosts });
   });
 
   it("find changes the repository and team while keeping review, profiles and effective denies", async () => {
@@ -3451,7 +3454,6 @@ helpers: true
       effort: "high",
       workType: "ticket_with_review",
       allowedHosts: [],
-      approvedHosts: [],
       skippedPaths: ["tools/release/**", "local/**"],
     });
     const { project: next, launch } = await readDraft(draft);
@@ -3489,7 +3491,8 @@ helpers: true
       reviewApproval: true,
       helpers: false,
       criticalPaths: ["**/keys/**"],
-      allowedHosts: [],
+      internet: "open",
+      allowedHosts: undefined,
     });
     const missing = await find(file, "Other");
     expect(missing.found).toStrictEqual({ ok: false, code: "team_not_found", matches: [{ key: "DOC", name: "Docs" }] });

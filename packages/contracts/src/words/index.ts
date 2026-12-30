@@ -55,3 +55,6 @@ export const TICKET_ENDED_TRIES_HEADER = "Factory-Ticket-Ended-Tries";
 export const SUGGESTION_OWN_COMMITS_HEADER = "Factory-Suggestion-Own-Commits";
 
 export const WORK_FOLDER_HEADER = "Factory-Work-Folder";
+
+export const OPEN_INTERNET_NOTICE =
+  'The sandbox can reach any public internet address, so code can be sent out, but "internet: listed" limits access to named hosts.';

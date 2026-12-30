@@ -241,7 +241,9 @@ describe("projects", () => {
     const shell = await api(steps);
     const { status, stdout, stderr } = await shell.run(...add);
     expect(status, stderr).toBe(0);
-    if (stdout !== "docs: The project is ready. Its tickets can be started.\n") expect.unreachable();
+    expect(stdout).toMatch(/^docs: The project is ready\. Its tickets can be started\./);
+    expect(stdout).toContain("any public internet address, so code can be sent out");
+    expect(stdout).toContain('"internet: listed" limits access to named hosts');
 
     const chat = await api(steps);
     const { isError, json } = await chat.call("project_add", {
@@ -365,6 +367,7 @@ describe("projects", () => {
       const { status, json } = await brief();
       expect([status, json.status, json.requestId]).toStrictEqual([3, "pending", sent[0]?.requestId]);
       expect(json.message).toMatch(/^The factory has the request\./);
+      expect(json.message).toContain("any public internet address");
       if (!(polls() > 0)) expect.unreachable("the list was asked");
     }
   });

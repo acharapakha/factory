@@ -5,7 +5,13 @@ import { isAbsolute, join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { ApiError, type CallOptions, createClient } from "@acharapakha/factory-contracts/sdk";
-import { type AgentReport, commandLine, PROGRAM, projectClosed } from "@acharapakha/factory-contracts/words";
+import {
+  type AgentReport,
+  commandLine,
+  OPEN_INTERNET_NOTICE,
+  PROGRAM,
+  projectClosed,
+} from "@acharapakha/factory-contracts/words";
 import type { Outcome, Verb } from "./index.ts";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
 import { shownProject } from "./project-text.ts";
@@ -584,6 +590,10 @@ export function createCommands(
 
         const { state: last, stopped, project } = await follow(client, requestId, { name, state, ...input });
         if (stopped) return { status: "refused", ...stopped };
+        const { found } = project;
+        // A replay can predate the open default, and an older server can report an explicit empty list.
+        if (!earlier && !input.allowedHosts && !project.problem && !(found && "approvedHosts" in found))
+          project.now += ` ${OPEN_INTERNET_NOTICE}`;
         const { now } = project;
         if (last !== "ready")
           return {
@@ -593,7 +603,6 @@ export function createCommands(
             project,
             message: `The factory has the request. ${now}`,
           };
-        const { found } = project;
         const team = found && "team" in found ? found.team : undefined;
         const summary = team ? `${now} Its tickets come from ${team.name}.` : now;
         const data = { project: { ...project, now: summary }, settled: true };
