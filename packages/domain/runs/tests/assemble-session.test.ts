@@ -285,6 +285,34 @@ describe("assemble session", () => {
     if (result.credentialProbeRef !== "probe-1") expect.unreachable();
   });
 
+  it("uses the installed digest for a shipped skill on an older release", () => {
+    const base = input([tool("lookup")]);
+    const request = {
+      ...base,
+      role: { ...base.role, skills: ["role"] },
+      shippedSkillDigests: new Map([
+        ["role", digest(50)],
+        ["unreleased", digest(51)],
+      ]),
+    };
+    const original = assembled(request);
+    expect(original.skillDigests).toStrictEqual([digest(50)]);
+    expect(original.resolvedComponents.find(({ kind }) => kind === "skill")).toEqual(component("skill", "role", 50));
+    expect(original.runtimeManifestRef).toBe(base.runtimeManifest.manifestId);
+    expect(assembled({ ...request, resumeFrom: original })).toStrictEqual(original);
+    refused(
+      { ...request, resumeFrom: original, shippedSkillDigests: new Map([["role", digest(52)]]) },
+      "ceiling_mismatch",
+    );
+
+    expect(assembleSession({ ...request, shippedSkillDigests: new Map() })).toEqual({
+      ok: false,
+      error: [{ rejected: "missing_component", kind: "skill", name: "role" }],
+    });
+    refused({ ...request, role: { ...request.role, skills: ["unreleased"] } }, "missing_component");
+    expect(assembled({ ...request, hardDeny: ["skill:role"] }).skillDigests).toStrictEqual([]);
+  });
+
   // Why: a catalogue entry alone cannot authorize an unreleased tool or version, and a skill also needs a pin.
   it("refuses a requested tool absent from the released manifest", () => {
     const request = input([tool("lookup")]);

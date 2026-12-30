@@ -11,6 +11,10 @@ export interface RunCommand {
   turn: number | null;
   snapshot: {
     startedAt: Instant;
+    /**
+     * Consecutive observed milliseconds with negligible CPU use and no writes or output. Zero means activity was seen. Absent when activity is unknown.
+     */
+    idleMs?: number;
     view:
       | {
           /**
@@ -43,7 +47,15 @@ export interface RunCommand {
           partial: boolean;
         };
     end: {
-      reason: "exited" | "memory_limit" | "time_limit" | "output_limit" | "cancelled" | "container_lost" | "unknown";
+      reason:
+        | "exited"
+        | "memory_limit"
+        | "time_limit"
+        | "idle"
+        | "output_limit"
+        | "cancelled"
+        | "container_lost"
+        | "unknown";
       exitCode: number | null;
       durationMs: number;
     } | null;

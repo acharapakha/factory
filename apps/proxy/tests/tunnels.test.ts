@@ -25,7 +25,7 @@ const token = "made-up-run-token";
 const host = "registry.example.com";
 const publicAddress = "93.184.215.14";
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
-const run = (hosts: readonly string[], more: object = {}) => ({
+const run = (hosts: readonly string[] | "any", more: object = {}) => ({
   tokenSha256: sha256(token),
   proxyAddress: "127.0.0.1",
   hosts,
@@ -113,6 +113,7 @@ async function openTunnelFixture(
   const reached: Wire[] = [];
   const resolved: string[] = [];
   const dialled: string[] = [];
+  const ports: number[] = [];
   const entries: Readonly<Record<string, unknown>>[] = [];
   const waiting = new Set<() => void>();
   const held: (() => void)[] = [];
@@ -167,8 +168,9 @@ async function openTunnelFixture(
         resolved.push(name);
         return addresses[name] ?? [publicAddress];
       },
-      dial: (address) => {
+      dial: (address, port) => {
         dialled.push(address);
+        ports.push(port);
         const target = makeWire(true);
         reached.push(target);
         const echo = makeWire();
@@ -248,7 +250,13 @@ async function openTunnelFixture(
     return { client, socket };
   }
 
-  async function ask(target = `${host}:443`, login: string | null = `${token}:`, method = "CONNECT", caller?: string) {
+  async function ask(
+    target = `${host}:443`,
+    login: string | null = `${token}:`,
+    method = "CONNECT",
+    caller?: string,
+    headers: Record<string, string> = {},
+  ) {
     const { client, socket } = connection(caller);
     const abort = new AbortController();
     socket.once("close", () => abort.abort());
@@ -256,7 +264,16 @@ async function openTunnelFixture(
     const authorization = login === null ? undefined : `Basic ${Buffer.from(login).toString("base64")}`;
     if (!client.destroyed && client.bytesWritten === 0) {
       if (method === "CONNECT") handlers.tunnel(client, "127.0.0.1", target, authorization, Buffer.alloc(0));
-      else handlers.notConnect(client);
+      else {
+        handlers.http(client, "127.0.0.1", target, {
+          method,
+          headers: { ...headers, ...(authorization && { "proxy-authorization": authorization }) },
+          forward(upstream, path, fields) {
+            expect(Object.is(reached.at(-1), upstream)).toBe(true);
+            client.write(`HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ path, headers: fields })}`);
+          },
+        });
+      }
     }
     if (options.manualPoll) {
       first ??= client;
@@ -267,7 +284,9 @@ async function openTunnelFixture(
       if (!client.destroyed && client.bytesWritten === 0) advance(500);
     }
     const [bytes] = await reply;
-    return { socket, status: Number(/^HTTP\/1\.1 (\d+)/.exec(String(bytes))?.[1]) };
+    const text = String(bytes);
+    const status = Number(/^HTTP\/1\.1 (\d+)/.exec(text)?.[1]);
+    return { socket, status, text, body: text.split("\r\n\r\n")[1] ?? "" };
   }
   async function tunnel(login = `${token}:`) {
     const { socket, status } = await ask(undefined, login);
@@ -294,6 +313,7 @@ async function openTunnelFixture(
       handlers.poll();
     },
     dialled: () => dialled.slice(),
+    ports,
     resolved: () => resolved.slice(),
     reached,
   };
@@ -387,6 +407,115 @@ describe("tunnels", () => {
     });
   });
 
+  it("an open run reaches an unlisted host on port 443 until a list excludes it", async () => {
+    const { ask, tunnel, resolved, dialled, changed, write } = await setup({ runs: [run("any")] });
+    expect((await ask(`${host}:80`)).status).toBe(403);
+    expect((await ask(`${publicAddress}:443`)).status).toBe(403);
+    expect(resolved()).toStrictEqual([]);
+
+    const closed = once(await tunnel(), "close");
+    expect(dialled()).toStrictEqual([publicAddress]);
+    const report = await changed(() => write([run(["other.example.com"])]));
+    expect(report).toMatchObject({ settings: "applied", runs: 1, closed: 1 });
+    await closed;
+    expect((await ask()).status).toBe(403);
+  });
+
+  describe("plain HTTP", () => {
+    const page = "http://refused.proxy.invalid/";
+    const url = `http://${host}/`;
+
+    it("uses the URL's host and path and passes only end-to-end headers to the checked address", async () => {
+      const { ask, dialled, ports, changed, write } = await setup({ runs: [run("any")] });
+      const { body, socket } = await ask(`http://${host}:80/file?a=1`, undefined, "GET", undefined, {
+        host: "other.example",
+        connection: "keep-alive, X-Remove",
+        "x-remove": "hidden",
+        "proxy-connection": "close",
+        "proxy-authenticate": "hidden",
+        "keep-alive": "timeout=5",
+        te: "trailers",
+        trailer: "extra",
+        "transfer-encoding": "chunked",
+        upgrade: "websocket",
+        accept: "text/plain",
+      });
+      expect(JSON.parse(body)).toStrictEqual({
+        path: "/file?a=1",
+        headers: { host, connection: "close", accept: "text/plain" },
+      });
+      expect(dialled()).toStrictEqual([publicAddress]);
+      expect(ports).toStrictEqual([80]);
+      const closed = once(socket, "close");
+      expect(await changed(() => write([run([host])]))).toMatchObject({ closed: 1 });
+      await closed;
+    });
+
+    it("checks every answer again and explains the private address in both replies and the page", async () => {
+      const addresses = { [host]: [publicAddress] };
+      const { ask, resolved, dialled } = await setup({ runs: [run("any")], addresses });
+      expect((await ask(url, undefined, "GET")).status).toBe(200);
+      addresses[host].push("10.0.0.5");
+      const line = `403 Refused private address 10.0.0.5 for ${host}`;
+      const denied = await ask(url, undefined, "GET");
+      expect(denied.text).toStartWith(`HTTP/1.1 ${line}\r\n`);
+      expect(denied.body).toBe(`${line}\n`);
+      expect((await ask()).text).toStartWith(`HTTP/1.1 ${line}\r\n`);
+      expect((await ask(page, undefined, "GET")).body).toBe(`${line}\n${line}\n`);
+      expect(resolved()).toStrictEqual([host, host, host]);
+      expect(dialled()).toStrictEqual([publicAddress]);
+    });
+
+    it("never looks up invalid targets, the local name or requests without a login", async () => {
+      const { ask, resolved, dialled } = await setup({ runs: [run("any")] });
+      for (const target of [
+        "/",
+        `https://${host}/`,
+        `http://${host}:81/`,
+        `http://user@${host}/`,
+        `http://${publicAddress}/`,
+        "http://[::1]/",
+        "http://localhost/",
+        `${page}other`,
+      ]) {
+        expect((await ask(target, undefined, "GET")).status, target).toBe(403);
+      }
+      expect((await ask("refused.proxy.invalid:443")).status).toBe(403);
+      expect((await ask(url, null, "GET")).status).toBe(407);
+      expect((await ask(page, undefined, "GET")).body).not.toContain("user@");
+      expect([resolved(), dialled()]).toStrictEqual([[], []]);
+    });
+
+    it("keeps malformed resolver output out of the status line, body and history", async () => {
+      const addresses = { [host]: ["10.0.0.5\r\nX-Bad: value"] };
+      const { ask, dialled } = await setup({ runs: [run("any")], addresses });
+      const denied = await ask(url, undefined, "GET");
+      expect(denied.status).toBe(403);
+      expect(denied.text).not.toContain("X-Bad");
+      expect((await ask(page, undefined, "GET")).body).toBe(`403 Refused invalid address for ${host}\n`);
+      expect(dialled()).toStrictEqual([]);
+    });
+
+    it("keeps listed runs at 405 and drains only the calling run's last 20 refusals", async () => {
+      const { ask, resolved, dialled, changed, write } = await setup({ second: true });
+      expect((await ask(url, undefined, "GET")).status).toBe(405);
+      for (let i = 0; i < 21; i++) await ask(`h${i}.example:443`);
+      expect((await ask(page, null, "GET")).status).toBe(407);
+      expect((await ask(page, "other:", "GET")).body).toBe("");
+      const { status, body } = await ask(page, undefined, "GET");
+      expect(status).toBe(200);
+      expect(body.trim().split("\n")).toHaveLength(20);
+      expect(body).not.toContain("h0.example");
+      expect(body).toContain("h20.example");
+      expect((await ask(page, undefined, "GET")).body).toBe("");
+      await ask("another.example:443");
+      await changed(() => write([]));
+      await changed(() => write([run([host])]));
+      expect((await ask(page, undefined, "GET")).body).toBe("");
+      expect([resolved(), dialled()]).toStrictEqual([[], []]);
+    });
+  });
+
   // Why: the token alone must not work from another run's network, nor the network without the token.
   it("a connection without this run's token or from another run's network is refused", async () => {
     const other = "another-run-token";
@@ -401,11 +530,12 @@ describe("tunnels", () => {
     if ((await ask()).status !== 200) expect.unreachable();
   });
 
-  // Why: a listed name whose owner points it at this machine or its network would open the inside.
-  it("a host with any private address is refused", async () => {
+  // Why: an allowed name whose owner points it at this machine or its network would open the inside.
+  it.each(["list", "any"])("a host with any private address is refused (%s)", async (mode) => {
     const inside = [
       "127.0.0.1",
       "10.1.2.3",
+      "172.16.0.1",
       "172.31.0.1",
       "192.168.1.1",
       "169.254.169.254",
@@ -418,13 +548,13 @@ describe("tunnels", () => {
     ];
     const addresses = Object.fromEntries(inside.map((address, i) => [`h${i}.example.com`, [publicAddress, address]]));
     const { ask, answers, dialled } = await setup({
-      runs: [run([...Object.keys(addresses), "none.example.com"])],
+      runs: [run(mode === "any" ? "any" : [...Object.keys(addresses), "none.example.com"])],
       addresses: { ...addresses, "none.example.com": [] },
     });
     for (const [name, [, address]] of Object.entries(addresses))
       expect((await ask(`${name}:443`)).status, address).toBe(403);
     if ((await ask("none.example.com:443")).status !== 502) expect.unreachable();
-    await answers(inside.length + 1);
+    expect(await answers(inside.length + 1)).toStrictEqual([...inside.map(() => "private_address"), "name_not_found"]);
     expect(dialled()).toStrictEqual([]);
   });
 

@@ -74,7 +74,6 @@ import {
   requireClear,
   restartRequested,
   selected,
-  updateSet,
   watchIncident,
   type watchPath,
 } from "./maintenance.ts";
@@ -84,6 +83,7 @@ import { checkConflicts, type Draft, ProjectConflict, readProjects } from "./pro
 import { installation, lastProjects, localReport, type recoveryReport, verifiedStorage } from "./recovery.ts";
 import { askLine, firstProject, hasProject, startTickets } from "./setup.ts";
 import { DEFAULT_STOP_WITHIN_MS, type Program, type Projects, type SupervisorSystem, supervise } from "./supervisor.ts";
+import { updateCommand } from "./update.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
 const LOOPBACK = "127.0.0.1";
@@ -91,10 +91,6 @@ const SELF = "factory:up";
 const TRACKER_STOP_WITHIN_MS = 150_000;
 
 export class Refused extends Error {}
-
-export const ADMISSION_WARNING =
-  "Admission may be open for some projects. With the API running and FACTORY_TOKEN set for the owner, " +
-  "run node deploy/local/update.ts drain to close admission or node deploy/local/update.ts abort to reopen it.";
 
 /**
  * The factory's four ports and the names that go with them. `FACTORY_PORT` is the first of the ports, for a machine
@@ -225,14 +221,13 @@ interface Start {
   readonly token: string;
   readonly boardToken: string;
   readonly board?: Board;
-  readonly afterUpdate?: boolean;
 }
 
 type Computer = Omit<Machine, "project">;
 
 /**
- * The single project rehearsal uses the same programs as a normal start. `token` is a login of the owner. Only setup,
- * the inventory and the two update steps get it. `boardToken` is another one, for the board alone.
+ * The single project rehearsal uses the same programs as a normal start. `token` is a login of the owner. Only setup
+ * and the inventory get it. `boardToken` is another one, for the board alone.
  */
 export function plan(at: Places, stack: Stack, machine: Machine, env: NodeJS.ProcessEnv, start: Start): Program[] {
   const p = programs(at, stack, machine, env, start, [machine.project]);
@@ -241,14 +236,11 @@ export function plan(at: Places, stack: Stack, machine: Machine, env: NodeJS.Pro
     ...p.stack,
     p.migration,
     p.setup(project),
-    ...(start.afterUpdate ? [p.close([project])] : []),
     p.api([project]),
     ...p.board(project),
     p.proxy,
     p.worker(project),
     p.runner(project),
-    // The supervisor skips the rest of the plan when the runner sits out.
-    ...(start.afterUpdate ? [p.reopen([project])] : []),
   ];
 }
 
@@ -290,11 +282,6 @@ export function programs(
   const temporal = (projects: readonly Project[]) => ({
     TEMPORAL_ADDRESS: `${LOOPBACK}:${stack.temporalPort}`,
     FACTORY_PROJECTS: projects.map((p) => p.projectId).join(","),
-  });
-  const gate = (projects: readonly Project[]) => ({
-    ...plain,
-    FACTORY_PROJECTS: temporal(projects).FACTORY_PROJECTS,
-    FACTORY_TOKEN: token,
   });
   // Setup records these, and every other program must be started with the same ones.
   const same = {
@@ -378,31 +365,6 @@ export function programs(
         FACTORY_INSTANCE_ID: INSTANCE_ID,
         FACTORY_LOGIN_ROOT: logins,
         FACTORY_TOKEN: token,
-      },
-    }),
-    close: (projects: readonly Project[]): Program => ({
-      name: "close admission",
-      command: [node, "deploy/local/close.ts"],
-      cwd,
-      env: {
-        ...gate(projects),
-        ...database,
-        FACTORY_LOGIN_ROOT: logins,
-        FACTORY_SCANNER: machine.scanner,
-        FACTORY_ACCOUNT_FILE: accountFile(at),
-      },
-    }),
-    reopen: (projects: readonly Project[]): Program => ({
-      name: "reopen admission",
-      // Discovery, reopen and rollback (each change followed by a read), up to 15 seconds per call.
-      withinMs: 90_000,
-      command: [node, "deploy/local/update.ts", "abort"],
-      cwd,
-      env: {
-        // It reads the stack's settings again, so it needs every variable that they came from.
-        ...forStack(env),
-        ...pick(env, ["FACTORY_PORT", "FACTORY_ALLOWED_HOSTS"]),
-        ...gate(projects),
       },
     }),
     migration: {
@@ -862,15 +824,6 @@ export function prepare(at: Places, { passwords }: Pick<Stack, "passwords">): vo
     if (name.endsWith(".control.json")) rmSync(join(requestFolder(at), name));
 }
 
-/** One project that can't start must not keep the others closed, so the owner can end the update without it. */
-function unfinishedUpdate(missing: readonly LocalProject[], served: readonly LocalProject[]) {
-  const names = missing.map(({ label, projectId }) => `${label} (${projectId})`).join(", ");
-  const repair = names && ` Not running: ${names}. Repair that and start with --after-update again`;
-  const command = `FACTORY_PROJECTS=${served.map((p) => p.projectId).join(",")} node deploy/local/update.ts abort`;
-  const end = `end the update with the projects that are served. Set FACTORY_TOKEN to your login and run: ${command}`;
-  return `The update is not finished, so no project can be added.${repair}${served.length ? `${repair ? ", or" : " To open it,"} ${end}` : repair && "."}`;
-}
-
 function clearProxy(file: string) {
   writePrivate(file, JSON.stringify({ version: 1, runs: [] }), 0o644);
 }
@@ -927,14 +880,14 @@ const portFree = (port: number, host = LOOPBACK) =>
 /** A process ID is used again after a while, so the start time belongs to it. */
 const startOf = (pid: number, zone?: { TZ: string }) =>
   ask("ps", ["-o", "lstart=", "-p", String(pid)], { ...pick(process.env, ["PATH"]), ...zone });
-/** For the command of a backup or an update: ps prints local time, and the machine's time zone can change meanwhile. */
+/** For the command of a backup: ps prints local time, and the machine's time zone can change meanwhile. */
 export const commandStart = (pid: number) => startOf(pid, { TZ: "UTC" });
 
 type Started = {
   readonly name: string;
   readonly pid: number;
   readonly since?: string | undefined;
-  /** The command of a backup or an update. Its whole process group has to end, not only the program that leads it. */
+  /** The command of a backup. Its whole process group has to end, not only the program that leads it. */
   readonly group?: true;
 };
 /** Zero and a negative number would ask about other processes. */
@@ -1142,6 +1095,12 @@ export function providerRequirements(projects: readonly LocalProject[], env: Nod
   }
   return { requirements, apiEnv };
 }
+/**
+ * Every version sends the same steps to the update that started it: before it touches the database, and once it runs,
+ * with the projects whose new tickets stay closed. It sends those again when they can have changed.
+ */
+export type StartStep = "migrating" | { readonly closed: readonly string[] };
+
 /** What this machine has for the projects, and in words that say what to do, everything that is missing. */
 export interface StartSystem {
   boardContractFile?: string;
@@ -1170,6 +1129,8 @@ export interface StartSystem {
   writeReadiness?: typeof writeReadiness;
   refreshModels?: typeof refreshModels;
   tickets?: typeof startTickets;
+  /** Tells the update that started this factory how far it is. Settles once that is sent. */
+  progress?: (step: StartStep) => void | Promise<void>;
   now?: () => number;
 }
 
@@ -1303,7 +1264,7 @@ function commandLeft(old: readonly Started[]) {
       `Wait until it has ended${command.since ? `, or stop it with: kill -- -${command.pid}` : `. See what is left of it with: pgrep -lg ${command.pid}`}`
   );
 }
-/** Names the command of a killed backup or update, if it still runs. */
+/** Names the command of a killed backup, if it still runs. */
 export const runningCommand = async (at: Places, system?: Parameters<typeof leftOver>[2]) =>
   commandLeft(await leftOver(at, undefined, system));
 
@@ -1474,7 +1435,7 @@ export function prerequisites(
   homeProblem = folderProblem(at.home),
   system: StartSystem = {},
 ) {
-  return checkPrerequisites(at, env, mode, homeProblem, "look", undefined, system);
+  return checkPrerequisites(at, env, mode, homeProblem, mode === "update" ? "get" : "look", undefined, system);
 }
 
 const dockerInfo = (run: typeof ask, env: NodeJS.ProcessEnv) =>
@@ -1599,7 +1560,7 @@ export async function up(
   at: Places,
   env: NodeJS.ProcessEnv,
   rehearse: (program: Program) => Program = (program) => program,
-  kind: "start" | "after-update" | "resume" | "maintenance" = "start",
+  kind: "start" | "resume" | "maintenance" = "start",
   newestBoard = false,
   system: StartSystem = {},
 ): Promise<void> {
@@ -1629,7 +1590,6 @@ export async function up(
   if (temporary && (!existsSync(at.running) || !stopped()))
     throw new Refused("The last start did not stop cleanly. Check it before resuming manually.");
   const resume = kind === "resume" || temporary;
-  const afterUpdate = kind === "after-update";
   const mode = resume ? "resume" : "start";
   // A folder that is gone from a used home is said first: setup must not make a new one in its place.
   const whole = homeProblem === undefined && !privateFolders(at).some(folderProblem);
@@ -1708,11 +1668,6 @@ export async function up(
     }
   };
   const jobs = programs(at, stack, machine, env, { stackRuns: state === "up", ...logins }, projects);
-  const updates = () =>
-    updateSet(
-      at,
-      projects.map((p) => p.projectId),
-    );
   const boot = launch(
     at.home,
     projects,
@@ -1723,9 +1678,7 @@ export async function up(
     system.writeReadiness ?? writeReadiness,
     say,
     check,
-    updates,
     {
-      afterUpdate,
       room,
       managed: !!choice.pair,
       installed: installed !== undefined,
@@ -1737,6 +1690,7 @@ export async function up(
               (await (system.run ?? ask)("docker", ["image", "inspect", "--", machine.image], forDocker(env))) !==
               undefined
           : undefined,
+      onReport: () => ready && tellClosed(),
     },
     { inventory: system.inventory ?? inventory, directory: system.directory ?? directory },
   );
@@ -1746,7 +1700,9 @@ export async function up(
   if (system.signal?.aborted) ownerStop();
   const startedAt = (pid: number) =>
     system.run ? system.run("ps", ["-o", "lstart=", "-p", String(pid)], pick(env, ["PATH"])) : startOf(pid);
-  const launcher = { name: SELF, pid: process.pid, since: await startedAt(process.pid) };
+  // An update replaces only the version that runs, in the checkout that it runs from.
+  const from = { root: system.repository ?? REPOSITORY, build: machine.build };
+  const launcher = { name: SELF, pid: process.pid, since: await startedAt(process.pid), ...from };
   let known: Started[] = [];
   const publish = () =>
     writePrivate(
@@ -1756,8 +1712,10 @@ export async function up(
   const save = async (programs: readonly Started[]) => {
     known = await Promise.all(programs.map(async (each) => ({ ...each, since: await startedAt(each.pid) })));
     publish();
+    // No program begins before it is on record here, and no migration before the update knows of it.
+    if (programs.some(({ name }) => name === jobs.migration.name)) await system.progress?.("migrating");
   };
-  const hold = () => readAdditionHold(join(requestFolder(at), "hold.json"));
+  const hold = () => readAdditionHold(at);
   let unpublished = false;
   const show = (next: ProjectAdditions) => {
     try {
@@ -1834,6 +1792,7 @@ export async function up(
   };
   let adding: Promise<void> | undefined;
   let ready = false;
+  const tellClosed = () => void system.progress?.({ closed: boot.closed() });
   const endWatch = watchIncident(at, ownerStop, system.watch);
   try {
     publish();
@@ -1857,13 +1816,6 @@ export async function up(
           }
         },
         onReady: (without, off, programs) => {
-          // The hold closes the queue for additions, and is no reason to stop a factory that works. Only opening
-          // admission again ends the update, and that clears it.
-          try {
-            if (hold()?.kind === "update") say(unfinishedUpdate(boot.added.missing(), boot.added.served()));
-          } catch (error) {
-            say(`Project additions stay closed. ${error instanceof Error ? error.message : String(error)}`);
-          }
           if (maintenance) cancelResume(at);
           if (maintenance && !off.includes("recovery check")) {
             unwatch = acceptPause(at, maintenance, stop, system.watch);
@@ -1876,10 +1828,10 @@ export async function up(
               say(`This start takes no new projects. ${error instanceof Error ? error.message : ""}`);
               if (!stop.signal.aborted) refuseAdditions();
             });
-          const closed = afterUpdate && (without || !boot.reopened()) ? "New starts remain closed.\n" : "";
+          tellClosed();
           if (boot.apiOnly()) {
             say(
-              `\nThe factory runs for reads and recovery. API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n${closed}`,
+              `\nThe factory runs for reads and recovery. API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n`,
             );
             return;
           }
@@ -1888,7 +1840,6 @@ export async function up(
           say(
             `\n${without ? `The factory runs without its ${without}, for the reason above` : boot.status()}. ` +
               `API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n` +
-              closed +
               `${boardStatus(logins.board, own.board, off)}\n`,
           );
           if (kind === "start") {
@@ -1902,7 +1853,6 @@ export async function up(
       },
       system.supervisor,
     );
-    if (afterUpdate && !ready) throw new Error("Startup after the update was interrupted.");
     say("The factory is stopped.");
     requireClear(at);
   } finally {
@@ -1966,7 +1916,7 @@ async function lockSettings(at: Places, system?: Parameters<typeof leftOver>[2])
     const lock = onlyStart(at);
     if (!(await leftOver(at, undefined, system)).some(({ group }) => group)) return lock;
     lock.close();
-    throw new Error("The command of a killed backup or update still runs");
+    throw new Error("The command of a killed backup still runs");
   } catch {
     if ((await leftOver(at, undefined, system)).some(({ name }) => name === "API")) return undefined;
     throw new Refused(
@@ -2136,10 +2086,7 @@ export async function factoryCommand(
   const output = system.output ?? console;
   const [command, ...rest] = args;
   const options =
-    command === "up" &&
-    new Set(rest).size === rest.length &&
-    rest.every((option) => option === "--after-update" || option === "--newest-board");
-  const afterUpdate = options && rest.includes("--after-update");
+    command === "up" && new Set(rest).size === rest.length && rest.every((option) => option === "--newest-board");
   const newestBoard = options && rest.includes("--newest-board");
   const resume = command === "resume";
   const temporary = resume && rest.length === 1 && rest[0] === "--maintenance";
@@ -2149,6 +2096,7 @@ export async function factoryCommand(
         ...system.project,
         say: output.log,
       });
+    else if (command === "update") return await updateCommand(rest, env);
     else if (command === "own") output.log(await ownCommand(rest, places(undefined, env).home));
     else if (command === "board")
       output.log(
@@ -2171,7 +2119,7 @@ export async function factoryCommand(
       !["up", "resume", "recovery", "secrets"].includes(command ?? "")
     )
       throw new Error(
-        "Usage: factory.ts up [--after-update] [--newest-board]|resume|recovery|secrets|board [install [version]]|connector list [--json]|project",
+        "Usage: factory.ts up [--newest-board]|update|resume|recovery|secrets|board [install [version]]|connector list [--json]|project",
       );
     else if (command === "secrets") output.log(makeSecrets(places(undefined, env)));
     else if (command === "recovery") {
@@ -2194,22 +2142,27 @@ export async function factoryCommand(
         places(undefined, env),
         env,
         undefined,
-        temporary ? "maintenance" : resume ? "resume" : afterUpdate ? "after-update" : "start",
+        temporary ? "maintenance" : resume ? "resume" : "start",
         newestBoard,
         system,
       );
   } catch (error) {
     if (command === "recovery") output.error("Recovery check: incomplete.");
     output.error(error instanceof Error ? error.message : String(error));
-    if (afterUpdate) output.error(ADMISSION_WARNING);
     return 1;
   }
   return 0;
 }
 
 // Replace the process before taking locks. Deleting variables in place can leave the original environment visible.
+/** Says that this process has restarted itself already: it holds its ID, which a restart keeps and no parent shares.
+ * Whoever forges it on purpose only keeps their own variables: the list is not a guard against the person who starts the factory. */
+export const FILTERED = "FACTORY_ENV_FILTERED";
+
 export async function restartEnvironment(command: string | undefined, env: NodeJS.ProcessEnv, run = ask) {
-  if (command !== "up" && command !== "resume") return;
+  // Once only, and by the mark alone: a system adds variables of its own to every new process, so comparing what is
+  // there with what was kept would restart it forever.
+  if ((command !== "up" && command !== "resume") || env[FILTERED] === String(process.pid)) return;
   const stack = forStack(env);
   const clean: Record<string, string> = {
     ...stack,
@@ -2238,24 +2191,34 @@ export async function restartEnvironment(command: string | undefined, env: NodeJ
   };
   // Keep the startup refusal for test switches without carrying their values.
   for (const name of TEST_VARIABLES) if (env[name] !== undefined) clean[name] = "";
-  if (env.COMPOSE_PROJECT_NAME === undefined && Object.keys(env).some((name) => env[name] !== stack[name])) {
+  clean[FILTERED] = String(process.pid);
+  if (env.COMPOSE_PROJECT_NAME === undefined) {
     const config = await stackCommand(run, env, "config", "--format", "json");
     const name = config && JSON.parse(config).name;
     if (typeof name !== "string" || !name) throw new Error("Cannot determine the local Compose project.");
     clean.COMPOSE_PROJECT_NAME = name;
-    return clean;
   }
-  if (Object.keys(env).some((name) => env[name] !== clean[name])) return clean;
+  return clean;
 }
 
 if (import.meta.main) {
-  const clean = await restartEnvironment(process.argv[2], process.env).catch(() => {
-    console.error("Cannot determine the local Compose project. Check Docker Compose and the stack settings.");
-    process.exit(1);
-  });
+  // Only an update starts the factory with a channel. It gives a clean environment itself, because the channel doesn't
+  // outlive a replaced process. If the update has ended, this factory goes on without it.
+  const send = process.send?.bind(process);
+  const clean = send
+    ? undefined
+    : await restartEnvironment(process.argv[2], process.env).catch(() => {
+        console.error("Cannot determine the local Compose project. Check Docker Compose and the stack settings.");
+        process.exit(1);
+      });
   if (clean) {
     if (!process.execve) throw new Error("Starting the factory needs Node.js with process.execve support.");
     process.execve(process.execPath, process.argv, clean);
   }
-  process.exitCode = await factoryCommand(process.argv.slice(2), process.env);
+  delete process.env[FILTERED];
+  process.exitCode = await factoryCommand(
+    process.argv.slice(2),
+    process.env,
+    send ? { progress: (step) => new Promise((sent) => void send(step, () => sent())) } : {},
+  );
 }

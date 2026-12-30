@@ -268,6 +268,9 @@ export function engine(
         return execAnswer(answer.stdout.toString(), answer.status);
       }
       if (argv[0] === "sh" && argv[2]?.startsWith("git config --local")) return execAnswer();
+      // These commands finish before the activity monitor's first interval.
+      if (argv[0] === "node" && argv[1] === "-e" && stdin === undefined && argv[2]?.includes("/proc"))
+        return execAnswer("0 0\n", 137);
       if (argv[0] === "bash" && argv.length === 3) return execAnswer();
       throw new Error(`Unexpected sandbox command: ${argv.join(" ")}`);
     },

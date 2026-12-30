@@ -7,6 +7,8 @@
 - Owners can use the draft `getRunCommand(id)` to read the latest scanned command and output lines of the live turn.
   Show them as untrusted plain text.
   A null snapshot means no command has been observed, and a null end means it was running at the last observation.
+  `idleMs` counts consecutive observed idle milliseconds, with zero for activity and no field when activity is unknown.
+  The end reason `idle` means the factory stopped the command after five idle minutes.
 
 ## 1.4.0
 

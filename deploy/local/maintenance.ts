@@ -1,15 +1,16 @@
 // The selection and the incident register stay outside the data being replaced.
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { type EventEmitter, once } from "node:events";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
 import { Socket } from "node:net";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as pause } from "node:timers/promises";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { checkRegister, type Register } from "../../apps/api/src/bindings/incident-case.ts";
-import { isProjectAdditions, type ProjectRequestHold, readHold } from "../../apps/api/src/bindings/project-requests.ts";
+import { isProjectAdditions, type ProjectRequestHold } from "../../apps/api/src/bindings/project-requests.ts";
+import { type ProjectId, validateProjectId } from "../../packages/contracts/src/index.ts";
 import { readBuild } from "./build.ts";
 import {
   commandStart,
@@ -19,24 +20,37 @@ import {
   liveLauncher,
   localProjects,
   onlyStart,
+  outsideWork,
   type Places,
   places,
   previousStart,
   Refused,
   readStack,
   runningCommand,
+  type Stack,
   stackState,
   writePrivate,
 } from "./factory.ts";
 import { directory as projectDirectory } from "./launch.ts";
-import { additionProblem, inspectionPhases, resumeCommand, verifiedStorage } from "./recovery.ts";
+import {
+  additionProblem,
+  failedWithoutWork,
+  finishAddition,
+  inspectionPhases,
+  resumeCommand,
+  verifiedStorage,
+} from "./recovery.ts";
 
 const directory = (at: Places) => join(at.home, "maintenance");
 const present = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 const pending = (at: Places) => join(directory(at), "resume");
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-const holdFile = (at: Places) => join(at.home, "project-requests", "hold.json");
-type Launcher = Parameters<typeof liveLauncher>[0] & { readonly maintenance?: string };
+const run = promisify(execFile);
+type Launcher = Parameters<typeof liveLauncher>[0] & {
+  readonly maintenance?: string;
+  readonly root?: string;
+  readonly build?: string;
+};
 export interface MaintenanceSystem {
   docker?: typeof dockerAt;
   previousStart?: typeof previousStart;
@@ -45,8 +59,8 @@ export interface MaintenanceSystem {
   watch?: typeof watchPath;
   now?: () => number;
   build?: typeof readBuild;
-  inventory?: Parameters<typeof import("./update.ts").blockers>[4];
-  inspect?: Parameters<typeof import("./factory.ts").outsideWork>[3];
+  inventory?: InventoryRun;
+  inspect?: Parameters<typeof outsideWork>[3];
   directory?: typeof projectDirectory;
   spawn?: typeof maintenanceChild;
   commandStart?: typeof commandStart;
@@ -58,15 +72,15 @@ export interface MaintenanceSystem {
 
 type IncidentChild = EventEmitter & { kill(signal?: NodeJS.Signals): boolean };
 
-/** The command of a killed backup or update is no launcher. The check of earlier programs names it. */
-function recordedLauncher(at: Places) {
+/** The command of a killed backup is no launcher. The check of earlier programs names it. */
+export function recordedLauncher(at: Places) {
   const [first] = present(at.running) ? read<readonly Launcher[]>(at.running) : [];
   return first?.group ? undefined : first;
 }
 /** Holds the command back until it is on record. If this process dies before that, the command never starts. */
 const HELD = 'read -r go <&3 && [ "$go" = go ] || exit 1\nexec 3<&-\nexec "$@"';
 
-// The command owns the lock until exit. Only a drained update leaves the queue closed between commands.
+// The command owns the lock until exit.
 function openMaintenanceLock(path: string, timeout: number) {
   return new DatabaseSync(path, { timeout });
 }
@@ -85,14 +99,8 @@ export function onlyMaintenance(at: Places, open = openMaintenanceLock) {
   }
 }
 
-function frozen(file: string) {
-  const hold = readHold(file);
-  return hold?.kind === "update" && hold.projects ? hold : undefined;
-}
-
 /** The launcher echoes the command's unique token only while the system lock is held. */
-export function readAdditionHold(file: string) {
-  const home = dirname(dirname(file));
+export function readAdditionHold({ home }: Pick<Places, "home">) {
   const lock = join(home, "additions.lock");
   const command = join(home, "additions.json");
   if (present(lock) && present(command)) {
@@ -105,7 +113,6 @@ export function readAdditionHold(file: string) {
       return read<ProjectRequestHold>(command);
     }
   }
-  return frozen(file);
 }
 
 export async function checkLauncher(at: Places, launcher: Launcher, processes?: Parameters<typeof runningCommand>[1]) {
@@ -117,16 +124,11 @@ export async function checkLauncher(at: Places, launcher: Launcher, processes?: 
     );
 }
 
-export async function waitForAdditions(
-  at: Places,
-  kind: ProjectRequestHold["kind"],
-  until: number,
-  system: MaintenanceSystem = {},
-) {
+export async function waitForAdditions(at: Places, until: number, system: MaintenanceSystem = {}) {
   const launcher = recordedLauncher(at);
   if (!launcher) return;
   const since = randomUUID();
-  writePrivate(join(at.home, "additions.json"), JSON.stringify({ kind, since }));
+  writePrivate(join(at.home, "additions.json"), JSON.stringify({ kind: "backup", since } satisfies ProjectRequestHold));
   const readiness = join(at.home, "readiness.json");
   let first = true;
   for (;;) {
@@ -140,7 +142,7 @@ export async function waitForAdditions(
     // Anything else can be from before this command, and the queue may have taken a request since.
     if (!additions.open && additions.because === "maintenance" && additions.holdSince === since) {
       if (additions.busy === false) return launcher;
-      if (additions.busy && kind === "backup") throw new Refused("Backup deferred: a project addition is running.");
+      if (additions.busy) throw new Refused("A project is being added or changed. Try again when that has ended.");
     }
     const remaining = until - (system.now ?? Date.now)();
     if (remaining <= 0) throw new Refused("Timed out waiting for the project additions queue.");
@@ -148,35 +150,12 @@ export async function waitForAdditions(
   }
 }
 
-export function freezeUpdate(at: Places, projects: readonly string[]) {
-  const file = holdFile(at);
-  mkdirSync(dirname(file), { mode: 0o700, recursive: true });
-  readHold(file); // Check the private folder before replacing a previous drain.
-  writePrivate(file, JSON.stringify({ kind: "update", since: new Date().toISOString(), projects }));
-}
-
-/** The set of the update under way. Without a drain, the start that closes admission freezes its own. */
-export function updateSet(at: Places, projects: readonly string[]) {
-  const set = frozen(holdFile(at))?.projects;
-  if (set) return set;
-  freezeUpdate(at, projects);
-  return projects;
-}
-
-export function clearAdditionHold(at: Places) {
-  const file = holdFile(at);
-  if (readHold(file)) rmSync(file);
-}
-
-export async function projectFiles(at: Places, env: NodeJS.ProcessEnv, stopped = false, offline = stopped) {
+export async function projectFiles(at: Places, env: NodeJS.ProcessEnv, offline = false) {
   const problem = additionProblem(at.home, offline);
   if (problem) throw new Refused(problem);
   const projects = (await localProjects(at, env)).map(({ projectId }) => projectId);
   if (!projects.every((id) => uuid.test(id)) || new Set(projects).size !== projects.length)
     throw new Refused("Invalid project IDs in the maintenance set.");
-  const hold = stopped && frozen(holdFile(at));
-  if (hold && !isDeepStrictEqual(hold.projects?.toSorted(), projects.toSorted()))
-    throw new Refused("The project files differ from the frozen update set. Run drain again before updating.");
   return projects;
 }
 
@@ -209,7 +188,7 @@ function dockerAt(cwd: string, env: NodeJS.ProcessEnv, ...args: string[]) {
   }
 }
 
-function read<T>(path: string): T {
+export function read<T>(path: string): T {
   try {
     if (!fileProblem(path)) return JSON.parse(readFileSync(path, "utf8"));
   } catch {
@@ -342,6 +321,82 @@ export function selection(
   )
     throw new Refused("The selected database is missing or has changed.");
   return { at: { ...at, data }, env: managed, config, volume, pair: { ...pair, volume } };
+}
+
+type InventoryRun = (
+  file: string,
+  args: string[],
+  options: { env: NodeJS.ProcessEnv; cwd?: string; timeout: number; maxBuffer: number },
+) => Promise<{ stdout: string }>;
+
+const outstanding = ["intakes", "items", "runs", "deliveries", "turns", "approvals", "effects"] as const;
+type Project = { projectId: ProjectId; lifecycle: string; effects: { state: string; stepTags: unknown[] }[] } & Record<
+  (typeof outstanding)[number] | "stepIds" | "endedItemIds" | "endedRunIds" | "endedStepIds",
+  unknown[]
+>;
+
+/** The work that a backup would cut in two. */
+export async function blockers(
+  at: Places,
+  stack: Stack,
+  served: readonly string[],
+  execute: InventoryRun = run,
+  inspect?: MaintenanceSystem["inspect"],
+) {
+  const { stdout } = await execute(process.execPath, ["apps/migrate/src/main.ts", "inventory"], {
+    env: databaseEnv(at, stack),
+    timeout: 30_000,
+    maxBuffer: 1 << 24,
+  }).catch(() => {
+    throw new Refused("The inventory command failed.");
+  });
+  const { found, current } = inventoryBlockers(stdout, served);
+  if (found.length) return found;
+  const failed = new Set(current.filter(failedWithoutWork).map((p) => p.projectId));
+  return outsideWork(at, stack, current, inspect, (id) => failed.has(id));
+}
+
+export function inventoryBlockers(stdout: string, served: readonly string[]) {
+  const { state, projects }: { state: string; projects: Project[] } = JSON.parse(stdout);
+  if (state !== "complete" || !served.every((id) => projects.some((p) => p.projectId === id)))
+    throw new Refused("The installed inventory is incomplete.");
+  const current = projects.filter((p) => p.lifecycle !== "archived");
+  const found: string[] = [];
+  for (const project of current) {
+    const { projectId } = project;
+    if (!validateProjectId(projectId)) throw new Refused("Invalid project in the inventory.");
+    if (project.lifecycle === "provisioning") throw new Refused(`${projectId} provisioning. ${finishAddition}`);
+    for (const name of outstanding) {
+      const rows = project[name];
+      if (!Array.isArray(rows)) throw new Refused("The installed inventory is incomplete.");
+      // Send-back leaves the earlier plan in storage. With no pending step or invocation it holds no claim.
+      const count =
+        name === "effects"
+          ? project.effects.filter((effect) => effect.state !== "planned" || effect.stepTags.length !== 0).length
+          : rows.length;
+      // No worker runs to finish it.
+      if (count && project.lifecycle === "suspended")
+        throw new Refused(
+          `Project ${projectId} is stopped and still has ${name}: ${count}. Start it: project start ${projectId}.`,
+        );
+      if (count) found.push(`${projectId} ${name}: ${count}`);
+    }
+  }
+  return { found, current };
+}
+
+/** The installed API can serve fewer projects than have files. Name them in FACTORY_PROJECTS then. */
+export function servedProjects(at: Places, env: NodeJS.ProcessEnv, local: readonly string[]) {
+  const projects = env.FACTORY_PROJECTS?.split(",").map((id) => id.trim()) ?? [...local];
+  if (
+    !(local.length
+      ? projects.some((id) => local.includes(id))
+      : lstatSync(join(at.home, "installation.json"), { throwIfNoEntry: false })) ||
+    !projects.every(validateProjectId) ||
+    new Set(projects).size !== projects.length
+  )
+    throw new Refused("Check FACTORY_PROJECTS and the project files.");
+  return projects;
 }
 
 async function stopped(at: Places, env: NodeJS.ProcessEnv, system: MaintenanceSystem) {
@@ -477,7 +532,6 @@ async function runLocked(
   env: NodeJS.ProcessEnv,
   command: string[],
   volume: string,
-  kind: "backup" | "update",
   prepare: () => Promise<void>,
   system: MaintenanceSystem,
 ) {
@@ -507,7 +561,7 @@ async function runLocked(
       try {
         const since = await (system.commandStart ?? commandStart)(pid);
         if (!since) throw new Refused("Cannot identify the maintenance command, so it was not started.");
-        writePrivate(at.running, JSON.stringify([...before, { name: kind, pid, since, group: true }]));
+        writePrivate(at.running, JSON.stringify([...before, { name: "backup", pid, since, group: true }]));
         go = "go\n";
       } finally {
         release(go);
@@ -527,29 +581,21 @@ async function runLocked(
   }
 }
 
-export async function offline(
-  home: Places,
-  input: NodeJS.ProcessEnv,
-  command: string[],
-  kind: "backup" | "update",
-  system: MaintenanceSystem = {},
-) {
+async function backup(home: Places, input: NodeJS.ProcessEnv, command: string[], system: MaintenanceSystem = {}) {
   const { FACTORY_TOKEN: _token, ...settings } = input;
-  const backup = kind === "backup";
   // The shell that holds the command back would take it for an option of its own.
   if (!command[0] || command[0].startsWith("-")) throw new Refused("Name a program as the maintenance command.");
   using _command = onlyMaintenance(home, system.openLock);
   const { at, env, config, volume, pair } = selected(home, settings, "deploy/local", system.docker);
   if (!pair || !config || !volume) throw new Refused("No managed installation.");
-  if (backup && present(pending(at))) throw new Refused("Resume the previous maintenance stop first.");
-  const launcher = backup ? await waitForAdditions(at, "backup", (system.now ?? Date.now)() + 5000, system) : undefined;
+  if (present(pending(at))) throw new Refused("Resume the previous maintenance stop first.");
+  const launcher = await waitForAdditions(at, (system.now ?? Date.now)() + 5000, system);
   using _offline = launcher ? undefined : onlyStart(at);
-  const { blockers, servedProjects, waitForUpdate } = await import("./update.ts");
-  const files = await projectFiles(at, env, !backup, !launcher);
+  const files = await projectFiles(at, env, !launcher);
   const projects = servedProjects(at, env, files);
   const stack = readStack(config);
   const idle = async () => {
-    const found = await blockers(at, stack, projects, [], system.inventory, system.inspect);
+    const found = await blockers(at, stack, projects, system.inventory, system.inspect);
     if (found.length) throw new Refused(`Backup deferred: ${found.join(", ")}.`);
   };
   const running = launcher && verifiedStorage(at, config, env, "running", system.docker);
@@ -576,23 +622,13 @@ export async function offline(
     env,
     command,
     volume,
-    kind,
     async () => {
       await stopped(at, env, system);
       if (launcher && !isDeepStrictEqual(files.toSorted(), (await projectFiles(at, env)).toSorted()))
         throw new Refused("The project files changed during backup.");
       if (selected(home, settings, "deploy/local", system.docker).config !== config)
         throw new Refused("The installation changed.");
-      const inspect = backup
-        ? idle
-        : () =>
-            waitForUpdate(
-              undefined,
-              projects,
-              () => blockers(at, stack, projects, [], system.inventory, system.inspect),
-              0,
-            );
-      await inspectOffline(at, env, config, inspect, backup ? verify : undefined, system);
+      await inspectOffline(at, env, config, idle, verify, system);
     },
     system,
   );
@@ -603,7 +639,7 @@ async function inspectOffline(
   env: NodeJS.ProcessEnv,
   config: string,
   inspect: () => Promise<void>,
-  verify: ((saved: ReturnType<typeof verifiedStorage>) => Promise<void>) | undefined,
+  verify: (saved: ReturnType<typeof verifiedStorage>) => Promise<void>,
   system: MaintenanceSystem,
 ) {
   const docker = (env: NodeJS.ProcessEnv, ...args: string[]) =>
@@ -611,7 +647,7 @@ async function inspectOffline(
   const state = stackState(config, docker(env, "compose", "ps", "--format", "json"), true);
   if (state === "unclear") throw new Refused("Cannot verify the maintenance stack.");
   const before = verifiedStorage(at, config, env, state === "up" ? "running" : "down", system.docker);
-  await verify?.(before);
+  await verify(before);
   if (state === "up") docker(env, "compose", "down");
   try {
     // No bootstrap, namespace, migration, API or worker during the final inspection.
@@ -625,7 +661,7 @@ async function inspectOffline(
     docker(env, "compose", "down");
   }
   const after = verifiedStorage(at, config, env, "down", system.docker);
-  await verify?.(after);
+  await verify(after);
 }
 
 // The supervisor leaves a stack that was already running alone. Stop that stack too.
@@ -712,7 +748,7 @@ export async function maintenanceCommand(args: string[], input: NodeJS.ProcessEn
     const { FACTORY_TOKEN: _token, ...env } = input;
     if (action === "init" && !command.length) await adopt(at, env, system);
     else if (action === "stop" && !command.length) cancelResume(at);
-    else if (action === "backup" && command.length) await offline(at, env, command, "backup", system);
+    else if (action === "backup" && command.length) await backup(at, env, command, system);
     else throw new Refused("Usage: maintenance.ts init|stop|backup COMMAND [ARG...]");
     return 0;
   } catch (error) {

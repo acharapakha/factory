@@ -22,21 +22,14 @@ import { HOST } from "../apps/worker/tests/whole-path/run-stand-ins.ts";
 import { standIn, TABLE } from "../apps/worker/tests/whole-path/table.ts";
 import { commit, World } from "../apps/worker/tests/whole-path/world.ts";
 import { writePrivate } from "../deploy/local/factory.ts";
-import { freezeUpdate, readAdditionHold } from "../deploy/local/maintenance.ts";
 import { PROJECT, recoveryHome, repository } from "../deploy/local/test/home.ts";
-import { advance, assertRunning, cleanLaunchers, factory, until } from "../deploy/local/test/launcher.ts";
-import { updateCommand } from "../deploy/local/update.ts";
+import { assertRunning, cleanLaunchers, factory, until } from "../deploy/local/test/launcher.ts";
 import { deviceLogins } from "../packages/connectors/client-auth-file/src/index.ts";
 import { fileSecretStore } from "../packages/connectors/secrets-file/src/index.ts";
 import { localStepUp, memoryStepUpStore } from "../packages/connectors/stepup-local/src/index.ts";
 import { validateItemId, validateProjectId } from "../packages/contracts/src/index.ts";
 import { activities, activityNames, hostQueue } from "../packages/contracts/src/temporal.ts";
 import { buildRoute, projectNamespace } from "../packages/platform/temporal/src/index.ts";
-import { openRepositoriesFor } from "../packages/platform-db/src/repositories/activity.ts";
-import { submitIntake } from "../packages/platform-db/src/repositories/intakes.ts";
-import { admissionPolicy, lockStarts } from "../packages/platform-db/src/statements/intakes.ts";
-import { projectActive } from "../packages/platform-db/src/statements/project-active.ts";
-import type { ProjectTx } from "../packages/platform-db/src/transaction.ts";
 
 function registerTestCleanup(cleanup: () => unknown): void {
   fixtureCleanups.push(cleanup);
@@ -46,7 +39,6 @@ type Home = Awaited<ReturnType<typeof factory>>;
 type Launch = Awaited<ReturnType<Home["launch"]>>;
 
 const queue = ({ at }: Home) => join(at.home, "project-requests");
-const hold = (home: Home) => join(queue(home), "hold.json");
 const docsFile = ({ at }: Home) => join(at.home, "projects/docs.yaml");
 
 async function askInChat(home: Home, launch: Launch) {
@@ -348,86 +340,6 @@ function additionFiles(home: Home) {
   );
 }
 
-/** The update command talks to the installed API and checks the inventory through the old build. */
-function updateFixture(home: Home, projects: readonly string[]) {
-  const { env, compose, snapshot } = home;
-  const draining = new Set<string>();
-  const inventory = { state: "complete", projects: projects.flatMap((projectId) => snapshot({ projectId }).projects) };
-  const previous = Object.getOwnPropertyDescriptor(globalThis, "fetch") ?? expect.unreachable();
-  const fallback = fetch;
-  const send: typeof fetch = Object.assign(
-    async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
-      const url = new URL(input instanceof Request ? input.url : input);
-      const projectId = url.pathname.split("/")[3] ?? "";
-      const versions = { bootstrap: 1, families: [] };
-      if (url.pathname === "/v1/capabilities")
-        return Response.json({ versions, authorizedChoices: projects, operations: [] });
-      if (url.pathname.endsWith("/capabilities") && projects.includes(projectId))
-        return Response.json({
-          projectId,
-          name: "test",
-          versions,
-          operations: ["DrainAdmission", "GetAdmission"],
-          channels: [],
-        });
-      if (/\/admission(?:\/drain)?$/.test(url.pathname) && projects.includes(projectId)) {
-        if (init?.method === "POST") {
-          const { payload }: { payload: { draining: boolean } } = JSON.parse(String(init.body));
-          if (payload.draining) draining.add(projectId);
-          else draining.delete(projectId);
-        }
-        return Response.json({
-          projectId,
-          draining: draining.has(projectId),
-          mode: "manual",
-          maxOpen: 1,
-          revision: 1,
-          activeItemIds: [],
-        });
-      }
-      return fallback(input, init);
-    },
-    { preconnect: fallback.preconnect },
-  );
-  async function update(action: "drain" | "stopped" | "abort", settings = env) {
-    const output: string[] = [];
-    // The launcher fixture owns the transport between commands.
-    const current = Object.getOwnPropertyDescriptor(globalThis, "fetch") ?? previous;
-    Object.defineProperty(globalThis, "fetch", { ...current, value: send });
-    try {
-      await updateCommand(
-        [action],
-        { ...settings, FACTORY_TOKEN: "update-owner" },
-        {
-          output: { log: (line) => output.push(line), error: (line) => output.push(line) },
-          checkLauncher: async (_, launcher) => {
-            expect(launcher.name).toBe("factory:up");
-          },
-          sleep: advance,
-          previousStart: async () => [],
-          run: async (_program, args) => {
-            if (args[0] === "compose") return { stdout: home.get("config") || JSON.stringify(compose) };
-            expect(args.slice(1)).toStrictEqual(["inventory"]);
-            return { stdout: JSON.stringify(inventory) };
-          },
-          inspect: async (_, requests) =>
-            requests.map(({ projectId }) => ({
-              projectId,
-              namespace: projectNamespace(projectId),
-              state: "registered",
-              running: [],
-              workflows: [],
-            })),
-        },
-      );
-    } finally {
-      Object.defineProperty(globalThis, "fetch", current);
-    }
-    return output.join("\n");
-  }
-  return { update, draining, inventory };
-}
-
 async function withAddedProject() {
   const home = await factory();
   const launch = await home.launch();
@@ -436,66 +348,18 @@ async function withAddedProject() {
   await deliver(items);
   const files = additionFiles(home);
   expect(files.size).toBe(3);
-  const maintenance = updateFixture(home, [PROJECT, second]);
-  await maintenance.update("drain");
-  expect(readAdditionHold(hold(home))?.kind).toBe("update");
-  expect<unknown>(readAdditionHold(hold(home))?.projects?.toSorted()).toStrictEqual([PROJECT, second].toSorted());
-  expect([...maintenance.draining].sort()).toStrictEqual([PROJECT, second].sort());
-  expect((await home.client.listInstanceProjects()).acceptsProjects).toBe(false);
   await launch.stop();
-  await maintenance.update("stopped");
-  return { home, second, items, files, ...maintenance };
+  return { home, second, items, files };
 }
 
-async function bothServed(home: Home, second: string, files: Map<string, string>, open: boolean) {
+async function bothServed(home: Home, second: string, files: Map<string, string>) {
   const { projects, acceptsProjects } = await home.client.listInstanceProjects();
   expect(projects.map(({ name, projectId, state }) => [name, projectId ?? "", state])).toStrictEqual([
     ["factory", PROJECT, "ready"],
     ["docs", second, "ready"],
   ]);
   expect(additionFiles(home)).toStrictEqual(files);
-  expect(acceptsProjects).toBe(open);
-}
-
-/** Run the repository's admission decision with the rows restored by the backup. */
-async function startWhileDraining(project: string, draining: ReadonlySet<string>) {
-  const projectId = checked(project, validateProjectId);
-  const query: ProjectTx["query"] = async (statement, ..._values) => {
-    if (statement.text === lockStarts.text) return [statement.decode({})];
-    if (statement.text === projectActive.text) return [statement.decode({ lifecycle: 2 })];
-    if (statement.text === admissionPolicy.text) {
-      return [statement.decode({ mode: "manual", max_open: 1, revision: 1, draining: draining.has(projectId) })];
-    }
-    return expect.unreachable(statement.text);
-  };
-  const db = openRepositoriesFor({
-    close: async () => {},
-    isOwner: () => true,
-    listProjects: async () => [projectId],
-    resolveScope: async (_, ref) =>
-      ref === projectId ? { ok: true, value: { projectId } } : { ok: false, error: "not_found" },
-    withMachineTx: async () => expect.unreachable(),
-    withProjectTx: async (_, run) => run({ query, duringWrite: (write) => write({ query }) }),
-  });
-  const scope = await db.resolveScope({ kind: "service", actorId: "intake", instanceId: "local" }, projectId);
-  if (!scope.ok) expect.unreachable();
-  const { ticket, workType } = await ticketSource(projectId);
-  return submitIntake(scope.value, {
-    source: {
-      connectorInstanceId: "tickets-1",
-      sourceObjectId: "ticket-2",
-      ticket: { identifier: "DOC-2", objective: ticket.objective },
-      workType,
-      setupDigest: "setup",
-      releaseId: "release",
-      trackerVersion: 1,
-    },
-    build: () => expect.unreachable("A closed gate must refuse before building a start"),
-    ready: () => true,
-    blockerIds: [],
-    account: { provider: "claude", providerAccountRef: "test" },
-    deadlines: () => expect.unreachable(),
-  });
+  expect(acceptsProjects).toBe(true);
 }
 
 describe("projects", () => {
@@ -617,10 +481,10 @@ describe("projects", () => {
     await launch.stop();
   });
 
-  it("an added project outlives a restored backup and an ended update", async () => {
-    const { home, second, items, files, update, draining } = await withAddedProject();
+  it("an added project outlives a restored backup", async () => {
+    const { home, second, items, files } = await withAddedProject();
     const backup = new Map(files);
-    for (const relative of ["project.yaml", "installation.json", "project-requests/hold.json"]) {
+    for (const relative of ["project.yaml", "installation.json"]) {
       const path = join(home.at.home, relative);
       backup.set(path, readFileSync(path, "utf8"));
     }
@@ -633,58 +497,32 @@ describe("projects", () => {
     for (const [path, text] of backup) writePrivate(path, text);
     home.put("rows", rows);
     const launch = await home.launch();
-    expect(launch.text()).toMatch(/The update is not finished, so no project can be added\./);
     expect(history.map(({ item }) => item.tag)).toStrictEqual(["closed", "closed"]);
-    await bothServed(home, second, files, false);
-    expect(await startWhileDraining(second, draining)).toStrictEqual({
-      variant: "refused",
-      reason: "admission_draining",
-    });
-    expect(await update("abort")).toMatch(/Admission is open\./);
-    expect(draining.size).toBe(0);
-    expect(existsSync(hold(home))).toBe(false);
     await until(() => home.readiness().additions.open, launch.text);
-    await bothServed(home, second, files, true);
+    await bothServed(home, second, files);
     await launch.stop();
   });
 
   it("an added project outlives an update and takes work again", async () => {
-    const { home, second, items, files, inventory, draining, update } = await withAddedProject();
+    const { home, second, items, files } = await withAddedProject();
     const updated = recoveryHome(undefined, standInFor);
-    updated.putJson("inventory", inventory);
+    updated.putJson("inventory", {
+      state: "complete",
+      projects: [PROJECT, second].flatMap((projectId) => updated.snapshot({ projectId }).projects),
+    });
     mkdirSync(join(updated.at.home, "projects"), { mode: 0o700 });
     mkdirSync(join(updated.at.home, "project-requests"), { mode: 0o700, recursive: true });
     for (const [path, text] of files) writePrivate(path.replace(home.at.home, updated.at.home), text);
-    freezeUpdate(updated.at, [PROJECT, second]);
-    const recorded: string[] = [];
     updated.onProgram("runner", (env) => ({
       line: `Runner ready for ${env.FACTORY_PROJECTS} on host ${env.FACTORY_HOST_ID}`,
     }));
-    updated.onProgram("close admission", (env) => {
-      recorded.push(`close ${env.FACTORY_PROJECTS}`);
-    });
-    updated.onProgram("reopen admission", (env) => {
-      recorded.push(`reopen ${env.FACTORY_PROJECTS}`);
-      return { line: "Starting to reopen admission." };
-    });
-    const next = await updated.start(
-      "up",
-      async () => {
-        expect(await update("abort", updated.env)).toMatch(/Admission is open\./);
-        expect(draining.size).toBe(0);
-      },
-      "--after-update",
-    );
-    expect(next.text).toMatch(/Starting to reopen admission\./);
-    expect(recorded).toStrictEqual([`close ${PROJECT},${second}`, `reopen ${PROJECT},${second}`]);
+    await updated.start("up");
     expect(updated.read("admission").ready).toStrictEqual([PROJECT, second]);
-    expect(existsSync(join(updated.at.home, "project-requests/hold.json"))).toBe(false);
     for (const [path, text] of files)
       expect(readFileSync(path.replace(home.at.home, updated.at.home), "utf8")).toBe(text);
-    expect(await update("abort")).toMatch(/Admission is open\./);
 
     const launch = await home.launch();
-    await bothServed(home, second, files, true);
+    await bothServed(home, second, files);
     for (const { ticket } of items) expect((await ticket.end()).item.tag).toBe("closed");
     expect((await duplicate(home, launch, "octo/repo2", "Docs")).message).toMatch(
       /already belongs to the project docs\./,

@@ -1767,6 +1767,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "id",
   "idempotency",
   "identity",
+  "idleMs",
   "image",
   "immediateKeys",
   "impactReportRef",
