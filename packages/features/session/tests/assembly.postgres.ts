@@ -466,7 +466,9 @@ describe("assembly", () => {
       value: [],
     });
     expect(content.rules).not.toMatch(/Commit the finished change|get_work_context/);
-    expect(content.rules).toContain("Code that could leak data when it runs is risky_behaviour.");
+    expect(content.rules).toContain(
+      "For a runtime leak (risky_behaviour), show how a real secret reaches someone who should not see it.",
+    );
     const pins = `${review.baseRevision} ${head}`;
     for (const command of [`git diff ${pins}`, `git diff --stat ${pins}`, `git diff ${pins} -- PATH`])
       if (!content.rules.split("\n").includes(command)) expect.unreachable(command);
