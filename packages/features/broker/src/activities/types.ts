@@ -35,6 +35,7 @@ import type {
   MergeMethod,
   MergeQueue,
   MergeReceipt,
+  MergeTarget,
   PrReceipt,
   PushReceipt,
   RenderedBody,
@@ -149,7 +150,9 @@ export interface Snapshot {
   decision: Decision;
   action: CodeHostEffectClass;
   live:
-    | (Pick<CodeHostLiveFacts, "checkedAtMs" | "base_ref" | "checks_on_head" | "pr_state"> & Partial<CodeHostLiveFacts>)
+    | (Pick<CodeHostLiveFacts, "checkedAtMs" | "base_ref" | "checks_on_head" | "pr_state"> &
+        Partial<CodeHostLiveFacts> &
+        Pick<MergeTarget, "publicVisibility">)
     | null;
   rendered?: RenderedBody;
 }

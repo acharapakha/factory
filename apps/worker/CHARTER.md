@@ -121,7 +121,8 @@ Sandbox results identify the writer's commit, and the repository checks run on t
   A failed scan withholds the extract.
   A scanned extract is always untrusted.
   It stays sensitive unless both the broker's stored evidence and the log reader prove the repository public.
-  A merge observation without visibility evidence keeps the extract sensitive.
+  For a failed merge the broker's evidence is what the code host said when the merge was denied, for a direct merge and for a merge queue.
+  A private repository or a missing answer keeps the extract sensitive.
 - For a repair, `check-log.ts` reads the accepted commit and its first parent again, looking past failures that predate the change. It checks visibility through `liveFacts` before requesting the log. Only a scanned finding for a repeated failure can start work. A sensitive extract stays in the activity. The check name always carries its untrusted source.
 - `src/bindings/ci-return.ts` matches the denied merge to the completed writer before reading the log and again under lock. Only the scanned extract goes in the project file store. The desk registers it with its labels when the return commits.
 - In every project, only a service recorded via `publication-rule` can use the fixed rule. Before each send the worker checks the approved scope, stored mark and evidence again. Only a push followed by opening or updating a pull request qualifies. Neither switch grants a client authority under that name.

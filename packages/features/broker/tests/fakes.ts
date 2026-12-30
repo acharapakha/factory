@@ -407,7 +407,7 @@ export function fixture(existing = false, branch = defaultBranch) {
         baseBranch: "main",
       });
       if (!read.ok) return read;
-      const { pr_state, base_ref, checkedAtMs } = read.value;
+      const { pr_state, base_ref, repo_visibility: seen, checkedAtMs } = read.value;
       if (pr_state.status !== "known" || base_ref.status !== "known")
         return { ok: false, error: { kind: "unavailable", retryable: true, statusCode: null, reason: "offline" } };
       const { pr } = pr_state;
@@ -425,6 +425,7 @@ export function fixture(existing = false, branch = defaultBranch) {
           baseTip: base_ref.state === "present" ? base_ref.sha : null,
           pullRequestId: "pull",
           enabled: false,
+          ...(seen.status === "known" && seen.visibility === "public" && { publicVisibility: true as const }),
         },
       };
     },

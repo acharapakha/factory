@@ -288,7 +288,7 @@ async function reserve(
     }
     if (!waiting || recovering) {
       if (observed) {
-        const { pr, baseTip, enabled, current } = observed;
+        const { pr, baseTip, enabled, current, publicVisibility } = observed;
         // Preserve the route of an outstanding write for its proof.
         if (!recovering || op.viaQueue === undefined) op.viaQueue = enabled;
         if (!needsChecks && !pr.conflict) {
@@ -309,6 +309,7 @@ async function reserve(
             baseTip === null
               ? { status: "known", state: "absent" }
               : { status: "known", state: "present", sha: baseTip },
+          ...(publicVisibility && { publicVisibility }),
           ...(includesBase !== null && {
             headIncludesBase: {
               status: "known",

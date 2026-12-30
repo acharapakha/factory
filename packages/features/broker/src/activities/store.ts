@@ -193,7 +193,6 @@ export function readFailedMerge(body: unknown, request: FailedMergeRequest) {
     return null;
   const fact = snapshot?.live?.checks_on_head;
   const pull = snapshot?.live?.pr_state;
-  const visibility = snapshot?.live?.repo_visibility;
   // The queue's result is final. It belongs to the commit that the queue made of the approved one.
   const tested = attempt.refusal?.tested;
   const failed = tested
@@ -235,6 +234,6 @@ export function readFailedMerge(body: unknown, request: FailedMergeRequest) {
     representationDigest,
     checks: tested ?? fact.checks,
     observedAt: snapshot.facts.observedAt,
-    publicVisibility: visibility?.status === "known" && visibility.visibility === "public",
+    publicVisibility: snapshot.live?.publicVisibility === true,
   };
 }

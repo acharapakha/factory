@@ -1616,6 +1616,35 @@ describe("broker", () => {
     });
   }
 
+  // Why: everybody can read the log of a public repository, so it is no private text. Only the host's answer at the
+  // failure counts.
+  for (const queued of [true, false]) {
+    it(`a check that failed in a ${queued ? "merge queue" : "direct merge"} says if the repository was public then`, async () => {
+      const visibility = (kind: "public" | "private" | "internal") =>
+        ({ status: "known", visibility: kind, ownerType: "User", defaultBranch: "main" }) as const;
+      for (const [now, expected] of [
+        [visibility("public"), true],
+        [visibility("private"), false],
+        [visibility("internal"), false],
+        [unknown, false],
+      ] as const) {
+        const queue = queued ? await atQueue() : null;
+        const f = queue ?? (await atMerge());
+        f.remote.facts.repo_visibility = visibility(expected ? "private" : "public");
+        if (queue) {
+          await f.dispatch(f.request("merge"));
+          queue.remove("failed_checks", merged);
+          f.host.getChecks = async () => ({ ok: true, value: { ...redTarget.value, headSha: merged } });
+        } else f.remote.ci = "failed";
+        f.remote.facts.repo_visibility = now;
+        const request = f.request("merge");
+        expect((await f.dispatch(request)).receiptState).toBe("denied");
+        const key = proofRequest(request.operationId, request.dispatchAttemptId);
+        expect(readFailedMerge(f.store.op, key)?.publicVisibility).toBe(expected);
+      }
+    });
+  }
+
   // Why: a corrected change must not be sent back for the failure that it corrected.
   it("an earlier failure in the queue isn't the next change's when its place there is unclear", async () => {
     for (const added of [false, true]) {

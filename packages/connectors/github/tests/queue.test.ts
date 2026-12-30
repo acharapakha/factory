@@ -31,7 +31,7 @@ const timeline = (...nodes: unknown[]) => ({ nodes, pageInfo: { hasPreviousPage:
 const dequeued = () => Response.json({ data: { dequeuePullRequest: { mergeQueueEntry: { id: entry.id } } } });
 const success = { data: { enqueuePullRequest: { mergeQueueEntry: queued } } };
 
-function fixture(fields: Record<string, unknown> = {}, hostname = "github.com") {
+function fixture(fields: Record<string, unknown> = {}, hostname = "github.com", visibility?: string) {
   const repository = {
     full_name: "octo/widget",
     owner: { login: "octo", type: "User" },
@@ -63,8 +63,8 @@ function fixture(fields: Record<string, unknown> = {}, hostname = "github.com") 
   };
   const replies = {
     next: fields,
-    read: () => {
-      const result = Response.json({ data: { repository: { pullRequest: pr } } });
+    read: (asked: boolean) => {
+      const result = Response.json({ data: { repository: { pullRequest: pr, ...(asked && { visibility }) } } });
       Object.assign(pr, replies.next);
       return result;
     },
@@ -83,7 +83,7 @@ function fixture(fields: Record<string, unknown> = {}, hostname = "github.com") 
         const operation: { query: string; variables: unknown } = await r.json();
         if (!operation.query.includes("mutation")) {
           expect(operation.query).toMatch(/\bmergeable\b/);
-          return replies.read();
+          return replies.read(/\bvisibility\b/.test(operation.query));
         }
         writes.push(operation);
         return replies.write();
@@ -122,6 +122,15 @@ describe("queue", () => {
       },
     });
     if (calls.length !== 2) expect.unreachable();
+  });
+
+  // Why: a missing answer has to count as private.
+  it("only a repository that GitHub calls public is reported as public", async () => {
+    for (const visibility of ["PUBLIC", "PRIVATE", "INTERNAL", undefined]) {
+      const read = await fixture({}, undefined, visibility).host.readQueue(target);
+      if (!read.ok) expect.unreachable();
+      expect(read.value.publicVisibility).toBe(visibility === "PUBLIC" ? true : undefined);
+    }
   });
 
   it("only a confirmed conflict on an open pull request rules out merging", async () => {
