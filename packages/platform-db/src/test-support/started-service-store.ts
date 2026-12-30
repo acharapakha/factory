@@ -70,6 +70,10 @@ export function openMemoryProject(id: string = crypto.randomUUID()) {
     intakes: new Map<string, IntakeRow>(),
     items: new Map<string, Row>(),
     traversalRuns: [] as Row[],
+    spendStarts: [] as Row[],
+    spendRuns: [] as Row[],
+    reviews: [] as Row[],
+    spendAttempts: [] as Row[],
     runs: new Map<string, RunRow>(),
     receipts: new Map<string, CommandReceipt>(),
     outbox: [] as OutboxRow[],
@@ -207,6 +211,16 @@ function transaction(project: Project): ProjectTx {
             Array.isArray(second) &&
             first.some((id, i) => id === item_id && second[i] === traversal_id),
         );
+      case spendSql.spendStarts:
+        return project.spendStarts;
+      case spendSql.spendAttempts:
+        return project.spendAttempts;
+      case spendSql.runSpendAttempts:
+        return project.spendAttempts.filter(({ item_id }) => Array.isArray(first) && first.includes(item_id));
+      case spendSql.spendRuns:
+        return project.spendRuns.filter(({ item_id }) => Array.isArray(first) && first.includes(item_id));
+      case assembliesSql.itemReviews:
+        return project.reviews.filter(({ item_id }) => item_id === first);
       case channelSql.sequence:
         return [{ last: "0" }];
       case remarksSql.writer:
@@ -217,8 +231,6 @@ function transaction(project: Project): ProjectTx {
       case assembliesSql.workRuns:
       case coreSql.head:
       case effectsSql.bodiesOfItems:
-      case spendSql.spendStarts:
-      case spendSql.spendAttempts:
       case approvalSql.list:
       case capacitySql.waitingForSlot:
       case deliverySql.recordChannel:

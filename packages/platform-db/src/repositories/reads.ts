@@ -40,7 +40,7 @@ import { continuation, openQuestions, remarks } from "../statements/remarks.ts";
 import { itemAttemptUsage, itemTurns, itemUsage, reviewLabels, runReport, runResult } from "../statements/runs.ts";
 import { lastSnapshot, snapshotByRef } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
-import { itemSpendAttempts, spendAttempts, spendStarts } from "../statements/spend.ts";
+import { itemSpendAttempts, runSpendAttempts, spendAttempts, spendRuns, spendStarts } from "../statements/spend.ts";
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
 import { delegation } from "./delegations.ts";
@@ -314,6 +314,20 @@ export function reads(tx: Tx, projectId: string) {
     },
     async projectSpendRows() {
       return { projectId, starts: await tx.query(spendStarts), attempts: await tx.query(spendAttempts) };
+    },
+    async itemRunSpendRows(itemId: string) {
+      const all = await tx.query(spendStarts);
+      const target = all.find((start) => start.itemId === itemId);
+      if (!target) return null;
+      const { ticket } = target;
+      const starts = ticket
+        ? all.filter(
+            (start) =>
+              start.ticket?.connectorId === ticket.connectorId && start.ticket.sourceObjectId === ticket.sourceObjectId,
+          )
+        : [target];
+      const ids = starts.map((start) => start.itemId);
+      return { starts, runs: await tx.query(spendRuns, ids), attempts: await tx.query(runSpendAttempts, ids) };
     },
     itemSpendAttempts: (itemId: string) => tx.query(itemSpendAttempts, known(itemId)),
     itemAttemptUsage: (itemId: string) => tx.query(itemAttemptUsage, known(itemId)),

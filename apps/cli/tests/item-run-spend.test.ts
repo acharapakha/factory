@@ -1,0 +1,111 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { api, cli, closeCliFixtures } from "./cli-fixture.ts";
+
+const writer = {
+  runId: "writer",
+  tryNumber: 1,
+  startedAt: "2026-01-01T10:00:00.000Z",
+  endedAt: "2026-01-01T10:01:00.000Z",
+  part: "wrote",
+  purpose: "first version",
+  program: "example",
+  model: "small",
+  state: "completed",
+  reason: null,
+  result: "change ready",
+  newInputTokens: "500",
+  cachedInputTokens: "300",
+  outputTokens: "200",
+  pricedUsd: "0.01",
+  atMost: false,
+  countsComplete: true,
+  unpriced: false,
+};
+
+const report = {
+  projectId: "proj-1",
+  itemId: "item-1",
+  priceListDate: "2026-01-01",
+  starts: 2,
+  total: {
+    tokens: "1000",
+    pricedUsd: "0.01",
+    atMost: false,
+    reports: 1,
+    unpricedAttempts: 0,
+    receiptDatedReports: 0,
+    pendingAttempts: 0,
+    missingAttempts: 1,
+    legacyTurnsWithoutReports: 0,
+  },
+  runs: [
+    writer,
+    {
+      ...writer,
+      runId: "review",
+      startedAt: "2026-01-01T10:02:00.000Z",
+      endedAt: "2026-01-01T10:02:15.000Z",
+      part: "reviewed",
+      purpose: "first review",
+      result: "objected",
+      newInputTokens: null,
+      cachedInputTokens: null,
+      outputTokens: null,
+      pricedUsd: null,
+      countsComplete: false,
+    },
+    {
+      ...writer,
+      runId: "restart",
+      tryNumber: 2,
+      startedAt: "2026-01-01T10:05:00.000Z",
+      endedAt: "2026-01-01T10:05:03.000Z",
+      purpose: "after a restart",
+      state: "failed",
+      reason: "provision_failed",
+      result: "never started",
+      newInputTokens: "0",
+      cachedInputTokens: "0",
+      outputTokens: "0",
+      pricedUsd: "0.00",
+    },
+  ],
+};
+
+describe("spend an item", () => {
+  afterEach(closeCliFixtures);
+
+  it("shows a run table and uses the server subtotal without a new capability or option", async () => {
+    const versions = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
+    const { projectId, itemId } = report;
+    const project = `/v1/projects/${projectId}`;
+    const pages: Record<string, unknown> = {
+      "/versions": versions,
+      "/v1/capabilities": { versions, authorizedChoices: [projectId], operations: [] },
+      [`${project}/capabilities`]: { projectId, name: "one", versions, operations: ["GetProjectSpend"], channels: [] },
+      [`${project}/work/${itemId}/run-spend`]: report,
+    };
+    const baseUrl = api((request, response) => {
+      const body = pages[request.url];
+      if (!body) expect.unreachable(request.url);
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
+    });
+    const env = { FACTORY_API_URL: baseUrl, FACTORY_TOKEN: "synthetic-owner" };
+    const { status, stderr, stdout } = await cli(env, ["spend", itemId]);
+    expect(status, stderr).toBe(0);
+    expect(stdout).toContain("2 starts at list prices on 2026-01-01");
+    expect(stdout).toMatch(
+      /Try .*Start \(UTC\).*Duration .*Role .*Purpose .*Program .*Model .*Result .*New .*Cached .*Out .*USD/,
+    );
+    expect(stdout).toMatch(
+      /^1 .*10:00:00 .*1m 0s .*wrote .*first version .*"small" .*change ready .*500 .*300 .*200 .*\$0\.01$/m,
+    );
+    expect(stdout).toMatch(/^1 .*reviewed .*first review .*objected .*counts missing$/m);
+    expect(stdout).toMatch(/^2 .*3s .*after a restart .*never started .*0 .*0 .*0 .*\$0\.00$/m);
+    expect(stdout).toContain("Total: priced subtotal $0.01, 1,000 tokens, 1 missing report");
+    expect(stdout).not.toContain("unpriced");
+    const json = await cli(env, ["spend", itemId, "--json"]);
+    expect(JSON.parse(json.stdout)).toEqual(report);
+    expect((await cli(env, ["spend", itemId, "--month", "2026-01"])).status).toBe(2);
+  });
+});

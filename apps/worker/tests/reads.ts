@@ -68,6 +68,7 @@ export function database(rows: Partial<Reads>): Reads {
     itemTiming: unexpected,
     deliveredAt: unexpected,
     projectSpendRows: unexpected,
+    itemRunSpendRows: unexpected,
     itemSpendAttempts: unexpected,
     itemAttemptUsage: unexpected,
     shipRecord: unexpected,

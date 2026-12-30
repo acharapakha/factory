@@ -125,6 +125,10 @@ The machine definitions live in `machines/` and their generated tables live in `
   Work reads carry those facts with the traversal.
 - `readTogether` offers `itemAttemptUsage(itemId)` for the reservations that could execute, including replaced attempts and excluding completed journal adoptions. Each row gives the attempt's traversal, its stage if still on the route, its own session's provider and model, and either the recorded counts or null. A report without a known split omits `counts.cacheWriteTokens`. A null `receivedAt` with counts means the report predates receipt times.
 - `readTogether` offers `projectSpendRows()` for the owner report. It returns ticket identifiers for numbered starts, unlinked items, spend settings at the last decision (or the latest resolved settings before a decision), and usage by attempt with UTC decision and receipt times. A live reservation without counts is pending. A refusal or a proven non-launch leaves no gap. No ticket or launch text is returned.
+- `readTogether` offers `itemRunSpendRows(itemId)` with starts, spend attempts and run metadata across all tries of the same connector and source object.
+  An unlinked item stands alone.
+  Assembly or runtime resolution links a run to the item.
+  The metadata uses the latest visible launch and stored run transition receipts when available.
 - `readTogether` offers `itemTiming(itemId)` with the item's work intervals and the turn samples of its runs, each in order of start, as stored milliseconds and identities. The item's own start and end aren't part of it. For an item that was closed after its delivery, `deliveredAt(itemId)` says when it was delivered.
 - `recordTurnUsage(context, usage)` records the first counts and their receipt time together for each attempt that held a turn, even after replacement. Cache writes are part of new input. A duplicate leaves older reports without detail unchanged.
 - `recordCitation(context, identity, citation, provenance)` checks the authenticated actor and the verified channel retained at scope resolution. It appends the citation and its evidence node together. `listCitations(context, itemId)` reads through a scoped view.

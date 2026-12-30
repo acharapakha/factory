@@ -17,6 +17,7 @@ const READS = [
   "GetHumanStep",
   "GetHumanStepDetails",
   "GetInbox",
+  "GetItemRunSpend",
   "GetProjectCapabilities",
   "GetProjectSpend",
   "GetResearchResult",
@@ -170,6 +171,10 @@ describe("chat login", () => {
       if (!(await listed("owner")).includes(operation)) expect.unreachable();
       if ((await listed("chat")).includes(operation)) expect.unreachable();
     }
-    expect((await listed("chat")).filter((name) => name !== "GetVersions").sort()).toStrictEqual([...ALLOWED].sort());
+    // The new item read is callable directly. Published capabilities keep their existing vocabulary.
+    expect(await listed("owner")).not.toContain("GetItemRunSpend");
+    expect((await listed("chat")).filter((name) => name !== "GetVersions").sort()).toStrictEqual(
+      ALLOWED.filter((name) => name !== "GetItemRunSpend").sort(),
+    );
   });
 });

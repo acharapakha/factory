@@ -3223,6 +3223,12 @@
       "major": 1,
       "digest": "sha256:7b479e92d5edc6358954d485f63a502356235101480565574d4af2e8fb10e9a6"
     },
+    "urn:factory:usage:ItemRunSpend:1": {
+      "family": "usage",
+      "name": "ItemRunSpend",
+      "major": 1,
+      "digest": "sha256:4fbd6b97a6d1a8c6086c2b0f28aff82759393ecf7bcb28a7ae0611e91a77724c"
+    },
     "urn:factory:usage:MeasurementQuality:1": {
       "family": "usage",
       "name": "MeasurementQuality",
@@ -7546,6 +7552,26 @@
       "status": 200,
       "outputSchemaId": "urn:factory:settings:InstanceSettingsChallenge:1",
       "outputDigest": "sha256:452051050b0c5635a94512c0d35ed8e47a88dbb87b800b8083c506658e5fdf46"
+    },
+    {
+      "operationId": "GetItemRunSpend",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work/{id}/run-spend",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:usage:ItemRunSpend:1",
+      "outputDigest": "sha256:4fbd6b97a6d1a8c6086c2b0f28aff82759393ecf7bcb28a7ae0611e91a77724c"
     },
     {
       "operationId": "GetLeaseQueuePosition",

@@ -40,7 +40,7 @@ export {
   retroSuggestions,
   shippedSummary,
 } from "./retro.ts";
-export { projectSpend } from "./spend.ts";
+export { itemRunSpend, projectSpend } from "./spend.ts";
 export { divideTiming, type TimedItem, workTiming } from "./timing.ts";
 
 export interface HostStoreOptions {

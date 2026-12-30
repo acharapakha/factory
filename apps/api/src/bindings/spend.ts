@@ -1,7 +1,7 @@
 import { PROVIDERS } from "@acharapakha/factory-connectors/providers";
 import { type SpendRollup, validateItemId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { projectSpend } from "@acharapakha/factory-features/session/api";
+import { itemRunSpend, projectSpend } from "@acharapakha/factory-features/session/api";
 import { type ProjectContext, readsAsOwner, readTogether } from "@acharapakha/factory-platform-db";
 import { open, openForOwnerOrChat, type Repositories } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
@@ -67,6 +67,13 @@ export function spendBindings(db: Repositories): readonly Binding[] {
       async (caller, _input, { projectId }) => {
         const context = await openForOwnerOrChat(db, caller, projectId);
         return context && projectSpend(context, { models, checkedOn });
+      },
+    ],
+    [
+      "GetItemRunSpend",
+      async (caller, _input, { projectId, id }) => {
+        const context = await openForOwnerOrChat(db, caller, projectId);
+        if (context && validateItemId(id)) return itemRunSpend(context, id, { models, checkedOn });
       },
     ],
     [
