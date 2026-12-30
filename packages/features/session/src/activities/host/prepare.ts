@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { AssemblyReceipt, Fence, ProvisionDisposition } from "@acharapakha/factory-contracts";
 import { verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
-import type { ContainerRuntimeResult } from "@acharapakha/factory-ports/container-runtime";
+import type { ContainerRuntimeResult, ImageInfo } from "@acharapakha/factory-ports/container-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
 import { attemptPath, Resources } from "./cleanup.ts";
 import { interrupted, type Replacement, RuntimeLoss } from "./execute.ts";
@@ -27,6 +27,7 @@ import {
   workLocation,
   workMember,
 } from "./unfinished.ts";
+import type { Sandbox } from "./workspace-tools/container.ts";
 import { serveWorkspaceTools } from "./workspace-tools/index.ts";
 
 export type Checks = ReturnType<typeof checks>;
@@ -63,28 +64,48 @@ export async function prepare(
   const content = verifyLaunchContent(receipt, binding.content);
   requireHost(content, "launch_content_mismatch");
   const { model, effort, sandboxImageDigest, skills, workspace, review, research } = content;
+  const { machine } = host;
+  if (machine) {
+    requireHost(!review, "machine_review_unsupported");
+    requireHost(!research, "machine_research_unsupported");
+    requireHost(workspace, "machine_workspace_required");
+    requireHost(!skills.length, "machine_skills_unsupported");
+    requireHost(!binding.environment, "machine_environment_unsupported");
+    requireHost(content.writer, "machine_writer_required");
+  }
   requireHost(!workspace?.continueFrom || (content.writer && !review), "launch_content_mismatch");
   requireHost(!content.delegation || (content.writer && workspace && !review && !research), "launch_content_mismatch");
   requireHost(workspace || !review, "launch_content_mismatch");
   requireHost(model === check.profile.model && effort === check.profile.effort, "profile_mismatch");
   const { passed } = check;
   const { pins, evidence } = await check.launch(binding);
-  let checked = take(await host.containers.inspectImage(host.image), "image_missing");
-  requireHost(
-    checked.id === sandboxImageDigest ||
-      (checked.repoDigests.includes(host.image) && host.image.endsWith(`@${sandboxImageDigest}`)),
-    "image_mismatch",
-  );
-  if (binding.environment) {
-    host = { ...host, image: binding.environment.image, containers: binding.environment.containers };
+  let checked: ImageInfo | undefined;
+  if (!machine) {
     checked = take(await host.containers.inspectImage(host.image), "image_missing");
-    requireHost(checked.repoDigests.includes(host.image), "image_mismatch");
+    requireHost(
+      checked.id === sandboxImageDigest ||
+        (checked.repoDigests.includes(host.image) && host.image.endsWith(`@${sandboxImageDigest}`)),
+      "image_mismatch",
+    );
+    if (binding.environment) {
+      host = { ...host, image: binding.environment.image, containers: binding.environment.containers };
+      checked = take(await host.containers.inspectImage(host.image), "image_missing");
+      requireHost(checked.repoDigests.includes(host.image), "image_mismatch");
+    }
   }
   const { containers, image, root } = host;
   requireHost((await read(attemptPath(root, receipt))) === undefined, "turn_lost");
   const source = await localSource(host, content);
   const proxyToken = source.hosts.length ? randomBytes(32).toString("hex") : undefined;
   requireHost(!proxyToken || host.proxy, "proxy_missing");
+  let proxyPort: number | undefined;
+  if (machine && proxyToken) {
+    proxyPort = host.proxy && "port" in host.proxy ? host.proxy.port : undefined;
+    requireHost(
+      proxyPort !== undefined && Number.isInteger(proxyPort) && proxyPort > 0 && proxyPort <= 65535,
+      "machine_proxy_port_required",
+    );
+  }
   const resources = new Resources(host, {
     receipt,
     image,
@@ -92,6 +113,7 @@ export async function prepare(
     ...(proxyToken && { proxyHash: hash(proxyToken).slice(7) }),
   });
   const { scope, operationId } = resources;
+  let endMachine: (() => Promise<void>) | undefined;
   try {
     if (proxyToken) resources.protect(proxyToken);
     await resources.save();
@@ -102,12 +124,13 @@ export async function prepare(
     const bindingStatus = () => host.binding({ projectId, fence: { ...fence }, assemblyDigest, tokenHash });
     requireHost((await bindingStatus()) !== "attempt_superseded", "attempt_superseded");
     await privateParent(resources.scratch);
-    const network = made(
-      host,
-      await containers.createNetwork({ operationId, scope: { kind: "sandbox-network", projectId, runId } }),
-      "network_failed",
-    );
-    resources.network = network;
+    if (!machine) {
+      resources.network = made(
+        host,
+        await containers.createNetwork({ operationId, scope: { kind: "sandbox-network", projectId, runId } }),
+        "network_failed",
+      );
+    }
     await resources.folders("started");
     const prepared = await host.workspace.prepare({
       scope,
@@ -171,21 +194,36 @@ export async function prepare(
       if (!restart) replacementReason = "workspace_missing";
     }
     const skillPrompt = await stageSkills(host, folders.skills, content);
+    const { network } = resources;
     const env = proxyToken ? await attach(host, network, source.hosts, proxyToken) : {};
-    const container = made(
-      host,
-      await containers.createSandbox({
-        ...resources.base,
-        networkId: network.id,
+    let box: Sandbox;
+    if (machine) {
+      requireHost(folders.workspace, "mount_mismatch");
+      const { runtime, containerId } = await machine.open({
+        workspace: folders.workspace,
+        scratch: resources.scratch,
         env,
-        ...(skills.length > 0 && { skills }),
-      }),
-      "sandbox_failed",
-    );
-    resources.containerId = container.id;
-    requireHost(container.imageId === checked.id, "image_mismatch");
-    made(host, await containers.start(container.id, scope), "start_failed");
-    const box = { runtime: containers, containerId: container.id, scope };
+        ...(proxyPort !== undefined && { proxyPort }),
+      });
+      endMachine = async () => requireHost(await runtime.endAll(), "machine_stop_failed");
+      box = { runtime, containerId, scope, workspaceRoot: folders.workspace };
+    } else {
+      requireHost(network, "network_unavailable");
+      const container = made(
+        host,
+        await containers.createSandbox({
+          ...resources.base,
+          networkId: network.id,
+          env,
+          ...(skills.length > 0 && { skills }),
+        }),
+        "sandbox_failed",
+      );
+      resources.containerId = container.id;
+      requireHost(checked && container.imageId === checked.id, "image_mismatch");
+      made(host, await containers.start(container.id, scope), "start_failed");
+      box = { runtime: containers, containerId: container.id, scope };
+    }
     if (resources.plan.workspace === "isolated_clone") await author(box);
     const earlier = writer && revision && workspace?.earlier;
     /** Aborted once an output held a protected value. The agent has it, so the turn ends as failed for good. */
@@ -274,6 +312,9 @@ export async function prepare(
     const tools = take(
       await serveWorkspaceTools({
         ...box,
+        ...(box.workspaceRoot && {
+          fileRoots: { workspace: box.workspaceRoot, skills: folders.skills, osSandboxed: true },
+        }),
         token,
         watch: commands.watch,
         hosts: source.hosts,
@@ -366,6 +407,7 @@ export async function prepare(
       },
     };
   } catch (error) {
+    if (endMachine) await resources.step("machine_stop_failed", endMachine);
     await cleanup(resources);
     throw error;
   }
