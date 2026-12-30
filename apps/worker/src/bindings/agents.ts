@@ -1,11 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { validateRunId } from "@acharapakha/factory-contracts";
-import {
-  agentFiles,
-  canAbandonTurn,
-  compareAgents,
-  hostClean,
-} from "@acharapakha/factory-features/session/activities/host";
+import { agentFiles, compareAgents, hostClean } from "@acharapakha/factory-features/session/activities/host";
 import type { outboxSink } from "@acharapakha/factory-platform/temporal";
 import { type ProjectContext, readAgentRecords, releaseLostAgent } from "@acharapakha/factory-platform-db";
 
@@ -23,7 +18,6 @@ export async function reconcileAgents(
     try {
       const inventory = await files.inventory.read();
       const host = inventory && Date.now() - inventory.observedAt < 15_000 ? inventory : undefined;
-      const limit = { signal, deadline: Date.now() + 10_000 };
       const present = host?.agents.map(({ runId }) => runId) ?? [];
       async function presence({
         runId,
@@ -33,13 +27,14 @@ export async function reconcileAgents(
         itemId: string;
       }): Promise<"closed" | "open" | "missing" | undefined> {
         try {
-          const outcome = await inspect({ kind: "run", runId }, limit);
+          const limit = () => ({ signal, deadline: Date.now() + 10_000 });
+          const outcome = await inspect({ kind: "run", runId }, limit());
           if (outcome.state === "closed" || outcome.state === "open") return outcome.state;
           // Establish that we are talking to the ticket's server before treating an absent execution as loss.
           if (
             outcome.state === "missing" &&
             itemId !== runId &&
-            (await inspect({ kind: "work_item", itemId }, limit)).state === "open"
+            (await inspect({ kind: "work_item", itemId }, limit())).state === "open"
           )
             return "missing";
         } catch {
@@ -62,11 +57,15 @@ export async function reconcileAgents(
           if (action.kind !== "release") continue;
           const { runId, itemId } = action.run;
           if (!validateRunId(runId) || host.containers.some((box) => box.runId === runId)) continue;
-          if (!(await hostClean(root, [runId]))) continue;
-          const confirmed = await presence(action.run);
-          if (confirmed !== "closed" && confirmed !== "missing") continue;
-          if (await releaseLostAgent(context, { ...action.run, runId }, canAbandonTurn.bind(null, root)))
-            report(`Ticket ${itemId} run ${runId} lost its workflow. Released the run, its turn and its place.`);
+          try {
+            if (!(await hostClean(root, [runId]))) continue;
+            const confirmed = await presence(action.run);
+            if (confirmed !== "closed" && confirmed !== "missing") continue;
+            if (await releaseLostAgent(context, { ...action.run, runId }))
+              report(`Ticket ${itemId} run ${runId} lost its workflow. Released the run, its turn and its place.`);
+          } catch {
+            report(`Ticket ${itemId} run ${runId} could not be released. Will retry.`);
+          }
         }
       }
     } catch {

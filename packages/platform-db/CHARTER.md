@@ -326,13 +326,13 @@ A final refusal is a `StorageRefusal`. Its `code` is `invalid_request`, `attempt
 - `readRunAdmission(ctx, request)` locks the fence for share, rejects an invalid token before waiting on policy, then reads the live token and project denials in one statement before returning the assembly and denials.
 - `recordTurnAdmission(ctx, request, decide)` takes a transaction advisory lock on the project and item before checking the live fence and unsealed reservation. It gives control the pinned model, the cap from the requested settings snapshot and earlier usage of this item. It records the decision once per invocation. A retry under that reservation must name the same snapshot.
 - `readAgentRecords(ctx, present)` lists open runs and ended runs that still hold a reservation or slot or appear in the runner inventory.
-  `releaseLostAgent` asks the caller about unfinished journals before taking locks.
-  It rechecks the inspected run and turn under the run fence before releasing the run's token, turn and capacity.
+  After the worker confirms workflow closure and host cleanup, `releaseLostAgent` checks the generation and revision under the run fence.
+  It records the end and releases the token, capacity and any reserved turns, including sealed ones.
 - `readPresentation(ctx, { logicalTurn, fence })` gives what the live attempt was given to run in its turn: batch, objective, content digest and the staged requests that earlier turns left.
 - `readRunSettings(ctx, fence)` gives a live attempt's item and the resolved settings its session was built with.
 - `recordTranscript(ctx, receipt, id, artifactId, retainedUntil)` records the scanned artifact. `readChangeSummary(ctx, itemId, headRevision)` uses the scoped view.
 - `reserveTurn(ctx, request, runs, journal?)` allocates the next number or adopts the exact prior reservation.
-  Fresh allocation conflicts until the previous holder gives back its reservation or the comparison confirms its loss.
+  Fresh allocation abandons any reservation of the assignment whose holder is in a final run state, and conflicts while a live holder still has one.
   Supply the verified completion journal to adopt without provisioning.
   A later attempt can adopt the same sealed result again.
   `abandonTurn(ctx, request, runs)` keeps the number and only changes the turn, also after several bumps.

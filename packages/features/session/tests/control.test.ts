@@ -1056,17 +1056,23 @@ describe("a reservation held by an earlier run", () => {
       seen = next.seen;
       for (const action of next.corrections) {
         if (action.kind !== "release" || !validateRunId(action.run.runId)) expect.unreachable();
-        expect(await db.releaseLostAgent(p.context, { ...action.run, runId: action.run.runId }, async () => true)).toBe(
-          true,
-        );
+        expect(await db.releaseLostAgent(p.context, { ...action.run, runId: action.run.runId })).toBe(true);
       }
     }
     const earlier = steps(p);
+    const priorFence = await earlier.fence();
+    await earlier.assemble(priorFence);
+    const { logicalTurn: turn, journalDigest } = await earlier.sealed(priorFence);
     const fence = await earlier.fence();
-    await earlier.assemble(fence);
     const { projectId, assignmentId } = p.f.start;
     const reserve = p.control["session.reserveTurn.v1"];
-    const held = await reserve({ projectId, assignmentId, fence, requestId: "earlier" });
+    const held = await reserve({
+      projectId,
+      assignmentId,
+      fence,
+      requestId: "earlier",
+      adoption: { variant: "adopt_completed_journal", turn, priorFence, journalDigest },
+    });
     const { runId } = fixture().start;
     const next = steps(p, { assignmentId, runId });
     const nextFence = await next.fence();
@@ -1081,15 +1087,12 @@ describe("a reservation held by an earlier run", () => {
     };
   }
 
-  it("records the end of a stranded run and gives its assignment the next turn", async () => {
+  it("releases a stranded run with a sealed turn and gives its assignment the next turn", async () => {
     const { p, fence, held, inspected, compare, reserveNext } = await competingRuns(true);
     expect((await db.readRunState(p.context, fence.runId))?.ended).toBe(false);
     await compare();
     await expect(reserveNext()).rejects.toThrow(/turn_already_reserved/);
     await compare();
-    const next = await reserveNext();
-    expect(next.logicalTurnSeq - held.logicalTurnSeq).toBe(1);
-    expect(await reserveNext()).toStrictEqual(next);
     expect(inspected).toStrictEqual([fence.runId, fence.runId]);
     expect(await db.readRunState(p.context, fence.runId)).toMatchObject({
       ended: true,
@@ -1097,6 +1100,9 @@ describe("a reservation held by an earlier run", () => {
       state: { tag: "failed", reason: "recovery_exhausted" },
       turn: null,
     });
+    const next = await reserveNext();
+    expect(next.logicalTurnSeq - held.logicalTurnSeq).toBe(1);
+    expect(await reserveNext()).toStrictEqual(next);
   });
 
   it("keeps the turn when its holder is still at work", async () => {

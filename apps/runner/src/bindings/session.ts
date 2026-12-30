@@ -443,16 +443,13 @@ export async function openSessionHost(
   }, 3_600_000).unref();
   if (lifetime) {
     const stop = new AbortController();
-    const inventory = (async () => {
+    void (async () => {
       while (!stop.signal.aborted) {
-        await host.observeAgents(report).catch(() => {});
+        await host.observeAgents(report, stop.signal).catch(() => {});
         await pause(5_000, undefined, { signal: stop.signal }).catch(() => {});
       }
     })();
-    lifetime.defer(async () => {
-      stop.abort();
-      await inventory;
-    });
+    lifetime.defer(() => stop.abort());
   }
   const observer = opening.move();
   lifetime?.use(observer);

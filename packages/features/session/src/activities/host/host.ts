@@ -535,7 +535,7 @@ export async function createSessionHost(options: SessionHostOptions) {
   ] as const;
   const epoch = randomUUID();
   const files = agentFiles(root);
-  async function observeAgents(report: (line: string) => void) {
+  async function observeAgents(report: (line: string) => void, signal: AbortSignal) {
     const observedAt = Date.now();
     const found = await host.containers.listManaged({ projectId: host.projectId, kind: "sandbox" });
     if (!found.ok) throw new Error("Sandbox inventory unavailable");
@@ -567,6 +567,7 @@ export async function createSessionHost(options: SessionHostOptions) {
     const orders = await files.orders.read();
     if (orders?.epoch !== epoch || Date.now() - orders.observedAt > 35_000) return;
     for (const action of orders.corrections) {
+      if (signal.aborted) return;
       if (action.kind === "remove") {
         const { id, runId, assignmentId } = action.container;
         if (reproducing || runs.has(runId) || !containers.some((box) => box.id === id)) continue;

@@ -31,7 +31,6 @@ describe("factory agent comparison", () => {
     ]);
     let previous: ReadonlySet<string> = new Set();
     let epoch = "runner";
-    let paused = false;
     function replaced(old: RecordedAgent) {
       records.set(old.runId, { ...old, ended: true, working: false, held: false, workflow: "closed" });
       active.delete(old.runId);
@@ -39,7 +38,6 @@ describe("factory agent comparison", () => {
       records.set("new", { ...run, runId: "new", workflow: "open" });
       active.set("new", { ...agent, runId: "new", process: { pid: 8, startedAt: 2, alive: true }, containerId: "new" });
       engine.set("new", { owned: true, box: { ...box, id: "new", runId: "new" } });
-      paused = false;
     }
     function look(available = true) {
       const inventory: AgentInventory = {
@@ -76,12 +74,6 @@ describe("factory agent comparison", () => {
         previous = new Set();
         records.set(run.runId, { ...run, workflow: "closed" });
       },
-      pause() {
-        paused = true;
-      },
-      get paused() {
-        return paused;
-      },
     };
   }
 
@@ -103,7 +95,7 @@ describe("factory agent comparison", () => {
       },
     ],
   ] as const satisfies readonly [string, (f: ReturnType<typeof factory>) => void][]) {
-    it(`restores exactly one working agent after ${cause}`, () => {
+    it(`identifies the lost agent after ${cause}`, () => {
       const f = factory();
       f.look();
       disrupt(f);
@@ -156,18 +148,5 @@ describe("factory agent comparison", () => {
     f.look();
     f.look();
     expect([...f.engine.keys()]).toEqual(["foreign"]);
-  });
-
-  it("frees the failed runs that paused three tickets at start", () => {
-    for (const f of [factory(), factory(), factory()]) {
-      f.restartWorker();
-      f.pause();
-      f.look();
-      f.look();
-      f.look();
-      expect(f.paused).toBe(false);
-      expect(f.records.get("old")?.held).toBe(false);
-      expect([...f.active.keys()]).toEqual(["new"]);
-    }
   });
 });

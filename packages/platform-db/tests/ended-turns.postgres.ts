@@ -11,12 +11,6 @@ import {
 } from "../src/index.ts";
 import { closeLiveProjects, openProject, startRun } from "./live-run.ts";
 
-async function release(context: Parameters<typeof readAgentRecords>[0], runId: string, clean: boolean) {
-  const candidate = (await readAgentRecords(context, [])).find((run) => run.runId === runId);
-  if (!candidate) expect.unreachable("The lost run still holds its turn");
-  return releaseLostAgent(context, candidate, async () => clean);
-}
-
 describe("ended turns", () => {
   afterEach(closeLiveProjects);
 
@@ -30,8 +24,6 @@ describe("ended turns", () => {
       first.runId,
       JSON.stringify({ runId: first.runId, tag: "failed", reason: "recovery_exhausted" }),
     ]);
-    await expect(startRun(project, "still-held", sameTicket)).rejects.toThrow(/turn_already_reserved/);
-    expect(await release(context, first.runId, true)).toBe(true);
     const next = await startRun(project, "next", sameTicket);
     expect(next.logicalTurn.logicalTurnSeq - first.logicalTurn.logicalTurnSeq).toBe(1);
     expect((await readRunState(context, first.runId))?.turn).toBeNull();
@@ -59,12 +51,13 @@ describe("ended turns", () => {
     const before = await state();
     const sameTicket = { item: "stranded", assignment: "stranded" };
     await expect(startRun(project, "competing", sameTicket)).rejects.toThrow(/turn_already_reserved/);
-    expect(await release(context, first.runId, false)).toBe(false);
+    const candidate = (await readAgentRecords(context, [])).find((run) => run.runId === first.runId);
+    if (!candidate) expect.unreachable();
+    expect(await releaseLostAgent(context, { ...candidate, revision: candidate.revision + 1 })).toBe(false);
+    expect(await releaseLostAgent(context, { ...candidate, generation: candidate.generation + 1 })).toBe(false);
     expect(await state()).toStrictEqual(before);
     expect(await checkRunTokenBinding(context, binding)).toBe("bound");
-    expect(await release(context, first.runId, true)).toBe(true);
-    const next = await startRun(project, "replacement", sameTicket);
-    expect(next.logicalTurn.logicalTurnSeq - first.logicalTurn.logicalTurnSeq).toBe(1);
+    expect(await releaseLostAgent(context, candidate)).toBe(true);
     expect(await state()).toMatchObject({
       active: false,
       ended: true,
@@ -72,6 +65,8 @@ describe("ended turns", () => {
       turn: null,
     });
     expect(await checkRunTokenBinding(context, binding)).toBe("attempt_superseded");
+    const next = await startRun(project, "replacement", sameTicket);
+    expect(next.logicalTurn.logicalTurnSeq - first.logicalTurn.logicalTurnSeq).toBe(1);
   });
 
   // A run can store its failure and die before giving back the turn. Its stage can already be gone.

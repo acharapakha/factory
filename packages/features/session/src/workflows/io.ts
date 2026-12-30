@@ -77,10 +77,10 @@ export function declaredCalls(count: () => void) {
   ) {
     const call = (input: Parameters<AllActivities[N]>[0]): Promise<unknown> => {
       count();
+      // An agent turn can only be recovered under a new fence.
+      if (name === "session.runTurn.v1" || !patched("retry-on-worker-shutdown")) return invoke(input);
       return invoke(input).catch((error: unknown) => {
-        // An agent turn can only be recovered under a new fence.
-        if (name !== "session.runTurn.v1" && workerShutdown(error) && patched("retry-on-worker-shutdown"))
-          return call(input);
+        if (workerShutdown(error)) return call(input);
         throw error;
       });
     };

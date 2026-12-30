@@ -12,7 +12,7 @@ import { aRelease } from "@acharapakha/factory-testkit";
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { MockActivityEnvironment } from "@temporalio/testing";
-import { canAbandonTurn, hostClean, Refusal } from "../src/activities/host/index.ts";
+import { agentFiles, canAbandonTurn, createSessionHost, hostClean, Refusal } from "../src/activities/host/index.ts";
 import {
   callTool,
   closeHostFixtures,
@@ -234,6 +234,37 @@ describe("host", () => {
       mock.restore();
       jest.useRealTimers();
     }
+  });
+
+  it("starts no further removals when the runner stops during an order", async () => {
+    const f = fixtureHost();
+    const host = await createSessionHost(f.options);
+    const stop = new AbortController();
+    const observe = () => host.observeAgents(() => stop.abort(), stop.signal);
+    const files = agentFiles(f.root);
+    const labels = { "factory.run_id": scope.runId, "factory.assignment_id": scope.assignmentId };
+    f.options.containers.listManaged = async () =>
+      ok({
+        networks: [],
+        containers: ["first", "second"].map((id) => ({
+          id,
+          name: id,
+          projectId: scope.projectId,
+          kind: "sandbox" as const,
+          operationId: id,
+          createdAtMs: 1,
+          labels,
+        })),
+      });
+    await observe();
+    const { epoch, observedAt, containers } = (await files.inventory.read()) ?? expect.unreachable();
+    await files.orders.write({
+      epoch,
+      observedAt,
+      corrections: containers.map((container) => ({ kind: "remove", container })),
+    });
+    await observe();
+    expect(f.steps.filter((step) => step.startsWith("remove-"))).toEqual(["remove-first"]);
   });
 
   it("a runtime without a probe starts work with its installed start options", async () => {

@@ -1094,8 +1094,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       if (interrupted() || left <= 0 || (await condition(interrupted, Math.min(delay, left)))) break;
       delay = Math.min(30_000, delay * 2);
     }
-    // Make the interrupt's final check here, while a sealed turn can still be committed before the fence.
-    if (interrupted()) return lastJournal(hostId, request);
+    // The factory may have been off when the retry window expired.
+    if (interrupted() || patched("read-journal-after-recovery-window")) return lastJournal(hostId, request);
   }
 
   async function recover() {
@@ -1405,7 +1405,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (hostId === null) return move({ type: "provision_failed" });
     if (!hostId) return blocked();
     let reserved: wire.LogicalTurn;
-    for (;;) {
+    for (let waits = 0; ; waits++) {
       try {
         reserved = await reserve(fence);
         break;
@@ -1415,7 +1415,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           !(cause instanceof ApplicationFailure) ||
           cause.type !== "IDEMPOTENCY_CONFLICT" ||
           cause.message !== "IDEMPOTENCY_CONFLICT: turn_already_reserved" ||
-          !patched("wait-for-stranded-turn")
+          !patched("wait-for-stranded-turn") ||
+          waits >= 60
         )
           throw error;
         if (await condition(interrupted, "5s")) return;
