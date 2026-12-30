@@ -1143,7 +1143,7 @@ export function startedServiceTests(cli: {
       ]);
     });
 
-    it("looks up this ticket's review, one of 47 files, failed check and latest output in two steps", async () => {
+    async function changeFixture() {
       const s = await ticketFixture();
       const item_id = "again",
         traversal_id = "visit",
@@ -1214,7 +1214,7 @@ export function startedServiceTests(cli: {
       });
       s.artifacts.set(digest, Buffer.from(extract));
       const end = { variant: "exited", exitCode: 1 };
-      s.summaries.push({
+      const summary = {
         item_id,
         head_revision,
         body: {
@@ -1233,7 +1233,13 @@ export function startedServiceTests(cli: {
             { command: "blocked", end, output: password },
           ],
         },
-      });
+      };
+      s.summaries.push(summary);
+      return { s, item_id, head_revision, summary, diffDigest, digest, extract };
+    }
+
+    it("looks up this ticket's review, one of 47 files, failed check and latest output in two steps", async () => {
+      const { s, item_id, head_revision, diffDigest, digest, extract } = await changeFixture();
       const calls: { text: string; continuation?: string }[] = [];
       const ids = new Map<string, string>();
       s.choices.push({
@@ -1309,6 +1315,58 @@ export function startedServiceTests(cli: {
       expect(calls[3]?.continuation).toBeUndefined();
       expect(calls[3]?.text).toContain("[withheld]");
       expect(calls[3]?.text).not.toMatch(/file 47.ts|Sandbox check|Diff of file|deadline exceeded/);
+    });
+
+    it("withholds a joined change, its reviews and live output when the first writer was sensitive", async () => {
+      const { s, item_id, head_revision: headRevision, summary } = await changeFixture();
+      const from = "c".repeat(40);
+      s.items.set(item_id, {
+        ...s.items.get(item_id),
+        route: [
+          { stageId: "implement", traversalId: "first", traversalSeq: 1 },
+          { stageId: "polish", traversalId: "second", traversalSeq: 2 },
+          { stageId: "review", traversalId: "visit", traversalSeq: 3 },
+        ],
+      });
+      const body = {
+        writerTraversalId: "second",
+        request: { traversalId: "ship", number: 1 },
+        result: { variant: "joined", headRevision },
+        joined: { headRevision, from },
+      };
+      s.joins.push({ subject_id: item_id, kind: "joined", body });
+      s.summaries.push({ item_id, head_revision: from, body: { ...summary.body, headRevision: from } });
+      s.earlierLabels.push({
+        item_id,
+        head_revision: from,
+        labels: { ...clean, sensitive: true, sSources: ["first"] },
+      });
+      let prompt = "";
+      s.choices.push({
+        provider: "local",
+        model: "fast",
+        program: "program",
+        binding: "one",
+        prices: [],
+        async chat(_, q) {
+          prompt = q.text;
+          return { text: JSON.stringify({ answer: "Unknown", sources: [] }), model: q.model, usage: {} };
+        },
+      });
+      await s.factory("ask", "example", "What changed?");
+      expect(prompt).toContain("objection item 1");
+      expect(prompt).toContain("[withheld]");
+      const hidden =
+        /file 47.ts|Diff of file|Sandbox check|objection again|Inspecting timeouts|Current agent|failed CI log/;
+      expect(prompt).not.toMatch(hidden);
+      expect(JSON.parse(prompt).index).not.toContainEqual(expect.objectContaining({ label: "Try 2, review 1" }));
+      s.earlierLabels.length = 0;
+      await s.factory("ask", "example", "And now?");
+      expect(prompt).toContain("Diff of file 1");
+      body.joined.from = "";
+      await s.factory("ask", "example", "What about now?");
+      expect(prompt).toContain("[withheld]");
+      expect(prompt).not.toMatch(hidden);
     });
 
     it("ignores another ticket's lookup id, a path and unknown ids, and stops after the last request", async () => {

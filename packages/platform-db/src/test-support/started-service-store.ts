@@ -81,6 +81,7 @@ export function openMemoryProject(id: string = crypto.randomUUID()) {
     spendRuns: [] as Row[],
     chats: new Map<string, { ticket: string; deadline: number; turn: object; session: unknown }>(),
     returns: [] as Row[],
+    joins: [] as Row[],
     findings: [] as Row[],
     summaries: [] as Row[],
     earlierLabels: [] as Row[],
@@ -129,8 +130,9 @@ function transaction(project: Project): ProjectTx {
       case itemIntervals:
       case itemTurnTimings:
       case forOwner:
-      case bySubject:
         return [];
+      case bySubject:
+        return project.joins.filter((r) => r.kind === first && r.subject_id === second);
       case projectSql.projectActive:
       case projectSql.projectStatus:
         return [{ lifecycle: lifecycle.active, version: 1 }];

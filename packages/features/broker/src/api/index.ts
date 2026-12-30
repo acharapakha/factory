@@ -90,6 +90,7 @@ export function readChecks(body: unknown) {
     const fact = live?.checks_on_head;
     // A rerun may still show the original failure, and a pending poll leaves no snapshot.
     if (body.rerun && (!attempt.answer || attempt.answer.receiptState === "proposed")) return;
+    if (!live && attempt.answer?.receiptState === "proposed" && attempt.reason?.startsWith("ci_")) return;
     if (live && fact?.status === "known") {
       const { overall, headSha, entries, awaited } = fact.checks;
       return {

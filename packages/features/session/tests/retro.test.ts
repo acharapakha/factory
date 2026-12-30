@@ -145,6 +145,33 @@ describe("retro", () => {
     expect(await shippedSummary(read, "one", route, [])).toBeNull();
   });
 
+  it("counts a kept start only after the second writer commits a passing result", async () => {
+    const route = [
+      { stageId: "implement", traversalId: "first" },
+      { stageId: "polish", traversalId: "second" },
+    ];
+    const run = { runId: "polisher", assignmentId: "polish", phase: "in_turn", headRevision: null };
+    const turn = { turnOutcome: "result", resultRef: "journal", failureObservations: [] as { failureClass: string }[] };
+    const read = {
+      traversalRuns: async () => [run],
+      stageFinal: async () => null,
+      delegation: async () => null,
+      runStart: async () => ({ headRevision: "draft", journalId: "original", adoptable: true }),
+      runResult: async () => "journal",
+      committedTurn: async () => turn,
+      changeSummary: async (_: string, head: string) => head,
+    } as unknown as Parameters<typeof shippedSummary>[0];
+    const shipped = () => shippedSummary(read, "one", route, []);
+    expect(await shipped()).toBeNull();
+    run.phase = "completed";
+    expect<unknown>(await shipped()).toBe("draft");
+    turn.resultRef = "other";
+    expect(await shipped()).toBeNull();
+    turn.resultRef = "journal";
+    turn.failureObservations.push({ failureClass: "change_checks_failed" });
+    expect(await shipped()).toBeNull();
+  });
+
   it("without a join, the pass's final commit counts, and else its one writer that wasn't replaced", async () => {
     const run = (runId: string) => ({ runId, phase: "completed", headRevision: runId });
     const shipped = (final: string | null, replaced: string[], ...runs: string[]) => {

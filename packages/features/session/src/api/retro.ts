@@ -158,10 +158,14 @@ export function retroNumbers(items: readonly RetroItem[], from: number, to: numb
 interface JoinBody {
   readonly request?: { readonly traversalId?: string; readonly number?: number };
   readonly result?: { readonly variant?: string; readonly headRevision?: string };
+  readonly joined?: { readonly headRevision?: string; readonly from?: string };
   readonly writerTraversalId?: string;
 }
 
-type ShipReads = Pick<Reads, "traversalRuns" | "stageFinal" | "delegation" | "changeSummary">;
+type ShipReads = Pick<
+  Reads,
+  "traversalRuns" | "stageFinal" | "delegation" | "changeSummary" | "runStart" | "runResult" | "committedTurn"
+>;
 
 /** The commit that a pass without a stored final one ships: that of its one writer that wasn't replaced. */
 async function soleHead(read: ShipReads, runs: Awaited<ReturnType<Reads["traversalRuns"]>>) {
@@ -169,7 +173,21 @@ async function soleHead(read: ShipReads, runs: Awaited<ReturnType<Reads["travers
   for (const { runId, phase, headRevision } of runs)
     if (phase === "completed" && headRevision !== null && !(await read.delegation(runId))?.replaced)
       heads.push(headRevision);
-  return heads.length === 1 ? heads[0] : undefined;
+  if (heads.length) return heads.length === 1 ? heads[0] : undefined;
+
+  // A second writer can keep its start without making a commit. Match a successful keptStageRun.
+  const run = runs.at(-1);
+  if (run?.phase !== "completed" || run.headRevision !== null) return;
+  if (runs.some((other) => other.assignmentId !== run.assignmentId || (other !== run && other.phase === "completed")))
+    return;
+  if (await read.delegation(run.runId)) return;
+  const start = await read.runStart(run.runId);
+  if (!start?.adoptable) return;
+  const journal = await read.runResult(run.runId);
+  if (!journal) return;
+  const turn = await read.committedTurn(run.runId, journal);
+  if (turn?.turnOutcome === "result" && turn.resultRef === journal && !turn.failureObservations.length)
+    return start.headRevision;
 }
 
 /**

@@ -566,6 +566,16 @@ describe("broker", () => {
     }
   });
 
+  it("stops reporting green when a later poll sees pending checks before any rerun", async () => {
+    const f = await atMerge();
+    const ask = mergeAsker(f);
+    f.store.otherWrite = true;
+    expect(await ask(0, "green")).toStrictEqual(["proposed", undefined]);
+    expect(readChecks(f.store.op)?.overall).toBe("green");
+    expect(await ask(1, "pending")).toStrictEqual(["proposed", undefined]);
+    expect(readChecks(f.store.op)).toBeUndefined();
+  });
+
   it("starts the rerun after the head and base settle, and waits for that job to pass", async () => {
     const f = await atMerge([]);
     const ask = mergeAsker(f);

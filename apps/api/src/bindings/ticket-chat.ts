@@ -1,5 +1,11 @@
 import { findModels, loadOwnProviders, PROVIDERS } from "@acharapakha/factory-connectors/providers";
-import { type ItemId, validateAskTicket, validateItemId } from "@acharapakha/factory-contracts";
+import {
+  type ChangeSummary,
+  type ItemId,
+  validateAskTicket,
+  validateId,
+  validateItemId,
+} from "@acharapakha/factory-contracts";
 import { readChecks } from "@acharapakha/factory-features/broker/api";
 import {
   answerTicket,
@@ -22,6 +28,7 @@ import {
   isProjectActive,
   ownerStep,
   type ProjectContext,
+  type Reads,
   readCapacityPools,
   readProjectSetup,
   readQuotaAccount,
@@ -85,6 +92,27 @@ export const chatChoices =
     return choices;
   };
 
+async function changeAccess(read: Reads, itemId: ItemId) {
+  const records = (await read.shipRecords("joined", itemId)) as Parameters<typeof shippedSummary>[3];
+  const joins = records.filter((j) => j.result?.variant === "joined");
+  async function withheld(head: string, summary: ChangeSummary | null) {
+    if (summary?.labels.sensitive || (summary && summary.headRevision !== head)) return true;
+    // A join has no writer run. Its original writer's summary starts the chain of earlier labels.
+    let from: string | undefined;
+    for (const { result, joined } of joins) {
+      if (result?.headRevision !== head && joined?.headRevision !== head) continue;
+      if (!summary || result?.headRevision !== head || joined?.headRevision !== head) return true;
+      if (!validateId(joined.from) || joined.from === head || (from && from !== joined.from)) return true;
+      from = joined.from;
+    }
+    if (!summary) return false; // A review can be of a report without a change.
+    const writer = from ? await read.changeSummary(itemId, from) : summary;
+    if (!writer || (from && writer.headRevision !== from)) return true;
+    return sensitiveChange(read, itemId, writer.headRevision, writer.labels).catch(() => true);
+  }
+  return { joins, withheld };
+}
+
 type Files = Pick<ArtifactStore, "get" | "has">;
 async function ticketFacts(
   ctx: ProjectContext,
@@ -141,21 +169,23 @@ async function ticketFacts(
       const why = (await approvalCard(read, approval, programs, paths ?? [])).text.split("\n")[0];
       add("approval", "Awaiting approval", { actions: approval.state.scope.steps.map((s) => s.action), why });
     }
+    const current = await changeAccess(read, latest);
     for (const { ticket, itemId } of starts) {
+      const access = itemId === latest ? current : await changeAccess(read, itemId);
       const rounds = Map.groupBy(await read.reviews(itemId), (review) => review.traversalId);
       for (const [i, reviewers] of [...rounds.values()].entries()) {
         for (const [j, { runId, answer }] of reviewers.entries()) {
           const label = `Try ${ticket?.tryNumber}, review ${i + 1}${reviewers.length > 1 ? `, reviewer ${j + 1}` : ""}`;
           const key = `r${ticket?.tryNumber}.${i + 1}${reviewers.length > 1 ? `.${j + 1}` : ""}`;
           const labels = await read.reviewLabels(runId);
-          if (!labels || labels.sensitive) {
+          const snapshot = await read.changeSummary(itemId, answer.headRevision);
+          if (!labels || labels.sensitive || (await access.withheld(answer.headRevision, snapshot))) {
             add(key, label, "[withheld]");
             continue;
           }
           const run = spend?.runs.find((r) => r.runId === runId);
-          const snapshot = await read.changeSummary(itemId, answer.headRevision);
           const size =
-            snapshot && !snapshot.labels.sensitive && !snapshot.truncated
+            snapshot && !snapshot.truncated
               ? {
                   files: snapshot.files.length,
                   added: snapshot.files.reduce((n, f) => n + f.additions, 0),
@@ -171,20 +201,22 @@ async function ticketFacts(
         }
       }
     }
-    const joins = (await read.shipRecords("joined", latest)) as Parameters<typeof shippedSummary>[3];
-    const change =
-      work.item &&
-      (await shippedSummary(
-        read,
-        latest,
-        work.item.route,
-        joins.filter((j) => j.result?.variant === "joined"),
-      ));
-    const withheld = change && (await sensitiveChange(read, latest, change.headRevision, change.labels));
+    const change = work.item && (await shippedSummary(read, latest, work.item.route, current.joins));
+    let withheld = change && (await current.withheld(change.headRevision, change));
+    // A live writer can already see its start before it has a finished change of its own.
+    if (!change && runner && !takenOver)
+      for (const { runId, phase } of work.runs) {
+        if (phase !== "in_turn") continue;
+        const head = (await read.runStart(runId))?.headRevision ?? work.traversal?.round?.headRevision;
+        if (head) {
+          const summary = await read.changeSummary(latest, head);
+          withheld ||= !summary || (await current.withheld(head, summary));
+        } else if (work.traversal?.stageId === "review" && current.joins.length) withheld = true;
+      }
     const ci = readChecks((await read.itemEffects([latest])).get(latest));
     return { starts, latest, change, withheld, ci, runs: work.runs, takenOver };
   });
-  if (!takenOver) {
+  if (!takenOver && !withheld) {
     const step = (await ownerStep(ctx, { itemId: latest }))?.view;
     if (step?.instructions) {
       const { goal, whyHuman, agentReason } = step.instructions;
@@ -199,6 +231,19 @@ async function ticketFacts(
     const n = start.ticket?.tryNumber;
     for (const { number, log, ...request } of await readTicketReturns(ctx, start.itemId)) {
       const label = `Try ${n}, return ${number}`;
+      const { head } = request;
+      if (
+        head &&
+        (log || request.text) &&
+        (await readTogether(ctx, async (read) => {
+          const access = await changeAccess(read, start.itemId);
+          const summary = await read.changeSummary(start.itemId, head);
+          return !summary || access.withheld(head, summary);
+        }))
+      ) {
+        add(`back${n}.${number}`, label, "[withheld]");
+        continue;
+      }
       add(`back${n}.${number}`, label, request);
       const found = log && (await files?.has(ctx.projectId, log));
       if (log && found?.ok && found.value) lookups.push({ label: `${label} failed CI log`, read: () => artifact(log) });
@@ -248,7 +293,7 @@ async function ticketFacts(
         });
       }
   }
-  if (runner && !takenOver)
+  if (runner && !takenOver && !withheld)
     for (const [i, { runId, phase }] of runs.entries()) {
       if (phase !== "in_turn") continue;
       const activity = await readRunActivity(ctx, runId, runner.activity);
