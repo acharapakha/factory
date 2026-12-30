@@ -1,8 +1,11 @@
 import {
   type ItemId,
+  type ItemRunSpend,
   type SettingsValues,
   validateId,
+  validateInstant,
   validateItemId,
+  validateRunId,
   validateSettingsPatchForProject,
   validateWorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
@@ -122,20 +125,132 @@ export const itemSpendAttempts: typeof itemAttemptUsage = declare(
   itemAttemptUsage.decode,
 );
 
+function decodeSpendAttempt(row: Readonly<Record<string, unknown>>): SpendAttempt {
+  const { item_id: itemId, decided_at: decidedAt, pending } = row;
+  if (!validateItemId(itemId) || (decidedAt !== null && !(decidedAt instanceof Date)) || typeof pending !== "boolean")
+    throw new Error("Invalid spend attempt");
+  const { receivedAt, ...attempt } = decodeAttempt(row);
+  return {
+    ...attempt,
+    itemId,
+    decidedAt: decidedAt?.toISOString() ?? null,
+    receivedAt: receivedAt?.toISOString() ?? null,
+    pending,
+  };
+}
+
 export const spendAttempts = declare<[], SpendAttempt>(
   "callback",
   `${spendRows} order by a.item_id,a.run_id,a.logical_turn_seq,a.generation`,
-  (row) => {
-    const { item_id: itemId, decided_at: decidedAt, pending } = row;
-    if (!validateItemId(itemId) || (decidedAt !== null && !(decidedAt instanceof Date)) || typeof pending !== "boolean")
-      throw new Error("Invalid spend attempt");
-    const { receivedAt, ...attempt } = decodeAttempt(row);
+  decodeSpendAttempt,
+);
+
+export const runSpendAttempts = declare<[readonly string[]], SpendAttempt>(
+  "callback",
+  `select * from (${spendRows}) a where item_id=any($1) order by run_id,logical_turn_seq,generation`,
+  decodeSpendAttempt,
+);
+
+type RunDetails = Pick<
+  ItemRunSpend["runs"][number],
+  "runId" | "part" | "program" | "model" | "startedAt" | "endedAt" | "state" | "reason"
+> & {
+  itemId: ItemId;
+  changed: boolean;
+  objection: boolean;
+  task: string | null;
+  interrupt: string | null;
+};
+
+// Before assembly the runtime resolution is what links a run to its item.
+export const spendRuns = declare<[readonly string[]], RunDetails>(
+  "callback",
+  `with linked as (
+    select project_id,item_id,run_id,provider as program,head_revision is not null as changed
+    from public.runs where item_id=any($1)
+    union
+    select p.project_id,p.item_id,f.run_id,null,false from public.stage_runtime_pins p
+    join public.activity_results a on a.result->>'stageRuntimeRef'=p.stage_runtime_ref
+      and a.operation='releases.resolveRuntime.v1'
+    join public.run_fences f on f.project_id=p.project_id and a.workflow_id='run/'||f.run_id
+    where p.item_id=any($1) and not exists (
+      select from public.runs r where (r.project_id,r.run_id)=(f.project_id,f.run_id))
+  )
+  select l.item_id,l.run_id,l.program,l.changed,s.model,s.part,s.task,coalesce(s.objection,false) as objection,
+    f.run_state#>>'{interrupt,kind}' as interrupt,f.run_state->>'tag' as state,f.run_state->>'reason' as reason,
+    first.recorded_at as started_at,last.recorded_at as ended_at
+  from linked l join public.run_fences f using(project_id,run_id)
+  left join lateral (
+    select v.launch_content->>'model' as model,
+      coalesce(v.launch_content#>>'{research,kind}',v.launch_content#>>'{delegation,variant}',
+        v.launch_content#>>'{review,focus}') as task,
+      v.launch_content#>'{workspace,earlier,objection}' is not null as objection,
+      case when v.launch_content#>>'{delegation,variant}'='helper' then 'helped'
+           when v.launch_content ? 'review' then 'reviewed'
+           when v.launch_content ? 'research' then 'planned'
+           when v.launch_content->>'writer'='true' then 'wrote' end as part
+    from public.session_assemblies a join public.visible_launch_content v using(project_id,session_id)
+    where (a.project_id,a.run_id)=(l.project_id,l.run_id)
+    order by a.generation desc limit 1
+  ) s on true
+  left join lateral (
+    select a.result->>'recordedAt' as recorded_at from public.activity_results a
+    where a.workflow_id='run/'||l.run_id and a.operation='session.recordTransition.v1' and a.result->>'revision'='1'
+    order by a.effect_seq limit 1
+  ) first on true
+  left join lateral (
+    select a.result->>'recordedAt' as recorded_at from public.activity_results a
+    where a.workflow_id='run/'||l.run_id and a.operation='session.recordTransition.v1'
+      and f.run_state->>'tag' in ('completed','cancelled','failed','superseded')
+      and a.result->>'revision'=f.revision::text
+    order by a.effect_seq desc limit 1
+  ) last on true
+  order by started_at nulls last,public.run_began_at(l.run_id),l.run_id`,
+  ({
+    item_id: itemId,
+    changed,
+    objection,
+    task,
+    interrupt,
+    run_id: runId,
+    program,
+    model,
+    part,
+    started_at: startedAt,
+    ended_at: endedAt,
+    state,
+    reason,
+  }) => {
+    if (
+      !validateItemId(itemId) ||
+      typeof changed !== "boolean" ||
+      typeof objection !== "boolean" ||
+      (task !== null && !validateId(task)) ||
+      (interrupt !== null && !validateId(interrupt)) ||
+      !validateRunId(runId) ||
+      (program !== null && !validateId(program)) ||
+      (model !== null && typeof model !== "string") ||
+      (part !== null && part !== "wrote" && part !== "reviewed" && part !== "planned" && part !== "helped") ||
+      (startedAt !== null && !validateInstant(startedAt)) ||
+      (endedAt !== null && !validateInstant(endedAt)) ||
+      !validateId(state) ||
+      (reason !== null && !validateId(reason))
+    )
+      throw new Error("Invalid spend run");
     return {
-      ...attempt,
       itemId,
-      decidedAt: decidedAt?.toISOString() ?? null,
-      receivedAt: receivedAt?.toISOString() ?? null,
-      pending,
+      changed,
+      objection,
+      task,
+      interrupt,
+      runId,
+      program,
+      model,
+      part,
+      startedAt,
+      endedAt,
+      state,
+      reason,
     };
   },
 );

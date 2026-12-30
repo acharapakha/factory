@@ -37,10 +37,14 @@ export function capabilityBindings(
             projectId: project.projectId,
             name: project.name,
             versions: versions(),
+            // Keep the published v1 capability list unchanged. Call the run report directly.
             operations: registered
               .filter(
                 ({ scope, method, operationId }) =>
-                  scope === "project" && (!project.archived || method === "GET") && mayCall(caller, operationId),
+                  scope === "project" &&
+                  operationId !== "GetItemRunSpend" &&
+                  (!project.archived || method === "GET") &&
+                  mayCall(caller, operationId),
               )
               .map(({ operationId }) => operationId)
               .sort(),

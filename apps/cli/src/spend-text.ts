@@ -1,3 +1,4 @@
+import type { Client } from "./commands.ts";
 import type { MonthlyReport, Report } from "./spend-verb.ts";
 
 type Start = Report["unlinked"][number];
@@ -36,6 +37,56 @@ function subtotal(value: Report["total"]): string {
   if (legacyTurnsWithoutReports) parts.push(`${countOf(legacyTurnsWithoutReports, "older turn")} without reports`);
   if (receiptDatedReports) parts.push(`${countOf(receiptDatedReports, "report")} dated by receipt`);
   return parts.join(", ");
+}
+
+type RunReport = Awaited<ReturnType<Client["getItemRunSpend"]>>;
+type Run = RunReport["runs"][number];
+
+function elapsed({ startedAt, endedAt }: Run): string {
+  if (!startedAt || !endedAt) return "not recorded";
+  const ms = Date.parse(endedAt) - Date.parse(startedAt);
+  if (ms < 0) return "not recorded";
+  if (ms < 60_000) return `${ms / 1000}s`;
+  return `${Math.floor(ms / 60_000)}m ${Math.floor((ms % 60_000) / 1000)}s`;
+}
+
+function runPrice(run: Run): string {
+  const price = run.pricedUsd === null ? "" : `${run.atMost ? "≤" : ""}$${run.pricedUsd}`;
+  const gap = !run.countsComplete ? "counts missing" : run.unpriced ? "unpriced" : "";
+  return [price, gap].filter(Boolean).join(" + ") || "not recorded";
+}
+
+export function itemSpendText(report: RunReport): string {
+  const rows = [
+    ["Try", "Start (UTC)", "Duration", "Role", "Purpose", "Program", "Model", "Result", "New", "Cached", "Out", "USD"],
+    ...report.runs.map((run) => [
+      run.tryNumber?.toString() ?? "—",
+      run.startedAt?.slice(0, 19).replace("T", " ") ?? "not recorded",
+      elapsed(run),
+      run.part ?? "not recorded",
+      run.purpose,
+      run.program ?? "not recorded",
+      run.model === null ? "not recorded" : JSON.stringify(run.model),
+      run.result,
+      run.newInputTokens ?? "—",
+      run.cachedInputTokens ?? "—",
+      run.outputTokens ?? "—",
+      runPrice(run),
+    ]),
+  ];
+  const widths = (rows[0] ?? []).map((_, column) =>
+    rows.reduce((width, row) => Math.max(width, row[column]?.length ?? 0), 0),
+  );
+  return [
+    `${countOf(report.starts, "start")} at list prices on ${report.priceListDate}`,
+    ...rows.map((row) =>
+      row
+        .map((cell, index) => cell.padEnd(widths[index] ?? 0))
+        .join(" | ")
+        .trimEnd(),
+    ),
+    `Total: ${subtotal(report.total)}`,
+  ].join("\n");
 }
 
 function limitAmount({ unit, amount }: NonNullable<Start["limit"]>): string {

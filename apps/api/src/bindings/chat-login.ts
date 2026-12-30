@@ -17,6 +17,7 @@ const ALLOWED: ReadonlySet<string> = new Set([
   "GetHumanStep",
   "GetHumanStepDetails",
   "GetInbox",
+  "GetItemRunSpend",
   "GetProjectCapabilities",
   "GetProjectSpend",
   "GetResearchResult",

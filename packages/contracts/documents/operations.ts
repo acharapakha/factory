@@ -463,6 +463,14 @@ export const operations = [
     input: null,
   },
   {
+    operationId: "GetItemRunSpend",
+    method: "GET",
+    path: "/v1/projects/{projectId}/work/{id}/run-spend",
+    scope: "project",
+    status: 200,
+    input: null,
+  },
+  {
     operationId: "GetLeaseQueuePosition",
     method: "GET",
     path: "/v1/projects/{projectId}/leases/queue/{requestId}",

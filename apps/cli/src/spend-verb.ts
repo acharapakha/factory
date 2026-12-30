@@ -1,7 +1,7 @@
 import { PROGRAM } from "@acharapakha/factory-contracts/words";
 import type { Client, createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
-import { spendText } from "./spend-text.ts";
+import { itemSpendText, spendText } from "./spend-text.ts";
 
 export type Report = Awaited<ReturnType<Client["getProjectSpend"]>>;
 
@@ -38,13 +38,22 @@ export function spendVerb(commands: ReturnType<typeof createCommands>): Verb {
   return {
     name: "spend",
     summary:
-      "Show estimated costs by month, ticket and start for the project owner. Use --month YYYY-MM for one UTC month.",
+      "Show estimated costs by month, ticket and start. Name an item to see runs across all starts of its ticket, or use --month YYYY-MM for one UTC month.",
     options: { month: { type: "string" } },
     async run({ args, options, project }) {
       const { month } = options;
-      if (args.length || (month !== undefined && (typeof month !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month))))
-        return { status: "usage", message: `use ${PROGRAM} spend [--month YYYY-MM]` };
+      const [item] = args;
+      if (
+        args.length > 1 ||
+        (month !== undefined &&
+          (item !== undefined || typeof month !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)))
+      )
+        return { status: "usage", message: `use ${PROGRAM} spend [<item> | --month YYYY-MM]` };
       return commands.read(project, [], async ({ client, operations }, call) => {
+        if (item !== undefined) {
+          const data = await client.getItemRunSpend(item, call);
+          return { status: "ok", data, text: itemSpendText(data) };
+        }
         if (!operations.includes("GetProjectSpend")) return { status: "refused", code: "spend_unavailable" };
         const report = await client.getProjectSpend(call);
         const data = month === undefined ? report : forMonth(report, month);

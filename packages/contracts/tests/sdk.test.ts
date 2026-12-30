@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { validateCommandId } from "@acharapakha/factory-contracts";
 import * as sdk from "@acharapakha/factory-contracts/sdk";
 import watch from "../fixtures/clients/watch.json" with { type: "json" };
+import runSpend from "../fixtures/valid/usage/ItemRunSpend/by-run.json" with { type: "json" };
 import spend from "../fixtures/valid/usage/ProjectSpend/estimate.json" with { type: "json" };
 import research from "../fixtures/valid/work/WorkResult/brief.json" with { type: "json" };
 import waiting from "../fixtures/valid/work/WorkStatus/waiting.json" with { type: "json" };
@@ -169,6 +170,15 @@ describe("sdk", () => {
     await expect(client.getProjectSpend()).rejects.toThrow(/Invalid API response/);
   });
 
+  it("binds run spend to the requested item", async () => {
+    const report = runSpend.value;
+    const requests = replies(Response.json(report), Response.json({ ...report, itemId: "item-other" }));
+    const client = sdk.createClient(options);
+    expect<unknown>(await client.getItemRunSpend("item-1")).toStrictEqual(report);
+    expect(requests[0]?.url).toBe(`${baseUrl}/v1/projects/proj-1/work/item-1/run-spend`);
+    await expect(client.getItemRunSpend("item-1")).rejects.toThrow(/Invalid response target/);
+  });
+
   // Why: Older clients must tolerate newly published limit vocabulary.
   it("the spend client accepts future limit units and states with valid names", async () => {
     const first = spend.value.tickets[0]?.starts[0];
@@ -289,6 +299,7 @@ describe("sdk", () => {
       "getInboxEntry",
       "getInstanceEffectiveSettings",
       "getInstanceSettingsChallenge",
+      "getItemRunSpend",
       "getLeaseQueuePosition",
       "getMachineCommand",
       "getProjectCapabilities",

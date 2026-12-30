@@ -281,6 +281,12 @@ For a capped start, the workflow calls `session.meterTurn.v1` after presentation
 The binding supplies the registered model prices and the newest verification date.
 The API reads starts and attempts in one snapshot and returns the usage domain's estimates, gaps and limit assessments.
 
+`./api` exports `itemRunSpend(context, itemId, prices)` for the same callers.
+It prices each attempt with its own model and gives the same subtotal as the ticket or unlinked start in project spend.
+It describes each run from the stored launch, try and run order, verified review answers and run state.
+A purpose or result without evidence reads `not recorded`.
+Runs with no possible model call have zero usage, and runs with missing counts say so even when some reports were priced.
+
 ### Retro suggestions
 
 `retroSuggestions` reads the suggestion block from a verified report, numbers the suggestions in order and reports their state from the stored answers.

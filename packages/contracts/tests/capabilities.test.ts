@@ -74,7 +74,8 @@ function assertPublishedOperations() {
     }
   }
   for (const [name, item, ids] of [
-    ["ProjectCapabilities", "ProjectOperationId_v1", project],
+    // This read is called directly and adds no value to the published capabilities answer.
+    ["ProjectCapabilities", "ProjectOperationId_v1", project.filter((id) => id !== "GetItemRunSpend")],
     ["Capabilities", "NonProjectOperationId_v1", instance],
   ] as const) {
     expect(get(api, "components", "schemas", `${name}_v1`, "properties", "operations", "items", "$ref")).toBe(

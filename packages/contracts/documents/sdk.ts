@@ -151,7 +151,7 @@ import {
   validateResourceRegisterInput,
   validateResourceRetireInput,
 } from "../generated/validators/tools.js";
-import { validateProjectSpend, validateSpendRollup } from "../generated/validators/usage.js";
+import { validateItemRunSpend, validateProjectSpend, validateSpendRollup } from "../generated/validators/usage.js";
 import {
   validateAnswerSuggestion,
   validateCancelWork,
@@ -608,6 +608,18 @@ export function createClient(options: ClientOptions) {
         undefined,
         undefined,
         { schemaId: "urn:factory:usage:ProjectSpend:1" },
+      );
+    },
+    async getItemRunSpend(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/run-spend`,
+        "GET",
+        200,
+        validateItemRunSpend,
+        call,
+        (result) => result.itemId === id,
+        undefined,
+        { schemaId: "urn:factory:usage:ItemRunSpend:1" },
       );
     },
     async getInbox(filters: InboxInput = {}, call?: CallOptions) {
