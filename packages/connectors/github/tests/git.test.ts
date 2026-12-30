@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import * as github from "@acharapakha/factory-connectors/github";
@@ -157,6 +157,9 @@ describe("git", () => {
   it("isolates credentials and requests separate write and read grants", async () => {
     const calls: Parameters<github.GitExec>[0][] = [];
     const { host, grants } = open(async (command) => {
+      const path = command.env.GIT_CONFIG_GLOBAL ?? "";
+      expect(statSync(dirname(path)).mode & 0o777).toBe(0o700);
+      expect(statSync(path).mode & 0o777).toBe(0o600);
       calls.push(command);
       return success;
     });
@@ -166,15 +169,12 @@ describe("git", () => {
     expect(grants[0]).toStrictEqual({ contents: "write", metadata: "read" });
     expect(grants[1]).toMatchObject({ contents: "read" });
     for (const { args, env } of calls) {
-      if (secrets.some((secret) => args.join(" ").includes(secret))) expect.unreachable();
+      if (secrets.some((secret) => JSON.stringify({ args, env }).includes(secret))) expect.unreachable();
       if (!(args.includes(remote) && args.includes("core.hooksPath=/dev/null") && args.includes("credential.helper=")))
         expect.unreachable();
-      if (!(env.GIT_CONFIG_VALUE_0 === `Authorization: Basic ${basic}`)) expect.unreachable();
-      if (env.GIT_CONFIG_KEY_0 !== "http.https://github.com/.extraHeader") expect.unreachable();
-      if (env.GIT_CONFIG_COUNT !== "1") expect.unreachable();
+      expect(existsSync(dirname(env.GIT_CONFIG_GLOBAL ?? ""))).toBe(false);
       if (env.HOME !== "/nonexistent") expect.unreachable();
       if (env.GIT_TERMINAL_PROMPT !== "0") expect.unreachable();
-      if (env.GIT_CONFIG_GLOBAL !== "/dev/null") expect.unreachable();
       if (env.GIT_CONFIG_NOSYSTEM !== "1") expect.unreachable();
       if (env.USER !== undefined) expect.unreachable();
       if (env.SSH_AUTH_SOCK !== undefined) expect.unreachable();
@@ -215,11 +215,14 @@ describe("git", () => {
       },
     ]) {
       let calls = 0;
-      const { host } = open(async () => {
+      let directory = "";
+      const { host } = open(async ({ env }) => {
         calls++;
+        directory = dirname(env.GIT_CONFIG_GLOBAL ?? "");
         return execute();
       });
       const error = failure(await host.pushBranch(push));
+      expect(existsSync(directory)).toBe(false);
       if (!(error.kind === "ambiguous" && error.operation === "git_push")) expect.unreachable();
       if (secrets.some((secret) => JSON.stringify(error).includes(secret))) expect.unreachable();
       if (calls !== 1) expect.unreachable();

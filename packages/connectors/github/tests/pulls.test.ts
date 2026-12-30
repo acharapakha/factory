@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type GhExec, githubCodeHost, pullRequestUrl } from "@acharapakha/factory-connectors/github";
@@ -118,7 +118,7 @@ function open(gh?: typeof login & { exec?: GhExec }) {
     [thirdSha, [baseSha, nextSha, thirdSha]],
   ]);
   const commands: Parameters<GhExec>[0][] = [];
-  const git: { args: readonly string[]; env: Readonly<Record<string, string>> }[] = [];
+  const git: { args: readonly string[]; env: Readonly<Record<string, string>>; config: string }[] = [];
   let time = Date.parse(instant);
   const host = githubCodeHost({
     now: () => time,
@@ -143,7 +143,7 @@ function open(gh?: typeof login & { exec?: GhExec }) {
           },
         }),
     gitExec: async ({ args, env }) => {
-      if (gh) git.push({ args, env });
+      if (gh) git.push({ args, env, config: readFileSync(env.GIT_CONFIG_GLOBAL ?? "", "utf8") });
       if (args[0] === "init") return { code: 0, stdout: "" };
       if (args.includes("cat-file")) {
         const id = args.at(-1) ?? "";
@@ -1060,11 +1060,8 @@ describe("pulls", () => {
     const push = h.git.at(-1);
     if (!push) expect.unreachable();
     if (!push.args.includes("credential.helper=")) expect.unreachable();
-    if (push.env.GIT_CONFIG_GLOBAL !== "/dev/null") expect.unreachable();
     if (push.env.GIT_CONFIG_NOSYSTEM !== "1") expect.unreachable();
-    expect(push.env.GIT_CONFIG_VALUE_0).toBe(
-      `Authorization: Basic ${Buffer.from(`x-access-token:${token}1`).toString("base64")}`,
-    );
+    expect(push.config).toContain(`Authorization: Basic ${Buffer.from(`x-access-token:${token}1`).toString("base64")}`);
     if (push.args.join(" ").includes(token)) expect.unreachable();
     h.advance(61000);
     value(await h.host.checkAccess(repo, "read"));
@@ -1319,7 +1316,7 @@ describe("pulls", () => {
       gitExec: async ({ args, env }) => {
         if (args.includes("ls-remote")) {
           if (!args.includes("https://git.example.org/octo/widget.git")) expect.unreachable();
-          if (env.GIT_CONFIG_KEY_0 !== "http.https://git.example.org/.extraHeader") expect.unreachable();
+          expect(readFileSync(env.GIT_CONFIG_GLOBAL ?? "", "utf8")).toStartWith('[http "https://git.example.org/"]\n');
           return { code: 2, stdout: "" };
         }
         return { code: 0, stdout: "" };

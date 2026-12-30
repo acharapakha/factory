@@ -58,7 +58,7 @@ describe("factory programs", () => {
   afterEach(cleanHomes);
 
   it("a program that isn't on record yet ends when its supervisor is killed", async () => {
-    const worker = program("worker");
+    const worker = { ...program("worker"), env: { PATH: "/bin", FACTORY_PROJECTS: "assigned" } };
     const stop = new AbortController();
     const closed = Promise.withResolvers<{ signal: NodeJS.Signals }>();
     const recorded = Promise.withResolvers<number>();
@@ -68,6 +68,7 @@ describe("factory programs", () => {
       sh: (call) => {
         expect(call.args).toEqual(["-c", 'read -r go && exec "$@" </dev/null', "held", "worker"]);
         expect(call.cwd).toBe(worker.cwd);
+        expect(call.env).toEqual(worker.env);
         received = () => call.input;
         return closed.promise;
       },
