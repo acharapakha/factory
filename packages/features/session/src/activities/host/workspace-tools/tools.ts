@@ -442,10 +442,13 @@ export function workspaceTools({ scan, review, research, hosts, ...sandbox }: To
       if (end.kind !== "exited") return refusal(early(end, limitMs));
       const bytes = end.output.head;
       const scanned = [bytes.toString()];
+      if (bytes.length > keep.head + keep.tail)
+        scanned.push(bytes.toString("utf8", 0, keep.head), bytes.subarray(-keep.tail).toString());
+      const page = (note: string, shown: string, isError: boolean) => answer(note, [...scanned, shown], shown, isError);
       const from = Number(values.start_byte ?? 0);
       if (end.exitCode !== 0 || end.outOfMemory) {
         const error = end.outOfMemory ? "Memory limit reached" : `Exit code ${end.exitCode}`;
-        return answer(`${error}.`, scanned, firstBytes(bytes.subarray(from), shownBytes), true);
+        return page(`${error}.`, firstBytes(bytes.subarray(from), shownBytes), true);
       }
       if (from && from >= bytes.length)
         return answer("Error: start_byte is past the output, use the offset from the cut.", scanned, "", true);
@@ -463,7 +466,7 @@ export function workspaceTools({ scan, review, research, hosts, ...sandbox }: To
         if (paths && paths.generated[0] === request.path && paths.generated.length === 1 && !paths.remaining.length)
           note += " This file is generated and CI checks it.";
       }
-      return answer(note, scanned, bytes.toString("utf8", from, to), false);
+      return page(note, bytes.toString("utf8", from, to), false);
     }
     const end = await git(argv);
     if (end.kind === "container_lost") return refusal(early(end, limitMs));

@@ -338,6 +338,12 @@ describe("workspace tools", () => {
         expect(await checked("run", { command, start_byte })).toMatch(/^Error: .*protected value/);
     }
 
+    // Starting inside é produces a replacement character only on the page.
+    const { call: offset } = await serve(cleanups, { review, output: () => "évalue" }, async (bytes) =>
+      Buffer.from(bytes).includes("\ufffdvalue") ? "exact_match" : undefined,
+    );
+    expect(await offset("run", { command, start_byte: 1 })).toMatch(/^Error: .*protected value/);
+
     // Indentation between the two halves can be longer than the scan margin.
     const encoded = Buffer.from(secret).toString("base64");
     const wrapped = `- ${encoded.slice(0, 10)}\n${" ".repeat(320 * 1024)}${encoded.slice(10)}\n`;

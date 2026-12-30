@@ -502,7 +502,7 @@ If the diff is cut, the reviewer is told to ask file by file.
 When a file diff or `--stat` is cut, the reviewer repeats the command with the separate `start_byte` argument from the cut until the output ends.
 The host scans the whole decoded command output before showing each page.
 Reviewers may skip generated files named by the tool but still report any problems they see in them.
-A cut or unreadable diff is never an objection or a reason for `unsure`.
+A cut diff is never an objection or a reason for `unsure`.
 The agent's CLI on the host has no other way to act.
 
 - **Address and token.** MCP over HTTP at `http://127.0.0.1:<port>/mcp`. Every request needs `Authorization: Bearer <token>` with this run's token. A request with an origin or another host name is refused. The worker process that created the container must serve it.
