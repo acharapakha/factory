@@ -169,8 +169,8 @@ The machine definitions live in `machines/` and their generated tables live in `
 - `takeOverWork` records a verified owner's first takeover of a failed or cancelled item with the command key and time.
   It refuses takeover while a shipment is unsettled.
   It leaves the item state and transition time intact.
-  It supersedes pending tracker moves under the start lock and prevents new ones.
-  A write already sent can still be checked.
+  A takeover prevents both manual and automatic starts of the ticket.
+  Tracker reconciliation replaces a pending return to Todo and checks a write already sent.
 
 - The same sweep passes verified opening operations of failed or cancelled items to the probe callback after their shipments settle.
   It excludes items with a merge that may have applied or a recorded takeover.
@@ -223,7 +223,8 @@ The machine definitions live in `machines/` and their generated tables live in `
   Only an old dead start proved unsent frees the ticket and sets `intake.undelivered`.
 - `readItemIntake(context, itemId)` and `readIntake(context, intakeId)` return the ticket's text with its labels. Never give the text on without them.
 - `readTogether` exposes `itemWorkType(itemId, workType, shipped)` to read the entry pinned in the original intake dispatch or find the shipped entry by name.
-- `ticketsAtWork(connectorInstanceId)`, one of the reads of `readTogether`, maps each source ID to its ticket key at start for items that can still do something, also one that is stopping. A delivered one is done.
+- `ticketsAtWork(connectorInstanceId)`, one of the reads of `readTogether`, maps source IDs to ticket keys at start separately for `working` and `takenOver`.
+  Stopping counts as work and delivery ends it.
 - `recordAdmission(context, intakeId, outcome)` can hold the intake while ticket storage is unavailable.
   The first admission or dismissal is final.
 

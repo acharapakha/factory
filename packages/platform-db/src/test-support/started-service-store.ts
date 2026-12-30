@@ -209,6 +209,8 @@ function transaction(project: Project): ProjectTx {
         });
         return [];
       }
+      case intakesSql.heldTickets:
+        return [...intakes.values()].filter((i) => project.items.get(i.item_id)?.taken_at);
       case intakesSql.lockEndedItem: {
         const item = project.items.get(String(first));
         return item?.status === "failed" || item?.status === "cancelled" ? [{}] : [];
@@ -225,7 +227,11 @@ function transaction(project: Project): ProjectTx {
             ({ record: { sourceObject } }) =>
               sourceObject.connectorInstanceId === first && sourceObject.sourceObjectId === second,
           )
-          .slice(-1);
+          .slice(-1)
+          .map((i) => ({
+            ...i,
+            taken_over: !!project.items.get(i.item_id)?.taken_at,
+          }));
       case intakesSql.deliveryWaits:
         return [];
       case intakesSql.openTries:

@@ -104,7 +104,7 @@ export function takeOverWork(ctx: ProjectContext, request: CommandRequest) {
         decline: { code: "invalid_request", recovery: { variant: "ref", recoveryRef: "takeover_pending_shipment" } },
       };
     await tx.query(sql.takeOver, ctx.projectId, target, key);
-    await tx.query(sql.supersedeTrackerUpdates, target, "pending");
+    await tx.query(sql.supersedeTrackerUpdates, target, "pending", "unstarted");
     return { variant: "applied", resultingRef: itemRef(ctx.projectId, "item", target, key) };
   });
 }
@@ -257,11 +257,17 @@ export function readOpenIntake(ctx: ProjectContext): Promise<sql.Intake | undefi
 }
 
 /** The tracker's tickets that the project works on, in one read. Unlike for a start, a delivered item is done here. */
-export async function ticketsAtWork(tx: Tx, connectorInstanceId: string): Promise<ReadonlyMap<string, string>> {
+export async function ticketsAtWork(tx: Tx, connectorInstanceId: string) {
+  const keys = (rows: readonly sql.Intake[]) =>
+    new Map(rows.map(({ record, ticket }) => [record.sourceObject.sourceObjectId, ticket.identifier]));
+  const takenOver = keys(await tx.query(sql.heldTickets, connectorInstanceId));
   const working = (await activeTries(tx.query)).filter(
-    (found) => found.status !== "delivered" && found.record.sourceObject.connectorInstanceId === connectorInstanceId,
+    ({ status, record: { sourceObject } }) =>
+      status !== "delivered" &&
+      sourceObject.connectorInstanceId === connectorInstanceId &&
+      !takenOver.has(sourceObject.sourceObjectId),
   );
-  return new Map(working.map(({ record, ticket }) => [record.sourceObject.sourceObjectId, ticket.identifier]));
+  return { working: keys(working), takenOver };
 }
 
 type OwnerStart = [
@@ -370,6 +376,7 @@ function startIntake(
       }
     }
     const [last] = await tx.query(sql.latestTry, connectorInstanceId, sourceObjectId);
+    if (last?.takenOver && !auto) return refused("ticket_taken_over");
     const active = await activeTries(tx.query);
     const running = last !== undefined && active.some(({ itemId }) => itemId === last.itemId);
     if (

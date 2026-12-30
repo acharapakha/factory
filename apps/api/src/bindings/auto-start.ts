@@ -131,9 +131,10 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
       report(workType.error, undefined, setup.refusedWorkTypes?.get(project.workType));
       return true;
     }
-    const atWork = await storage.tickets(context, project.connectorInstanceId);
-    const local = new Map<string, "working" | "failed">();
-    for (const id of atWork.keys()) local.set(id, "working");
+    const { working, takenOver } = await storage.tickets(context, project.connectorInstanceId);
+    const local = new Map<string, "working" | "failed" | "completed">();
+    for (const id of takenOver.keys()) local.set(id, "completed");
+    for (const id of working.keys()) local.set(id, "working");
     known.asked = { wall: Date.now(), steady: performance.now() };
     const queue = await reader.listQueue();
     known.asked = { wall: Date.now(), steady: performance.now() };

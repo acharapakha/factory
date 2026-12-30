@@ -131,7 +131,14 @@ export async function deliverTrackerUpdate(
       if (!(await current()) || signal.aborted) return;
       const claim = await observe(update, { ...scope, ...before, ...(states && { states }) });
       if (!claim) return;
-      sent = { ...update, state: "sending", targetStateId: claim.stateId, claims: update.claims + 1 };
+      sent = {
+        ...update,
+        recheck: false,
+        expectedStateId: before.stateId,
+        state: "sending",
+        targetStateId: claim.stateId,
+        claims: update.claims + 1,
+      };
       return claim.stateId;
     },
     (error) => {
@@ -150,7 +157,7 @@ export async function deliverTrackerUpdate(
   if (sent) {
     // An unchanged state permits another claim only on the next poll, after another fresh read.
     const after = result.ok ? result.value : undefined;
-    const unchanged = after && !after.archived && after.teamId === teamId && after.stateId === update.expectedStateId;
+    const unchanged = after && !after.archived && after.teamId === teamId && after.stateId === sent.expectedStateId;
     await observe(sent, after && !unchanged ? { ...scope, ...after, ...(states && { states }) } : null);
   }
   if (!result.ok && (!failure || projectFailure(result.error.kind)))

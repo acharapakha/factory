@@ -65,7 +65,7 @@ describe("queue readiness", () => {
       ["issue-5", "OLD-5"],
       ["issue-9", "OLD-9"],
     ]);
-    const list = withQueueWork(raw.value.list, working, raw.value.ids);
+    const list = withQueueWork(raw.value.list, { working, takenOver: new Map() }, raw.value.ids);
     const ready = ["EX-6", "EX-7", "EX-8"];
     const cli = queueText(
       {

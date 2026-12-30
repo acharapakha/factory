@@ -10,14 +10,17 @@ import {
 import type { WorkflowStateInfo } from "@acharapakha/factory-ports/work-source";
 
 export function desired({
+  takenOver,
   status,
   accepted,
   unsettledMerge,
 }: {
+  takenOver?: boolean;
   status: ItemState | null;
   accepted: boolean;
   unsettledMerge: boolean;
 }): TrackerStatus | "pause" | null {
+  if (takenOver) return "started";
   if (status === "stopping") return "pause";
   if (status === "delivered" || status === "closed") return accepted ? "completed" : null;
   if (status === "cancelled" || status === "failed") return accepted || unsettledMerge ? null : "unstarted";
@@ -103,6 +106,11 @@ export function observeTrackerUpdate(
       return { state: "needs_owner", reason: "state_mapping" };
     if (read.stateId === targetStateId) return { state: "confirmed", targetStateId };
     if (read.authorized !== true) return { state: "needs_owner", reason: "not_authorized" };
+    if (current.recheck) {
+      if (read.states?.some((s) => s.teamId === read.teamId && s.id === read.stateId && s.category === "unstarted"))
+        return { state: "sending", targetStateId, fromTodo: read.stateId };
+      return;
+    }
     if (read.stateId !== current.expectedStateId) return { state: "needs_owner", reason: "state_conflict" };
     if (current.verifyOnly) return { state: "pending" };
     if (current.claims >= MAX_CLAIMS) return { state: "needs_owner", reason: "write_not_applied" };

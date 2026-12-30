@@ -19,7 +19,7 @@ import { type Binding, JsonWithHeaders, OperationProblem } from "./http.ts";
 
 interface Tracker {
   readonly name: string;
-  readonly working: () => Promise<ReadonlyMap<string, string>>;
+  readonly working: () => ReturnType<typeof ownWork>;
   readonly reader: Parameters<typeof readQueue>[0];
   readonly labelRefusal?: Parameters<typeof readQueue>[1];
 }
@@ -111,7 +111,7 @@ type Source = (context: ProjectContext) => Promise<
   | undefined
 >;
 
-async function ownWork(context: ProjectContext, tracker: string): Promise<ReadonlyMap<string, string>> {
+async function ownWork(context: ProjectContext, tracker: string) {
   try {
     return await readTogether(context, (read) => read.ticketsAtWork(tracker));
   } catch {

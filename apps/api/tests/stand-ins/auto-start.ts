@@ -331,7 +331,7 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
             : [],
         returns: async () => [],
         shipRecords: async () => [],
-        ticketsAtWork: async () => new Map(atWork.get(projectId)),
+        ticketsAtWork: async () => ({ working: new Map(atWork.get(projectId)), takenOver: new Map() }),
       }),
     readProjectSetup: async () => {
       const machine = mode === "retro";
