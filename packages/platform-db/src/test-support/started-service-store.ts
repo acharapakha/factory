@@ -223,6 +223,21 @@ function transaction(project: Project): ProjectTx {
         return project.reviews.filter(({ item_id }) => item_id === first);
       case channelSql.sequence:
         return [{ last: "0" }];
+      case itemsSql.lastRunChanges: {
+        const times = new Map<string, Date>();
+        for (const { item_id, recorded_at } of project.traversalRuns) {
+          if (
+            typeof item_id !== "string" ||
+            !(recorded_at instanceof Date) ||
+            !Array.isArray(first) ||
+            !first.includes(item_id)
+          )
+            continue;
+          const previous = times.get(item_id);
+          if (!previous || recorded_at > previous) times.set(item_id, recorded_at);
+        }
+        return [...times].map(([item_id, recorded_at]) => ({ item_id, recorded_at }));
+      }
       case remarksSql.writer:
       case remarksSql.remarks:
       case talkSql.questions:

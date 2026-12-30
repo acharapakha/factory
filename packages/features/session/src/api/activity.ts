@@ -51,9 +51,11 @@ export async function readRunActivity(
 
 type Snapshot = Pick<RunActivity, "role" | "startedAt" | "freshness" | "rows">;
 interface Window extends Snapshot {
+  startedAt: string;
   batch: number;
   sequence: number;
   received: number;
+  activeAt: string | undefined;
   expiry: NodeJS.Timeout;
 }
 
@@ -84,15 +86,16 @@ export function activityBuffer() {
     const remaining = received + 6_000 - performance.now();
     if (remaining <= 0) return;
     const id = key(update);
-    const previous = current(id);
+    const window = current(id);
     const { batch, rows, role } = update;
     const startedAt = new Date(update.startedAtMs).toISOString();
+    if (window && (window.role !== role || window.startedAt > startedAt)) return;
+    // The writer can launch again under the same reservation, with its own batches and row sequence.
+    const previous = window?.startedAt === startedAt ? window : undefined;
     if (
       previous &&
       (previous.freshness === "finished" ||
         previous.batch >= batch ||
-        previous.role !== role ||
-        previous.startedAt !== startedAt ||
         (rows[0] && rows[0].sequence <= previous.sequence))
     )
       return;
@@ -105,6 +108,7 @@ export function activityBuffer() {
       role,
       startedAt,
       received,
+      activeAt: last ? new Date(Date.now() - (performance.now() - received)).toISOString() : previous?.activeAt,
       expiry: setTimeout(current, Math.ceil(remaining), id, true).unref(),
       sequence: last?.sequence ?? previous?.sequence ?? 0,
       freshness: finished ? "finished" : "running",
@@ -123,5 +127,13 @@ export function activityBuffer() {
     const { role, startedAt, freshness, rows } = turn;
     return { role, startedAt, freshness, rows: rows.slice() };
   }
-  return { publish, read };
+  function agentActivity(execution: Execution) {
+    const turn = turns.get(key(execution));
+    if (!turn) return;
+    const { activeAt, startedAt, freshness } = turn;
+    const finished = freshness === "finished";
+    const changedAt = finished && activeAt && activeAt > startedAt ? activeAt : startedAt;
+    return { finished, activeAt, changedAt };
+  }
+  return { publish, read, agentActivity };
 }

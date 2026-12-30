@@ -5704,8 +5704,8 @@ describe("platform-db", () => {
     // The stage check finds the work of a run by this link.
     expect(await head()).toBe(summary.headRevision);
     const runs = await readTogether(ctx, (read) => read.traversalRuns(request.itemId, request.traversalId));
-    expect(runs.map(({ provider, headRevision }) => [provider, headRevision])).toStrictEqual([
-      [request.provider, summary.headRevision],
+    expect(runs.map(({ provider, headRevision, turnHeld }) => [provider, headRevision, turnHeld])).toStrictEqual([
+      [request.provider, summary.headRevision, false],
     ]);
     const foreign = (await repositories()).db;
     const other = await foreign.resolveScope(worker, p2);

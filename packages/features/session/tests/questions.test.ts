@@ -840,10 +840,12 @@ describe("questions", () => {
       const at = Date.parse(report.at);
       const fresh = statusSentence(facts, at + 120_000);
       expect(fresh.now).toBe(
-        "An agent is working on the change: writing tests, 60 % done, about 15 more minutes (said 2 min ago).",
+        "Writing the change: last active 2 min ago. Report: writing tests, 60 % done, about 15 more minutes (said 2 min ago).",
       );
       expect(fresh.next).toBe(statusSentence({ ...facts, reports: [] }, at).next);
-      expect(statusSentence(facts, at + 720_000).now).toBe("An agent is working on the change: no report for 12 min.");
+      expect(statusSentence(facts, at + 720_000).now).toContain(
+        "writing tests, 60 % done, about 15 more minutes (said 12 min ago)",
+      );
       f.buffer.end(execution);
       expect(f.buffer.report(execution)).toBeUndefined();
     },

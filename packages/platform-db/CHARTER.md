@@ -134,6 +134,9 @@ The machine definitions live in `machines/` and their generated tables live in `
 - `recordTurnUsage(context, usage)` records the first counts and their receipt time together for each attempt that held a turn, even after replacement. Cache writes are part of new input. A duplicate leaves older reports without detail unchanged.
 - `recordCitation(context, identity, citation, provenance)` checks the authenticated actor and the verified channel retained at scope resolution. It appends the citation and its evidence node together. `listCitations(context, itemId)` reads through a scoped view.
 
+In `readTogether`, `lastRunChanges(itemIds)` gives the last recorded activity of each item's runs across traversals, when known.
+The current traversal's run rows distinguish turns still held for execution from sealed or released turns.
+
 ### Stage turns
 
 - `recoverStageTurns(context, options)` inspects active turns outside transactions.

@@ -100,6 +100,7 @@ function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobod
     case "checks": {
       if (over) break;
       const [code, ...failed] = reason?.split(":") ?? [];
+      if (code === "in_merge_queue") return { now: now.mergeQueue, next: fill(next.mergeQueue, { nobody }) };
       if (code === "ci_failed")
         return {
           now: fill(now.checkFailed, { names: failed.length ? `: ${failed.join(", ")}` : "" }),
@@ -135,6 +136,7 @@ export function agentTask({ tasks }: Work) {
   const rows = tasks.variant === "known" ? tasks.items : [];
   return (
     rows.find(({ run }) => run !== undefined && NEEDS_SOMEBODY.includes(run.phase)) ??
+    rows.find(({ run }) => run?.phase === "in_turn") ??
     rows.find(({ state }) => state === "running") ??
     rows.find(({ state }) => state.startsWith("waiting_")) ??
     rows.at(-1)
@@ -154,11 +156,13 @@ function agent({ work: item, reports }: Facts, stage: string, nobody: string, at
     case "attached":
       return { now: fill(now.preparing, { work }), next: fill(next.preparing, { nobody }) };
     case "idle":
+      return { now: fill(now.betweenTurns, { work }), next: then };
+    case "finishing":
+      return { now: fill(now.collecting, { work }), next: then };
     case "in_turn": {
-      const notes = reports && agentNotes(item, reports, at);
-      if (notes && notes.count > 1)
-        return { now: `${notes.count} agents are working on ${work}. ${notes.text}.`, next: then };
-      return { now: fill(now.working, { work: notes ? `${work}: ${notes.text}` : work }), next: then };
+      const current = "working" in step ? step.working : fill(now.working, { work });
+      const notes = agentNotes(item, reports ?? [], at);
+      return { now: notes ? `${current}: ${notes}.` : `${current}.`, next: then };
     }
     case "recovering":
       return { now: fill(now.interrupted, { work }), next: fill(next.interrupted, { nobody }) };

@@ -3,11 +3,12 @@ import { span } from "./usage-text.ts";
 
 export const AGENT_REPORTS_HEADER = "Factory-Agent-Reports";
 
-/** Without a line, at is the start of a turn that has yet to report. */
+/** A scanned report and the latest observed activity of the same turn. */
 export interface AgentReport {
   readonly runId: string;
   readonly at: string;
   readonly line?: string;
+  readonly activeAt?: string;
 }
 
 export function progressLine(line: string) {
@@ -21,20 +22,21 @@ export function agentNotes({ tasks }: WorkStatus, reports: readonly AgentReport[
   if (tasks.variant !== "known") return;
   const active = tasks.items.filter(({ run }) => run?.phase === "in_turn");
   const notes: string[] = [];
+  const age = (instant: string) => span(Math.floor((clock - Date.parse(instant)) / 60_000));
   for (const [index, { run }] of active.entries()) {
     const report = reports.find(({ runId }) => runId === run?.runId);
-    if (!report) continue;
-    const age = Math.floor((clock - Date.parse(report.at)) / 60_000);
     const label = active.length > 1 ? `Agent ${index + 1}: ` : "";
-    if (age >= 10) notes.push(`${label}no report for ${span(age)}`);
-    else if (report.line) {
-      const parsed = progressLine(report.line);
-      if (!parsed) continue;
+    const activeAt = report?.activeAt ?? (report?.line ? report.at : undefined);
+    const activityNote = activeAt ? `last active ${age(activeAt)} ago` : "last activity unknown";
+    const parsed = report?.line && progressLine(report.line);
+    if (report && parsed) {
       const { activity, percent, minutes } = parsed;
       notes.push(
-        `${label}${activity}, ${percent} % done, about ${minutes} more minute${minutes === 1 ? "" : "s"} (said ${span(age)} ago)`,
+        `${label}${activityNote}. Report: ${activity}, ${percent} % done, about ${minutes} more minute${minutes === 1 ? "" : "s"} (said ${age(report.at)} ago)`,
       );
+    } else {
+      notes.push(`${label}${activityNote}`);
     }
   }
-  if (notes.length) return { count: active.length, text: notes.join(". ") };
+  if (notes.length) return notes.join(". ");
 }

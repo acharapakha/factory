@@ -304,6 +304,7 @@ export class ItemStartStore {
     this.#on(approvals.newestOfItem, () => []);
     this.#on(items.traversalRuns, () => []);
     this.#on(items.factTimes, () => []);
+    this.#on(items.lastRunChanges, () => []);
     this.#on(items.usedTraversal, () => []);
     this.#on(items.pendingShipment, () => []);
     this.#on(items.roundShipment, () => []);

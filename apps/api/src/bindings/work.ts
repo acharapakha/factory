@@ -21,7 +21,7 @@ import {
   roundRetryReason,
 } from "@acharapakha/factory-contracts/words";
 import { readChange, type StoredWait } from "@acharapakha/factory-features/broker/api";
-import { readAgentReport } from "@acharapakha/factory-features/session/api";
+import { readAgentStatus } from "@acharapakha/factory-features/session/api";
 import {
   acceptCommand,
   isOwner,
@@ -59,8 +59,9 @@ function taskRow(assignmentId: Task["assignmentId"], runs: Work["runs"]): Task {
   // Runs of one assignment follow each other: the open one is the present one. The last one began last.
   const run = runs.find(({ phase }) => !ENDED.includes(phase)) ?? runs.at(-1);
   if (!run) return { assignmentId, state: "unknown" };
-  const { runId, phase } = run;
-  const working = ["provisioning", "admitting", "in_turn", "idle", "recovering"].includes(phase);
+  const { runId } = run;
+  const phase = run.phase === "in_turn" && run.turnHeld === false ? "finishing" : run.phase;
+  const working = ["provisioning", "admitting", "in_turn", "finishing", "idle", "recovering"].includes(phase);
   return {
     assignmentId,
     state: phase === "completed" ? "done" : working ? "running" : "unknown",
@@ -75,11 +76,12 @@ function tasksOf({ runs }: Work): WorkStatus["tasks"] {
   return { variant: "known", items: rows.slice(0, MAX_TASKS), omitted: Math.max(0, rows.length - MAX_TASKS) };
 }
 
-function statusOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): WorkStatus {
+function statusOf({ projectId }: ProjectContext, itemId: ItemId, work: Work, { lastRunChangeAt }: Outside): WorkStatus {
   const { item, movedAt, intake, traversal } = work;
   // Before its first transition the item is where its start put it, so the start's time counts.
   const begins = !item && neverBegan(work) === undefined ? intake?.record.sourceEvent.observedAt : undefined;
-  const lastTransitionAt = movedAt?.toISOString() ?? begins;
+  const changedAt = lastRunChangeAt && (!movedAt || lastRunChangeAt > movedAt) ? lastRunChangeAt : movedAt;
+  const lastTransitionAt = changedAt?.toISOString() ?? begins;
   const workTypeId = item?.workType ?? intake?.workType;
   return {
     projectId,
@@ -109,12 +111,15 @@ interface Outside {
   readonly waitsForSlot: boolean;
   readonly workflowMissing: boolean;
   readonly repair: string | undefined;
+  readonly lastRunChangeAt: Date | null | undefined;
 }
 async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(itemId: ItemId) => Outside> {
   const [effects, waiting] = [await read.itemEffects(itemIds), await read.waitingForSlot(itemIds)];
   const missing = await read.missingWorkflows(itemIds);
   const repairs = await read.repairWaits(itemIds);
+  const runChanges = await read.lastRunChanges(itemIds);
   return (itemId) => ({
+    lastRunChangeAt: runChanges.get(itemId),
     workflowMissing: missing.has(itemId),
     repair: repairs.get(itemId),
     change: effects.has(itemId) ? readChange(effects.get(itemId)) : undefined,
@@ -185,8 +190,8 @@ export function workNotMoving(context: ProjectContext, now: number) {
     for (const { itemId, ticket } of intakes) {
       const work = await read.work(itemId);
       if (!work) continue;
-      const status = statusOf(context, itemId, work);
       const change = outside(itemId);
+      const status = statusOf(context, itemId, work, change);
       const facts = {
         work: status,
         reason: reasonOf(context, itemId, work, change),
@@ -221,12 +226,13 @@ const listOf = (context: ProjectContext, cursor: string | undefined, limit: numb
     );
     const items: WorkList["items"] = rows.map(({ itemId, ticket, startedAt, work }) => {
       const { identifier: key, title, objective } = ticket;
+      const change = outside(itemId);
       return {
         ticket: { key, ...(title && { title }), labels: objective.labels },
         startedAt: startedAt.toISOString(),
-        status: statusOf(context, itemId, work),
-        reason: reasonOf(context, itemId, work, outside(itemId)),
-        progress: progressOf(context, itemId, work, outside(itemId)),
+        status: statusOf(context, itemId, work, change),
+        reason: reasonOf(context, itemId, work, change),
+        progress: progressOf(context, itemId, work, change),
       };
     });
     const last = items.at(-1)?.status.itemId;
@@ -310,27 +316,63 @@ function shown({
 export function workBindings(
   db: Repositories,
   servingBuild: string,
-  live?: Parameters<typeof readAgentReport>[2],
+  live?: Parameters<typeof readAgentStatus>[2],
 ): readonly Binding[] {
-  async function withReports(
+  async function withActivity(
     caller: ClientPrincipal,
     context: ProjectContext,
     body: WorkStatus | WorkList,
     clean: Parameters<Handler>[5],
   ) {
-    if (!live || !clean || !(isChat(caller) || (caller.verifiedOwnerChannel && isOwner(context)))) return body;
-    const items = "items" in body ? body.items.map((row) => row.status) : [body];
+    if (!live) return body;
+    const buffers = live;
+    const scan = isChat(caller) || (caller.verifiedOwnerChannel && isOwner(context)) ? clean : undefined;
     const reports: AgentReport[] = [];
-    for (const { status, tasks } of items) {
-      if (status !== "running" || tasks.variant !== "known") continue;
-      for (const { run } of tasks.items) {
+    let changed = false;
+
+    async function observe(status: WorkStatus): Promise<WorkStatus> {
+      const { tasks } = status;
+      if (status.status !== "running" || tasks.variant !== "known") return status;
+      let { lastTransitionAt } = status;
+      const items = [...tasks.items];
+      for (const [index, task] of tasks.items.entries()) {
+        const { run } = task;
         if (run?.phase !== "in_turn") continue;
-        const report = await readAgentReport(context, run.runId, live).catch(() => undefined);
-        if (report && (await clean(report))) reports.push(report);
+        const observed = await readAgentStatus(context, run.runId, buffers).catch(() => undefined);
+        if (!observed) continue;
+        if (
+          observed.changedAt &&
+          (!lastTransitionAt || Date.parse(observed.changedAt) > Date.parse(lastTransitionAt))
+        ) {
+          lastTransitionAt = observed.changedAt;
+          changed = true;
+        }
+        if (observed.finished) {
+          items[index] = { ...task, run: { ...run, phase: "finishing" } };
+          changed = true;
+        }
+        const { report } = observed;
+        if (!scan || !report) continue;
+        if (await scan(report)) reports.push(report);
+        else if (report.activeAt) {
+          const activity = { runId: report.runId, at: report.activeAt, activeAt: report.activeAt };
+          if (await scan(activity)) reports.push(activity);
+        }
       }
+      return { ...status, ...(lastTransitionAt && { lastTransitionAt }), tasks: { ...tasks, items } };
     }
-    if (!reports.length) return body;
-    return new JsonWithHeaders(body, { [AGENT_REPORTS_HEADER]: JSON.stringify(reports), "cache-control": "no-store" });
+
+    let result: WorkStatus | WorkList;
+    if ("items" in body) {
+      const items: WorkList["items"][number][] = [];
+      for (const row of body.items) items.push({ ...row, status: await observe(row.status) });
+      result = { ...body, items };
+    } else result = await observe(body);
+    if (!changed && !reports.length) return body;
+    return new JsonWithHeaders(result, {
+      ...(reports.length && { [AGENT_REPORTS_HEADER]: JSON.stringify(reports) }),
+      "cache-control": "no-store",
+    });
   }
 
   const read =
@@ -345,7 +387,7 @@ export function workBindings(
         const work = await reads.work(id);
         return work ? answer(context, id, work, (await outsideOf(reads, [id]))(id)) : undefined;
       });
-      return body && "tasks" in body ? withReports(caller, context, body, clean) : body;
+      return body && "tasks" in body ? withActivity(caller, context, body, clean) : body;
     };
 
   /** Stores the command with its delivery to the item's workflow, which decides. */
@@ -412,7 +454,7 @@ export function workBindings(
         if (!validateWorkListInput(input)) throw new OperationProblem("invalid_request");
         const context = await open(db, caller, projectId);
         return (
-          context && withReports(caller, context, await listOf(context, input.cursor, input.limit ?? PAGE_SIZE), clean)
+          context && withActivity(caller, context, await listOf(context, input.cursor, input.limit ?? PAGE_SIZE), clean)
         );
       },
     ],

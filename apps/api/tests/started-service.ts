@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  type ActivityRow,
   type ActorRef,
   type ClientPrincipal,
   type ProjectId,
@@ -768,9 +769,16 @@ export function startedServiceTests(cli: {
       { sequence: 1, elapsedMs: 42, phase: "tool", tool: "search", call: 1, callCount: 1, status: "working" } as const,
     ];
     const startedAtMs = Date.now();
-    const publish = async () =>
+    const publish = async (batch = 1, events: readonly ActivityRow[] = rows, start = startedAtMs) =>
       expect(
-        await project.observations().activity?.({ fence, logicalTurn, role: "writer", startedAtMs, batch: 1, rows }),
+        await project.observations().activity?.({
+          fence,
+          logicalTurn,
+          role: "writer",
+          startedAtMs: start,
+          batch,
+          rows: [...events],
+        }),
       ).toBe(true);
     const say = async (text: string, sequence = 1) =>
       expect(
@@ -863,8 +871,24 @@ export function startedServiceTests(cli: {
     });
 
     it("only scanned progress reaches list and status for the owner and chat", async () => {
-      const { phase, grant, say, factory, seedItem, enableChat, terminalOf, items, traversalRuns, runId, logicalTurn } =
-        await watchService();
+      const {
+        phase,
+        grant,
+        publish,
+        say,
+        factory,
+        seedItem,
+        enableChat,
+        terminalOf,
+        items,
+        traversalRuns,
+        runId,
+        logicalTurn,
+        setReserved,
+        owner,
+        rows,
+        startedAtMs,
+      } = await watchService();
       const itemId = "item-watch";
       await grant(1);
       await phase("in_turn");
@@ -884,15 +908,23 @@ export function startedServiceTests(cli: {
         end_reason: null,
         ci_wait_until: null,
       });
-      traversalRuns.push({
+      const run = {
         item_id: itemId,
         traversal_id: "visit",
         run_id: runId,
         assignment_id: logicalTurn.assignmentId,
         provider: "codex",
         phase: "in_turn",
+        turn_held: true,
         head_revision: null,
-      });
+        recorded_at: new Date("2026-01-02T03:04:05.000Z"),
+      };
+      traversalRuns.push(run);
+      expect((await factory("status", itemId)).output).toContain("Writing the change: last activity unknown.");
+      await publish();
+      expect((await factory("status", itemId)).output).toContain(
+        "Writing the change: last active less than a minute ago.",
+      );
       await say("Private details.\nProgress: checking tests | 60% | 15 min");
       const chat = enableChat();
       for (const result of [await factory("status", itemId), await terminalOf(chat, "list", "--json")]) {
@@ -904,8 +936,54 @@ export function startedServiceTests(cli: {
         await say(`Progress: ${protectedValue} | 30% | 7 min`, sequence + 2);
         const status = await factory("status", itemId);
         expect(status.code, status.output).toBe(0);
+        expect(status.output).toContain("last active");
         expect(status.output).not.toMatch(/synthetic-runner-key|synthetic-postgres-password|30 % done/);
       }
+      expect((await owner.getWorkStatus(itemId)).lastTransitionAt).toBe(new Date(startedAtMs).toISOString());
+      const end: ActivityRow = {
+        sequence: 2,
+        elapsedMs: 43,
+        phase: "turn",
+        status: "finished",
+        call: null,
+        tool: null,
+        callCount: 1,
+      };
+      await publish(2, [end]);
+      const handoff = await factory("status", itemId);
+      expect(handoff.code, handoff.output).toBe(0);
+      expect(handoff.output).toContain("The factory is collecting the result of the change.");
+      expect(handoff.output).not.toContain("last active");
+      const collecting = await owner.getWorkStatus(itemId);
+      expect(collecting.tasks).toMatchObject({ items: [{ run: { phase: "finishing" } }] });
+      const finishedAt = Date.parse(collecting.lastTransitionAt ?? "");
+      expect(finishedAt).toBeGreaterThanOrEqual(startedAtMs);
+      expect((await owner.listWork()).items[0]?.status).toMatchObject({
+        tasks: { items: [{ run: { phase: "finishing" } }] },
+        lastTransitionAt: collecting.lastTransitionAt,
+      });
+
+      const restart = Math.max(Date.now(), finishedAt + 1);
+      await publish(1, rows, restart);
+      await publish(3, [end]);
+      expect((await factory("status", itemId)).output).toContain(
+        "Writing the change: last active less than a minute ago.",
+      );
+      expect(await owner.getWorkStatus(itemId)).toMatchObject({
+        tasks: { items: [{ run: { phase: "in_turn" } }] },
+        lastTransitionAt: new Date(restart).toISOString(),
+      });
+      await publish(2, [end], restart);
+      expect((await owner.getWorkStatus(itemId)).tasks).toMatchObject({ items: [{ run: { phase: "finishing" } }] });
+
+      run.turn_held = false;
+      setReserved(false);
+      expect((await owner.getWorkStatus(itemId)).tasks).toMatchObject({ items: [{ run: { phase: "finishing" } }] });
+      run.phase = "completed";
+      run.recorded_at = new Date();
+      const completed = await owner.listWork();
+      expect(completed.items[0]?.status.lastTransitionAt).toBe(run.recorded_at.toISOString());
+      expect(completed.items[0]?.status.tasks).toMatchObject({ items: [{ run: { phase: "completed" } }] });
     });
 
     // A second scan at the public address protects values known only to the API.

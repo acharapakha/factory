@@ -5,6 +5,40 @@ import { statusFacts } from "./apple-words.ts";
 const now = Date.parse("2030-01-02T12:00:00Z");
 
 describe("status text", () => {
+  it("keeps activity and an older report visible until the agent hands back the turn", () => {
+    const first = (phase: string, activeAt: string, line?: string) => {
+      const facts = statusFacts({
+        status: "running",
+        stage: "implement",
+        tasks: [{ state: "running", phase }],
+        openApprovals: 0,
+      });
+      const { tasks } = facts.work;
+      const run = tasks.variant === "known" && tasks.items[0]?.run;
+      if (!run) expect.unreachable();
+      const reports = [{ runId: run.runId, at: "2030-01-02T11:10:00Z", activeAt, ...(line && { line }) }];
+      return workText({ ...facts, reports }, now).split("\n")[0];
+    };
+    const line = "Progress: reading files | 40% | 5 min";
+    expect(first("in_turn", "2030-01-02T11:59:59Z", line)).toContain(
+      "reading files, 40 % done, about 5 more minutes (said 50 min ago)",
+    );
+    expect(first("in_turn", "2030-01-02T11:59:59Z")).toContain("last active less than a minute ago");
+    expect(first("in_turn", "2030-01-02T11:10:00Z")).toContain("last active 50 min ago");
+    expect(first("finishing", "2030-01-02T11:59:59Z", line)).toBe(
+      "The factory is collecting the result of the change.",
+    );
+  });
+
+  it("names the merge queue while the host is processing a queued change", () => {
+    const facts = statusFacts({
+      status: "running",
+      stage: "ship",
+      waitsFor: { kind: "checks", reason: "in_merge_queue" },
+      openApprovals: 0,
+    });
+    expect(workText(facts, now).split("\n")[0]).toBe("Waiting in the merge queue.");
+  });
   // Why: a stopped run needs both commands, even when another agent is still working.
   it("status puts a stopped run first and names the project in both commands", () => {
     const facts = statusFacts({

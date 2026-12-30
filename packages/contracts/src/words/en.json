@@ -242,14 +242,17 @@
     "stages": {
       "implement": {
         "work": "the change",
+        "working": "Writing the change",
         "next": "the factory checks the change and asks for an approval."
       },
       "validate": {
         "work": "the validation of the change",
+        "working": "Checking the change",
         "next": "an approval is asked for, or the change is fixed first."
       },
       "review": {
         "work": "the review of the change",
+        "working": "Reviewing the change",
         "next": "an approval is asked for, whatever the review says."
       },
       "other": {
@@ -284,13 +287,16 @@
       "approval": "The change is ready and waits for an approval.",
       "approvalHeld": "The merge is held: its approval doesn't count now.",
       "noStage": "The work is running. Its present step is unknown.",
-      "ship": "The factory is preparing or shipping the change.",
+      "ship": "The factory is preparing the pull request.",
+      "mergeQueue": "Waiting in the merge queue.",
+      "collecting": "The factory is collecting the result of {work}.",
+      "betweenTurns": "The factory is preparing the next turn for {work}.",
       "roundRetry": "The factory is waiting after consecutive rounds ended the same way. {reason}",
       "roundReturned": "The change was sent back (sent_back).",
       "roundReview": "The review sent the change back (review_objected).",
       "noAgent": "No agent is recorded at work on {work} yet.",
       "preparing": "An agent is being made ready to work on {work}.",
-      "working": "An agent is working on {work}.",
+      "working": "An agent is working on {work}",
       "interrupted": "The agent working on {work} was interrupted.",
       "question": "The agent has a question.",
       "writerQuestion": "The writer has a question for you.{pause}",
@@ -324,6 +330,7 @@
       "shippingWait": "the change is merged when the checks are green.{nobody} If they are not green {inTime}, nothing is merged and the item ends.",
       "repair": "the factory waits up to seven days for the repair to merge and pass its checks.",
       "merged": "the factory waits until the checks on the target branch have passed.{nobody}",
+      "mergeQueue": "the code host checks the queued change before merging it.{nobody}",
       "approval": "it has to be approved or rejected. Once approved, it is merged when the checks are green.",
       "approvalHeld": "something changed after the approval, such as the critical paths, the switch that allowed the approval, or your own words on the ticket. If you undo a setting and start the factory again, the factory looks again within an hour, or after the first day within a day. Pausing and resuming the item makes it look at once. Otherwise end the item. If its pull request is open, you can merge it yourself.",
       "noStage": "Unknown. The records name nothing it waits for.",

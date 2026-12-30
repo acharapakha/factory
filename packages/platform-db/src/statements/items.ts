@@ -591,6 +591,8 @@ export interface TraversalRun {
   readonly provider: string;
   /** The state of the run machine. */
   readonly phase: string;
+  /** Whether the current attempt still holds a turn it can execute. */
+  readonly turnHeld?: boolean;
   /** The commit that the run's stored change summary is of. Null for a run that committed no change. */
   readonly headRevision: string | null;
 }
@@ -600,22 +602,47 @@ export interface TraversalRun {
  */
 export const traversalRuns = declare<[items: readonly string[], traversals: readonly string[]], TraversalRun>(
   "callback",
-  `select r.item_id,r.run_id,r.assignment_id,r.provider,f.run_state->>'tag' as phase,s.head_revision
+  `select r.item_id,r.run_id,r.assignment_id,r.provider,f.run_state->>'tag' as phase,s.head_revision,
+   exists(select from public.turns t
+     where (t.project_id,t.assignment_id,t.run_id,t.generation,t.attempt_id)=
+       (f.project_id,r.assignment_id,f.run_id,f.generation,f.attempt_id)
+     and t.logical_turn_seq::text=(f.run_state#>>'{turn,logicalTurnSeq}')
+     and t.reserved and t.sealed_digest is null) as turn_held
  from public.runs r join public.run_fences f on (f.project_id,f.run_id)=(r.project_id,r.run_id)
  left join public.visible_change_summaries s on (s.project_id,s.item_id,s.head_revision)=(r.project_id,r.item_id,r.head_revision)
  where (r.item_id,r.traversal_id) in (select * from unnest($1::varchar[],$2::varchar[]))
  order by r.assignment_id,public.run_began_at(r.run_id),r.run_id`,
-  ({ item_id: itemId, run_id: runId, assignment_id: assignmentId, provider, phase, head_revision: headRevision }) => {
+  ({
+    item_id: itemId,
+    run_id: runId,
+    assignment_id: assignmentId,
+    provider,
+    phase,
+    turn_held: turnHeld,
+    head_revision: headRevision,
+  }) => {
     if (
       !validateId(itemId) ||
       !validateRunId(runId) ||
       !validateAssignmentId(assignmentId) ||
       !validateId(provider) ||
       typeof phase !== "string" ||
+      typeof turnHeld !== "boolean" ||
       (headRevision !== null && !validateId(headRevision))
     )
       throw new Error("Invalid stored run");
-    return { itemId, runId, assignmentId, provider, phase, headRevision };
+    return { itemId, runId, assignmentId, provider, phase, turnHeld, headRevision };
+  },
+);
+
+/** Include earlier traversals, since their runs may finish after the item moves on. */
+export const lastRunChanges = declare<[readonly string[]], { itemId: ItemId; at: Date | null }>(
+  "callback",
+  `select item_id,max(public.last_recorded_at('run',run_id)) as recorded_at
+ from public.runs where item_id=any($1) group by item_id`,
+  ({ item_id: itemId, recorded_at: at }) => {
+    if (!validateItemId(itemId) || (at !== null && !(at instanceof Date))) throw new Error("Invalid stored run time");
+    return { itemId, at };
   },
 );
 export const changeJournal = declare<[string, string], string>(

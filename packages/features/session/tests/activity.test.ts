@@ -38,7 +38,7 @@ describe("activity", () => {
       first,
       { ...first, batch: 1, rows: [] },
       { ...first, batch: 3 },
-      { ...first, batch: 4, startedAtMs: 200, rows: [row(4)] },
+      { ...first, batch: 4, startedAtMs: 50, rows: [row(4)] },
     ])
       buffer.publish(update);
     if (buffer.read(target)?.freshness !== "running") expect.unreachable();
@@ -59,6 +59,44 @@ describe("activity", () => {
       freshness: "finished",
       rows: [end],
     });
+  });
+
+  it("a correction starts a new activity window for the same reservation", () => {
+    let now = 0;
+    const start = Date.parse("2030-01-02T11:10:00Z");
+    spyOn(performance, "now").mockImplementation(() => now);
+    spyOn(Date, "now").mockImplementation(() => start + now);
+    const buffer = activityBuffer();
+    const first = { ...target, startedAtMs: start };
+    const end = { ...row(2), phase: "turn", status: "finished", call: null, tool: null } as const;
+    buffer.publish({ ...first, batch: 2, rows: [end] });
+    now = 50 * 60_000;
+    const correction = { ...first, startedAtMs: start + now };
+    buffer.publish({ ...correction, batch: 1, rows: [] });
+    buffer.publish({ ...first, batch: 3, rows: [end] });
+    buffer.publish({ ...correction, batch: 2, rows: [row(1)] });
+    expect(buffer.read(target)).toMatchObject({ freshness: "running", rows: [row(1)] });
+    expect(buffer.agentActivity(target)?.activeAt).toBe(new Date(start + now).toISOString());
+  });
+
+  it("runner heartbeats keep the window fresh without advancing agent activity", () => {
+    let now = 0;
+    const start = Date.parse("2030-01-02T11:10:00Z");
+    spyOn(performance, "now").mockImplementation(() => now);
+    spyOn(Date, "now").mockImplementation(() => start + now);
+    const buffer = activityBuffer();
+    buffer.publish({ ...target, batch: 1, rows: [] });
+    expect(buffer.agentActivity(target)?.activeAt).toBeUndefined();
+    buffer.publish({ ...target, batch: 2, rows: [row(1)] });
+    const first = new Date(start).toISOString();
+    expect(buffer.agentActivity(target)?.activeAt).toBe(first);
+    now = 50 * 60_000;
+    buffer.publish({ ...target, batch: 3, rows: [] });
+    expect(buffer.read(target)?.freshness).toBe("running");
+    expect(buffer.read(target)?.rows).toStrictEqual([]);
+    expect(buffer.agentActivity(target)?.activeAt).toBe(first);
+    buffer.publish({ ...target, batch: 4, rows: [row(2)] });
+    expect(buffer.agentActivity(target)?.activeAt).toBe(new Date(start + now).toISOString());
   });
 
   it("an early timer still expires unread rows at six seconds", () => {
@@ -176,16 +214,24 @@ describe("activity", () => {
 
   it("a report survives a cut line and a replay, but never a failed scan or a new turn", () => {
     const buffer = outputBuffer();
-    const at = new Date().toISOString();
+    const at = "2030-01-02T11:10:00.000Z";
+    const later = "2030-01-02T11:59:00.000Z";
     const line = "Progress: coding | 0% | 1440 min";
-    const send = (sequence: number, text: string, cut = false) =>
-      buffer.publish({ logicalTurn, fence, state: "text", message: { sequence, text, cut, at } });
-    send(1, line);
-    send(2, "Progress: finished | 100% | 0 min", true);
-    send(1, "Progress: replay | 1% | 9 min");
+    const send = (sequence: number, text: string, time: string, cut = false) =>
+      buffer.publish({ logicalTurn, fence, state: "text", message: { sequence, text, cut, at: time } });
+    send(1, "A message without a report.", at);
+    expect(buffer.lastActiveAt(target)).toBe(at);
+    expect(buffer.report(target)).toBeUndefined();
+    send(2, line, at);
+    send(3, "Progress: finished | 100% | 0 min", later, true);
+    send(2, "Progress: replay | 1% | 9 min", at);
+    expect(buffer.lastActiveAt(target)).toBe(later);
     expect(buffer.report(target)).toStrictEqual({ runId: fence.runId, at, line });
-    expect(buffer.report({ logicalTurn: turn(logicalTurn.logicalTurnSeq + 1), fence })).toBeUndefined();
+    const next = { logicalTurn: turn(logicalTurn.logicalTurnSeq + 1), fence };
+    expect(buffer.lastActiveAt(next)).toBeUndefined();
+    expect(buffer.report(next)).toBeUndefined();
     buffer.publish({ logicalTurn, fence, state: "withheld" });
+    expect(buffer.lastActiveAt(target)).toBeUndefined();
     expect(buffer.report(target)).toBeUndefined();
   });
 

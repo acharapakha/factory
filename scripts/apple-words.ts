@@ -131,6 +131,8 @@ const STAGES = { implement: "implement", validate: "validate", review: "review",
 const PHASES = {
   preparing: "requested",
   working: "in_turn",
+  collecting: "finishing",
+  betweenTurns: "idle",
   interrupted: "recovering",
   question: "awaiting_input",
   permission: "awaiting_approval",
@@ -167,6 +169,7 @@ function situations(): Map<string, Case> {
   waits("checkFailed.named", "checks", "ci_failed:{names}");
   for (const [name, reason] of Object.entries(CHECKS)) waits(`checks.${name}`, "checks", reason);
   waits("codeHost", "code_host");
+  waits("mergeQueue", "checks", "in_merge_queue");
   all.set("otherWait", { ...running, waitsFor: { kind: "{value}" } });
   all.set("waitOver", { ...running, waitUntil: OVER });
   all.set("merged", { ...running, merged: true });
@@ -212,7 +215,7 @@ export function statusCases(): readonly Case[] {
   );
   const unsure = filled.map((known): Case => ({ ...known, openApprovals: null }));
   const running = { status: "running", stage: "implement", openApprovals: 0 } as const;
-  const phases = ["admitting", "provisioning", "attached", "idle", "cancelled", "superseded", "suspended", "unknown"];
+  const phases = ["admitting", "provisioning", "attached", "cancelled", "superseded", "suspended", "unknown"];
   const task = (state: string, phase?: string) => ({ state, ...(phase && { phase }) });
   return [
     ...filled,

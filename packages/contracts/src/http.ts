@@ -35,6 +35,7 @@ function readReports(header: string | null): AgentReport[] {
         row &&
         validateRunId(row.runId) &&
         validateInstant(row.at) &&
+        (row.activeAt === undefined || validateInstant(row.activeAt)) &&
         (row.line === undefined || (typeof row.line === "string" && progressLine(row.line))),
     );
   } catch {

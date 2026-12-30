@@ -70,11 +70,17 @@ export function outputBuffer() {
     }
     return { state: turn.state, omitted: turn.omitted, messages: turn.messages.slice() };
   }
-  function report(current: Execution) {
+  function currentWindow(current: Execution) {
     const turn = turns.get(runKey(current.logicalTurn.projectId, current.fence.runId));
-    return turn?.execution === key(current) ? turn.report : undefined;
+    return turn?.execution === key(current) ? turn : undefined;
   }
-  return { publish, end, read, report };
+  function report(current: Execution) {
+    return currentWindow(current)?.report;
+  }
+  function lastActiveAt(current: Execution) {
+    return currentWindow(current)?.messages.at(-1)?.at;
+  }
+  return { publish, end, read, report, lastActiveAt };
 }
 
 export async function readRunOutput(
@@ -95,16 +101,23 @@ export async function readRunOutput(
   };
 }
 
-/** Only for a visible working run. A later turn of that run cannot inherit the note. */
-export async function readAgentReport(
+/** Only for a visible run. The current reservation must still match the observations. */
+export async function readAgentStatus(
   context: ProjectContext,
   runId: RunId,
   live: { output: ReturnType<typeof outputBuffer>; activity: ReturnType<typeof activityBuffer> },
-): Promise<AgentReport | undefined> {
+) {
   const run = await readRunState(context, runId);
   if (!run?.turn || !isCurrent(run, run.turn)) return;
+  const activity = live.activity.agentActivity(run.turn);
+  if (activity?.finished) return { finished: true, changedAt: activity.changedAt };
   const report = live.output.report(run.turn);
-  if (report) return report;
-  const start = live.activity.read(run.turn)?.startedAt;
-  if (start && Date.now() - Date.parse(start) >= 600_000) return { runId, at: start };
+  const activityAt = activity?.activeAt;
+  const textAt = live.output.lastActiveAt(run.turn);
+  const activeAt = textAt && (!activityAt || Date.parse(textAt) > Date.parse(activityAt)) ? textAt : activityAt;
+  return {
+    finished: false,
+    changedAt: activity?.changedAt,
+    report: activeAt ? { ...(report ?? { runId, at: activeAt }), activeAt } : undefined,
+  };
 }
