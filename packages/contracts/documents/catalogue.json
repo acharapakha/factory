@@ -3551,7 +3551,7 @@
       "family": "work",
       "name": "WorkStatus",
       "major": 1,
-      "digest": "sha256:1b8d9649f1bd9aa499287b3d5540126fb82c7a9497805aeb110c974f3d1877cd"
+      "digest": "sha256:6a277f403dfc2528c4f1ae178960f380ebb214ea0bcede2ad007ce4e4e1b7a10"
     },
     "urn:factory:work:WorkTiming:1": {
       "family": "work",
@@ -8045,7 +8045,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkStatus:1",
-      "outputDigest": "sha256:1b8d9649f1bd9aa499287b3d5540126fb82c7a9497805aeb110c974f3d1877cd"
+      "outputDigest": "sha256:6a277f403dfc2528c4f1ae178960f380ebb214ea0bcede2ad007ce4e4e1b7a10"
     },
     {
       "operationId": "GetWorkTiming",

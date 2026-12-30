@@ -228,7 +228,9 @@ export class ItemStartStore {
     });
 
     this.#raw(items.item, (id) => rows(this.#items.get(id)));
-    this.#raw(items.itemsOf, (ids) => ids.flatMap((id) => rows(this.#items.get(id))));
+    this.#raw(items.itemsOf, (ids) =>
+      ids.flatMap((id) => rows(this.#items.get(id)).map((row) => ({ ...row, last_run_change_at: null }))),
+    );
     this.#on(intakes.originalStart, () => []);
     this.#raw(direction, (id) => rows(this.#directions.get(id)));
     this.#on(saveDirection, (_project, id, traversal_id, result_digest, choice, command_key) => {

@@ -100,10 +100,23 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   While the tracker gives no answer (a limit, a timeout, an outage), nothing is stored and the caller can repeat the command.
   Until something supplies a project's setup, each start is declined with `project_not_set_up`.
 - `GetWorkPath` gives a verified owner the item's stage visits, their queue and release times and the untrusted steps reported by its agents. Chat logins cannot read them.
-- `GetWorkStatus` answers what is stored and says `unknown` for the rest. `lastTransitionAt` is the time of the last transition, or of the start while there is none. `GetWorkReason` has why the item ended and until when it waits for CI. `GetWorkProgress` has the pull request, its merge commit and whether the item waits for a run slot, the checks, the code host or an approval that no longer counts (`approval`), or (`resume`) for a person who lets its stopped run go on. A cancel declined for missing history at this revision takes precedence in `waitsFor` as `workflow_missing`. It reads the stored delivery, broker and slot records and asks the code host nothing. `GetWorkReview` has what the last review of the change answered, or that it runs or is over without a valid answer. A review is over once the item has left its stage, also when its run broke. Once the change was sent back, its answer counts as none (`unanswered`), because it is about an earlier change, until the next review starts or the item moves on without one. At shipping, a pass without a reviewer turn or a recorded spending refusal reports `none`.
+- `GetWorkStatus` answers what is stored and says `unknown` for the rest.
+  `lastTransitionAt` gives the latest recorded change of the item or any of its runs, or the start while there is none.
+  A run whose turn reservation has ended is shown as idle until the next phase is recorded.
+  A finished launch under a current reservation is shown as collecting the result until the turn advances or a correction launches.
+  `GetWorkReason` has why the item ended and until when it waits for CI.
+  `GetWorkProgress` has the pull request, its merge commit and whether the item waits for a run slot, the checks, the code host or an approval that no longer counts (`approval`), or (`resume`) for a person who lets its stopped run go on.
+  A cancel declined for missing history at this revision takes precedence in `waitsFor` as `workflow_missing`.
+  It reads the stored delivery, broker and slot records and asks the code host nothing.
+  `GetWorkReview` has what the last review of the change answered, or that it runs or is over without a valid answer.
+  A review is over once the item has left its stage, also when its run broke.
+  Once the change was sent back, its answer counts as none (`unanswered`), because it is about an earlier change, until the next review starts or the item moves on without one.
+  At shipping, a pass without a reviewer turn or a recorded spending refusal reports `none`.
 - `GetWorkReason` and each `ListWork` row report a scheduled round retry in the existing open reason code, with the time and the reason the last round ended.
 - For the verified owner and the owner's chats, `ListWork` and `GetWorkStatus` can include a `Factory-Agent-Reports` response header.
-  It holds a JSON array with the run ID, time and optional progress line for visible working runs.
+  It holds a JSON array with entries for visible working runs.
+  An entry carries the run ID and the time of a progress line or observed agent event.
+  Progress entries also carry the line.
   The API scans each note again before release and forbids caching a response carrying notes.
   Missing or withheld notes leave the answer intact.
   Chats still have no access to the messages in `GetRunOutput`.

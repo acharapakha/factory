@@ -11,7 +11,7 @@ import type { StageStatus } from "../work/StageStatus.ts";
 import type { TaskStatus } from "../work/TaskStatus.ts";
 
 /**
- * The reader's view of one item. Include only authorized records and identifiers. Filter before limiting each list. omitted counts only additional rows the reader may see and is zero unless the list contains the full 200 rows. Use the unknown variant when coverage cannot be established. A known empty list establishes absence in this view. Missing optional facts are unknown or inapplicable. Neither absence nor a wait establishes completion. Include revision exactly when status is known. Take revision from the same item read as status and stage and use it as Command.expectedRevision. lastTransitionAt gives the time of the last item transition when known.
+ * The reader's view of one item. Include only authorized records and identifiers. Filter before limiting each list. omitted counts only additional rows the reader may see and is zero unless the list contains the full 200 rows. Use the unknown variant when coverage cannot be established. A known empty list establishes absence in this view. Missing optional facts are unknown or inapplicable. Neither absence nor a wait establishes completion. Include revision exactly when status is known. Take revision from the same item read as status and stage and use it as Command.expectedRevision. lastTransitionAt gives the time of the latest recorded item or run change when known.
  */
 export interface WorkStatus {
   projectId: ProjectId;

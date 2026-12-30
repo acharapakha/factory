@@ -245,14 +245,28 @@ function transaction(project: Project): ProjectTx {
         return item ? [item] : [];
       }
       case itemsSql.itemsOf:
-        return [...project.items.values()].filter(({ item_id }) => Array.isArray(first) && first.includes(item_id));
+        return [...project.items.values()]
+          .filter(({ item_id }) => Array.isArray(first) && first.includes(item_id))
+          .map((row) => ({
+            ...row,
+            last_run_change_at: project.traversalRuns
+              .filter(({ item_id }) => item_id === row.item_id)
+              .map(({ changed_at }) => changed_at)
+              .filter((at): at is Date => at instanceof Date)
+              .reduce<Date | null>((latest, at) => (!latest || at > latest ? at : latest), null),
+          }));
       case itemsSql.traversalRuns:
-        return project.traversalRuns.filter(
-          ({ item_id, traversal_id }) =>
-            Array.isArray(first) &&
-            Array.isArray(second) &&
-            first.some((id, i) => id === item_id && second[i] === traversal_id),
-        );
+        return project.traversalRuns
+          .filter(
+            ({ item_id, traversal_id }) =>
+              Array.isArray(first) &&
+              Array.isArray(second) &&
+              first.some((id, i) => id === item_id && second[i] === traversal_id),
+          )
+          .map((row) => ({
+            ...row,
+            reserved: runs.get(String(row.run_id))?.reservation !== undefined,
+          }));
       case spendSql.spendStarts:
         return project.spendStarts;
       case spendSql.spendAttempts:
