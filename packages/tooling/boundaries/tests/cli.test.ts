@@ -431,7 +431,7 @@ describe("cli", () => {
       ]);
       expect(files("pipeline")).toStrictEqual([]);
     });
-  }, 15_000);
+  });
 
   // Each refusal must name the file in the offending workflow, even when other modules fail too.
   for (const [feature, file] of [

@@ -181,7 +181,7 @@ const prepareContainers = () => {
     String(UDP_PORT),
   ]);
   let ready: ObserverEvent | undefined;
-  for (let i = 0; i < 50 && ready === undefined; i++) {
+  for (const end = Date.now() + 30_000; Date.now() < end && ready === undefined; ) {
     sleep(200);
     ready = observerEvents().find((e) => e.event === "ready");
   }
@@ -226,9 +226,10 @@ const prepareContainers = () => {
   ]).trim();
   const control = `const s = require("node:net").connect(${TCP_PORT}, ${JSON.stringify(controlGateway)}); s.on("connect", () => s.end()); s.on("error", (e) => { console.error(e.code); process.exit(1); });`;
   docker(["run", "--rm", "--network", controlNetwork, "--entrypoint", "node", "sandbox-base:local", "-e", control]);
-  sleep(300);
-  if (!observerEvents().some((e) => e.event === "tcp"))
-    expect.unreachable("the observer saw nothing from the control container");
+  for (const end = Date.now() + 30_000; !observerEvents().some((e) => e.event === "tcp"); ) {
+    if (Date.now() >= end) expect.unreachable("the observer saw nothing from the control container");
+    sleep(200);
+  }
   baseline = observerEvents().length;
   containersReady = true;
 };

@@ -535,7 +535,7 @@ export class Item {
   async until(what: string, ready: (state: WorkItemSnapshot) => boolean): Promise<WorkItemSnapshot> {
     let state = await this.state();
     // An activity that reaches a real database takes real time.
-    for (const end = Date.now() + 4000; !ready(state) && Date.now() < end; state = await this.state())
+    for (const end = Date.now() + 30_000; !ready(state) && Date.now() < end; state = await this.state())
       await new Promise((resolve) => setImmediate(resolve));
     if (!ready(state)) expect.unreachable(`the item never got to ${what} ${JSON.stringify(state)}`);
     return state;

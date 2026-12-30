@@ -56,7 +56,7 @@ import {
 } from "@acharapakha/factory-features/ship/activities";
 import { readOwnText, readOwnToolText } from "@acharapakha/factory-platform/own";
 import type { loadPacks } from "@acharapakha/factory-platform/packs";
-import { listOwnSkills } from "@acharapakha/factory-platform/skills";
+import { listOwnSkills, shippedSkillDigests } from "@acharapakha/factory-platform/skills";
 import { type ProjectContext, readQuotaAccount, readTogether } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import type { CodeHost } from "@acharapakha/factory-ports/code-host";
@@ -273,6 +273,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
     ),
     recordAssembly({
       context,
+      shippedSkillDigests,
       packs: loaded,
       catalogue,
       servedTools: servedTools(helpers),

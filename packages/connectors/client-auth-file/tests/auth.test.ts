@@ -57,7 +57,7 @@ describe("auth", () => {
     const pending = auth.authenticate();
     controller.abort();
     expect(await pending).toStrictEqual({ ok: false, error: "unavailable" });
-  }, 2000);
+  });
 
   // Hex decoding alone silently discards trailing junk after a matching digest.
   it("a malformed digest makes authentication unavailable", async () => {

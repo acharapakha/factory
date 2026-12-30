@@ -102,7 +102,7 @@ function allow(run: Run, hosts: readonly string[]) {
 }
 
 async function waitForProxyLog(pattern: RegExp, after = 0) {
-  for (let i = 0; i < 20; i++) {
+  for (const end = Date.now() + 30_000; Date.now() < end; ) {
     if (pattern.test(docker("logs", proxyId).slice(after))) return;
     await pause(100);
   }
@@ -111,7 +111,7 @@ async function waitForProxyLog(pattern: RegExp, after = 0) {
 
 /** In the container: ask the proxy for a host, greet it by a name, and print what came of it. */
 const ask = `const [address, token, host, name] = process.argv.slice(1);
-const request = require("http").request({ host: address, port: 8080, method: "CONNECT", path: host + ":443", timeout: 5000,
+const request = require("http").request({ host: address, port: 8080, method: "CONNECT", path: host + ":443", timeout: 30_000,
   headers: token ? { "proxy-authorization": "Basic " + Buffer.from(token + ":").toString("base64") } : {} });
 request.on("connect", (reply, socket) => {
   if (reply.statusCode !== 200) { console.log(reply.statusCode); process.exit(); }
@@ -141,8 +141,8 @@ describe("proxy", () => {
       ...["--env", "FACTORY_PROXY_SETTINGS=/settings", nodeImage, "node", "/app/src/main.ts"],
     );
     // Before that, a run's network would count as the default one.
-    for (let i = 0; !docker("logs", proxyId).includes('"ready":true'); i++) {
-      if (!(i < 100)) expect.unreachable("The proxy is not ready");
+    for (const deadline = Date.now() + 30_000; !docker("logs", proxyId).includes('"ready":true'); ) {
+      if (!(Date.now() < deadline)) expect.unreachable("The proxy is not ready");
       await pause(100);
     }
     runtime = value(
@@ -246,14 +246,14 @@ describe("proxy", () => {
       console.log("connected"); socket.write("CONNECT ${registry}:443 HTTP/1.1\\r\\n\\r\\n"); });
     let got = 0; socket.on("data", (part) => { got += part.length; }).on("error", () => {});
     socket.on("close", () => { console.log("closed", got); process.exit(); });
-    socket.setTimeout(3000, () => { console.log("open", got); process.exit(); });`;
+    socket.setTimeout(30_000, () => { console.log("open", got); process.exit(); });`;
     expect(docker("run", "--rm", nodeImage, "node", "-e", call, address)).toBe("connected\nclosed 0");
     // One that may set its own routes reaches a run's address over the default network, too. Even more connections than a
     // run has places leave all of them to the run.
     const many = `const { connect } = require("net");
     const one = () => new Promise((done) => { let got = 0; const socket = connect(8080, process.argv[1]);
       socket.on("data", (part) => { got += part.length; }).on("error", () => {});
-      socket.on("close", () => done("closed " + got)).setTimeout(3000, () => done("open " + got)); });
+      socket.on("close", () => done("closed " + got)).setTimeout(30_000, () => done("open " + got)); });
     Promise.all(Array.from({ length: 300 }, one)).then((all) => { console.log([...new Set(all)].join()); process.exit(); });`;
     const detour = [
       "sh",

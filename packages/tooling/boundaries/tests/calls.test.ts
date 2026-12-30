@@ -66,7 +66,7 @@ describe("calls", () => {
       // A started child offers no signal of its own: signals go through signalExternal, by declared name.
       expect(untyped.stdout).toMatch(/Property 'signal' does not exist/);
     });
-  }, 10_000);
+  });
 
   // Why: a symlink could lead C5 to read code outside the unit, or hide the zone's real code;
   // the fixture runner refuses symlinks, so this is the only place the refusal is proved.

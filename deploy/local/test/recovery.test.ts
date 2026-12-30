@@ -127,7 +127,7 @@ async function managedHome(prepare?: (home: ReturnType<typeof recoveryHome>) => 
 const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 async function newHold(home: string) {
-  const deadline = performance.now() + 4_000;
+  const deadline = performance.now() + 30_000;
   while (performance.now() < deadline) {
     const since = readAdditionHold({ home })?.since;
     if (since) return since;

@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Lab, type Ticket } from "../../../apps/worker/tests/whole-path/lab.ts";
 import * as run from "../../../apps/worker/tests/whole-path/run-stand-ins.ts";
 import { standIn, TABLE } from "../../../apps/worker/tests/whole-path/table.ts";
-import { places, writePrivate } from "../factory.ts";
+import { FILTERED, places, writePrivate } from "../factory.ts";
 import { onlyMaintenance } from "../maintenance.ts";
 import { type UpdateSystem, updateCommand } from "../update.ts";
 import { compose } from "./compose.ts";
@@ -494,7 +494,7 @@ describe("one command updates the factory", () => {
     const kept = { ...env, COMPOSE_PROJECT_NAME: "test", FACTORY_PORT: "18090" };
     Object.assign(env, kept, { GH_TOKEN: "private" });
     expect((await update()).status).toBe(0);
-    expect(state.startEnv).toStrictEqual(kept);
+    expect(state.startEnv).toStrictEqual({ ...kept, [FILTERED]: String(process.pid) });
   });
 
   it("a project whose new tickets stay closed is named with the version that runs", async () => {

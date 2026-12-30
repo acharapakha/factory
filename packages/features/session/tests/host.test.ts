@@ -845,7 +845,7 @@ describe("host", () => {
       ]);
       if (!signal?.aborted) expect.unreachable();
       if (f.state.token !== undefined) expect.unreachable();
-    }, 5_000);
+    });
 
   // A failed start gives the host no handle with which to prove that the program cleaned up.
   it("a folder left by start blocks teardown and recovery even after restart", async () => {
@@ -1832,7 +1832,7 @@ describe("host", () => {
     resume.resolve();
     await Promise.all([ending, next]);
     await a.calls["session.teardown.v1"]({ ...teardown, fence: lookup.fence });
-  }, 5000);
+  });
 
   // A recovered disk plan knows nothing of live handles in the same worker.
   it("a failed program close blocks the next session until it succeeds", async () => {
@@ -2441,5 +2441,5 @@ describe("host", () => {
       if (messages.length !== 2) expect.unreachable();
       for (const message of messages) expect(message ?? "").toMatch(/stop the factory and start it again/i);
     }
-  }, 5000);
+  });
 });

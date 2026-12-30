@@ -403,7 +403,6 @@ function holdClient(looked: (look: Look) => unknown, hang = false) {
   held = { looked, hang, count: 0 };
 }
 const outcome = (result: AttachViewResult<unknown>) => (result.ok ? "opened" : JSON.stringify(result.error));
-const limit = { timeout: 10_000 };
 
 function suspendRenderer(root: string) {
   const server = state(socket(root));
@@ -711,7 +710,7 @@ describe("view programs", () => {
     expect(await second.ended).toBe("lost");
     const result = view.append(handle, { phase: "late" });
     if ((result.ok ? "appended" : result.error.kind) !== "unavailable") expect.unreachable();
-  }, 5000);
+  });
 
   // Why: Ctrl-B d lets one person leave a read-only terminal without affecting other viewers or enabling other keys.
   it("Ctrl-B d detaches only the viewer that typed it while plain keys and paste stay inert", async () => {
@@ -920,7 +919,7 @@ describe("view programs", () => {
     if ((lstatSync(path).mode & 0o7777) !== 0o600) expect.unreachable();
     await view.close(second);
     expect(await second.ended).toBe("closed");
-  }, 5000);
+  });
 
   // Why: a failed client query after attach must release only the new client.
   it("a failed open after attach leaves the first viewer alone", async () => {
@@ -946,42 +945,34 @@ describe("view programs", () => {
   });
 
   // Why: on a busy machine the client can pause before it attaches. How often it was looked for says nothing about it.
-  it(
-    "a viewer whose client attaches late still opens",
-    async () => {
-      const { root, view, start, watch } = fixture(testRoot);
-      const handle = await start();
-      const watching = await watch();
-      const path = socket(root);
-      holdClient(({ client, count, release }) => {
-        if (count === 25) {
-          release();
-          expect(clientIds(path)).toContain(client.pid);
-        }
-        void turns().then(() => jest.advanceTimersByTime(10));
-      });
-      await view.close(value(await view.open(handle, "grant", watching.terminal)));
-    },
-    limit,
-  );
+  it("a viewer whose client attaches late still opens", async () => {
+    const { root, view, start, watch } = fixture(testRoot);
+    const handle = await start();
+    const watching = await watch();
+    const path = socket(root);
+    holdClient(({ client, count, release }) => {
+      if (count === 25) {
+        release();
+        expect(clientIds(path)).toContain(client.pid);
+      }
+      void turns().then(() => jest.advanceTimersByTime(10));
+    });
+    await view.close(value(await view.open(handle, "grant", watching.terminal)));
+  });
 
   // Why: a shorter limit refuses a slow machine again, and a longer one keeps the caller waiting.
-  it(
-    "a client has exactly two seconds to attach",
-    async () => {
-      const { view, start, watch } = fixture(testRoot);
-      const handle = await start();
-      const watching = await watch();
-      let looks = 0;
-      holdClient(({ count }) => {
-        looks = count;
-        void turns().then(() => jest.advanceTimersByTime(count === 1 ? 1999 : 1));
-      });
-      expect(outcome(await view.open(handle, "grant", watching.terminal))).toMatch(/did not attach in time/);
-      expect(looks).toBe(2);
-    },
-    limit,
-  );
+  it("a client has exactly two seconds to attach", async () => {
+    const { view, start, watch } = fixture(testRoot);
+    const handle = await start();
+    const watching = await watch();
+    let looks = 0;
+    holdClient(({ count }) => {
+      looks = count;
+      void turns().then(() => jest.advanceTimersByTime(count === 1 ? 1999 : 1));
+    });
+    expect(outcome(await view.open(handle, "grant", watching.terminal))).toMatch(/did not attach in time/);
+    expect(looks).toBe(2);
+  });
 
   // Why: the wait must end even if tmux hangs, and the reason must tell a slow machine from a client that can't run.
   for (const [what, expected, act] of [
@@ -1001,54 +992,46 @@ describe("view programs", () => {
     RegExp,
     (act: { client: Child; tick: (ms: number) => void; stop: () => unknown; withdraw: () => void }) => unknown,
   ][])
-    it(
-      `a viewer whose client ${what} during a look that hangs is refused with that reason`,
-      async () => {
-        let granted = true;
-        const { view, start, watch } = fixture(testRoot, async () => granted);
-        const handle = await start();
-        const watching = await watch();
-        const advance = (ms: number) => jest.advanceTimersByTime(ms);
-        const looks: Look[] = [];
-        const killed = Promise.withResolvers<unknown>();
-        holdClient((look) => {
-          looks.push(look);
-          look.process.once("exit", (_, signal) => killed.resolve(signal));
-          act({ client: look.client, tick: advance, stop: () => view.stop(handle), withdraw: () => (granted = false) });
-        }, true);
-        expect(outcome(await view.open(handle, "grant", watching.terminal))).toMatch(expected);
-        expect(await killed.promise).toBe("SIGKILL");
-        // A timer that is left would keep the host's process alive and signal a client that is long gone.
-        const [look] = looks;
-        if (!look) expect.unreachable();
-        const kill = spyOn(look.client, "kill");
-        advance(2000);
-        expect(kill.mock.calls.length).toBe(0);
-      },
-      limit,
-    );
-
-  // Why: a client that attaches right after its grant was withdrawn must never be shown the run.
-  it(
-    "a grant that is withdrawn just before the client attaches is refused",
-    async () => {
+    it(`a viewer whose client ${what} during a look that hangs is refused with that reason`, async () => {
       let granted = true;
-      const { root, view, start, watch } = fixture(testRoot, async () => granted);
+      const { view, start, watch } = fixture(testRoot, async () => granted);
       const handle = await start();
       const watching = await watch();
-      const path = socket(root);
-      holdClient(({ client, count, release }) => {
-        if (count > 1) return;
-        granted = false;
-        release();
-        expect(clientIds(path)).toContain(client.pid);
-        void turns().then(() => jest.advanceTimersByTime(10));
-      });
-      expect(outcome(await view.open(handle, "grant", watching.terminal))).toMatch(/denied/);
-      expect(clientIds(path)).toEqual([]);
-    },
-    limit,
-  );
+      const advance = (ms: number) => jest.advanceTimersByTime(ms);
+      const looks: Look[] = [];
+      const killed = Promise.withResolvers<unknown>();
+      holdClient((look) => {
+        looks.push(look);
+        look.process.once("exit", (_, signal) => killed.resolve(signal));
+        act({ client: look.client, tick: advance, stop: () => view.stop(handle), withdraw: () => (granted = false) });
+      }, true);
+      expect(outcome(await view.open(handle, "grant", watching.terminal))).toMatch(expected);
+      expect(await killed.promise).toBe("SIGKILL");
+      // A timer that is left would keep the host's process alive and signal a client that is long gone.
+      const [look] = looks;
+      if (!look) expect.unreachable();
+      const kill = spyOn(look.client, "kill");
+      advance(2000);
+      expect(kill.mock.calls.length).toBe(0);
+    });
+
+  // Why: a client that attaches right after its grant was withdrawn must never be shown the run.
+  it("a grant that is withdrawn just before the client attaches is refused", async () => {
+    let granted = true;
+    const { root, view, start, watch } = fixture(testRoot, async () => granted);
+    const handle = await start();
+    const watching = await watch();
+    const path = socket(root);
+    holdClient(({ client, count, release }) => {
+      if (count > 1) return;
+      granted = false;
+      release();
+      expect(clientIds(path)).toContain(client.pid);
+      void turns().then(() => jest.advanceTimersByTime(10));
+    });
+    expect(outcome(await view.open(handle, "grant", watching.terminal))).toMatch(/denied/);
+    expect(clientIds(path)).toEqual([]);
+  });
 
   // Why: unlinking the directory cannot prove that a blocked renderer and its server exited.
   it("stop waits for both processes even with a suspended renderer", async () => {
@@ -1111,40 +1094,36 @@ describe("view programs", () => {
   });
 
   // Why: tmux binds its socket and only then listens on it. On a busy machine a client can come in between.
-  it(
-    "a session is opened only once the server accepts a connection",
-    async () => {
-      const { root, start } = fixture(testRoot);
-      const events: string[] = [];
-      let listen: (() => void) | undefined;
-      beforeListen = (startListening) => {
-        // A stale Unix socket gives ECONNREFUSED until the server starts listening.
-        const path = socket(root);
-        const stale = createServer();
-        stale.listen(`${path}.early`);
-        renameSync(`${path}.early`, path);
-        chmodSync(path, 0o600);
-        stale.close();
-        listen = () => {
-          rmSync(path);
-          startListening();
-        };
+  it("a session is opened only once the server accepts a connection", async () => {
+    const { root, start } = fixture(testRoot);
+    const events: string[] = [];
+    let listen: (() => void) | undefined;
+    beforeListen = (startListening) => {
+      // A stale Unix socket gives ECONNREFUSED until the server starts listening.
+      const path = socket(root);
+      const stale = createServer();
+      stale.listen(`${path}.early`);
+      renameSync(`${path}.early`, path);
+      chmodSync(path, 0o600);
+      stale.close();
+      listen = () => {
+        rmSync(path);
+        startListening();
       };
-      onSession = () => {
-        events.push("session");
-      };
-      watchConnections((outcome) => {
-        events.push(outcome);
-        if (outcome === "refused") listen?.();
-      });
-      const starting = start();
-      await turns();
-      expect(events).toEqual(["refused"]);
-      await tick(10);
-      await starting;
-      if (events[0] !== "refused") expect.unreachable();
-      expect(events.slice(0, 3)).toStrictEqual(["refused", "accepted", "session"]);
-    },
-    limit,
-  );
+    };
+    onSession = () => {
+      events.push("session");
+    };
+    watchConnections((outcome) => {
+      events.push(outcome);
+      if (outcome === "refused") listen?.();
+    });
+    const starting = start();
+    await turns();
+    expect(events).toEqual(["refused"]);
+    await tick(10);
+    await starting;
+    if (events[0] !== "refused") expect.unreachable();
+    expect(events.slice(0, 3)).toStrictEqual(["refused", "accepted", "session"]);
+  });
 });
