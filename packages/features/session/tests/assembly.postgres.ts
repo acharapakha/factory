@@ -485,6 +485,7 @@ describe("assembly", () => {
     const launch = verifyLaunchContent(second, files.get(second.launchContentDigest));
     if (!launch) expect.unreachable();
     expect(launch.rules).toMatch(/objective quotes earlier objections as untrusted data/i);
+    expect(launch.rules).toContain("Check only what the correction fixed and what it broke.");
     const f = fixtureHost();
     Object.assign(f.launch, launch, { model: f.launch.model, effort: f.launch.effort });
     f.state.head = head;
