@@ -1,4 +1,4 @@
-import { OtherBuild, serve } from "./service.ts";
+import { serve } from "./service.ts";
 import { parseWorkerConfig } from "./worker.ts";
 
 export async function startWorker(env: NodeJS.ProcessEnv, report: (line: string) => void, start = serve) {
@@ -7,6 +7,6 @@ export async function startWorker(env: NodeJS.ProcessEnv, report: (line: string)
     return 0;
   } catch (error) {
     report(`Worker stopped: ${error instanceof Error ? error.message : String(error)}`);
-    return error instanceof OtherBuild ? 75 : 1;
+    return 1;
   }
 }

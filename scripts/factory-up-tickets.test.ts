@@ -246,21 +246,11 @@ describe("factory up tickets", () => {
           const other = await installed("another-build");
           expect(
             releaseChanges(needed, runtimeManifest(project, other, toolCatalogue, []), other, new Set([profileId])),
-          ).toContainEqual({
-            part: "factory",
-            provider: undefined,
-            needed: "first-build",
-            installed: "another-build",
-            affectsTurn: false,
-          });
-          factory.onProgram("worker", () => ({ code: 75 }));
-          const without = await factory.start("up");
-          expect(without.text).toMatch(/The factory runs without its worker/);
+          ).toStrictEqual(changes);
+          // The ticket belongs to no build: the next one starts its worker and says nothing about it.
+          const next = await factory.start("up");
+          expect(next.text).not.toMatch(/without its worker/);
           expect(visible()).toEqual(waiting);
-          expect(await statusOf(ticket, factory.at.home, "running")).toMatchObject({
-            waitingApprovals: [waiting.scope.approvalId],
-          });
-          factory.onProgram("worker", () => undefined);
           expect(await ticket.command("cancel")).toBeNull();
           const { item } = await ticket.end();
           if (item.tag !== "cancelled") expect.unreachable(item.tag);

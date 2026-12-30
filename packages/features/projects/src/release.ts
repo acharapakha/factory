@@ -188,10 +188,10 @@ export function runtimeManifest(
 
 /** One part of the release that open tickets started with and this machine no longer has. */
 export interface ReleaseChange {
-  readonly part: "program" | "sandbox_image" | "session" | "factory";
+  readonly part: "program" | "sandbox_image" | "session";
   /** Whose program or session it is. */
   readonly provider?: string | undefined;
-  /** What the open tickets need: a version, an image's digest or a build. */
+  /** What the open tickets need: a version or an image's digest. */
   readonly needed: string;
   /** Null when the required component is missing or unreadable. */
   readonly installed: string | null;
@@ -201,11 +201,10 @@ const parts = {
   cli: "program",
   sandbox_image: "sandbox_image",
   adapter: "session",
-  workflow_build: "factory",
 } as const;
 const named = (kind: string): kind is keyof typeof parts => Object.hasOwn(parts, kind);
 
-/** What differs between two releases. Tools and packs come with the factory's build. */
+/** What differs between two releases. Tools and packs come with the factory's build, and any build goes on with a ticket. */
 export function releaseChanges(
   needed: RuntimeManifest,
   installed: RuntimeManifest,
