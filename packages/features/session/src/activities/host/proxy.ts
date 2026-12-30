@@ -100,5 +100,10 @@ export async function attach(host: SessionHostOptions, network: NetworkHandle, h
   const tokenSha256 = hash(token).slice(7);
   await publish(host, tokenSha256, { tokenSha256, proxyAddress, hosts });
   const url = `http://${token}@${proxyAddress}:8080`;
-  return { HTTPS_PROXY: url, HTTP_PROXY: url, ...loopbackProxyEnv };
+  return {
+    HTTPS_PROXY: url,
+    HTTP_PROXY: url,
+    ...(hosts === "any" && { https_proxy: url, http_proxy: url }),
+    ...loopbackProxyEnv,
+  };
 }

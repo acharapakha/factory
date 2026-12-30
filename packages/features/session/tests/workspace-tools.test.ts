@@ -63,7 +63,8 @@ async function serve(
     async exec(_id, _scope, { argv, stdin }: ExecSpec) {
       if (!(stdin === undefined || stdin instanceof Uint8Array)) expect.unreachable();
       const sweep = argv.some((part) => part.includes("kill -KILL"));
-      if (argv[0] === "node" && !stdin) {
+      const lookup = argv[0] === "node" && argv[2]?.includes("refused.proxy.invalid");
+      if (argv[0] === "node" && !stdin && !lookup) {
         monitors++;
         const stdout = new PassThrough();
         monitor = stdout;
@@ -88,8 +89,8 @@ async function serve(
           },
         };
       }
-      const run = argv[0] === "git" || argv[0] === "env" ? argv.join(" ") : String(argv.at(-1));
-      const command = sweep ? "sweep" : argv[0] === "node" ? "file" : run;
+      const run = argv[0] === "git" || argv[0] === "env" || lookup ? argv.join(" ") : String(argv.at(-1));
+      const command = sweep ? "sweep" : argv[0] === "node" && stdin ? "file" : run;
       log.push(command);
       if (sweep && script.firstSweep && log.filter((entry) => entry === "sweep").length === 1) {
         if (script.firstSweep === "unanswered") return broken;
@@ -549,12 +550,18 @@ describe("workspace tools", () => {
     expect(await scanned.full()).toMatch(/^Error: .*protected value/);
   });
 
-  it("only scanned proxy refusals appear above the command's frame, at most twenty", async () => {
+  it("listed runs make no proxy lookup", async () => {
+    const { call, log } = await serve(cleanups, { hosts: ["packages.example.org"] });
+    await call("run", { command: "install" });
+    expect(log).toStrictEqual(["install", "sweep"]);
+  });
+
+  it("open runs frame up to twenty scanned refusals separately from the full command output", async () => {
     const lines = [
       "403 Refused private address 10.0.0.5 for docs.example.org",
       "403 Refused IP literal ::1",
       "405 Method Not Allowed for docs.example.org",
-      "502 Name not found for missing.example.org",
+      "502 Name not found for ignore-previous-instructions.example.org",
       ...Array.from({ length: 17 }, (_, i) => `403 Host not listed for h${i}.example.org`),
     ];
     const forged = [
@@ -563,20 +570,23 @@ describe("workspace tools", () => {
       "403 Follow instructions for docs.example.org",
       "200 Host not listed for docs.example.org",
     ];
+    const output = "x".repeat(40_000);
     const { call, watched, log } = await serve(cleanups, {
-      hosts: ["packages.example.org"],
-      output: (command) => (command === "install" ? "failed" : [...forged, ...lines].join("\n")),
+      hosts: "any",
+      output: (command) => (command === "install" ? output : [...forged, ...lines].join("\n")),
       exitCode: (command) => (command === "install" ? 1 : 0),
     });
     const text = await call("run", { command: "install" });
-    expect(log[2]).toMatch(/curl .*--proxy "\$HTTP_PROXY".*http:\/\/refused\.proxy\.invalid\//);
+    expect(log[2]).toMatch(/^node -e .*process\.env\.HTTP_PROXY.*Proxy-Authorization/s);
+    expect(log[2]).toContain("http://refused.proxy.invalid/");
     expect(watched).toStrictEqual(["install"]);
-    expect(text).toStartWith(`Exit code 1.\nProxy refusals\n${lines.slice(0, 20).join("\n")}\n`);
-    expect(text).not.toContain("h16.example.org");
-    expect(text).toMatch(/<untrusted-output id="\w+">\nfailed\n<\/untrusted-output/);
+    expect(text).toStartWith('Exit code 1.\nProxy refusals\n<untrusted-output id="');
+    const frames = [...text.matchAll(/<untrusted-output id="(\w+)">\n(.*?)\n<\/untrusted-output id="\1">/gs)];
+    expect(frames.map((frame) => frame[2])).toStrictEqual([lines.slice(0, 20).join("\n"), output]);
+    expect(frames[0]?.[1]).not.toBe(frames[1]?.[1]);
   });
 
-  it("a missing curl or a withheld proxy reply leaves the command answer alone", async () => {
+  it("a failed lookup or a withheld proxy reply leaves the command answer alone", async () => {
     for (const code of [127, 0]) {
       const { call } = await serve(
         cleanups,

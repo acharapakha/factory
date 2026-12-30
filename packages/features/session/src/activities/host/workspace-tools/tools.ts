@@ -295,7 +295,26 @@ function reviewDiff({ baseRevision, headRevision, fullBaseRevision }: NonNullabl
 // /tmp runs no programs, so tools get a temporary folder in the home. Without one, the command still runs.
 const writerShell = `exec 2>&1; mkdir -p "$HOME/tmp" 2>/dev/null && export TMPDIR="$HOME/tmp"; exec bash -c -- "$1"`;
 
-// The sandbox supplies these bytes. Only the proxy's fixed reasons and validated destinations belong outside the frame.
+// Send an absolute URL to the run's proxy. The token is its username, with an empty password.
+const readRefusals = `
+const fail = () => process.exit(1);
+try {
+  const { hostname, port, username } = new URL(process.env.HTTP_PROXY);
+  require("node:http").get({
+    hostname, port, path: "http://refused.proxy.invalid/",
+    headers: {
+      Host: "refused.proxy.invalid",
+      "Proxy-Authorization": "Basic " + Buffer.from(username + ":").toString("base64"),
+    },
+    signal: AbortSignal.timeout(2000),
+  }, response => {
+    if (response.statusCode !== 200) return fail();
+    response.on("error", fail).pipe(process.stdout);
+  }).on("error", fail);
+} catch { fail(); }
+`;
+
+// Even a valid host name can be chosen by the sandbox.
 const proxyHost = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const namedRefusals = new Set([
   "403 Host not listed",
@@ -435,16 +454,14 @@ export function workspaceTools({ scan, review, research, hosts, watch, fileRoots
   }
 
   async function proxyNote(cancel: AbortSignal) {
-    // curl ignores uppercase HTTP_PROXY for HTTP. Disable the user's curl configuration as well.
-    const curl = 'exec curl -q -fs --max-time 2 --proxy "$HTTP_PROXY" http://refused.proxy.invalid/ 2>/dev/null';
     const end = await runner.run(
-      { argv: ["sh", "-c", curl], workdir: "/", limitMs: 3000, keep: { head: 8192, tail: 0 } },
+      { argv: ["node", "-e", readRefusals], workdir: "/", limitMs: 3000, keep: { head: 8192, tail: 0 } },
       cancel,
     );
     if (end.kind !== "exited" || end.exitCode !== 0 || end.outOfMemory || end.output.dropped) return "";
     const lines = end.output.head.toString().split("\n").filter(proxyRefusal).slice(0, 20).join("\n");
     if (!lines || (await scan(Buffer.from(lines)))) return "";
-    return `\nProxy refusals\n${lines}\n`;
+    return `\nProxy refusals\n${framed(lines)}\n`;
   }
 
   function showOutput(
@@ -545,7 +562,7 @@ export function workspaceTools({ scan, review, research, hosts, watch, fileRoots
     // Queue the read immediately behind this command, before another call can consume its refusals.
     const [end, refusals] = await Promise.all([
       execute(keep),
-      !diff && hosts?.length ? proxyNote(cancel).catch(() => "") : "",
+      !diff && hosts === "any" ? proxyNote(cancel).catch(() => "") : "",
     ]);
     if (end.kind === "container_lost") return refusal(early(end, limitMs));
     if (end.kind !== "exited")

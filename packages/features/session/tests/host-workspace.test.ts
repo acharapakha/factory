@@ -478,6 +478,15 @@ describe("host workspace", () => {
       const { tools } = JSON.parse(listed).result;
       expect(tools.find(({ name }: { name: string }) => name === "run").description).toMatch(says);
       expect(granted).toStrictEqual(hosts.length ? [hosts] : []);
+      const env = f.sandboxes[0]?.env;
+      if (hosts === "any") {
+        if (!env?.HTTP_PROXY || !env.HTTPS_PROXY) expect.unreachable();
+        expect(env.http_proxy).toBe(env.HTTP_PROXY);
+        expect(env.https_proxy).toBe(env.HTTPS_PROXY);
+      } else {
+        expect(env).not.toHaveProperty("http_proxy");
+        expect(env).not.toHaveProperty("https_proxy");
+      }
       await a.end();
     });
 

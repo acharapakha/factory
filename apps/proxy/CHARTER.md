@@ -73,7 +73,9 @@ Removing a run or moving it to another settings file discards its refusals.
   Up to 32 unknown logins may wait for the next check for at most a second.
   Further unknown logins are refused immediately.
   It closes a connection within a second if its original file stops allowing it, even if another file allows it.
-- The container gets `HTTPS_PROXY=http://<token>@<proxyAddress>:8080`. The token is the user name and the password is empty.
+- The sandbox gets `HTTP_PROXY` and `HTTPS_PROXY` set to `http://<token>@<proxyAddress>:8080`.
+  The token is the user name and the password is empty.
+  Only open runs also get `http_proxy` and `https_proxy` set to the same URL.
 - Each finished or refused connection is one JSON line on standard output with `host`, `sent`, `received` and `answer`. No header, content or token is logged. Any client chooses the host name in a refused line, so treat that name as untrusted text.
 - `{"settings":"applied","runs":1,"closed":2}` follows changed settings, once every connection that they no longer allow is closed. `refused` in place of `applied` means some settings could not be used. Only a successful initial load after the listener binds includes `"ready":true`.
 - Refusal responses carry `X-Proxy-Answer` with `no_run` (407), `host_not_listed` or `private_address` (403), `not_connect` (405), `name_not_found` (502) or `too_many` (503).
