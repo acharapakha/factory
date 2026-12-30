@@ -19,6 +19,7 @@ import {
   endDeliveryWait,
   type ProjectContext,
   type Reads,
+  readPlanAnswer,
   readReceipt,
   readTogether,
   recordItemTransition,
@@ -55,6 +56,18 @@ export interface PipelineOptions {
   readonly refresh?: () => Promise<{ repository: string; baseRevision: string } | undefined>;
   readonly hostId?: string;
   readonly readResult?: (digest: Digest) => Promise<Uint8Array | undefined>;
+  readonly planPublication?: (
+    itemId: ItemId,
+    reportDigest: Digest,
+  ) => Promise<
+    | "ready"
+    | "pending"
+    | "plan_ticket_list_invalid"
+    | "plan_publication_disabled"
+    | "plan_ticket_not_in_team"
+    | "plan_tickets_quarantined"
+    | "plan_publication_refused"
+  >;
   readonly joinLabels?: (left: Labels, right: Labels) => Labels;
   readonly workTypes?: readonly WorkTypePackEntry[];
   /** Whether the writers of this project may ask for helpers. */
@@ -95,6 +108,7 @@ export function pipelineActivities({
   isAccepted,
   hostId,
   readResult,
+  planPublication,
   workTypes,
   helpers,
   joinLabels,
@@ -145,7 +159,18 @@ export function pipelineActivities({
         };
       }
       const round = { ...position, ...(await lastChange?.(itemId, read)) };
-      if (!delivery) return round;
+      if (!delivery) {
+        if (item?.workType === "research" && item.route.at(-1)?.stageId === "review") {
+          const intake = await read.intake(itemId);
+          const stored = isPlanTitle(intake?.ticket.title) ? await read.researchReport(itemId) : null;
+          const bytes = stored?.resultDigest && (await readResult?.(stored.resultDigest));
+          const report = bytes && stored?.resultDigest && readStageResult(bytes, stored.resultDigest);
+          // A report is resealed on every pass. Only changes to the findings count as progress.
+          if (report && report.kind === "report")
+            return { ...round, finishedRevision: digestBytes(Buffer.from(report.body.findings)) };
+        }
+        return round;
+      }
       const { operationId, traversalId: oldTraversal, stepId, operationKey } = delivery;
       if (delivery.published) return { ...round, completedPublication: { traversalId: oldTraversal, operationKey } };
       const approvalId = delivery.dispatchable && traversalId === oldTraversal && delivery.approvalId;
@@ -242,7 +267,7 @@ export function pipelineActivities({
   }
 
   async function judge(request: StageRequest): Promise<StageAssessment> {
-    const { projectId, itemId, traversalId, stageId, requestId, acceptedRevisionRef } = request;
+    const { projectId, itemId, traversalId, stageId, requestId, acceptedRevisionRef, planCheck } = request;
     const { work, change, red, type } = await readTogether(context, async (read) => {
       const work = await read.work(itemId);
       if (work?.traversal?.traversalId !== traversalId || work.traversal.stageId !== stageId)
@@ -382,8 +407,36 @@ export function pipelineActivities({
           : plan && prior?.kind === "direction";
         if (!validPrior) return reject("invalid_brief");
       }
+      let planApproved: true | undefined;
+      if (plan && planCheck) {
+        if (stageId !== "review" || current.kind !== "report") return reject("plan_reviewer_missing");
+        if (stored.labels.sensitive) return reject("report_withheld");
+        if (planCheck === "review") {
+          const review = await readTogether(context, (read) =>
+            readPlanAnswer(read, itemId, traversalId, stored, current.sourceRevision),
+          );
+          if (!review) return reject("plan_review_unavailable");
+          if (review.answer.answer === "ask_owner")
+            return { variant: "finding", kind: "local_fix", findingId: requestId, reasonRef: "plan_review_objected" };
+          planApproved = true;
+        } else {
+          const outputs = await readTogether(context, (read) => read.stageOutputs(itemId));
+          if (
+            !outputs.some(
+              (o) => o.traversalId === traversalId && o.outputId === "report" && o.outputRef === stored.artifactId,
+            )
+          )
+            return reject("plan_review_unavailable");
+          const publication = await planPublication?.(itemId, stored.resultDigest);
+          if (publication === "pending") return { variant: "pending", evidenceRef: stored.artifactId };
+          if (publication === "plan_ticket_list_invalid")
+            return { variant: "finding", kind: "local_fix", findingId: requestId, reasonRef: publication };
+          if (publication !== "ready") return reject(publication ?? "plan_publication_disabled");
+        }
+      }
       return {
         variant: "passed",
+        ...(planApproved && { planApproved }),
         evidence: {
           ...evidence,
           outputs: [{ outputId, outputRef: stored.artifactId }],

@@ -334,6 +334,9 @@ After checking the team's automations, the owner can add its ID to `trackerStatu
 This permits writes for the started, completed and unstarted steps on that team, including outstanding work, when the tracker supports status sync.
 The launcher passes only those permissions as `FACTORY_TRACKER_STATUS`, a JSON array of objects with `projectId`, `connectorInstanceId` and `teamIds`.
 An empty array switches off updates for every configured project.
+For a running plan, the API publishes the report recorded in its review traversal after verifying the exact approval from an independent provider.
+Publication writes a private receipt for that report digest when the tickets are ready or publication is refused.
+An invalid list can be replaced by a newly approved report.
 A recovery-only start omits the setting and leaves outstanding updates alone.
 
 The API checks each configured project at startup and retries until the project is active and served.

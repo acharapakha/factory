@@ -1,9 +1,14 @@
 import { describe, expect, it } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { githubReadGuide } from "@acharapakha/factory-connectors/github";
+import { validateProjectId } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import { type ActivityName, activities } from "@acharapakha/factory-contracts/temporal";
 import { parse } from "yaml";
-import { calledActivities } from "../src/bindings/activities.ts";
+import { calledActivities, planPublication } from "../src/bindings/activities.ts";
 import { stepReader } from "../src/bindings/service.ts";
 import { snapshot } from "./fixtures.ts";
 
@@ -36,6 +41,34 @@ describe("activities", () => {
   // while a name on its list has no entry, so a call that the list doesn't have would be the one that is never noticed.
   it("the worker's list holds exactly what the features' workflows call", () => {
     expect(calledActivities).toEqual(declared());
+  });
+
+  it("uses only the ready receipt or refusal for the current plan digest", async () => {
+    const dataRoot = await mkdtemp(join(tmpdir(), "plan-receipt-"));
+    const projectId = "11111111-aaaa-4111-8111-111111111111";
+    if (!validateProjectId(projectId)) expect.unreachable();
+    const dir = join(dataRoot, "plans", projectId);
+    const reportDigest = digest("current plan");
+    const read = () => planPublication({ dataRoot, projectId }, "item-plan", reportDigest);
+    try {
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      const file = join(dir, "item-plan.json");
+      const write = (value: object) => writeFile(file, JSON.stringify(value), { mode: 0o600 });
+      expect(await read()).toBe("pending");
+      await write({ state: "refused", reportDigest: digest("earlier plan"), reason: "invalid_ticket_list" });
+      expect(await read()).toBe("pending");
+      await write({ state: "refused", reportDigest, reason: "invalid_ticket_list" });
+      expect(await read()).toBe("plan_ticket_list_invalid");
+      await write({ state: "refused", reportDigest, reason: "quarantined", detail: "private details" });
+      expect(await read()).toBe("plan_tickets_quarantined");
+      const approved = { state: "published", review: { state: "passed", digest: reportDigest } };
+      await write(approved);
+      expect(await read()).toBe("pending");
+      await write({ ...approved, ready: true });
+      expect(await read()).toBe("ready");
+    } finally {
+      await rm(dataRoot, { recursive: true, force: true });
+    }
   });
 
   // Projects without an owner layer still need the default reminders.

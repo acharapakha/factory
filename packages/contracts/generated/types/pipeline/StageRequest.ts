@@ -14,4 +14,8 @@ export interface StageRequest {
   requestId: Id;
   untrustedReproduction?: UntrustedReproduction;
   acceptedRevisionRef?: Id;
+  /**
+   * Verify the independent review, or wait for publication of the report approved in this traversal.
+   */
+  planCheck?: "review" | "publication";
 }

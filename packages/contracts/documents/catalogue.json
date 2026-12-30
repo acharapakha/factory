@@ -1427,7 +1427,7 @@
       "family": "pipeline",
       "name": "StageAssessment",
       "major": 1,
-      "digest": "sha256:2fd146eb1b5ed9bce7e593f9124eb6586b787fbb67e788df27d3c42ad3e5d89c"
+      "digest": "sha256:11197cad5316581158601d716d7bf98b209e4f68a9891aea1a299b34cf2b2128"
     },
     "urn:factory:pipeline:StageEvidence:1": {
       "family": "pipeline",
@@ -1439,7 +1439,7 @@
       "family": "pipeline",
       "name": "StageRequest",
       "major": 1,
-      "digest": "sha256:544ef7472f0f1033e01aa3a016fae5e27e6dd81c7a9aadfd4d3116286b9c955d"
+      "digest": "sha256:131ee05cde7d8d20c3a0c9e3b2b1ddb98fbbc1b345a978191656931bfc5c3ba6"
     },
     "urn:factory:pipeline:StageTurnRequest:1": {
       "family": "pipeline",
@@ -3824,7 +3824,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:pipeline:StageRequest:1",
-      "inputDigest": "sha256:544ef7472f0f1033e01aa3a016fae5e27e6dd81c7a9aadfd4d3116286b9c955d",
+      "inputDigest": "sha256:131ee05cde7d8d20c3a0c9e3b2b1ddb98fbbc1b345a978191656931bfc5c3ba6",
       "output": ["urn:factory:ship:PublicationAnswer:1"],
       "outputDigests": {
         "urn:factory:ship:PublicationAnswer:1": "sha256:68ca79d74d6030f2fcb6333cf4849303f351fe516e77403f8606ca7fc74bfc4f"
@@ -3844,7 +3844,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:pipeline:StageRequest:1",
-      "inputDigest": "sha256:544ef7472f0f1033e01aa3a016fae5e27e6dd81c7a9aadfd4d3116286b9c955d",
+      "inputDigest": "sha256:131ee05cde7d8d20c3a0c9e3b2b1ddb98fbbc1b345a978191656931bfc5c3ba6",
       "output": ["urn:factory:ship:ShipPlan:1"],
       "outputDigests": {
         "urn:factory:ship:ShipPlan:1": "sha256:8301b0c7531387aa8d19d603636f118304f710ae49a05b03b6f4bb75f8b2eb53"
@@ -4520,10 +4520,10 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:pipeline:StageRequest:1",
-      "inputDigest": "sha256:544ef7472f0f1033e01aa3a016fae5e27e6dd81c7a9aadfd4d3116286b9c955d",
+      "inputDigest": "sha256:131ee05cde7d8d20c3a0c9e3b2b1ddb98fbbc1b345a978191656931bfc5c3ba6",
       "output": ["urn:factory:pipeline:StageAssessment:1"],
       "outputDigests": {
-        "urn:factory:pipeline:StageAssessment:1": "sha256:2fd146eb1b5ed9bce7e593f9124eb6586b787fbb67e788df27d3c42ad3e5d89c"
+        "urn:factory:pipeline:StageAssessment:1": "sha256:11197cad5316581158601d716d7bf98b209e4f68a9891aea1a299b34cf2b2128"
       },
       "identity": "requestIdentity",
       "authority": "workflowControl",

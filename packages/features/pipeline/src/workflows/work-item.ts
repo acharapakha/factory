@@ -45,7 +45,7 @@ import { ItemEnded, ItemRun, RoundEnded, reasonOf } from "./item-run.ts";
 import { type EndReason, reported } from "./reasons.ts";
 import { progressBackoffEnabled, roundsEnabled, roundThinkingEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
 import { finishMerge } from "./ship-stage.ts";
-import { resumePublication, routeShip, traverse } from "./traversal.ts";
+import { resumePlanTickets, resumePublication, routeShip, traverse } from "./traversal.ts";
 import {
   WORK_ITEM_CURSOR_QUERY,
   WORK_ITEM_STATE_QUERY,
@@ -375,6 +375,10 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
     await run.item({ type: "human_cancel", openTasks: [] }, { causeRef: itemId });
     return false;
   }
+  if (state.planPublicationTraversalId) {
+    await waitForRound(run, reason);
+    return !isOver(state.item);
+  }
   const published = stored.completedPublication;
   if (published && state.operation?.operationKey === published.operationKey) {
     const next = await resumePublication(
@@ -486,11 +490,16 @@ async function work(run: ItemRun, def: ValidWorkType): Promise<boolean> {
   if (["received", "triaging", "ready", "awaiting_type"].includes(state.item.tag) && !(await admit(run, def)))
     return false;
   for (;;) {
-    await migrate(run);
-    const next = await traverse(run, def);
-    if (!(await advanceStage(run, next))) return false;
+    const publishingPlan = state.planPublicationTraversalId;
+    if (!publishingPlan) await migrate(run);
+    const next = publishingPlan ? await resumePlanTickets(run, def, publishingPlan) : await traverse(run, def);
+    if (next) {
+      const more = await advanceStage(run, next);
+      if (publishingPlan) delete state.planPublicationTraversalId;
+      if (!more) return false;
+    }
     const { historyLength, continueAsNewSuggested } = workflowInfo();
-    if (historyLength < state.historySoftLimit && !continueAsNewSuggested) continue;
+    if (next && historyLength < state.historySoftLimit && !continueAsNewSuggested) continue;
     // No run is open here; with every handler answered, `state` is all there is to carry.
     await run.waitUntil(allHandlersFinished);
     return true;
@@ -500,6 +509,7 @@ async function work(run: ItemRun, def: ValidWorkType): Promise<boolean> {
 async function advanceStage(run: ItemRun, next: NextStage): Promise<boolean> {
   const { state } = run;
   state.edgeCounters = next.counters;
+  if (next.to === "plan_publication") return true;
   const merged =
     next.to !== "stage" &&
     (run.outsideMerged ||
@@ -510,6 +520,11 @@ async function advanceStage(run: ItemRun, next: NextStage): Promise<boolean> {
   if (next.to === "stopped") {
     if (next.afterMerge && state.item.tag === "stopping" && !roundsEnabled()) {
       await finishCancel(run, true);
+      return false;
+    }
+    if (next.terminal) {
+      state.lastEscalation = next.reason;
+      await run.item({ type: "pipeline_stopped", reasonRef: next.reason });
       return false;
     }
     await run.stop(next.reason);

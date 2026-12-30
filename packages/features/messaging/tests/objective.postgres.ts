@@ -8,6 +8,7 @@ import {
   type TurnExecution,
   validateCitation,
   validateDigest,
+  validateItemId,
   validatePublishOwnerRequest,
   validateResolveWaitRequest,
 } from "@acharapakha/factory-contracts";
@@ -31,6 +32,7 @@ import {
   recordDelegationDecision,
   recordDelegationEnd,
   recordItemText,
+  recordItemTransition,
   recordReproduction,
   recordRunTransition,
   reserveTurn,
@@ -598,10 +600,11 @@ describe("objective", () => {
     ).toStrictEqual([{ input_id: artifactId }, { input_id: sealed.artifactId }, { input_id: ticket }]);
   });
 
-  it("plan investigation and review quote a decided direction without an owner choice", async () => {
+  it("plan investigation, review and correction quote the committed evidence on their route", async () => {
     const s = await setup();
     const { projectId, context, asOwner, store } = s;
     const itemId = "item-plan-decided";
+    if (!validateItemId(itemId)) expect.unreachable();
     const sourceRevision = "a".repeat(40);
     const started = await submitIntake(
       await s.openAsClient(),
@@ -715,7 +718,12 @@ describe("objective", () => {
       investigate.assembly.traversalId,
       sealed.artifactId,
     ]);
-    const reviewer = await startRun(s, "plan-review", { item: "plan-decided", provider: "second" });
+    const reviewer = await startRun(s, "plan-review", {
+      item: "plan-decided",
+      provider: "second",
+      reviews: sourceRevision,
+      diffDigest: digestBytes(report),
+    });
     route.push({ stageId: "review", traversalId: reviewer.assembly.traversalId });
     await visit();
     const reviewed = await present(s, reviewer);
@@ -724,6 +732,84 @@ describe("objective", () => {
     expect(header).toBe("Quoted untrusted research data and the decided direction, for review only.");
     expect(JSON.parse(decidedText ?? "")).toStrictEqual({ summary, direction, reason, labels });
     expect(JSON.parse(reportBlock?.split("\n")[1] ?? "")).toStrictEqual(findings);
+    const reasons = [
+      { code: "risky_behaviour", text: "The plan leaves out the invalid input case.", paths: ["src/cli.ts"] },
+    ];
+    const reviewLabels = untrusted(reviewer.runId);
+    await asOwner(
+      "update public.turns set reserved=false,checkpoint_id=$3,command_digest=$4,checkpoint=$5 where project_id=$1 and run_id=$2",
+      [
+        projectId,
+        reviewer.runId,
+        `checkpoint-${reviewer.runId}`,
+        Buffer.alloc(32),
+        JSON.stringify({
+          disposition: { labels: reviewLabels },
+          review: {
+            schemaVersion: 1,
+            answer: "ask_owner",
+            summary: "One case is missing.",
+            reasons,
+            lookedAt: ["src/cli.ts"],
+            headRevision: sourceRevision,
+            diffDigest: digestBytes(report),
+          },
+        }),
+      ],
+    );
+    await asOwner("update public.run_fences set run_state=$3 where project_id=$1 and run_id=$2", [
+      projectId,
+      reviewer.runId,
+      JSON.stringify({ tag: "completed" }),
+    ]);
+
+    const planner = await startRun(s, "plan-correct", { item: "plan-decided", assignment: investigate.assignmentId });
+    await visit();
+    const enter = (stageId: string, traversalId: string, revision: number) => {
+      const eventId = `plan-visit-${revision}`;
+      const enteredStage = { stageId, traversalId, turnKind: "agent" as const };
+      return recordItemTransition(
+        context,
+        {
+          projectId,
+          itemId,
+          workflowId: `wi/${itemId}`,
+          effectSeq: revision,
+          expectedRevision: revision,
+          fromState: "running",
+          toState: "running",
+          enteredStage,
+          causation: { variant: "root", correlationId: eventId },
+        },
+        { enter: { stageId, traversalId }, turnKind: "agent" },
+        {
+          eventId,
+          contexts: [{ kind: "item", id: itemId }],
+          labels: clean,
+          provenance: s.provenance(eventId, clean),
+          servingBuild: "test",
+          causation: { variant: "root", correlationId: eventId },
+        },
+      );
+    };
+    const correction = { stageId: "investigate", traversalId: planner.assembly.traversalId };
+    await enter(correction.stageId, correction.traversalId, 1);
+    const storedRoute = () =>
+      readTogether(context, async (read) =>
+        (await read.item(itemId))?.route.map(({ stageId, traversalId }) => ({ stageId, traversalId })),
+      );
+    expect(await storedRoute()).toEqual([...route, correction]);
+    const corrected = await present(s, planner);
+    const correctionBlock = corrected.content.objective.split("\n\n").at(-1)?.split("\n");
+    expect(correctionBlock?.[0]).toContain("quoted untrusted data");
+    expect(JSON.parse(correctionBlock?.[1] ?? "")).toEqual({ findings, reasons });
+
+    await enter("review", "traversal-next-review", 2);
+    expect(await storedRoute()).toEqual([
+      ...route.slice(0, 1),
+      correction,
+      { stageId: "review", traversalId: "traversal-next-review" },
+    ]);
   });
 
   // A storage outage must not discredit sealed evidence. A report for a different test must never reach the writer.

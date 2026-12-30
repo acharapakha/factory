@@ -4,3 +4,5 @@ export const roundsEnabled = () => false;
 export const roundThinkingEnabled = () => false;
 export const unlimitedReturnsEnabled = () => false;
 export const progressBackoffEnabled = () => false;
+
+export const planReviewReturnsEnabled = () => false;

@@ -2030,6 +2030,8 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "pipelineId",
   "plain",
   "plan",
+  "planApproved",
+  "planCheck",
   "planId",
   "planRef",
   "planRevision",

@@ -288,7 +288,12 @@ export const itemArea = (tx: Tx, project: string) => ({
           !(await chosenBrief(tx, itemId))
         )
           invalid("Research delivery requires the chosen brief and report");
-      } else if (stageEvidence.stageId === "investigate") {
+      } else if (
+        stageEvidence.stageId === "investigate" ||
+        (stageEvidence.stageId === "review" &&
+          route.at(-2)?.stageId === "investigate" &&
+          (await intakeOf(tx, itemId))?.ticket.title?.startsWith("Plan:") === true)
+      ) {
         if (
           toState !== "running" ||
           output.outputId !== "report" ||
@@ -345,7 +350,14 @@ export const itemArea = (tx: Tx, project: string) => ({
       const previous = route.findIndex((r) => r.stageId === enter.stageId);
       const round = change.round ?? route[previous]?.round;
       const roundHistory = request.enteredStage?.roundHistory;
-      if (previous >= 0) route.splice(previous);
+      const planCorrection =
+        prior?.workType === "research" && active?.stageId === "review" && enter.stageId === "investigate";
+      if (previous >= 0 && !planCorrection) {
+        // Keep the report and its objection while the planner corrects it, then replace that pair at review.
+        if (prior?.workType === "research" && enter.stageId === "review" && active?.stageId === "investigate")
+          route.splice(previous - 1, 2);
+        else route.splice(previous);
+      }
       const step = { ...enter, traversalSeq, ...(round && { round }), ...(roundHistory && { roundHistory }) };
       if (!sql.traversal(step)) invalid("Invalid round");
       route.push(step);
@@ -389,6 +401,7 @@ export const itemArea = (tx: Tx, project: string) => ({
         const returned =
           turnKind === "agent" &&
           (previous === "delivery" ||
+            (prior?.workType === "research" && active?.stageId === "review" && enter.stageId === "investigate") ||
             (await intakeOf(tx, itemId))?.record.sourceObject.connectorInstanceId === REPAIR_SOURCE);
         await tx.query(sql.queueStageTurn, project, itemId, enter.traversalId, turnKind, returned);
       }

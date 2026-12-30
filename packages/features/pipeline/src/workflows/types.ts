@@ -140,6 +140,7 @@ export interface WorkItemState extends ItemConfig {
   traversalSeq: number;
   /** The last traversal that closed: a migration is checked at its boundary. Null before the first stage. */
   closedTraversalId: Id | null;
+  planPublicationTraversalId?: Id;
   edgeCounters: EdgeCounters;
   previousRuntime: string | null;
   stage: StageState | null;
