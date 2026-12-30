@@ -106,6 +106,9 @@ export class Lab {
   readonly #bundle: Awaited<ReturnType<typeof workflowBundle>>;
   #env?: MemoryTemporal;
   #count = 0;
+  /** The workers of the ticket that runs, for a test that stops the factory and starts it again. */
+  startWorkers: () => Promise<void> = async () => {};
+  stopWorkers: () => Promise<void> = async () => {};
 
   private constructor(bundle: Awaited<ReturnType<typeof workflowBundle>>) {
     this.#bundle = bundle;
@@ -145,29 +148,38 @@ export class Lab {
     const sinks = workflowTiming({ projectId }, projectNamespace(projectId), async (_, interval) => {
       world.intervals.push(interval);
     });
-    const workers = await createWorkers({
-      workerFactory: async ({ taskQueue, activities, sinks, interceptors }) => {
-        const worker = env.worker({
-          taskQueue,
-          activities: activities as Record<string, (input: unknown) => Promise<unknown>>,
-          ...(sinks && { sinks }),
-          interceptors: interceptors?.activity ?? [],
-        });
-        const stopped = Promise.withResolvers<void>();
-        return {
-          run: () => stopped.promise,
-          shutdown() {
-            worker.shutdown();
-            stopped.resolve();
-          },
-        };
-      },
-      registrations: [
-        { role: "control", projectId, workflowBundle: this.#bundle, activities: on("control"), sinks },
-        { role: "host", projectId, hostId: HOST, activities: on("host") },
-      ],
-    });
-    const running = workers.run();
+    const create = () =>
+      createWorkers({
+        workerFactory: async ({ taskQueue, activities, sinks, interceptors }) => {
+          const worker = env.worker({
+            taskQueue,
+            activities: activities as Record<string, (input: unknown) => Promise<unknown>>,
+            ...(sinks && { sinks }),
+            interceptors: interceptors?.activity ?? [],
+          });
+          const stopped = Promise.withResolvers<void>();
+          return {
+            run: () => stopped.promise,
+            shutdown() {
+              worker.shutdown();
+              stopped.resolve();
+            },
+          };
+        },
+        registrations: [
+          { role: "control", projectId, workflowBundle: this.#bundle, activities: on("control"), sinks },
+          { role: "host", projectId, hostId: HOST, activities: on("host") },
+        ],
+      });
+    this.startWorkers = async () => {
+      const workers = await create();
+      const running = workers.run();
+      this.stopWorkers = async () => {
+        workers.shutdown();
+        await running;
+      };
+    };
+    await this.startWorkers();
     try {
       const start =
         (await startOf?.(projectId)) ?? itemStart(projectId, checked(`item-${this.#count}`, validateItemId));
@@ -175,8 +187,7 @@ export class Lab {
     } finally {
       // A worker ends only when its activities have.
       world.hold?.resolve();
-      workers.shutdown();
-      await running;
+      await this.stopWorkers();
     }
   }
 }

@@ -7,7 +7,7 @@ import { factoryRegistry } from "../../apps/cli/src/verbs.ts";
 import { readInstalledRelease } from "./build.ts";
 
 const launcherHelp: readonly (readonly [string, string])[] = [
-  ["up", "Start the factory on this machine and stop it on Ctrl-C: factory up [--after-update] [--newest-board]."],
+  ["up", "Start the factory on this machine and stop it on Ctrl-C: factory up [--newest-board]."],
   ["resume", "Start the last stopped local installation again: factory resume [--maintenance]."],
   ["recovery", "Check local programs and stack consistency: factory recovery."],
   ["secrets", "Create the private folder for local passwords and keys: factory secrets."],

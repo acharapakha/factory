@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import {
   chmodSync,
+  existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -14,7 +15,6 @@ import { join } from "node:path";
 import {
   type ProjectRequest,
   type ProjectRequestState,
-  readHold,
   readState,
   requestKey,
   requestPaths,
@@ -58,7 +58,7 @@ type Row = Awaited<ReturnType<AdditionEffects["inventory"]>>;
 function fixture() {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), "additions-")));
   const projectsFolder = realpathSync(mkdtempSync(join(tmpdir(), "addition-projects-")));
-  const hold = join(folder, "hold.json");
+  const hold = join(folder, "hold");
   registerTestCleanup(() => {
     for (const dir of [folder, projectsFolder]) rmSync(dir, { recursive: true, force: true });
   });
@@ -165,7 +165,7 @@ function fixture() {
       projectsFolder,
       instanceId,
       signal: stop.signal,
-      hold: () => readHold(hold),
+      hold: () => (existsSync(hold) ? JSON.parse(readFileSync(hold, "utf8")) : undefined),
       effects,
       report,
       now: () => time,

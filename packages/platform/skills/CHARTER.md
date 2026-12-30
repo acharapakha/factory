@@ -18,6 +18,8 @@ One way to read skill folders, so that a skill has one digest wherever it is rea
 
 ## Interface
 
+- `shippedSkillDigests` gives the expected digest of each shipped skill in this build.
+  Update the digests with the shipped files.
 - `listSkills(roots?)` returns each skill's `name`, `files` (`path`, `bytes`, `executable`) and `digest`, in name order.
   A root is a folder URL with one folder per skill; the default is the shipped one.
   A name that stands in two roots is refused.

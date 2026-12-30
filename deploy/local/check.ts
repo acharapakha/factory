@@ -1,7 +1,8 @@
-// Run in the candidate checkout while the installed factory still runs.
+// An update runs this in the new version's checkout while the factory still runs. It fetches the images that are missing.
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { databaseEnv, places, prerequisites, type StartSystem } from "./factory.ts";
+import { pick } from "./command.ts";
+import { databaseEnv, PROXY_IMAGE, places, prerequisites, type StartSystem } from "./factory.ts";
 import { selected } from "./maintenance.ts";
 
 export async function checkCommand(
@@ -15,6 +16,17 @@ export async function checkCommand(
     const selectedStack = selected(places(undefined, env), env, undefined, system.docker);
     const { at } = selectedStack;
     const { stack } = await prerequisites(at, selectedStack.env, "update", undefined, system);
+    const { env: chosen } = selectedStack;
+    for (const pull of [
+      ["compose", "pull", "--quiet", "--policy", "missing"],
+      ["pull", "--quiet", PROXY_IMAGE],
+    ]) {
+      const pulled = system.run
+        ? (await system.run("docker", pull, pick(chosen, Object.keys(chosen)))) !== undefined
+        : spawnSync("docker", pull, { cwd: import.meta.dirname, env: chosen, stdio: ["ignore", "ignore", "inherit"] })
+            .status === 0;
+      if (!pulled) throw new Error(`An image can't be fetched: docker ${pull.join(" ")}`);
+    }
     const migrate = join(import.meta.dirname, "../../apps/migrate/src/main.ts");
     const settings = databaseEnv(at, stack);
     if (system.run) return (await system.run(process.execPath, [migrate, "check"], settings)) === undefined ? 1 : 0;

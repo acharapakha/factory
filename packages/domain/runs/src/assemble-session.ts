@@ -1,6 +1,7 @@
 import type {
   CommonPackDefaults,
   ComponentRef,
+  Digest,
   RoleDefinition,
   RuntimeManifest,
   SessionAssembly,
@@ -63,6 +64,8 @@ export interface AssemblyInput {
   /** The effective hard-deny set, including the policy floor. */
   readonly hardDeny: readonly string[];
   readonly toolEntries: readonly ToolCatalogueEntry[];
+  /** Expected digests in this build, for the skill names authorized by the released manifest. */
+  readonly shippedSkillDigests?: ReadonlyMap<string, Digest>;
   /** The user's own skills, which no release has. For a resumed session those of its first assembly. */
   readonly ownSkills?: readonly ComponentRef[];
   readonly revokedDigests: readonly string[];
@@ -288,9 +291,16 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
   const researcher = role.roleId === "researcher" && roleMode === "code";
   if ((writer || researcher) && entries.has("checkpoint") && carries("checkpoint")) toolLists.push(["checkpoint"]);
   else withhold("checkpoint");
+  const { shippedSkillDigests } = input;
+  const shipped = shippedSkillDigests
+    ? manifest.skills.flatMap((ref) => {
+        const digest = shippedSkillDigests.get(ref.family);
+        return digest === undefined ? [] : [{ ...ref, digest }];
+      })
+    : manifest.skills;
   const skills: ComponentRef[] = [];
   for (const name of namesFrom(denied, "skill", skillLists)) {
-    const matches = manifest.skills.filter((ref) => ref.family === name);
+    const matches = shipped.filter((ref) => ref.family === name);
     const [match] = matches;
     if (match === undefined) errors.push({ rejected: "missing_component", kind: "skill", name });
     else if (matches.length > 1) errors.push({ rejected: "invalid_manifest" });
@@ -372,7 +382,7 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
     return err([{ rejected: "invalid_assembly" }]);
   }
   if (resumeFrom === undefined) return ok({ ...candidate, contractVersions: { ...candidate.contractVersions } });
-  const projection = [...runtime, ...manifest.skills, ...ownSkills, ...manifest.tools];
+  const projection = [...runtime, ...shipped, ...ownSkills, ...manifest.tools];
   return withinOriginal(candidate, resumeFrom, projection, exceedsCeilings, entries, input)
     ? ok(resumeFrom)
     : err([{ rejected: "ceiling_mismatch" }]);

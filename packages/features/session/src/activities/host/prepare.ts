@@ -170,7 +170,7 @@ export async function prepare(
       } else restart = undefined;
       if (!restart) replacementReason = "workspace_missing";
     }
-    await stageSkills(host, folders.skills, skills);
+    const skillPrompt = await stageSkills(host, folders.skills, content);
     const env = proxyToken ? await attach(host, network, source.hosts, proxyToken) : {};
     const container = made(
       host,
@@ -334,6 +334,7 @@ export async function prepare(
       conversationKey,
       directory,
       content,
+      skillPrompt,
       projectBrief: binding.environment?.brief,
       factoryTools: binding.factoryTools,
       folders,
