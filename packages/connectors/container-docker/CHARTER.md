@@ -1,7 +1,7 @@
 ---
 kind: connector
 name: container-docker
-purpose: Creates, runs, inspects, stops and removes sandboxes and resource containers through the local Docker Engine API.
+purpose: Builds sandbox images and creates, runs, inspects, stops and removes sandboxes and resource containers through the local Docker Engine API.
 owner: core
 implements_port: container-runtime
 imports: [ports/container-runtime]
@@ -20,6 +20,13 @@ It imports its own port and Node built-ins. The host supplies trusted configurat
 The host also removes those directories; the connector never does. On Linux the agent can make a folder with mode 0700, which the runner's inherited access does not open. The host must empty a sandbox's directories as the sandbox user (uid 10001) before it removes them as itself.
 
 ## Interface
+
+- `findDevcontainer(repository)` offers a conventional devcontainer path without selecting it.
+- `buildEnvironment(input, docker?)` builds an immutable export through the classic Docker CLI and caches a checked local repository digest in a host-owned folder outside the export.
+  The host supplies a pinned factory base, a dedicated isolated network with only its proxy, short-lived proxy settings and optionally a local socket URL and executable search path.
+  Build output is untrusted project text.
+  The host must retire the build token after use because project code can read it.
+  See [the build lifecycle](environment.md).
 
 - Every sandbox gets these mounts, derived from its scope below `<dataRoot>/projects/<projectId>/runs/<runId>`:
   - `workspace` at `/workspace`, read-only for `read_only_clone`, absent for `none`;
