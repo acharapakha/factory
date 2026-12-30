@@ -344,5 +344,5 @@ describe("item start", () => {
     await working.promise;
     await cancel("end-restart", restarted);
     await result(restarted);
-  }, 15_000);
+  });
 });

@@ -245,7 +245,7 @@ describe("ci jobs", () => {
     writeFileSync(join(folder, "deploy/local/test/a-folder.test.ts"), 'cpSync("deploy/local", target);');
     const [jobs]: Jobs[] = inFolder(folder, ["deploy/local/README.md"]);
     expect(names(jobs ?? {})).toStrictEqual([]);
-  }, 20_000);
+  });
 
   // Why: with Bun's own limit of 5 seconds, healthy tests fail at random on a busy machine.
   it("every test script has the same time limit", () => {
@@ -338,7 +338,7 @@ describe("ci jobs", () => {
       { exports: { ...exports, "./two": { default: "./scan/src/index.ts" } } },
     ])
       expect(names(run(changed))).toStrictEqual(everything);
-  }, 20_000);
+  });
 
   // Why: a path can be put together while a program runs, and then no text shows who reads the file.
   it("a new file that nothing names runs every job unless a job already covers it", () => {
@@ -361,7 +361,7 @@ describe("ci jobs", () => {
     expect(seen(image)).toStrictEqual(["images", "container-runtime"]);
     expect(seen(own)).toStrictEqual([]);
     expect(seen(terminal)).toStrictEqual(isolation);
-  }, 20_000);
+  });
 
   // Why: a change to an approval, a secret, a login or a merge must not wait for main to find what it broke, and a list of
   // the packages that guard them was never complete.
@@ -375,7 +375,7 @@ describe("ci jobs", () => {
       const found = chosen(path).filter((job) => job.startsWith("isolation "));
       expect(found, path).toStrictEqual(isolation);
     }
-  }, 20_000);
+  });
 
   // A new launcher test with no owning job takes the conservative full-run fallback.
   it("a new test of the launcher starts the launcher's tests", () => {
@@ -527,7 +527,7 @@ describe("ci jobs", () => {
       },
     ])
       expect(wrong({ ...results, prepare: { result: "success", outputs: lost } })).not.toStrictEqual([]);
-  }, 20_000);
+  });
 
   // Why: the release has to publish a tarball built and smoke-tested in this run.
   it("a proven push still needs every release package", () => {

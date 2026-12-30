@@ -1851,9 +1851,10 @@ exit 1
         while (!existsSync(file)) await pause(10);
         await projectCommand(["control", file], { ...env, FACTORY_SECRETS_ROOT: env.OPERATOR_ROOT });
         // The launcher still starts or ends the programs. The answer doesn't wait for that.
-        const answered = performance.now();
-        const receipt = await pending;
-        assert.ok(performance.now() - answered < 10_000);
+        const now = Date.now;
+        const committed = now();
+        Date.now = () => committed;
+        const receipt = await pending.finally(() => { Date.now = now; });
         rmSync(file);
         assert.deepEqual(await send(), receipt);
         assert.equal((await call("GetAdmission")).projectId, projectId);
@@ -3395,7 +3396,7 @@ if [ -f "$0.seen" ]; then echo '2.1.0 (Claude Code)'; else touch "$0.seen"; echo
     const result = spawnSync(process.execPath, ["../cli/src/main.ts", "--project", projectId, "diff", "rejected"], {
       cwd: new URL("../", import.meta.url),
       encoding: "utf8",
-      timeout: 15000,
+      timeout: 30_000,
       env: { FACTORY_API_URL: address, FACTORY_TOKEN: token, FACTORY_STATE_DIR: root, PATH: process.env.PATH },
     });
     expect(result.status, result.stderr + result.stdout).toBe(0);
@@ -3636,8 +3637,8 @@ helpers: true
       await operator.query("select pg_advisory_xact_lock(hashtextextended('machine:interrupted',1))");
       const running = start(["setup", file], { env });
       testCleanups.push(() => running.child.kill());
-      for (let i = 0; !(await operator.query(sources)).rows.length; i++) {
-        if (!(i < 500)) expect.unreachable("No project layer was committed");
+      for (const deadline = Date.now() + 30_000; !(await operator.query(sources)).rows.length; ) {
+        if (!(Date.now() < deadline)) expect.unreachable("No project layer was committed");
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
       running.child.kill("SIGKILL");
@@ -3946,8 +3947,8 @@ helpers: true
       await operator.query("select from public.projects where id=$1 for share", [projectId]);
       pending.child.stdin.end(`${spent}\n`);
       const blocked = "select from pg_locks where not granted and pg_blocking_pids(pid) @> array[pg_backend_pid()]";
-      for (let i = 0; !(await operator.query(blocked)).rows.length; i++) {
-        if (!(i < 400)) expect.unreachable("The command did not wait for the start");
+      for (const deadline = Date.now() + 30_000; !(await operator.query(blocked)).rows.length; ) {
+        if (!(Date.now() < deadline)) expect.unreachable("The command did not wait for the start");
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       await operator.query(

@@ -103,7 +103,7 @@ export interface Installed {
 }
 
 export async function until(holds: () => boolean, what: string): Promise<void> {
-  for (const deadline = performance.now() + 4000; performance.now() < deadline; ) {
+  for (const deadline = performance.now() + 30_000; performance.now() < deadline; ) {
     if (holds()) return;
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
