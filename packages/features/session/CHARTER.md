@@ -168,6 +168,15 @@ dispatches through the `timing.run` sink.
 
 `./workflows` exports `RunWorkflow` under the child contract name `session.RunWorkflow.v1`. It takes a `RunStart` and returns a final `RunOutcome`. The factory is updated only while no ticket is open, so a workflow never continues on another build. The `runState` query reports the current run state tag. The `slotHeldBy` query names the runs that hold the slot this one waits for.
 
+An agent turn interrupted by worker shutdown follows the same journal and fence recovery as a timed-out turn.
+Other run activities that exhaust their retries with `WorkerShutdown` are scheduled again with the same input.
+A new turn that meets a stranded reservation waits up to sixty times for five seconds before returning the conflict.
+Patch markers preserve the previous behaviour when replaying earlier history.
+
+`compareAgents` compares the latest inventory with run records and the preceding look.
+The host applies orders only to its own child handles or managed sandboxes.
+The existing progress watch still decides when a working agent is silent.
+
 An unavailable host during the initial worker check or provisioning ends the run with `provision_failed` once the fence is proved. A permanent profile refusal ends the run with `provision_failed`. Before provisioning, an exhausted binding waits without a slot and tries selection again when the timer expires. The owner can stop or cancel it. A new history carries the fence, pending commands, retry time and original eight-day limit. Each suspension counts against `run.turns_per_history` while the run has no session. A busy slot queues for at most eight days. If admission finds a provisioned account exhausted, the run gives up the request and ends with `failover_decided`. Every run that asked for a session requires the host to confirm its removal or absence before returning an outcome or opening a replacement. A turn slot alone proves nothing about the previous session. The workflow retries `cleanup_failed` after five and ten seconds within a single two-minute limit. If the host still cannot confirm cleanup, the run fails with `run_end_unproven` and carries its outcome in the details, even for completed work. A stop or replacement that cannot finish cleanup fails with `cleanup_failed`. An earlier error keeps its reason and cannot claim a safe end without that proof.
 
 The workflow records a confirmed plan limit, a provider outage or a committed success once for the attempt that ran the turn. It also stores stream readings from a live result or its journal. An old or missing reading alone leaves admission open.
@@ -225,7 +234,11 @@ A turn that nobody stopped can be lost with its host, for example when that cras
 - A repeated call gets its stored answer first, before any file or fact is looked up.
 - **A finished turn is committed once, or the run ends with a reason.** A new attempt commits a journal that the lost one sealed, under the same turn number, also after a second crash and at the recovery limit. A stop or fence that arrives before the commit comes after it. If storage is already fenced, the run ends with `attempt_superseded`.
 - A turn that was lost before it finished is given up with its stored reason. The next one has a new number and says that the agent may have seen the input. No turn continues in an old agent session, so a turn that hits a plan limit is given up too.
-- Recovery waits up to five minutes for the host to answer about a lost turn. If the host stays unreachable, a stored commit counts. Without one the run fails with `journal_unread` and never repeats the turn. A stop, cancel or fence interrupts the wait. The run checks the journal once more for up to two minutes and commits a sealed result before it handles the command.
+- Recovery retries the journal for up to five minutes after a lost turn.
+  A stop, cancel or fence interrupts the wait.
+  When the wait expires or is interrupted, the run checks the journal once more for up to two minutes and commits a sealed result before handling any command.
+  If the host stays unreachable, a stored commit counts.
+  Without one the run fails with `journal_unread` and never repeats the turn.
 - A recovery waits at most five minutes for a journal that stays incomplete. Then the run ends with `recovery_exhausted`. A stop or cancel ends the wait at once and gives the turn up.
 - Every end of a run ends its tokens, also an end by an error.
 

@@ -191,6 +191,8 @@ export interface SessionHandle<V extends RuntimeValues> {
   close(): Promise<void>;
   /** True only when it is certain that nothing of the input left, so the turn used no tokens. Absent: nobody knows. */
   unsent?(): boolean;
+  /** The child handle's identity and exit state. Undefined before launch or when the runtime cannot observe it. */
+  processInfo?(): { readonly pid: number; readonly startedAt: number; readonly alive: boolean } | undefined;
 }
 
 /**

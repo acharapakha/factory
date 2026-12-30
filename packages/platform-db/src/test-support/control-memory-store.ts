@@ -3,10 +3,12 @@ import * as C from "@acharapakha/factory-contracts";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import { openRepositoriesFor } from "../repositories/activity.ts";
 import * as assemblies from "../statements/assemblies.ts";
+import { releaseLostRun } from "../statements/capacity.ts";
 import * as channel from "../statements/channel.ts";
 import type { Statement } from "../statements/core.ts";
 import * as core from "../statements/core.ts";
 import * as evidence from "../statements/evidence.ts";
+import { abandonReserved } from "../statements/lost-items.ts";
 import * as meter from "../statements/meter.ts";
 import * as releases from "../statements/releases.ts";
 import * as runs from "../statements/runs.ts";
@@ -139,6 +141,33 @@ export class ControlMemory {
           undefined,
       ),
     );
+    on(runs.agentRecords, (d, present) =>
+      [...d.fences.values()].flatMap(({ fence, revision, state, ended }) => {
+        const { runId, generation } = fence;
+        const held = [...d.turns.values()].some(
+          (turn) => turn.fence.runId === runId && !turn.reason && !turn.committed,
+        );
+        return ended && !held && !present.includes(runId)
+          ? []
+          : [
+              {
+                runId,
+                itemId: d.identities.get(runId)?.[0] ?? runId,
+                generation,
+                revision,
+                ended,
+                held,
+                working: state.tag === "in_turn",
+              },
+            ];
+      }),
+    );
+    on(abandonReserved, (d, runId) => {
+      for (const turn of d.turns.values())
+        if (turn.fence.runId === runId && !turn.reason && !turn.committed) turn.reason = "stop_or_cancel";
+      return [];
+    });
+    on(releaseLostRun, () => []);
     on(runs.releaseEndedTurn, (d, assignment) => {
       for (const turn of d.turns.values()) {
         if (

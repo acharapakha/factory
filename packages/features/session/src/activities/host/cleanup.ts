@@ -13,6 +13,7 @@ import {
 } from "@acharapakha/factory-domain/runs";
 import type { NetworkHandle, SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
 import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
+import type { HostAgent } from "./agent-comparison.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { hash, read, replace, requireHost, take } from "./private.ts";
 import { publish } from "./proxy.ts";
@@ -91,6 +92,7 @@ export class Resources {
   readonly plan: Plan;
   readonly scope: SandboxCreateSpec["scope"];
   readonly operationId: string;
+  program?(): HostAgent["process"];
   network?: NetworkHandle;
   containerId?: string;
   tools?: WorkspaceToolsServer;

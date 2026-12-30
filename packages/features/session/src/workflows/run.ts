@@ -9,6 +9,7 @@ import {
   defineQuery,
   isCancellation,
   log,
+  patched,
   proxySinks,
   setHandler,
   sleep,
@@ -18,7 +19,7 @@ import {
 } from "@temporalio/workflow";
 import { boundary, handlers, initial, type LegacyPending, type Pending } from "./boundary.ts";
 import { continueAsNew, signalExternal } from "./generated/calls.ts";
-import { closed, declaredCalls, failure, id, requireValid } from "./io.ts";
+import { closed, declaredCalls, failure, id, requireValid, workerShutdown } from "./io.ts";
 import { accountOf, quotaActivities, sameAccount } from "./quota.ts";
 import { type Completion, Turn } from "./turn.ts";
 
@@ -1075,6 +1076,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         const cause = failure(error);
         const unavailable =
           cause instanceof TimeoutFailure ||
+          (workerShutdown(error) && patched("retry-journal-on-worker-shutdown")) ||
           (cause instanceof ApplicationFailure &&
             (cause.type === "journal_unavailable" || cause.type === "host_unreachable"));
         if (!unavailable) {
@@ -1093,8 +1095,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       if (interrupted() || left <= 0 || (await condition(interrupted, Math.min(delay, left)))) break;
       delay = Math.min(30_000, delay * 2);
     }
-    // Make the interrupt's final check here, while a sealed turn can still be committed before the fence.
-    if (interrupted()) return lastJournal(hostId, request);
+    // The factory may have been off when the retry window expired.
+    if (interrupted() || patched("read-journal-after-recovery-window")) return lastJournal(hostId, request);
   }
 
   async function recover() {
@@ -1403,7 +1405,24 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (interrupted()) return;
     if (hostId === null) return move({ type: "provision_failed" });
     if (!hostId) return blocked();
-    const reserved = await reserve(fence);
+    let reserved: wire.LogicalTurn;
+    for (let waits = 0; ; waits++) {
+      try {
+        reserved = await reserve(fence);
+        break;
+      } catch (error) {
+        const cause = failure(error);
+        if (
+          !(cause instanceof ApplicationFailure) ||
+          cause.type !== "IDEMPOTENCY_CONFLICT" ||
+          cause.message !== "IDEMPOTENCY_CONFLICT: turn_already_reserved" ||
+          !patched("wait-for-stranded-turn") ||
+          waits >= 60
+        )
+          throw error;
+        if (await condition(interrupted, "5s")) return;
+      }
+    }
     turn = new Turn(reserved, fence);
     const gate = offer();
     if (gate) pending.collection = gate.triggerId;

@@ -126,6 +126,7 @@ export function fixtureHost(existingRoot?: string, target = execution, provider 
     pinsFault?: Error;
     head?: string;
     turn?: SessionHandle<Values>["turn"];
+    processInfo?: SessionHandle<Values>["processInfo"];
     reply?: string;
     /** What the runtime answers to a resume. */
     resumeFault?: string;
@@ -158,6 +159,7 @@ export function fixtureHost(existingRoot?: string, target = execution, provider 
             yield { type: "turn.completed", stopReason: "end" };
           };
         return {
+          ...(state.processInfo && { processInfo: state.processInfo }),
           turn: (input) => {
             inputs.push(input);
             return answer(input);
@@ -381,6 +383,7 @@ export function fixtureHost(existingRoot?: string, target = execution, provider 
     return {
       calls,
       pins: host.pins,
+      observeAgents: host.observeAgents,
       retryUsage: host.retryUsage,
       check,
       ready,

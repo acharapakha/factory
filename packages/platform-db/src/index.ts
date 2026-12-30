@@ -168,6 +168,7 @@ export {
 export {
   abandonTurn,
   fenceAttempt,
+  readAgentRecords,
   readCommittedTurn,
   readEndedRuns,
   readReservation,
@@ -179,6 +180,7 @@ export {
   readTurnSeal,
   recordRunTransition,
   recordTurnUsage,
+  releaseLostAgent,
   reserveTurn,
 } from "./repositories/runs.ts";
 export {

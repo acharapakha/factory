@@ -3,7 +3,9 @@ import * as C from "@acharapakha/factory-contracts";
 import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
+import { releaseLostRun } from "../statements/capacity.ts";
 import { binding, labelSources } from "../statements/channel.ts";
+import { abandonReserved } from "../statements/lost-items.ts";
 import * as sql from "../statements/runs.ts";
 import type { Tx } from "../transaction.ts";
 import { priorAnswer, recordActivityWith, repository } from "./activity.ts";
@@ -342,6 +344,36 @@ async function take(tx: Tx, request: C.TurnReservationRequest, runs: RecoveryRul
   )
     superseded();
   return turn;
+}
+
+export function readAgentRecords(ctx: ProjectContext, present: readonly string[]) {
+  return repository(ctx).run((tx) => tx.query(sql.agentRecords, present));
+}
+
+/** The comparison confirmed closure and the host gave back its resources. A changed record wins. */
+export function releaseLostAgent(
+  ctx: ProjectContext,
+  candidate: { runId: C.RunId; generation: number; revision: number },
+) {
+  const { runId, generation, revision } = candidate;
+  return repository(ctx).run(async (tx) => {
+    const [held] = await tx.query(sql.lockFence, runId);
+    if (!held || held.fence.generation !== generation) return false;
+    const [current] = await tx.query(sql.readRun, runId);
+    if (current?.revision !== revision) return false;
+    if (held.active) {
+      const [next] = await tx.query(sql.advanceFence, runId, generation, null, "stop", held.terminal);
+      if (next !== generation + 1) superseded();
+    }
+    if (!held.ended) {
+      const end = { tag: "failed", runId, reason: "recovery_exhausted" };
+      if (!(await tx.query(sql.transition, runId, JSON.stringify(end)))[0]) stale();
+    }
+    await tx.query(sql.endTokens, runId);
+    await tx.query(abandonReserved, runId);
+    await tx.query(releaseLostRun, runId);
+    return true;
+  });
 }
 
 async function priorReservation(tx: Tx, request: C.TurnReservationRequest) {

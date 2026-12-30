@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +16,7 @@ import { digestBytes, readStageResult, verifyTurnContent } from "@acharapakha/fa
 import { isCurrent } from "@acharapakha/factory-domain/runs";
 import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import { asyncLocalStorage, CancelledFailure } from "@temporalio/activity";
+import { agentFiles, type HostAgent, type HostContainer } from "./agent-comparison.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { reportCause } from "./check-cause.ts";
 import { attemptPath, type Resources, recover, retryCleanup } from "./cleanup.ts";
@@ -531,8 +533,90 @@ export async function createSessionHost(options: SessionHostOptions) {
       return { provider, providerAccountRef, observedAt: new Date().toISOString(), variant: "unavailable" };
     }),
   ] as const;
+  const epoch = randomUUID();
+  const files = agentFiles(root);
+  async function observeAgents(report: (line: string) => void, signal: AbortSignal) {
+    const observedAt = Date.now();
+    const found = await host.containers.listManaged({ projectId: host.projectId, kind: "sandbox" });
+    if (!found.ok) throw new Error("Sandbox inventory unavailable");
+    const containers = found.value.containers.flatMap(({ id, labels, kind, projectId }) => {
+      const runId = labels["factory.run_id"];
+      const assignmentId = labels["factory.assignment_id"];
+      return kind === "sandbox" && projectId === host.projectId && runId && assignmentId
+        ? [{ id, runId, assignmentId } satisfies HostContainer]
+        : [];
+    });
+    const agents = [...runs].flatMap(([runId, run]): HostAgent[] => {
+      const resource = run.active?.resources ?? run.pending;
+      if (!resource) return [];
+      const { containerId } = resource;
+      const program = resource.program?.();
+      return [
+        {
+          runId,
+          assignmentId: resource.plan.receipt.assignmentId,
+          generation: resource.plan.receipt.generation,
+          working: !!run.active && !!run.executing,
+          ...(containerId !== undefined && { containerId }),
+          ...(program && { process: program }),
+        },
+      ];
+    });
+    await files.inventory.write({ epoch, observedAt, agents, containers });
+    const orders = await files.orders.read();
+    if (orders?.epoch !== epoch || Date.now() - orders.observedAt > 35_000) return;
+    for (const action of orders.corrections) {
+      if (signal.aborted) return;
+      try {
+        if (action.kind === "remove") {
+          const { id, runId, assignmentId } = action.container;
+          if (reproducing || runs.has(runId) || !containers.some((box) => box.id === id)) continue;
+          await inRun(runId, async (run) => {
+            if (run.active || run.pending || reproducing) return;
+            const scope = { kind: "sandbox", projectId: host.projectId, runId, assignmentId } as const;
+            const removed = await host.containers.remove(id, scope, { force: true });
+            if (removed.ok) report(`Ticket assignment ${assignmentId} had an orphan container ${id}. Removed it.`);
+          });
+        } else if (action.kind !== "release") {
+          const { agent } = action;
+          const { runId } = agent;
+          const run = runs.get(runId);
+          const resource = run?.active?.resources ?? run?.pending;
+          if (!run || resource?.plan.receipt.generation !== agent.generation) continue;
+          if (action.kind === "cleanup") {
+            run.executing?.abort(new Refusal("turn_lost"));
+            await inRun(runId, async (current) => {
+              if (current.active?.resources === resource) {
+                if ((await cleanup(current, resource)).length) return;
+              } else if (current.pending === resource) await finishCleanup(current);
+              else return;
+              report(
+                `Ticket ${action.itemId ?? `assignment ${agent.assignmentId}`} had an unneeded session ${runId}. Cleaned it up.`,
+              );
+            });
+          } else if (run.active?.resources === resource && run.executing && !run.executing.signal.aborted) {
+            const program = resource.program?.();
+            const { reason } = action;
+            const gone =
+              reason === "container gone"
+                ? resource.containerId === agent.containerId && !containers.some((box) => box.id === agent.containerId)
+                : program?.alive === false &&
+                  program.pid === agent.process?.pid &&
+                  program.startedAt === agent.process?.startedAt;
+            if (!gone) continue;
+            run.executing.abort(new Refusal("turn_lost"));
+            report(`Ticket ${action.run.itemId} run ${runId} lost its ${reason.split(" ")[0]}. Started turn recovery.`);
+          }
+        }
+      } catch {
+        // The next inventory can confirm this order again.
+      }
+    }
+  }
+
   return {
     activities,
+    observeAgents,
     retryUsage,
     needsProbe: (profileId: string) => !!profiles.get(profileId)?.probe,
     pins: async (profileId: string) => {

@@ -162,45 +162,51 @@ export async function execute(
     quota?: QuotaObservation;
   } = {};
   async function* events() {
-    for await (const event of handle.turn(input)) {
-      if (event.type === "working") {
-        progress.observe(event);
-        continue;
-      }
-      live.observe(event);
-      observation?.observe(event);
-      const workspace = event.type === "tool.completed" && tools.names.some((name) => sandboxTool(name) === event.tool);
-      progress.observe(event, workspace ? tools.identicalFailures() : undefined);
-      switch (event.type) {
-        case "session.started": {
-          requireHost(event.cliVersion === p.ready.cliVersion, "version_mismatch");
-          sessions?.refs.set(receipt.sessionId, sessions.sessionRef(event.nativeSessionId));
-          break;
+    if (handle.processInfo) resources.program = () => handle.processInfo?.();
+    try {
+      for await (const event of handle.turn(input)) {
+        if (event.type === "working") {
+          progress.observe(event);
+          continue;
         }
-        case "assistant.text":
-          said.push(event.text);
-          break;
-        case "tool.requested":
-          said = [];
-          break;
-        case "usage":
-          await usage.observe(event);
-          break;
-        case "rate_limit_observed":
-          requireHost(
-            event.observation.provider === receipt.provider &&
-              event.observation.providerAccountRef === providerAccountRef,
-            "quota_mismatch",
-          );
-          observed.quota = event.observation;
-          break;
-        case "turn.completed":
-        case "turn.limit":
-        case "error":
-          observed.end = event;
-          break;
+        live.observe(event);
+        observation?.observe(event);
+        const workspace =
+          event.type === "tool.completed" && tools.names.some((name) => sandboxTool(name) === event.tool);
+        progress.observe(event, workspace ? tools.identicalFailures() : undefined);
+        switch (event.type) {
+          case "session.started": {
+            requireHost(event.cliVersion === p.ready.cliVersion, "version_mismatch");
+            sessions?.refs.set(receipt.sessionId, sessions.sessionRef(event.nativeSessionId));
+            break;
+          }
+          case "assistant.text":
+            said.push(event.text);
+            break;
+          case "tool.requested":
+            said = [];
+            break;
+          case "usage":
+            await usage.observe(event);
+            break;
+          case "rate_limit_observed":
+            requireHost(
+              event.observation.provider === receipt.provider &&
+                event.observation.providerAccountRef === providerAccountRef,
+              "quota_mismatch",
+            );
+            observed.quota = event.observation;
+            break;
+          case "turn.completed":
+          case "turn.limit":
+          case "error":
+            observed.end = event;
+            break;
+        }
+        yield event;
       }
-      yield event;
+    } finally {
+      delete resources.program;
     }
   }
   try {

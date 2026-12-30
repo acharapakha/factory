@@ -26,6 +26,7 @@ import {
   type StoredSetup,
 } from "@acharapakha/factory-platform-db";
 import { calledActivities, clock, controlActivities } from "./activities.ts";
+import { reconcileAgents } from "./agents.ts";
 import { checkLogs } from "./check-log.ts";
 import { closeAll } from "./closing.ts";
 import { chooseCodeHost, loadCodeHosts, type Place, type WorkerHost } from "./code-hosts.ts";
@@ -177,6 +178,8 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       closing.push(() => relay.catch(() => {}));
       const sink = outboxSink(client);
       const { signal } = stop;
+      const agents = reconcileAgents(context, root, sink.inspect, signal, report);
+      closing.push(() => agents);
       const probes = {
         context: brokerContext,
         host,
@@ -199,7 +202,6 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
             report,
             inspect: (target, deadline) => sink.inspect(target, { signal, deadline }),
             clean: (runIds) => hostClean(root, runIds),
-            canAbandon,
             async probe(id) {
               if ((await recoverShipment(probes, id)) === "needs_owner")
                 report(`Operation ${id} needs an owner check. Use project recheck ${projectId} ${id}`);

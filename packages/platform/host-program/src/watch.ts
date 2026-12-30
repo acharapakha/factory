@@ -45,6 +45,7 @@ async function gate({ path, args, cwd, env, complaint }: Start) {
       stdio: ["pipe", "pipe", complaint ? "pipe" : "ignore", "pipe"],
     });
     await once(child, "spawn");
+    const startedAt = performance.timeOrigin + performance.now();
     const control = child.stdio[3];
     const { pid, stdin, stdout, stderr } = child;
     if (pid === undefined || !stdin || !stdout || !(control instanceof Socket)) {
@@ -52,7 +53,7 @@ async function gate({ path, args, cwd, env, complaint }: Start) {
       throw new Error();
     }
     control.on("error", () => {});
-    return { child, pid, stdin, stdout, stderr, control };
+    return { child, pid, startedAt, stdin, stdout, stderr, control };
   } catch {
     throw new HostProblem("fatal", "launch_failed");
   }
@@ -69,7 +70,7 @@ function watcher(id: number) {
 
 /** The gate can't start work until the watcher acknowledges the group. EOF alone never opens it. */
 export async function watched(command: Start) {
-  const { child, pid, stdin, stdout, stderr, control } = await gate(command);
+  const { child, pid, startedAt, stdin, stdout, stderr, control } = await gate(command);
   let guard: ReturnType<typeof watcher> | undefined;
   try {
     guard = watcher(pid);
@@ -100,7 +101,7 @@ export async function watched(command: Start) {
       // Give a surviving group to the watcher now. Saving its ID until a later crash risks signalling a new group.
       else lifetime.destroy();
     };
-    return { child, pid, stdin, stdout, stderr, lost: lost.signal, finish };
+    return { child, pid, startedAt, stdin, stdout, stderr, lost: lost.signal, finish };
   } catch (error) {
     guard?.kill("SIGKILL");
     child.kill("SIGKILL");

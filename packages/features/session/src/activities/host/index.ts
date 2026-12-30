@@ -1,5 +1,14 @@
 export { checkedProfile, profileCheck } from "../../questions.ts";
 export { readAccountEmails } from "./accounts.ts";
+export {
+  type AgentCorrection,
+  type AgentInventory,
+  agentFiles,
+  compareAgents,
+  type HostAgent,
+  type HostContainer,
+  type RecordedAgent,
+} from "./agent-comparison.ts";
 export type { HostRuntime, LaunchBinding, Pins, Resume, SessionHostOptions, TurnFacts, Values } from "./bindings.ts";
 export { runChangeChecks } from "./change-checks.ts";
 export { hostClean, REPRODUCTIONS } from "./cleanup.ts";
