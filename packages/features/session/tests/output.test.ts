@@ -100,6 +100,16 @@ describe("output", () => {
     expect(bytes.toString()).toBe(encoded);
   });
 
+  // Why: a stop can come before the program named its session. What it still wrote is searched like all else.
+  it("text that was dropped before the session began is searched", async () => {
+    async function* stopped(): AsyncIterable<RuntimeEvent<RuntimeValues>> {
+      yield { type: "assistant.text", text: provider.slice(0, 7), dropped: true };
+      yield { type: "assistant.text", text: provider.slice(7), dropped: true };
+      yield { type: "error", errorClass: "transient", detail: "interrupted_stop" };
+    }
+    expect((await blocked({ kind: "transcript", events: stopped() }, "incomplete")).toString()).toBe(provider);
+  });
+
   // Why: the other provider's address is private even when the current program never uses it.
   it("every output checks all account addresses", async () => {
     const accountEmails = ["one@example.invalid", "two@example.invalid"];

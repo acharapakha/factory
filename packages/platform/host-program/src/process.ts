@@ -18,6 +18,8 @@ const BRIEF_BYTES = 16 * 1024 * 1024;
 export interface Running {
   processInfo?(): { pid: number; startedAt: number; alive: boolean };
   readonly output: AsyncIterable<Uint8Array>;
+  /** True once `output` was left before its end, by a stop or by its reader. */
+  unread?(): boolean;
   /** For a start with input left open. Null closes the pipe. */
   send(input: string | null): void;
   /**
@@ -180,6 +182,7 @@ export async function launch(command: Omit<Command, "input"> & { readonly input:
   // Once the program is gone, a reader that keeps waiting can only wait for a process outside the group.
   let reading = true;
   let held = false;
+  let cut = false;
   const watch = async () => {
     await ended.catch(() => {});
     for (let quiet = 0; quiet < GONE_MS && !stdout.destroyed && !stdout.readableEnded; ) {
@@ -196,6 +199,7 @@ export async function launch(command: Omit<Command, "input"> & { readonly input:
 
   /** Ends when the pipe closes or the program is stopped, also while a stranger holds the pipe. */
   async function* output(): AsyncGenerator<Uint8Array> {
+    let whole = false;
     try {
       for await (const chunk of stdout) {
         reading = false;
@@ -203,16 +207,19 @@ export async function launch(command: Omit<Command, "input"> & { readonly input:
         reading = true;
       }
       if (held) throw new HostProblem("fatal", "process_left_behind");
+      whole = true;
     } catch (error) {
       if (held) throw new HostProblem("fatal", "process_left_behind");
       if (stopping === undefined) throw error;
     } finally {
+      cut = !whole;
       stdout.destroy();
     }
   }
   return {
     processInfo: () => ({ pid: id, startedAt, alive: child.exitCode === null && child.signalCode === null }),
     output: output(),
+    unread: () => cut,
     send: (input) => {
       if (input === null) stdin.end();
       else stdin.write(input);

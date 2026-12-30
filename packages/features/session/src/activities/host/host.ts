@@ -308,10 +308,12 @@ export async function createSessionHost(options: SessionHostOptions) {
         result,
         sealed: files,
         final,
+        declined,
       } = await finish(p.resources.host, p, request, record.journalId, first, text.objective, extra, again, signal);
       interrupted(signal);
       if (files.summaryDigest) await keepMirror(p.resources, record.journalId);
-      if (final && p.resources.plan.work)
+      // The next run of the assignment goes on from what a declined one left.
+      if (final && !declined && p.resources.plan.work)
         await p.resources.saveWork({ ...p.resources.plan.work, finalJournal: record.journalId });
       await record.write(result.variant, { result, ...resumable(p) }, files);
       p.resources.trace(() => endTrace?.(false));
@@ -331,11 +333,11 @@ export async function createSessionHost(options: SessionHostOptions) {
       const stall = loss.reason === "progress_silent" || loss.reason === "progress_loop" ? loss.reason : undefined;
       if (owned && p) {
         p.check.sessions?.refs.delete(p.receipt.sessionId);
-        if (stall || loss.reason === "conversation_too_long" || p.exposed.aborted)
+        if (stall || loss.reason === "conversation_too_long" || p.exposed.aborted || p.resources.plan.work?.unread)
           await p.resources.step("conversation_remove_failed", () => forgetConversation(host, request.fence.runId));
       }
       const earlier =
-        owned && p && stall && !stop.aborted && !p.exposed.aborted
+        owned && p && stall && !stop.aborted && !p.exposed.aborted && !p.resources.plan.work?.unread
           ? await fresh.captureWork(p, stall, stop)
           : undefined;
       // The owner or deadline can still interrupt while the program closes, a tool finishes or work is captured.
@@ -355,7 +357,6 @@ export async function createSessionHost(options: SessionHostOptions) {
       end.resolve();
       const carried = recorded && earlier && loss.reason === earlier.reason && !stop.aborted ? earlier : undefined;
       if (carried) fresh.keep(request.fence.runId, carried);
-      if (owned && p?.exposed.aborted) await p.resources.saveWork(undefined);
       // Cleanup already in progress leaves its pending resources for teardown.
       const errors = owned && run.active ? await cleanup(run, run.active.resources) : [];
       if (stopped) {

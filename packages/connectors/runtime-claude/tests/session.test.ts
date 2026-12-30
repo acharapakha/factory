@@ -363,12 +363,10 @@ describe("session", () => {
     // Why: without its name nobody could tell which line ended the ticket. The name reaches stored text, so nothing else
     // of the line may.
     for (const [frame, detail] of [
-      [{ type: "mystery", text: "private" }, "unknown_frame_mystery"],
-      [{ type: "system", subtype: "task_Started", description: "private" }, "unknown_frame_system_task_started"],
-      [{ type: "mystery", subtype: "x".repeat(60) }, `unknown_frame_mystery_${"x".repeat(42)}`],
-      [{ type: "mystery", subtype: "a private text" }, "unknown_frame_mystery"],
+      [{ type: "someone_private", text: "private" }, "unknown_frame"],
+      [{ type: "system", subtype: "someone_private" }, "unknown_frame_system"],
+      [{ type: "system", subtype: "task_started", description: "private" }, "unknown_frame_system_task_started"],
       [{ type: "a private text", subtype: "mystery" }, "unknown_frame"],
-      [{ type: "mystery".repeat(10) }, "unknown_frame"],
       [{ text: "private" }, "unknown_frame"],
       // Of the lines that are skipped, only what was seen. A changed permission mode must never pass.
       [{ ...compacting, permissionMode: "acceptEdits" }, "unknown_frame_system_status"],
@@ -379,8 +377,12 @@ describe("session", () => {
       [{ type: "tool_progress" }, "unknown_frame_tool_progress"],
     ] as const)
       it(`an unknown line is named by its type alone: ${detail}`, async () => {
-        const last = (await play({ scenario: "unknown_frame", frame })).at(-1);
+        fake.set({ scenario: "unknown_frame", frame });
+        const handle = await fake.runtime.start(fake.spec);
+        const last = (await read(handle)).at(-1);
         expect(last).toStrictEqual({ type: "error", errorClass: "adapter_incompatible", detail });
+        // Else the host would give the files to another agent.
+        expect(handle.unread?.()).toBe(true);
       });
 
     // The program may still report on its own work after the result. That must not turn a finished turn into a mismatch.
@@ -979,6 +981,20 @@ describe("session", () => {
         ]);
       });
     }
+
+    // Why: a new conversation goes on in the same files, so a refusal counts only if nothing else was said.
+    for (const more of [undefined, { type: "system", subtype: "status" }, { type: "mystery" }])
+      it(`a missing conversation ${more ? `and then a ${more.type} line leaves the output` : "alone leaves nothing"} unread`, async () => {
+        fake.set({ scenario: "completed" });
+        const ref = await startedRef(fake);
+        fake.set(more ? { scenario: "missing-session-more", frame: more } : { scenario: "missing-session-result" });
+        const reopened = fake.open();
+        if (!reopened.restore) expect.unreachable();
+        const handle = await reopened.restore(ref, fake.spec);
+        const last = (await read(handle)).at(-1);
+        expect(last).toMatchObject({ detail: more ? "frame_after_result" : "session_unknown" });
+        expect(handle.unread?.()).toBe(!!more);
+      });
 
     // Why: the program would go on with the old rules, or another version would read a session it didn't write.
     it("is refused when the session, rules, project, program or settings differ", async () => {

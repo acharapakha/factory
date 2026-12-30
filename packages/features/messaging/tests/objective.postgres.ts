@@ -1976,6 +1976,7 @@ describe("objective", () => {
   });
 
   // The predecessor asked, so the question carries its run. Mail between runs was meant for the predecessor alone.
+  // Its files can go on to the replacement and can come from that mail, so the source is kept, but never the words.
   it("a replacement provider gets the answer to its predecessor's question, but not its mail", async () => {
     const box = await mailbox();
     const { s, run, input, seed, show, scan, finish } = box;
@@ -1991,8 +1992,9 @@ describe("objective", () => {
     if (!content.objective.includes(JSON.stringify({ question: "Which spelling?", selected: "Both" })))
       expect.unreachable();
     expect(content.messages).toStrictEqual([]);
+    expect(JSON.stringify(content)).not.toMatch(/Note/);
     if (execution.possiblySeen !== true) expect.unreachable();
-    expect(await s.received(replacement.runId)).toStrictEqual(["ask", "tracker"]);
+    expect(await s.received(replacement.runId)).toStrictEqual(["ask", "private", "tracker"]);
     if ((await finish(execution)).turnOutcome !== "result") expect.unreachable();
     expect(await answers(box)).toStrictEqual([[run.runId, "received"]]);
   });

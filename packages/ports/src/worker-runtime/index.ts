@@ -144,7 +144,8 @@ export type RuntimeEvent<V extends RuntimeValues> =
   | { readonly type: "session.started"; readonly nativeSessionId: string; readonly cliVersion: string }
   /** Model activity without content. Only resets the silence timer. */
   | { readonly type: "working" }
-  | { readonly type: "assistant.text"; readonly text: string }
+  /** `dropped`: no part of the answer. The host only searches it for protected values, and shows it to nobody. */
+  | { readonly type: "assistant.text"; readonly text: string; readonly dropped?: true }
   | { readonly type: "tool.requested"; readonly tool: string; readonly callId: string }
   | {
       readonly type: "tool.completed";
@@ -197,6 +198,8 @@ export interface SessionHandle<V extends RuntimeValues> {
   close(): Promise<void>;
   /** True only when it is certain that nothing of the input left, so the turn used no tokens. Absent: nobody knows. */
   unsent?(): boolean;
+  /** True once part of the program's output was not read or not understood, so nobody could search all of it. */
+  unread?(): boolean;
   /** The child handle's identity and exit state. Undefined before launch or when the runtime cannot observe it. */
   processInfo?(): { readonly pid: number; readonly startedAt: number; readonly alive: boolean } | undefined;
 }
