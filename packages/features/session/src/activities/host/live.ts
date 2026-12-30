@@ -1,5 +1,13 @@
 import { type TurnExecution, validateProjectId } from "@acharapakha/factory-contracts";
-import { answers, HOST_KEY, HOST_PATH, type HostQuestions, hostProjectPath, readJson } from "../../questions.ts";
+import {
+  answers,
+  HOST_KEY,
+  HOST_PATH,
+  type HostQuestions,
+  hostProjectPath,
+  readJson,
+  SPLIT_ANSWER_MS,
+} from "../../questions.ts";
 import { isActivity, isOutput, isTiming } from "../../samples.ts";
 import { Refusal } from "./private.ts";
 
@@ -14,7 +22,7 @@ export function liveAnswers(options: {
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Required<HostQuestions> {
-  const { url, key, projectId, timeoutMs = 15_000 } = options;
+  const { url, key, projectId, timeoutMs } = options;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) throw new Error("The address for live answers must be on 127.0.0.1");
   if (!HOST_KEY.test(key)) throw new Error("The key for live answers is not valid");
   if (projectId !== undefined && !validateProjectId(projectId))
@@ -31,7 +39,7 @@ export function liveAnswers(options: {
         (name === "timing" && !isTiming(question))
       )
         throw new Error("invalid_sample");
-      const timeout = AbortSignal.timeout(timeoutMs);
+      const timeout = AbortSignal.timeout(timeoutMs ?? (name === "split" ? SPLIT_ANSWER_MS + 5_000 : 15_000));
       const reply = await fetch(`${base}${name}`, {
         method: "POST",
         headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
@@ -63,6 +71,7 @@ export function liveAnswers(options: {
     output: (question) => call("output", question, answers.accepted),
     activity: (question) => call("activity", question, answers.accepted),
     timing: (question) => call("timing", question, answers.accepted),
+    split: (question) => call("split", question, answers.split),
     used: (question) => call("used", question, answers.accepted),
   };
 }

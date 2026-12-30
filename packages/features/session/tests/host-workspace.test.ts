@@ -106,11 +106,18 @@ describe("host workspace", () => {
       ends: [{ reason: "change_checks_failed" }, { reason: "sent_back" }, { reason: "join_refused" }],
     };
     const calls: string[] = [];
+    const parts = [{ title: "Handle missing configuration", text: "Report the missing path during setup." }];
+    f.options.split = async (question) => {
+      expect(f.inputs).toHaveLength(0);
+      expect(question).toEqual({ execution, round: 6, parts });
+      return [false];
+    };
     f.options.ask = async ({ rules, text }) => {
       if (!rules.includes("why the work keeps returning")) return '{"extra":false}';
       expect(f.inputs).toHaveLength(0);
       calls.push(text);
-      return "The adapter assumes the old target. Use the existing target adapter.";
+      const advice = "The adapter assumes the old target. Use the existing target adapter.";
+      return count === 6 ? JSON.stringify({ advice, parts }) : advice;
     };
     const a = await f.open();
     await a.ready();
@@ -129,6 +136,10 @@ describe("host workspace", () => {
         },
       });
       expect(f.inputs[0]?.objective.text).toContain("Use the existing target adapter.");
+      if (count === 6) {
+        expect(f.errors).toContain("round_split_ticket_unconfirmed");
+        expect(f.inputs[0]?.objective.text).toContain('"title":"Handle missing configuration","created":false');
+      }
     }
   });
 

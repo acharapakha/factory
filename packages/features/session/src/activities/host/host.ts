@@ -256,7 +256,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       const live = liveOutput(p.output, host.fragmentedText?.(p.receipt.provider));
       const objective = [text.objective, p.note].filter(Boolean).join("\n\n");
       p.note = undefined;
-      const decision = p.designPending ? await roundDesign(host, p, text.objective, signal) : undefined;
+      const decision = p.designPending ? await roundDesign(host, p, request, text.objective, signal) : undefined;
       p.designPending = false;
       interrupted(signal);
       const input = { ...text, objective: [objective, decision].filter(Boolean).join("\n\n") };

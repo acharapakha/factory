@@ -59,6 +59,11 @@ Request bodies are limited to 64 KiB, that of `AddOwn` to 2 MiB and 64 KiB, and 
 
 ### Items
 
+When a live round design splits an item, the runner requests follow-up tickets through the private live-turn endpoint.
+The API uses the parent ticket's configured tracker and team and creates the follow-ups in backlog with a reference to the parent.
+It keeps the round's plan digest and claims each creation before sending it so an interrupted request cannot send the same write again.
+Unconfirmed creations are reported to the writer by title.
+
 A new start and a ticket preview require an active project that is ready. Set `FACTORY_BOOT_ID` to a fresh UUID and `FACTORY_READINESS_FILE` to an absolute path. An invalid boot setting or only one boot setting stops startup. The supervisor atomically replaces this private file with `{"bootId":"<uuid>","served":["<project uuid>"],"ready":[]}`. Publish the served projects before the API starts. Keep a project in `served` for reads and recovery even when it loses readiness. Only projects in `served` can appear in `ready`. Clear `ready` before stopping. The API reads the file anew for each lookup. A missing, stale, invalid or unreadable file serves no projects.
 
 Without either boot setting, `FACTORY_PROJECTS` alone supplies the served projects. A single project is ready. With several, none is ready. The standalone service can also name its single project through `FACTORY_PASSTHROUGH` alone. With no project configured it does not start with `PGHOST`, and without `PGHOST` it warns once that it accepts no starts.

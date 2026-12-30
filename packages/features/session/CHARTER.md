@@ -328,9 +328,20 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
   A restart loses it.
 - `readRunOutput(context, runId, output)` requires the verified owner's context. Both publication and reading check the live reservation and fence. An ended or replaced turn has no readable text. Show these untrusted statements as plain text with controls escaped. They prove nothing.
 - `readRunActivity(context, runId, activity)` takes a freshly authorized owner context and that same buffer. It reads the stored phase and fence on every call. Only a matching live reservation in `in_turn` can show observations. Without observations the answer has `absent` freshness and no rows.
+- `split` sends a bounded ticket list from the private runner to the API after checking the live turn and its labels.
+  The API allows up to 110 seconds for the tracker operation.
 - `timing` stores the final counts and times against the executed turn's lineage, even after replacement. The app can pass separate repositories as `observations` to isolate these questions from the other calls.
 - When supplied to `hostStore` by the app, `checked` runs after the project scope check and replaces the project's set of available profile digests in memory. The app takes only newer reports, ordered by `runnerStart` and then `sequence`. Each digest covers the profile ID, provider, program and adapter versions and their digests. The caller sends an empty set before reading the programs. This report never authorizes a launch.
-- Each project address refuses a question about another project. Usage carries no project ID in the body, so the address alone selects the store. The caller needs the key. **It doesn't defend against programs of the same user:** they can read the key and could take the port. It defends against the agent, its container and web pages. A program that takes the port before the API does would receive the key, which is the same limit. A question has at most 256 KiB and ten seconds, and so has the answer. A second `Host` is refused like a wrong one. Anything outside these questions is refused before the store is asked.
+- Each project address refuses a question about another project.
+  Usage carries no project ID in the body, so the address alone selects the store.
+  The caller needs the key.
+  **It doesn't defend against programs of the same user:** they can read the key and could take the port.
+  It defends against the agent, its container and web pages.
+  A program that takes the port before the API does would receive the key, which is the same limit.
+  A question and its answer each have at most 256 KiB.
+  Answers other than split results have ten seconds.
+  A second `Host` is refused like a wrong one.
+  Anything outside these questions is refused before the store is asked.
 - **Limit:** `policy` fails for an item with more than 5,000 pieces of evidence, because it reads all their labels.
 - **Without an answer the call fails**, whether nobody listens, the database is down or the answer is late. A superseded attempt gets `attempt_superseded`.
 - A turn with bound messages gives `invalid_request` for `original`, because messages can't be delivered yet.
@@ -375,6 +386,9 @@ The read-only researcher can also return a triage finding or a single test for t
   Helpers receive their assigned work without these instructions.
   The option to ask the user appears only when the question tool is available.
   When the host has a tool-free model, it asks for a diagnosis and next step before starting that writer.
+  A split decision includes the work for the writer and the title and scope of each follow-up.
+  The host keeps the scanned split privately before asking the API to publish the follow-ups for the live turn.
+  The writer receives the decision and the titles of any follow-ups whose creation could not be confirmed.
   The model gets the ticket, the retained round ends with their elapsed time and the recorded writer patches when the launch carries their digests and their labels allow it.
   The host also compares consecutive recorded target bases through the incoming base and includes the resulting diffs and the available starting patch.
   The host scans these patches before sharing them with the model.
