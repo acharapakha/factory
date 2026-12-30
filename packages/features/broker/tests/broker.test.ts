@@ -590,6 +590,17 @@ describe("broker", () => {
     expect(readChecks(f.store.op)).toBeUndefined();
   });
 
+  it("keeps a running rerun pending when a policy change denies the next poll", async () => {
+    const f = await atMerge();
+    const ask = mergeAsker(f);
+    f.host.rerunFailed = async () => "running";
+    expect(await ask(0, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
+    expect(await ask(1, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
+    Object.assign(f.store.access, { policyRevision: "next" });
+    expect(await ask(2, "failed")).toStrictEqual(["denied", "policy_changed"]);
+    expect(readChecks(f.store.op)).toBeUndefined();
+  });
+
   it("starts the rerun after the head and base settle, and waits for that job to pass", async () => {
     const f = await atMerge([]);
     const ask = mergeAsker(f);
@@ -1538,6 +1549,15 @@ describe("broker", () => {
           expect.unreachable();
     });
   }
+
+  it("keeps a removed queue group pending while its own checks are running", async () => {
+    const f = await atQueue();
+    await f.ask();
+    f.remove("failed_checks", merged);
+    f.host.getChecks = async () => ({ ok: true, value: { headSha: merged, overall: "pending", entries: [] } });
+    expect(await f.ask()).toMatchObject({ receiptState: "proposed" });
+    expect(readChecks(f.store.op)).toBeUndefined();
+  });
 
   it("reports the failed queue group over the green pull request", async () => {
     const f = await atQueue();
