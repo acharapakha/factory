@@ -1052,6 +1052,17 @@ describe("ship", () => {
     const earlier = { ...objection, headRevision: merged };
     const joined = await check({ traversalId, run: { ...run, headRevision: merged, answer: earlier } });
     if (joined.verdict.secondLook !== undefined) expect.unreachable();
+    expect(joined.verdict.reasons).toContain("unfavourable");
+    const original = { headRevision: merged, diffDigest, proofs: [{ approved: merged, target: base, joined: head }] };
+    for (const prior of [answer, objection]) {
+      const clean = await check({
+        traversalId,
+        run: { ...run, headRevision: merged, answer: { ...prior, headRevision: merged } },
+        original,
+      });
+      expect(clean.record.facts?.review).toBe(prior.answer);
+      expect(clean.verdict.reviewAfterJoin).toBeUndefined();
+    }
     const timely = await check({ traversalId, run: { ...run, answer: objection, refusal } });
     if (timely.verdict.secondLook !== undefined) expect.unreachable();
     if (!timely.verdict.reasons.includes("unfavourable")) expect.unreachable();

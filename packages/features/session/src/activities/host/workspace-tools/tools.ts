@@ -193,8 +193,12 @@ export interface ToolOptions extends Sandbox {
   /** What the container's network allows, for the agent to know. The proxy decides. */
   readonly hosts?: readonly string[];
   readonly research?: boolean;
-  /** The two commits pinned by the host for a read-only review. */
-  readonly review?: { readonly baseRevision: string; readonly headRevision: string };
+  /** The pinned review range and, for a possible rewrite, the base of the whole change. */
+  readonly review?: {
+    readonly baseRevision: string;
+    readonly headRevision: string;
+    readonly fullBaseRevision?: string;
+  };
   /** The exact scan for protected values. Only `undefined` lets a text pass. */
   readonly scan: (bytes: Uint8Array) => Promise<ScanReason | undefined>;
 }
@@ -208,7 +212,7 @@ function nulFields(end: CommandEnd): string[] | undefined {
   return text.slice(0, -1).split("\0");
 }
 
-function reviewDiff({ baseRevision, headRevision }: NonNullable<ToolOptions["review"]>) {
+function reviewDiff({ baseRevision, headRevision, fullBaseRevision }: NonNullable<ToolOptions["review"]>) {
   const revisions = `${baseRevision} ${headRevision}`;
   const diff = `git diff ${revisions}`;
   const stat = `git diff --stat ${revisions}`;
@@ -226,7 +230,7 @@ function reviewDiff({ baseRevision, headRevision }: NonNullable<ToolOptions["rev
     "-c",
     "core.attributesFile=/dev/null",
     "check-attr",
-    `--source=${baseRevision}`,
+    `--source=${fullBaseRevision ?? baseRevision}`,
     "-z",
     "--stdin",
     attribute,
@@ -280,17 +284,25 @@ const writerShell = `exec 2>&1; mkdir -p "$HOME/tmp" 2>/dev/null && export TMPDI
 
 export function workspaceTools({ scan, review, research, hosts, ...sandbox }: ToolOptions) {
   const runner = commandRunner(sandbox);
-  const diff = review && reviewDiff(review);
+  const primary = review && reviewDiff(review);
+  const whole = review?.fullBaseRevision
+    ? reviewDiff({ baseRevision: review.fullBaseRevision, headRevision: review.headRevision })
+    : undefined;
   const readers = definitions.filter(({ name }) => name === "read_file" || name === "search");
   const allowed = research
     ? readers
-    : diff
+    : primary
       ? [
           ...readers,
           define(
             "run",
             "Show the change as text, even for binary files. If a change outside the generated files identified by this tool is unreadable, use ask_owner with reason unsure and say which file you couldn't read.",
-            { command: { type: "string", description: diff.description } },
+            {
+              command: {
+                type: "string",
+                description: [primary.description, whole?.description].filter(Boolean).join(" "),
+              },
+            },
             ["command"],
           ),
         ]
@@ -411,7 +423,10 @@ export function workspaceTools({ scan, review, research, hosts, ...sandbox }: To
     if (command.includes("\0")) return refusal("command must not contain a zero byte");
     const limitMs = seconds * 1000;
     // A review never passes model text to a shell. For a writer, one pipe keeps the streams in order.
-    const request = diff ? diff.parse(command) : { argv: ["bash", "-c", writerShell, "bash", command], onCut: "" };
+    const full = whole?.parse(command);
+    const diff = full ? whole : primary;
+    const request =
+      full ?? (primary ? primary.parse(command) : { argv: ["bash", "-c", writerShell, "bash", command], onCut: "" });
     if (!request) return refusal("only the git diff commands in the review instructions are allowed");
     let { argv, onCut } = request;
     const keep = { head: shownHead + scanMargin, tail: shownBytes - shownHead + scanMargin };

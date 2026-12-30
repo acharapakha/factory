@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { ReviewReturn, ReviewReturnRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
-import { approve, codeHost } from "./code-host.ts";
+import { approve, codeHost, restless } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
 import { ANOTHER_RUNTIME, AT, cappedTicket, DIGEST, healthy, Lab, PROJECT, resolved, shippedType } from "./harness.ts";
 
@@ -24,7 +24,7 @@ describe("a review before approval", () => {
   };
 
   for (const outcome of ["approve", "object", "old definition"] as const) {
-    it(`an unsure review before approval, second look: ${outcome}`, async () => {
+    it(`an objection that cannot go to the writer, second look: ${outcome}`, async () => {
       const { fakes } = codeHost(["green"]);
       const assess = fakes["gate.assess.v1"];
       const open = fakes["approval.request.v1"];
@@ -348,24 +348,30 @@ describe("a review before approval", () => {
     });
   });
 
-  it("a return survives a new run of the workflow between the review and the gate", async () => {
-    const { host, fakes } = codeHost(["green"]);
+  it("a return survives a new workflow run and a target join before approval", async () => {
+    const { host, fakes, main } = restless(1, "gate");
     const gate: Fakes = {
       ...fakes,
       ...finishedCommit(() => host.head - 1),
-      "gate.returnReview.v1": async () => {
+      "gate.returnReview.v1": async ({ approvalId }) => {
         if (host.head === 2) return { variant: "not_needed" };
+        expect(approvalId).toBe("appr-1.2");
         host.head++;
+        host.base = 1;
+        main.moves = 1;
         return returned;
       },
     };
     await lab.item({ ...ticket, historySoftLimit: 1 }, gate, async (item) => {
       await item.called("approval.request.v1");
-      await approve(item, "appr-2");
+      expect(host.sent).toEqual([]);
+      await approve(item, "appr-2.2");
       const result = await item.result();
       if (result.item.tag !== "closed") expect.unreachable();
       if (!(result.continuedRuns > 0)) expect.unreachable();
       if (result.edgeCounters.ship_sent_back !== 1) expect.unreachable();
+      expect(result.edgeCounters.review_passed).toBe(2);
+      expect(item.inputs("approval.request.v1")).toHaveLength(1);
       if (item.inputs("gate.returnReview.v1").length !== 2) expect.unreachable();
     });
   });
