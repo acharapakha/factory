@@ -116,7 +116,8 @@ export async function openVersions(
   const running = env.FACTORY_RUNNING_COMMIT ?? "unknown";
   const file = env.FACTORY_DATA_ROOT && join(env.FACTORY_DATA_ROOT, "new-version.json");
   const stored = file ? load(file) : undefined;
-  let state: State = checkout && stored ? stored : { state: "current" };
+  let state: State = stored ?? { state: "current" };
+  let failure = state.state === "failed" ? state.reason : undefined;
   let warning = "";
   const paused = () => onceIdle(state);
   function save(next: State) {
@@ -133,40 +134,30 @@ export async function openVersions(
   }
   function apply(event: Event) {
     const next = transition(state, event);
-    if (next !== state) save(next);
+    if (next !== state || warning === cannotSave) save(next);
     if (next.state === "failed") failure = next.reason;
   }
-  async function installed(target: string) {
+  async function startup() {
     try {
-      return running === target || (!!checkout && (await checkout.includes(target, running)));
-    } catch {
-      warning = " Could not verify the running version.";
+      if (!checkout) save({ state: "current" });
+      else if ("available" in state) {
+        const installed = running === state.available || (await checkout.includes(state.available, running));
+        apply({ type: "startup", installed });
+      } else save(state);
+      return true;
+    } catch (error) {
+      warning = error instanceof OperationProblem ? cannotSave : " Could not verify the running version.";
+      return false;
     }
   }
-  if (stored) {
-    if ("available" in state) {
-      const found = await installed(state.available);
-      if (found !== undefined) state = transition(state, { type: "startup", installed: found });
-    }
-    // The repair worker reads the choice from the same file.
-    try {
-      save(state);
-    } catch {
-      warning = cannotSave;
-    }
-  }
-  let failure = state.state === "failed" ? state.reason : undefined;
+  if (stored) await startup();
   async function look() {
+    if (("available" in state || warning === cannotSave) && !(await startup())) return;
     if (!checkout) return;
     try {
-      if ("available" in state) {
-        const found = await installed(state.available);
-        if (found === undefined) return;
-        apply({ type: "startup", installed: found });
-      }
       const target = await checkout.newer(running, "available" in state ? state.available : running);
       if (target) apply({ type: "found", ...target });
-      if (warning !== cannotSave) warning = "";
+      warning = "";
     } catch (error) {
       warning =
         error instanceof OperationProblem
@@ -186,8 +177,10 @@ export async function openVersions(
         problem = "New starts are paused for the update. Could not read the open tickets. Try again.";
       }
       if (before !== state) return read();
-      if (!problem && state.state === "waiting" && !open.waitingFor.length) apply({ type: "idle" });
-      if (state.state === "due" && (problem || open.waitingFor.length)) apply({ type: "resumed" });
+      if (warning !== cannotSave) {
+        if (!problem && state.state === "waiting" && !open.waitingFor.length) apply({ type: "idle" });
+        if (state.state === "due" && (problem || open.waitingFor.length)) apply({ type: "resumed" });
+      }
     }
     const message = checkout
       ? (problem ?? sentence(state, open))
@@ -239,7 +232,7 @@ export async function openVersions(
     bindings,
     paused,
     start() {
-      if (!checkout) return;
+      if (!checkout && warning !== cannotSave) return;
       poll();
       timer = setInterval(poll, 60_000);
       timer.unref();

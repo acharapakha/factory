@@ -342,18 +342,27 @@ export function checkoutVersions(
     ).stdout;
   },
 ) {
-  const includes = async (base: string, head: string) => {
+  const fetchMain = () => execute("git", ["fetch", "origin", "main"]);
+  const isAncestor = async (base: string, head: string) => {
     if (!sha(base) || !sha(head)) throw new Error("Cannot identify the factory version.");
     return (await execute("git", ["merge-base", base, head])).trim() === base;
   };
+  async function includes(target: string, running: string) {
+    try {
+      return await isAncestor(target, running);
+    } catch {
+      await fetchMain();
+      return isAncestor(target, running);
+    }
+  }
   async function newer(running: string, known: string) {
     const origin = (await execute("git", ["remote", "get-url", "origin"])).trim();
     const address = repositoryAddress(origin.replace(/^(?:ssh:\/\/)?git@github\.com[:/]/i, ""));
     if (!address || !sha(running)) throw new Error("Cannot identify the factory checkout.");
-    await execute("git", ["fetch", "origin", "main"]);
+    await fetchMain();
     const available = (await execute("git", ["rev-parse", "origin/main"])).trim();
     if (!sha(available)) throw new Error("Missing main commit.");
-    if (available === known || !(await includes(known, available))) return;
+    if (available === known || !(await isAncestor(known, available))) return;
     const response = await execute("gh", [
       "api",
       "graphql",

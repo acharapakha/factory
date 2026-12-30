@@ -53,10 +53,12 @@ function checkout() {
       case "remote":
         return "git@github.com:example/factory.git";
       case "fetch":
+        if (args.join(" ") === "fetch origin main" && origin.fail === "missing") origin.fail = "";
         return "";
       case "rev-parse":
         return origin.head;
       case "merge-base":
+        if (origin.fail === "missing") throw new Error("Missing commit");
         return args[2] === running ? running : (args[1] ?? "");
       case "log":
         return "parent second\0Merge branch\0First\nDetails\0\nparent\0Second\0\0";
@@ -172,8 +174,12 @@ it("counts only work that can continue and retries verification on restart", asy
   const upgraded = await open();
   serve(upgraded);
   await upgraded.look();
-  expect((await client().getNewVersion()).sentence).toContain("Could not verify");
-  origin.fail = "";
+  expect(await client().getNewVersion()).toMatchObject({
+    choice: "once-idle",
+    available: first.available,
+    sentence: expect.stringContaining("Could not verify"),
+  });
+  origin.fail = "missing";
   await upgraded.look();
   expect(upgraded.paused()).toBe(false);
   expect(await client().getNewVersion()).toMatchObject({ state: "updated", sentence: "The factory has been updated." });
@@ -213,20 +219,28 @@ it("clears a stale pause for both the API and the worker", async () => {
   });
 });
 
-it("keeps the startup result when it cannot save it", async () => {
-  const { env, run } = checkout();
+it("keeps the pause until a later look can save the startup reset", async () => {
+  const { env, origin, run } = checkout();
+  origin.head = running;
   const file = join(env.FACTORY_DATA_ROOT, "new-version.json");
   writeFileSync(file, JSON.stringify({ state: "waiting", choice: "once-idle", available: running, changes: [] }));
   chmodSync(env.FACTORY_DATA_ROOT, 0o500);
+  const versions = await openVersions(env, owns, empty, run);
   try {
-    serve(await openVersions(env, owns, empty, run));
+    serve(versions);
+    expect(versions.paused()).toBe(true);
     expect(await client().getNewVersion()).toMatchObject({
-      state: "updated",
+      state: "waiting",
+      choice: "once-idle",
       sentence: expect.stringContaining("Could not save"),
     });
   } finally {
     chmodSync(env.FACTORY_DATA_ROOT, 0o700);
   }
+  await versions.look();
+  expect(versions.paused()).toBe(false);
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ state: "updated" });
+  expect((await client().getNewVersion()).sentence).toBe("The factory has been updated.");
 });
 
 // Why: An unreadable choice must explain why waiting was lost.
