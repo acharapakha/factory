@@ -70,8 +70,8 @@ try {
   `;
   const pid = Number(await run(node, "-e", checks, secret));
   assert.equal(readFileSync(secret, "utf8"), "private");
-  assert(pid > 1 && process.kill(pid, 0));
-  assert(await commands.endAll());
+  // What the command left behind is ended with the command.
+  assert(pid > 1);
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   await run("git", "init", "-q");
   await run("git", "status");

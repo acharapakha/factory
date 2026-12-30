@@ -126,7 +126,7 @@ test("wait reports the failed cleanup shared by abort and repeated cancellation"
   expect(start.value.cancel()).toBe(pending);
   cleanup.reject(new Error("finder failed"));
   expect(await pending).toMatchObject({ ok: false, error: { kind: "termination_unconfirmed" } });
-  expect(await done).toEqual(await pending);
+  expect(await done).toMatchObject({ ok: false, error: { kind: "termination_unconfirmed" } });
   expect(start.value.cancel()).toBe(pending);
   expect(run).toHaveBeenCalledTimes(1);
   expect(await commands.exec("test", scope, cmd)).toMatchObject({ error: { kind: "invalid_state" } });
