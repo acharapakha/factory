@@ -19,7 +19,7 @@ const scope = { kind: "sandbox", projectId: "p", runId: "r", assignmentId: "a" }
 interface Script {
   readonly review?: WorkspaceToolsOptions["review"];
   /** What a command writes, once it is let go. */
-  readonly output?: (command: string, argv: readonly string[], stdin?: Uint8Array) => string | Promise<string>;
+  readonly output?: (command: string, argv: readonly string[], stdin?: Uint8Array) => string | Buffer | Promise<string>;
   readonly sweepExit?: number;
   /** Sweeps that come before the engine has started the command, and so find nothing. */
   readonly earlySweeps?: number;
@@ -127,7 +127,7 @@ async function serve(
     const { result, error } = JSON.parse(await reply.text());
     return error ? `${error.code} ${error.message}` : result.content[0].text;
   }
-  return { ...server.value, log, post, call, close };
+  return { url, log, post, call, close, endCalls: server.value.endCalls };
 }
 
 describe("workspace tools", () => {
@@ -326,13 +326,17 @@ describe("workspace tools", () => {
     expect(await call("run", { command: `git diff --stat ${pins}` })).toMatch(/CUT:.*start_byte/);
 
     const secret = "protected-value";
-    const { call: checked } = await serve(
-      cleanups,
-      { review, output: () => `${"x".repeat(399_995)}${secret}${"y".repeat(400_000)}` },
-      async (bytes) => (Buffer.from(bytes).includes(secret) ? "exact_match" : undefined),
-    );
-    for (const start_byte of [360_000, 400_000])
-      expect(await checked("run", { command, start_byte })).toMatch(/^Error: .*protected value/);
+    for (const [raw, shown] of [
+      [secret, secret],
+      ["protected\xffvalue", "protected\ufffdvalue"],
+    ] as const) {
+      const output = () => Buffer.from(`${"x".repeat(399_995)}${raw}${"y".repeat(400_000)}`, "latin1");
+      const { call: checked } = await serve(cleanups, { review, output }, async (bytes) =>
+        Buffer.from(bytes).includes(shown) ? "exact_match" : undefined,
+      );
+      for (const start_byte of [360_000, 400_000])
+        expect(await checked("run", { command, start_byte })).toMatch(/^Error: .*protected value/);
+    }
 
     // Indentation between the two halves can be longer than the scan margin.
     const encoded = Buffer.from(secret).toString("base64");
@@ -353,7 +357,7 @@ describe("workspace tools", () => {
       generatedRevision = "2".repeat(40),
       headRevision = "3".repeat(40);
     async function review(head: string, scan?: WorkspaceToolsOptions["scan"], unreadableAttributes = false) {
-      const { call, reviewIncomplete } = await serve(
+      const { call } = await serve(
         cleanups,
         {
           review: { baseRevision, headRevision: head },
@@ -386,7 +390,6 @@ describe("workspace tools", () => {
       );
       const pins = `${baseRevision} ${head}`;
       return {
-        reviewIncomplete,
         full: () => call("run", { command: `git diff ${pins}` }),
         stat: () => call("run", { command: `git diff --stat ${pins}` }),
         file: (path: string) => call("run", { command: `git diff ${pins} -- ${path}` }),
@@ -407,14 +410,11 @@ describe("workspace tools", () => {
     const generatedPatch = await diff.file(generated);
     expect(generatedPatch).toMatch(/CUT:.*\n.*\+generated change/s);
     expect(generatedPatch).toMatch(/CUT:.*generated and CI checks it/);
-    expect(diff.reviewIncomplete()).toBe(false);
     expect(await diff.file(ordinary)).toMatch(/CUT:.*start_byte/);
-    expect(diff.reviewIncomplete()).toBe(true);
 
     const fallback = await review(generatedRevision, undefined, true);
     expect(await fallback.full()).toMatch(/\+generated change/);
     expect(await fallback.file(generated)).toMatch(/CUT:.*start_byte/);
-    expect(fallback.reviewIncomplete()).toBe(true);
 
     const scanned = await review(generatedRevision, async (bytes) =>
       Buffer.from(bytes).includes(generated) ? "exact_match" : undefined,

@@ -439,7 +439,7 @@ The report has no effect on the run or its result.
 Only complete `assistant.text` messages enter the live view.
 The host groups consecutive pieces for providers that declare fragmented text.
 Before cutting a message or giving it to the observer worker, the host checks all text of the turn so far, both joined directly and with a line break between the pieces that the program gave.
-When an agent gets a second go in the same turn, its text is checked together with that of the first go, and a failed check still counts.
+When the writer gets a second go in the same turn, its text is checked together with that of the first go, and a failed check still counts.
 Both the exact scan and the pattern scan must pass.
 A finding withholds this and all later messages.
 Missing, failed or late scans stop release.
@@ -486,7 +486,7 @@ A clash still returns the conflicting files.
 - For a `poc/*` destination, use the fork point as base and retain the returned commit and stable patch IDs, including the combined patch ID. A null ID means an empty diff. Ordinary pushes refuse PoC sources, ancestry and matching patches. Partial squashes and rewrites can have different patch IDs.
 - Only after all four checks pass does `stage` receive the validated `ChangeSummary` and corresponding diff bytes. The result binds the verdict digests to the checked head. Errors carry fixed codes.
 
-`serveWorkspaceTools({ runtime, containerId, scope, token, scan, review })` returns `{ url, names, identicalFailures, reviewIncomplete, endCalls, close }`.
+`serveWorkspaceTools({ runtime, containerId, scope, token, scan, review })` returns `{ url, names, identicalFailures, endCalls, close }`.
 By default it serves `read_file`, `write_file`, `edit_file`, `search` and `run`.
 The description of `run` names the optional `hosts` that the container's network allows, or says that there is no network.
 With `review: { baseRevision, headRevision }` it lists and accepts only `read_file`, `search` and `run`.
@@ -500,12 +500,9 @@ If the attributes cannot be read or the list would fill the answer, the full pat
 The stat includes all changed files, and a diff for a literal path can still show a generated file.
 If the diff is cut, the reviewer is told to ask file by file.
 When a file diff or `--stat` is cut, the reviewer repeats the command with the separate `start_byte` argument from the cut until the output ends.
-The host scans the whole command output before showing each page.
+The host scans the whole decoded command output before showing each page.
 Reviewers may skip generated files named by the tool but still report any problems they see in them.
 A cut or unreadable diff is never an objection or a reason for `unsure`.
-`reviewIncomplete()` reports whether a required file diff or stat still has a page to read.
-If so, the host discards the answer and gives the reviewer one more try in the same turn.
-If any required page is still outstanding, the review counts as unanswered.
 The agent's CLI on the host has no other way to act.
 
 - **Address and token.** MCP over HTTP at `http://127.0.0.1:<port>/mcp`. Every request needs `Authorization: Bearer <token>` with this run's token. A request with an origin or another host name is refused. The worker process that created the container must serve it.
