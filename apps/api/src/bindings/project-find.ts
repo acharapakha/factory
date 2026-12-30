@@ -251,6 +251,7 @@ export async function findProject(
     effort: (automatic ? undefined : project.model?.effort) ?? "automatic",
     workType: project.workType,
     allowedHosts: [],
+    approvedHosts: allowedHosts,
     ...(packageHosts.length && { packageHosts }),
     skippedPaths: result.skippedPaths,
     ...(result.questionNotice && { questionNotice: result.questionNotice }),

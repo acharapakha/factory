@@ -53,7 +53,10 @@ properties:
             model: { $ref: "urn:factory:common:Id:1" }
             effort: { $ref: "urn:factory:common:Id:1" }
             workType: { $ref: "urn:factory:common:Id:1" }
+            # Published as always empty, and older clients refuse a list with an entry. approvedHosts has the answer.
             allowedHosts: { type: array, maxItems: 0, items: { type: string } }
+            # Every host in the new project's file. An older record has no such field, which says nothing about its hosts.
+            approvedHosts: { $ref: "urn:factory:projects:ProjectNetworkHosts:1" }
             packageHosts: { $ref: "urn:factory:projects:ProjectNetworkHosts:1" }
             questionNotice:
               type: string

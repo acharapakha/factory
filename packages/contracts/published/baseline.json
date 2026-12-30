@@ -4,8 +4,8 @@
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
     "http/v1/openapi.public.v1.json": "sha256:90a4e69da985c28cc142cd2d5f03e28f296287fbfe2e1373a86443203488be0a",
-    "http/v1/openapi.instance.v1.json": "sha256:ee0c26338f912fd6f9b9d588961c973d05f0ed520abcaf59411d20a25568d070",
-    "compat/v1/openapi.compat.v1.json": "sha256:33be969dfb9152cff0de10034a7cb84960e77952c915102c8af4e3a58aa8e685"
+    "http/v1/openapi.instance.v1.json": "sha256:212c81b0dc7a55287d87b5ffd556ec9c93304e98d4591ddb668c22ec7a1139a1",
+    "compat/v1/openapi.compat.v1.json": "sha256:93d67309d331a93bb36687e00e57e5b0ce8989006ac6b238abff96345dd8a8c4"
   },
   "families": {
     "attach/v1": {
@@ -9232,7 +9232,7 @@
         },
         "urn:factory:projects:InstanceProjects:1": {
           "name": "InstanceProjects",
-          "digest": "sha256:e6cadab2bfef773392976794a862fef2561f2d3eb86a9c7b0de1eb4d9c9f68b3",
+          "digest": "sha256:87d31df459e8fe3efecb6984ba77af30b063a79642d9201f7dca4cf7fa7b1cbb",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:projects:InstanceProjects:1",
@@ -9308,7 +9308,8 @@
                           "type": "string",
                           "description": "Why a draft left out the source project's denial of agent questions."
                         },
-                        "packageHosts": { "$ref": "urn:factory:projects:ProjectNetworkHosts:1" }
+                        "packageHosts": { "$ref": "urn:factory:projects:ProjectNetworkHosts:1" },
+                        "approvedHosts": { "$ref": "urn:factory:projects:ProjectNetworkHosts:1" }
                       }
                     },
                     "problem": {

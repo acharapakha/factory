@@ -428,6 +428,7 @@ An exact match can supply settings even when another tracker needs a login or gi
 A request can name installed providers for the draft's automatic models.
 Discovery reads the root Node package registry requirements and refuses additions with missing hosts before setup.
 Only a verified owner channel can submit a request that specifies network hosts.
+The list names the hosts that an addition allowed in `found.approvedHosts`; `found.allowedHosts` stays empty for older clients.
 The owner can see which required hosts were missing.
 The launcher checks those IDs against the installed model catalogue before discovery.
 For a live addition it asks project setup to initialize automatic admission at first activation.
