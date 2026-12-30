@@ -1,6 +1,7 @@
 // Look, write once, look again. Writes to one target wait for each other.
 
 import {
+  type IssueStatus,
   type RenderedCommentFields,
   type RenderedCreateIssueFields,
   type RenderedUpdateIssueFields,
@@ -17,8 +18,6 @@ import { unavailable } from "./stream.ts";
 import { id, type TicketReader } from "./tickets.ts";
 
 type Wanted = Partial<Omit<RenderedCreateIssueFields, "kind" | "milestoneId">> & { milestoneId?: string | null };
-export type IssueStatus = Awaited<ReturnType<TicketReader["readStatus"]>>;
-
 const conflict = (resource: "issue" | "relation", message: string) =>
   new Fault({ kind: "conflict", resource, message });
 const unclear = (operation: string, reason: string) => new Fault({ kind: "ambiguous_uncertain", operation, reason });

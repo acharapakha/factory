@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path";
-import type { AgentQuota, StatusSync } from "@acharapakha/factory-connectors/linear-agent";
+import type { AgentQuota } from "@acharapakha/factory-connectors/linear-agent";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { validateProjectTeamName } from "@acharapakha/factory-contracts";
 import type { ProjectId } from "@acharapakha/factory-contracts/kernel";
@@ -23,7 +23,7 @@ export interface Tracker {
 }
 /** Reads a project's tickets and says whether its login can. */
 export type TicketReader = IntakeSource["reader"] &
-  Partial<StatusSync & Pick<WorkSource, "listWorkflowStates">> &
+  Partial<Pick<WorkSource, "listWorkflowStates" | "syncIssueStatus">> &
   Pick<WorkSource, "health" | "listQueue"> &
   Partial<Pick<QueueReader, "instanceId" | "getIssueFacts">> & {
     stopReads?(): void;

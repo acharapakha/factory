@@ -50,6 +50,13 @@ Implement `getIssueFacts(ids)` to read current identity, state, revision, archiv
 Refuse the entire batch if any ID is missing or outside the allowed teams.
 An unknown blocker stays unknown, and a queue or backlog count fetched only in part must say it is incomplete.
 
+To write factory statuses back, implement optional `syncIssueStatus` as shown in the tracker example.
+Read the ticket's ID, team, state and archive flag fresh within the connector's scope, then ask for a committed claim.
+Send only the claimed state ID for a live ticket, once, and read the status back even if the write reply was lost.
+Report write failures through `writeFailed` and return the fresh read for reconciliation.
+The factory chooses a state from the tool's native kinds.
+Without the method, tickets can still be taken and the passing check reports “Not checked: writing the status back.”
+
 ## Find a tracker team or project
 
 To support `project add` and `project change` with `--team`, implement the optional `async find(query, { secret })` on the exported connector. Give the tracker an ID starting with `connector-`. Discovery runs before there is a project or team allowlist. Use `await secret("token")` if the tool needs a login. The user supplies it with `node deploy/local/factory.ts own secret <connector> token`. Pick a distinct `title` of 1–34 characters with no surrounding whitespace, control characters, line breaks or `: `. The user names the team with `--team "Tracker title: Team key"` and nobody edits a project file. The factory removes the prefix before calling `find`.

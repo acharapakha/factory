@@ -294,12 +294,14 @@ function parseAbsenceDurationMs(value: string): number | "never" | null {
   return amount * multiplier;
 }
 
+type ProtocolWorkSource = Required<Omit<WorkSource, "syncIssueStatus">>;
+
 type ProtocolHarness = ConformanceWorkSource & {
-  readonly source: Required<WorkSource>;
+  readonly source: ProtocolWorkSource;
   readonly workflowStateIdsByCategory: Readonly<Record<WorkflowStateCategory, string>>;
 };
 
-function protocolSource(harness: ConformanceWorkSource): Required<WorkSource> {
+function protocolSource(harness: ConformanceWorkSource): ProtocolWorkSource {
   const { source } = harness;
   for (const name of [
     "effectDeclarations",
@@ -312,7 +314,7 @@ function protocolSource(harness: ConformanceWorkSource): Required<WorkSource> {
   ] as const) {
     if (typeof source[name] !== "function") mismatch("full work-source protocol", name, "missing operation");
   }
-  return source as Required<WorkSource>;
+  return source as ProtocolWorkSource;
 }
 
 function assertAbsenceAuthority(
@@ -866,6 +868,93 @@ function cases(
     );
 
   const all = [
+    define(
+      "writing the status back respects the claim and reads back the result",
+      "automatic status delivery must honor the caller's claim, preserve scoped tickets and reconcile a lost reply",
+      async (harness) => {
+        const { source, inScopeTeamId: teamId, outOfScopeTeamId } = harness;
+        if (!source.syncIssueStatus) return "writing the status back";
+        const sync = source.syncIssueStatus.bind(source);
+        const open = workflowId(harness, "unstarted");
+        const done = workflowId(harness, "completed");
+        const seed = (title: string, stateId: string, archived = false, team = teamId) =>
+          harness.seedIssue({ teamId: team, title, description: "", stateId, archived });
+
+        const refused = await seed("Refused", open);
+        const archived = await seed("Archived", open, true);
+        const outside = await seed("Outside", open, false, outOfScopeTeamId);
+        const foreign = await seed("Foreign", open, false, harness.secondInScopeTeamId);
+        const edited = await seed("Edited", done);
+        const before = harness.mutationDispatchCount();
+        succeeded(await sync(refused.id, async () => undefined));
+        compare(harness.mutationDispatchCount(), "same", before, "refused claim dispatches");
+
+        const outsideRead = await sync(outside.id, async () => done);
+        compare(failed(outsideRead).kind, "same", "not_found", "out-of-scope status read");
+        compare(harness.mutationDispatchCount(), "same", before, "out-of-scope status dispatches");
+
+        succeeded(
+          await sync(foreign.id, async (current) => {
+            compare(current.teamId, "same", harness.secondInScopeTeamId, "team before claim");
+            return current.teamId === teamId ? done : undefined;
+          }),
+        );
+        compare(harness.mutationDispatchCount(), "same", before, "foreign team dispatches");
+
+        succeeded(await sync(archived.id, async () => done));
+        compare(harness.mutationDispatchCount(), "same", before, "archived ticket dispatches");
+
+        succeeded(
+          await sync(edited.id, async (current) => {
+            compare(current.stateId, "same", done, "current state before claim");
+            return current.stateId === open ? open : undefined;
+          }),
+        );
+        compare(harness.mutationDispatchCount(), "same", before, "unexpected state dispatches");
+
+        const ticket = await seed("Status", open);
+        for (const lost of [false, true]) {
+          const from = lost ? done : open;
+          const to = lost ? open : done;
+          const dispatches = harness.mutationDispatchCount();
+          if (lost) harness.setFault("post_commit_ambiguous");
+          let reported = false;
+          const readBack = succeeded(
+            await sync(
+              ticket.id,
+              async (current) => {
+                compare(
+                  current,
+                  "deep equal",
+                  { issueId: ticket.id, teamId, stateId: from, archived: false },
+                  "status before claim",
+                );
+                return to;
+              },
+              () => {
+                reported = true;
+              },
+            ),
+          );
+          compare(reported, "same", lost, "status write failure reported");
+          compare(
+            harness.mutationDispatchCount(),
+            "same",
+            dispatches + 1,
+            lost ? "lost reply dispatches" : "successful write dispatches",
+          );
+          compare(
+            readBack,
+            "deep equal",
+            { issueId: ticket.id, teamId, stateId: to, archived: false },
+            lost ? "lost reply read-back" : "success read-back",
+          );
+          harness.setFault(null);
+          const issue = succeeded(await getIssue(harness, { kind: "id", id: ticket.id }));
+          compare(issue.state.id, "same", to, "stored status");
+        }
+      },
+    ),
     define(
       "capabilities and health report connector readiness and fail closed on auth faults",
       "registries and pre-flight checks inspect capabilities() and health() before admitting work; an unauthenticated connector must report unavailable without leaking credentials",
