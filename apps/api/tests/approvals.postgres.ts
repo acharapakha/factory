@@ -2718,8 +2718,10 @@ describe("approvals", () => {
       code: "IDEMPOTENCY_CONFLICT",
     });
     const { request: next, scanned: third } = await prepare("review-third", "4".repeat(40));
-    expect(await recordReviewReturn(ctx, next, third, verify)).toStrictEqual({ variant: "exhausted" });
-    expect(await readReviewReturn(ctx, next)).toStrictEqual({ variant: "exhausted" });
+    const thirdAnswer = await recordReviewReturn(ctx, next, third, verify);
+    if (thirdAnswer.variant !== "returned") expect.unreachable();
+    expect(thirdAnswer.number).toBe(3);
+    expect(await readReviewReturn(ctx, next)).toStrictEqual(thirdAnswer);
     expect(await readReviewReturn(ctx, request)).toStrictEqual(answer);
     expect(await save()).toStrictEqual(answer);
     const { request: declined, scanned: late } = await prepare("review-declined", "5".repeat(40));
@@ -2729,13 +2731,16 @@ describe("approvals", () => {
     expect(history.map(({ kind, number }) => [kind, number])).toStrictEqual([
       ["automatic_return", 1],
       ["review_return", 2],
+      ["review_return", 3],
     ]);
     const artifacts = await admin.query(
       `select a.id,a.media_kind from public.artifacts a join public.content_nodes n using (project_id,id,kind)
      where n.project_id=$1 and n.aggregate_id=$2 and a.media_kind='stage_finding'`,
       [p1, itemId],
     );
-    expect(artifacts.rows).toStrictEqual([{ id: answer.ref, media_kind: "stage_finding" }]);
+    expect(artifacts.rows).toHaveLength(2);
+    expect(artifacts.rows).toContainEqual({ id: answer.ref, media_kind: "stage_finding" });
+    expect(artifacts.rows).toContainEqual({ id: thirdAnswer.ref, media_kind: "stage_finding" });
   });
 
   it("an automatic return and an owner return share a count and only the owner has a citation", async () => {
