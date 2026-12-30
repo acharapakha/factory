@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from "bun:test";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import fs from "node:fs/promises";
+import fs, * as fsPromises from "node:fs/promises";
 import { Server } from "node:http";
 import { dirname, join } from "node:path";
 import { validateFence, validateLogicalTurn } from "@acharapakha/factory-contracts";
@@ -335,6 +335,165 @@ describe("unfinished writer work", () => {
       }
     });
   }
+
+  it("counts each invocation once when interrupted usage arrives after its conversation resumes", async () => {
+    let nativeOutput = 2;
+    const supportRestore = (f: ReturnType<typeof writer>) => {
+      const { createRuntime } = f.options;
+      f.options.createRuntime = (options) => {
+        const runtime = createRuntime(options);
+        return {
+          ...runtime,
+          async start(spec) {
+            return {
+              ...(await runtime.start(spec)),
+              async measureUsage() {
+                return "native-record";
+              },
+            };
+          },
+          restore: (_ref, spec) => runtime.start(spec),
+          async readUsage() {
+            return { inputTokens: 10, cachedTokens: 0, outputTokens: nativeOutput };
+          },
+        };
+      };
+    };
+    const first = writer(undefined, retry);
+    supportRestore(first);
+    const entered = Promise.withResolvers<void>();
+    const interrupted = Promise.withResolvers<void>();
+    first.state.interrupted = interrupted.resolve;
+    first.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: first.pins.cliVersion };
+      first.edit();
+      entered.resolve();
+      await interrupted.promise;
+    };
+    const host = await first.open();
+    await host.ready();
+    const running = host.run(retry);
+    await entered.promise;
+
+    const dir = join(first.root, "usage", "pending", first.options.hostId);
+    const older = {
+      runId: execution.fence.runId,
+      generation: execution.fence.generation,
+      turn: execution.logicalTurn.logicalTurnSeq,
+      newInputTokens: 0,
+      cachedInputTokens: 0,
+      outputTokens: 0,
+    };
+    const olderName = `journal-${"a".repeat(64)}.json`;
+    writeFileSync(join(dir, olderName), JSON.stringify(older));
+    const next = writer(first.root, third);
+    supportRestore(next);
+    next.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: next.pins.cliVersion };
+      nativeOutput += 5;
+      yield { type: "usage", quality: "exact", inputTokens: 10, cachedTokens: 0, outputTokens: 5 };
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    const blocked = Promise.withResolvers<void>();
+    const delivering = Promise.withResolvers<void>();
+    const counted: { generation: number; outputTokens: number }[] = [];
+    next.options.used = async (used) => {
+      expect(used.runId).toBe(execution.fence.runId);
+      if (used.generation === older.generation) {
+        delivering.resolve();
+        await blocked.promise;
+      } else counted.push({ generation: used.generation, outputTokens: used.outputTokens });
+      return true;
+    };
+    // Put the blocked delivery ahead of the native checkpoint on every filesystem.
+    const { readdir } = fsPromises;
+    const list = spyOn(fsPromises, "readdir").mockImplementation((async (...args: Parameters<typeof readdir>) => {
+      if (args[0] !== dir || args[1] !== undefined) return readdir(...args);
+      const entries = await readdir(dir);
+      return [olderName, ...entries.filter((entry) => entry !== olderName)];
+    }) as typeof readdir);
+    const reopened = await next.open();
+    list.mockRestore();
+    try {
+      await delivering.promise;
+      await reopened.ready();
+      await reopened.run(third);
+      expect(counted).toEqual([{ generation: third.fence.generation, outputTokens: 5 }]);
+      expect(next.errors).toContain("conversation_resumed");
+    } finally {
+      blocked.resolve();
+      interrupted.resolve();
+      await running.catch(() => {});
+      await reopened.retryUsage();
+    }
+    expect(counted).toEqual([
+      { generation: third.fence.generation, outputTokens: 5 },
+      { generation: retry.fence.generation, outputTokens: 2 },
+    ]);
+  });
+
+  it("blocks conversation restore when a usage checkpoint cannot be read or removed", async () => {
+    const first = writer();
+    const restore = mock();
+    const supportRestore = (f: ReturnType<typeof writer>) => {
+      const { createRuntime } = f.options;
+      f.options.createRuntime = (options) => {
+        const runtime = createRuntime(options);
+        return {
+          ...runtime,
+          restore: (_ref, spec) => {
+            restore();
+            return runtime.start(spec);
+          },
+        };
+      };
+    };
+    supportRestore(first);
+    first.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: first.pins.cliVersion };
+      first.edit();
+      yield { type: "error", errorClass: "transient", detail: "output_ended_early" };
+    };
+    const host = await first.open();
+    await host.ready();
+    await expect(host.run(execution)).rejects.toMatchObject({ type: "turn_lost" });
+
+    const next = writer(first.root, retry);
+    const dir = join(first.root, "usage", "pending", next.options.hostId);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const checkpoint = join(dir, `journal-${"a".repeat(64)}.json`);
+    const before = {
+      runId: execution.fence.runId,
+      generation: execution.fence.generation,
+      turn: execution.logicalTurn.logicalTurnSeq,
+      newInputTokens: 0,
+      cachedInputTokens: 0,
+      outputTokens: 0,
+    };
+    writeFileSync(
+      checkpoint,
+      JSON.stringify({ source: { profileId: "profile", checkpoint: "native", before }, total: null }),
+    );
+    const { readFile, rm } = fs;
+    spyOn(fs, "readFile").mockImplementation((async (...args: Parameters<typeof readFile>) => {
+      if (args[0] === checkpoint) throw new Error("read failed");
+      return readFile(...args);
+    }) as typeof readFile);
+    spyOn(fs, "rm").mockImplementation(async (path, options) => {
+      if (path === checkpoint) throw new Error("remove failed");
+      return rm(path, options);
+    });
+    supportRestore(next);
+
+    const reopened = await next.open();
+    await reopened.ready();
+    await expect(reopened.run(retry)).rejects.toMatchObject({
+      type: "turn_lost",
+      details: expect.arrayContaining([expect.objectContaining({ reason: "usage_checkpoint_close_failed" })]),
+    });
+    expect(restore).not.toHaveBeenCalled();
+    expect(existsSync(checkpoint)).toBe(true);
+  });
 
   it("takes the workspace left by a crashed host", async () => {
     const first = writer();

@@ -142,7 +142,11 @@ export async function createSessionHost(options: SessionHostOptions) {
       throw failure("host_recovery_failed");
     }
   }
-  const { retry: retryUsage, send } = await recoverUsage(host, async (profileId, checkpoint) =>
+  const {
+    retry: retryUsage,
+    send,
+    closed: usageClosed,
+  } = await recoverUsage(host, async (profileId, checkpoint) =>
     profiles.get(profileId)?.runtime.readUsage?.(checkpoint),
   );
   const resumable = ({ receipt: { sessionId }, check }: Prepared) =>
@@ -261,6 +265,10 @@ export async function createSessionHost(options: SessionHostOptions) {
       // A resumed conversation already holds the decision. A new one gets it with the preparation's note.
       p.note = [p.note, decision].filter(Boolean).join("\n\n") || undefined;
       const objective = hash(text.objective);
+      if (p.restart?.objective === objective) {
+        requireHost(await usageClosed, "usage_checkpoint_close_failed");
+        interrupted(signal);
+      }
       const first = await execute(host, p, request, text, objective, signal, usage, observe, live, () => {
         unsent = true;
       });
