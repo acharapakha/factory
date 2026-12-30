@@ -1,7 +1,7 @@
 import { lookup } from "node:dns/promises";
 import { closeSync, constants, fstatSync, lstatSync, opendirSync, openSync, readSync } from "node:fs";
-import { createServer, STATUS_CODES } from "node:http";
-import { BlockList, connect } from "node:net";
+import { createServer, type IncomingHttpHeaders, type OutgoingHttpHeaders, request } from "node:http";
+import { BlockList, connect, isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
@@ -40,23 +40,19 @@ export interface ProxyOptions {
   /** Own addresses where no run can arrive. A connection to one is closed at once and takes no place. */
   readonly closedAddresses?: readonly string[];
   readonly resolve?: (host: string) => Promise<readonly string[]>;
-  readonly dial?: (address: string) => Wire;
+  readonly dial?: (address: string, port: 80 | 443) => Wire;
   /** How long a connection may take until it is open. */
   readonly openingMs?: number;
   readonly now?: () => number;
 }
 
-/**
- * checking → greeting → connecting → open, and from each of them → closed. Only `connecting` opens a connection to
- * the outside, and it is reached only with a listed host, a public address and a matching greeting.
- */
+/** Only CONNECT needs a greeting. Both paths check the name and all addresses before connecting. */
 type Phase = "checking" | "greeting" | "connecting" | "open" | "closed";
 
 interface Tunnel {
-  readonly file: string;
-  readonly digest: Buffer;
-  readonly localAddress: string;
+  readonly run: Run;
   readonly host: string;
+  readonly plain: boolean;
   readonly close: (answer: Ending) => Promise<void>;
 }
 
@@ -155,8 +151,39 @@ function sameSnapshot(a: Snapshot | null, b: Snapshot): boolean {
   return a.size === b.size && [...a].every(([name, file]) => b.has(name) && b.get(name) === file);
 }
 
+const allowsHost = ({ hosts }: Run, host: string) => hosts === "any" || hosts.has(host);
 const publicDns = async (host: string) => (await lookup(host, { all: true, family: 4 })).map(({ address }) => address);
-const dialTls = (address: string) => connect({ host: address, port: 443 });
+const dialAddress = (address: string, port: number) => connect({ host: address, port });
+const grantKey = (run: Run) => `${run.proxyAddress}/${run.tokenSha256.toString("hex")}`;
+const runKey = (run: Run) => `${run.file}/${grantKey(run)}`;
+const refusalHost = "refused.proxy.invalid";
+
+interface Plain {
+  readonly method: string;
+  readonly headers: IncomingHttpHeaders;
+  readonly forward: (target: Wire, path: string, headers: OutgoingHttpHeaders) => void;
+}
+
+const hopHeaders = [
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authentication-info",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+];
+
+function endToEnd(headers: IncomingHttpHeaders): OutgoingHttpHeaders {
+  const omit = new Set(hopHeaders);
+  for (const field of [headers.connection, headers["proxy-connection"]]) {
+    for (const name of String(field ?? "").split(",")) omit.add(name.trim().toLowerCase());
+  }
+  return Object.fromEntries(Object.entries(headers).filter(([name]) => !omit.has(name.toLowerCase())));
+}
 
 /**
  * Whether the caller is in the network of this address of ours. Linux takes a connection to any of its addresses on
@@ -178,7 +205,7 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
     settingsFile,
     log,
     resolve = publicDns,
-    dial = dialTls,
+    dial = dialAddress,
     openingMs = 15_000,
     now = () => performance.now(),
   } = options;
@@ -189,6 +216,7 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
   const undecided = new Set<() => void>();
   let previous: Snapshot | null = null;
   let runs: readonly Run[] = [];
+  let history = new Map<string, string[]>();
 
   /** Takes over changed settings and closes what they no longer allow. Unreadable settings allow nothing. */
   function refresh() {
@@ -201,7 +229,7 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
     for (const [file, document] of next ?? []) {
       try {
         for (const run of readSettings(document?.text ?? "", file)) {
-          const key = `${run.proxyAddress}/${run.tokenSha256.toString("hex")}`;
+          const key = grantKey(run);
           if (grants.has(key)) {
             settings = "refused";
             grants.set(key, undefined);
@@ -212,9 +240,10 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
       }
     }
     runs = [...grants.values()].filter((run) => run !== undefined);
-    const removed = [...tunnels].filter(({ file, digest, localAddress, host }) => {
-      const run = grants.get(`${localAddress}/${digest.toString("hex")}`);
-      return run?.file !== file || !run.hosts.has(host);
+    history = new Map(runs.map((run) => [runKey(run), history.get(runKey(run)) ?? []]));
+    const removed = [...tunnels].filter(({ run, host, plain }) => {
+      const current = grants.get(grantKey(run));
+      return current?.file !== run.file || (plain ? current.hosts !== "any" : !allowsHost(current, host));
     });
     const entry = {
       settings,
@@ -230,19 +259,49 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
     for (const connection of undecided) connection();
   }
 
-  function refuse(client: Duplex, host: string | null, answer: Refusal) {
-    const status = refusals[answer];
+  function reply(client: Duplex, status: number, reason: string, body: string, answer?: Refusal) {
     const login = status === 407 ? 'Proxy-Authenticate: Basic realm="run"\r\n' : "";
+    const result = answer ? `X-Proxy-Answer: ${answer}\r\n` : "";
+    const headers = `Content-Type: text/plain\r\nContent-Length: ${Buffer.byteLength(body)}\r\nCache-Control: no-store\r\n`;
     client.on("error", () => client.destroy());
-    client.end(
-      `HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\n${login}Content-Length: 0\r\nConnection: close\r\nX-Proxy-Answer: ${answer}\r\n\r\n`,
-      () => client.destroy(),
+    client.end(`HTTP/1.1 ${status} ${reason}\r\n${login}${result}${headers}Connection: close\r\n\r\n${body}`, () =>
+      client.destroy(),
     );
+  }
+
+  function remember(run: Run, line: string) {
+    const lines = history.get(runKey(run));
+    if (!lines) return;
+    lines.push(line);
+    if (lines.length > 20) lines.shift();
+  }
+
+  function refuse(client: Duplex, host: string | null, answer: Refusal, run?: Run, plain = false, address = "") {
+    const status = refusals[answer];
+    const ip = isIP(address) && !address.includes("%") ? ` ${address}` : "";
+    const why = {
+      host_not_listed: "Host not listed",
+      private_address: ip ? `Refused private address${ip}` : "Refused invalid address",
+      name_not_found: "Name not found",
+      no_run: "Proxy Authentication Required",
+      not_connect: "Method Not Allowed",
+      too_many: "Too many connections",
+    };
+    let reason = why[answer];
+    if (answer === "host_not_listed") {
+      if (!host) reason = ip ? `Refused IP literal${ip}` : "Refused invalid host or URL";
+      else if (host === refusalHost) reason = "Refused reserved name";
+      else if (run && allowsHost(run, host)) reason = "Refused port";
+    }
+    if (host) reason += ` for ${host}`;
+    const line = `${status} ${reason}\n`;
+    if (run) remember(run, line);
+    reply(client, status, reason, plain ? line : "", answer);
     log({ host, sent: 0, received: 0, answer });
   }
 
-  async function open(client: Wire, head: Buffer, id: Omit<Tunnel, "close">) {
-    const { host } = id;
+  async function open(client: Wire, run: Run, host: string, start: Buffer | ((target: Wire) => void)) {
+    const plain = typeof start === "function";
     let phase: Phase = "checking";
     let upstream: Wire | undefined;
     const closed = Promise.withResolvers<void>();
@@ -262,13 +321,13 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
       if (!answered) log({ host, sent: upstream?.bytesWritten ?? 0, received: upstream?.bytesRead ?? 0, answer });
       return closed.promise;
     };
-    const refuseHere = (answer: Refusal) => {
+    const refuseHere = (answer: Refusal, address?: string) => {
       if (phase !== "checking") return;
       void end(answer, true);
-      refuse(client, host, answer);
+      refuse(client, host, answer, run, plain, address);
     };
     const deadline = setTimeout(() => void end("timed_out"), openingMs);
-    const tunnel: Tunnel = { ...id, close: end };
+    const tunnel: Tunnel = { run, host, plain, close: end };
     tunnels.add(tunnel);
     client.on("error", () => void end("broken"));
     client.on("close", () => void end(phase === "open" ? "done" : "broken"));
@@ -280,8 +339,23 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
     const [address] = addresses;
     if (address === undefined) return refuseHere("name_not_found");
     // One private address among public ones is no reason to try the others.
-    if (!addresses.every(isPublic)) return refuseHere("private_address");
+    const refused = addresses.find((ip) => !isPublic(ip));
+    if (refused !== undefined) return refuseHere("private_address", refused);
     if (phase !== "checking") return;
+    const dialChecked = (forward: (target: Wire) => void) => {
+      phase = "connecting";
+      const target = dial(address, plain ? 80 : 443);
+      upstream = target;
+      target.on("error", () => void end(phase === "open" ? "broken" : "unreachable"));
+      target.once("connect", () => {
+        if (phase !== "connecting") return;
+        phase = "open";
+        clearTimeout(deadline);
+        for (const socket of [client, target]) socket.setTimeout(idleMs, () => void end("timed_out"));
+        forward(target);
+      });
+    };
+    if (plain) return dialChecked(start);
     phase = "greeting";
     client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
 
@@ -291,16 +365,11 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
       if (seen.status === "incomplete") return;
       client.off("data", listen);
       client.pause();
-      if (seen.status === "refused" || seen.serverName !== host) return void end("wrong_greeting");
-      phase = "connecting";
-      const target = dial(address);
-      upstream = target;
-      target.on("error", () => void end(phase === "open" ? "broken" : "unreachable"));
-      target.once("connect", () => {
-        if (phase !== "connecting") return;
-        phase = "open";
-        clearTimeout(deadline);
-        for (const socket of [client, target]) socket.setTimeout(idleMs, () => void end("timed_out"));
+      if (seen.status === "refused" || seen.serverName !== host) {
+        remember(run, `Refused TLS greeting for ${host}\n`);
+        return void end("wrong_greeting");
+      }
+      dialChecked((target) => {
         target.write(seen.bytes);
         if (seen.rest.length) target.write(seen.rest);
         client.pipe(target);
@@ -308,7 +377,7 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
       });
     };
     client.on("data", listen);
-    if (head.length > 0) listen(head);
+    if (start.length > 0) listen(start);
   }
 
   const connections = new Map<string, number>();
@@ -327,23 +396,43 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
       else connections.set(address, remaining);
     });
   }
-  function tunnel(
+  function handle(
     client: Wire,
     localAddress: string | undefined,
     url: string | undefined,
     authorization: string | undefined,
-    head: Buffer,
+    start: Buffer | Plain,
   ) {
     client.setTimeout(0);
 
-    const [, name = "", port] = /^([^:]+):(\d+)$/.exec(url?.toLowerCase() ?? "") ?? [];
+    const plain = !Buffer.isBuffer(start);
+    // Validate the authority as written, before a URL parser can normalize an address or credentials.
+    const pattern = plain
+      ? /^http:\/\/(\[[\da-f:.]+\]|[^:/?#]+)(?::(\d+))?([/?][^#\s]*)?$/i
+      : /^(\[[\da-f:.]+\]|[^:]+):(\d+)$/i;
+    const [, raw = "", port, suffix = ""] = pattern.exec(url ?? "") ?? [];
+    const name = raw.toLowerCase();
     const host = isHostName(name) ? name : null;
     const digest = tokenDigest(authorization);
-    if (!digest || localAddress === undefined) return refuse(client, host, "no_run");
+    if (!digest || localAddress === undefined)
+      return refuse(client, host, plain && !raw ? "not_connect" : "no_run", undefined, plain);
     const answer = (run: Run | undefined) => {
-      if (!run) return refuse(client, host, "no_run");
-      if (host === null || port !== "443" || !run.hosts.has(host)) return refuse(client, host, "host_not_listed");
-      void open(client, head, { file: run.file, digest, localAddress, host });
+      if (!run) return refuse(client, host, "no_run", undefined, plain);
+      const path = suffix.startsWith("/") ? suffix : `/${suffix}`;
+      const httpPort = port === undefined || port === "80";
+      if (plain && host === refusalHost && start.method === "GET" && httpPort && path === "/") {
+        const body = history.get(runKey(run))?.splice(0).join("") ?? "";
+        reply(client, 200, "OK", body);
+        return log({ host, sent: 0, received: 0, answer: "done" });
+      }
+      if (plain && run.hosts !== "any") return refuse(client, host, "not_connect", run, true);
+      if (host === null || host === refusalHost || (plain ? !httpPort : port !== "443") || !allowsHost(run, host))
+        return refuse(client, host, "host_not_listed", run, plain, name.replace(/^\[|\]$/g, ""));
+      if (!plain) return void open(client, run, host, start);
+      const headers = endToEnd(start.headers);
+      headers.host = host;
+      headers.connection = "close";
+      void open(client, run, host, (target) => start.forward(target, path, headers));
     };
     const run = findRun(runs, digest, localAddress);
     if (run || undecided.size >= maxWaiting) return answer(run);
@@ -372,8 +461,18 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
 
   return {
     connection,
-    tunnel,
-    notConnect: (client: Duplex) => refuse(client, null, "not_connect"),
+    tunnel(
+      client: Wire,
+      localAddress: string | undefined,
+      url: string | undefined,
+      auth: string | undefined,
+      head: Buffer,
+    ) {
+      handle(client, localAddress, url, auth, head);
+    },
+    http(client: Wire, localAddress: string | undefined, url: string | undefined, plain: Plain) {
+      handle(client, localAddress, url, plain.headers["proxy-authorization"], plain);
+    },
     refresh,
     poll,
     startPolling() {
@@ -389,24 +488,45 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
 
 export async function startProxy(options: ProxyOptions) {
   const handlers = proxyHandlers(options);
+  const serving = new WeakSet<Wire>();
   const server = createServer(
     { connectionsCheckingInterval: 1_000, headersTimeout: 5_000, maxHeaderSize: 4096 },
-    (request) => handlers.notConnect(request.socket),
+    (incoming, response) => {
+      const { socket, url, headers, method = "GET" } = incoming;
+      // The first response closes the client socket. Ignore pipelined requests until then.
+      if (serving.has(socket)) return;
+      serving.add(socket);
+      handlers.http(socket, socket.localAddress, url, {
+        method,
+        headers,
+        forward(target, path, fields) {
+          // IncomingMessage decodes chunks. Frame the body again even for methods like GET.
+          if (!fields["content-length"] && (headers["transfer-encoding"] || headers["content-length"]))
+            fields["transfer-encoding"] = "chunked";
+          // Use only the connected socket. No agent, second lookup, redirect or socket reuse.
+          const outgoing = request({ method, path, headers: fields, createConnection: () => target }, (upstream) => {
+            upstream.on("error", (error) => socket.destroy(error));
+            const status = upstream.statusCode;
+            if (!status || status < 200) return socket.destroy();
+            response.writeHead(status, { ...endToEnd(upstream.headers), connection: "close" });
+            upstream.pipe(response);
+          });
+          outgoing.on("error", (error) => socket.destroy(error));
+          incoming.pipe(outgoing);
+        },
+      });
+    },
   );
   server.maxConnections = maxConnections;
   server.setTimeout(5_000); // Also close sockets that never send a first byte.
 
   server.on("connection", (socket) => handlers.connection(socket, socket.localAddress, socket.remoteAddress));
   server.on("clientError", (_error, socket) => socket.destroy());
-  server.on("connect", (request, _duplex, head) =>
-    handlers.tunnel(
-      request.socket,
-      request.socket.localAddress,
-      request.url,
-      request.headers["proxy-authorization"],
-      head,
-    ),
-  );
+  server.on("connect", (request, _duplex, head) => {
+    const { socket, url, headers } = request;
+    if (serving.has(socket)) return socket.destroy();
+    handlers.tunnel(socket, socket.localAddress, url, headers["proxy-authorization"], head);
+  });
   const listening = Promise.withResolvers<void>();
   server.once("error", listening.reject);
   server.listen(options.port, options.host, listening.resolve);
