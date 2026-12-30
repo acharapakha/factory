@@ -239,6 +239,14 @@ function transaction(project: Project): ProjectTx {
         return [...intakes.values()];
       case intakesSql.triesOfItems:
         return [...intakes.values()].filter(({ item_id }) => Array.isArray(first) && first.includes(item_id));
+      case assembliesSql.workRuns:
+        return project.traversalRuns
+          .filter((r) => r.item_id === first && r.run_id)
+          .map((r) => ({ ...r, model: null, review: false }));
+      case runSql.endedRuns:
+        return project.traversalRuns
+          .filter((r) => Array.isArray(first) && first.includes(r.run_id))
+          .map((r) => ({ ...r, ...project.items.get(String(r.item_id)) }));
       case runSql.itemOfRun:
         return project.spendRuns.filter(({ run_id }) => run_id === first);
       case runSql.itemAttemptUsage:
@@ -343,7 +351,6 @@ function transaction(project: Project): ProjectTx {
       case itemsSql.factTimes:
       case assembliesSql.reviewPlan:
       case assembliesSql.lastReviews:
-      case assembliesSql.workRuns:
       case coreSql.head:
       case effectsSql.bodiesOfItems:
       case approvalSql.list:

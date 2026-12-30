@@ -433,7 +433,7 @@ export async function openSessionHost(
   const tidyWork = () =>
     removeEndedWork(
       join(dataRoot, "projects", projectId, "runs"),
-      (runIds) => answers.ended({ projectId, runIds }),
+      (runIds) => answers.ended({ projectId, runIds, kept: true }),
       report,
     ).catch(() => report("Kept work of ended items could not be removed. The runner tries again in an hour"));
   void tidyWork();

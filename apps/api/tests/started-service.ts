@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from "bun:test";
-import { chmodSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PROVIDERS } from "@acharapakha/factory-connectors/providers";
@@ -17,6 +17,7 @@ import {
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import { removeEndedWork } from "@acharapakha/factory-features/session/activities/host";
 import { hostStore } from "@acharapakha/factory-features/session/api";
 import { openScanner } from "@acharapakha/factory-platform/scan";
 import { isOwner, submitIntake } from "@acharapakha/factory-platform-db";
@@ -135,6 +136,10 @@ export function startedServiceTests(cli: {
     };
     const source = async () => undefined;
     const build = "api";
+    const ownsInstance = async (caller: ActorRef | ClientPrincipal) => {
+      const scope = await database.resolveScope(caller, "_instance");
+      return scope.ok && isOwner(scope.value);
+    };
     const bindings = [
       ...admissionBindings(db, build),
       ...approvalBindings({
@@ -155,10 +160,7 @@ export function startedServiceTests(cli: {
         folder: env.FACTORY_PROJECT_REQUESTS,
         db,
         bootId: env.FACTORY_BOOT_ID,
-        ownsInstance: async (caller) => {
-          const scope = await database.resolveScope(caller, "_instance");
-          return scope.ok && isOwner(scope.value);
-        },
+        ownsInstance,
         listProjects: db.listProjects,
       }),
       ...intakeBindings({
@@ -198,7 +200,7 @@ export function startedServiceTests(cli: {
       const handle = service(options, [
         ...bindings,
         ...ticketChatBindings(db, build, async () => choices, files, runner),
-        ...workBindings(db, build, runner),
+        ...workBindings(db, build, runner, { data: home, ownsInstance }),
         ...(runner ? watchBindings(db, runner.activity, runner.output) : []),
       ]);
       send = handle;
@@ -247,6 +249,7 @@ export function startedServiceTests(cli: {
     };
     return {
       ...project,
+      home,
       choices,
       artifacts,
       reads,
@@ -1574,6 +1577,38 @@ export function startedServiceTests(cli: {
     it("the owner and their chat ask for a project once the owner owns the installation", projectRequests);
     it("the API serves only FACTORY_PROJECTS and drains each project separately", separateDrains);
     it("the API follows only the current boot’s published projects for reads and commands", publishedProjects);
+    it("keeps cancelled parked work for a week and starts that week again at the first takeover", async () => {
+      const { s, item_id } = await changeFixture();
+      const day = 86_400_000;
+      s.items.set(item_id, { ...s.items.get(item_id), status: "cancelled", ended_at: new Date(Date.now() - 6 * day) });
+      const runs = join(s.home, "projects", s.projectId, "runs");
+      const path = join(runs, "kept", "a".repeat(64), `${s.runId}.${"b".repeat(64)}`);
+      fs.mkdirSync(path, { recursive: true });
+      const sweep = () =>
+        removeEndedWork(
+          runs,
+          (runIds) => s.observations().ended({ projectId: s.projectId, runIds, kept: true }),
+          (reason) => expect.unreachable(reason),
+        );
+      await sweep();
+      expect(fs.existsSync(path)).toBe(true);
+      const take = async () => (await s.factory("take-over", item_id)).output;
+      expect(await take()).not.toContain(path);
+      s.grantInstance();
+      const answer = await take();
+      expect(answer).toContain(path);
+      const taken = Date.parse((await s.owner.getWorkStatus(item_id)).lastTransitionAt ?? "");
+      const until = new Date(taken + 7 * day).toISOString();
+      expect(answer).toContain(until);
+      fixtureCleanups.push(() => jest.useRealTimers());
+      jest.setSystemTime(taken + 6 * day);
+      await sweep();
+      expect(await take()).toContain(until);
+      jest.setSystemTime(taken + 8 * day);
+      await sweep();
+      expect(fs.existsSync(path)).toBe(false);
+      expect(await take()).not.toContain(until);
+    });
     it("the terminal lets only the project owner take over ended work without dispatching anything", async () => {
       const { grant, seedItem, factory, owner, items, traversalRuns, outbox, enableChat, terminalOf } = await setup();
       grant(1);
