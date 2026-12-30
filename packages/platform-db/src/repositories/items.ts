@@ -416,8 +416,8 @@ export const itemArea = (tx: Tx, project: string) => ({
       }
     } else if (active && (isOutcome(toState) || toState === "closed")) await tx.query(sql.releaseFinished, itemId);
     // Also used by lost-item cancellation. A late fetch cannot reopen a stopped intake.
-    if (fromState === "received" && (toState === "stopping" || toState === "failed"))
-      await tx.query(dismissObserved, itemId, toState === "stopping" ? "item_cancelled" : "workflow_failed");
+    if (fromState === "received" && (toState === "stopping" || toState === "failed" || toState === "cancelled"))
+      await tx.query(dismissObserved, itemId, toState === "failed" ? "workflow_failed" : "item_cancelled");
     if ((fromState === "received" || fromState === "stopping") && (toState === "failed" || toState === "cancelled")) {
       const [stepId] = await tx.query(steps.orphan, itemId);
       if (stepId) {

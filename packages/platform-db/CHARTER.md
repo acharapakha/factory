@@ -151,16 +151,18 @@ The machine definitions live in `machines/` and their generated tables live in `
   A retained turn or unsettled shipment keeps the ticket and capacity slot in use, even after the item ends.
   An owner who accepts missing history with the exact cancel reason below can do so before or after the recorded end.
   Open workflows still block release.
-  A merged item that already gave its delivery turn back is only inspected and reported when its workflow is gone.
-  It takes no ticket place while it waits for the target branch or its repair, and it never asks for one again.
+  For an open item, including one without a turn, the sweep checks closure and host cleanup and queues one recovery per closed execution from the stored start and position.
+  If a research item's workflow closes, the factory leaves the item open with a `workflow_missing` warning without restarting the workflow, and a person can cancel the item.
+  Missing history blocks recovery until a later sweep can confirm closure.
+  A merged item keeps its merge and needs no ticket place while it waits for the target branch or its repair.
 
 - `takeOverWork` records a verified owner's first takeover with the command key and time.
   It refuses takeover while a shipment is unsettled.
-  For open work it reserves the item against resume and cancel while the host stops.
-  A failed wait releases the reservation unless takeover already completed.
-  The mark commits with the internal cancel for open work and leaves failed and cancelled items as they are.
-  `workReserved` tells the host whether to park a finished writer for takeover.
-  A reservation or mark excludes a run from kept workspace cleanup and prevents a fresh session from taking that workspace.
+  For unfinished work the owner's stop must hold the item or a run, and every run must be stopped or terminal.
+  The transaction locks the item and run fences, checks the inspected runs and pending controls, and records the takeover together with the cancel.
+  An incomplete stop or a workspace still being parked leaves no command receipt, so the owner can retry with the same command ID.
+  The mark reserves kept work against cleanup and fresh sessions.
+  Failed and cancelled items keep their original end.
   A takeover prevents both manual and automatic starts of the ticket.
   Tracker reconciliation replaces a pending return to Todo and checks a write already sent.
 
@@ -210,12 +212,15 @@ The machine definitions live in `machines/` and their generated tables live in `
 - `readRepairSource` checks the accepted revision, original admission and project policy. `submitRepair` repeats the checks under the start lock. A repair uses the original item as its synthetic source object and can exceed the open limit. It queues with returns for the next agent.
 - `readOpenIntake(context)` gives the intake of the project's oldest open item, if there is one.
 - `isOwner(context)` tells an owner of the project from a member. `readsAsOwner(context)` is also true for a chat of the owner. Only a read may ask it. `listProjects(client)` of `openRepositories` gives the projects the client has a grant on, without the reserved one. With the second argument, `sponsor`, a login issued on behalf of that person gets the projects that person owns. A connector gets none.
-- The ticket is free again if the relay gives up before sending the start or if Temporal refuses the first send outright. `readWork` reports `intake.undelivered`. If a send may have reached the workflow, the ticket stays open. Until the first transition the owner sees `received` and the queue shows `started`. The owner can run `node apps/cli/src/main.ts cancel <item>` to end the work. If the server knows no workflow, the rules for a missing workflow below apply even to an unconfirmed start.
+- A pending start keeps the ticket open and shows as received until the first transition.
+  After a minute the owner sees `start_not_delivered`.
+  Only an old dead start proved unsent frees the ticket and sets `intake.undelivered`.
 - `readItemIntake(context, itemId)` and `readIntake(context, intakeId)` return the ticket's text with its labels. Never give the text on without them.
 - `readTogether` exposes `itemWorkType(itemId, workType, shipped)` to read the entry pinned in the original intake dispatch or find the shipped entry by name.
 - `ticketsAtWork(connectorInstanceId)`, one of the reads of `readTogether`, maps source IDs to ticket keys at start separately for `working` and `takenOver`.
   Stopping counts as work and delivery ends it.
-- `recordAdmission(context, intakeId, outcome)` ends an intake, with the repository and its base revision or with the reason. The first outcome stays, and every later call gets it.
+- `recordAdmission(context, intakeId, outcome)` can hold the intake while ticket storage is unavailable.
+  The first admission or dismissal is final.
 
 ### Tracker updates
 
@@ -236,7 +241,9 @@ The machine definitions live in `machines/` and their generated tables live in `
 
 - `recordHumanStep` gives the desk the same replay and ledger transaction for one item and its single waiter. A step pins the owner's grant key, target, instructions and schedule. Lock it before adding observations and notices, recording progress, withdrawing or closing.
 - `submitHumanReport` commits the assignee’s report, receipt and open-step signal together. The first judgment assigns a sequence. Closure marks pending reports late under the same lock.
-- `ownerStep` reads a step by its stored owner grant, optionally by item or step ID. The first transition that stops a start dismisses an observed intake. The terminal transaction also closes an orphaned admission waiter, including when the item workflow was lost.
+- `ownerStep` reads a step by its stored owner grant, optionally by item or step ID.
+  The first transition that stops a start dismisses an observed or held intake.
+  The terminal transaction also closes an orphaned admission waiter, including when the item workflow was lost.
 - `readHumanStep` checks the scope and reads the schedule and last check before a call to the code host. No transaction waits on that call.
 
 ### Approvals, invocations and step-up
@@ -321,14 +328,33 @@ It moves only the stored clock. Used codes stay used, a lock keeps its remaining
   Each attempt shares one deadline at 80% of its lease.
 - `relayOnce(context, targets, leaseMs = 60000, kind?)` returns null when idle. Otherwise it reports the row ID, kind, attempt, state, outcome, safe failure code and whether the row was at least a minute old when claimed. Use `listRelayProblems(context, limit = 100)` for dead rows and pending rows at least a minute old, oldest first. Inventory excludes dead starts known to be undelivered or dismissed, declined owner commands, and dead starts or approval signals for closed, failed or cancelled items. Dead wakes and dead human step signals whose targets have ended also drop out of inventory. The relay keeps their receipts.
 - A claim locks the directory authorization join (`FOR SHARE` on principal, grant or binding, and project), then one due pending row by `(next_try, id)` with `FOR UPDATE SKIP LOCKED`. Commit the fresh claim ID, expiry and incremented attempt before any external call. The finish transaction takes the same directory locks, then locks the same pending row by project, row ID and claim ID with `FOR UPDATE SKIP LOCKED`. It checks expiry after locking and before writing. A lost claim changes nothing. Only a winning completion can then update the matching accepted receipt by command key through `settle_receipt`. Its new disposition and the outbox outcome commit together. No transaction holds two outbox rows. Receipt acceptance inserts the new receipt before the outbox row, so a relay can only see the pair after commit.
-- An owner command to an item waits until the start of that item is delivered or given up. Before that the item has no workflow, and the command would be refused for good. It also waits for a start of one of the item's runs, and an ended item refuses such a start.
-- Before the first send of an item start, the relay asks Temporal for its history. If the read fails, the relay can record `never_sent` in `delivery_outcome` while it retries and when it gives up. Claiming the row clears that proof in the same statement. A lost claim or a lost send reply leaves the start uncertain.
+- An owner command waits for pending item and run starts.
+  A whole-item cancel can pass an unclaimed item start after a minute.
+  A delivered item can restart only to finish closing.
+- Before sending an item start, the relay checks its exact delivery in Temporal history.
+  A failed read before any send can record `never_sent` in `delivery_outcome`.
+  Claiming clears that proof and a lost claim or reply leaves delivery uncertain.
 - Retry delay doubles from one second to a minute. Check the original delivery before every repeat dispatch, including recovery of abandoned claims. Only explicit absence permits a resend. An ended item refuses new intake even while its workflow is settling. Wakes can repeat and carry no state.
-- Permanent errors end the row immediately. After 24 hours the relay can recover a recorded answer but sends nothing. A command acknowledgement without a disposition stays uncertain until resolved or expired. Failed commands decline with the row's code (`invalid_request` for refusal, `unroutable` for expiry). The outcome retains the specific failure. An applied command references its content-free Update result by operation ID, with the delivery ID as provenance. A consumer decline retains its recovery.
+- Open intake starts retry refusals and uncertain sends without expiry, subject to contract validation.
+  Other rows stop on permanent errors and after 24 hours can only recover recorded answers.
+  Acknowledgements without a disposition stay uncertain until resolved or expired.
+  Refusal declines a command with `invalid_request` and expiry with `unroutable`, retaining the specific outcome and any consumer recovery.
+  Applied commands reference the content-free Update result by operation ID with delivery ID as provenance.
 - **A cancel ends an item whose workflow is gone.** Nobody else could store that end, and one open item keeps every other out. On `target_not_found` for a cancel of a whole item the relay asks `inspect` for the item and for each of its runs, also those that only the closed workflow names, and those that stored their end, because a run stores it before it has cleaned up. An open workflow, and a server that can't be asked, leave the cancel pending. A cancel that expects another revision is declined with `stale_revision`, as the workflow would do.
-- **Missing history.** A server that was emptied or replaced gives the same answer as one that forgot a closed workflow. No amount of time proves closure. A missing item workflow, a missing predecessor in its history or a missing run workflow declines the cancel with `workflow_missing`. Check the original server and namespace and restore history if possible. In `readTogether`, `missingWorkflows(itemIds)` finds items with such a refusal for the current revision, including revision zero before the first transition.
-- **Owner decision.** To end the item despite missing history, the owner must cancel the whole item with its current revision and the exact reason `End <item> even though its workflows may still run and publish`, substituting the item ID. The relay reads the reason from the stored command's preconditions. It still checks every known run. An open workflow or a failed inspection still blocks the end. When the end depends on this decision the transition records `workflowEndUnproven` and the failure reason is `workflow_end_unproven`, with `:<operationId>` when a step may have had an effect. Check the repository before starting more work.
-- **That end is one commit** with the receipt and the delivery: open approvals are voided, the runs are stopped at their fence, so that a late turn is refused, and stored as cancelled, which ends their tokens, and an item with confirmed closure fails with `workflow_gone`. If a step of an operation was sent and may have had an effect, the reason is `workflow_gone_while_shipping:<operationId>`. That failure appends the item's `item.outline` fact after the transition; a delivered item closes instead and keeps its outline. It keeps its delivery reason unless the end was unproven, in which case the reason warns of that risk. The locks are taken in the order approvals, runs, labels, item, outbox row. A run or an item that another writer holds is not waited for. Then, and if anything changed since it was confirmed, the cancel stays pending and is tried again. **Limit:** a workflow that somebody resets by hand while its cancel is being carried out is not covered.
+- Missing history can mean a different server or namespace and never proves closure.
+  Missing item, predecessor or run history declines cancellation with `workflow_missing`.
+  `missingWorkflows(itemIds)` returns sweep warnings and refusals at the current revision, including revision zero.
+- Only a whole-item owner cancel at the current revision with the exact stored reason `End <item> even though its workflows may still run and publish` (substitute the item ID) accepts missing history.
+  The relay checks all known runs and still blocks on open workflows or failed inspections.
+  The transition records `workflowEndUnproven` and the reason `workflow_end_unproven` when it relies on this decision.
+  Check the repository before starting more work.
+- The receipt, delivery, approval voids, fenced run cancellations, token ends and item cancellation with its outline commit together.
+  Confirmed closure records `workflow_gone` or `workflow_gone_while_shipping` if a sent step may have had an effect.
+  Append `:<operationId>` for such a step even when closure is unproven.
+  A delivered item closes with its existing outline and reason unless unproven closure needs a warning.
+  Lock approvals, runs, labels, item and outbox row in that order.
+  Retry on a held run or item or any change since inspection.
+  A manual workflow reset during cancellation is outside this guarantee.
 - **Limit after a return.** A returning workflow can still open a fence for a new run before it has an item. It cannot start a session on the ended item. A runtime pin can identify a run before assembly. An unlinked run needs confirmed closure or, with missing item history, explicit owner acceptance and no other open work item. The end abandons every reservation of each run it stops under the held fence, even with owner acceptance of missing history or a sealed journal.
 - **Previously ended runs.** A run can store its end before giving back its last logical turn.
   For both the relay and `recoverStageTurns`, supply `canAbandon(turn, lineage)` to check the host outside the transaction.

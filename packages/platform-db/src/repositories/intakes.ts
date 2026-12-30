@@ -31,7 +31,7 @@ import { rejectNul, repository } from "./activity.ts";
 import { labelCursor } from "./evidence.ts";
 import { enqueueIntent } from "./outbox.ts";
 import { lockQuotaAccount } from "./quota.ts";
-import { type CommandRequest, disposeCommand, disposeWithin, replayCommand } from "./receipts.ts";
+import { type CommandRequest, disposeCommand, disposeWithin, replayWithin } from "./receipts.ts";
 import { invalid } from "./refusal.ts";
 import { runtimeReleaseOf } from "./releases.ts";
 import { json } from "./runs.ts";
@@ -89,7 +89,7 @@ const isRef = (value: object): value is Ref => validateContract("urn:factory:com
 export async function takeOverWork(
   ctx: ProjectContext,
   request: CommandRequest,
-  live?: { open: RunId[]; wait(): Promise<void> },
+  parked?: (ids: readonly RunId[]) => Promise<boolean>,
 ) {
   const { owner, ownerChannel } = repository(ctx);
   if (!owner || !ownerChannel) invalid("Verified owner required");
@@ -102,29 +102,22 @@ export async function takeOverWork(
       variant: "declined",
       decline: { code: "invalid_request", recovery: { variant: "ref", recoveryRef } },
     }) as const;
-  const lock = async (tx: Tx) => {
-    await tx.query(sql.lockStarts, projectId);
-    const [status] = await tx.query(sql.lockTakeover, target);
-    if ((await tx.query(pendingShipment, target)).length) return decline("takeover_pending_shipment");
-    if (status === "taken" || status === "failed" || status === "cancelled") return "ended";
-    if (!status || status === "closed" || status === "delivered" || status === "stopping")
-      return decline("takeover_requires_end");
-    return live ? status : decline("takeover_requires_end");
-  };
-  async function control(tx: Tx, variant: "stop" | "cancel", runId?: RunId) {
-    const operationName = variant === "stop" ? "StopWork" : "CancelWork";
-    const originalSchemaId = `urn:factory:work:${operationName}:1`;
-    const payload = variant === "cancel" ? { target: { variant: "item" } } : runId ? { runId } : {};
-    const command = { ...request, commandId: crypto.randomUUID(), operationName, originalSchemaId, payload };
+  async function cancel(tx: Tx) {
+    const command = {
+      ...request,
+      commandId: crypto.randomUUID(),
+      operationName: "CancelWork",
+      originalSchemaId: "urn:factory:work:CancelWork:1",
+      payload: { target: { variant: "item" } },
+    };
     await disposeWithin(tx, ctx, command, async (_, commandKey) => {
       const contract = "urn:factory:pipeline:OwnerCommand:1";
       const payload = {
-        variant,
+        variant: "cancel",
         commandKey,
         projectId,
         itemId: target,
-        ...(runId && { runId }),
-        ...(variant === "cancel" && { reasonRef: "owner_cancelled" }),
+        reasonRef: "owner_cancelled",
       };
       const intent = {
         kind: "dispatch",
@@ -138,47 +131,46 @@ export async function takeOverWork(
       return undefined;
     });
   }
-  let pending: ReturnType<typeof decline> | "ended" | undefined;
-  if (live) {
-    const replay = await replayCommand(ctx, request);
-    if (replay) return replay;
-    pending = await repository(ctx).run(async (tx) => {
-      const state = await lock(tx);
-      if (state === "ended" || typeof state !== "string") return state;
-      if (
-        !(await tx.query(sql.takeoverRequested, target)).length &&
-        !(await tx.query(sql.reserveTakeover, projectId, target)).length
-      )
-        return decline("takeover_control_pending");
-      // The workflow's item-wide stop also pauses new work. Paused items accept individual stops.
-      if (state === "running") await control(tx, "stop");
-      else for (const run of live.open) await control(tx, "stop", run);
-      return undefined;
-    });
-    if (!pending) {
-      try {
-        await live.wait();
-      } catch (error) {
-        await repository(ctx).run(async (tx) => {
-          await tx.query(sql.lockStarts, projectId);
-          await tx.query(sql.releaseTakeover, target);
-        });
-        throw error;
-      }
+  let inspected = false;
+  const receipt = await repository(ctx).run(async (tx) => {
+    await tx.query(sql.lockStarts, projectId);
+    const previous = await replayWithin(tx, ctx, request);
+    if (previous) return previous;
+    const refuse = (reason: string) => disposeWithin(tx, ctx, request, async () => decline(reason));
+    const [status] = await tx.query(sql.lockTakeover, target);
+    const open = status !== "taken" && status !== "failed" && status !== "cancelled";
+    if (open) {
+      if (!status || status === "closed" || status === "delivered" || parked === undefined)
+        return refuse("takeover_requires_end");
+      const runs = await tx.query(sql.takeoverRuns, [target]);
+      // StopWork targets a run. The item stays running while that run waits for its owner.
+      const stopped =
+        status === "running"
+          ? runs.some((run) => run.stopped)
+          : status === "paused" && (await tx.query(sql.stoppedByOwner, target)).length > 0;
+      if (!stopped) return "takeover_requires_stop" as const;
+      if (runs.some(({ phase }) => !["stopped", "completed", "cancelled", "failed", "superseded"].includes(phase)))
+        return "takeover_requires_stop" as const;
+      if ((await tx.query(sql.pendingControl, target)).length) return refuse("takeover_control_pending");
+      if (!(await parked(runs.map((run) => run.id)))) return "takeover_not_parked" as const;
+      inspected = true;
     }
-  }
-  return disposeCommand(ctx, request, async (tx, key) => {
-    if (pending && pending !== "ended") return pending;
-    const state = await lock(tx);
-    if (typeof state !== "string") return state;
-    if (state === "running" || (state !== "ended" && !(await tx.query(sql.takeoverRequested, target)).length))
-      return decline("takeover_under_way");
-    await tx.query(sql.takeOver, projectId, target, key);
-    await tx.query(sql.supersedeTrackerUpdates, target, "pending", "unstarted");
-    // The relay cannot deliver the cancel before the takeover protects the publication.
-    if (state !== "ended") await control(tx, "cancel");
-    return { variant: "applied", resultingRef: itemRef(ctx.projectId, "item", target, key) };
+    if ((await tx.query(pendingShipment, target)).length) return refuse("takeover_pending_shipment");
+    return disposeWithin(tx, ctx, request, async (tx, key) => {
+      await tx.query(sql.takeOver, projectId, target, key);
+      await tx.query(sql.supersedeTrackerUpdates, target, "pending", "unstarted");
+      // The relay cannot deliver the cancel before the takeover protects the publication.
+      if (open) await cancel(tx);
+      return { variant: "applied", resultingRef: itemRef(ctx.projectId, "item", target, key) };
+    });
   });
+  if (typeof receipt === "string") return receipt;
+  // Ended items and replays still name whatever parked folders remain.
+  if (parked && !inspected && receipt.disposition === "applied") {
+    const runs = await repository(ctx).run((tx) => tx.query(sql.takeoverRuns, [target]));
+    await parked(runs.map((run) => run.id));
+  }
+  return receipt;
 }
 
 /** Whether an item can't do anything any more, so that a new one may start. */
@@ -668,9 +660,9 @@ export async function readIntake(ctx: ProjectContext, intakeId: string): Promise
 
 export type AdmissionOutcome =
   | { readonly variant: "admitted"; readonly repository: string; readonly baseRevision: string }
-  | { readonly variant: "dismissed"; readonly reason: string };
+  | { readonly variant: "dismissed" | "held"; readonly reason: string };
 
-/** Ends an observed intake. The first outcome stays, and every later call gets the stored intake. */
+/** Only admission and dismissal are final. */
 export async function recordAdmission(
   ctx: ProjectContext,
   intakeId: string,
@@ -682,13 +674,14 @@ export async function recordAdmission(
     await tx.query(sql.lockStarts, ctx.projectId);
     const [intake] = await tx.query(sql.byIntake, intakeId);
     if (!intake) throw new Error("Unknown intake");
-    if (intake.record.disposition !== "observed") return intake;
+    if (intake.record.disposition !== "observed" && intake.record.disposition !== "held") return intake;
     const { itemId } = intake;
     if (!validateItemId(itemId)) throw new Error("Invalid stored intake");
+    const { rejectionRef: _, ...original } = intake.record;
     const record: IntakeRecord =
       outcome.variant === "admitted"
-        ? { ...intake.record, disposition: "admitted", admittedItemId: itemId }
-        : { ...intake.record, disposition: "dismissed", rejectionRef: outcome.reason };
+        ? { ...original, disposition: "admitted", admittedItemId: itemId }
+        : { ...original, disposition: outcome.variant, rejectionRef: outcome.reason };
     if (!validateContract("urn:factory:intake:IntakeRecord:1", record, { projectId: ctx.projectId }).ok)
       throw new Error("Invalid intake");
     const source =

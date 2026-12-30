@@ -24,7 +24,7 @@ import type {
   SessionProfile,
 } from "@acharapakha/factory-ports/worker-runtime";
 import type { Workspace } from "@acharapakha/factory-ports/workspace";
-import type { TurnUsed } from "../../questions.ts";
+import type { HostQuestions, TurnUsed } from "../../questions.ts";
 import type { OutputHost } from "./output.ts";
 import type { PushHost, PushInput } from "./push.ts";
 
@@ -114,7 +114,6 @@ export interface SessionHostOptions {
    * return what is stored about its presentation. `undefined`: the turn was never presented.
    */
   original(request: JournalRequest): Promise<Pick<TurnExecution, "batchId" | "turnContentDigest"> | undefined>;
-  reserved(runId: AssemblyReceipt["runId"]): Promise<boolean>;
   binding(request: BindRunTokenRequest): Promise<"bound" | "unbound" | "attempt_superseded">;
   output(receipt: AssemblyReceipt): Omit<OutputHost, "activeValues" | "projectId" | "contain" | "quarantine"> &
     Pick<PushHost, "scanner" | "runGit"> & {
@@ -146,6 +145,7 @@ export interface SessionHostOptions {
     timeoutMs: number,
     signal: AbortSignal,
   ): Promise<string | undefined>;
+  split?: HostQuestions["split"];
   /** Keeps a checked review or research result in the project's file store. The journal covers its digest. */
   keepArtifact(bytes: Uint8Array): Promise<void>;
   /** A live notice for the owner, separate from advice about the program. */

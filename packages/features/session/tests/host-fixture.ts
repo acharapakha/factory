@@ -314,7 +314,6 @@ export function fixtureHost(existingRoot?: string, target = execution, provider 
       expect(originalAttemptId, "another attempt held the turn").toBe(fence.attemptId);
       return { batchId: execution.batchId, turnContentDigest: execution.turnContentDigest };
     },
-    reserved: async () => false,
     binding: async (request) =>
       state.bound && JSON.stringify(state.bound) === JSON.stringify(request) ? "bound" : "unbound",
     output: () => ({

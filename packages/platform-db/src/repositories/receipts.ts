@@ -187,8 +187,11 @@ export function declineCommand(
 
 /** The receipt of the same command if it was given before, so that a repeat does no work outside the database. */
 export async function replayCommand(ctx: ProjectContext, request: CommandRequest): Promise<CommandReceipt | undefined> {
-  const { proposed } = proposal(ctx, request);
-  return repository(ctx).run((tx) => lookup(tx, proposed));
+  return repository(ctx).run((tx) => replayWithin(tx, ctx, request));
+}
+
+export function replayWithin(tx: Tx, ctx: ProjectContext, request: CommandRequest) {
+  return lookup(tx, proposal(ctx, request).proposed);
 }
 
 /** A stored command of the project with what its target gets. Undefined also for one that was never sent anywhere. */

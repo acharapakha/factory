@@ -190,7 +190,6 @@ export {
   recordTurnUsage,
   releaseLostAgent,
   reserveTurn,
-  workReserved,
 } from "./repositories/runs.ts";
 export {
   noteSetupFile,

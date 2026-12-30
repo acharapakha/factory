@@ -60,7 +60,6 @@ tables:
       observed_at: instant
     key: [id]
   command_receipts: { owner: platform, scope: tenant }
-  takeover_requests: { owner: platform, scope: tenant }
   item_takeovers: { owner: platform, scope: tenant }
   command_channels: { owner: platform, scope: tenant }
   inbox: { owner: platform, scope: tenant }

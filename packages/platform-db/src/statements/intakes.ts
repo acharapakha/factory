@@ -4,6 +4,7 @@ import {
   type ItemId,
   type ItemState,
   type Labels,
+  type RunId,
   validateAcceptedRevision,
   validateContract,
   validateGateAssessment,
@@ -12,11 +13,13 @@ import {
   validateItemId,
   validateItemState,
   validateLabels,
+  validateRunId,
 } from "@acharapakha/factory-contracts";
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
 import { MAY_HAVE_APPLIED } from "./effects.ts";
 import { mergedItems } from "./items.ts";
+import { linkedRuns } from "./spend.ts";
 import { retained, unsent } from "./work.ts";
 
 /** The ticket as it was read at the start. Its text is untrusted, and its labels must go wherever the text goes. */
@@ -105,23 +108,34 @@ export const lockTakeover = declare<[string], ItemState | "taken">(
     return status;
   },
 );
-export const reserveTakeover = declare<[string, string], boolean>(
+export const stoppedByOwner = declare<[string], boolean>(
   "callback",
-  `insert into public.takeover_requests(project_id,item_id,active)
-   select $1::uuid,$2::varchar,true where not exists(select from public.outbox o join public.command_receipts c on c.command_key=o.receipt_key
-     where o.target_ref=$2 and o.payload->>'variant' in ('resume','cancel') and c.receipt->>'disposition'='accepted')
-   on conflict (project_id,item_id) do update set active=true returning item_id`,
+  `select from public.items_projection i
+   join lateral jsonb_array_elements(public.item_evidence($1,5000)->'entries') e on e->>'id'=i.fact_ref
+   join public.outbox o on o.receipt_key::text=e#>>'{body,data,value,commandKey}'
+   where i.item_id=$1 and o.target_ref=$1 and o.payload->>'variant'='stop'`,
   () => true,
 );
-export const releaseTakeover = declare<[string], void>(
+export const takeoverRuns = declare<[readonly string[]], { id: RunId; phase: string; stopped: boolean }>(
   "callback",
-  `update public.takeover_requests set active=false where item_id=$1
-   and not exists(select from public.item_takeovers where item_id=$1)`,
-  () => {},
+  `${linkedRuns}
+   select f.run_id,f.run_state->>'tag' phase,f.reason='stop' and f.attempt_id is null as stopped
+   from linked join public.run_fences f using(project_id,run_id)
+   order by f.run_id for update of f`,
+  ({ run_id, phase, stopped }) => {
+    if (!validateRunId(run_id) || typeof phase !== "string") throw new Error("Invalid stored run");
+    return { id: run_id, phase, stopped: phase === "stopped" && stopped === true };
+  },
+);
+export const pendingControl = declare<[string], boolean>(
+  "callback",
+  `select from public.outbox o join public.command_receipts c on c.command_key=o.receipt_key
+     where o.target_ref=$1 and o.payload->>'variant' in ('resume','cancel') and c.receipt->>'disposition'='accepted'`,
+  () => true,
 );
 export const takeoverRequested = declare<[string], boolean>(
   "callback",
-  "select from public.takeover_requests where item_id=$1 and active",
+  "select from public.item_takeovers where item_id=$1",
   () => true,
 );
 export const takeOver = declare<[string, string, string], void>(
@@ -178,20 +192,24 @@ interface LatestTry extends Intake {
   readonly endReason: string | null;
   /** The relay knows the start never arrived. */
   readonly undelivered: boolean;
+  readonly delayed?: boolean;
 }
 const undelivered = (alias: "i" | "newer") => `exists(select from public.outbox o
   where o.project_id=${alias}.project_id and o.kind=1
   and o.target_ref=${alias}.item_id and o.dedupe_key=${alias}.intake_id and o.state=3
   and ${unsent})`;
 export const UNDELIVERED = undelivered("i");
-const latest = `select i.${columns.replaceAll(",", ",i.")},p.status,p.end_reason,${UNDELIVERED} as undelivered
+const latest = `select i.${columns.replaceAll(",", ",i.")},p.status,p.end_reason,${UNDELIVERED} as undelivered,
+ exists(select from public.outbox o where o.project_id=i.project_id and o.target_ref=i.item_id
+   and o.dedupe_key=i.intake_id and o.kind=1 and o.state=1
+   and o.created_at<=statement_timestamp()-interval '1 minute') as delayed
  from public.intakes i left join public.items_projection p on (p.project_id,p.item_id)=(i.project_id,i.item_id)
  where i.try_number is not null and`;
 function decodeTry(row: Readonly<Record<string, unknown>>): LatestTry {
   const { status, end_reason: endReason, undelivered } = row;
   if ((status !== null && !validateItemState(status)) || !optional(endReason) || typeof undelivered !== "boolean")
     throw new Error("Invalid stored intake");
-  return { ...decode(row), status, endReason, undelivered };
+  return { ...decode(row), status, endReason, undelivered, delayed: row.delayed === true };
 }
 const owned = "i.item_id in (select item_id from public.item_takeovers)";
 export const heldTickets = declare<[string], Intake>(
@@ -614,6 +632,6 @@ export const lockOrigin = declare<[string], void>(
 export const dismissObserved = declare<[string, string], void>(
   "callback",
   `update public.intakes set record=record || jsonb_build_object('disposition','dismissed','rejectionRef',$2::text)
-   where item_id=$1 and try_number is not null and record->>'disposition'='observed'`,
+   where item_id=$1 and try_number is not null and record->>'disposition' in ('observed','held')`,
   () => {},
 );

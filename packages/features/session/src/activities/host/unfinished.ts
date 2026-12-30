@@ -117,11 +117,7 @@ export async function restoreWorkspace(workspace: string, slot: string, director
   return true;
 }
 
-export function workLocation(
-  receipt: Pick<AssemblyReceipt, "projectId" | "runId" | "assignmentId">,
-  workspace: string,
-  legacyRevision?: string,
-) {
+export function workLocation(receipt: AssemblyReceipt, workspace: string, legacyRevision?: string) {
   const { projectId, assignmentId, runId } = receipt;
   const run = dirname(workspace);
   if (!isAbsolute(workspace) || basename(workspace) !== "workspace" || basename(run) !== runId) return;
@@ -169,14 +165,14 @@ export async function parkWork(workspace: string, slot: string, name: string) {
 
 export const workMember = async (slot: string) => (await entries(slot)).find((name) => member.test(name));
 
-/** Inspect the same slot that cleanup would park into. A second workspace cannot be parked there. */
-export async function writerWork(runs: string, run: Parameters<typeof workLocation>[0]) {
-  const workspace = join(runs, run.runId, "workspace");
-  const slot = workLocation(run, workspace);
-  if (!slot) throw new Error("Invalid workspace");
-  const name = await workMember(slot);
-  const live = await lstat(workspace).catch((error) => (absent(error) ? undefined : Promise.reject(error)));
-  return { runId: run.runId, live: !!live, folder: name && join(slot, name) };
+export async function writerWork(runs: string, ids: readonly RunId[]) {
+  const live = await Promise.all(
+    ids.map((id) =>
+      lstat(join(runs, id, "workspace")).catch((error) => (absent(error) ? undefined : Promise.reject(error))),
+    ),
+  );
+  const kept = await parkedFolders(runs);
+  return { live: live.some(Boolean), folders: ids.flatMap((id) => kept.get(id) ?? []) };
 }
 
 export async function removeEndedWork(
@@ -184,17 +180,23 @@ export async function removeEndedWork(
   ended: (runIds: readonly RunId[]) => Promise<readonly RunId[]>,
   report: (line: string) => void,
 ) {
+  const folders = await parkedFolders(runs);
+  const owners = [...folders.keys()];
+  for (let from = 0; from < owners.length; from += MAX_RUNS)
+    for (const owner of await ended(owners.slice(from, from + MAX_RUNS)))
+      for (const path of folders.get(owner) ?? []) await retireWork(path, report);
+}
+
+async function parkedFolders(runs: string) {
   const kept = join(runs, "kept");
   const folders = new Map<RunId, string[]>();
   for (const key of await entries(kept)) {
     if (!/^[a-f0-9]{64}$/.test(key)) continue;
     const slot = join(kept, key);
-    const name = await workMember(slot);
-    const owner = name && member.exec(name)?.[1];
-    if (name && validateRunId(owner)) folders.set(owner, [...(folders.get(owner) ?? []), join(slot, name)]);
+    for (const name of await entries(slot)) {
+      const owner = name && member.exec(name)?.[1];
+      if (name && validateRunId(owner)) folders.set(owner, [...(folders.get(owner) ?? []), join(slot, name)]);
+    }
   }
-  const owners = [...folders.keys()];
-  for (let from = 0; from < owners.length; from += MAX_RUNS)
-    for (const owner of await ended(owners.slice(from, from + MAX_RUNS)))
-      for (const path of folders.get(owner) ?? []) await retireWork(path, report);
+  return folders;
 }

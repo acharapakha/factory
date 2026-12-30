@@ -59,6 +59,13 @@ Request bodies are limited to 64 KiB, that of `AddOwn` to 2 MiB and 64 KiB, and 
 
 ### Items
 
+When a live round design splits an item, the runner requests follow-up tickets through the private live-turn endpoint.
+The API uses the parent ticket's configured tracker and team and creates the follow-ups in backlog with a reference to the parent.
+It keeps the round's plan digest and gives each follow-up a fixed marker.
+After an interruption the publisher looks for that marker first, so it finds the ticket or creates it once.
+Within five minutes of an earlier attempt it only looks, because that write can still arrive, and reports a ticket it does not find as unconfirmed.
+Unconfirmed creations are reported to the writer by title.
+
 A new start and a ticket preview require an active project that is ready. Set `FACTORY_BOOT_ID` to a fresh UUID and `FACTORY_READINESS_FILE` to an absolute path. An invalid boot setting or only one boot setting stops startup. The supervisor atomically replaces this private file with `{"bootId":"<uuid>","served":["<project uuid>"],"ready":[]}`. Publish the served projects before the API starts. Keep a project in `served` for reads and recovery even when it loses readiness. Only projects in `served` can appear in `ready`. Clear `ready` before stopping. The API reads the file anew for each lookup. A missing, stale, invalid or unreadable file serves no projects.
 
 Without either boot setting, `FACTORY_PROJECTS` alone supplies the served projects. A single project is ready. With several, none is ready. The standalone service can also name its single project through `FACTORY_PASSTHROUGH` alone. With no project configured it does not start with `PGHOST`, and without `PGHOST` it warns once that it accepts no starts.
@@ -100,16 +107,17 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   Unless the owner has taken over, `lastTransitionAt` gives the latest recorded change of the item or any of its runs, or the start while there is none.
   A run whose turn reservation has ended is shown as idle until the next phase is recorded.
   A finished launch under a current reservation is shown as collecting the result until the turn advances or a correction launches.
-  `GetWorkReason` has why the item ended and until when it waits for CI.
+  `GetWorkReason` gives the end reason or the current wait, including delayed starts and held ticket storage.
   `GetWorkProgress` has the pull request, its merge commit and whether the item waits for a run slot, the checks, the code host or an approval that no longer counts (`approval`), or (`resume`) for a person who lets its stopped run go on.
-  A cancel declined for missing history at this revision takes precedence in `waitsFor` as `workflow_missing`.
+  Missing workflow history found by the sweep or a declined cancel at this revision takes precedence in `waitsFor` as `workflow_missing`.
   It reads the stored delivery, broker and slot records and asks the code host nothing.
   `GetWorkReview` has what the last review of the change answered, or that it runs or is over without a valid answer.
   A review is over once the item has left its stage, also when its run broke.
   Once the change was sent back, its answer counts as none (`unanswered`), because it is about an earlier change, until the next review starts or the item moves on without one.
   At shipping, a pass without a reviewer turn or a recorded spending refusal reports `none`.
 - A verified project owner can use `TakeOverWork` on a cancelled or failed item once any shipment has settled.
-  With the installation owner's login and the local data root, the operation also stops open work and waits for the host to park unfinished work before recording takeover and queuing cancel.
+  The installation owner can also take over work after an explicit stop, once every run has stopped or ended and no writer workspace remains live.
+  The API checks the local data root once before recording takeover and queuing cancel together.
   Only that owner gets all scanned paths in the uncached `Factory-Kept-Folder` header, or `none` if no folder remains.
   Status and list then give `taken_over` with the first takeover time in `lastTransitionAt`.
   The reason and waits disappear, and timing keeps the original end.

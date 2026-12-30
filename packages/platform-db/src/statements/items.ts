@@ -222,7 +222,7 @@ export const activeTurns = declare<
   [],
   {
     itemId: string;
-    traversalId: string;
+    traversalId: string | null;
     status: ItemState;
     revision: number;
     endReason: string | null;
@@ -238,9 +238,17 @@ export const activeTurns = declare<
          and o.payload->>'runId' is null and o.payload->>'expectedRevision'=i.revision::text
        order by o.delivered_at desc limit 1) as accepted_reason
    from public.stage_turns t join public.items_projection i using(project_id,item_id)
-   where active order by sequence`,
+   where active
+   union all select p.item_id,null,p.status,p.revision,null,false,null from public.items_projection p
+   where p.status not in ('closed','failed','cancelled')
+     and not exists(select from public.stage_turns t where t.item_id=p.item_id and t.active)
+   union all select i.item_id,null,'received',0,null,false,null from public.intakes i
+   where i.try_number is not null and i.record->>'disposition'<>'dismissed'
+     and not exists(select from public.items_projection p where p.item_id=i.item_id)
+     and exists(select from public.outbox o where (o.project_id,o.target_ref,o.dedupe_key)=(i.project_id,i.item_id,i.intake_id)
+       and o.kind=1 and o.state=2)`,
   ({ item_id: itemId, traversal_id: traversalId, status, revision, end_reason, accepted_reason, needs_host }) => {
-    if (!validateId(itemId) || !validateId(traversalId) || !validateItemState(status))
+    if (!validateId(itemId) || (traversalId !== null && !validateId(traversalId)) || !validateItemState(status))
       throw new Error("Invalid stage turn");
     return {
       itemId,
@@ -258,15 +266,6 @@ export const activeTurns = declare<
 export const mergedItems = `public.items_projection i join public.stage_turns t using(project_id,item_id)
    where t.kind='delivery' and not t.active and t.traversal_id=i.route->-1->>'traversalId'
      and i.status not in ('closed','failed','cancelled')`;
-export const mergedAtWork = declare<[], string>(
-  "callback",
-  `select item_id from ${mergedItems} order by t.sequence`,
-  ({ item_id: id }) => {
-    if (!validateId(id)) throw new Error("Invalid stage turn");
-    return id;
-  },
-);
-
 // Use the same evidence for release as for an update. A voided approval cannot recall a sent request.
 export const pendingShipment = declare<[string], string>(
   "callback",
@@ -603,11 +602,11 @@ export interface TraversalRun {
   readonly headRevision: string | null;
 }
 /**
- * The runs of one traversal per item, or all traversals for a null list. The last run of each assignment is the one
+ * The runs of one traversal of each named item: the two lists go together. The last run of each assignment is the one
  * that began last, whether it took a turn or not.
  */
 export const traversalRuns = declare<
-  [items: readonly string[], traversals: readonly string[] | null],
+  [items: readonly string[], traversals: readonly string[]],
   TraversalRun & { readonly reserved: boolean }
 >(
   "callback",
@@ -619,7 +618,7 @@ export const traversalRuns = declare<
      and to_jsonb(t.logical_turn_seq)=(f.run_state#>'{turn,logicalTurnSeq}')) as reserved
  from public.runs r join public.run_fences f on (f.project_id,f.run_id)=(r.project_id,r.run_id)
  left join public.visible_change_summaries s on (s.project_id,s.item_id,s.head_revision)=(r.project_id,r.item_id,r.head_revision)
- where ($2::varchar[] is null and r.item_id=any($1::varchar[])) or (r.item_id,r.traversal_id) in (select * from unnest($1::varchar[],$2::varchar[]))
+ where (r.item_id,r.traversal_id) in (select * from unnest($1::varchar[],$2::varchar[]))
  order by r.assignment_id,public.run_began_at(r.run_id),r.run_id`,
   ({
     item_id: itemId,

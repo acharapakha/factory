@@ -27,6 +27,7 @@ export async function startRunnerAnswers(
   { configured, served }: ProjectReadiness,
   checked?: HostQuestions["checked"],
   settings = runnerSettings(env),
+  split?: Parameters<typeof hostStore>[0]["split"],
 ) {
   if (!settings) return undefined;
   if (!served) throw new StartError("FACTORY_PROJECTS must name at least one project");
@@ -48,7 +49,7 @@ export async function startRunnerAnswers(
       new Map<string, HostQuestions>(
         served().map((projectId) => [
           projectId,
-          hostStore({ db, principal, projectId, checked, activity, output, observations }),
+          hostStore({ db, principal, projectId, checked, ...(split && { split }), activity, output, observations }),
         ]),
       );
     const server = await serveHostQuestions(stores, key, port);

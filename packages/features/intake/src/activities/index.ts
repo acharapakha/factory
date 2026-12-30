@@ -42,7 +42,7 @@ export const SOURCE_UPDATE_FAILED = "source_update_failed";
 
 const HEARTBEAT_MS = 10_000;
 
-/** The ticket's text can't be stored, however often it is tried. */
+/** The ticket's text could not be stored. */
 export const TICKET_NOT_STORED = "ticket_not_stored";
 
 const refuse = (message: string) => ApplicationFailure.nonRetryable(message, "invalid_request");
@@ -59,19 +59,15 @@ export function intakeActivities({ context, producer, files, updateSource, readF
     return next;
   }
 
-  /**
-   * The agent's first turn is built from this text, so no item starts before it is stored. False means that it never
-   * will be. It throws for a failure that is worth another try.
-   */
-  async function storeObjective({ record, ticket, itemId }: Intake): Promise<boolean> {
+  async function storeObjective({ record, ticket, itemId }: Intake) {
     if (!validateItemId(itemId)) throw refuse("the intake names no item");
     const { text, labels } = ticket.objective;
     const bytes = Buffer.from(text);
     const digest = digestBytes(bytes);
     const put = await files.put(context.projectId, bytes, digest);
     if (!put.ok) {
-      if (put.error.kind === "io") throw new Error("The file store could not keep the ticket text");
-      return false;
+      await recordAdmission(context, record.intakeId, { variant: "held", reason: TICKET_NOT_STORED });
+      throw new Error("The file store could not keep the ticket text");
     }
     const { intakeId, sourceObject, sourceEvent } = record;
     const artifactId = `objective-${intakeId}`;
@@ -96,7 +92,6 @@ export function intakeActivities({ context, producer, files, updateSource, readF
         },
       },
     );
-    return true;
   }
 
   function answer({ record }: Intake): AdmissionAssessment {
@@ -109,7 +104,7 @@ export function intakeActivities({ context, producer, files, updateSource, readF
   async function assess(intakeId: string, dismissal?: string): Promise<AdmissionAssessment> {
     const intake = await readIntake(context, intakeId);
     if (!intake) throw refuse("the intake is not stored");
-    if (intake.record.disposition !== "observed") return answer(intake);
+    if (intake.record.disposition !== "observed" && intake.record.disposition !== "held") return answer(intake);
     const dismiss = async (reason: string) =>
       answer(await recordAdmission(context, intakeId, { variant: "dismissed", reason }));
     if (dismissal !== undefined) return dismiss(dismissal);
@@ -119,7 +114,7 @@ export function intakeActivities({ context, producer, files, updateSource, readF
         return { variant: "held", reasonRef: "repository_read" };
       throw ApplicationFailure.nonRetryable(SOURCE_UPDATE_FAILED, "unroutable");
     }
-    if (!(await storeObjective(intake))) return dismiss(TICKET_NOT_STORED);
+    await storeObjective(intake);
     return answer(await recordAdmission(context, intakeId, { variant: "admitted", ...source.value }));
   }
 

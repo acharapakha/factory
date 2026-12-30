@@ -163,9 +163,7 @@ type RunDetails = Pick<
 };
 
 // Before assembly the runtime resolution is what links a run to its item.
-export const spendRuns = declare<[readonly string[]], RunDetails>(
-  "callback",
-  `with linked as (
+export const linkedRuns = `with linked as (
     select project_id,item_id,run_id,provider as program,head_revision is not null as changed
     from public.runs where item_id=any($1)
     union
@@ -175,7 +173,10 @@ export const spendRuns = declare<[readonly string[]], RunDetails>(
     join public.run_fences f on f.project_id=p.project_id and a.workflow_id='run/'||f.run_id
     where p.item_id=any($1) and not exists (
       select from public.runs r where (r.project_id,r.run_id)=(f.project_id,f.run_id))
-  )
+  )`;
+export const spendRuns = declare<[readonly string[]], RunDetails>(
+  "callback",
+  `${linkedRuns}
   select l.item_id,l.run_id,l.program,l.changed,s.model,s.part,s.task,coalesce(s.objection,false) as objection,
     f.run_state#>>'{interrupt,kind}' as interrupt,f.run_state->>'tag' as state,f.run_state->>'reason' as reason,
     first.recorded_at as started_at,last.recorded_at as ended_at

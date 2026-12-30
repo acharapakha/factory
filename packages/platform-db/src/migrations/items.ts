@@ -3,18 +3,6 @@ import { id, key, scoped } from "./scoped.ts";
 
 const item = key("item_id");
 
-export const takeoverRequests: Expansion = {
-  tables: {
-    takeover_requests: scoped(
-      "platform",
-      { item_id: id, active: "boolean" },
-      ["item_id"],
-      { references: { items_projection: item } },
-      ["active"],
-    ),
-  },
-};
-
 export const takeovers: Expansion = {
   tables: {
     item_takeovers: scoped("platform", { item_id: id, command_key: "uuid", taken_at: "instant" }, ["item_id"], {

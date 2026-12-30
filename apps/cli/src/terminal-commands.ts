@@ -704,7 +704,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     cancelVerb(commands),
     {
       name: "take-over",
-      summary: "Stop and take over work, or mark a cancelled or failed item taken over.",
+      summary: "Take over a stopped, cancelled or failed item. Run stop first for active work.",
       options: commandOption,
       async run({ args, options, project }) {
         const [id] = args;

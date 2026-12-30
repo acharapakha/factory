@@ -1,5 +1,4 @@
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import {
   type ClientPrincipal,
   type OwnerCommand,
@@ -21,6 +20,7 @@ import {
   AGENT_REPORTS_HEADER,
   type AgentReport,
   notMoving,
+  REASONS,
   roundRetryReason,
   WORK_FOLDER_HEADER,
 } from "@acharapakha/factory-contracts/words";
@@ -57,7 +57,7 @@ const MAX_TASKS = 200;
 /** Leaves room for the other HTTP response headers within a client's 16 KiB header limit. */
 const MAX_REPORTS_BYTES = 14_336;
 
-/** Why the item never began, when it has no transition: its start was refused or could not be delivered. */
+/** Only old dead starts can be undelivered. Pending delivery leaves the item received. */
 function neverBegan({ item, intake }: Work): string | undefined {
   if (item || !intake) return undefined;
   if (intake.record.disposition === "dismissed") return intake.record.rejectionRef;
@@ -137,7 +137,11 @@ async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(item
 function reasonOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): WorkReason {
   if (work.item?.takenOverAt) return { projectId, itemId };
   const retry = work.item?.status === "running" ? work.traversal?.roundRetry : undefined;
-  const endReason = retry ? roundRetryReason(retry) : (work.item?.endReason ?? neverBegan(work));
+  let endReason = retry ? roundRetryReason(retry) : (work.item?.endReason ?? neverBegan(work));
+  if (!work.item && !endReason && work.intake) {
+    const { record, delayed } = work.intake;
+    endReason = record.rejectionRef ?? (delayed ? START_NOT_DELIVERED : undefined);
+  }
   const ciWaitUntil = work.item?.ciWaitUntil;
   return {
     projectId,
@@ -319,7 +323,7 @@ export function workBindings(
   db: Repositories,
   servingBuild: string,
   live?: Parameters<typeof readAgentStatus>[2],
-  host?: { data: string; ownsInstance(caller: ClientPrincipal): Promise<boolean>; now?: () => number },
+  host?: { data: string; ownsInstance(caller: ClientPrincipal): Promise<boolean> },
 ): readonly Binding[] {
   async function withReports(
     caller: ClientPrincipal,
@@ -500,7 +504,7 @@ export function workBindings(
     ["CancelWork", control("CancelWork", "cancel")],
     [
       "TakeOverWork",
-      async (caller, input, { projectId, id }, _stepUp, check, clean, checkLogin) => {
+      async (caller, input, { projectId, id }, _stepUp, check, clean) => {
         const context = await openForOwner(db, caller, projectId);
         if (!context || !validateItemId(id) || !(await readWork(context, id))) return undefined;
         const command = readCommand(input);
@@ -508,61 +512,25 @@ export function workBindings(
           throw new OperationProblem("invalid_request");
         await check?.();
         const request = commandRequest("TakeOverWork", id, command, {}, servingBuild);
-        if (!host || !(await host.ownsInstance(caller))) return storeCommand(takeOverWork(context, request));
-        const { data, now = Date.now } = host;
-        // Leave the last second of the command's 30 seconds for the reply.
-        const until = now() + 29_000;
-        const root = join(data, context.projectId, "host");
-        const runs = join(data, "projects", context.projectId, "runs");
-        const snapshot = () =>
-          readTogether(context, async (read) => ({
-            item: await read.item(id),
-            runs: await read.traversalRuns(id, null),
-          }));
-        let current = await snapshot();
-        const inspect = () =>
-          Promise.all(current.runs.map((run) => writerWork(runs, { projectId: context.projectId, ...run })));
-        const ids = () => current.runs.map((run) => run.runId);
-        const writers = new Set<RunId>();
-        if (
-          current.item &&
-          !["cancelled", "failed"].includes(current.item.status) &&
-          current.runs.length &&
-          !(await hostClean(root, ids(), (runId) => writers.add(runId)))
-        )
-          throw new OperationProblem(
-            "invalid_request",
-            "The host cannot confirm that stop will keep the workspace, so check the run before retrying.",
-          );
-        if ((await inspect()).some((work) => work.live && work.folder))
-          throw new OperationProblem(
-            "invalid_request",
-            "Stopping would discard a second workspace, so save the live workspace first.",
-          );
-        const active = () => current.runs.filter((run) => !ENDED.includes(run.phase)).map((run) => run.runId);
-        const wait = async () => {
-          for (;;) {
-            current = await snapshot();
-            if (
-              current.item?.status !== "running" &&
-              !active().length &&
-              (!current.runs.length || (await hostClean(root, ids()))) &&
-              (await inspect()).every((work) => !work.live && (!writers.has(work.runId) || work.folder))
-            )
-              break;
-            if (now() >= until)
-              throw new OperationProblem(
-                "invalid_request",
-                "The workspace has not been parked yet, so leave the item stopped and repeat take-over.",
-              );
-            await delay(250);
-          }
-          await checkLogin?.();
-          if (!(await host.ownsInstance(caller))) throw new OperationProblem("access_denied");
-        };
-        const receipt = await storeCommand(takeOverWork(context, request, { open: active(), wait }));
-        if (receipt.disposition !== "applied") return receipt;
-        const folders = (await inspect()).flatMap(({ folder }) => (folder ? [folder] : []));
+        const data = host && (await host.ownsInstance(caller)) ? host.data : undefined;
+        let folders: string[] = [];
+        const inspect =
+          data === undefined
+            ? undefined
+            : async (ids: readonly RunId[]) => {
+                if (!ids.length) return true;
+                const cleanHost = await hostClean(join(data, context.projectId, "host"), ids);
+                const work = await writerWork(join(data, "projects", context.projectId, "runs"), ids);
+                folders = work.folders;
+                return cleanHost && !work.live;
+              };
+        const receipt = await storeCommand(
+          takeOverWork(context, request, inspect).then((result) => {
+            if (typeof result === "string") throw new OperationProblem("invalid_request", REASONS.get(result));
+            return result;
+          }),
+        );
+        if (!inspect || receipt.disposition !== "applied") return receipt;
         if (folders.length && !(await clean?.(folders)))
           throw new OperationProblem(
             "POLICY_STORE_UNAVAILABLE",

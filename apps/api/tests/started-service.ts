@@ -143,10 +143,8 @@ export function startedServiceTests(cli: {
     };
     const source = async () => undefined;
     const build = "api";
-    let time = 0;
     const host = {
       data: home,
-      now: () => (time += 30_000),
       ownsInstance: async (caller: ActorRef | ClientPrincipal) => {
         const scope = await database.resolveScope(caller, "_instance");
         return scope.ok && isOwner(scope.value);
@@ -829,9 +827,20 @@ export function startedServiceTests(cli: {
     it("the owner and their chat ask for a project once the owner owns the installation", projectRequests);
     it("the API serves only FACTORY_PROJECTS and drains each project separately", separateDrains);
     it("the API follows only the current boot’s published projects for reads and commands", publishedProjects);
-    it("stops, waits for parking and keeps the writer's folder through cancel and both sweeps", async () => {
-      const { home, grant, grantInstance, seedItem, factory, items, outbox, projectId, traversalRuns, observations } =
-        await watchService();
+    it("requires a finished owner stop and keeps the writer's folder through cancel and both sweeps", async () => {
+      const {
+        home,
+        grant,
+        grantInstance,
+        seedItem,
+        factory,
+        items,
+        outbox,
+        projectId,
+        traversalRuns,
+        observations,
+        receipts,
+      } = await watchService();
       grant(1);
       const id = "item-1";
       await seedItem(id);
@@ -857,6 +866,7 @@ export function startedServiceTests(cli: {
         run_id: "writer",
         assignment_id: "task",
         phase: "in_turn",
+        stopped: false,
         provider: "codex",
         head_revision: null,
       };
@@ -868,23 +878,36 @@ export function startedServiceTests(cli: {
       const workspace = join(runs, "writer", "workspace");
       mkdirSync(workspace, { recursive: true });
       const sent = outbox.length;
-      const waiting = await take();
-      expect(waiting.output).toContain("leave the item stopped and repeat take-over");
-      expect(outbox.slice(sent)).toMatchObject([{ payload: { variant: "stop", itemId: id } }]);
+      const before = receipts.size;
+      const stop = "Stop it first, then take it over.";
+      expect((await take()).output).toContain(stop);
       items.set(id, { ...item, status: "paused" });
       run.phase = "stopped";
-      expect((await take()).code).toBe(1);
+      expect((await take()).output).toContain(stop);
+      items.set(id, { ...item, status: "paused", fact_ref: "owner-stop" });
+      run.phase = "stopping";
+      expect((await take()).output).toContain(stop);
+      run.phase = "stopped";
+      expect((await take()).output).toContain("try take-over again");
       expect(items.get(id)?.taken_at).toBeUndefined();
-      expect(outbox).toHaveLength(sent + 1);
+      expect(outbox).toHaveLength(sent);
       const key = createHash("sha256")
         .update(JSON.stringify([projectId, "writer", "task"]))
         .digest("hex");
       const folder = join(runs, "kept", key, `writer.${"1".repeat(64)}`);
       mkdirSync(folder, { recursive: true });
       writeFileSync(join(folder, "edit"), "unfinished");
-      expect((await take()).output).toContain("Stopping would discard");
+      expect((await take()).output).toContain("try take-over again");
       rmSync(workspace, { recursive: true });
-      traversalRuns.push({ ...run, run_id: "older", assignment_id: "z" });
+      items.set(id, item);
+      expect((await take()).output).toContain(stop);
+      run.stopped = true;
+      const sibling = { ...run, run_id: "older", assignment_id: "z", phase: "in_turn", stopped: false };
+      traversalRuns.push(sibling);
+      expect((await take()).output).toContain(stop);
+      expect(outbox).toHaveLength(sent);
+      expect(receipts.size).toBe(before);
+      sibling.phase = "completed";
       const olderKey = createHash("sha256")
         .update(JSON.stringify([projectId, "older", "z"]))
         .digest("hex");
@@ -894,7 +917,7 @@ export function startedServiceTests(cli: {
       expect(result.output).toContain(older);
       expect(result.output).toContain(folder);
       expect(result.code).toBe(0);
-      expect(outbox.slice(sent + 1)).toMatchObject([{ payload: { variant: "cancel", itemId: id } }]);
+      expect(outbox.slice(sent)).toMatchObject([{ payload: { variant: "cancel", itemId: id } }]);
       const taken = items.get(id);
       expect(taken?.taken_at).toBeDefined();
       items.set(id, { ...taken, status: "cancelled" });
@@ -911,6 +934,13 @@ export function startedServiceTests(cli: {
       rmSync(folder, { recursive: true });
       rmSync(older, { recursive: true });
       expect((await take()).output).toContain("No kept folder was found.");
+      const other = "item-2";
+      await seedItem(other);
+      items.set(other, { ...item, item_id: other, status: "paused", fact_ref: "owner-stop" });
+      const empty = await factory("take-over", other);
+      expect(empty.code).toBe(0);
+      expect(empty.output).toContain("No kept folder was found.");
+      expect(outbox.slice(sent + 1)).toMatchObject([{ payload: { variant: "cancel", itemId: other } }]);
     });
 
     it("the terminal lets only the project owner take over ended work without dispatching anything", async () => {

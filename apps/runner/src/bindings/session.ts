@@ -323,7 +323,6 @@ export async function openSessionHost(
       return { execution: stored, content: (await readers.readTurn(stored)).content };
     },
     original: answers.original,
-    reserved: (runId) => answers.reserved({ projectId, runId }),
     async binding(request) {
       const digest = request.tokenHash.slice("sha256:".length);
       digests.delete(digest);
@@ -346,6 +345,7 @@ export async function openSessionHost(
     ...observe({ url: live.url, key, projectId }, opening, dependencies.observer ?? startObserver),
     ...tracing?.(key, accountEmails),
     used: answers.used,
+    split: answers.split,
     async facts(execution) {
       const staged = await answers.staged(execution);
       const waiting = !Array.isArray(staged);

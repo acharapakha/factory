@@ -429,7 +429,6 @@ describe("the whole path", () => {
           item: async () => itemRow,
           intake: async () => intakeRow,
           traversalRuns: async (_, pass) => {
-            if (pass === null) return [...stageRuns.values()];
             const found = stageRuns.get(pass);
             return found ? [found] : [];
           },

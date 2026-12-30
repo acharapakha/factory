@@ -43,11 +43,7 @@ async function finished(root: string, journal: string) {
 }
 
 /** Reproductions and legacy markers have no independent run index. They still block the whole host. */
-export async function hostClean(
-  root: string,
-  runs?: readonly string[],
-  willPark?: (runId: AssemblyReceipt["runId"]) => void,
-) {
+export async function hostClean(root: string, runs?: readonly string[]) {
   const list = (folder: string) =>
     readdir(folder).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return [];
@@ -59,14 +55,7 @@ export async function hostClean(
       const data = await read(join(root, name));
       if (data === undefined) continue;
       const plan = parsed(data);
-      if (!validPlan(plan) || name !== markerName(plan.receipt)) return false;
-      if (!runs.includes(plan.receipt.runId)) continue;
-      if (!willPark) return false;
-      if (plan.workspace === "isolated_clone") {
-        const { work, receipt } = plan;
-        if (!work || !workLocation(receipt, work.workspace)) return false;
-        willPark(receipt.runId);
-      }
+      if (!validPlan(plan) || name !== markerName(plan.receipt) || runs.includes(plan.receipt.runId)) return false;
     }
     if (name.startsWith(REPRODUCTIONS) && (await list(join(root, name))).length) return false;
   }
@@ -316,9 +305,7 @@ export class Resources {
           work &&
           slot &&
           (!restoring || restored) &&
-          (!work.finalJournal ||
-            !(await finished(host.root, work.finalJournal)) ||
-            (await host.reserved(plan.receipt.runId)))
+          !(work.finalJournal && (await finished(host.root, work.finalJournal)))
         ) {
           kept = await parkWork(work.workspace, slot, `${plan.receipt.runId}.${work.revision.padStart(64, "0")}`);
           if (restored) requireHost(kept, "unfinished_work_keep_failed");

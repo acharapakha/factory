@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import type { MainVerification } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approve } from "./code-host.ts";
 import { ACCEPTED, AT, DIGEST, Lab, PROJECT, SHIP } from "./harness.ts";
@@ -24,9 +23,9 @@ describe("main verification", () => {
 
   for (const [name, answers, end, reason] of [
     ["green", [green], "closed", null],
-    ["red without a known cause", [red], "closed", "main_red:unit"],
+    ["red without a known cause", [red, green], "closed", "main_red:unit"],
     ["single failure followed by green", [{ ...red, cause: "maybe_chance" }, green], "closed", null],
-    ["failure before the merge", [{ ...red, cause: "broken_before" }], "closed", "main_red_before:unit"],
+    ["failure before the merge", [{ ...red, cause: "broken_before" }, green], "closed", "main_red_before:unit"],
     ["late", [pending, { variant: "unavailable" }, green], "closed", null],
   ] as const) {
     it(`a ${name} result on the target branch decides delivery`, async () => {
@@ -34,8 +33,9 @@ describe("main verification", () => {
       await lab.item({ stagePlans }, { [verify]: async () => answers[polls++] ?? red }, async (item) => {
         await approve(item, "appr-1");
         const result = await item.result();
-        expect([result.item.tag, result.lastEscalation]).toStrictEqual([end, reason]);
+        expect([result.item.tag, result.lastEscalation]).toStrictEqual([end, null]);
         expect(polls).toBe(answers.length);
+        expect(item.inputs("gate.recordAccepted.v1")).toHaveLength(1);
         const [accepted] = item.inputs("gate.recordAccepted.v1");
         if (!(accepted && typeof accepted === "object" && "scope" in accepted)) expect.unreachable();
         expect(item.inputs(verify)).toStrictEqual(
@@ -44,26 +44,33 @@ describe("main verification", () => {
         if (item.inputs("effect.dispatch.v1").length !== 3) expect.unreachable();
         if (item.inputs("pipeline.assessStage.v1").length !== 1) expect.unreachable();
         const delivered = item.inputs("pipeline.recordTransition.v1").find((r) => Object(r).toState === "delivered");
-        expect(Object(delivered).reasonRef).toBe(reason ?? undefined);
+        expect(Object(delivered).reasonRef).toBeUndefined();
+        const retries = item.inputs("pipeline.recordTransition.v1").map((r) => Object(r).roundRetry?.reason);
+        if (reason) expect(retries).toContain(reason);
+        if (name === "late") expect(retries).not.toContain("main_unverified");
       });
     });
   }
 
-  it("even calls that all fail for good run out of time", async () => {
+  it("an unreadable target stays open across runs until green", async () => {
+    let offline = true;
     await lab.item(
-      { stagePlans },
+      { stagePlans, historySoftLimit: 1 },
       {
         [verify]: async () => {
+          if (!offline) return green;
           throw ApplicationFailure.nonRetryable("offline", "access_denied");
         },
       },
       async (item) => {
         await approve(item, "appr-1");
+        await item.called(verify);
+        await item.sleep("3 hours");
+        expect((await item.state()).roundRetry?.reason).toBe("main_unverified");
+        offline = false;
         const result = await item.result();
         if (result.item.tag !== "closed") expect.unreachable();
-        if (result.lastEscalation !== "main_unverified") expect.unreachable();
-        const polls = item.inputs(verify).length;
-        if (!(polls > 60 && polls <= 121)) expect.unreachable();
+        expect(result.continuedRuns).toBeGreaterThan(1);
         if (item.inputs("effect.dispatch.v1").length !== 3) expect.unreachable();
       },
     );
@@ -79,17 +86,8 @@ describe("main verification", () => {
           await approve(item, "appr-1");
           await item.called(verify);
           await item.command({ variant: "cancel" });
-          if ((await item.state()).item.tag !== "stopping") expect.unreachable();
           const result = await item.result();
-          if (!(polls >= 2)) expect.unreachable();
-          expect(result.item.tag).toBe("closed");
-          if (outcome === causedHere) {
-            expect(result.lastEscalation).toBe("main_red:unit");
-            const delivered = item
-              .inputs("pipeline.recordTransition.v1")
-              .find((r) => Object(r).toState === "delivered");
-            expect(delivered).toMatchObject({ toState: "delivered", reasonRef: "main_red:unit" });
-          }
+          expect(result.item.tag).toBe(outcome === green ? "closed" : "cancelled");
           if (item.inputs("effect.dispatch.v1").length !== 3) expect.unreachable();
         },
       );
@@ -97,11 +95,11 @@ describe("main verification", () => {
   }
 
   for (const answer of [green, causedHere]) {
-    it(`a pause and revocation allow checks to finish as ${answer.variant} before resume`, async () => {
+    it(`a pause holds verification until resume after ${answer.variant}`, async () => {
       let polls = 0;
       await lab.item(
         { stagePlans },
-        { ...noRepair, [verify]: async (): Promise<MainVerification> => (polls++ === 0 ? pending : answer) },
+        { ...noRepair, [verify]: async () => [pending, answer][polls++] ?? green },
         async (item) => {
           await approve(item, "appr-1");
           await item.called(verify);
@@ -114,14 +112,11 @@ describe("main verification", () => {
             affectedManifestRefs: ["rt-1"],
           });
           await item.sleep("2 minutes");
-          const state = await item.until(
-            "checks finished",
-            (s) => s.shipPhase === (answer.variant === "passed" ? "shipped" : "escalated"),
-          );
+          const state = await item.state();
           if (state.item.tag !== "paused") expect.unreachable();
           await item.command({ variant: "resume" });
           expect((await item.result()).item.tag).toBe("closed");
-          if (polls !== 2) expect.unreachable();
+          expect(polls).toBe(answer === green ? 2 : 3);
           if (item.inputs("effect.dispatch.v1").length !== 3) expect.unreachable();
         },
       );

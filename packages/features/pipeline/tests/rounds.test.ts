@@ -15,7 +15,7 @@ import { decisions, END_REASONS } from "../src/workflows/index.ts";
 
 import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { approvalScope, healthy, Lab, SHIP, shippedType, stage, stepDigest, task } from "./harness.ts";
+import { ACCEPTED, AT, approvalScope, healthy, Lab, SHIP, shippedType, stage, stepDigest, task } from "./harness.ts";
 
 const { nextRound } = decisions;
 const writer = stage(task("writer"));
@@ -121,7 +121,9 @@ describe("ticket rounds", () => {
         expect(times.slice(1).map((time, index) => time - (times[index] ?? NaN))).toEqual([0, 0, 0, 0]);
         expect(entries[3]?.enteredStage?.roundHistory).toEqual({
           count: 3,
-          ends: heads.slice(0, 3).map((headRevision) => ({ reason: "change_checks_failed", headRevision })),
+          ends: heads
+            .slice(0, 3)
+            .map((headRevision) => ({ reason: "change_checks_failed", headRevision, durationMs: 0 })),
         });
         expect(entries[4]?.enteredStage?.roundHistory).toBeUndefined();
         expect(item.inputs("gate.planPublication.v1")).toHaveLength(1);
@@ -205,18 +207,37 @@ describe("ticket rounds", () => {
     });
   }
 
-  it("a confirmed merge stays delivered when recording acceptance fails", async () => {
+  it("a replacement execution retries acceptance on the stored traversal and never merges twice", async () => {
+    let calls = 0;
+    const visit = { stageId: "ship", traversalId: "original", traversalSeq: 7 };
+    const position = { status: "running" as const, revision: 12 };
+    const recovery = { ...position, execution: "old", effectSeq: 61, visit, committedOutputs: [] };
     await lab.item(
-      { stagePlans: { ship: SHIP } },
+      { stagePlans: { ship: SHIP }, recovery },
       {
-        "gate.recordAccepted.v1": async () => {
+        "pipeline.readRound.v1": async ({ projectId, itemId }) => {
+          if (!itemId) expect.unreachable();
+          const scope = { projectId, itemId, traversalId: visit.traversalId };
+          const mergedAcceptance = { scope, operationKey: "op-key-1", approvalId: "appr-1", mergeStepId: "merge" };
+          return { ...position, denied: false, implemented: true, mergedOperationId: "op-1", mergedAcceptance };
+        },
+        "pipeline.recordTransition.v1": async ({ itemId, expectedRevision = 0, effectSeq }) => {
+          expect(effectSeq).toBeGreaterThan(61);
+          expect(expectedRevision).toBe(position.revision);
+          position.revision += 1;
+          return { itemId, revision: position.revision, recordedAt: AT };
+        },
+        "gate.recordAccepted.v1": async ({ approvalId }) => {
+          if (calls++) return { ...ACCEPTED, integrityDecisionRef: approvalId };
           throw ApplicationFailure.nonRetryable("lost", "invalid_request");
         },
       },
       async (item) => {
-        await approve(item, "appr-1");
-        const result = await item.result();
-        expect([result.item.tag, result.lastEscalation]).toStrictEqual(["closed", "acceptance_not_recorded"]);
+        expect((await item.result()).item.tag).toBe("closed");
+        expect(item.inputs("gate.verifyMain.v1")[0]).toMatchObject({ traversalId: "original" });
+        const attempts = item.inputs("gate.recordAccepted.v1");
+        expect(attempts).toEqual([attempts[0], attempts[0]]);
+        expect(item.inputs("effect.dispatch.v1")).toHaveLength(0);
       },
     );
   });
@@ -238,7 +259,11 @@ describe("ticket rounds", () => {
         ...fakes,
         "pipeline.readRound.v1": async (input) => {
           const stored = await read(input);
-          if (mergedOperationId) return { ...stored, mergedOperationId };
+          if (mergedOperationId && shipment?.approval) {
+            const { scope, operationKey, approval, stepId: mergeStepId } = shipment;
+            const mergedAcceptance = { scope, operationKey, approvalId: approval.approvalId, mergeStepId };
+            return { ...stored, mergedOperationId, mergedAcceptance };
+          }
           if (!shipment?.scope.traversalId) return stored;
           const {
             operationId,
@@ -491,11 +516,9 @@ describe("ticket rounds", () => {
         await item.called("pipeline.readRound.v1");
         const transitions = () => item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
         expect(transitions().filter((t) => t.enteredStage?.stageId === "implement")).toHaveLength(1);
-        expect((await item.result()).item.tag).toBe("closed");
-        expect(transitions().find((t) => t.toState === "delivered")?.causation).toMatchObject({
-          variant: "operation",
-          operationId: mergedOperationId,
-        });
+        await item.until("acceptance", (s) => s.roundRetry?.reason === "acceptance_not_recorded");
+        await item.command({ variant: "cancel" });
+        expect((await item.result()).item.tag).toBe("cancelled");
         expect(host.sent).toStrictEqual(["op-key-1 push", "op-key-1 pr", "op-key-1 merge"]);
       },
     );
@@ -597,7 +620,7 @@ describe("ticket rounds", () => {
       const history = records.flatMap((record) => record.enteredStage?.roundHistory ?? []).at(-1);
       expect(history?.count).toBe(12);
       expect(history?.ends.map(({ headRevision }) => headRevision)).toEqual(
-        Array.from({ length: 10 }, (_, index) => `head-${index + 3}`),
+        Array.from({ length: 12 }, (_, index) => `head-${index + 1}`),
       );
     });
   });
@@ -693,9 +716,14 @@ describe("ticket rounds", () => {
     }
   });
 
-  it("replays an open history in the middle of the old count-based pause", async () => {
+  it("replays delivery on red and the old count-based pause", async () => {
     const legacy = await Lab.legacy("pre-progress-backoff.ts");
     try {
+      const red = { variant: "failed", check: "unit" } as const;
+      await legacy.item({ stagePlans: { ship: SHIP } }, { "gate.verifyMain.v1": async () => red }, async (item) => {
+        await approve(item, "appr-1");
+        expect((await item.result()).lastEscalation).toBe("main_red:unit");
+      });
       await legacy.item({ stagePlans: { implement: writer } }, changingHeads(3), async (item) => {
         await item.until("third round ended", (state) => state.roundHistory?.count === 3);
         await legacy.env.idle();
@@ -735,7 +763,7 @@ describe("ticket rounds", () => {
       },
       async (item) => {
         const { roundHistory } = await item.until("approval after review return", approvalPending);
-        expect(roundHistory).toEqual({ count: 1, ends: [{ reason: "local_fix" }] });
+        expect(roundHistory).toEqual({ count: 1, ends: [{ reason: "local_fix", durationMs: 0 }] });
         expect(item.inputs("pipeline.readRound.v1")).toHaveLength(1);
         await item.resolveApproval("denied");
         expect((await item.result()).item.tag).toBe("cancelled");
@@ -799,7 +827,11 @@ describe("ticket rounds", () => {
         {
           stageId: "revise",
           count: 3,
-          ends: Array.from({ length: 3 }, (_, i) => ({ reason: "sent_back", headRevision: `head-${i + 1}` })),
+          ends: Array.from({ length: 3 }, (_, i) => ({
+            reason: "sent_back",
+            headRevision: `head-${i + 1}`,
+            durationMs: 0,
+          })),
         },
       ]);
       if (!approval) expect.unreachable();
@@ -874,7 +906,7 @@ describe("ticket rounds", () => {
     );
   });
 
-  it("the store can be away for several reads and the same ticket goes on", async () => {
+  it("the store can be away and then behind without losing the item", async () => {
     const factory = healthy();
     const read = factory["pipeline.readRound.v1"];
     const assess = factory["pipeline.assessStage.v1"];
@@ -890,33 +922,15 @@ describe("ticket rounds", () => {
         },
         "pipeline.readRound.v1": async (input) => {
           if (++reads < 3) throw ApplicationFailure.nonRetryable("offline", "invalid_request");
+          if (reads === 3) return { ...(await read(input)), revision: 0 };
           return read(input);
         },
       },
       async (item) => {
         expect((await item.result()).item.tag).toBe("closed");
-        expect(reads).toBe(3);
+        expect(reads).toBe(4);
         expect(item.inputs("pipeline.assessStage.v1").length).toBe(2);
       },
-    );
-  });
-
-  it("the store reports no record for an item that already had a revision", async () => {
-    const before = healthy();
-    const empty = healthy();
-    const record = before["pipeline.recordTransition.v1"];
-    const after = empty["pipeline.recordTransition.v1"];
-    if (!record || !after) expect.unreachable();
-    await lab.item(
-      { stagePlans: { implement: writer } },
-      {
-        ...empty,
-        "pipeline.recordTransition.v1": (request) => (request.toState === "failed" ? after(request) : record(request)),
-        "pipeline.assessStage.v1": async () => {
-          throw ApplicationFailure.nonRetryable("lost", "invalid_request");
-        },
-      },
-      async (item) => expect((await item.result()).item.tag).toBe("failed"),
     );
   });
 
