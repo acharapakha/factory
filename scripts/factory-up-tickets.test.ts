@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { standInFor } from "@acharapakha/factory-testkit-processes";
 import * as operator from "../apps/api/src/bindings/project-operator.ts";
@@ -11,7 +11,9 @@ import type { Ticket } from "../apps/worker/tests/whole-path/lab.ts";
 import { Lab } from "../apps/worker/tests/whole-path/lab.ts";
 import * as run from "../apps/worker/tests/whole-path/run-stand-ins.ts";
 import { standIn, TABLE } from "../apps/worker/tests/whole-path/table.ts";
+import { readInstalledRelease, recordReleaseVersion, writeBuild } from "../deploy/local/build.ts";
 import { ask } from "../deploy/local/command.ts";
+import type { StartSystem } from "../deploy/local/factory.ts";
 import { cleanHomes, PROJECT, recoveryHome, registerHomeCleanup } from "../deploy/local/test/home.ts";
 import { gitRunner } from "../packages/connectors/github/src/git-runner.ts";
 import { mirrorRepository } from "../packages/connectors/github/src/mirror.ts";
@@ -28,15 +30,23 @@ import {
   runtimeManifest,
 } from "../packages/features/projects/src/release.ts";
 import { failure } from "../packages/features/session/src/activities/host/failures.ts";
+import * as database from "../packages/platform-db/src/index.ts";
 import * as provision from "../packages/platform-db/src/provision.ts";
 import { withStartLock } from "./factory-up-lock.ts";
 
-async function setupOutput(args: readonly string[], env: NodeJS.ProcessEnv, changes?: readonly ReleaseChange[]) {
+async function setupOutput(
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  changes?: readonly ReleaseChange[],
+  work?: { itemId: string; identifier: string },
+) {
   // Exercise the operator's reporting with setup storage and the owner credential answered in memory.
   const realOperator = { ...operator };
   const realProvision = { ...provision };
+  const realDatabase = { ...database };
   const realProjects = { ...projects };
   const operatorPath = "../apps/api/src/bindings/project-operator.ts";
+  const databasePath = "../packages/platform-db/src/index.ts";
   const provisionPath = "../packages/platform-db/src/provision.ts";
   const projectsPath = "../packages/features/projects/src/api/index.ts";
   mock.module(operatorPath, () => ({
@@ -44,7 +54,15 @@ async function setupOutput(args: readonly string[], env: NodeJS.ProcessEnv, chan
     ownerLogin: async () => ({ actor: { instanceId: "instance-1", actorId: "owner-1", kind: "human" } }),
     openProjectDatabase: async () => ({ directory: {}, service: {} }),
   }));
-  mock.module(provisionPath, () => ({ ...realProvision, openSetupRepositories: () => ({ close: async () => {} }) }));
+  mock.module(databasePath, () => ({
+    ...realDatabase,
+    readAdmission: async () => ({ activeItemIds: work ? [work.itemId] : [] }),
+    readItemIntake: async () => work && { ticket: { identifier: work.identifier } },
+  }));
+  mock.module(provisionPath, () => ({
+    ...realProvision,
+    openSetupRepositories: () => ({ close: async () => {}, resolveScope: async () => ({ ok: true, value: {} }) }),
+  }));
   mock.module(projectsPath, () => ({ ...realProjects, setUpProject: async () => changes }));
   try {
     return await projectCommand(args.slice(2), env, {
@@ -54,6 +72,7 @@ async function setupOutput(args: readonly string[], env: NodeJS.ProcessEnv, chan
   } finally {
     mock.module(projectsPath, () => realProjects);
     mock.module(provisionPath, () => realProvision);
+    mock.module(databasePath, () => realDatabase);
     mock.module(operatorPath, () => realOperator);
   }
 }
@@ -181,9 +200,21 @@ function expectNoPasswords(factory: ReturnType<typeof recoveryHome>, text: strin
 describe("factory up tickets", () => {
   afterEach(cleanHomes);
 
-  it("open tickets stay through restarts and updates", async () =>
-    withStartLock(async () => {
-      const factory = recoveryHome(undefined, standInFor);
+  it("an installed release replacement preserves open work through dependency recovery", async () => {
+    await withStartLock(async () => {
+      const installation: Pick<StartSystem, "repository"> = {};
+      const factory = recoveryHome(undefined, standInFor, installation);
+      const release = (version: string, commit: string) => {
+        const path = join(factory.root, "Cellar", "factory", version);
+        mkdirSync(path, { recursive: true });
+        writeFileSync(join(path, "release-file"), commit);
+        writeBuild(path, commit);
+        recordReleaseVersion(path, version);
+        installation.repository = path;
+        expect(readInstalledRelease(path)).toMatchObject({ version, commit });
+        return path;
+      };
+      const older = release("1.0.0", "a".repeat(40));
       const claude = install();
       registerHomeCleanup(() => claude.dispose());
       const lab = await Lab.open();
@@ -200,7 +231,7 @@ describe("factory up tickets", () => {
         packs: [],
         pins: { [profileId]: await claude.runtime.pins() },
       });
-      factory.put("partial", factory.healthy);
+      factory.put("mounted", "");
       const initial = await installed("first-build");
       const needed = runtimeManifest(project, initial, toolCatalogue, []);
       let setup: { args: readonly string[]; env: NodeJS.ProcessEnv } | undefined;
@@ -208,12 +239,23 @@ describe("factory up tickets", () => {
         setup = { args, env };
         return undefined;
       });
+      const startedBuilds = new Set<string>();
+      factory.onProgram("worker", (env) => {
+        expect(env.FACTORY_PROJECTS).toBe(PROJECT);
+        startedBuilds.add(env.FACTORY_WORKFLOW_BUILD ?? "");
+        return undefined;
+      });
+      factory.onProgram("runner", ({ FACTORY_PROJECTS, FACTORY_HOST_ID }) => ({
+        line: `Runner ready for ${FACTORY_PROJECTS} on host ${FACTORY_HOST_ID}\nAPI confirmed program checks for ${FACTORY_PROJECTS}: 1 passed.`,
+      }));
       const first = await factory.start("up");
-      expect(first.calls).not.toContain("stack-down");
+      expect(first.calls).toContain("stack-down");
       await lab.ticket(
         TABLE,
         async (ticket) => {
-          await ticket.start();
+          const execution = await ticket.start();
+          factory.putJson("inventory", factory.snapshot({ openWork: true, items: [{ itemId: ticket.itemId }] }));
+          factory.putJson("temporal", { [execution.workflowId]: "open" });
           expect(ticket.itemId).toMatch(/^item-[0-9a-f]{64}$/);
           const waiting = await ticket.asked();
           const visible = () => ticket.world.approvals.get(waiting.scope.approvalId);
@@ -249,35 +291,87 @@ describe("factory up tickets", () => {
           expect(changes).toEqual([
             { part: "program", provider: "claude", needed: "2.1.356", installed: "2.1.357", affectsTurn: true },
           ]);
-          const restarted = await factory.start("up");
-          if (!setup) expect.unreachable();
-          expect(await setupOutput(setup.args, setup.env, changes)).toMatch(
-            /Claude is version 2\.1\.357, and they started with 2\.1\.356/,
+          release("1.0.1", "b".repeat(40));
+          rmSync(older, { recursive: true });
+          expect(existsSync(older)).toBe(false);
+          factory.putJson(
+            "volumes",
+            factory.volumes.map((volume) => ({ ...volume, CreatedAt: "replaced" })),
           );
-          expect(restarted.calls).not.toContain("stack-down");
+          const differentStorage = await factory.run("up");
+          expect(differentStorage.status).toBe(1);
+          expect(differentStorage.stderr).toContain("The Docker volumes differ from the last successful setup.");
+          factory.putJson("volumes", factory.volumes);
+          if (!setup) expect.unreachable();
+          const blocked = await setupOutput(setup.args, setup.env, changes, {
+            itemId: ticket.itemId,
+            identifier: "EX-1",
+          });
+          factory.onProgram("project setup", () => ({ line: blocked }));
+          const held = await factory.start("up");
+          expect(held.text).toContain("Claude is version 2.1.357, and they started with 2.1.356");
+          expect(held.text).toContain(`EX-1 (${ticket.itemId})`);
+          expect(factory.read("admission")).toMatchObject({ served: [PROJECT], ready: [] });
+          expect([...startedBuilds]).toEqual(["a".repeat(12)]);
+          expect(visible()).toEqual(waiting);
+
+          const resumed = await factory.run("resume");
+          expect(resumed.status).toBe(1);
+          expect(resumed.stderr).toContain("Run factory up to check pinned dependencies again.");
+          expect([...startedBuilds]).toEqual(["a".repeat(12)]);
+          expect(visible()).toEqual(waiting);
+
+          claude.update("2.1.356");
+          factory.put("missing-image", "yes");
+          const missingImage = await setupOutput(
+            setup.args,
+            { ...setup.env, FACTORY_SANDBOX_IMAGE_MISSING: "true" },
+            undefined,
+            { itemId: ticket.itemId, identifier: "EX-1" },
+          );
+          factory.onProgram("project setup", (env) => {
+            expect(env.FACTORY_SANDBOX_IMAGE_MISSING).toBe("true");
+            return { line: missingImage };
+          });
+          const withoutImage = await factory.start("up");
+          expect(withoutImage.text).toContain(
+            `Docker could not open the required sandbox image ${factory.env.FACTORY_SANDBOX_IMAGE}`,
+          );
+          expect(factory.read("admission")).toMatchObject({ served: [PROJECT], ready: [] });
+          factory.remove("missing-image");
+          factory.onProgram("project setup", (env, args) => {
+            setup = { args, env };
+            return undefined;
+          });
+          const restarted = await factory.start("up");
+          expect(restarted.calls).toContain("stack-down");
+          expect([...startedBuilds]).toEqual(["a".repeat(12), "b".repeat(12)]);
+          expect(factory.read("admission")).toMatchObject({ served: [PROJECT], ready: [PROJECT] });
           expect(visible()).toEqual(waiting);
           expect(await statusOf(ticket, factory.at.home, "running")).toMatchObject({
             waitingApprovals: [waiting.scope.approvalId],
           });
-
-          const other = await installed("another-build");
-          expect(
-            releaseChanges(needed, runtimeManifest(project, other, toolCatalogue, []), other, new Set([profileId])),
-          ).toStrictEqual(changes);
-          expect(await ticket.command("cancel")).toBeNull();
+          await ticket.replay();
+          expect(await ticket.start()).toEqual(execution);
+          await ticket.resolve(waiting, "approved");
           const { item } = await ticket.end();
-          if (item.tag !== "cancelled") expect.unreachable(item.tag);
-          expect(await statusOf(ticket, factory.at.home, item.tag)).toMatchObject({ status: "cancelled" });
+          expect(item.tag).toBe("closed");
+          expect(ticket.world.codeHost.pullRequest).toBe("merged");
+          expect(ticket.world.count("session.runTurn.v1")).toBe(1);
         },
         startFromTicket,
+        PROJECT,
       );
 
+      factory.putJson("inventory", factory.snapshot({}));
       const last = await factory.start("up");
       expect(last.text).not.toMatch(/Open tickets keep/);
       if (!setup) expect.unreachable();
       expect(await setupOutput(setup.args, setup.env)).not.toMatch(/Open tickets keep/);
       expectNoPasswords(factory, first.text + last.text);
-    }));
+      expect((await factory.start("resume")).text).toContain("Starting runner");
+    });
+  }, 20_000);
 
   it("a changed program starts a new round of its ticket instead of the program", async () =>
     withStartLock(async () => {

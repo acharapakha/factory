@@ -33,7 +33,7 @@ import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { DamagedPacks, loadPacks } from "@acharapakha/factory-platform/packs";
 import { listSkills } from "@acharapakha/factory-platform/skills";
 import { ensureProjectNamespace } from "@acharapakha/factory-platform/temporal";
-import { ProvisionError } from "@acharapakha/factory-platform-db";
+import { ProvisionError, readAdmission, readItemIntake } from "@acharapakha/factory-platform-db";
 import { openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import { Connection } from "@temporalio/client";
 import {
@@ -182,8 +182,8 @@ function programReader(
 }
 
 function imageDigest(image: string): Digest {
-  const digest = image.slice(image.lastIndexOf("@") + 1);
-  if (!image.includes("@") || !validateDigest(digest))
+  const digest = image.slice(image.indexOf("@") + 1);
+  if (!/^[\w][\w./:-]*@/.test(image) || !validateDigest(digest))
     throw new SetupProblem("FACTORY_SANDBOX_IMAGE must name the image by digest: <name>@sha256:<digest>.");
   return digest;
 }
@@ -294,7 +294,10 @@ function readProject(
     }
     const { variable: name, runtime } = known;
     const program = env ? env[name]?.trim() : "/nonexistent";
-    if (!program) throw new SetupProblem(`Set ${name} for profile ${id}, or remove the profile if unused.`);
+    if (!program) {
+      if (env?.FACTORY_CHECK_PINNED_PROGRAMS === "true") return { id, read: async () => null };
+      throw new SetupProblem(`Set ${name} for profile ${id}, or remove the profile if unused.`);
+    }
     if (profile.provider !== "claude" && !isAbsolute(program))
       throw new SetupProblem(`${name} must be an absolute path`);
     const read = programReader(program, runtime, profile, helpers, project.profileLines[id]);
@@ -425,14 +428,32 @@ async function setUp(
       automatic,
       ...(places && { places: Number(places) }),
     };
-    const kept = await setUpProject(input, host);
+    const changes = await setUpProject(input, host);
+    const kept: readonly ReleaseChange[] | undefined =
+      env.FACTORY_SANDBOX_IMAGE_MISSING === "true" && !changes?.some(({ part }) => part === "sandbox_image")
+        ? [
+            ...(changes ?? []),
+            { part: "sandbox_image", needed: sandboxImageDigest, installed: null, affectsTurn: true },
+          ]
+        : changes;
     const lacking = await Promise.all(
       project.configuration.repos.map((repo) =>
         mergeRule(chooseCodeHost(project.configuration, repo, hosts), repo.baseRef).catch(() => mergeRules.unreadable),
       ),
     );
     notes.push(...[...new Set(lacking)].flatMap(listed));
-    return { projectId: project.projectId, kept, image, notes };
+    const awaiting = [];
+    if (kept?.some(({ affectsTurn }) => affectsTurn)) {
+      const scope = await repositories.resolveScope(owner, project.projectId);
+      if (!scope.ok) throw new SetupProblem("Could not read the open work that needs the earlier dependencies.");
+      const { activeItemIds } = await readAdmission(scope.value);
+      for (const itemId of activeItemIds) {
+        const intake = await readItemIntake(scope.value, itemId);
+        const identifier = intake?.ticket.identifier;
+        awaiting.push(identifier && validateId(identifier) ? `${identifier} (${itemId})` : itemId);
+      }
+    }
+    return { projectId: project.projectId, kept, image, notes, awaiting };
   } finally {
     await repositories.close().catch(() => {});
   }
@@ -533,9 +554,11 @@ const goBack: Record<ReleaseChange["part"], (change: ReleaseChange, image: strin
         `Run ${provider} --version to see why, and check the model and effort.`
       : `${titleOf(provider)} is version ${installed}, and they started with ${needed}.`) +
     " To let their agents go on, install that version.",
-  sandbox_image: ({ needed }, image) =>
-    "The sandbox image is another one. To let their agents go on, set " +
-    `FACTORY_SANDBOX_IMAGE=${image.slice(0, image.indexOf("@"))}@${needed}, if Docker still has it.`,
+  sandbox_image: ({ needed, installed }, image) =>
+    installed === null
+      ? `Docker could not open the required sandbox image ${image}. Restore it in Docker, for example with docker pull ${image}.`
+      : "The sandbox image is another one. To let their agents go on, set " +
+        `FACTORY_SANDBOX_IMAGE=${image.slice(0, image.indexOf("@"))}@${needed}, if Docker still has it.`,
   session: ({ installed }) =>
     installed === null
       ? "A required session configuration is missing. Restore the earlier profiles."
@@ -543,13 +566,9 @@ const goBack: Record<ReleaseChange["part"], (change: ReleaseChange, image: strin
 };
 /** Nothing is changed under an open ticket, so this says what works, what doesn't, and how to go on. */
 function keptMessage(kept: readonly ReleaseChange[], image: string): string {
-  const warning = kept.some(({ affectsTurn }) => affectsTurn)
-    ? "Until then status, approve, reject and cancel work, but an agent's next turn is refused and ends its ticket."
-    : undefined;
   return [
     "Open tickets keep what they started with, and this machine has changed since:",
     ...new Set(kept.map((change) => `- ${goBack[change.part](change, image)}`)),
-    ...listed(warning),
     "Once no ticket is open, stop the factory and start it again: it then takes what is installed.",
   ].join("\n");
 }
@@ -636,7 +655,7 @@ export async function projectCommand(
     checkWorkType(project.workType, workTypes);
     return "The project file is well formed.";
   }
-  const { projectId, kept, image, notes } = await setUp(
+  const { projectId, kept, image, notes, awaiting } = await setUp(
     file,
     env,
     {
@@ -653,5 +672,13 @@ export async function projectCommand(
   const state = kept?.length
     ? keptMessage(kept, image)
     : "A worker and a runner that already run must be started again: they read it only at their start.";
-  return [`Project ${projectId} is active. ${state}`, ...notes].join("\n");
+  const blocked = kept?.some(({ affectsTurn }) => affectsTurn);
+  const hold = blocked
+    ? [
+        `Project ${projectId} is waiting for pinned dependencies.`,
+        ...awaiting.map((ticket) => `Open work: ${ticket}`),
+        "Restore the required dependencies, then stop the factory and run factory up again.",
+      ]
+    : [];
+  return [...hold, `Project ${projectId} is active. ${state}`, ...notes].join("\n");
 }

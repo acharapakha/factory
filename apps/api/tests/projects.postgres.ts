@@ -62,6 +62,7 @@ import {
   fenceAttempt,
   openRepositories,
   readActiveRelease,
+  readAdmission,
   readCapacityPools,
   readItem,
   readMailbox,
@@ -704,6 +705,14 @@ async function runnable(testCleanups: Cleanup[], type: "ticket_with_review" | "t
 
   if (type === "ticket_with_review") return;
   // Claude updates itself. The owner must still see and cancel the open ticket, so setup says what changed and goes on.
+  await within(
+    projectId,
+    `insert into public.admission_policy (project_id, mode, max_open, revision, draining)
+    values ('${projectId}', 'auto', 3, 2, false)
+    on conflict (project_id) do update set mode='auto', max_open=3, revision=2, draining=false`,
+  );
+  const admission = await readAdmission(context);
+  expect(admission).toMatchObject({ mode: "auto", maxOpen: 3, draining: false });
   const kept = await rows(projectId);
   const newer = join(root, "newer-claude");
   writeFileSync(newer, "#!/bin/sh\necho '2.1.0 (Claude Code)'\n", { mode: 0o755 });
@@ -714,12 +723,13 @@ async function runnable(testCleanups: Cleanup[], type: "ticket_with_review" | "t
   const said = await run({ env });
   expect(said).toMatch(/Claude is version 2\.1\.0, and they started with 2\.0\.0/);
   expect(said).toMatch(new RegExp(`FACTORY_SANDBOX_IMAGE=example/sandbox@sha256:${"b".repeat(64)}`));
-  expect(said).toMatch(/status, approve, reject and cancel work/);
+  expect(said).toMatch(/waiting for pinned dependencies/);
   const newBuild = await run({ env: { FACTORY_WORKFLOW_BUILD: "build-2" } });
   expect(newBuild).toMatch(/is active/);
   expect(newBuild).not.toMatch(/Open tickets keep|git checkout/);
+  expect(await readAdmission(context)).toEqual(admission);
   write(undefined, undefined, "claude-test-3");
-  expect(await run()).toMatch(/The model, its effort or the tools are different[\s\S]*next turn is refused/);
+  expect(await run()).toMatch(/waiting for pinned dependencies[\s\S]*The model, its effort or the tools are different/);
   // A program that doesn't answer is no reason to hide the ticket either. What else changed is still told.
   const silent = await run({ env: { ...env, FACTORY_CLAUDE_PROGRAM: join(root, "missing") } });
   expect(silent).toMatch(/Claude could not confirm its version and settings, and they started with 2\.0\.0/);
@@ -2460,8 +2470,12 @@ exit 1
       projectId,
       `insert into public.items_projection values ('${projectId}','item','ticket_with_review','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
     );
-    expect(await run({ env: installCodex("1.1.0", ["test"]) })).toMatch(/next turn is refused/);
-    expect(await run({ env: installCodex("1.0.0", ["test"], "changed") })).toMatch(/next turn is refused/);
+    expect(await run({ env: installCodex("1.1.0", ["test"]) })).toContain(
+      `Project ${projectId} is waiting for pinned dependencies.`,
+    );
+    expect(await run({ env: installCodex("1.0.0", ["test"], "changed") })).toContain(
+      `Project ${projectId} is waiting for pinned dependencies.`,
+    );
   });
 
   // Without Claude, setup, the reader of the settings and research must all find the project's own provider switched on.
@@ -2591,7 +2605,7 @@ exit 1
     );
     const changed = await run({ env: installAgy("1.7.0") });
     expect(changed).toMatch(/Antigravity is version 1\.7\.0.*1\.6\.1/);
-    expect(changed).toMatch(/next turn is refused/);
+    expect(changed).toContain(`Project ${projectId} is waiting for pinned dependencies.`);
     expect(await run({ env: { FACTORY_AGY_PROGRAM: join(root, "missing") } })).toMatch(
       /Antigravity could not.*1\.6\.1/,
     );
@@ -2616,13 +2630,13 @@ exit 1
     const beforeAll = await rows(projectId);
     const missing = await run({ env: installCodex("1.1.0", ["first"]) });
     expect(missing).toMatch(/Codex could not confirm.*1\.0\.0/);
-    expect(missing).not.toMatch(/next turn is refused/);
+    expect(missing).not.toContain(`Project ${projectId} is waiting for pinned dependencies.`);
     const updated = await run({ env: installCodex("1.1.0", models) });
     expect(updated).toMatch(/Codex is version 1\.1\.0.*1\.0\.0/);
-    expect(updated).not.toMatch(/earlier model|next turn is refused/);
+    expect(updated).not.toMatch(/earlier model|waiting for pinned dependencies/);
     const catalogue = await run({ env: installCodex("1.0.0", models, "changed") });
     if (catalogue.match(/earlier model/g)?.length !== 1) expect.unreachable();
-    expect(catalogue).not.toMatch(/next turn is refused/);
+    expect(catalogue).not.toContain(`Project ${projectId} is waiting for pinned dependencies.`);
     expect(await rows(projectId)).toStrictEqual(beforeAll);
   });
 

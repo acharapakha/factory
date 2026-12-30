@@ -241,6 +241,7 @@ export function recoveryHome(
     if (dockerUnavailable) throw new Error("Could not verify or change the maintenance stack.");
     if (command === "info") return "test 15032385536 16";
     if (command === "context") return "unix:///socket";
+    if (command === "image" && sub === "inspect" && has("missing-image")) throw new Error("Image missing.");
     if (command === "volume")
       return JSON.stringify((read("volumes") as typeof volumes).filter(({ Name }) => args.slice(2).includes(Name)));
     if (command === "inspect")
