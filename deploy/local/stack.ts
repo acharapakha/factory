@@ -2,7 +2,6 @@ import { spawn } from "node:child_process";
 import { accessSync, constants, existsSync, lstatSync, rmSync, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { Drift as ComposeDrift, checkCompose, type RenderedCompose } from "./check-compose.ts";
-import { forStack } from "./command.ts";
 
 interface Result {
   status: number;
@@ -269,7 +268,7 @@ if (import.meta.main) {
   const terminate = () => stop.abort("SIGTERM");
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", terminate);
-  void runStack(process.argv.slice(2), host(process.cwd(), forStack(process.env)), stop.signal).then((status) => {
+  void runStack(process.argv.slice(2), host(process.cwd(), process.env), stop.signal).then((status) => {
     process.off("SIGINT", interrupt);
     process.off("SIGTERM", terminate);
     process.exitCode = status;

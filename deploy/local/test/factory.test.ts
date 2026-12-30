@@ -1245,12 +1245,24 @@ describe("factory", () => {
     expect(pids.filter(alive)).toStrictEqual([]);
   });
 
-  it("only a lasting launcher replaces its environment, once, without losing stack overrides", () => {
+  const download = {
+    HTTP_PROXY: "canary",
+    HTTPS_PROXY: "canary",
+    NO_PROXY: "canary",
+    http_proxy: "canary",
+    https_proxy: "canary",
+    no_proxy: "canary",
+    NODE_USE_ENV_PROXY: "1",
+    NODE_EXTRA_CA_CERTS: "canary",
+  };
+
+  it("only a lasting launcher replaces its environment, once, keeping stack and download settings", async () => {
     const example = readFileSync(new URL("../.env.example", import.meta.url), "utf8");
     const stack: NodeJS.ProcessEnv = {};
     for (const [, name, value] of example.matchAll(/^(?:# )?([A-Z_]+)=(.*)$/gm)) if (name) stack[name] = value;
     const settings = {
       ...stack,
+      ...download,
       FACTORY_HOME: "/factory",
       FACTORY_PORT: "18090",
       FACTORY_ALLOWED_HOSTS: "example.org",
@@ -1264,12 +1276,25 @@ describe("factory", () => {
       LC_ALL: "C",
     };
     const caller = { ...settings, FACTORY_TOKEN: "private", NODE_OPTIONS: "private", OTHER: "private" };
+    const unused = async () => expect.unreachable();
     for (const command of ["up", "resume"]) {
-      expect(restartEnvironment(command, caller)).toStrictEqual(settings);
-      expect(restartEnvironment(command, settings)).toBeUndefined();
+      expect(await restartEnvironment(command, caller, unused)).toStrictEqual(settings);
+      expect(await restartEnvironment(command, settings, unused)).toBeUndefined();
     }
-    expect(restartEnvironment("project", caller)).toBeUndefined();
-    expect(restartEnvironment("up", { FACTORY_TEST_STAND_INS: "private" })).toEqual({ FACTORY_TEST_STAND_INS: "" });
+    expect(await restartEnvironment("project", caller, unused)).toBeUndefined();
+  });
+
+  it("pins the project that Compose resolves from exported variables before filtering them", async () => {
+    const caller = { BRANCH: "blue", FACTORY_TEST_STAND_INS: "private" };
+    for (const command of ["up", "resume"]) {
+      const clean = await restartEnvironment(command, caller, async (file, args, env) => {
+        expect([file, ...args]).toEqual(["docker", "compose", "config", "--format", "json"]);
+        expect(env).toEqual(caller);
+        return JSON.stringify({ name: env.BRANCH ?? "default" });
+      });
+      expect(clean).toEqual({ COMPOSE_PROJECT_NAME: "blue", FACTORY_TEST_STAND_INS: "" });
+      await expect(restartEnvironment(command, caller, async () => undefined)).rejects.toThrow("Compose project");
+    }
   });
 
   // Why: a password that reaches the runner reaches a program that a model steers, and an address other than loopback
@@ -1281,9 +1306,10 @@ describe("factory", () => {
       GITHUB_TOKEN: "canary",
       DOCKER_HOST: "unix:///d",
       LC_TIME: "C",
+      COMPOSE_PROJECT_NAME: "blue",
       COMPOSE_FILE: "compose.yaml:overlay.yaml",
       POSTGRES_PASSWORD: "stack-only",
-      HTTPS_PROXY: "canary",
+      ...download,
       FACTORY_TOKEN: "canary",
       FACTORY_UNRELATED: "canary",
       COMPOSE_UNRELATED: "canary",
@@ -1329,8 +1355,10 @@ describe("factory", () => {
       const local = name === "local stack";
       expect(env.LC_TIME).toBe("C");
       expect(env.DOCKER_HOST).toBe(local || name === "proxy" ? caller.DOCKER_HOST : undefined);
+      expect(env.COMPOSE_PROJECT_NAME).toBe(local ? caller.COMPOSE_PROJECT_NAME : undefined);
       expect(env.COMPOSE_FILE).toBe(local ? caller.COMPOSE_FILE : undefined);
       expect(env.POSTGRES_PASSWORD).toBe(local ? caller.POSTGRES_PASSWORD : undefined);
+      for (const key of Object.keys(download)) expect(env[key]).toBeUndefined();
       const values = JSON.stringify([env, command]);
       if (values.includes("canary")) expect.unreachable(name);
       for (const password of Object.values(stack.passwords)) if (values.includes(password)) expect.unreachable(name);

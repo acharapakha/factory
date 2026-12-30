@@ -2192,11 +2192,20 @@ export async function factoryCommand(
 }
 
 // Replace the process before taking locks. Deleting variables in place can leave the original environment visible.
-export function restartEnvironment(command: string | undefined, env: NodeJS.ProcessEnv): Env | undefined {
+export async function restartEnvironment(command: string | undefined, env: NodeJS.ProcessEnv, run = ask) {
   if (command !== "up" && command !== "resume") return;
+  const stack = forStack(env);
   const clean: Record<string, string> = {
-    ...forStack(env),
+    ...stack,
     ...pick(env, [
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "NO_PROXY",
+      "http_proxy",
+      "https_proxy",
+      "no_proxy",
+      "NODE_USE_ENV_PROXY",
+      "NODE_EXTRA_CA_CERTS",
       "FACTORY_PORT",
       "FACTORY_ALLOWED_HOSTS",
       "FACTORY_BOARD_APP",
@@ -2209,11 +2218,22 @@ export function restartEnvironment(command: string | undefined, env: NodeJS.Proc
   };
   // Keep the startup refusal for test switches without carrying their values.
   for (const name of TEST_VARIABLES) if (env[name] !== undefined) clean[name] = "";
+  // An .env file can use any exported variable to name the project. Ask Compose with the original environment.
+  if (env.COMPOSE_PROJECT_NAME === undefined && Object.keys(env).some((name) => env[name] !== stack[name])) {
+    const config = await run("docker", ["compose", "config", "--format", "json"], pick(env, Object.keys(env)));
+    const name = config && JSON.parse(config).name;
+    if (typeof name !== "string" || !name) throw new Error("Cannot determine the local Compose project.");
+    clean.COMPOSE_PROJECT_NAME = name;
+    return clean;
+  }
   if (Object.keys(env).some((name) => env[name] !== clean[name])) return clean;
 }
 
 if (import.meta.main) {
-  const clean = restartEnvironment(process.argv[2], process.env);
+  const clean = await restartEnvironment(process.argv[2], process.env).catch(() => {
+    console.error("Cannot determine the local Compose project. Check Docker Compose and the stack settings.");
+    process.exit(1);
+  });
   if (clean) {
     if (!process.execve) throw new Error("Starting the factory needs Node.js with process.execve support.");
     process.execve(process.execPath, process.argv, clean);
