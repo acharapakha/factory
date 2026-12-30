@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { checkoutVersions, isGitObjectId } from "@acharapakha/factory-connectors/github";
 import {
   type ClientPrincipal,
@@ -23,6 +23,8 @@ type State =
 type Event =
   | ({ type: "found" } & Target)
   | { type: "startup"; installed: boolean }
+  | { type: "refused" | "rolled_back"; reason: string }
+  | { type: "included" }
   | { type: "once_idle" | "now" | "idle" | "resumed" | "began" | "cancel" };
 
 const onceIdle = (state: State) => "choice" in state && state.choice === "once-idle";
@@ -33,6 +35,12 @@ export function transition(state: State, event: Event): State {
     return state.state === "waiting" || state.state === "due"
       ? { ...state, available, changes }
       : { state: "available", available, changes };
+  }
+  if (event.type === "rolled_back" && ["updating", "updated", "failed", "available"].includes(state.state))
+    return { state: "failed", reason: event.reason };
+  if (state.state === "updating") {
+    if (event.type === "refused") return { state: "failed", reason: event.reason };
+    if (event.type === "included") return { state: "updated" };
   }
   if ("available" in state) {
     if (event.type === "startup") {
@@ -56,7 +64,7 @@ export function transition(state: State, event: Event): State {
 
 type Tickets = Pick<NewVersion, "waitingFor" | "staysOpen">;
 const cannotSave = " Could not save the version. Check the data folder.";
-function load(file: string): State | undefined {
+export function readVersion(file: string): State | undefined {
   try {
     const stored: unknown = JSON.parse(readFileSync(file, "utf8"));
     if (stored && typeof stored === "object") {
@@ -79,26 +87,45 @@ function load(file: string): State | undefined {
   return { state: "failed", reason: "The stored choice cannot be read. Please choose again." };
 }
 
+// The temporary file is also the writer lock. Compare only after taking it so a
+// cancelled choice cannot be claimed, and a claim cannot be overwritten.
+export function replaceVersion(file: string, before: State, next: State) {
+  const temporary = `${file}.writing`;
+  const fd = openSync(temporary, "wx", 0o600);
+  let replaced = false;
+  try {
+    if (!isDeepStrictEqual(readVersion(file) ?? { state: "current" }, before)) return false;
+    writeFileSync(fd, JSON.stringify(next));
+    renameSync(temporary, file);
+    replaced = true;
+    return true;
+  } finally {
+    closeSync(fd);
+    if (!replaced) unlinkSync(temporary);
+  }
+}
+
 function sentence(state: State, { waitingFor, staysOpen }: Tickets) {
   switch (state.state) {
     case "current":
       return "No newer version.";
     case "available":
       return "A newer version is available.";
-    case "waiting":
-      return `New starts are paused for the update until idle. Tickets still open: ${waitingFor.length}.`;
-    case "due": {
-      const manual = `Update by hand: stop the factory with Ctrl-C, then run git merge --ff-only ${state.available.slice(0, 12)}, pnpm install --frozen-lockfile and pnpm factory:up.`;
-      const recovery =
-        "If the new version does not start, go back to the earlier one and take the choice back with: factory new-version cancel.";
-      if (state.choice === "now") return `Open tickets go on after the restart. ${manual} ${recovery}`;
-      const ended = staysOpen.length
-        ? "The remaining tickets stay open and go on after the restart."
-        : "Every ticket has ended.";
-      return `${ended} ${manual} New starts are paused for the update. Tickets still to finish: 0. ${recovery}`;
+    case "waiting": {
+      const keys = waitingFor.slice(0, 10).map(({ ticket }) => ticket);
+      if (waitingFor.length > 10) keys.push(`${waitingFor.length - 10} more`);
+      const others = staysOpen.length === 1 ? "1 other ticket stays" : `${staysOpen.length} other tickets stay`;
+      return (
+        "New starts are paused for the update." +
+        (keys.length ? ` Waiting for ${keys.join(", ")}. ${others} open without delaying the update.` : "")
+      );
     }
+    case "due":
     case "updating":
-      return "The factory is updating.";
+      return (
+        "The factory is updating now. Open tickets go on after the restart." +
+        (state.choice === "now" ? " Running agents are interrupted twice within a minute or two." : "")
+      );
     case "updated":
       return "The factory has been updated.";
     case "failed":
@@ -115,17 +142,25 @@ export async function openVersions(
   const checkout = env.FACTORY_CHECKOUT && checkoutVersions(env.FACTORY_CHECKOUT, run);
   const running = env.FACTORY_RUNNING_COMMIT ?? "unknown";
   const file = env.FACTORY_DATA_ROOT && join(env.FACTORY_DATA_ROOT, "new-version.json");
-  const stored = file ? load(file) : undefined;
+  const stored = file ? readVersion(file) : undefined;
   let state: State = stored ?? { state: "current" };
   let failure = state.state === "failed" ? state.reason : undefined;
   let warning = "";
-  const paused = () => onceIdle(state);
+  function refresh() {
+    if (!file || !checkout) return state;
+    const latest = readVersion(file) ?? { state: "current" };
+    if (!isDeepStrictEqual(latest, state)) {
+      state = latest;
+      failure = state.state === "failed" ? state.reason : undefined;
+      warning = "";
+    }
+    return state;
+  }
+  const paused = () => onceIdle(refresh());
   function save(next: State) {
     if (!file) throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
     try {
-      const temporary = `${file}.${randomUUID()}`;
-      writeFileSync(temporary, JSON.stringify(next), { mode: 0o600, flag: "wx" });
-      renameSync(temporary, file);
+      if (!replaceVersion(file, state, next)) throw new Error("The version choice changed.");
     } catch {
       throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
     }
@@ -150,12 +185,15 @@ export async function openVersions(
       return false;
     }
   }
-  if (stored) await startup();
+  let retry = stored && !(await startup());
   async function look() {
-    if (("available" in state || warning === cannotSave) && !(await startup())) return;
-    if (!checkout) return;
+    refresh();
+    if (retry && state === stored) retry = !(await startup());
+    if (!checkout || (retry && state === stored) || state.state === "updating") return;
+    const before = state;
     try {
       const target = await checkout.newer(running, "available" in state ? state.available : running);
+      if (refresh() !== before) return;
       if (target) apply({ type: "found", ...target });
       warning = "";
     } catch (error) {
@@ -167,16 +205,16 @@ export async function openVersions(
   }
   const owner = async (caller: ClientPrincipal) => caller.verifiedOwnerChannel && (await owns(caller));
   async function read(): Promise<NewVersion> {
-    const before = state;
+    const before = refresh();
     let open: Tickets = { waitingFor: [], staysOpen: [] };
     let problem: string | undefined;
-    if (paused()) {
+    if (onceIdle(before) && before.state !== "updating") {
       try {
         open = await tickets();
       } catch {
         problem = "New starts are paused for the update. Could not read the open tickets. Try again.";
       }
-      if (before !== state) return read();
+      if (before !== refresh()) return read();
       if (warning !== cannotSave) {
         if (!problem && state.state === "waiting" && !open.waitingFor.length) apply({ type: "idle" });
         if (state.state === "due" && (problem || open.waitingFor.length)) apply({ type: "resumed" });
@@ -204,6 +242,7 @@ export async function openVersions(
         await check?.();
         await login?.();
         try {
+          refresh();
           apply({ type: input.choice === "once-idle" ? "once_idle" : input.choice });
           failure = undefined;
         } catch (error) {

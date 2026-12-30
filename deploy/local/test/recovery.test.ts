@@ -83,8 +83,7 @@ function temporal(open: Readonly<Record<string, OpenStatus>> = {}): Lookup {
     }));
 }
 
-async function managedHome(prepare?: (home: ReturnType<typeof recoveryHome>) => void) {
-  const home = recoveryHome();
+async function managedHome(prepare?: (home: ReturnType<typeof recoveryHome>) => void, home = recoveryHome()) {
   prepare?.(home);
   const { at, start, local, put, putJson, compose, volumes, containers, onProgram } = home;
   await start("up");
@@ -687,6 +686,34 @@ describe("recovery", () => {
     if ((await local("maintenance", "stop")).status !== 0) expect.unreachable();
     if ((await run("resume", "--maintenance")).status !== 0) expect.unreachable();
     if (existsSync(path("resume"))) expect.unreachable();
+  });
+
+  it("watches for a chosen update after either kind of resume", async () => {
+    const calls: string[][] = [];
+    const home = makeRecoveryHome(undefined, standInFor, {
+      startUpdate(args) {
+        calls.push(args);
+        return { ended: Promise.resolve({ code: 1, said: "Checks failed." }), kill() {} };
+      },
+    });
+    const { start, data, requestResume, notify } = await managedHome(undefined, home);
+    await start("up");
+    const file = join(data, "new-version.json");
+    const available = "b".repeat(40);
+    for (const options of [[], ["--maintenance"]]) {
+      if (options.length) requestResume();
+      await start(
+        "resume",
+        async () => {
+          writePrivate(file, JSON.stringify({ state: "due", available, choice: "once-idle", changes: [] }));
+          notify();
+          await nextTurn();
+          expect(calls.pop()).toEqual(["deploy/local/factory.ts", "update", available, "--hand-back"]);
+          expect(JSON.parse(readFileSync(file, "utf8")).state).toBe("failed");
+        },
+        ...options,
+      );
+    }
   });
 
   // A copy failure must still allow recovery. Readiness consumes the request before the next owner stop.
