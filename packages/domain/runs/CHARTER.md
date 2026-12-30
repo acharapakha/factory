@@ -24,7 +24,7 @@ Decides how a run of an assignment proceeds: provisioning, turns, waiting, attac
 Entry `.` only.
 
 - `assembleSession(input)`: resolves common, role, work-type, stage and project skills and tools against effective policy denials, audience, effect and count ceilings, and the released runtime manifest.
-  The caller supplies versioned tool entries.
+  The caller supplies versioned tool entries and can supply the build's shipped skill digests for the names in the release.
   It also supplies the user's own skills as components, because no release has them: each joins unless a deny names it.
   For a resume these are the ones of the first assembly.
   The result pins the component closure.
