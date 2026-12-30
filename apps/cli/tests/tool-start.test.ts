@@ -51,9 +51,11 @@ const WORK = workPage([
 async function chat({
   work = "answers",
   padding = "",
+  recovery = false,
 }: {
   work?: "answers" | "fails" | "reviewing";
   padding?: string;
+  recovery?: boolean;
 } = {}) {
   const baseUrl = fakeApi((request, response) => {
     const { pathname } = new URL(request.url ?? "", "http://localhost");
@@ -96,7 +98,13 @@ async function chat({
       return send(pathname === `${PROJECT}/work` ? page : row.status, 200, {
         "Factory-Agent-Reports": JSON.stringify([
           { runId: "first", at, line: "Progress: checking tests | 60% | 15 min" },
-          { runId: "second", at, line: "Progress: reading code | 30% | 8 min" },
+          {
+            runId: "second",
+            at,
+            line: recovery
+              ? "A new agent took over because the program refused the previous conversation"
+              : "Progress: reading code | 30% | 8 min",
+          },
         ]),
       });
     }
@@ -176,5 +184,12 @@ describe("tool start", () => {
     expect(one.isError, JSON.stringify(one)).toBe(false);
     expect(list.json.items[0].now).toBe(one.json.now);
     expect(one.json.now).toMatch(/checking tests, 60 % done.*said 2 min ago.*reading code, 30 % done.*said 2 min ago/);
+  });
+
+  it("shows why an agent was replaced in status", async () => {
+    const { call } = await chat({ work: "reviewing", recovery: true });
+    const { isError, json } = await call("status", { item: "item-1" });
+    expect(isError, JSON.stringify(json)).toBe(false);
+    expect(json.now).toContain("A new agent took over because the program refused the previous conversation");
   });
 });

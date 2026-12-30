@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { mkdirSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 import { workspaceEditor } from "@acharapakha/factory-connectors/workspace-clone";
-import { validateFence, validateOpenRunFolderInput } from "@acharapakha/factory-contracts";
+import { validateFence, validateLogicalTurn, validateOpenRunFolderInput } from "@acharapakha/factory-contracts";
 import { createClient } from "@acharapakha/factory-contracts/sdk";
 import { memoryRepositories, openMemoryProject } from "@acharapakha/factory-platform-db/started-service-store";
 import { runActionBindings } from "../src/bindings/run-actions.ts";
@@ -38,10 +38,18 @@ function factory() {
     runActionBindings(database, async (who) => who.accountId === "owner", folders, true),
   );
   const workspace = (id: string) => join(root, "projects", projectId, "runs", id, "workspace");
-  function add(runId: string, state: "idle" | "completed" | "provisioning" | "awaiting_input", part = "wrote") {
+  function add(
+    runId: string,
+    state: "idle" | "completed" | "provisioning" | "recovering" | "awaiting_input",
+    part = "wrote",
+  ) {
     const fence = { runId, generation: 1, attemptId: "attempt" };
-    if (!validateFence(fence)) throw new Error();
-    project.runs.set(runId, { fence, state: { runId: fence.runId, tag: state } });
+    const turn = { projectId, assignmentId: runId, logicalTurnSeq: 1 };
+    if (!validateFence(fence) || !validateLogicalTurn(turn)) throw new Error();
+    project.runs.set(runId, {
+      fence,
+      state: { runId: fence.runId, tag: state, ...(state === "recovering" && { turn, attachActive: false }) },
+    });
     project.spendRuns.push({
       item_id: "item",
       run_id: runId,
@@ -109,12 +117,14 @@ describe("local run actions", () => {
     expect(await owner.open()).toMatchObject({ variant: "opened", runId: "newer", editor: "Finder" });
     rmdirSync(workspace("newer"));
     expect(await owner.open()).toEqual({ variant: "refused", reason: "This item has no remaining workspace folder." });
-    add("starting", "provisioning");
-    expect((await owner.actions("starting")).canOpen).toBe(false);
-    expect(await owner.open("starting")).toEqual({
-      variant: "refused",
-      reason: "This agent's folder is still being prepared.",
-    });
+    for (const state of ["provisioning", "recovering"] as const) {
+      add(state, state);
+      expect((await owner.actions(state)).canOpen).toBe(false);
+      expect(await owner.open(state)).toEqual({
+        variant: "refused",
+        reason: "This agent's folder is still being prepared.",
+      });
+    }
     expect(launches).toEqual([["/usr/bin/open", "-a", "Finder", workspace("newer")]]);
   });
 

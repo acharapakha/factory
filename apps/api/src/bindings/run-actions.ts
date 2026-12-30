@@ -21,7 +21,7 @@ const roles = { wrote: "writer", reviewed: "reviewer", planned: "researcher", he
 
 function folderRefusal(state: string) {
   if (terminal.includes(state)) return "This run has already ended.";
-  if (state === "provisioning") return "This agent's folder is still being prepared.";
+  if (state === "provisioning" || state === "recovering") return "This agent's folder is still being prepared.";
 }
 
 export function runActionBindings(

@@ -369,7 +369,16 @@ class Output {
     const result = this.#result;
     if (result?.kind !== "completed") {
       if (result?.cause === "quota") return failed(result);
-      const reason = readComplaint(await this.#reading.running.complaint()) ?? result;
+      const complaint = await this.#reading.running.complaint();
+      if (
+        !this.opened &&
+        this.#plan.conversation &&
+        /(?:conversation|session)(?: [0-9a-f-]{36})? (?:not found|does not exist)|no (?:conversation|session) found/i.test(
+          complaint,
+        )
+      )
+        return failure("transient", "session_unknown");
+      const reason = readComplaint(complaint) ?? result;
       return reason === undefined ? failure("transient", "output_ended_early") : failed(reason);
     }
     // Nobody knows what such a call did.

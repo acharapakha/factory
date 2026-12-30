@@ -44,7 +44,7 @@ import { codexPriceList } from "./prices.ts";
 import { confirmProgram, type Program, programReader, quotaHome, reviewerProgram } from "./program.ts";
 import { askCodex } from "./question.ts";
 import { readQuota } from "./quota.ts";
-import { openSession, type Thread } from "./session.ts";
+import { isThreadId, openSession, type Thread } from "./session.ts";
 import { ADAPTER_VERSION, EFFORTS } from "./settings.ts";
 import { readCodexUsage } from "./usage.ts";
 
@@ -176,7 +176,11 @@ export function codexRuntime(options: CodexRuntimeOptions, host: CodexHost = {})
     quietMs: QUIET_MS,
     capabilities: () => ({ runsOn: "host", resume: true }),
     pins: (signal) => faults.outward(async () => pinsOf(await readProgram(signal))),
-    sessionRef: (id) => faults.outward(() => ({ ...knownThread(id).ref })),
+    sessionRef: (id) =>
+      faults.outward(() => {
+        const { ref, thread } = knownThread(id);
+        return { ...ref, usage: { ...thread.used } };
+      }),
     health: async () => {
       try {
         await readProgram();
@@ -191,9 +195,22 @@ export function codexRuntime(options: CodexRuntimeOptions, host: CodexHost = {})
       faults.outward(async () => {
         const { ref: known, thread } = knownThread(ref.nativeSessionId);
         const program = await readProgram();
-        if (!isDeepStrictEqual(ref, known) || !isDeepStrictEqual(refOf(known.nativeSessionId, spec, program), known))
+        const { usage: _, ...binding } = ref;
+        if (
+          !isDeepStrictEqual(binding, known) ||
+          !isDeepStrictEqual(refOf(known.nativeSessionId, spec, program), known)
+        )
           throw new HostProblem("fatal", "session_changed");
         return prepare(thread, spec, program);
+      }),
+    restore: (ref, spec) =>
+      faults.outward(async () => {
+        const { nativeSessionId, usage, ...binding } = ref;
+        if (!isThreadId(nativeSessionId)) throw new HostProblem("fatal", "session_id_invalid");
+        const program = await readProgram();
+        const { nativeSessionId: _, ...current } = refOf(nativeSessionId, spec, program);
+        if (!isDeepStrictEqual(binding, current)) throw new HostProblem("fatal", "session_changed");
+        return prepare({ id: nativeSessionId, used: { ...usage } }, spec, program);
       }),
     pollQuota: (account) =>
       faults.outward(() =>

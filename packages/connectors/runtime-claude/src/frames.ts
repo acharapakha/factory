@@ -17,7 +17,10 @@ import {
 export type RateLimitStatus = "allowed" | "allowed_warning" | "rejected";
 export type FieldReading<T> = { readonly kind: "present"; readonly value: T } | { readonly kind: "absent" | "invalid" };
 
+export const missingConversation = /No conversation found with session ID|Session not found/i;
+
 export type Frame =
+  | { readonly kind: "session_unknown" }
   | {
       readonly kind: "init";
       readonly sessionId: string;
@@ -324,8 +327,17 @@ function rateLimit(fields: Fields): Frame {
 const ownLine = (fields: Fields): boolean => typeof fields.session_id === "string";
 
 /** What one line of session `sessionId` says. */
-export function readFrames(line: string, sessionId: string): readonly Frame[] {
+export function readFrames(line: string, sessionId: string, openingResume = false): readonly Frame[] {
   const fields = parseLine(line);
+  if (
+    openingResume &&
+    fields.type === "result" &&
+    fields.subtype === "error_during_execution" &&
+    fields.is_error === true &&
+    Array.isArray(fields.errors) &&
+    fields.errors.some((error) => typeof error === "string" && missingConversation.test(error))
+  )
+    return [{ kind: "session_unknown" }];
   if (fields.type === "rate_limit_event")
     return [fields.session_id === sessionId ? rateLimit(fields) : { kind: "quota_ignored" }];
   const own = fields.session_id ?? (fields.type === "assistant" || fields.type === "user" ? null : sessionId);

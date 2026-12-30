@@ -23,6 +23,7 @@ Runs the Claude program that is installed and logged in on this machine, one pro
 - `claudeRuntime(options)` implements `WorkerRuntime` for one model, one effort and one list of tools. The host gives the program's path and `runToken(fence)`, which is asked for the run's token when a turn starts. It may also give `providerAccountRef` (default `host-login`), which names the account on quota observations folded from the stream. A session can name fewer `tools` than were configured. The program must then report exactly those.
 - `pins()` reads the installed program and returns the versions, program digest, start settings digest and configured tools. `health()` is ready when that reading succeeds.
 - `start(spec)` and `resume(ref, spec)` give a handle for one turn. `sessionRef(nativeSessionId)` gives the reference for a resume. Resume refuses a session that this runtime didn't see start, and another project, assignment, prompt, program file or settings.
+  `restore(ref, spec)` checks the same binding against the current spec and program when the runner supplies a checkpoint from before a restart.
 - `spec.runDir` must not exist yet, in a folder of this user that others can't write to. It is removed when the turn ends. The token file goes first, by itself.
 - The tool servers are `factory` (`spec.gatewayUrl`) and `sandbox` (`spec.workspaceToolsUrl`). Both addresses must be `127.0.0.1` or `[::1]`, because they get the run token. The program skips a server named `workspace` without an error, as it keeps that name for itself.
 - `readClaudeAccount(path)` asks the program at `path` once whether it is signed in: `signed_in` with the kinds of login and subscription if the program names them, `signed_out`, or `unreadable` with a fixed code. The address of the account is in no answer and no error. It throws only when a process of the program stays behind.
@@ -82,7 +83,6 @@ The time before a start, with the wait for the token, is one minute. A turn may 
 ## Left out
 
 - A swap of the program file by another process of the same user, in the moment between the last comparison of its digest and the start. Such a process could do anything the program can. An update by the program itself is noticed: it is compared before each start.
-- A resume after this process was restarted: `session_unknown`. The sessions that started here are kept in memory.
 - Another account kind, such as an API key: `account_kind_unsupported`.
 - A fixed answer shape: `output_schema_unsupported`.
 - A stop reason other than a finished answer: `stop_reason_unsupported`.
