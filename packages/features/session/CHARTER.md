@@ -168,6 +168,15 @@ dispatches through the `timing.run` sink.
 
 `./workflows` exports `RunWorkflow` under the child contract name `session.RunWorkflow.v1`. It takes a `RunStart` and returns a final `RunOutcome`. The factory is updated only while no ticket is open, so a workflow never continues on another build. The `runState` query reports the current run state tag. The `slotHeldBy` query names the runs that hold the slot this one waits for.
 
+An agent turn interrupted by worker shutdown follows the same journal and fence recovery as a timed-out turn.
+Other run activities that exhaust their retries with `WorkerShutdown` are scheduled again with the same input.
+A new turn that meets a stranded reservation waits for storage to give it back.
+Patch markers preserve the previous behaviour when replaying earlier history.
+
+`compareAgents` compares the latest inventory with run records and the preceding look.
+The host applies orders only to its own child handles or managed sandboxes.
+The existing progress watch still decides when a working agent is silent.
+
 An unavailable host during the initial worker check or provisioning ends the run with `provision_failed` once the fence is proved. A permanent profile refusal ends the run with `provision_failed`. Before provisioning, an exhausted binding waits without a slot and tries selection again when the timer expires. The owner can stop or cancel it. A new history carries the fence, pending commands, retry time and original eight-day limit. Each suspension counts against `run.turns_per_history` while the run has no session. A busy slot queues for at most eight days. If admission finds a provisioned account exhausted, the run gives up the request and ends with `failover_decided`. Every run that asked for a session requires the host to confirm its removal or absence before returning an outcome or opening a replacement. A turn slot alone proves nothing about the previous session. The workflow retries `cleanup_failed` after five and ten seconds within a single two-minute limit. If the host still cannot confirm cleanup, the run fails with `run_end_unproven` and carries its outcome in the details, even for completed work. A stop or replacement that cannot finish cleanup fails with `cleanup_failed`. An earlier error keeps its reason and cannot claim a safe end without that proof.
 
 The workflow records a confirmed plan limit, a provider outage or a committed success once for the attempt that ran the turn. It also stores stream readings from a live result or its journal. An old or missing reading alone leaves admission open.

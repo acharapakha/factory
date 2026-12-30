@@ -25,6 +25,7 @@ What every connector needs that starts an installed agent program on this machin
 - `openTurn(plan)`: a handle for one turn.
   The plan gives `prepare(signal, keep)`, the form of the task and `read(reading, program)`.
   In `prepare`, work that starts a process goes through `stoppable`, which waits for its end, and a wait for somebody else through `within`, which doesn't.
+  The handle reports the child ID, its launch time and whether that child has exited.
   The handle's `unsent()` is true only while no start of the program was tried.
   A plan can supply the function that launches the command, which defaults to `launch`.
 - `readLines`, `parseLine`, `readNamed`, `OutputProblem`: whole UTF-8 lines within fixed sizes. A reason is a fixed code or the names of a line's types, never output.

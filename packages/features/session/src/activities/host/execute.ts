@@ -129,6 +129,7 @@ export async function execute(
       }
       throw new Refusal("start_failed");
     });
+  if (handle.processInfo) resources.program = () => handle.processInfo?.();
   const input: TurnInput<Values> = {
     sequence: request.logicalTurn.logicalTurnSeq,
     batch: request.batchId,
@@ -163,6 +164,7 @@ export async function execute(
   } = {};
   async function* events() {
     for await (const event of handle.turn(input)) {
+      resources.activityAt = Date.now();
       if (event.type === "working") {
         progress.observe(event);
         continue;
@@ -229,6 +231,8 @@ export async function execute(
     if (!stalled && handle.unsent?.()) unsent();
     resources.local.closeProgram = () => handle.close();
     await resources.closeProgram();
+    delete resources.program;
+    delete resources.activityAt;
     await resources.step("run_folder_failed", () => rm(runDir, { force: true, recursive: true }));
   }
 }

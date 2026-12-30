@@ -5,8 +5,8 @@ import {
   type TurnExecutionState,
   turnExecutionTransition,
 } from "@acharapakha/factory-domain/runs";
-import { ApplicationFailure, TimeoutFailure } from "@temporalio/workflow";
-import { type declaredCalls, failure, requireValid } from "./io.ts";
+import { ApplicationFailure, patched, TimeoutFailure } from "@temporalio/workflow";
+import { type declaredCalls, failure, requireValid, workerShutdown } from "./io.ts";
 
 function validateTurnLoss(value: unknown): value is TurnLoss {
   if (!value || typeof value !== "object") return false;
@@ -45,12 +45,16 @@ export class Turn {
   lose(error: unknown) {
     const cause = failure(error);
     const detail = cause instanceof ApplicationFailure && cause.type === "turn_lost" ? cause.details?.[0] : undefined;
-    const report = cause instanceof TimeoutFailure ? ({ kind: "timeout" } as const) : detail;
-    if (!validateTurnLoss(report) && !(cause instanceof TimeoutFailure)) throw error;
-    const loss = classifyRuntimeError(validateTurnLoss(report) ? report : { kind: "timeout" });
+    const report = validateTurnLoss(detail) ? detail : undefined;
+    if (
+      !report &&
+      !(cause instanceof TimeoutFailure || (workerShutdown(error) && patched("recover-turn-on-worker-shutdown")))
+    )
+      throw error;
+    const loss = classifyRuntimeError(report ?? { kind: "timeout" });
     this.notLaunched = !loss.inputPossiblySent;
     for (const type of loss.turnEvents) this.step({ type });
-    return { ...loss, reason: validateTurnLoss(report) ? report.reason : undefined };
+    return { ...loss, reason: report?.reason };
   }
 
   async present(

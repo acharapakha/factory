@@ -441,6 +441,19 @@ export async function openSessionHost(
     void tidyWork();
     void host.retryUsage();
   }, 3_600_000).unref();
+  if (lifetime) {
+    const stop = new AbortController();
+    const inventory = (async () => {
+      while (!stop.signal.aborted) {
+        await host.observeAgents(report).catch(() => {});
+        await pause(5_000, undefined, { signal: stop.signal }).catch(() => {});
+      }
+    })();
+    lifetime.defer(async () => {
+      stop.abort();
+      await inventory;
+    });
+  }
   const observer = opening.move();
   lifetime?.use(observer);
   lifetime?.defer(() => clearInterval(timer));

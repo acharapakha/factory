@@ -16,6 +16,7 @@ const COMPLAINT_CHARACTERS = 64 * 1024;
 const BRIEF_BYTES = 16 * 1024 * 1024;
 
 export interface Running {
+  processInfo?(): { pid: number; startedAt: number; alive: boolean };
   readonly output: AsyncIterable<Uint8Array>;
   /** For a start with input left open. Null closes the pipe. */
   send(input: string | null): void;
@@ -119,7 +120,7 @@ export async function settles(work: Promise<unknown>, ms: number): Promise<boole
 }
 
 export async function launch(command: Omit<Command, "input"> & { readonly input: string | null }): Promise<Running> {
-  const { child, pid: id, stdin, stdout, stderr, lost, finish } = await watched(command);
+  const { child, pid: id, startedAt, stdin, stdout, stderr, lost, finish } = await watched(command);
   let complaint = "";
   const complained = stderr === null ? Promise.resolve() : once(stderr, "close").catch(() => {});
   stderr?.setEncoding("utf8");
@@ -210,6 +211,7 @@ export async function launch(command: Omit<Command, "input"> & { readonly input:
     }
   }
   return {
+    processInfo: () => ({ pid: id, startedAt, alive: child.exitCode === null && child.signalCode === null }),
     output: output(),
     send: (input) => {
       if (input === null) stdin.end();

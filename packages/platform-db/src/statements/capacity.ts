@@ -340,3 +340,10 @@ export const release = declare<[string, string, string | null], void>(
   "update public.capacity_reservations set released_at=$2, release_reason=$3 where request_id=$1",
   () => {},
 );
+
+export const releaseLostRun = declare<[string], void>(
+  "callback",
+  `update public.capacity_reservations set released_at=clock_timestamp(),release_reason='run_ended'
+   where run_id=$1 and released_at is null`,
+  () => {},
+);

@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { type Fence, type ReviewAnswer, type TurnCommit, validateRunId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { AllActivities } from "@acharapakha/factory-contracts/temporal";
+import { compareAgents } from "@acharapakha/factory-features/session/activities/host";
 import * as db from "@acharapakha/factory-platform-db";
 import { resolveTestSettings } from "@acharapakha/factory-testkit";
 import { ApplicationFailure } from "@temporalio/activity";
@@ -178,6 +179,39 @@ describe("control", () => {
       "attempt_started",
       "turn_committed",
     ]);
+  });
+
+  it("runner shutdown during a turn recovers under a new fence and the next run gets a turn", async () => {
+    const p = await project();
+    const { f, context } = p;
+    const run = f.fakes["session.runTurn.v1"];
+    const journal = f.fakes["session.readJournal.v1"];
+    if (!(run && journal)) expect.unreachable();
+    const shutdown = () =>
+      ApplicationFailure.retryable(
+        "Worker is shutting down and this activity did not complete in time",
+        "WorkerShutdown",
+      );
+    f.fakes["session.runTurn.v1"] = async (execution) => {
+      if (f.executions.length) return run(execution);
+      f.executions.push(execution);
+      throw shutdown();
+    };
+    let reads = 0;
+    f.fakes["session.readJournal.v1"] = async (request) => {
+      if (++reads <= 5) throw shutdown();
+      return journal(request);
+    };
+    expect((await lab.run(f)).result.variant).toBe("completed");
+    expect(reads).toBe(6);
+    await lab.env.replay(`run/${f.start.runId}`);
+    expect(f.executions.map(({ fence }) => fence.generation)).toStrictEqual([1, 2]);
+    expect((await db.readRunState(context, f.start.runId))?.state.tag).toBe("completed");
+
+    const { runId } = fixture().start;
+    expect((await lab.run({ ...f, start: { ...f.start, runId } })).result.variant).toBe("completed");
+    expect(Number(f.executions.at(-1)?.logicalTurn.logicalTurnSeq)).toBe(3);
+    expect((await turnsOf(p)).map((row) => row.reserved)).toStrictEqual([false, false, false]);
   });
 
   // Why: a finished turn needs no recovery, so a spent limit must not throw it away. Unfinished work ends the run.
@@ -1001,5 +1035,80 @@ describe("control", () => {
     expect(stored.length).toBe(races * 2);
     if (!(kept.committed && kept.superseded)) expect.unreachable();
     console.info(`committed ${kept.committed}, taken over ${kept.superseded}`);
+  });
+});
+
+describe("a reservation held by an earlier run", () => {
+  async function competingRuns(closed: boolean) {
+    const p = await project();
+    const host = { epoch: "runner", agents: [], containers: [] };
+    const inspected: string[] = [];
+    let seen: ReadonlySet<string> = new Set();
+    async function compare() {
+      const records = (await db.readAgentRecords(p.context, [])).map((record) => {
+        if (record.runId === fence.runId) inspected.push(record.runId);
+        return {
+          ...record,
+          workflow: closed && record.runId === fence.runId ? ("closed" as const) : ("open" as const),
+        };
+      });
+      const next = compareAgents(records, host, seen);
+      seen = next.seen;
+      for (const action of next.corrections) {
+        if (action.kind !== "release" || !validateRunId(action.run.runId)) expect.unreachable();
+        expect(await db.releaseLostAgent(p.context, { ...action.run, runId: action.run.runId }, async () => true)).toBe(
+          true,
+        );
+      }
+    }
+    const earlier = steps(p);
+    const fence = await earlier.fence();
+    await earlier.assemble(fence);
+    const { projectId, assignmentId } = p.f.start;
+    const reserve = p.control["session.reserveTurn.v1"];
+    const held = await reserve({ projectId, assignmentId, fence, requestId: "earlier" });
+    const { runId } = fixture().start;
+    const next = steps(p, { assignmentId, runId });
+    const nextFence = await next.fence();
+    await next.assemble(nextFence);
+    return {
+      p,
+      fence,
+      held,
+      inspected,
+      compare,
+      reserveNext: () => reserve({ projectId, assignmentId, fence: nextFence, requestId: "next" }),
+    };
+  }
+
+  it("records the end of a stranded run and gives its assignment the next turn", async () => {
+    const { p, fence, held, inspected, compare, reserveNext } = await competingRuns(true);
+    expect((await db.readRunState(p.context, fence.runId))?.ended).toBe(false);
+    await compare();
+    await expect(reserveNext()).rejects.toThrow(/turn_already_reserved/);
+    await compare();
+    const next = await reserveNext();
+    expect(next.logicalTurnSeq - held.logicalTurnSeq).toBe(1);
+    expect(await reserveNext()).toStrictEqual(next);
+    expect(inspected).toStrictEqual([fence.runId, fence.runId]);
+    expect(await db.readRunState(p.context, fence.runId)).toMatchObject({
+      ended: true,
+      active: false,
+      state: { tag: "failed", reason: "recovery_exhausted" },
+      turn: null,
+    });
+  });
+
+  it("keeps the turn when its holder is still at work", async () => {
+    const { p, fence, held, inspected, compare, reserveNext } = await competingRuns(false);
+    await compare();
+    await compare();
+    await expect(reserveNext()).rejects.toThrow(/turn_already_reserved/);
+    expect(inspected).toStrictEqual([fence.runId, fence.runId]);
+    expect(await db.readRunState(p.context, fence.runId)).toMatchObject({
+      ended: false,
+      active: true,
+      turn: { fence, logicalTurn: held },
+    });
   });
 });

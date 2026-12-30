@@ -3,7 +3,9 @@ import * as C from "@acharapakha/factory-contracts";
 import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
+import { releaseLostRun } from "../statements/capacity.ts";
 import { binding, labelSources } from "../statements/channel.ts";
+import { abandonLeftover, reserved as reservedOf } from "../statements/lost-items.ts";
 import * as sql from "../statements/runs.ts";
 import type { Tx } from "../transaction.ts";
 import { priorAnswer, recordActivityWith, repository } from "./activity.ts";
@@ -264,7 +266,6 @@ async function take(tx: Tx, request: C.TurnReservationRequest, runs: RecoveryRul
   if (current.ended) superseded("the run has ended");
   if (!adoption) {
     if (!(await tx.query(sql.eligible, ...execution(fence), assignmentId))[0]) superseded();
-    await tx.query(sql.releaseEndedTurn, assignmentId);
     const [logicalTurnSeq] = await tx.query(
       sql.reserve,
       projectId,
@@ -342,6 +343,53 @@ async function take(tx: Tx, request: C.TurnReservationRequest, runs: RecoveryRul
   )
     superseded();
   return turn;
+}
+
+export function readAgentRecords(ctx: ProjectContext, present: readonly string[]) {
+  return repository(ctx).run((tx) => tx.query(sql.agentRecords, present));
+}
+
+/** The comparison confirmed closure and the host gave back its resources. A changed record wins. */
+export async function releaseLostAgent(
+  ctx: ProjectContext,
+  candidate: { runId: C.RunId; generation: number; revision: number },
+  canAbandon: (turn: C.LogicalTurn, lineage: readonly C.Fence[]) => Promise<boolean>,
+) {
+  const { runId, generation, revision } = candidate;
+  const { run } = repository(ctx);
+  const original = await run((tx) => tx.query(reservedOf, [runId]));
+  for (const turn of original) if (turn.sealed || !(await canAbandon(turn.turn, turn.lineage))) return false;
+  return run(async (tx) => {
+    const [held] = await tx.query(sql.lockFence, runId);
+    if (!held || held.fence.generation !== generation) return false;
+    const [current] = await tx.query(sql.readRun, runId);
+    if (current?.revision !== revision || !isDeepStrictEqual(await tx.query(reservedOf, [runId]), original))
+      return false;
+    if (held.active) {
+      const [next] = await tx.query(sql.advanceFence, runId, generation, null, "stop", held.terminal);
+      if (next !== generation + 1) superseded();
+    }
+    if (
+      !held.ended &&
+      !(
+        await tx.query(
+          sql.transition,
+          runId,
+          JSON.stringify({
+            tag: "failed",
+            runId,
+            reason: "recovery_exhausted",
+          }),
+        )
+      )[0]
+    )
+      stale();
+    await tx.query(sql.endTokens, runId);
+    for (const { turn, lineage } of original)
+      await tx.query(abandonLeftover, runId, turn.assignmentId, turn.logicalTurnSeq, JSON.stringify(lineage));
+    await tx.query(releaseLostRun, runId);
+    return true;
+  });
 }
 
 async function priorReservation(tx: Tx, request: C.TurnReservationRequest) {

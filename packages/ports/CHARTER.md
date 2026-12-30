@@ -79,7 +79,11 @@ The typed contracts the factory uses for any product a user might swap: trackers
 - `./worker-runtime`: the `WorkerRuntime` port, one provider's agent run as a session, one turn at a time.
   - `RuntimeValues` names the wire values the port carries and does not define (project, assignment, fence, labels, references, request identity, account, quota, capability and probe projections, session reference). The feature and each connector bind them to the generated `contracts` types (`testkit` proves one binding); the port copies no schema.
   - `WorkerRuntime<V>`: `provider`, an optional `quietMs` (how long the program can work without any event before it counts as stuck, which can only lengthen the host's limit), `capabilities()`, `health()` (`ready` or `unavailable` with a safe check ID), optional `probe(input)` (absent when no check is needed), `start(spec)`, `resume(ref, spec)` and an optional `pollQuota(account)`. `start` and `resume` send nothing to the model.
-  - `SessionHandle<V>`: `turn(input)` yields `RuntimeEvent`s, `interrupt(reason)` and `close()`. A handle takes one turn; a second `turn` fails closed; `interrupt` and `close` repeat harmlessly. The optional `unsent()` is true only when it is certain that nothing of the input left; without it nobody knows.
+  - `SessionHandle<V>`: `turn(input)` yields `RuntimeEvent`s, `interrupt(reason)` and `close()`.
+    A handle takes one turn and a second `turn` fails closed.
+    `interrupt` and `close()` repeat harmlessly.
+    The optional `unsent()` is true only when it is certain that nothing of the input left.
+    The optional `processInfo()` identifies the observed child and says whether it has exited.
   - `RuntimeEvent`: `session.started` first, then `working`, `assistant.text`, paired `tool.requested` and `tool.completed`, `usage` (an unreported count is absent, never zero), `rate_limit_observed`, and exactly one terminal event last: `turn.completed`, `turn.limit` or `error`; a refusal before the session opens is a lone `turn.limit` or `error`. Details are fixed codes (`REASON_CODE`), never raw output.
   - `working` carries only its type. It tells the silence watch that the model is working, even while the connector holds its words. Provider retries and unknown lines never count.
   - `RuntimeFault(errorClass, reason)` is the only failure a method throws before streaming; classes are `transient`, `auth`, `adapter_incompatible` and `fatal`.

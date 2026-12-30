@@ -82,6 +82,7 @@ export interface TurnHandle<E> {
   close(): Promise<void>;
   /** The start of the program was never tried, so nothing of the input can have left. */
   unsent(): boolean;
+  processInfo(): ReturnType<NonNullable<Running["processInfo"]>> | undefined;
 }
 
 const ended = () => new OutputProblem("transient", "preparation_ended");
@@ -137,6 +138,9 @@ function presentation(input: TurnInput): readonly string[] {
 class Turn<P, E> {
   #state: HostSessionTag = HOST_SESSION_INITIAL;
   #running: Running | undefined;
+  processInfo() {
+    return this.#running?.processInfo?.();
+  }
   /** Set before the start: one that fails may still have sent the input. */
   #tried = false;
   #folder: RunFolder | undefined;
@@ -313,5 +317,6 @@ export function openTurn<P, E>(plan: TurnPlan<P, E>): TurnHandle<E> {
     interrupt: (reason) => turn.stop(reason),
     close: () => turn.stop("closed"),
     unsent: () => turn.unsent(),
+    processInfo: () => turn.processInfo(),
   };
 }

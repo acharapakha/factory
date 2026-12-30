@@ -9,6 +9,7 @@ import {
   defineQuery,
   isCancellation,
   log,
+  patched,
   proxySinks,
   setHandler,
   sleep,
@@ -1403,7 +1404,23 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (interrupted()) return;
     if (hostId === null) return move({ type: "provision_failed" });
     if (!hostId) return blocked();
-    const reserved = await reserve(fence);
+    let reserved: wire.LogicalTurn;
+    for (;;) {
+      try {
+        reserved = await reserve(fence);
+        break;
+      } catch (error) {
+        const cause = failure(error);
+        if (
+          !(cause instanceof ApplicationFailure) ||
+          cause.type !== "IDEMPOTENCY_CONFLICT" ||
+          cause.message !== "IDEMPOTENCY_CONFLICT: turn_already_reserved" ||
+          !patched("wait-for-stranded-turn")
+        )
+          throw error;
+        if (await condition(interrupted, "5s")) return;
+      }
+    }
     turn = new Turn(reserved, fence);
     const gate = offer();
     if (gate) pending.collection = gate.triggerId;

@@ -148,6 +148,41 @@ export const readRun = declare<[string], Held & { revision: number; turn: Reserv
     return { ...base, turn: { logicalTurn, fence } };
   },
 );
+export const agentRecords = declare<
+  [readonly string[]],
+  {
+    runId: C.RunId;
+    itemId: string;
+    generation: number;
+    revision: number;
+    ended: boolean;
+    working: boolean;
+    held: boolean;
+  }
+>(
+  "callback",
+  `select * from (
+    select f.run_id,f.generation,f.revision,f.run_state,coalesce(r.item_id,f.run_id) as item_id,
+      (exists(select from public.turns t where (t.project_id,t.run_id)=(f.project_id,f.run_id) and t.reserved)
+       or exists(select from public.capacity_reservations c
+         where (c.project_id,c.run_id)=(f.project_id,f.run_id) and c.released_at is null)) as held
+    from public.run_fences f left join public.runs r using(project_id,run_id)
+  ) agents where held or run_id=any($1::varchar[]) or run_state->>'tag' not in ('completed','cancelled','failed','superseded')`,
+  (row) => {
+    const { runId, tag } = runState(row.run_state);
+    if (!C.validateId(row.item_id) || row.run_id !== runId) throw new Error("Invalid recorded agent");
+    return {
+      runId,
+      itemId: row.item_id,
+      generation: counter(row.generation),
+      revision: counter(row.revision),
+      ended: hasEnded({ tag }),
+      working: tag === "in_turn",
+      held: row.held === true,
+    };
+  },
+);
+
 export const advanceFence = declare<[string, number, string | null, string, boolean], number>(
   "callback",
   "select public.advance_fence($1,$2,$3,$4,$5) as generation",
@@ -320,14 +355,6 @@ export const nativeContinuity = declare<[string, number, number], boolean>(
   `select 1 from public.assembly_results a join public.assembly_results b using(project_id,run_id,session_id,assembly_digest)
  where a.run_id=$1 and a.generation=$2 and b.generation=$3`,
   () => true,
-);
-export const releaseEndedTurn = declare<[string], void>(
-  "callback",
-  `update public.turns t set reserved=false,abandon_reason='stop_or_cancel'
-   from public.run_fences f
-   where t.assignment_id=$1 and t.reserved and (f.project_id,f.run_id)=(t.project_id,t.run_id)
-     and f.run_state->>'tag' in ('completed','cancelled','superseded','failed')`,
-  () => {},
 );
 export const reserve = declare<[string, string, string, number, string, string], number>(
   "callback",

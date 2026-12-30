@@ -45,9 +45,18 @@ Purpose: Start control workers for project workflows and control activities.
 
 ## Boundary
 
-Owns the process of the control worker: its settings, its connections, and the binding of the features' workflows and control activities to one project's storage, files and code host. The workflows and activities themselves belong to the features. The worker runs on the same machine as the runner. It reads the runner's journals and mirrors there. It writes only to the file store, to the copy of the repository that a ticket starts from, and to `joined/` of the project: the copies of changes that it joined with a target branch that moved (`src/bindings/joining.ts`). Once a minute the worker removes the copies of ended items that have no open step. The next join also removes those older than two hours that no stored join names.
+Owns the process of the control worker: its settings, its connections, and the binding of the features' workflows and control activities to one project's storage, files and code host.
+The workflows and activities themselves belong to the features.
+The worker runs on the same machine as the runner.
+It reads the runner's journals and mirrors there.
+It writes only to the file store, to the copy of the repository that a ticket starts from, to the agent comparison orders in the runner’s private host directory, and to `joined/` of the project: the copies of changes that it joined with a target branch that moved (`src/bindings/joining.ts`).
+Once a minute the worker removes the copies of ended items that have no open step.
+The next join also removes those older than two hours that no stored join names.
 
 ## Interface
+
+At startup and roughly every thirty seconds, the worker compares the runner's inventory with the project's run records and Temporal.
+Two consecutive looks must agree before it orders host cleanup or frees the records of a closed workflow.
 
 The worker refreshes the target on entry to a new round and finds the item's last finished change, including a recorded join.
 It supplies the finished writer commit separately for the comparison between rounds.

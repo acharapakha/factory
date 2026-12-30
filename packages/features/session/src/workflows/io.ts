@@ -5,6 +5,7 @@ import {
   ActivityFailure,
   type ActivityOptions,
   ApplicationFailure,
+  patched,
 } from "@temporalio/workflow";
 import { type ActivityName, callActivity } from "./generated/calls.ts";
 
@@ -54,6 +55,11 @@ export function failure(error: unknown) {
   return error instanceof ActivityFailure ? error.cause : error;
 }
 
+export function workerShutdown(error: unknown) {
+  const cause = failure(error);
+  return error instanceof ActivityFailure && cause instanceof ApplicationFailure && cause.type === "WorkerShutdown";
+}
+
 export function closed(value: object, ...keys: string[]) {
   return Object.keys(value).every((key) => keys.includes(key));
 }
@@ -66,13 +72,19 @@ export function id(value: unknown): value is string {
 // directions with implementActivity, including the correspondence between request and reply.
 export function declaredCalls(count: () => void) {
   function activity<N extends ActivityName>(
-    _name: N,
+    name: N,
     invoke: (input: Parameters<AllActivities[N]>[0]) => Promise<unknown>,
   ) {
-    return (input: Parameters<AllActivities[N]>[0]) => {
+    const call = (input: Parameters<AllActivities[N]>[0]): Promise<unknown> => {
       count();
-      return invoke(input) as ReturnType<AllActivities[N]>;
+      return invoke(input).catch((error: unknown) => {
+        // An agent turn can only be recovered under a new fence.
+        if (name !== "session.runTurn.v1" && workerShutdown(error) && patched("retry-on-worker-shutdown"))
+          return call(input);
+        throw error;
+      });
     };
+    return call as (input: Parameters<AllActivities[N]>[0]) => ReturnType<AllActivities[N]>;
   }
   return {
     assess: activity("checkIn.assess.v1", (i) => callActivity("checkIn.assess.v1", control, i)),

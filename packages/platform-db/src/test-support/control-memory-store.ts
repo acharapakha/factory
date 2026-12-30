@@ -3,10 +3,12 @@ import * as C from "@acharapakha/factory-contracts";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import { openRepositoriesFor } from "../repositories/activity.ts";
 import * as assemblies from "../statements/assemblies.ts";
+import { releaseLostRun } from "../statements/capacity.ts";
 import * as channel from "../statements/channel.ts";
 import type { Statement } from "../statements/core.ts";
 import * as core from "../statements/core.ts";
 import * as evidence from "../statements/evidence.ts";
+import { abandonLeftover, reserved } from "../statements/lost-items.ts";
 import * as meter from "../statements/meter.ts";
 import * as releases from "../statements/releases.ts";
 import * as runs from "../statements/runs.ts";
@@ -139,18 +141,55 @@ export class ControlMemory {
           undefined,
       ),
     );
-    on(runs.releaseEndedTurn, (d, assignment) => {
-      for (const turn of d.turns.values()) {
-        if (
-          turn.logicalTurn.assignmentId === assignment &&
-          !turn.reason &&
-          !turn.committed &&
-          d.fences.get(turn.fence.runId)?.ended
-        )
-          turn.reason = "stop_or_cancel";
-      }
+    on(runs.agentRecords, (d, present) =>
+      [...d.fences.values()].flatMap(({ fence, revision, state, ended }) => {
+        const { runId, generation } = fence;
+        const held = [...d.turns.values()].some(
+          (turn) => turn.fence.runId === runId && !turn.reason && !turn.committed,
+        );
+        return ended && !held && !present.includes(runId)
+          ? []
+          : [
+              {
+                runId,
+                itemId: d.identities.get(runId)?.[0] ?? runId,
+                generation,
+                revision,
+                ended,
+                held,
+                working: state.tag === "in_turn",
+              },
+            ];
+      }),
+    );
+    on(reserved, (d, ids) =>
+      [...d.turns.values()].flatMap((turn) =>
+        ids.includes(turn.fence.runId) && !turn.reason && !turn.committed
+          ? [
+              {
+                runId: turn.fence.runId,
+                turn: turn.logicalTurn,
+                lineage: turn.lineage,
+                sealed: turn.sealed !== null,
+              },
+            ]
+          : [],
+      ),
+    );
+    on(abandonLeftover, (d, runId, assignment, seq, lineage) => {
+      const row = turn(d, assignment, seq);
+      if (
+        row.fence.runId === runId &&
+        live(d, runId).ended &&
+        !row.sealed &&
+        !row.committed &&
+        !row.reason &&
+        isDeepStrictEqual(row.lineage, parse(lineage))
+      )
+        row.reason = "stop_or_cancel";
       return [];
     });
+    on(releaseLostRun, () => []);
     on(runs.reserve, (d, _, assignment, runId, generation, attemptId, lineage) => {
       const prior = [...d.turns.values()].filter((row) => row.logicalTurn.assignmentId === assignment);
       if (prior.some((row) => !row.reason && !row.committed)) return [];
