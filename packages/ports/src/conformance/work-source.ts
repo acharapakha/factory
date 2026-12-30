@@ -2997,7 +2997,7 @@ function cases(
           ).variant,
           "===",
           "present_conflicting",
-          "issue state probe with matching state ID",
+          "issue state probe with another state ID",
         );
 
         compare(
