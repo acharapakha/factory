@@ -101,12 +101,12 @@ function allow(run: Run, hosts: readonly string[]) {
   renameSync(join(settings, "new"), run === one ? join(settings, "settings.json") : secondFile);
 }
 
-async function applied(afterAll = 0) {
+async function waitForProxyLog(pattern: RegExp, after = 0) {
   for (let i = 0; i < 20; i++) {
-    if (docker("logs", proxyId).slice(afterAll).includes('"settings":"applied","runs":2')) return;
+    if (pattern.test(docker("logs", proxyId).slice(after))) return;
     await pause(100);
   }
-  expect.unreachable("The proxy did not load both project files");
+  expect(docker("logs", proxyId).slice(after)).toMatch(pattern);
 }
 
 /** In the container: ask the proxy for a host, greet it by a name, and print what came of it. */
@@ -164,7 +164,7 @@ describe("proxy", () => {
     two = await startRun("two");
     allow(one, [registry]);
     allow(two, []);
-    await applied();
+    await waitForProxyLog(/"settings":"applied","runs":2/);
   });
 
   afterAll(() => {
@@ -286,7 +286,7 @@ describe("proxy", () => {
   it("removing a project closes only its tunnel, then removing the other host closes the survivor", async () => {
     const beforeAll = docker("logs", proxyId).length;
     allow(two, [registry]);
-    await applied(beforeAll);
+    await waitForProxyLog(/"settings":"applied","runs":2/, beforeAll);
     async function hold(run: Run) {
       const held = await run.exec("node", "-e", ask, run.proxyAddress, run.token, registry, registry, "hold");
       const output = createInterface({ input: Readable.from(held.stdout) })[Symbol.asyncIterator]();
@@ -297,15 +297,17 @@ describe("proxy", () => {
     const first = await hold(one);
     const second = await hold(two);
     const removed = /"answer":"host_removed"\}\n\{"settings":"applied","runs":1,"closed":1\}/;
+    const beforeRemoval = docker("logs", proxyId).length;
     rmSync(secondFile);
     expect(await second()).toBe("closed");
-    expect(docker("logs", proxyId).slice(beforeAll)).toMatch(removed);
+    // The client can observe the close before the proxy's log reaches Docker.
+    await waitForProxyLog(removed, beforeRemoval);
     expect(await asked(two, two.proxyAddress, two.token, registry)).toBe("407");
 
     const mark = docker("logs", proxyId).length;
     allow(one, []);
     expect(await first()).toBe("closed");
-    expect(docker("logs", proxyId).slice(mark)).toMatch(removed);
+    await waitForProxyLog(removed, mark);
     expect(await asked(one, one.proxyAddress, one.token, registry)).toBe("403");
   });
 });
