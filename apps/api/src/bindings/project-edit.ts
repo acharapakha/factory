@@ -4,14 +4,13 @@ import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/ap
 import { changeProjectFile, machineDefaults } from "@acharapakha/factory-features/projects/api";
 import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
-import { type Discovery, findTrackerTeam, replace, teamProblem } from "./project-find.ts";
+import { type Discovery, findTrackerTeam, replace, type TeamProblem, teamProblem } from "./project-find.ts";
 import { type Env, ownerLogin, SetupProblem } from "./project-operator.ts";
-import { isChange, type ProjectRequestProblem, readRequest, requestKey, requestPaths } from "./project-requests.ts";
+import { isChange, readRequest, requestKey, requestPaths } from "./project-requests.ts";
 import { loadTrackers } from "./trackers.ts";
 
 /** What the edit wrote, for the launcher. A refusal leaves no next version behind. */
-export type Edited =
-  { ok: true; ownProfile?: string } | ({ ok: false } & Pick<ProjectRequestProblem, "code" | "matches">);
+export type Edited = { ok: true; ownProfile?: string } | TeamProblem;
 
 export const editUsage = "project edit <request> [profile of another project...]";
 

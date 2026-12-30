@@ -176,6 +176,7 @@ The typed contracts the factory uses for any product a user might swap: trackers
 - `node packages/ports/scripts/check-connector.ts <kind> <folder>` runs the `work-source` or `worker-runtime` suite against the connector in a folder, whose `conformance.ts` exports `open`.
   The suite runs in its own process with an empty environment and `--permission`: it may read only that folder and this package, and can't write, start a program or use the network.
   The locked process checks the shape of the named `connector` export and compares its ID to the folder name before running the suite.
+  It also checks that a tracker title has 1–34 characters with no surrounding whitespace, control characters, line breaks or `: `.
   For worker runtimes it also takes the provider stand-in from `provider()` in `conformance.ts` and runs the cases shared with `providerConformance`, reporting models, signed out and quota as unchecked.
   A folder that holds a symbolic link is refused, since the lock would follow it.
   Exit 0 means every checked case passed.

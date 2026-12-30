@@ -10,7 +10,7 @@ import {
 } from "@acharapakha/factory-features/projects/api";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import type { TrackerFindResult } from "@acharapakha/factory-ports/work-source";
-import { findTrackerTeam, teamProblem } from "../src/bindings/project-find.ts";
+import { addTeamSummary, findTrackerTeam, teamProblem } from "../src/bindings/project-find.ts";
 import type { TrackerEntry } from "../src/bindings/trackers.ts";
 
 type Match = Extract<TrackerFindResult, { ok: true }>;
@@ -41,6 +41,18 @@ describe("project team discovery", () => {
     expect(await findTrackerTeam("Website", list)).toEqual(own);
   });
 
+  it("names the own tracker in the add summary and keeps the Linear team name", () => {
+    const list = [entry(linear, "Linear", async () => linear), entry(own, "Vikunja", async () => own)];
+    expect(addTeamSummary(own, list)).toEqual({ key: "WEB", name: "Vikunja: Website" });
+    expect(addTeamSummary(linear, list)).toEqual({ key: "WEB", name: "Website" });
+  });
+
+  it("keeps the original add team name when the qualified name exceeds the contract", () => {
+    const name = "W".repeat(100);
+    const long = { ...own, team: { ...own.team, name } };
+    expect(addTeamSummary(long, [entry(long, "Vikunja", async () => long)])).toEqual({ key: "WEB", name });
+  });
+
   // Why: Two trackers can use the same team name and key, and both choices must survive the public refusal.
   it("refuses ambiguity and gives both tracker titles", async () => {
     const list = [entry(linear, "Linear", async () => linear), entry(own, "Vikunja", async () => own)];
@@ -50,6 +62,7 @@ describe("project team discovery", () => {
     expect(problem).toEqual({
       ok: false,
       code: "team_ambiguous",
+      step: "ticket_tracker",
       matches: [
         { key: "WEB", name: "Linear: Website" },
         { key: "WEB-2", name: "Vikunja: Website" },
@@ -58,9 +71,65 @@ describe("project team discovery", () => {
     const text = projectText({
       state: "refused",
       name: "website",
-      problem: { step: "checking", code: problem.code, matches: [...(problem.matches ?? [])] },
+      problem: { step: problem.step ?? "checking", code: problem.code, matches: [...(problem.matches ?? [])] },
     });
     expect(text).toContain('"Linear: Website", "Vikunja: Website"');
+  });
+
+  // Why: A colon or repeated name within one tracker must preserve the old refusal verbatim.
+  it("keeps the original single-tracker refusal", async () => {
+    const matches = ["WEB", "SITE"].map((key) => ({ key, name: "Web: Site" }));
+    const result = await findTrackerTeam("Web: Site", [
+      entry(linear, "Linear", async () => ({ ok: false, code: "team_ambiguous", matches })),
+      entry(own, "Vikunja", async () => miss),
+    ]);
+    if (result.ok) expect.unreachable();
+    expect(teamProblem(result)).toEqual({ ok: false, code: "team_ambiguous", matches });
+    expect(
+      projectText({
+        name: "website",
+        state: "refused",
+        linearTeam: "Web: Site",
+        problem: { step: "checking", code: result.code, matches },
+      }),
+    ).toBe(
+      '"Web: Site" does not name exactly one Linear team. Ask again with the key of the right one: WEB ("Web: Site"), SITE ("Web: Site").',
+    );
+  });
+
+  // Why: A name can collide with a name or key outside the original results, so every displayed choice must round-trip.
+  it("selects the exact team when each displayed choice is retried", async () => {
+    const wanted = { ...own.team, name: "Daily" };
+    for (const [key, name] of [
+      ["ELSE", "DAILY"],
+      ["DAILY", "Other"],
+    ] as const) {
+      const teams = [wanted, { id: "project-2", key, name }];
+      const list = [
+        entry(linear, "Linear", async () => linear),
+        entry(own, "Vikunja", async (query) => {
+          const exact = teams.filter(({ key, name }) =>
+            [key, name].some((word) => word.toLowerCase() === query.toLowerCase()),
+          );
+          const [team] = exact;
+          if (team && exact.length === 1)
+            return { ok: true, team, settings: { ...own.settings, allowedTeamIds: [team.id] } };
+          return exact.length ? { ok: false, code: "team_ambiguous", matches: exact } : miss;
+        }),
+      ];
+      const result = await findTrackerTeam("WEB", list);
+      if (result.ok) expect.unreachable();
+      const problem = teamProblem(result);
+      const text = projectText({
+        name: "website",
+        state: "refused",
+        problem: { step: problem.step ?? "checking", code: problem.code, matches: [...(problem.matches ?? [])] },
+      });
+      const shown = Array.from(text.matchAll(/"([^"]+)"/g), ([, choice]) => choice ?? "");
+      expect(shown).toEqual(["Linear: Website", "Vikunja: WEB"]);
+      const selected = await Promise.all(shown.map((choice) => findTrackerTeam(choice, list)));
+      expect(selected).toEqual([linear, { ...own, team: wanted }]);
+    }
   });
 
   // Why: A qualified retry asks just the selected tracker, using the team name without the title.

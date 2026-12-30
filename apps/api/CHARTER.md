@@ -289,6 +289,7 @@ Setup uses the named connector to read the program pins of each own profile.
 
 The API, `project setup`, `project check` and project team discovery share a loader that appends the accepted `work-source` connectors in `FACTORY_OWN_ROOT` to the built-in entries.
 The folder name, the exported ID and the project's `connector` are identical.
+An own tracker must have a title usable in a team search, and the loader refuses a title already in use, ignoring case.
 The API reports a waiting or refused connector at startup, and setup gives the reason when a project needs it.
 For a ticket read that names a missing tracker, the API checks once more for accepted connectors, sharing a check among concurrent reads.
 Loaded connectors stay in use until the next start.
@@ -325,7 +326,8 @@ The launcher's `project find <request> <first file> <project ID>` runs only whil
 
 Both commands ask the listed trackers that expose `find`, including Linear, unless a tracker title qualifies the search as `Tracker: Team`.
 An exact match can supply settings even when another tracker needs a login or gives no answer.
-An ambiguous search reports choices with their tracker titles.
+An ambiguous search reports qualified choices only when matches come from multiple trackers.
+Each qualified choice uses a full name or key that resolves to its team on that tracker.
 A change can select teams on the project's existing tracker and instance.
 
 `project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network. It checks the model and effort syntax of every profile with its connector. An optional `profiles` map adds named Claude, Codex or Antigravity (`agy`) profiles with `provider`, `model`, `effort` and `modelClass`. A choice in `settings` under `project.bindings.{role}` needs a nonempty `chain` for each active role.

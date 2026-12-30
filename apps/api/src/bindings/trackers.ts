@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
 import type { AgentQuota, StatusSync } from "@acharapakha/factory-connectors/linear-agent";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
+import { validateProjectTeamName } from "@acharapakha/factory-contracts";
 import type { ProjectId } from "@acharapakha/factory-contracts/kernel";
 import { loadOwnConnectors } from "@acharapakha/factory-platform/own";
 import { readProjectSetup } from "@acharapakha/factory-platform-db";
@@ -68,7 +69,11 @@ function readConnector(value: unknown): WorkSourceConnector | undefined {
 
 const SECRET_NAME = /^[a-z0-9][a-z0-9-]{0,127}$/;
 
-export async function loadTrackers(env: NodeJS.ProcessEnv, previous?: readonly TrackerEntry[]): Promise<TrackerList> {
+export async function loadTrackers(
+  env: NodeJS.ProcessEnv,
+  previous?: readonly TrackerEntry[],
+  load: typeof loadOwnConnectors = loadOwnConnectors,
+): Promise<TrackerList> {
   const builtIn = trackers(env);
   const root = env.FACTORY_OWN_ROOT;
   if (root === undefined) return previous ?? builtIn;
@@ -77,14 +82,26 @@ export async function loadTrackers(env: NodeJS.ProcessEnv, previous?: readonly T
   if (secretRoot !== undefined && !isAbsolute(secretRoot))
     throw new StartError("FACTORY_OWN_SECRETS_ROOT must be an absolute folder.");
   const store = secretRoot === undefined ? undefined : fileSecretStore({ root: secretRoot });
-  const { entries, problems, scanProblem } = await loadOwnConnectors(
+  const { entries, problems, scanProblem } = await load(
     root,
     "work-source",
     new Set(builtIn.map(({ id }) => id)),
     readConnector,
     previous && new Set(previous.map(({ id }) => id)),
   );
-  const own = entries.map(({ id, title, open, find }): TrackerEntry => {
+  const titles = new Set([...builtIn, ...(previous ?? [])].map(({ title }) => title.toLowerCase()));
+  const own: TrackerEntry[] = [];
+  for (const { id, title, open, find } of entries) {
+    const taken = title.toLowerCase();
+    if ([...title].length > 34 || title.includes(": ") || !validateProjectTeamName(title)) {
+      problems.set(id, `Own connector ${id} has an invalid tracker title.`);
+      continue;
+    }
+    if (titles.has(taken)) {
+      problems.set(id, `Own connector ${id} uses a tracker title that is already taken.`);
+      continue;
+    }
+    titles.add(taken);
     const secret = async (name: string) => {
       if (typeof name !== "string" || !SECRET_NAME.test(name))
         throw new Error(`Own connector ${id} asked for an invalid secret name.`);
@@ -92,7 +109,7 @@ export async function loadTrackers(env: NodeJS.ProcessEnv, previous?: readonly T
       if (result?.ok) return result.value.revealText();
       throw new Error(`To supply the unreadable login, run factory.ts own secret ${id} ${name}.`);
     };
-    return {
+    own.push({
       id,
       title,
       ...(find && { find: (query: string) => find(query, { secret }) }),
@@ -101,8 +118,8 @@ export async function loadTrackers(env: NodeJS.ProcessEnv, previous?: readonly T
         () =>
         ({ connectorInstanceId, allowedTeamIds }) =>
           open({ connectorInstanceId, allowedTeamIds, secret }),
-    };
-  });
+    });
+  }
   return Object.assign([...(previous ?? builtIn), ...own], { problems, scanProblem });
 }
 

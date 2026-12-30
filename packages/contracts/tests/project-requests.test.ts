@@ -166,6 +166,14 @@ describe("project requests", () => {
     expect(!list([{ ...row, found }])).toBeTruthy();
   });
 
+  // Why: The add discovery summary cannot carry a resolved team in a change reply.
+  it("allows the discovery summary on an add and refuses it on a change", () => {
+    expect(list([{ ...row, ...requested, found }])).toBeTruthy();
+    const change = { ...row, changeOf: projectId };
+    expect(list([change])).toBeTruthy();
+    expect(list([{ ...change, found }])).toBeFalsy();
+  });
+
   // Why: A choice is actionable only if it identifies distinct teams.
   it("ambiguity provides at least two distinct team keys and only team lookup problems can carry matches", () => {
     const docs = { key: "DOC", name: "Docs" };

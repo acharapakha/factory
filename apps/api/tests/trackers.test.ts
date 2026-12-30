@@ -6,7 +6,14 @@ import { validateProjectId } from "@acharapakha/factory-contracts";
 import * as database from "@acharapakha/factory-platform-db";
 import { projectSource } from "../src/bindings/project-source.ts";
 import { projectCommand, setupMessage } from "../src/bindings/projects.ts";
-import { checkTrackers, type TrackerEntry, trackerNamed, trackers } from "../src/bindings/trackers.ts";
+import {
+  checkTrackers,
+  loadTrackers,
+  noTracker,
+  type TrackerEntry,
+  trackerNamed,
+  trackers,
+} from "../src/bindings/trackers.ts";
 
 const projectId = (id: string) => {
   if (!validateProjectId(id)) throw new Error("Invalid project ID");
@@ -60,6 +67,33 @@ function trackerList() {
 }
 
 describe("trackers", () => {
+  // Why: A qualified search needs one owner for a case-insensitive title, including across reloads.
+  it("leaves out invalid or taken tracker titles", async () => {
+    const env = { FACTORY_OWN_ROOT: tmpdir() };
+    const load = (titles: Record<string, string>, previous?: readonly TrackerEntry[]) =>
+      loadTrackers(env, previous, async (_root, _kind, _builtIn, parse) => ({
+        entries: Object.entries(titles).flatMap(([id, title]) => parse({ id, title, open() {} }) ?? []),
+        problems: new Map(),
+      }));
+    const initial = await load({
+      "connector-clash": "lInEaR",
+      "connector-own": "My tracker",
+      "connector-later": "MY TRACKER",
+      "connector-invalid": "My: tracker",
+    });
+    expect(initial.map(({ title }) => title)).toEqual(["Linear", "The folder of tickets", "My tracker"]);
+    for (const id of ["connector-clash", "connector-later"])
+      expect(noTracker(id, initial)).toBe(`Own connector ${id} uses a tracker title that is already taken.`);
+    expect(noTracker("connector-invalid", initial)).toBe(
+      "Own connector connector-invalid has an invalid tracker title.",
+    );
+    const reloaded = await load({ "connector-reloaded": "my tracker" }, initial);
+    expect([...reloaded]).toEqual([...initial]);
+    expect(noTracker("connector-reloaded", reloaded)).toBe(
+      "Own connector connector-reloaded uses a tracker title that is already taken.",
+    );
+  });
+
   describe("with home", () => {
     const makeFixture = () => mkdtempSync(join(tmpdir(), "tracker-settings-"));
     let home: Awaited<ReturnType<typeof makeFixture>>;

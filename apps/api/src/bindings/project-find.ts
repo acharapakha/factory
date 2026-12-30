@@ -27,9 +27,11 @@ import {
   requestPaths,
   stateLimit,
 } from "./project-requests.ts";
-import { loadTrackers, type TrackerEntry } from "./trackers.ts";
+import { loadTrackers, type TrackerEntry, trackerNamed, trackers } from "./trackers.ts";
 
-type Lookup = ({ ok: true } & ProjectRequestFound) | ({ ok: false } & Pick<ProjectRequestProblem, "code" | "matches">);
+type Lookup = ({ ok: true } & ProjectRequestFound) | TeamProblem;
+export type TeamProblem = { ok: false; step?: "ticket_tracker" } & Pick<ProjectRequestProblem, "code" | "matches">;
+type TeamSearch = TrackerFindResult & { step?: "ticket_tracker" };
 
 // Leave room in the state record for its ID, timestamp, digest and setup problem.
 const lookupLimit = stateLimit - 1024;
@@ -43,38 +45,37 @@ export interface Discovery {
 const login = { ok: false, code: "linear_login" } as const;
 const validTeam = (team: TrackerTeam) => validateContract("urn:factory:projects:ProjectTeamMatch:1", team).ok;
 
-export async function findTrackerTeam(query: string, list: readonly TrackerEntry[]): Promise<TrackerFindResult> {
+async function searchTeam(entry: TrackerEntry, name: string): Promise<TrackerFindResult> {
+  try {
+    const found = await entry.find?.(name);
+    if (found?.ok) {
+      const { team, settings } = found;
+      if (
+        validTeam(team) &&
+        validateId(team.id) &&
+        settings.connector === entry.id &&
+        validateId(settings.connectorInstanceId) &&
+        Array.isArray(settings.allowedTeamIds) &&
+        settings.allowedTeamIds.length === 1 &&
+        settings.allowedTeamIds[0] === team.id
+      )
+        return found;
+    } else if (found && "matches" in found && found.matches.every(validTeam)) {
+      return { ...found, matches: found.matches.map(({ key, name }) => ({ key, name })) };
+    }
+  } catch {
+    // A connector's error can contain its login. Other trackers can still answer.
+  }
+  return login;
+}
+
+export async function findTrackerTeam(query: string, list: readonly TrackerEntry[]): Promise<TeamSearch> {
   const colon = query.indexOf(": ");
   const prefix = colon < 0 ? undefined : query.slice(0, colon).toLowerCase();
   const qualified = list.filter(({ title }) => title.toLowerCase() === prefix);
   const entries = qualified.length ? qualified : list;
   const name = qualified.length ? query.slice(colon + 2) : query;
-  const answers = await Promise.all(
-    entries.map(async (entry) => {
-      try {
-        const found = await entry.find?.(name);
-        if (found?.ok) {
-          const { team, settings } = found;
-          if (
-            validTeam(team) &&
-            validateId(team.id) &&
-            settings.connector === entry.id &&
-            validateId(settings.connectorInstanceId) &&
-            Array.isArray(settings.allowedTeamIds) &&
-            settings.allowedTeamIds.length === 1 &&
-            settings.allowedTeamIds[0] === team.id
-          )
-            return { entry, found };
-        } else if (found && "matches" in found && found.matches.every(validTeam)) {
-          const matches = found.matches.map(({ key, name }) => ({ key, name }));
-          return { entry, found: { ...found, matches } };
-        }
-      } catch {
-        // A connector's error can contain its login. Other trackers can still answer.
-      }
-      return { entry, found: login };
-    }),
-  );
+  const answers = await Promise.all(entries.map(async (entry) => ({ entry, found: await searchTeam(entry, name) })));
   const exact = answers.flatMap(({ found }) => (found.ok ? [found] : []));
   const ambiguous = answers.some(({ found }) => !found.ok && found.code === "team_ambiguous");
   if (!ambiguous && exact.length === 1 && exact[0]) return exact[0];
@@ -87,19 +88,32 @@ export async function findTrackerTeam(query: string, list: readonly TrackerEntry
       : login;
   }
 
-  const choices = answers.flatMap(({ entry, found }) => {
-    const teams = found.ok ? [found.team] : found.code === "team_ambiguous" && "matches" in found ? found.matches : [];
-    return teams.map(({ key, name }) => ({
-      title: entry.title,
-      key,
-      name: teams.some((other) => other.key !== key && other.name.toLowerCase() === name.toLowerCase()) ? key : name,
-    }));
-  });
+  const groups = answers
+    .map(({ entry, found }) => ({
+      entry,
+      teams: found.ok ? [found.team] : found.code === "team_ambiguous" && "matches" in found ? found.matches : [],
+    }))
+    .filter(({ teams }) => teams.length);
+  if (groups.length < 2) return { ok: false, code: "team_ambiguous", matches: groups.flatMap(({ teams }) => teams) };
+
+  const choices = (
+    await Promise.all(
+      groups.flatMap(({ entry, teams }) =>
+        teams.map(async ({ key, name }) => {
+          // A different team matching this name or key may be absent from the original search.
+          for (const word of new Set([name, key])) {
+            const shown = `${entry.title}: ${word}`;
+            if (!validTeam({ key, name: shown })) continue;
+            const found = await searchTeam(entry, word);
+            if (found.ok && found.team.key === key) return { key, name: shown };
+          }
+        }),
+      ),
+    )
+  ).filter((choice) => choice !== undefined);
   const reserved = new Set(choices.map(({ key }) => key));
   const used = new Set<string>();
-  const matches = choices.map(({ title, key, name }) => {
-    const qualified = `${title}: ${name}`;
-    const shown = validTeam({ key, name: qualified }) ? qualified : `${title}: ${key}`;
+  const matches = choices.map(({ key, name }) => {
     // The published match list requires distinct keys, even when two trackers use the same one.
     let distinct = key;
     for (let suffix = 2; used.has(distinct) || (distinct !== key && reserved.has(distinct)); suffix++) {
@@ -107,18 +121,28 @@ export async function findTrackerTeam(query: string, list: readonly TrackerEntry
       distinct = key.slice(0, 64 - ending.length) + ending;
     }
     used.add(distinct);
-    return { key: distinct, name: shown };
+    return { key: distinct, name };
   });
-  return { ok: false, code: "team_ambiguous", matches };
+  return { ok: false, code: "team_ambiguous", step: "ticket_tracker", matches };
 }
 
-export function teamProblem(result: Extract<TrackerFindResult, { ok: false }>): Extract<Lookup, { ok: false }> {
+export function addTeamSummary(found: Extract<TrackerFindResult, { ok: true }>, list: readonly TrackerEntry[]) {
+  const { key, name } = found.team;
+  const { connector } = found.settings;
+  const entry = trackerNamed(list, connector);
+  if (!entry || trackerNamed(trackers({}), connector)) return { key, name };
+  const qualified = { key, name: `${entry.title}: ${name}` };
+  return validTeam({ ...found.team, ...qualified }) ? qualified : { key, name };
+}
+
+export function teamProblem(result: Extract<TeamSearch, { ok: false }>): TeamProblem {
   if (!("matches" in result)) return result;
   // The best matches come first. Drop from the end what the state record cannot hold.
-  const { code } = result;
+  const { code, step } = result;
   const matches = [...result.matches];
   while (Buffer.byteLength(JSON.stringify({ code, matches })) > lookupLimit) matches.pop();
-  if (isProjectRequestProblem({ step: "checking", code, matches })) return { ok: false, code, matches };
+  if (isProjectRequestProblem({ step: step ?? "checking", code, matches }))
+    return { ok: false, code, ...(step && { step }), matches };
   // A missing team stays true without the list. An ambiguous one says nothing without it.
   return code === "team_not_found" ? { ok: false, code } : login;
 }
@@ -178,9 +202,8 @@ export async function findProject(
 
   const repository = await (outside.repository ?? findGitHubRepository)(request.repository);
   if (!repository.ok) return answer(repository);
-  const team = outside.team
-    ? await outside.team(request.linearTeam)
-    : await findTrackerTeam(request.linearTeam, outside.trackers ?? (await loadTrackers(env)));
+  const list = outside.team ? [] : (outside.trackers ?? (await loadTrackers(env)));
+  const team = outside.team ? await outside.team(request.linearTeam) : await findTrackerTeam(request.linearTeam, list);
   if (!team.ok) return answer(teamProblem(team));
 
   // Read after discovery so additions to the first project's protections during the lookups are included.
@@ -211,7 +234,7 @@ export async function findProject(
     repository: `${repo.owner}/${repo.name}`,
     account,
     baseBranch,
-    team: { key, name },
+    team: addTeamSummary(team, list),
     profile: project.profileId,
     model: project.model?.model ?? "automatic",
     effort: project.model?.effort ?? "automatic",
@@ -220,6 +243,7 @@ export async function findProject(
     skippedPaths: result.skippedPaths,
     ...(result.questionNotice && { questionNotice: result.questionNotice }),
   };
+  if (Buffer.byteLength(JSON.stringify(summary)) > lookupLimit) summary.team = { key, name };
   if (!isProjectRequestFound(summary) || Buffer.byteLength(JSON.stringify(summary)) > lookupLimit)
     return answer(invalid);
   await replace(draft, result.text);
