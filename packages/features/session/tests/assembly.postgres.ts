@@ -1053,7 +1053,7 @@ describe("assembly", () => {
     if (!validateSessionAssembly(writerAssembly)) expect.unreachable();
     if (!writerAssembly.resolvedComponents.some((c) => c.family === "delegate")) expect.unreachable();
     if (!writerAssembly.resolvedComponents.some((c) => c.family === "pipeline_ask")) expect.unreachable();
-    await runOnHost(writerReq, writerReceipt, {
+    const { launch: writerLaunch } = await runOnHost(writerReq, writerReceipt, {
       stage: async (turn) => [
         (
           await stageDelegation(
@@ -1065,6 +1065,7 @@ describe("assembly", () => {
         ).requestIdentity,
       ],
     });
+    expect(writerLaunch.rules).toContain("The choice is hard to undo.");
     await asOwner(
       `update public.run_fences set run_state='{"tag":"completed"}'::jsonb || jsonb_build_object('runId',run_id),terminal=true where run_id=$1`,
       [writerReq.fence.runId],
