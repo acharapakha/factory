@@ -336,7 +336,7 @@ describe("unfinished writer work", () => {
     });
   }
 
-  it("closes interrupted usage before restoring a conversation while delivery is blocked", async () => {
+  it("counts each invocation once when interrupted usage arrives after its conversation resumes", async () => {
     let nativeOutput = 2;
     const supportRestore = (f: ReturnType<typeof writer>) => {
       const { createRuntime } = f.options;
@@ -359,7 +359,7 @@ describe("unfinished writer work", () => {
         };
       };
     };
-    const first = writer();
+    const first = writer(undefined, retry);
     supportRestore(first);
     const entered = Promise.withResolvers<void>();
     const interrupted = Promise.withResolvers<void>();
@@ -372,11 +372,11 @@ describe("unfinished writer work", () => {
     };
     const host = await first.open();
     await host.ready();
-    const running = host.run(execution);
+    const running = host.run(retry);
     await entered.promise;
 
     const dir = join(first.root, "usage", "pending", first.options.hostId);
-    const before = {
+    const older = {
       runId: execution.fence.runId,
       generation: execution.fence.generation,
       turn: execution.logicalTurn.logicalTurnSeq,
@@ -384,8 +384,8 @@ describe("unfinished writer work", () => {
       cachedInputTokens: 0,
       outputTokens: 0,
     };
-    writeFileSync(join(dir, `journal-${"a".repeat(64)}.json`), JSON.stringify({ ...before, runId: "another-run" }));
-    const next = writer(first.root, retry);
+    writeFileSync(join(dir, `journal-${"a".repeat(64)}.json`), JSON.stringify(older));
+    const next = writer(first.root, third);
     supportRestore(next);
     next.state.turn = async function* () {
       yield { type: "session.started", nativeSessionId: "native", cliVersion: next.pins.cliVersion };
@@ -395,19 +395,21 @@ describe("unfinished writer work", () => {
     };
     const blocked = Promise.withResolvers<void>();
     const delivering = Promise.withResolvers<void>();
-    const counted: number[] = [];
+    const counted: { generation: number; outputTokens: number }[] = [];
     next.options.used = async (used) => {
-      if (used.runId === "another-run") {
+      expect(used.runId).toBe(execution.fence.runId);
+      if (used.generation === older.generation) {
         delivering.resolve();
         await blocked.promise;
-      } else counted.push(used.outputTokens);
+      } else counted.push({ generation: used.generation, outputTokens: used.outputTokens });
       return true;
     };
     const reopened = await next.open();
     try {
       await delivering.promise;
       await reopened.ready();
-      await reopened.run(retry);
+      await reopened.run(third);
+      expect(counted).toEqual([{ generation: third.fence.generation, outputTokens: 5 }]);
       expect(next.errors).toContain("conversation_resumed");
     } finally {
       blocked.resolve();
@@ -415,7 +417,10 @@ describe("unfinished writer work", () => {
       await running.catch(() => {});
       await reopened.retryUsage();
     }
-    expect(counted.sort((a, b) => a - b)).toEqual([2, 5]);
+    expect(counted).toEqual([
+      { generation: third.fence.generation, outputTokens: 5 },
+      { generation: retry.fence.generation, outputTokens: 2 },
+    ]);
   });
 
   it("takes the workspace left by a crashed host", async () => {
