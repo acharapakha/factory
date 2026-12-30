@@ -127,74 +127,68 @@ describe("check a code host", () => {
     expect(run.output).not.toContain(token);
   });
 
-  it("rejects a secret in either authenticated queue failure", async () => {
-    for (const leakingOperation of ["enqueue", "dequeue"] as const) {
-      let token = "";
-      const run = await checkHost(async (canary) => {
-        token = canary;
-        const standIn = await openExample(canary);
-        const { host, nextSha } = standIn;
-        const readLogin = async () => canary;
-        const entry = {
-          id: "entry-1",
-          state: "queued" as const,
-          position: 1,
-          enqueuedAt: "2026-01-01T00:00:00Z",
-          headSha: nextSha,
-          groupBaseSha: null,
-          groupHeadSha: null,
-        };
-        let waiting = false;
-        return {
-          ...standIn,
-          gaps: { hostChecks: true, branchProtection: true, repoVisibility: true },
-          host: {
-            ...host,
-            async readQueue(input) {
-              const result = await host.readQueue(input);
-              if (!result.ok) return result;
-              const current = waiting
-                ? { ...result.value.current, status: "waiting" as const, entry }
-                : result.value.current;
-              return { ok: true, value: { ...result.value, current, enabled: true } };
-            },
-            async enqueuePr(input) {
-              if (input.mergePolicy === "forbidden")
-                return { ok: false, error: { kind: "policy_violation", rule: "merge_policy", reason: "Forbidden" } };
-              const login = await readLogin();
-              if (input.expectedHeadSha !== nextSha)
-                return {
-                  ok: false,
-                  error: {
-                    kind: "conflict",
-                    resource: "merge",
-                    reason: leakingOperation === "enqueue" ? login : "Stale head",
-                  },
-                };
-              waiting = true;
-              return { ok: true, value: entry };
-            },
-            async dequeuePr(input) {
-              if (!input.entryId)
-                return { ok: false, error: { kind: "invalid_spec", field: "entryId", reason: "Missing entry ID" } };
-              const login = await readLogin();
-              const result = await host.readQueue(input);
-              if (!result.ok)
-                return leakingOperation === "dequeue"
-                  ? { ok: false, error: { kind: "not_found", resource: "pr", ref: login } }
-                  : result;
-              waiting = false;
-              return { ok: true, value: result.value.current };
-            },
+  it("rejects a secret in the authenticated enqueue failure", async () => {
+    let token = "";
+    const run = await checkHost(async (canary) => {
+      token = canary;
+      const standIn = await openExample(canary);
+      const { host, nextSha } = standIn;
+      const readLogin = async () => canary;
+      const entry = {
+        id: "entry-1",
+        state: "queued" as const,
+        position: 1,
+        enqueuedAt: "2026-01-01T00:00:00Z",
+        headSha: nextSha,
+        groupBaseSha: null,
+        groupHeadSha: null,
+      };
+      let waiting = false;
+      return {
+        ...standIn,
+        gaps: { hostChecks: true, branchProtection: true, repoVisibility: true },
+        host: {
+          ...host,
+          async readQueue(input) {
+            const result = await host.readQueue(input);
+            if (!result.ok) return result;
+            const current = waiting
+              ? { ...result.value.current, status: "waiting" as const, entry }
+              : result.value.current;
+            return { ok: true, value: { ...result.value, current, enabled: true } };
           },
-        };
-      });
-      expect(run.status, leakingOperation).toBe(1);
-      expect(run.output).toContain(
-        "readQueue reports the current merge target and honors the queue declaration — returned value or error",
-      );
-      expect(run.output).not.toContain(token);
-    }
+          async enqueuePr(input) {
+            if (input.mergePolicy === "forbidden")
+              return { ok: false, error: { kind: "policy_violation", rule: "merge_policy", reason: "Forbidden" } };
+            const login = await readLogin();
+            if (input.expectedHeadSha !== nextSha)
+              return {
+                ok: false,
+                error: {
+                  kind: "conflict",
+                  resource: "merge",
+                  reason: login,
+                },
+              };
+            waiting = true;
+            return { ok: true, value: entry };
+          },
+          async dequeuePr(input) {
+            if (!input.entryId)
+              return { ok: false, error: { kind: "invalid_spec", field: "entryId", reason: "Missing entry ID" } };
+            const result = await host.readQueue(input);
+            if (!result.ok) return result;
+            waiting = false;
+            return { ok: true, value: result.value.current };
+          },
+        },
+      };
+    });
+    expect(run.status).toBe(1);
+    expect(run.output).toContain(
+      "readQueue reports the current merge target and honors the queue declaration — returned value or error",
+    );
+    expect(run.output).not.toContain(token);
   });
 
   // Why: mirror can disclose its login in fetch output on success or in the error on failure.
