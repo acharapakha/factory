@@ -2,10 +2,12 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { QuotaObservation, TurnContent, TurnExecution, TurnLoss } from "@acharapakha/factory-contracts";
+import { CONVERSATION_REPORTS } from "@acharapakha/factory-contracts/words";
 import {
   REASON_CODE,
   type RuntimeEvent,
   RuntimeFault,
+  type SessionHandle,
   type SessionSpec,
   type TurnInput,
 } from "@acharapakha/factory-ports/worker-runtime";
@@ -17,6 +19,7 @@ import { handleOutput } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
 import { Refusal, requireHost } from "./private.ts";
 import { watchProgress } from "./progress.ts";
+import { forgetConversation, reportWork, saveConversation } from "./unfinished.ts";
 import type { attemptUsage } from "./used.ts";
 import { WORKSPACE_TOOL_NAMES } from "./workspace-tools/index.ts";
 
@@ -38,11 +41,22 @@ export function interrupted(signal: AbortSignal) {
   if (signal.aborted) throw interruption(signal);
 }
 
+export type Replacement = Exclude<keyof typeof CONVERSATION_REPORTS, "resumed">;
+
+const refusedResume = new Set([
+  "session_unknown",
+  "session_changed",
+  "session_mismatch",
+  "session_id_invalid",
+  "resume_unsupported",
+]);
+
 export async function execute(
   host: SessionHostOptions,
   p: Prepared,
   request: TurnExecution,
   text: TurnContent,
+  objective: string,
   signal: AbortSignal,
   usage: ReturnType<typeof attemptUsage>,
   observe: ReturnType<typeof observations> | undefined,
@@ -113,30 +127,107 @@ export async function execute(
     spec.tools ?? p.pins.expectedTools,
   );
   interrupted(signal);
+  const { restart, replacementReason, note: preparationNote } = p;
+  p.note = undefined;
+  p.restart = undefined;
+  p.replacementReason = undefined;
   const known = sessions?.refs.get(receipt.sessionId);
-  let possiblySeen = request.possiblySeen;
-  const handle = await (known ? runtime.resume(known, spec) : runtime.start(spec))
-    .catch((error: unknown) => {
-      if (!(error instanceof RuntimeFault && ["session_unknown", "session_changed"].includes(error.reason)))
-        throw error;
-      possiblySeen = true;
-      return runtime.start(spec);
-    })
-    .catch(async (error: unknown) => {
-      if (error instanceof RuntimeFault) {
-        await resources.programFailed(error);
-        throw new RuntimeLoss(error.errorClass, error.reason);
-      }
-      throw new Refusal("start_failed");
-    });
-  const input: TurnInput<Values> = {
-    sequence: request.logicalTurn.logicalTurnSeq,
-    batch: request.batchId,
-    possiblySeen,
-    objective: { ref: request.objectiveRef, text: text.objective },
-    messages: text.messages.map(({ deliveryId, body, labels }) => ({ id: deliveryId, body, labels })),
-    ...(request.abandonedStagedRequests && { abandoned: request.abandonedStagedRequests }),
+  let restored = restart?.objective === objective ? restart : undefined;
+  let resuming = !!(restored || known);
+  let possiblySeen = request.possiblySeen || !!restart;
+  let note = "";
+  function report(decision: keyof typeof CONVERSATION_REPORTS) {
+    const line = CONVERSATION_REPORTS[decision];
+    observation?.output({ state: "report", line, at: new Date().toISOString() });
+    reportWork(
+      host,
+      decision === "resumed" ? "conversation_resumed" : "conversation_replaced",
+      `Run ${receipt.runId}. ${line}.`,
+    );
+  }
+  const replacement = async (reason: Replacement) => {
+    resuming = false;
+    restored = undefined;
+    possiblySeen = true;
+    sessions?.refs.delete(receipt.sessionId);
+    await forgetConversation(host, receipt.runId);
+    const files = restart?.directory ? "The earlier agent's files are in /workspace. " : "";
+    note = `${CONVERSATION_REPORTS[reason]}. ${files}Check any saved work and continue from there.`;
+    report(reason);
   };
+  if (replacementReason || (restart && !restored)) await replacement(replacementReason ?? "objective_changed");
+  else if (!resuming && request.possiblySeen) await replacement(runtime.restore ? "missing" : "unsupported");
+  async function open(): Promise<SessionHandle<Values>> {
+    interrupted(signal);
+    try {
+      if (restored && runtime.restore) return await runtime.restore(restored.ref, spec);
+      if (resuming && known) return await runtime.resume(known, spec);
+      return await runtime.start(spec);
+    } catch (error) {
+      if (!(error instanceof RuntimeFault)) throw new Refusal("start_failed");
+      if (resuming && refusedResume.has(error.reason) && !error.requiresHostCheck) {
+        await replacement("refused");
+        return open();
+      }
+      await resources.programFailed(error);
+      throw new RuntimeLoss(error.errorClass, error.reason);
+    }
+  }
+  let handle = await open();
+  function input(): TurnInput<Values> {
+    const context = restored
+      ? "The factory was interrupted. Continue the same task from your saved conversation and workspace."
+      : note;
+    return {
+      sequence: request.logicalTurn.logicalTurnSeq,
+      batch: request.batchId,
+      possiblySeen,
+      objective: {
+        ref: request.objectiveRef,
+        text: [text.objective, restored ? undefined : preparationNote, context].filter(Boolean).join("\n\n"),
+      },
+      messages: text.messages.map(({ deliveryId, body, labels }) => ({ id: deliveryId, body, labels })),
+      ...(request.abandonedStagedRequests && { abandoned: request.abandonedStagedRequests }),
+    };
+  }
+  let nativeId: string | undefined;
+  async function checkpoint(ref = nativeId && sessions?.sessionRef(nativeId), measured = false) {
+    if (!sessions || !ref) return;
+    sessions.refs.set(receipt.sessionId, ref);
+    if (runtime.restore)
+      await saveConversation(host, receipt.runId, {
+        generation: receipt.generation,
+        binding: p.conversationKey,
+        objective,
+        ref,
+        ...(p.directory && { directory: p.directory }),
+      }).catch(() => {
+        reportWork(host, "conversation_checkpoint_failed", "The conversation could not be saved");
+        if (measured) throw new Refusal("conversation_checkpoint_failed");
+      });
+  }
+  async function* turnEvents() {
+    while (true) {
+      interrupted(signal);
+      let opened = false;
+      let refused = false;
+      for await (const event of handle.turn(input())) {
+        if (event.type === "session.started") opened = true;
+        if (resuming && !opened && event.type === "error" && refusedResume.has(event.detail)) refused = true;
+        else yield event;
+      }
+      if (!refused) return;
+      interrupted(signal);
+      // The refused program and any of its pending tool calls must be gone before the replacement can start.
+      resources.local.closeProgram = () => handle.close();
+      await resources.closeProgram();
+      requireHost(resources.errors.length === 0, "cleanup_failed");
+      await tools.endCalls();
+      await replacement("refused");
+      handle = await open();
+      if (handle.processInfo) resources.program = () => handle.processInfo?.();
+    }
+  }
   if (observation) live.start(observation.output);
   let stalled: RuntimeLoss | undefined;
   const progress = watchProgress(host, request.fence, runtime.quietMs, (reason) => {
@@ -164,7 +255,7 @@ export async function execute(
   async function* events() {
     if (handle.processInfo) resources.program = () => handle.processInfo?.();
     try {
-      for await (const event of handle.turn(input)) {
+      for await (const event of turnEvents()) {
         if (event.type === "working") {
           progress.observe(event);
           continue;
@@ -177,7 +268,12 @@ export async function execute(
         switch (event.type) {
           case "session.started": {
             requireHost(event.cliVersion === p.ready.cliVersion, "version_mismatch");
-            sessions?.refs.set(receipt.sessionId, sessions.sessionRef(event.nativeSessionId));
+            nativeId = event.nativeSessionId;
+            await checkpoint();
+            if (restored) {
+              report("resumed");
+              restored = undefined;
+            }
             break;
           }
           case "assistant.text":
@@ -186,9 +282,12 @@ export async function execute(
           case "tool.requested":
             said = [];
             break;
-          case "usage":
-            await usage.observe(event);
+          case "usage": {
+            const ref = nativeId ? sessions?.sessionRef(nativeId) : undefined;
+            await usage.observe(event, runtime.restore ? ref : undefined);
+            if (ref?.usage) await checkpoint(ref, true);
             break;
+          }
           case "rate_limit_observed":
             requireHost(
               event.observation.provider === receipt.provider &&

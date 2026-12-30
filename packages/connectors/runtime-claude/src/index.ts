@@ -2,6 +2,7 @@
 // so that it acts only through the factory's tool servers.
 
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   type AssignmentId,
   type Fence,
@@ -192,6 +193,14 @@ export function claudeRuntime(options: ClaudeRuntimeOptions, host?: ClaudeHost):
         readQuota((await readProgram()).path, account, QUOTA_TIMEOUT_MS, undefined, host?.runBriefly),
       ),
     start: (spec) => faults.outward(() => prepare({ mode: "start", id: randomUUID() }, spec)),
+    restore: (ref, spec) =>
+      faults.outward(async () => {
+        if (!isSessionId(ref.nativeSessionId)) throw new HostProblem("fatal", "session_id_invalid");
+        const program = await readProgram();
+        const wanted = refOf(ref.nativeSessionId, spec, program);
+        if (!isDeepStrictEqual(ref, wanted)) throw new HostProblem("fatal", "session_changed");
+        return prepare({ mode: "resume", id: ref.nativeSessionId }, spec, program);
+      }),
     resume: (ref, spec) =>
       faults.outward(async () => {
         if (!isSessionId(ref.nativeSessionId)) throw new HostProblem("fatal", "session_id_invalid");

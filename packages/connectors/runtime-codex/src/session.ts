@@ -25,6 +25,8 @@ import { type Cause, type Frame, RESOURCE_READERS, readFrames } from "./frames.t
 import { confirmProgram, type Program } from "./program.ts";
 import { createRunFolder, programArguments, sessionEnvironment } from "./settings.ts";
 
+export const isThreadId = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
+
 /** A conversation that the program keeps. */
 export interface Thread {
   /** Missing until the program has named it. */
@@ -100,8 +102,7 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
           throw new OutputProblem("fatal", "session_changed");
         }
         // A thread ID from the program can become a positional argument on a later turn.
-        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(frame.id))
-          throw new OutputProblem("fatal", "session_id_invalid");
+        if (!isThreadId(frame.id)) throw new OutputProblem("fatal", "session_id_invalid");
         thread.id = frame.id;
         plan.onStarted(frame.id);
         yield { type: "session.started", nativeSessionId: frame.id, cliVersion: program.version };

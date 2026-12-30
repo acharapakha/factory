@@ -79,6 +79,7 @@ A token is never read from the command line. The registry escapes control codes 
 - `factory steps list` shows the open step for this project. `factory steps show <step>` shows the latest check and, while waiting, the GitHub guide. Text `status <item>` includes that guide. The factory checks again without a reply. `factory steps report <step> done|failed|unsure` records an outcome. Only the access check can confirm success. Use `steps show <step> --after <cursor>` for older reports.
 - The first line of `list` and `status` for a working item includes the agents’ own estimates and how long ago they spoke, when available.
   After ten minutes it gives only the time without a report for that agent.
+  A recent conversation recovery report gives the decision and its reason.
   The same notes appear in `now` in the list JSON and the MCP answers.
   They change no action or wait.
 - `factory list [--after <cursor>]` tells each open item in the words of `status`, without its time, its tokens and the approvals already given (`--json` adds `now` and `next` to each), under the key and the quoted title of its ticket. Ended ones follow in a line each. When there are older items, the last line names the command that shows them.

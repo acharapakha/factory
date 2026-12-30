@@ -3,8 +3,9 @@ import fs, { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { TurnExecution } from "@acharapakha/factory-contracts";
 import { isUsage, type TurnUsed } from "../../questions.ts";
-import type { SessionHostOptions } from "./bindings.ts";
+import type { Resume, SessionHostOptions } from "./bindings.ts";
 import { privateParent, Refusal, read, replace } from "./private.ts";
+import { recoverConversationUsage } from "./unfinished.ts";
 
 type UsageHost = Pick<SessionHostOptions, "root" | "hostId" | "used" | "report">;
 interface Reported {
@@ -60,11 +61,12 @@ async function remove(host: UsageHost, file: string, code = "usage_recovery_fail
   await fs.rm(file, { force: true }).catch(() => report(host, code));
 }
 
-async function recoverRecord(host: UsageHost, file: string): Promise<TurnUsed | undefined> {
+async function recoverRecord(host: UsageHost, file: string, restore = false): Promise<TurnUsed | undefined> {
   let text: string | undefined;
   try {
     text = await read(file);
   } catch {
+    if (restore) return;
     report(host, "usage_recovery_failed");
     await remove(host, file);
     return;
@@ -77,6 +79,14 @@ async function recoverRecord(host: UsageHost, file: string): Promise<TurnUsed | 
     // A malformed record is discarded like any other invalid value.
   }
   if (isUsage(used)) return used;
+  if (used && typeof used === "object" && "used" in used && "conversation" in used && isUsage(used.used)) {
+    if (restore)
+      await recoverConversationUsage(host, used.used.runId, used.used.generation, used.conversation).catch(() =>
+        report(host, "conversation_usage_recovery_failed"),
+      );
+    return used.used;
+  }
+  if (restore) return;
   if (used !== null) report(host, "usage_record_invalid");
   await remove(host, file);
 }
@@ -124,6 +134,8 @@ export async function recoverUsage(host: UsageHost) {
       files.delete(file);
     }
   }
+  // Finish advancing the local counters before a restored turn can read them. Remote usage sends can wait.
+  for (const file of files) await recoverRecord(host, file, true);
   let pass: Promise<void> | undefined;
   const retry = () =>
     (pass ??= flush().finally(() => {
@@ -154,12 +166,13 @@ export function attemptUsage(
   let checkpointed = false;
   let published: Promise<boolean> | undefined;
   return {
-    async observe(event: Reported) {
+    async observe(event: Reported, ref?: Resume) {
       if (!total) return;
       total = add(total, event);
       if (total) {
         try {
-          await replace(file, JSON.stringify(total));
+          const conversation = ref?.usage && { nativeSessionId: ref.nativeSessionId, usage: ref.usage };
+          await replace(file, JSON.stringify(conversation ? { used: total, conversation } : total));
           checkpointed = true;
         } catch {
           // If removal fails too, the file can still contain an earlier count.

@@ -989,6 +989,19 @@ describe("session", () => {
       );
     });
 
+    it("restores a runner checkpoint across connector instances", async () => {
+      fake.set({ scenario: "completed" });
+      const ref = await startedRef(fake);
+      const reopened = fake.open();
+      if (!reopened.restore) expect.unreachable();
+      const next = await read(await reopened.restore(structuredClone(ref), fake.spec));
+      expect(next[0]).toMatchObject({ type: "session.started", nativeSessionId: ref.nativeSessionId });
+      expect(next.at(-1)).toMatchObject({ type: "turn.completed" });
+      await expect(reopened.restore(ref, { ...fake.spec, prompt: "New rules" })).rejects.toMatchObject(
+        refusal("session_changed"),
+      );
+    });
+
     // Why: an ID from elsewhere could name any session of this user, with text the factory never saw.
     it("is refused for a session that didn't start here", async () => {
       fake.set({ scenario: "completed" });

@@ -215,7 +215,15 @@ async function* readTurn(
       }
     }
   }
-  if (result === undefined) return failure("transient", "output_ended_early");
+  if (result === undefined) {
+    if (
+      reading.state === "opening" &&
+      plan.native.mode === "resume" &&
+      /No conversation found with session ID|Session not found/i.test(await reading.running.complaint())
+    )
+      return failure("transient", "session_unknown");
+    return failure("transient", "output_ended_early");
+  }
   const observed = new Date();
   const hasCurrentReset = (resetsAt: string | undefined): resetsAt is string => {
     if (resetsAt === undefined) return false;

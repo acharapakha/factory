@@ -7,8 +7,8 @@ import { isCurrent } from "@acharapakha/factory-domain/runs";
 import type { ContainerRuntimeResult } from "@acharapakha/factory-ports/container-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
 import { attemptPath, Resources } from "./cleanup.ts";
-import { interrupted, RuntimeLoss } from "./execute.ts";
-import { changedWorkspacePaths, type freshStarts } from "./fresh-start.ts";
+import { interrupted, type Replacement, RuntimeLoss } from "./execute.ts";
+import { changedWorkspacePaths, earlierObjection, type freshStarts } from "./fresh-start.ts";
 import { mirror } from "./git.ts";
 import { author, keepPushed, localSource, stageSkills } from "./materialize.ts";
 import { mirrorPath } from "./mirrors.ts";
@@ -16,7 +16,15 @@ import { hash, privateParent, Refusal, read, requireHost, take } from "./private
 import type { checks } from "./probe.ts";
 import { attach } from "./proxy.ts";
 import { scan, withhold } from "./scan.ts";
-import { reportWork, retireWork, workLocation } from "./unfinished.ts";
+import {
+  conversationBinding,
+  directoryIdentity,
+  readConversation,
+  reportWork,
+  restoreWorkspace,
+  retireWork,
+  workLocation,
+} from "./unfinished.ts";
 import { serveWorkspaceTools } from "./workspace-tools/index.ts";
 
 export type Checks = ReturnType<typeof checks>;
@@ -123,6 +131,16 @@ async function prepareOnce(
       throw new Refusal(prepared.error.kind);
     }
     const folders = prepared.value;
+    const revision = source.repository?.baseRevision;
+    const writable = resources.plan.workspace === "isolated_clone";
+    const writer = content.writer && writable;
+    const slot = writer && revision && folders.workspace && workLocation(receipt, folders.workspace, revision);
+    const conversationKey = conversationBinding(host, binding, check.providerAccountRef);
+    const saved = await readConversation(host, receipt);
+    let restart =
+      saved && saved.binding === conversationKey && check.sessions && check.runtime.restore ? saved : undefined;
+    let replacementReason: Replacement | undefined =
+      saved && !restart ? (!check.runtime.restore || !check.sessions ? "unsupported" : "binding_changed") : undefined;
     await resources.folders("made");
     requireHost(!!folders.workspace === !!workspace, "mount_mismatch");
     const sink = host.output(structuredClone(receipt));
@@ -145,6 +163,19 @@ async function prepareOnce(
         4 * 1024 ** 3,
       );
     }
+    if (writable && restart) {
+      if (slot && revision && folders.workspace && restart.directory && recoverWork) {
+        try {
+          // Record where to park the workspace if interrupted immediately after restoring it.
+          resources.plan.work = { workspace: folders.workspace, revision, restoringDirectory: restart.directory };
+          await resources.save();
+          if (!(await restoreWorkspace(folders.workspace, slot, restart.directory))) restart = undefined;
+        } catch {
+          throw new Refusal("unfinished_work_reset_failed");
+        }
+      } else restart = undefined;
+      if (!restart) replacementReason = "workspace_missing";
+    }
     await stageSkills(host, folders.skills, skills);
     const env = proxyToken ? await attach(host, network, source.hosts, proxyToken) : {};
     const container = made(
@@ -162,8 +193,6 @@ async function prepareOnce(
     made(host, await containers.start(container.id, scope), "start_failed");
     const box = { runtime: containers, containerId: container.id, scope };
     if (resources.plan.workspace === "isolated_clone") await author(box);
-    const revision = source.repository?.baseRevision;
-    const writer = content.writer && resources.plan.workspace === "isolated_clone";
     const earlier = writer && revision && workspace?.earlier;
     /** Aborted once an output held a protected value. The agent has it, so the turn ends as failed for good. */
     const exposed = new AbortController();
@@ -198,22 +227,32 @@ async function prepareOnce(
       activeValues: () => values(true),
     };
     const carried = await fresh.take(receipt, revision, writer ? box : undefined);
-    const slot = writer && revision && folders.workspace && workLocation(receipt, folders.workspace, revision);
+    if (carried && !restart) replacementReason ??= "stalled";
     const kept =
-      (!carried || carried.captureFailed) && recoverWork && slot && revision
+      !restart && (!carried || carried.captureFailed) && recoverWork && slot && revision
         ? await fresh.recoverWork(resources, revision, slot, { box, output })
         : undefined;
     if (slot && revision && folders.workspace) await resources.saveWork({ workspace: folders.workspace, revision });
     if (kept) await retireWork(kept.path, (line) => reportWork(host, "unfinished_work_remove_failed", line));
     const recoveryNote = kept?.note ?? carried?.note;
     const continued =
-      !recoveryNote && earlier ? await fresh.goOn(box, revision, earlier.diffDigest, earlier.objection) : undefined;
+      !restart && !recoveryNote && earlier
+        ? await fresh.goOn(box, revision, earlier.diffDigest, earlier.objection)
+        : undefined;
     const carriedPaths =
-      earlier && (recoveryNote || continued?.result.variant === "applied")
+      earlier && (restart || recoveryNote || continued?.result.variant === "applied")
         ? new Set(await changedWorkspacePaths(box, AbortSignal.timeout(30_000)))
         : undefined;
     const note =
-      [recoveryNote ?? continued?.note, pushedNote, content.objections?.text].filter(Boolean).join("\n\n") || undefined;
+      [
+        recoveryNote ?? continued?.note,
+        (restart || recoveryNote) && earlier && earlier.objection && earlierObjection(earlier.objection),
+        pushedNote,
+        content.objections?.text,
+      ]
+        .filter(Boolean)
+        .join("\n\n") || undefined;
+    const directory = writer && folders.workspace ? await directoryIdentity(folders.workspace) : undefined;
     resources.move("materialize");
     await resources.issued();
     resources.move("issue");
@@ -268,6 +307,10 @@ async function prepareOnce(
       revision,
       carriedPaths,
       note,
+      restart,
+      replacementReason,
+      conversationKey,
+      directory,
       content,
       factoryTools: binding.factoryTools,
       folders,

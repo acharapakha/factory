@@ -23,7 +23,8 @@ export function outputBuffer() {
     let turn = turns.get(id);
     if (turn?.execution !== execution) turn = { execution, bytes: 0, state: "none", omitted: false, messages: [] };
     if (turn.state === "withheld" || turn.state === "unavailable") return;
-    if (update.state === "omitted") turn.omitted = true;
+    if (update.state === "report") turn.report = { runId: update.fence.runId, at: update.at, line: update.line };
+    else if (update.state === "omitted") turn.omitted = true;
     else if (update.state === "text") {
       const { message } = update;
       const previous = turn.messages.at(-1)?.sequence ?? 0;

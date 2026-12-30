@@ -99,7 +99,8 @@ It can also name the sealed local copy of the last push for a continuing writer.
   The integers are percent done from 0 to 100 and minutes left from 0 to 1440.
   On list and status reads the SDK passes the checked `Factory-Agent-Reports` header to the optional `onAgentReports` callback.
   It passes an empty list when the header is missing or unreadable.
-  The shared status sentence uses the estimates only in `now`.
+  The header can also carry fixed conversation recovery messages.
+  The shared status sentence uses those messages and the estimates only in `now`.
 - `./words` provides the shared status sentences, reasons, state labels, tracker failures, approval warnings, change and usage text, and command lines. Clients validate command arguments before formatting them. After changing the words, run `node scripts/apple-generate.ts <folder>` for the checkout of the Mac and iPhone apps.
 - The shared status sentence reads a scheduled retry from the open work reason code and names its reason and time.
 - `./sdk` exports `createClient(options: ClientOptions)`, `ApiError` and `canonicalJson` for verifying result digests. Pass `baseUrl` and a bearer `token` for authenticated calls. A `projectId` selects project calls and project receipt polling. Without one, `awaitDisposition(commandId)` polls the instance receipt. Pass an optional `signal` to cancel and `onDeprecation` to handle the first notice per client. The client checks responses against their generated validators and cross-field rules. `ApiError.problem` holds the bootstrap core and `ApiError.versions` the discovery result when available.

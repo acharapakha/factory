@@ -10,6 +10,23 @@ export interface AgentReport {
   readonly line?: string;
 }
 
+export const CONVERSATION_REPORTS = {
+  resumed: "The agent continued its conversation after an interruption because its task and workspace were recovered",
+  refused: "A new agent took over because the program refused the previous conversation",
+  objective_changed: "A new agent took over because the objective changed",
+  binding_changed: "A new agent took over because the task, permissions or program changed",
+  workspace_missing: "A new agent took over because the previous workspace could not be restored",
+  unsupported: "A new agent took over because this connector cannot restore a conversation",
+  missing: "A new agent took over because no saved conversation was available",
+  stalled: "A new agent took over because the previous agent stopped making progress",
+} as const;
+
+export type ConversationReport = (typeof CONVERSATION_REPORTS)[keyof typeof CONVERSATION_REPORTS];
+
+export function isConversationReport(line: unknown): line is ConversationReport {
+  return Object.values(CONVERSATION_REPORTS).some((report) => report === line);
+}
+
 export function progressLine(line: string) {
   if (line.length > 90) return;
   const match = /^Progress: ([A-Za-z]+(?:[ -][A-Za-z]+)*) \| (100|[1-9]?\d)% \| (0|[1-9]\d{0,3}) min$/.exec(line);
@@ -28,6 +45,10 @@ export function agentNotes({ tasks }: WorkStatus, reports: readonly AgentReport[
     const label = active.length > 1 ? `Agent ${index + 1}: ` : "";
     if (age >= 10) notes.push(`${label}no report for ${span(age)}`);
     else if (report.line) {
+      if (isConversationReport(report.line)) {
+        notes.push(`${label}${report.line}`);
+        continue;
+      }
       const parsed = progressLine(report.line);
       if (!parsed) continue;
       const { activity, percent, minutes } = parsed;

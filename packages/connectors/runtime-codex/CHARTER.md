@@ -25,6 +25,7 @@ Runs the Codex program that is installed and logged in on this machine, one proc
 - `start(spec)` and `resume(ref, spec)` give a handle for one turn.
   `sessionRef(nativeSessionId)` gives the reference for a resume.
   Resume refuses a thread that this runtime didn't see start with `session_unknown`, and another project, assignment, prompt, program file or settings with `session_changed`.
+  `restore(ref, spec)` accepts a runner checkpoint across process restarts, checking the same binding and restoring the saved cumulative token counters.
   A resumed turn has its own folder, token, addresses and tools.
   If the program answers with another thread, the turn fails with `session_changed`.
   After a thread mismatch, `conversation_too_long`, or when the program can't open the thread, the next resume is refused with `session_unknown`, so that the host starts a new one.
@@ -89,8 +90,6 @@ The time before a start, with the wait for the token, is one minute. A stop in t
 
 ## Left out
 
-- A resume after this process was restarted: `session_unknown`.
-  The threads that started here are kept in memory.
 - Cleaning up old threads.
   The program keeps the record of each turn's thread in `sessions` of its own directory, because a resume needs it.
   The run token is not in it.

@@ -437,6 +437,21 @@ describe("session", () => {
       await expect(fake.open().resume(ref, fake.spec)).rejects.toMatchObject(refusal("session_unknown"));
     });
 
+    it("restores a checkpoint after the connector restarts without recounting usage", async () => {
+      fake.set({ scenario: "completed" });
+      const ref = await startedRef(fake);
+      expect(ref.usage?.inputTokens).toBeGreaterThan(0);
+      const reopened = fake.open();
+      if (!reopened.restore) expect.unreachable();
+      const next = await read(await reopened.restore(structuredClone(ref), fake.spec));
+      expect(next[0]).toMatchObject({ type: "session.started", nativeSessionId: ref.nativeSessionId });
+      expect(next).toContainEqual(expect.objectContaining({ type: "usage", inputTokens: 5, outputTokens: 3 }));
+      expect(next.at(-1)).toMatchObject({ type: "turn.completed" });
+      await expect(reopened.restore(ref, { ...fake.spec, prompt: "New rules" })).rejects.toMatchObject(
+        refusal("session_changed"),
+      );
+    });
+
     // Why: the host starts a new conversation only when a resume is refused. Otherwise every try would fail the same way.
     for (const [control, detail] of [
       [{ scenario: "conversation-full" }, "conversation_too_long"],

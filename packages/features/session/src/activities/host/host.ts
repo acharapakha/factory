@@ -31,6 +31,7 @@ import { observations } from "./observer.ts";
 import { type Checks, type Prepared, prepare } from "./prepare.ts";
 import { hash, privateParent, Refusal, read, replace, requireHost } from "./private.ts";
 import { checks } from "./probe.ts";
+import { forgetConversation } from "./unfinished.ts";
 import { attemptUsage, recoverUsage } from "./used.ts";
 
 /** What a turn may take when no activity limits it. */
@@ -251,9 +252,8 @@ export async function createSessionHost(options: SessionHostOptions) {
         tracing.start({ logicalTurn: { ...logicalTurn }, fence: { ...fence } }, p.receipt.provider, p.content.model),
       );
       const live = liveOutput(p.output, host.fragmentedText?.(p.receipt.provider));
-      const input = p.note ? { ...text, objective: `${text.objective}\n\n${p.note}` } : text;
-      p.note = undefined;
-      const first = await execute(host, p, request, input, signal, usage, observe, live, () => {
+      const objective = hash(text.objective);
+      const first = await execute(host, p, request, text, objective, signal, usage, observe, live, () => {
         unsent = true;
       });
       // A call can outlive the program that made it, and what its output shows decides about the turn.
@@ -263,10 +263,21 @@ export async function createSessionHost(options: SessionHostOptions) {
       const extra = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, extraUntil - Date.now()))]);
       async function again(note: string) {
         requireHost(p && text, "turn_lost");
-        const objective = `${text.objective}\n\n${note}`;
+        const extraObjective = `${text.objective}\n\n${note}`;
         try {
           const input = { ...request, possiblySeen: true };
-          return await execute(host, p, input, { ...text, objective }, extra, usage, observe, live, () => {});
+          return await execute(
+            host,
+            p,
+            input,
+            { ...text, objective: extraObjective },
+            objective,
+            extra,
+            usage,
+            observe,
+            live,
+            () => {},
+          );
         } catch (error) {
           // The work is finished without it. Only what forbids any result still ends the turn.
           if (error instanceof RuntimeLoss ? error.message === "host_tool_answered" : !extra.aborted) throw error;
@@ -291,8 +302,10 @@ export async function createSessionHost(options: SessionHostOptions) {
       endTrace = undefined;
       end.resolve();
       // What fails here is reported, and the next provision or teardown tries again.
-      if (final) await cleanup(run, p.resources);
-      else p.resources.move("finish");
+      if (final) {
+        await p.resources.step("conversation_remove_failed", () => forgetConversation(host, fence.runId));
+        await cleanup(run, p.resources);
+      } else p.resources.move("finish");
       return result;
     } catch (error) {
       p?.resources.trace(() => endTrace?.(true));
@@ -300,6 +313,11 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (p && error instanceof RuntimeLoss) reportCause(host.report, p.check.provider, undefined, error.message);
       let loss = lossOf(error, started && !unsent);
       const stall = loss.reason === "progress_silent" || loss.reason === "progress_loop" ? loss.reason : undefined;
+      if (owned && p) {
+        p.check.sessions?.refs.delete(p.receipt.sessionId);
+        if (stall || p.exposed.aborted)
+          await p.resources.step("conversation_remove_failed", () => forgetConversation(host, request.fence.runId));
+      }
       const earlier =
         owned && p && stall && !stop.aborted && !p.exposed.aborted
           ? await fresh.captureWork(p, stall, stop)
@@ -315,7 +333,6 @@ export async function createSessionHost(options: SessionHostOptions) {
           // A directory sync can fail after the completed record became visible.
           if ((await record.load())?.phase !== "started") return;
           await removeMirrors(root, [record.journalId]);
-          if (stall) p.check.sessions?.refs.delete(p.receipt.sessionId);
           await record.write("lost", { loss, ...resumable(p) });
           recorded = true;
         });
@@ -488,6 +505,7 @@ export async function createSessionHost(options: SessionHostOptions) {
           return { sessionId, disposition: "absent" } as const;
         }
         if (!matches(active)) throw failure("attempt_superseded");
+        await active.resources.step("conversation_remove_failed", () => forgetConversation(host, runId));
         const errors = await cleanup(run, active.resources);
         if (errors.length) throw failure("cleanup_failed", errors);
         return { sessionId, disposition: "removed" } as const;

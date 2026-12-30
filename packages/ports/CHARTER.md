@@ -88,6 +88,9 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - `working` carries only its type. It tells the silence watch that the model is working, even while the connector holds its words. Provider retries and unknown lines never count.
   - `RuntimeFault(errorClass, reason)` is the only failure a method throws before streaming; classes are `transient`, `auth`, `adapter_incompatible` and `fatal`.
 - `ProviderConnector.open` constructs a host runtime from the program, profile, tool names and profile bindings.
+  A host runtime may implement `restore(ref, spec)` to continue a conversation from a reference checkpointed by the trusted runner.
+  Restore checks the reference against the current spec and program before returning a handle with the current tools and token.
+  A connector whose program reports cumulative usage can include its counters in the reference.
   Its `runToken` first waits for the binding and gives back a function that checks and releases the token.
   `pins` identifies the installed program and settings, and `sessionRef` binds a native session to the project, assignment, prompt and the program identity it started with.
 - `ProviderConnector.prices` optionally supplies published model rates, their source and the date they were checked.

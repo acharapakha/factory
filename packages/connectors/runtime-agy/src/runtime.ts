@@ -120,6 +120,7 @@ export function agyRuntime(options: AgyRuntimeOptions, host?: AgyHost): AgyRunti
       promptDigest: digestBytes(Buffer.from(spec.prompt)),
       cliVersion: first.version,
       cliDigest: first.digest,
+      configDigest: first.configDigest,
     };
     if (
       ref !== undefined &&
@@ -131,11 +132,7 @@ export function agyRuntime(options: AgyRuntimeOptions, host?: AgyHost): AgyRunti
         {
           conversation: ref?.nativeSessionId,
           onStarted: (nativeSessionId) => {
-            if (ref === undefined)
-              started.set(
-                nativeSessionId,
-                Object.freeze({ nativeSessionId, ...binding, configDigest: first.configDigest }),
-              );
+            started.set(nativeSessionId, Object.freeze({ nativeSessionId, ...binding }));
           },
           profile,
           tools: own,
@@ -186,6 +183,11 @@ export function agyRuntime(options: AgyRuntimeOptions, host?: AgyHost): AgyRunti
       }
     },
     start: (spec) => faults.outward(() => prepare(spec)),
+    restore: (ref, spec) =>
+      faults.outward(() => {
+        if (!isConversationId(ref.nativeSessionId)) throw new HostProblem("fatal", "session_id_invalid");
+        return prepare(spec, ref);
+      }),
     resume: (ref, spec) =>
       faults.outward(() => {
         const known = sessionRef(ref?.nativeSessionId);

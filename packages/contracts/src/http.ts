@@ -9,6 +9,7 @@ import { checkRules } from "./rules.ts";
 import {
   AGENT_REPORTS_HEADER,
   type AgentReport,
+  isConversationReport,
   progressLine,
   SUGGESTION_OWN_COMMITS_HEADER,
   TICKET_LABEL_REFUSALS_HEADER,
@@ -35,7 +36,9 @@ function readReports(header: string | null): AgentReport[] {
         row &&
         validateRunId(row.runId) &&
         validateInstant(row.at) &&
-        (row.line === undefined || (typeof row.line === "string" && progressLine(row.line))),
+        (row.line === undefined ||
+          isConversationReport(row.line) ||
+          (typeof row.line === "string" && progressLine(row.line))),
     );
   } catch {
     return [];
