@@ -168,7 +168,7 @@ describe("project requests", () => {
         chmodSync(file, 0o640);
       },
     ],
-    ["5 KiB", (file: string) => writeFileSync(file, JSON.stringify(request).padEnd(5120), { mode: 0o600 })],
+    ["9 KiB", (file: string) => writeFileSync(file, JSON.stringify(request).padEnd(9216), { mode: 0o600 })],
     ["an extra field", (file: string) => record(file, { ...request, draft: "/tmp/draft.yaml" })],
     ["a mismatched key", (file: string) => record(file, { ...request, requestId: projectId })],
   ] as const) {

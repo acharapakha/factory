@@ -53,7 +53,8 @@ When the file exactly matches the generated Codex reviewer, the draft omits that
 Paths beginning with `**/` and protections held only in storage carry over.
 It lists the other file patterns it skipped.
 The new project copies the effective `approvalCode` and `reviewApproval` values.
-It has no allowed hosts and passthrough is off.
+It gives the draft only the hosts the owner explicitly allowed for this addition.
+Passthrough is off.
 
 `changeProjectFile(text, change, taken, defaults)` edits the teams, model, effort and work type in a file and keeps its comments. If no value is new, the text stays as it is. If a profile name is `taken` by another project, a new model or effort gets profiles named `p-<first eight characters of the project ID>` and `…-review`, and the roles are bound to them. If that name is taken too, a number follows it. A removed team also leaves `trackerStatusTeamIds`. `custom_profiles` refuses all but new teams where the roles use several models or another provider than the project. A model or effort change keeps the automatic Codex reviewer and binds `lead` to a Claude profile of this project’s own if another project shares the primary name. Choosing `ticket_without_validation` removes the automatic reviewer and keeps any separate Claude profile and its role. The result is parsed again, and everything else must be equal.
 

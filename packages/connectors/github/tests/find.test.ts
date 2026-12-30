@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
+  findGitHubProject,
   findGitHubRepositories,
   findGitHubRepository,
   type GhExec,
@@ -88,6 +89,37 @@ function listing(pages: unknown[][], { endless = false, scopes = "repo", body = 
 }
 
 describe("find", () => {
+  it("identifies default package registries without requesting registry configuration", async () => {
+    const base = cli();
+    const blob = (data: string) => ({ __typename: "Blob", isTruncated: false, text: data });
+    const read = async (changed: object) =>
+      findGitHubProject(repository, async (command) => {
+        if (!command.args.some((arg) => arg.includes("manifest: object"))) return base.exec(command);
+        expect(command.args).toContain(`manifest=${facts.defaultBranchRef.target.oid}:package.json`);
+        expect(command.args.some((arg) => arg.includes(".npmrc"))).toBe(false);
+        const body = { nameWithOwner: facts.nameWithOwner, manifest: blob("{}"), yarn: null, ...changed };
+        return headers + JSON.stringify({ data: { viewer: { login: "octo" }, repository: body } });
+      });
+
+    expect(await read({})).toMatchObject({ ok: true, packageHosts: ["registry.npmjs.org"] });
+    expect(await read({ manifest: null })).toMatchObject({ ok: true, packageHosts: [] });
+    const yarn = { __typename: "Blob" };
+    for (const packageManager of [undefined, "yarn@1.22.22", "yarn@2.4.3", "yarn@4.6.0"]) {
+      expect(await read({ yarn, manifest: blob(JSON.stringify({ packageManager })) }), packageManager).toMatchObject({
+        ok: true,
+        packageHosts: ["registry.yarnpkg.com"],
+      });
+    }
+    expect(await read({ yarn, manifest: blob('{"packageManager":"pnpm@10.0.0"}') })).toMatchObject({
+      ok: true,
+      packageHosts: ["registry.npmjs.org"],
+    });
+    expect(await read({ manifest: blob("{") })).toStrictEqual({
+      ok: false,
+      code: "package_hosts_missing",
+    });
+  });
+
   it("the active GitHub account and default branch come from checked CLI reads without requesting a token", async () => {
     const { calls, exec } = cli();
     expect(await findGitHubRepository("https://github.com/example/docs", exec)).toStrictEqual({

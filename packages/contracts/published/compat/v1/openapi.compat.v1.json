@@ -5689,6 +5689,21 @@
           }
         }
       }
+    },
+    "/schemas/projects/ProjectNetworkHosts/v1": {
+      "post": {
+        "operationId": "ProjectNetworkHosts_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProjectNetworkHosts_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProjectNetworkHosts_v1" } } }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -9550,7 +9565,8 @@
                     "questionNotice": {
                       "type": "string",
                       "description": "Why a draft left out the source project's denial of agent questions."
-                    }
+                    },
+                    "packageHosts": { "$ref": "#/components/schemas/ProjectNetworkHosts_v1" }
                   }
                 },
                 "problem": {
@@ -9583,7 +9599,8 @@
                       "type": "string",
                       "pattern": "^[A-Z][A-Z0-9]{0,15}-[1-9][0-9]{0,9}$"
                     },
-                    "matches": { "type": "array", "items": { "$ref": "#/components/schemas/ProjectTeamMatch_v1" } }
+                    "matches": { "type": "array", "items": { "$ref": "#/components/schemas/ProjectTeamMatch_v1" } },
+                    "missingHosts": { "$ref": "#/components/schemas/ProjectNetworkHosts_v1" }
                   }
                 }
               }
@@ -9671,6 +9688,18 @@
         "description": "The tenant-stored name of a project.",
         "type": "string",
         "pattern": "^[a-z][a-z0-9-]{0,63}$"
+      },
+      "ProjectNetworkHosts_v1": {
+        "title": "ProjectNetworkHosts",
+        "description": "Exact lower-case DNS names, without a scheme, port, path or wildcard.",
+        "type": "array",
+        "maxItems": 12,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+        }
       },
       "ProjectOperationId_v1": {
         "title": "ProjectOperationId",

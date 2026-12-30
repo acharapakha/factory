@@ -36,7 +36,7 @@ import {
 import { digest } from "@acharapakha/factory-contracts/digest";
 
 type RequestIdentity = { instanceId: string; principalScopeId: string; requestId: string };
-type Addition = Pick<RequestProjectInput, "repository" | "linearTeam" | "providers">;
+type Addition = Pick<RequestProjectInput, "repository" | "linearTeam" | "providers" | "allowedHosts">;
 /** What the owner wants to be different. Everything that isn't named stays as it is. */
 export type ProjectSettingsChange = {
   projectId: ProjectId;
@@ -63,6 +63,7 @@ export type ProjectRequestFound = {
   effort: string;
   workType: string;
   allowedHosts: readonly [];
+  packageHosts?: readonly string[];
   skippedPaths: readonly string[];
   questionNotice?: string;
 };
@@ -90,6 +91,7 @@ export type ProjectRequestProblem = {
   /** The tracker's key of the open ticket, never its title. */
   ticket?: string;
   matches?: readonly Team[];
+  missingHosts?: readonly string[];
 };
 
 export type ProjectRequestState = {
@@ -126,7 +128,7 @@ export function isProjectAdditions(value: unknown): value is ProjectAdditions {
   );
 }
 
-const requestLimit = 4096;
+const requestLimit = 8 * 1024;
 export const stateLimit = 64 * 1024;
 const keyPattern = /^[0-9a-f]{64}$/;
 const repositoryPattern =
@@ -203,7 +205,7 @@ function isSettingsChange(value: unknown): value is ProjectSettingsChange {
 
 function isRequest(value: unknown): value is ProjectRequest {
   const identity = ["instanceId", "principalScopeId", "requestId", "name", "since"];
-  if (!fields(value, identity, ["repository", "linearTeam", "providers", "change"])) return false;
+  if (!fields(value, identity, ["repository", "linearTeam", "providers", "allowedHosts", "change"])) return false;
   const { instanceId, principalScopeId, since, ...input } = value;
   return (
     ("change" in value
@@ -222,11 +224,13 @@ const isTeam = (value: unknown) => fields(value, ["key", "name"]);
 /** The contract lets clients pass over what is new. The launcher's own records have nothing that isn't named here. */
 function isClosedFound(value: unknown): boolean {
   const own = ["repository", "account", "baseBranch", "team", "profile", "model", "effort", "workType"];
-  return fields(value, [...own, "allowedHosts", "skippedPaths"], ["questionNotice"]) && isTeam(value.team);
+  return (
+    fields(value, [...own, "allowedHosts", "skippedPaths"], ["questionNotice", "packageHosts"]) && isTeam(value.team)
+  );
 }
 function isClosedProblem(value: unknown): value is Record<string, unknown> {
   return (
-    fields(value, ["step", "code"], ["subject", "subjectId", "ticket", "matches"]) &&
+    fields(value, ["step", "code"], ["subject", "subjectId", "ticket", "matches", "missingHosts"]) &&
     steps.some((step) => step === value.step) &&
     PROJECT_PROBLEMS.has(value.code) &&
     (!("subjectId" in value) || uuid(value.subjectId)) &&

@@ -147,7 +147,7 @@ const command = `
   import { linearTracker } from "./src/bindings/linear-tracker.ts";
   import { projectCommand, setupMessage } from "./src/bindings/projects.ts";
   import { askedTrackers } from "./tests/fixtures/trackers.ts";
-  const { args, fail, wait, live, tracker, holds, rule, terminal, olderRelease, noSkills } = JSON.parse(process.argv[1]);
+  const { args, fail, wait, live, tracker, holds, rule, terminal, olderRelease, noSkills, packageHosts } = JSON.parse(process.argv[1]);
   if (olderRelease) {
     // Only this setup process has the earlier list of served tools.
     const { SERVED_TOOLS } = await import("@acharapakha/factory-features/projects/api");
@@ -166,7 +166,7 @@ const command = `
   const outside = {
     async repository(repository) {
       if (repository !== "octo/docs") return broken();
-      return ${JSON.stringify(repositoryFound)};
+      return { ...${JSON.stringify(repositoryFound)}, ...(packageHosts && { packageHosts }) };
     },
     async team(query) {
       if (query === "Other") return {ok:false, code:"team_not_found", matches:[{key:"DOC", name:"Docs"}]};
@@ -220,6 +220,7 @@ const command = `
     process.exitCode = 1;
   }`;
 interface Conditions {
+  packageHosts?: string[];
   olderRelease?: boolean;
   /** Set up as before the factory shipped any skill. */
   noSkills?: boolean;
@@ -926,7 +927,7 @@ echo '{"services":{"postgres":{"environment":{"POSTGRES_DB":"factory"},"ports":[
   return { secrets, credentials, env, code, review };
 }
 
-async function find(first: string, linearTeam = "Docs", conditions?: Conditions) {
+async function find(first: string, linearTeam = "Docs", conditions?: Conditions, allowedHosts?: string[]) {
   const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
   if (!login.ok) expect.unreachable();
   const {
@@ -937,7 +938,14 @@ async function find(first: string, linearTeam = "Docs", conditions?: Conditions)
   const identity = { instanceId, principalScopeId, requestId };
   const key = digest(identity).slice(7);
   const file = join(root, `${key}.request.json`);
-  const request = { ...identity, name: "docs", repository: "octo/docs", linearTeam, since: new Date().toISOString() };
+  const request = {
+    ...identity,
+    name: "docs",
+    repository: "octo/docs",
+    linearTeam,
+    since: new Date().toISOString(),
+    ...(allowedHosts && { allowedHosts }),
+  };
   writeFileSync(file, JSON.stringify(request), { mode: 0o600 });
   const draft = join(root, `${key}.draft.yaml`);
   if (linearTeam === "Other") writeFileSync(draft, "earlier draft", { mode: 0o600 });
@@ -3378,6 +3386,19 @@ if [ -f "$0.seen" ]; then echo '2.1.0 (Claude Code)'; else touch "$0.seen"; echo
     });
     expect(result.status, result.stderr + result.stdout).toBe(0);
     expect(result.stdout).toMatch(/^\+new$/m);
+  });
+
+  it("find refuses missing package hosts and writes only the owner's approvals into the draft", async () => {
+    const { file, run } = project("first");
+    await run();
+    const packageHosts = ["registry.npmjs.org"];
+    const blocked = await find(file, "Docs", { packageHosts });
+    expect(blocked.found).toStrictEqual({ ok: false, code: "package_hosts_missing", missingHosts: packageHosts });
+    expect(existsSync(blocked.draft)).toBe(false);
+
+    const approved = await find(file, "Docs", { packageHosts }, packageHosts);
+    expect(approved.found).toMatchObject({ ok: true, packageHosts });
+    expect((await readDraft(approved.draft)).launch.allowedHosts).toStrictEqual(packageHosts);
   });
 
   it("find changes the repository and team while keeping review, profiles and effective denies", async () => {

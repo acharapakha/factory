@@ -2189,6 +2189,7 @@
                     "effort": { "$ref": "#/components/schemas/Id_v1" },
                     "workType": { "$ref": "#/components/schemas/Id_v1" },
                     "allowedHosts": { "type": "array", "maxItems": 0, "items": { "type": "string" } },
+                    "packageHosts": { "$ref": "#/components/schemas/ProjectNetworkHosts_v1" },
                     "questionNotice": {
                       "type": "string",
                       "description": "Why a draft left out the source project's denial of agent questions."
@@ -2234,6 +2235,7 @@
                       "type": "string",
                       "pattern": "^[A-Z][A-Z0-9]{0,15}-[1-9][0-9]{0,9}$"
                     },
+                    "missingHosts": { "$ref": "#/components/schemas/ProjectNetworkHosts_v1" },
                     "matches": { "type": "array", "items": { "$ref": "#/components/schemas/ProjectTeamMatch_v1" } }
                   }
                 }
@@ -2247,6 +2249,18 @@
         "description": "The tenant-stored name of a project.",
         "type": "string",
         "pattern": "^[a-z][a-z0-9-]{0,63}$"
+      },
+      "ProjectNetworkHosts_v1": {
+        "title": "ProjectNetworkHosts",
+        "description": "Exact lower-case DNS names, without a scheme, port, path or wildcard.",
+        "type": "array",
+        "maxItems": 12,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+        }
       },
       "ProjectRepository_v1": {
         "title": "ProjectRepository",
@@ -2263,6 +2277,7 @@
         "x-extensible-enum": [
           "repository_not_found",
           "repository_empty",
+          "package_hosts_missing",
           "no_push_access",
           "github_login",
           "linear_login",
@@ -2314,6 +2329,7 @@
           "repository": { "$ref": "#/components/schemas/ProjectRepository_v1" },
           "linearTeam": { "$ref": "#/components/schemas/ProjectTeamName_v1" },
           "name": { "$ref": "#/components/schemas/ProjectName_v1" },
+          "allowedHosts": { "$ref": "#/components/schemas/ProjectNetworkHosts_v1" },
           "providers": {
             "description": "Installed providers to use for all roles. Omit to use the project's default models.",
             "type": "array",

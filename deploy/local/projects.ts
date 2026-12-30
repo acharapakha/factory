@@ -1,5 +1,6 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   type CodeHostList,
   chooseCodeHost,
@@ -9,6 +10,7 @@ import {
 } from "../../apps/api/src/bindings/code-hosts.ts";
 import { validateProjectName } from "../../packages/contracts/src/index.ts";
 import { claimsOf, parseProjectFileWithLaunch } from "../../packages/features/projects/src/api/index.ts";
+import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { isAllowedHost } from "../../packages/features/projects/src/switches.ts";
 
 const MAX_FILE = 64 * 1024;
@@ -54,6 +56,16 @@ function readProjectFile(file: string, legacy: boolean, notices?: string[]): str
   } finally {
     closeSync(fd);
   }
+}
+
+function withoutNetwork(text: string) {
+  const yaml = readProjectYaml(text);
+  if (!yaml.ok) return;
+  const input: unknown = yaml.value.doc.toJSON();
+  if (!mapping(input)) return;
+  const { allowedHosts, ...settings } = input;
+  if (allowedHosts !== undefined && (!Array.isArray(allowedHosts) || !allowedHosts.every(isAllowedHost))) return;
+  return { allowedHosts, settings };
 }
 
 type ConflictField = "name" | "repository" | "team" | "projectId" | "profileId";
@@ -170,8 +182,21 @@ export function readProjects(
         notices.push(`${file} inherits its allowed hosts from FACTORY_ALLOWED_HOSTS.`);
     }
     // Setup opens this file again. Never serve a different set of switches than the one we checked.
-    const checkFile = () => {
-      if (text !== readProjectFile(source, single)) throw new Error(`${file} changed during startup. Start again.`);
+    const checkFile = (allowNetworkEdit = false) => {
+      const current = readProjectFile(source, single);
+      if (text === current) return;
+      if (allowNetworkEdit) {
+        const updated = withoutNetwork(current);
+        const earlier = withoutNetwork(text);
+        if (
+          updated &&
+          earlier &&
+          !isDeepStrictEqual(earlier.allowedHosts, updated.allowedHosts) &&
+          isDeepStrictEqual(earlier.settings, updated.settings)
+        )
+          return;
+      }
+      throw new Error(`${file} changed during startup. Start again.`);
     };
     return { file, label, project, claims: { repositories, teams }, ...launch, allowedHosts, checkFile };
   });

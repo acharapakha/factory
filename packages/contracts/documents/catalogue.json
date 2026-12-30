@@ -1523,7 +1523,7 @@
       "family": "projects",
       "name": "InstanceProjects",
       "major": 1,
-      "digest": "sha256:b251b18b36174a6fdca6d4322aef1f7e397d159b76ef0c1a25bab1c93e75e66d"
+      "digest": "sha256:ac24a17679134a4414ae1a705e696d3fb0ee2344fc3f5f34b1a581fa423cf997"
     },
     "urn:factory:projects:NonProjectOperationId:1": {
       "family": "projects",
@@ -1555,6 +1555,12 @@
       "major": 1,
       "digest": "sha256:ba923cd5be577d9050044cc742a902704480971dfb4cac85033e805b5bd49546"
     },
+    "urn:factory:projects:ProjectNetworkHosts:1": {
+      "family": "projects",
+      "name": "ProjectNetworkHosts",
+      "major": 1,
+      "digest": "sha256:cce9565c90a36d780665d91d7827de360511bff9309dbd076440817183d3dea9"
+    },
     "urn:factory:projects:ProjectOperationId:1": {
       "family": "projects",
       "name": "ProjectOperationId",
@@ -1571,7 +1577,7 @@
       "family": "projects",
       "name": "ProjectRequestProblemCode",
       "major": 1,
-      "digest": "sha256:ef28f5f2df02eaeb188a04cbc7a103b9bdef80e048dc0e984866b233202c532a"
+      "digest": "sha256:9a566ab1f4e3c36bd46ff84a03f11a3ee4da2e9a974c30d15237484b2a12d3ab"
     },
     "urn:factory:projects:ProjectTeamMatch:1": {
       "family": "projects",
@@ -1589,7 +1595,7 @@
       "family": "projects",
       "name": "RequestProjectInput",
       "major": 1,
-      "digest": "sha256:e0b656d16e944d3d5e93fad024ffeb632e328160906fe307fb956a8d03569c4e"
+      "digest": "sha256:9ac1489f762e96fdaa4f3d509b57cdb5aa3213c881437fee290306f91437693f"
     },
     "urn:factory:projects:RequestProjectResult:1": {
       "family": "projects",
@@ -8310,7 +8316,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:projects:InstanceProjects:1",
-      "outputDigest": "sha256:b251b18b36174a6fdca6d4322aef1f7e397d159b76ef0c1a25bab1c93e75e66d"
+      "outputDigest": "sha256:ac24a17679134a4414ae1a705e696d3fb0ee2344fc3f5f34b1a581fa423cf997"
     },
     {
       "operationId": "ListLeases",
@@ -8625,7 +8631,7 @@
       "status": 202,
       "inputSchemaId": "urn:factory:projects:RequestProjectInput:1",
       "outputSchemaId": "urn:factory:projects:RequestProjectResult:1",
-      "inputDigest": "sha256:e0b656d16e944d3d5e93fad024ffeb632e328160906fe307fb956a8d03569c4e",
+      "inputDigest": "sha256:9ac1489f762e96fdaa4f3d509b57cdb5aa3213c881437fee290306f91437693f",
       "outputDigest": "sha256:bba561d9c51a87d06da5350b902c23f2be7c55a913d04a613a8812cea674824f"
     },
     {

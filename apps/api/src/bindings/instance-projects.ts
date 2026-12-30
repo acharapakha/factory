@@ -160,6 +160,7 @@ function foundOf(found: ProjectRequestFound): NonNullable<Row["found"]> {
     workType,
     allowedHosts: [],
     skippedPaths: [...skippedPaths],
+    ...(found.packageHosts && { packageHosts: [...found.packageHosts] }),
     ...(found.questionNotice && { questionNotice: found.questionNotice }),
   };
 }
@@ -294,6 +295,7 @@ export function instanceProjects({
     if (!(await mayAsk(caller))) return undefined;
     await check?.();
     if (!validateRequestProjectInput(input)) throw new OperationProblem("invalid_request");
+    if (input.allowedHosts !== undefined && (isChat(caller) || !caller.verifiedOwnerChannel)) return undefined;
     const name = input.name ?? nameOf(input.repository);
     if (!name) throw new OperationProblem("invalid_request");
     if (!folder) throw unavailable();
@@ -420,7 +422,13 @@ export function instanceProjects({
       ...(state?.state === current && { since: state.since }),
       // It holds the first project's protections, profile and account. A chat needs none of that to go on.
       ...(found && !isChat(caller) && { found: foundOf(found) }),
-      ...(problem && state?.state === current && { problem: problemOf(problem, request.name, visible) }),
+      ...(problem &&
+        state?.state === current && {
+          problem: {
+            ...problemOf(problem, request.name, visible),
+            ...(!isChat(caller) && problem.missingHosts && { missingHosts: [...problem.missingHosts] }),
+          },
+        }),
     };
   }
 

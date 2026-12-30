@@ -9,6 +9,7 @@ import type { ProjectCapabilities } from "../types/projects/ProjectCapabilities.
 import type { ProjectCreated } from "../types/projects/ProjectCreated.ts";
 import type { ProjectLifecycleCommand } from "../types/projects/ProjectLifecycleCommand.ts";
 import type { ProjectName } from "../types/projects/ProjectName.ts";
+import type { ProjectNetworkHosts } from "../types/projects/ProjectNetworkHosts.ts";
 import type { ProjectOperationId } from "../types/projects/ProjectOperationId.ts";
 import type { ProjectRepository } from "../types/projects/ProjectRepository.ts";
 import type { ProjectRequestProblemCode } from "../types/projects/ProjectRequestProblemCode.ts";
@@ -33,6 +34,7 @@ export declare const validateProjectCapabilities: Validator<ProjectCapabilities>
 export declare const validateProjectCreated: Validator<ProjectCreated>;
 export declare const validateProjectLifecycleCommand: Validator<ProjectLifecycleCommand>;
 export declare const validateProjectName: Validator<ProjectName>;
+export declare const validateProjectNetworkHosts: Validator<ProjectNetworkHosts>;
 export declare const validateProjectOperationId: Validator<ProjectOperationId>;
 export declare const validateProjectRepository: Validator<ProjectRepository>;
 export declare const validateProjectRequestProblemCode: Validator<ProjectRequestProblemCode>;

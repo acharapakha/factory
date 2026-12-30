@@ -6,13 +6,13 @@ import { toolClient } from "./tool-client.ts";
 
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const PROJECT = "00000000-0000-4000-8000-000000000001";
-const NOTE =
-  "Its agents reach no network host yet. If its checks install packages, the owner adds the hosts to allowedHosts in the project's file and starts the factory again before the first ticket.";
+const HOST = "registry.npmjs.org";
 const ADD = ["project", "add", "octo/docs", "--team", "Docs"];
 
 /** A factory in which every request for a project comes to the given outcome. */
 async function factory(outcome: object) {
   let requestId: string | undefined;
+  const sent: unknown[] = [];
   const baseUrl = fakeApi(async (request, response) => {
     const send = (body: unknown, status = 200) =>
       response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -28,7 +28,9 @@ async function factory(outcome: object) {
     if (request.url === `/v1/projects/${PROJECT}/capabilities`)
       return send({ versions: VERSIONS, projectId: PROJECT, name: "one", operations: [], channels: [] });
     if (request.method === "POST") {
-      requestId = JSON.parse(Buffer.concat(await request.toArray()).toString()).requestId;
+      const input = JSON.parse(Buffer.concat(await request.toArray()).toString());
+      sent.push(input);
+      requestId = input.requestId;
       return send({ ...row, requestId, state: "checking" }, 202);
     }
     const asked = { ...row, requestId, repository: "octo/docs", linearTeam: "Docs", ...outcome };
@@ -40,6 +42,7 @@ async function factory(outcome: object) {
   await writeFile(login, "synthetic-chat\n", { mode: 0o600 });
   return {
     run: (...args: string[]) => cli(env, args),
+    sent,
     async add() {
       const client = await toolClient({ ...env, FACTORY_TOKEN_FILE: login });
       try {
@@ -54,24 +57,25 @@ async function factory(outcome: object) {
 describe("project network", () => {
   afterEach(closeCliFixtures);
 
-  // Why: otherwise the owner learns about the hosts from a first ticket that couldn't install its packages.
-  it("a ready project is said to reach no network host yet, by the command and by the tool", async () => {
-    const { run, add } = await factory({ state: "ready", projectId: PROJECT });
-    const stdout = `docs: The project is ready. Its tickets can be started.\n${NOTE}\n`;
-    expect(await run(...ADD)).toStrictEqual({ status: 0, stdout, stderr: "" });
-    const { isError, json } = await add();
-    expect(isError).toBe(false);
-    expect([json.note, json.settled]).toStrictEqual([NOTE, true]);
+  // A submitted grant belongs to the add request, including a retry of the same request.
+  it("the owner can send host approvals with the add command", async () => {
+    const { run, sent } = await factory({ state: "ready", projectId: PROJECT });
+    const result = await run(...ADD, "--allowed-host", HOST);
+    expect(result.status, result.stderr).toBe(0);
+    expect(sent).toMatchObject([{ allowedHosts: [HOST] }]);
   });
 
-  // Why: A pending project has no usable network policy yet.
-  it("a request that is still under way ends its message with the hosts", async () => {
-    const { run } = await factory({ state: "setting_up", projectId: PROJECT });
-    const { status, stdout, stderr } = await run(...ADD, "--json");
-    expect(status, stderr).toBe(3);
-    const { message } = JSON.parse(stdout);
-    // The command puts its advice on asking again after the message.
-    expect(message.includes(` ${NOTE} To ask again,`), message).toBeTruthy();
+  it("an addition missing a package host tells the owner how to approve it", async () => {
+    const { run } = await factory({
+      state: "refused",
+      problem: { step: "checking", code: "package_hosts_missing", missingHosts: [HOST] },
+    });
+    const { status, stdout, stderr } = await run(...ADD);
+    expect([status, stdout]).toStrictEqual([1, ""]);
+    expect(stderr).toContain(`--allowed-host ${HOST}`);
+    const listed = await run("project", "list");
+    expect(listed.stdout).toContain(`Package setup needs ${HOST}`);
+    expect(listed.stdout).not.toContain("tickets can be started");
   });
 
   // Why: Network instructions for a refused project would imply that setup succeeded.

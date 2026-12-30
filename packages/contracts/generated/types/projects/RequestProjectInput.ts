@@ -1,5 +1,6 @@
 import type { Id } from "../common/Id.ts";
 import type { ProjectName } from "../projects/ProjectName.ts";
+import type { ProjectNetworkHosts } from "../projects/ProjectNetworkHosts.ts";
 import type { ProjectRepository } from "../projects/ProjectRepository.ts";
 import type { ProjectTeamName } from "../projects/ProjectTeamName.ts";
 
@@ -11,6 +12,7 @@ export interface RequestProjectInput {
   repository: ProjectRepository;
   linearTeam: ProjectTeamName;
   name?: ProjectName;
+  allowedHosts?: ProjectNetworkHosts;
   /**
    * Installed providers to use for all roles. Omit to use the project's default models.
    *

@@ -34,6 +34,8 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 ## Interface
 
 - `findGitHubRepository(address)` uses the active GitHub CLI login to check one named repository before a project allowlist exists, without requesting a token or following repository renames. It returns GitHub's canonical name and default branch for a writable nonempty repository, or a typed refusal.
+- `findGitHubProject(address)` reads the root Node package manifest and checks for a Yarn lockfile at the checked commit.
+  It reports the default registry's DNS name and refuses an unreadable manifest.
 - `findGitHubRepositories(origin?)` gives the choices for a first setup with the same login check, and one time limit for all its reads. A github.com `origin` that the account can push to is the only choice, even if it is empty. Otherwise it lists the repositories among the first 500 that the account can push to, the last pushed first, with owner, name and visibility, without archived and disabled ones. `complete` is false if there are more, or if the list moved between pages; then one entry doesn't mean there is only one. Without a login or with an unreadable answer it returns `github_login`.
 - `githubEntry` is what an app's list of code hosts takes: the `id` `connector-github`, `place` for a repository's IDs (or nothing), `invalidIds`, `repositoryName(place)` in lower case for comparing projects, `pullRequestUrl`, `open(place, checkLogs?)`, which reads check logs on github.com only, and `readGuide(place)`.
 - `githubReadGuide(place)` describes the browser login and checks the named account and repository on github.com with a fresh CLI binding. Its `diagnoseAccess` option preserves a missing repository and treats malformed replies as unknown.

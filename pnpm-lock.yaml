@@ -302,6 +302,9 @@ importers:
       '@acharapakha/factory-ports':
         specifier: workspace:*
         version: link:../../packages/ports
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
     devDependencies:
       '@acharapakha/factory-testkit':
         specifier: workspace:*

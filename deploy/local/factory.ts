@@ -40,6 +40,7 @@ import { mapping, readProjectYaml } from "../../packages/features/projects/src/p
 import {
   criticalPathsOf,
   helpersOf,
+  isAllowedHost,
   passthroughOf,
   reviewApprovalOf,
 } from "../../packages/features/projects/src/switches.ts";
@@ -545,7 +546,8 @@ export function programs(
             FACTORY_WORKFLOW_BUILD: machine.build,
             FACTORY_OTLP_TRACES_URL: `http://${LOOPBACK}:${stack.tracesPort}/v1/traces`,
           }),
-        ...runnerProfiles(project, env),
+        ...runnerProfiles(project, env, project.file === projectFile(at)),
+        FACTORY_PROJECT_FILE: project.file,
         ...(needs(project, "codex") && paths("codex", true)),
         ...(needs(project, "agy") && paths("agy", true)),
         FACTORY_ACCOUNT_FILE: accountFile(at),
@@ -570,11 +572,12 @@ export function programs(
 
 export type Programs = ReturnType<typeof programs>;
 
-function runnerProfiles({ profiles, helpers, allowedHosts }: Project, env: NodeJS.ProcessEnv): Env {
+function runnerProfiles({ profiles, helpers }: Project, env: NodeJS.ProcessEnv, legacy: boolean): Env {
+  const fallback = legacy ? env.FACTORY_ALLOWED_HOSTS?.split(",").flatMap((host) => host.trim() || []) : undefined;
   return {
     FACTORY_PROFILES: JSON.stringify(profiles),
     ...(helpers && { FACTORY_HELPERS: "on" }),
-    ...(allowedHosts ? { FACTORY_ALLOWED_HOSTS: allowedHosts.join(",") } : pick(env, ["FACTORY_ALLOWED_HOSTS"])),
+    ...(fallback?.every(isAllowedHost) && { FACTORY_ALLOWED_HOSTS: fallback.join(",") }),
   };
 }
 
@@ -980,7 +983,7 @@ export interface LocalProject extends Project {
   readonly label: string;
   readonly claims: Claims;
   readonly allowedHosts: readonly string[];
-  checkFile(): void;
+  checkFile(allowNetworkEdit?: boolean): void;
 }
 
 function imageFor(env: NodeJS.ProcessEnv, mode: "look" | "get") {

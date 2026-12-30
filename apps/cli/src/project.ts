@@ -8,7 +8,7 @@ const isId = (given: unknown): given is string | undefined =>
   given === undefined || (typeof given === "string" && REQUEST_ID.test(given));
 const text = (given: unknown) => (typeof given === "string" ? given : undefined);
 const string = { type: "string" } as const;
-const ADD = " <owner>/<repository> --team <team> [--provider <id>]... [--name <name>]";
+const ADD = " <owner>/<repository> --team <team> [--provider <id>]... [--name <name>] [--allowed-host <host>]...";
 const CHANGE = "[--team <team>]... [--model <model>] [--effort <effort>] [--work-type <type>]";
 
 /** What is done with whole projects. Each further action is a case here, once the server offers it. */
@@ -42,7 +42,7 @@ export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
           status: "refused",
           code: "owner_file_only",
           sentence:
-            "Network hosts and passthrough can't be changed here. The owner edits them in the project's file on the factory's computer. They count from the next start of the factory.",
+            "The owner changes allowedHosts or passthrough in the project's file on the factory's computer. Host changes apply to new sandboxes. Passthrough changes apply at the next factory start.",
         };
       if (action === "change" && target && given.length && only("team", "model", "effort", "work-type")) {
         const [model, effort, workType] = [text(options.model), text(options.effort), text(options["work-type"])];
@@ -60,11 +60,13 @@ export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
         linearTeam &&
         teams.length === 1 &&
         isId(requestId) &&
-        only("team", "provider", "name", "request-id")
+        only("team", "provider", "name", "request-id", "allowed-host")
       ) {
         const name = text(options.name);
         const providers = Array.isArray(options.provider) ? options.provider.map(String) : undefined;
+        const hosts = options["allowed-host"];
         return commands.addProject({
+          ...(Array.isArray(hosts) && { allowedHosts: hosts.map(String) }),
           repository: target,
           linearTeam,
           ...(providers && { providers }),

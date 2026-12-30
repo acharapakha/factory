@@ -196,7 +196,7 @@ export function additionEffects({
     // A project that this start knew and doesn't serve had no successful setup.
     if (projectId && !known.some((p) => p.projectId === projectId)) served.add(projectId);
     try {
-      for (const project of known) project.checkFile();
+      for (const project of known) project.checkFile(true);
       const all = await read();
       const project = all.find((p) => p.projectId === projectId);
       if (projectId && project) read_.set(projectId, project);
@@ -220,7 +220,7 @@ export function additionEffects({
     let all: readonly LocalProject[];
     try {
       // They run by the files of their start. With others, the check below would be about projects that don't run.
-      for (const project of served) project.checkFile();
+      for (const project of served) project.checkFile(true);
       all = await read(change ? { file: draft, replaces: destination } : { file: draft, name });
     } catch (error) {
       const code = projectFileProblem(error, destination);
@@ -277,7 +277,7 @@ export function additionEffects({
         return checking(row?.lifecycle === "suspended" ? "project_stopped" : "setup_failed");
       let others: readonly LocalProject[];
       try {
-        project.checkFile();
+        project.checkFile(true);
         others = (await read()).filter((p) => p.projectId !== projectId);
       } catch {
         return checking("project_files_invalid");
@@ -288,7 +288,8 @@ export function additionEffects({
       writeFileSync(earlier, bytes, { flag: "wx", mode: 0o600, flush: true });
       // The parsed file and the copy must be of the same moment.
       try {
-        project.checkFile();
+        project.checkFile(true);
+        if (draftDigest(project.file) !== draftDigest(earlier)) return checking("project_files_invalid");
       } catch {
         return checking("project_files_invalid");
       }
@@ -454,7 +455,7 @@ export function additionEffects({
           added.resume(projectId);
           try {
             // A full start skipped setup while suspended. Refresh the installed release before starting its worker.
-            project.checkFile();
+            project.checkFile(true);
             if (added.needsSetup(projectId)) {
               const places = added.places();
               const setup = jobs.setup(project);
@@ -480,7 +481,7 @@ export function additionEffects({
           );
         if (!first) throw new Error("No project is served.");
         // Setup would refuse a file that changed since this start, and the copy would be of other rules.
-        first.checkFile();
+        first.checkFile(true);
       } catch {
         return { problem: checking("project_files_invalid") };
       }
