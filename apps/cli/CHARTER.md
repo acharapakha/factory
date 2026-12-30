@@ -28,6 +28,10 @@ The separate read-only viewer draws activity and the latest command on the termi
 
 ## Interface
 
+`ticket status <item>` and `ticket start <ticket>` also accept the shorter forms `status` and `start`.
+With `--wait <seconds>`, an applied start shows its receipt and then follows the returned item as status does.
+On a refused environment build, status quotes the untrusted build output and includes the lines as `untrustedBuildOutput` in JSON when available.
+
 - `factory [--project <id>] <command> [--json]`, `factory --help`. Command outcomes are `applied` (exit 0), `declined` (exit 1), `pending` (exit 3 after a server confirmation), and `unknown` (exit 3 when no answer is available). Both exit 3 outcomes include the command ID. Reads exit 0, refusals and errors exit 1, and wrong usage exits 2.
 - Below, `factory` stands for the program. Its own texts name it as it runs from the repository's folder, `node apps/cli/src/main.ts`, so a printed command can be copied.
 - `factory admission status` (or `factory admission`) shows whether starts are closed, the mode, the limit and every open item. `--json` includes the revision. The owner closes new starts in one project with `factory --project <id> admission drain` and reopens them with `factory --project <id> admission abort`. Both commands accept `--command-id` for retries. Neither stops work or changes the mode or limit. The update script must drain each project in `FACTORY_PROJECTS` separately and reopen each with the owner's login after startup succeeds. An empty list alone cannot certify shutdown.

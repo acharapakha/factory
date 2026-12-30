@@ -183,7 +183,9 @@ describe("tool start", () => {
     expect(list.isError, JSON.stringify(list)).toBe(false);
     expect(one.isError, JSON.stringify(one)).toBe(false);
     expect(list.json.items[0].now).toBe(one.json.now);
-    expect(one.json.now).toMatch(/checking tests, 60 % done.*said 2 min ago.*reading code, 30 % done.*said 2 min ago/);
+    expect(one.json.now).toMatch(
+      /checking tests, 60 % of this turn done.*said 2 min ago.*reading code, 30 % of this turn done.*said 2 min ago/,
+    );
   });
 
   it("shows why an agent was replaced in status", async () => {

@@ -13,6 +13,7 @@ import {
 } from "@acharapakha/factory-ports/worker-runtime";
 import type { SessionHostOptions, Values } from "./bindings.ts";
 import { leftBehind } from "./cleanup.ts";
+import { earlierQuote } from "./fresh-start.ts";
 import type { liveOutput } from "./live-output.ts";
 import type { observations } from "./observer.ts";
 import { handleOutput } from "./output.ts";
@@ -127,7 +128,14 @@ export async function execute(
     spec.tools ?? p.pins.expectedTools,
   );
   interrupted(signal);
-  const { restart, replacementReason, note: preparationNote } = p;
+  const { restart, replacementReason } = p;
+  const finding = content.workspace?.earlier?.objection;
+  // A cut finding shares its summary and first reasons with the full quote in the objective.
+  const prefix = finding?.replace(/\],"omittedReasons":[1-9]\d*}$/, "");
+  const preparationNote =
+    finding && text.objective.includes(JSON.stringify({ finding: prefix }).slice(0, -2))
+      ? p.note?.replace(earlierQuote(finding), "")
+      : p.note;
   p.note = undefined;
   p.restart = undefined;
   p.replacementReason = undefined;

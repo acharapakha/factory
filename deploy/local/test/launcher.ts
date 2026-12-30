@@ -175,7 +175,7 @@ export async function factory() {
   const storeRow = (row: Row) => putJson("rows", [...rows().filter((old) => old.projectId !== row.projectId), row]);
   const stop = new Set<AbortController>();
   const handles = new Set<Handle>();
-  const launches = new Set<Promise<void>>();
+  const launches = new Set<Promise<unknown>>();
   let current: AbortController | undefined;
   let crashed = false;
   let stackRunning = false;

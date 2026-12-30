@@ -127,6 +127,7 @@ const branchOf = (itemId: string) => `factory/${itemId}`;
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
 interface ForRuns {
+  openReview(itemId: string, read: Reads): Promise<{ objection: string; labels: Labels } | undefined>;
   lastChange(itemId: string, read: Reads): Promise<{ headRevision: string; finishedRevision?: string } | undefined>;
   /** The writer whose sealed change was pushed on this pass, before a possible join. */
   writer(
@@ -328,6 +329,32 @@ export function shipping(
   type Change = Finished & { readonly joined?: Finished; readonly joinedMirror?: string };
 
   type ReviewRuns = Awaited<ReturnType<Reads["reviewRuns"]>>;
+  async function safeObjection(
+    itemId: string,
+    read: Reads,
+    review: NonNullable<Awaited<ReturnType<Reads["review"]>>>,
+    summary: ChangeSummary,
+    maxBytes?: number,
+  ) {
+    const objection = reviewFinding(review.answer, summary, maxBytes);
+    if (objection === null || !(await cleanFinding(Buffer.from(objection), accountEmails, joining.scanner))) return;
+    const provenanceId = digest(["review", itemId, review.traversalId, review.runId]);
+    let known: Labels = { untrusted: true, sensitive: false, uSources: [provenanceId], sSources: [] };
+    // The objection of a big change holds the words of both reviewers.
+    for (const runId of [review.runId, ...(review.other?.answer ? [review.other.runId] : [])]) {
+      const reviewLabels = await read.reviewLabels(runId);
+      if (
+        !reviewLabels ||
+        !validateLabels(reviewLabels) ||
+        checkRules(reviewLabels).length > 0 ||
+        reviewLabels.sensitive
+      )
+        return;
+      known = joinLabels(known, reviewLabels);
+    }
+    return { labels: known, objection };
+  }
+
   async function objections(
     { itemId, headRevision, summary }: Pick<Change, "itemId" | "headRevision" | "summary">,
     traversalId: string,
@@ -934,33 +961,15 @@ export function shipping(
       const change = { diffDigest, labels };
       const review = await read.review(itemId, true);
       if (review?.phase !== "completed" || review.headRevision !== headRevision) return change;
-      const objection = reviewFinding(review.answer, summary);
-      if (objection === null || !(await cleanFinding(Buffer.from(objection), accountEmails, joining.scanner)))
-        return change;
-      let known = labels;
-      // The objection of a big change holds the words of both reviewers.
-      for (const runId of [review.runId, ...(review.other?.answer ? [review.other.runId] : [])]) {
-        const reviewLabels = await read.reviewLabels(runId);
-        if (
-          !reviewLabels ||
-          !validateLabels(reviewLabels) ||
-          checkRules(reviewLabels).length > 0 ||
-          reviewLabels.sensitive
-        )
-          return change;
-        known = joinLabels(known, reviewLabels);
-      }
-      const provenanceId = digest(["review", itemId, review.traversalId, review.runId]);
-      return {
-        diffDigest,
-        labels: joinLabels(known, {
-          untrusted: true,
-          sensitive: false,
-          uSources: [provenanceId],
-          sSources: [],
-        }),
-        objection,
-      };
+      const open = await safeObjection(itemId, read, review, summary);
+      return open ? { diffDigest, labels: joinLabels(labels, open.labels), objection: open.objection } : change;
+    },
+    async openReview(itemId, read) {
+      const review = await read.review(itemId, false, "answered");
+      if (review?.phase !== "completed" || review.refusal || review.answer?.answer !== "ask_owner") return;
+      const summary = await read.changeSummary(itemId, review.headRevision);
+      if (!summary || summary.headRevision !== review.headRevision) return;
+      return safeObjection(itemId, read, review, summary, Infinity);
     },
     async join({ itemId, traversalId, pushed }, read) {
       const finished = await finishedChange(itemId, traversalId, read);

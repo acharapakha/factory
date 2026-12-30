@@ -9,6 +9,7 @@ import { checkRules } from "./rules.ts";
 import {
   AGENT_REPORTS_HEADER,
   type AgentReport,
+  ENVIRONMENT_FAILURE_HEADER,
   isConversationReport,
   progressLine,
   SUGGESTION_OWN_COMMITS_HEADER,
@@ -48,6 +49,8 @@ function readReports(header: string | null): AgentReport[] {
 }
 
 export interface CallOptions {
+  /** Untrusted text from a failed build, only on getWorkReason. */
+  readonly onEnvironmentFailure?: (lines: readonly string[]) => void;
   readonly onKeptFolder?: (path: string, until: string) => void;
   /** Live activity and estimates for this list or status only. Empty also on an older server. */
   readonly onAgentReports?: (reports: readonly AgentReport[]) => void;
@@ -256,6 +259,21 @@ export function transport({
     };
     if (!validate(value) || checkRules(value, context).length) throw new Error(invalid);
     if (matches && !matches(value)) throw new Error("Invalid response target");
+    if (schemaId === "urn:factory:work:WorkReason:1" && call.onEnvironmentFailure) {
+      const encoded = response.headers.get(ENVIRONMENT_FAILURE_HEADER);
+      if (encoded && encoded.length <= 14_336) {
+        let text: string;
+        try {
+          const bytes = Uint8Array.from(atob(encoded), (ch) => ch.charCodeAt(0));
+          text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        } catch {
+          text = "";
+        }
+        const lines = text.split("\n");
+        if (text && lines.length <= 30 && lines.every((line) => !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(line)))
+          call.onEnvironmentFailure(lines);
+      }
+    }
     if (
       call.onKeptFolder &&
       validateCommandReceipt(value) &&
