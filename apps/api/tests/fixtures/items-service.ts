@@ -102,6 +102,8 @@ export async function itemSource(projectId: string, workType = "ticket_without_v
           identifier,
           teamId: "team-1",
           title: identifier === "EX-9" ? "Title".repeat(110) : "Title",
+          ...(identifier === "EX-1" && { url: "https://tracker.example/issue/41/original" }),
+          ...(identifier === "EX-5" && { url: "https://tracker.example/issue/93/current" }),
           description: identifier === "EX-8" && times > 1 ? "Edited" : "Body",
           state: {
             id: "state",

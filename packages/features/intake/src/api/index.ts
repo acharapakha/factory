@@ -7,6 +7,7 @@ import {
   validateId,
   validateItemId,
   validateProjectId,
+  validateWorkTicketUrl,
   validateWorkTypePackEntry,
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
@@ -58,6 +59,7 @@ interface Ticket {
   text: { title: string; description: string; comments: string[] };
   /** For lists, under the objective's labels. */
   title?: string;
+  url?: string;
 }
 
 const TITLE_LIMIT = 500;
@@ -180,6 +182,7 @@ export async function readTicket(
     revision: digestBytes(Buffer.from(JSON.stringify(content))),
     text: { title: issue.title, description: issue.description, comments: comments.map((c) => c.body) },
     ...(title && { title }),
+    ...(validateWorkTicketUrl(issue.url) && { url: issue.url }),
   });
 }
 

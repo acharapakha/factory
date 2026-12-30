@@ -90,8 +90,11 @@ async function projectWithRelease() {
   return { ...project, release };
 }
 
-async function setup({ defaultWorkType = "ticket_without_validation", scan = false, env = {} } = {}) {
-  const project = await projectWithRelease();
+async function setup(
+  { defaultWorkType = "ticket_without_validation", scan = false, env = {} } = {},
+  existing?: Awaited<ReturnType<typeof projectWithRelease>>,
+) {
+  const project = existing ?? (await projectWithRelease());
   const { projectId } = project;
 
   // The operations are the app's own, so they run as in the service: in their own process.
@@ -2013,7 +2016,8 @@ describe("items", () => {
 
   // Why: this list is the only way to find an item without its ID. It must miss none, and show nobody else's.
   it("the list pages through every started item, newest first, and only for its own project", async () => {
-    const { start, owner, member, stranger, projectId, asOwner } = await setup();
+    const service = await setup();
+    const { start, owner, member, stranger, projectId, asOwner } = service;
     expect(await owner.listWork()).toStrictEqual({ projectId, items: [] });
     const ids: string[] = [];
     for (const [index, key] of ["EX-1", "EX-2", "EX-5"].entries()) {
@@ -2071,6 +2075,22 @@ describe("items", () => {
     // The last one decodes to a good item ID all the same.
     for (const wrong of [encoded("item-none"), encoded("\0"), `${cursor}A`])
       await expect(owner.listWork({ cursor: wrong })).rejects.toMatchObject(problem("invalid_request"));
+
+    await asOwner(
+      `insert into public.items_projection values ($1,$2,'task','running',0,'{"variant":"stable"}','manifest','[]',1,'origin',null)`,
+      [projectId, ids[0]],
+    );
+    // A new service has neither seen these tickets in the queue nor kept an earlier tracker answer.
+    const restarted = await setup({}, service);
+    const linked = await restarted.member.listWorkWithTicketUrls();
+    expect(linked.items.map(({ ticket, status }) => [ticket.key, status.status, ticket.url]).sort()).toStrictEqual([
+      ["EX-1", "failed", "https://tracker.example/issue/41/original"],
+      ["EX-2", "failed", undefined],
+      ["EX-5", "running", "https://tracker.example/issue/93/current"],
+    ]);
+    expect(linked.items.find(({ ticket }) => ticket.key === "EX-2")?.ticket).not.toHaveProperty("url");
+    expect(await restarted.trackerReads()).toBe(0);
+    expect(items.every(({ ticket }) => !("url" in ticket))).toBe(true);
   });
 
   // Why: clients tell by this number whether a delivered change was sent back. A lost return would make it look flawless.

@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:d25d563fee1c6e5d8453974df7d2e1faf750c8134dbb7831b3e5774a2e69c66f",
+    "http/v1/openapi.public.v1.json": "sha256:90a4e69da985c28cc142cd2d5f03e28f296287fbfe2e1373a86443203488be0a",
     "http/v1/openapi.instance.v1.json": "sha256:ee0c26338f912fd6f9b9d588961c973d05f0ed520abcaf59411d20a25568d070",
-    "compat/v1/openapi.compat.v1.json": "sha256:050215cdfc31054a1d6adf2126a4ce4a009bda9ec94f08e07b65557675e85489"
+    "compat/v1/openapi.compat.v1.json": "sha256:33be969dfb9152cff0de10034a7cb84960e77952c915102c8af4e3a58aa8e685"
   },
   "families": {
     "attach/v1": {
@@ -24661,6 +24661,65 @@
             "additionalProperties": false,
             "properties": {}
           }
+        },
+        "urn:factory:work:WorkListWithTicketUrls:1": {
+          "name": "WorkListWithTicketUrls",
+          "digest": "sha256:219da487f004f6465eb5499989438797b5f01d3ff38e8c3c6ef7fc5c3fa09d78",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:work:WorkListWithTicketUrls:1",
+            "title": "WorkListWithTicketUrls",
+            "description": "The items that tickets of the project have started, the newest start first. The place of an item never changes, so pages neither repeat nor skip one. All rows of a page come from the same moment. next is there when older items follow.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["projectId", "items"],
+            "properties": {
+              "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+              "items": {
+                "type": "array",
+                "maxItems": 100,
+                "items": {
+                  "description": "One item, as its status, reason and progress reads tell it.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["ticket", "startedAt", "status", "reason", "progress"],
+                  "properties": {
+                    "ticket": {
+                      "description": "The ticket as it was read at the start. Its labels apply to the title, too. title is absent for an item that was started before titles were kept. url is absent when the intake has no tracker address.",
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["key", "labels"],
+                      "properties": {
+                        "key": { "$ref": "urn:factory:common:Id:1" },
+                        "title": { "type": "string", "minLength": 1, "maxLength": 500 },
+                        "url": { "$ref": "urn:factory:work:WorkTicketUrl:1" },
+                        "labels": { "$ref": "urn:factory:common:Labels:1" }
+                      }
+                    },
+                    "startedAt": { "$ref": "urn:factory:common:Instant:1" },
+                    "status": { "$ref": "urn:factory:work:WorkStatus:1" },
+                    "reason": { "$ref": "urn:factory:work:WorkReason:1" },
+                    "progress": { "$ref": "urn:factory:work:WorkProgress:1" }
+                  }
+                }
+              },
+              "next": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,512}$" }
+            }
+          }
+        },
+        "urn:factory:work:WorkTicketUrl:1": {
+          "name": "WorkTicketUrl",
+          "digest": "sha256:639af2be63e42489b466102d9510055ca90861550e48636e8ad546955967c7d3",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:work:WorkTicketUrl:1",
+            "title": "WorkTicketUrl",
+            "description": "The ticket's page address supplied by the tracker.",
+            "type": "string",
+            "format": "uri",
+            "maxLength": 2048,
+            "pattern": "^https://[^/@?#]+(?:[/?#]|$)"
+          }
         }
       },
       "declarations": {},
@@ -25324,7 +25383,59 @@
             }
           }
         ],
-        "urn:factory:work:TakeOverWork:1": [{ "name": "empty", "value": {} }]
+        "urn:factory:work:TakeOverWork:1": [{ "name": "empty", "value": {} }],
+        "urn:factory:work:WorkListWithTicketUrls:1": [
+          {
+            "name": "one-linked-item",
+            "value": {
+              "projectId": "proj-1",
+              "items": [
+                {
+                  "ticket": {
+                    "key": "EX-2",
+                    "labels": { "untrusted": true, "sensitive": false, "uSources": ["ticket-1"], "sSources": [] },
+                    "title": "Add a health check",
+                    "url": "https://tracker.example/issue/41/original"
+                  },
+                  "startedAt": "2026-01-02T03:04:05.000Z",
+                  "status": {
+                    "projectId": "proj-1",
+                    "itemId": "item-2",
+                    "revision": "1",
+                    "status": "running",
+                    "tasks": { "variant": "unknown" },
+                    "openSteers": { "variant": "unknown" },
+                    "spend": { "variant": "unknown" }
+                  },
+                  "reason": { "projectId": "proj-1", "itemId": "item-2" },
+                  "progress": { "projectId": "proj-1", "itemId": "item-2", "pullRequest": { "variant": "none" } }
+                },
+                {
+                  "ticket": {
+                    "key": "EX-1",
+                    "labels": { "untrusted": true, "sensitive": false, "uSources": ["ticket-1"], "sSources": [] }
+                  },
+                  "startedAt": "2026-01-02T03:04:05.000Z",
+                  "status": {
+                    "projectId": "proj-1",
+                    "itemId": "item-1",
+                    "revision": "1",
+                    "status": "failed",
+                    "tasks": { "variant": "unknown" },
+                    "openSteers": { "variant": "unknown" },
+                    "spend": { "variant": "unknown" }
+                  },
+                  "reason": { "projectId": "proj-1", "itemId": "item-1", "endReason": "ci_failed" },
+                  "progress": { "projectId": "proj-1", "itemId": "item-1", "pullRequest": { "variant": "none" } }
+                }
+              ],
+              "next": "aXRlbS0x"
+            }
+          }
+        ],
+        "urn:factory:work:WorkTicketUrl:1": [
+          { "name": "ticket-page", "value": "https://tracker.example/issue/41/original" }
+        ]
       }
     }
   },

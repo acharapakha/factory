@@ -9,7 +9,7 @@ import {
   validateStopWork,
   validateTakeOverWork,
   validateWorkListInput,
-  type WorkList,
+  type WorkListWithTicketUrls,
   type WorkProgress,
   type WorkReason,
   type WorkReview,
@@ -220,7 +220,12 @@ const PAGE_SIZE = 25;
 const cursorOf = (itemId: string) => Buffer.from(itemId).toString("base64url");
 
 /** One page of the project's items, each as its own reads tell it. */
-const listOf = (context: ProjectContext, cursor: string | undefined, limit: number): Promise<WorkList> =>
+const listOf = (
+  context: ProjectContext,
+  cursor: string | undefined,
+  limit: number,
+  includeTicketUrls: boolean,
+): Promise<WorkListWithTicketUrls> =>
   readTogether(context, async (read) => {
     const after = cursor === undefined ? null : Buffer.from(cursor, "base64url").toString();
     // Decoding skips what is no Base64, so only the exact text of a cursor counts.
@@ -232,10 +237,10 @@ const listOf = (context: ProjectContext, cursor: string | undefined, limit: numb
       read,
       rows.map(({ itemId }) => itemId),
     );
-    const items: WorkList["items"] = rows.map(({ itemId, ticket, startedAt, work }) => {
-      const { identifier: key, title, objective } = ticket;
+    const items: WorkListWithTicketUrls["items"] = rows.map(({ itemId, ticket, startedAt, work }) => {
+      const { identifier: key, title, url, objective } = ticket;
       return {
-        ticket: { key, ...(title && { title }), labels: objective.labels },
+        ticket: { key, ...(title && { title }), ...(includeTicketUrls && url && { url }), labels: objective.labels },
         startedAt: startedAt.toISOString(),
         status: statusOf(context, itemId, work),
         reason: reasonOf(context, itemId, work),
@@ -327,7 +332,7 @@ export function workBindings(
   async function withReports(
     caller: ClientPrincipal,
     context: ProjectContext,
-    body: WorkStatus | WorkList,
+    body: WorkStatus | WorkListWithTicketUrls,
     clean: Parameters<Handler>[5],
   ) {
     if (!live) return body;
@@ -373,9 +378,9 @@ export function workBindings(
       return { ...status, ...(lastTransitionAt && { lastTransitionAt }), tasks: { ...tasks, items } };
     }
 
-    let result: WorkStatus | WorkList;
+    let result: WorkStatus | WorkListWithTicketUrls;
     if ("items" in body) {
-      const items: WorkList["items"][number][] = [];
+      const items: WorkListWithTicketUrls["items"][number][] = [];
       for (const row of body.items) items.push({ ...row, status: await observe(row.status) });
       result = { ...body, items };
     } else result = await observe(body);
@@ -445,6 +450,16 @@ export function workBindings(
       );
     };
 
+  const list =
+    (includeTicketUrls: boolean): Handler =>
+    async (caller, input, { projectId }, _stepUp, _check, clean) => {
+      if (!validateWorkListInput(input)) throw new OperationProblem("invalid_request");
+      const context = await open(db, caller, projectId);
+      if (!context) return undefined;
+      const body = await listOf(context, input.cursor, input.limit ?? PAGE_SIZE, includeTicketUrls);
+      return withReports(caller, context, body, clean);
+    };
+
   return [
     [
       "GetDeliveryOrder",
@@ -459,16 +474,8 @@ export function workBindings(
         );
       },
     ],
-    [
-      "ListWork",
-      async (caller, input, { projectId }, _stepUp, _check, clean) => {
-        if (!validateWorkListInput(input)) throw new OperationProblem("invalid_request");
-        const context = await open(db, caller, projectId);
-        return (
-          context && withReports(caller, context, await listOf(context, input.cursor, input.limit ?? PAGE_SIZE), clean)
-        );
-      },
-    ],
+    ["ListWork", list(false)],
+    ["ListWorkWithTicketUrls", list(true)],
     ["GetWorkStatus", read(statusOf)],
     [
       "GetWorkRuns",

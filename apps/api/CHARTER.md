@@ -131,6 +131,9 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   Missing or withheld notes leave the answer intact.
   Chats still have no access to the messages in `GetRunOutput`.
 - `ListWork` pages through the items that tickets started, the newest start first, with the same three answers for each. All rows of a page come from one moment. The place of an item never changes. An item of an earlier version has no title. A cursor that the project does not know is refused as `invalid_request`.
+- `ListWorkWithTicketUrls` gives the same page with each ticket's address, when supplied at intake.
+  The address is read from the stored intake for active and ended items.
+  The separate operation preserves compatibility with published `ListWork` clients, whose closed ticket schema rejects an extra field.
 - `ListSuggestions` gives the owner numbered suggestions from verified retro reports in the last 90 days, newest first.
   `AnswerSuggestion` checks the same report and records the owner's first answer for each suggestion.
   The service scans the report and decoded suggestion text before returning either its suggestions or an answer that uses them.

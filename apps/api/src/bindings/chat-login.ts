@@ -37,6 +37,7 @@ const ALLOWED: ReadonlySet<string> = new Set([
   "ListHumanSteps",
   "ListInstanceProjects",
   "ListWork",
+  "ListWorkWithTicketUrls",
 ]);
 
 export const isChat = (caller: ActorRef | ClientPrincipal): boolean => "origin" in caller && caller.origin === "chat";

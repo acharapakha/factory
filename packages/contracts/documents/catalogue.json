@@ -1565,7 +1565,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:9f41d490d3aa09b577985bc5a27d6910556c9fd4e9acbf7e7fe49902b1df83b3"
+      "digest": "sha256:449cde6f6750dc8779fe778d1ac3ae80720461f20e29bd0d822105a65db296ca"
     },
     "urn:factory:projects:ProjectRepository:1": {
       "family": "projects",
@@ -3541,6 +3541,12 @@
       "major": 1,
       "digest": "sha256:816c38904eef36e45a3f07efad1d8fce413b852d43d4207423ef834172995b75"
     },
+    "urn:factory:work:WorkListWithTicketUrls:1": {
+      "family": "work",
+      "name": "WorkListWithTicketUrls",
+      "major": 1,
+      "digest": "sha256:342254657bb6d301d0a95ca91166ba75d02ed8b25e6b22ab34b6fca75f5effb2"
+    },
     "urn:factory:work:WorkPath:1": {
       "family": "work",
       "name": "WorkPath",
@@ -3582,6 +3588,12 @@
       "name": "WorkStatus",
       "major": 1,
       "digest": "sha256:6a277f403dfc2528c4f1ae178960f380ebb214ea0bcede2ad007ce4e4e1b7a10"
+    },
+    "urn:factory:work:WorkTicketUrl:1": {
+      "family": "work",
+      "name": "WorkTicketUrl",
+      "major": 1,
+      "digest": "sha256:279115b592de38c30bc29b479fbbc44e4ab48e88d62cca336dab4fe2bdd48b31"
     },
     "urn:factory:work:WorkTiming:1": {
       "family": "work",
@@ -8425,6 +8437,28 @@
       "outputSchemaId": "urn:factory:work:WorkList:1",
       "inputDigest": "sha256:816c38904eef36e45a3f07efad1d8fce413b852d43d4207423ef834172995b75",
       "outputDigest": "sha256:2c20c5baebaa89b8ee12d85d32456019e4b8332327d168b866a73e3138878bd9"
+    },
+    {
+      "operationId": "ListWorkWithTicketUrls",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work-with-ticket-urls",
+      "actors": ["reader"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "inputSchemaId": "urn:factory:work:WorkListInput:1",
+      "outputSchemaId": "urn:factory:work:WorkListWithTicketUrls:1",
+      "inputDigest": "sha256:816c38904eef36e45a3f07efad1d8fce413b852d43d4207423ef834172995b75",
+      "outputDigest": "sha256:342254657bb6d301d0a95ca91166ba75d02ed8b25e6b22ab34b6fca75f5effb2"
     },
     {
       "operationId": "OpenRunFolder",

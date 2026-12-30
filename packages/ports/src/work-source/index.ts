@@ -352,6 +352,8 @@ export interface WorkSourceIssue {
   readonly teamId: string;
   readonly projectId?: string;
   readonly milestoneId?: string;
+  /** The ticket's HTTPS page address supplied by the tracker, when it has one. */
+  readonly url?: string;
   readonly title: string;
   readonly description: string;
   readonly state: WorkflowStateInfo;

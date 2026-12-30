@@ -5704,6 +5704,38 @@
           }
         }
       }
+    },
+    "/schemas/work/WorkListWithTicketUrls/v1": {
+      "post": {
+        "operationId": "WorkListWithTicketUrls_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorkListWithTicketUrls_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/WorkListWithTicketUrls_v1" } }
+            }
+          }
+        }
+      }
+    },
+    "/schemas/work/WorkTicketUrl/v1": {
+      "post": {
+        "operationId": "WorkTicketUrl_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorkTicketUrl_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorkTicketUrl_v1" } } }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -14645,6 +14677,45 @@
           "cursor": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,512}$" }
         }
       },
+      "WorkListWithTicketUrls_v1": {
+        "title": "WorkListWithTicketUrls",
+        "description": "The items that tickets of the project have started, the newest start first. The place of an item never changes, so pages neither repeat nor skip one. All rows of a page come from the same moment. next is there when older items follow.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "items"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "items": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "description": "One item, as its status, reason and progress reads tell it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["ticket", "startedAt", "status", "reason", "progress"],
+              "properties": {
+                "ticket": {
+                  "description": "The ticket as it was read at the start. Its labels apply to the title, too. title is absent for an item that was started before titles were kept. url is absent when the intake has no tracker address.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["key", "labels"],
+                  "properties": {
+                    "key": { "$ref": "#/components/schemas/Id_v1" },
+                    "title": { "type": "string", "minLength": 1, "maxLength": 500 },
+                    "url": { "$ref": "#/components/schemas/WorkTicketUrl_v1" },
+                    "labels": { "$ref": "#/components/schemas/Labels_v1" }
+                  }
+                },
+                "startedAt": { "$ref": "#/components/schemas/Instant_v1" },
+                "status": { "$ref": "#/components/schemas/WorkStatus_v1" },
+                "reason": { "$ref": "#/components/schemas/WorkReason_v1" },
+                "progress": { "$ref": "#/components/schemas/WorkProgress_v1" }
+              }
+            }
+          },
+          "next": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,512}$" }
+        }
+      },
       "WorkProgress_v1": {
         "title": "WorkProgress",
         "description": "Where the change of an item stands on the code host, and what an item that has not ended waits for. All of it is read from the factory's own records, never from text that an agent wrote.",
@@ -15075,6 +15146,14 @@
             ]
           }
         }
+      },
+      "WorkTicketUrl_v1": {
+        "title": "WorkTicketUrl",
+        "description": "The ticket's page address supplied by the tracker.",
+        "type": "string",
+        "format": "uri",
+        "maxLength": 2048,
+        "pattern": "^https://[^/@?#]+(?:[/?#]|$)"
       },
       "WorkTiming_v1": {
         "title": "WorkTiming",

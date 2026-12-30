@@ -197,6 +197,7 @@ export function ticketReader(agent: LinearAgent, { instanceId, organization, all
     return {
       id: raw.id,
       identifier: raw.identifier,
+      url: raw.url,
       teamId: raw.team.id,
       ...(raw.project !== null ? { projectId: raw.project.id } : {}),
       ...(raw.projectMilestone !== null ? { milestoneId: raw.projectMilestone.id } : {}),

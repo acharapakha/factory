@@ -128,6 +128,7 @@ The typed contracts the factory uses for any product a user might swap: trackers
     `health()` reports workspace readiness without secret values.
   - `render(destination, payload, labels)` deterministically renders and canonicalizes the complete dispatched fields (including `title`) under monotonic provenance labels, sanitizes or rejects unsafe constructs for untrusted-and-sensitive content, and embeds canonical markers; `liveFacts(target)` reads uncached `teamVisibility`, `audience` and `integrations`, failing closed to `"unknown"`.
   - Reads (`getIssue`, `listIssues`, `listWorkflowStates`) enforce allowed-team scope (`not_found` across teams), map the seven `WorkflowStateCategory` values (failing closed on unknown categories), and emit per-revision `ObjectAuthorshipEvidence`.
+  - Full issue snapshots include the ticket's HTTPS page address when the tracker supplies one.
   - `listQueue()` gives the open tickets of the allowed teams that are to do or in progress, each with its link, priority, age and the state of every ticket it waits for (`open`, `closed`, `cancelled` or `unknown`, never a guess), and the number of those in triage and backlog.
     The list and the number each say whether they are complete.
     Source IDs accompany ticket keys when the tracker supplies them.
