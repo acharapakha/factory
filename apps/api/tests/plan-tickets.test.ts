@@ -32,9 +32,11 @@ import {
   validateRunId,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, digestBytes } from "@acharapakha/factory-contracts/digest";
+import { ok } from "@acharapakha/factory-contracts/kernel";
 import { createClient } from "@acharapakha/factory-contracts/sdk";
 import * as scan from "@acharapakha/factory-platform/scan";
 import * as database from "@acharapakha/factory-platform-db";
+import { ItemStartStore } from "@acharapakha/factory-platform-db/started-service-store";
 import type {
   IssueFacts,
   WorkflowStateInfo,
@@ -45,6 +47,7 @@ import type {
   WorkSourceRelation,
 } from "@acharapakha/factory-ports/work-source";
 import * as pg from "pg";
+import { resultBindings } from "../src/bindings/result.ts";
 import { principal } from "./fixtures/client-sessions.ts";
 import { closeFixtures, fixtureCleanups } from "./fixtures/folder.ts";
 import { serveSdk } from "./fixtures/http.ts";
@@ -1527,5 +1530,199 @@ describe("plan tickets", () => {
     expect(conflicted.dump?.relations).toStrictEqual([]);
     if (conflicted.statusOf("item-retry")?.state !== "stopped") expect.unreachable();
     if (conflicted.statusOf("item-retry")?.key !== "read") expect.unreachable();
+  });
+
+  it("hides a plan's decided-direction artifact from result reads and declines direction commands while exposing real forks", async () => {
+    mock.module("@acharapakha/factory-platform-db", () => realDatabase);
+    const store = new ItemStartStore(PROJECT_ID);
+    const { context, owner, actor, db } = await store.open({ verifiedOwnerChannel: true });
+    const files = new Map<string, Uint8Array>();
+    const bindings = new Map(
+      resultBindings(
+        db,
+        {
+          get: async (projectId, hash) => {
+            const bytes = files.get(hash);
+            return bytes ? ok(bytes) : { ok: false, error: { kind: "not_found", projectId, digest: hash } };
+          },
+        },
+        "test",
+      ),
+    );
+    const ownerCaller = principal("owner");
+    const clear = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+    const sourceRevision = "a".repeat(40);
+    const itemId = asItemId("item-decided-plan");
+
+    const started = await realDatabase.submitIntake(
+      owner,
+      {
+        commandId: "start-decided",
+        operationName: "SubmitIntake",
+        target: "EX-10",
+        originalSchemaId: "urn:factory:work:SubmitIntake:1",
+        causation: { variant: "root", correlationId: "start-decided" },
+        servingBuild: "test",
+        preconditions: {},
+        payload: {},
+      },
+      {
+        connectorInstanceId: CONNECTOR_ID,
+        sourceObjectId: "issue-decided",
+        ticket: { identifier: "EX-10", title: "Plan: Duration flags", objective: { text: "Plan.", labels: clear } },
+        workType: "research",
+      },
+      () => ({ ok: true, value: { itemId } }),
+      () => expect.unreachable(),
+    );
+    if (!started.resultingRef) expect.unreachable();
+    await realDatabase.recordAdmission(context, started.resultingRef.provenanceRef, {
+      variant: "admitted",
+      repository: "repo",
+      baseRevision: sourceRevision,
+    });
+    await realDatabase.recordItemTransition(
+      context,
+      {
+        projectId: PROJECT_ID,
+        itemId,
+        workflowId: `wi/${itemId}`,
+        effectSeq: 1,
+        expectedRevision: 0,
+        fromState: "received",
+        toState: "running",
+        enteredStage: { stageId: "brief", traversalId: "trv-decided" },
+        causation: { variant: "root", correlationId: "corr-decided" },
+      },
+      { workType: "research" },
+      {
+        eventId: "ev-decided-1",
+        contexts: [{ kind: "item", id: itemId }],
+        labels: clear,
+        provenance: {
+          provenanceId: "ev-decided-1",
+          sourceKind: "factory_control",
+          producer: actor,
+          parentRefs: [],
+          observedAt: "2026-12-30T08:00:00.000Z",
+          labels: clear,
+        },
+        servingBuild: "test",
+        causation: { variant: "root", correlationId: "corr-decided" },
+      },
+    );
+
+    const decidedArtifact = {
+      kind: "direction" as const,
+      projectId: PROJECT_ID,
+      itemId,
+      traversalId: "trv-decided",
+      runId: asRunId("run-decided"),
+      sourceRevision,
+      body: {
+        summary: "The ticket already fixes the duration syntax.",
+        direction: "Extend the existing parser.",
+        reason: "The ticket specifies 90s and 5m.",
+      },
+    };
+    const decidedBytes = Buffer.from(canonicalJson(decidedArtifact));
+    const decidedDigest = digestBytes(decidedBytes);
+    files.set(decidedDigest, decidedBytes);
+    store.sealResearch({
+      itemId,
+      traversalId: "trv-decided",
+      runId: "run-decided",
+      artifactId: "checkpoint-decided",
+      resultDigest: decidedDigest,
+      mediaKind: "research_direction",
+    });
+
+    const getResearchResult = bindings.get("GetResearchResult");
+    const getLegacyResult = bindings.get("GetResult");
+    const submitDirectionBinding = bindings.get("SubmitDirection");
+    if (!getResearchResult || !getLegacyResult || !submitDirectionBinding) expect.unreachable();
+
+    expect(
+      await getResearchResult(
+        ownerCaller,
+        undefined,
+        { projectId: PROJECT_ID, id: itemId },
+        undefined,
+        undefined,
+        async () => true,
+      ),
+    ).toStrictEqual({
+      projectId: PROJECT_ID,
+      itemId,
+      result: { variant: "none" },
+    });
+    expect(
+      await getLegacyResult(
+        ownerCaller,
+        undefined,
+        { projectId: PROJECT_ID, id: itemId },
+        undefined,
+        undefined,
+        async () => true,
+      ),
+    ).toStrictEqual({
+      projectId: PROJECT_ID,
+      itemId,
+      result: { variant: "none" },
+    });
+    const declined = await submitDirectionBinding(
+      ownerCaller,
+      {
+        commandId: "11111111-1111-4111-8111-222222222222",
+        schemaId: "urn:factory:work:SubmitDirection:1",
+        expectedRevision: "1",
+        payload: { traversalId: "trv-decided", resultDigest: decidedDigest, choice: "decline" },
+      },
+      { projectId: PROJECT_ID, id: itemId },
+      undefined,
+      async () => {},
+      async () => true,
+    );
+    expect(declined).toMatchObject({ disposition: "declined", decline: { code: "stale_revision" } });
+
+    // A fork brief on the same route remains readable with expectedRevision and accepts a choice.
+    const forkArtifact = {
+      kind: "brief" as const,
+      projectId: PROJECT_ID,
+      itemId,
+      traversalId: "trv-decided",
+      runId: asRunId("run-fork"),
+      sourceRevision,
+      body: {
+        summary: "Two incompatible storage layouts fit.",
+        questions: ["Which storage layout should later work build on?"],
+        directions: ["Per-item files.", "SQLite table."],
+      },
+    };
+    const forkBytes = Buffer.from(canonicalJson(forkArtifact));
+    const forkDigest = digestBytes(forkBytes);
+    files.set(forkDigest, forkBytes);
+    store.sealResearch({
+      itemId,
+      traversalId: "trv-decided",
+      runId: "run-fork",
+      artifactId: "checkpoint-fork",
+      resultDigest: forkDigest,
+      mediaKind: "research_brief",
+    });
+    expect(
+      await getResearchResult(
+        ownerCaller,
+        undefined,
+        { projectId: PROJECT_ID, id: itemId },
+        undefined,
+        undefined,
+        async () => true,
+      ),
+    ).toMatchObject({
+      projectId: PROJECT_ID,
+      itemId,
+      result: { variant: "brief", resultDigest: forkDigest, expectedRevision: "1", brief: forkArtifact },
+    });
   });
 });

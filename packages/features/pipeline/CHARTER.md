@@ -380,9 +380,9 @@ with fixed kinds and carry no turn content or decision evidence.
 - The unreleased bug route uses a read-only triage and reproducer.
   Only a red report from untrusted code on the sealed test allows the writer to start.
   No gate or delivery is available.
-- Research waits for a direction signal and checks the stored choice.
+- Research waits for a direction signal and checks the stored choice, except when a plan's first stage commits an already decided direction.
   A decline cancels the item.
-  Delivery requires the chosen brief and a verified report from the same route.
+  Delivery requires the chosen brief or decided plan direction and a verified report from the same route.
 - **Refused at the start:** a plan with gates, outputs or checkpoints that this workflow does not carry or record, a stage that would be repeated after its own failure, and a person's setup step in a stage that has a time limit or whose failure leads to another stage.
 
 ## State

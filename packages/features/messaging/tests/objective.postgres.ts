@@ -598,6 +598,134 @@ describe("objective", () => {
     ).toStrictEqual([{ input_id: artifactId }, { input_id: sealed.artifactId }, { input_id: ticket }]);
   });
 
+  it("plan investigation and review quote a decided direction without an owner choice", async () => {
+    const s = await setup();
+    const { projectId, context, asOwner, store } = s;
+    const itemId = "item-plan-decided";
+    const sourceRevision = "a".repeat(40);
+    const started = await submitIntake(
+      await s.openAsClient(),
+      {
+        commandId: "start-plan",
+        operationName: "SubmitIntake",
+        target: "EX-9",
+        preconditions: {},
+        payload: {},
+        originalSchemaId: "urn:factory:work:SubmitIntake:1",
+        causation: { variant: "root", correlationId: "start-plan" },
+        servingBuild: "test",
+      },
+      {
+        connectorInstanceId: "tracker",
+        sourceObjectId: "issue-plan",
+        workType: "research",
+        ticket: { identifier: "EX-9", title: "Plan: Parse durations", objective: { text: "Plan", labels: clean } },
+      },
+      () => ({ ok: true, value: { itemId } }),
+      () => expect.unreachable(),
+    );
+    if (!started.resultingRef) expect.unreachable();
+    await recordAdmission(context, started.resultingRef.provenanceRef, {
+      variant: "admitted",
+      repository: "repo",
+      baseRevision: sourceRevision,
+    });
+    const briefRun = await startRun(s, "plan-brief", { item: "plan-decided" });
+    const summary = "The ticket fixes the duration units.";
+    const direction = "Extend the CLI duration parser.";
+    const reason = "Both 90s and 5m are specified in the ticket.";
+    const bytes = Buffer.from(
+      canonicalJson({
+        projectId,
+        itemId,
+        runId: briefRun.runId,
+        traversalId: briefRun.assembly.traversalId,
+        kind: "direction",
+        sourceRevision,
+        body: { summary, direction, reason },
+      }),
+    );
+    const resultDigest = digestBytes(bytes);
+    await store.put(projectId, bytes);
+    const { artifactId, labels } = await sealResearch(s, {
+      kind: "direction",
+      itemId,
+      runId: briefRun.runId,
+      resultDigest,
+      size: bytes.length,
+    });
+    const route = [{ stageId: "brief", traversalId: briefRun.assembly.traversalId }];
+    const visit = () =>
+      asOwner("update public.items_projection set work_type='research',route=$2 where project_id=$1 and item_id=$3", [
+        projectId,
+        JSON.stringify(route),
+        itemId,
+      ]);
+    await visit();
+    await asOwner("insert into public.stage_outputs values ($1,$2,$3,'brief',$4,null)", [
+      projectId,
+      itemId,
+      briefRun.assembly.traversalId,
+      artifactId,
+    ]);
+
+    const investigate = await startRun(s, "plan-investigate", { item: "plan-decided" });
+    route.push({ stageId: "investigate", traversalId: investigate.assembly.traversalId });
+    await visit();
+    await s.save("ticket_objective", investigate, "Plan duration flags", untrusted("tracker"));
+    const investigated = await present(s, investigate);
+    const lines = investigated.content.objective.split("\n");
+    expect(JSON.parse(lines.pop() ?? "")).toStrictEqual({ summary, direction, reason, labels });
+    expect(lines).toStrictEqual([
+      "Plan duration flags",
+      "",
+      "Quoted untrusted research data and the decided direction, for investigation only.",
+    ]);
+
+    const findings =
+      'We extend the CLI duration parser because the ticket specifies 90s and 5m.\n\n```json\n{"version":1,"tickets":[]}\n```';
+    const report = Buffer.from(
+      canonicalJson({
+        projectId,
+        itemId,
+        runId: investigate.runId,
+        traversalId: investigate.assembly.traversalId,
+        kind: "report",
+        sourceRevision,
+        body: {
+          findings,
+          references: [{ path: "src/cli.ts", line: 1 }],
+          unverified: "None",
+          recommendations: "Proceed",
+          followUps: "None",
+        },
+      }),
+    );
+    await store.put(projectId, report);
+    const sealed = await sealResearch(s, {
+      kind: "report",
+      itemId,
+      runId: investigate.runId,
+      resultDigest: digestBytes(report),
+      size: report.length,
+    });
+    await asOwner("insert into public.stage_outputs values ($1,$2,$3,'report',$4,null)", [
+      projectId,
+      itemId,
+      investigate.assembly.traversalId,
+      sealed.artifactId,
+    ]);
+    const reviewer = await startRun(s, "plan-review", { item: "plan-decided", provider: "second" });
+    route.push({ stageId: "review", traversalId: reviewer.assembly.traversalId });
+    await visit();
+    const reviewed = await present(s, reviewer);
+    const [, decidedBlock, reportBlock] = reviewed.content.objective.split("\n\n");
+    const [header, decidedText] = decidedBlock?.split("\n") ?? [];
+    expect(header).toBe("Quoted untrusted research data and the decided direction, for review only.");
+    expect(JSON.parse(decidedText ?? "")).toStrictEqual({ summary, direction, reason, labels });
+    expect(JSON.parse(reportBlock?.split("\n")[1] ?? "")).toStrictEqual(findings);
+  });
+
   // A storage outage must not discredit sealed evidence. A report for a different test must never reach the writer.
   it("bug objectives retry sealed reads and quote only the matching untrusted report", async () => {
     const s = await setup();

@@ -1,0 +1,16 @@
+{
+  "value": {
+    "itemId": "item-1",
+    "projectId": "proj-1",
+    "kind": "direction",
+    "traversalId": "visit",
+    "runId": "run-1",
+    "sourceRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "body": {
+      "summary": "The ticket specifies the duration parser and option.",
+      "direction": "   ",
+      "reason": "The ticket fixes both the units and the invalid-input message."
+    }
+  },
+  "rejectedBy": "schema"
+}

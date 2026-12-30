@@ -41,6 +41,7 @@ import { validateLaunchContent, validateReviewAnswer, validateTurnContent } from
 import {
   validateBugTest,
   validateBugTriage,
+  validatePlanDirection,
   validateResearchBrief,
   validateResearchReport,
 } from "../generated/validators/work.js";
@@ -131,7 +132,7 @@ export function readStageResult(bytes: Uint8Array, expected: Digest) {
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     const value = contentSnapshot(JSON.parse(text));
     if (!value || canonicalJson(value) !== text) return undefined;
-    if (validateBugTest(value) || validateBugTriage(value))
+    if (validateBugTest(value) || validateBugTriage(value) || validatePlanDirection(value))
       return Object.values(value.body).every((s) => s.isWellFormed() && !s.includes("\0")) ? value : undefined;
     if (validateResearchBrief(value)) {
       const { summary, questions, directions } = value.body;

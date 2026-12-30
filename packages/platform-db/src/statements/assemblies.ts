@@ -133,7 +133,7 @@ export const runStart = declare<[string], { headRevision: string; journalId: str
   },
 );
 const researchResultSql = `select t.checkpoint_id, r.run_id, r.traversal_id, t.checkpoint->>'resultDigest' as digest,
-    t.checkpoint->'disposition'->'labels' as labels
+    t.checkpoint->'disposition'->'labels' as labels, a.media_kind
    from (
      select r.project_id, r.item_id, r.run_id, r.traversal_id,
        ($2::text is null and i.work_type='research' and i.route->-1->>'stageId'='review') as reviewing_report
@@ -144,6 +144,7 @@ const researchResultSql = `select t.checkpoint_id, r.run_id, r.traversal_id, t.c
      order by public.run_began_at(r.run_id) desc, r.run_id desc limit 1
    ) r join public.run_fences f using(project_id,run_id)
    join public.turns t using(project_id,run_id)
+   left join public.visible_artifacts a on (a.project_id,a.id)=(r.project_id,t.checkpoint_id)
    where f.run_state->>'tag'='completed' and t.checkpoint->>'resultDigest' is not null
      and (r.reviewing_report is not true or exists (
        select from public.stage_outputs o
@@ -160,21 +161,37 @@ export const researchResult = declare<
     traversalId: string;
     resultDigest: C.Digest;
     labels: C.Labels;
+    mediaKind?: string;
   }
 >(
   "callback",
   researchResultSql,
-  ({ checkpoint_id: artifactId, run_id: runId, traversal_id: traversalId, digest: resultDigest, labels }) => {
+  ({
+    checkpoint_id: artifactId,
+    run_id: runId,
+    traversal_id: traversalId,
+    digest: resultDigest,
+    labels,
+    media_kind: mediaKind,
+  }) => {
     if (
       !C.validateId(artifactId) ||
       !C.validateRunId(runId) ||
       !C.validateId(traversalId) ||
       !C.validateDigest(resultDigest) ||
       !C.validateLabels(labels) ||
-      !labels.untrusted
+      !labels.untrusted ||
+      (mediaKind !== undefined && mediaKind !== null && !C.validateId(mediaKind))
     )
       throw new Error("Invalid stored research result");
-    return { artifactId, runId, traversalId, resultDigest, labels };
+    return {
+      artifactId,
+      runId,
+      traversalId,
+      resultDigest,
+      labels,
+      ...(typeof mediaKind === "string" && { mediaKind }),
+    };
   },
 );
 /** Keeps missing or unreadable labels as null so callers can report why a stored result cannot be used. */

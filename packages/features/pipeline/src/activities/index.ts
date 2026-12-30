@@ -13,7 +13,8 @@ import {
   type TransitionRecordRequest,
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
-import { digestBytes, readResearchResult, readStageResult } from "@acharapakha/factory-contracts/digest";
+import { digestBytes, readStageResult } from "@acharapakha/factory-contracts/digest";
+import { isBigChange, isPlanTitle } from "@acharapakha/factory-domain/work";
 import {
   endDeliveryWait,
   type ProjectContext,
@@ -30,11 +31,10 @@ import { ApplicationFailure } from "@temporalio/activity";
 import { assessChangeCheck, failedChangeCheck, stageChange } from "./change.ts";
 import { advanceDelegation } from "./delegation.ts";
 
-export { isBigChange } from "@acharapakha/factory-domain/work";
 export { readHelperResult } from "./delegation.ts";
 export { readInterruption } from "./interruption.ts";
 export { workflowTiming } from "./timing.ts";
-export { assessChangeCheck, failedChangeCheck, stageChange };
+export { assessChangeCheck, failedChangeCheck, isBigChange, stageChange };
 
 export interface PipelineOptions {
   /** The one project this worker serves. */
@@ -331,24 +331,24 @@ export function pipelineActivities({
     }
     if (work.item?.workType === "research") {
       const first = stageId === "brief";
+      const plan = isPlanTitle(work.intake?.ticket.title);
       const { stored, direction, chosen } = await readTogether(context, async (read) => ({
         stored: await read.researchBrief(itemId),
         direction: await read.direction(itemId),
         chosen: first ? null : await read.chosenBrief(itemId),
       }));
-      const verify = async (ref: typeof stored, kind: "brief" | "report") => {
-        if (!ref) return false;
+      const readVerified = async (ref: typeof stored) => {
+        if (!ref) return undefined;
         const bytes = await readResult?.(ref.resultDigest);
-        const result = bytes && readResearchResult(bytes, ref.resultDigest);
-        return (
-          result &&
-          result.kind === kind &&
+        const result = bytes && readStageResult(bytes, ref.resultDigest);
+        return result &&
           result.itemId === itemId &&
           result.projectId === projectId &&
           result.runId === ref.runId &&
           result.traversalId === ref.traversalId &&
           result.sourceRevision === work.intake?.baseRevision
-        );
+          ? result
+          : undefined;
       };
       const outputId = first ? "brief" : "report";
       const producer =
@@ -368,9 +368,20 @@ export function pipelineActivities({
         if (direction.resultDigest !== stored.resultDigest) return reject("runtime_revoked");
         if (direction.choice === "decline") return reject("direction_declined");
       }
-      if (!(await verify(stored, outputId))) return reject(first ? "invalid_brief" : "invalid_report");
-      if (first && !direction) return { variant: "pending", evidenceRef: stored.artifactId };
-      if (!first && !(await verify(chosen, "brief"))) return reject("invalid_brief");
+      const current = await readVerified(stored);
+      const validCurrent = first
+        ? current?.kind === "brief" || (plan && !direction && current?.kind === "direction")
+        : current?.kind === "report";
+      if (!current || !validCurrent) return reject(first ? "invalid_brief" : "invalid_report");
+      if (first && current.kind === "brief" && !direction)
+        return { variant: "pending", evidenceRef: stored.artifactId };
+      if (!first) {
+        const prior = await readVerified(chosen);
+        const validPrior = chosen?.choice
+          ? prior?.kind === "brief" && Boolean(prior.body.directions[Number(chosen.choice) - 1])
+          : plan && prior?.kind === "direction";
+        if (!validPrior) return reject("invalid_brief");
+      }
       return {
         variant: "passed",
         evidence: {

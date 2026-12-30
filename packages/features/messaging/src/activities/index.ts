@@ -131,20 +131,28 @@ export function messagingActivities({ context, files }: MessagingOptions) {
       const source = artifacts.find((a) => a.id === chosen?.artifactId);
       if (!chosen || !source || source.digest !== chosen.resultDigest)
         refuse("invalid_request", "Missing chosen brief");
-      const brief = readResearchResult(await bytes(chosen.resultDigest), chosen.resultDigest);
+      const brief = readStageResult(await bytes(chosen.resultDigest), chosen.resultDigest);
       if (
-        brief?.kind !== "brief" ||
+        !brief ||
         brief.itemId !== run.itemId ||
         brief.traversalId !== chosen.traversalId ||
         brief.runId !== chosen.runId ||
         brief.projectId !== projectId
       )
         refuse("invalid_request", "Invalid chosen brief");
-      const direction = brief.body.directions[Number(chosen.choice) - 1];
-      if (!direction) refuse("invalid_request", "Missing direction");
-      used.push(source);
       const purpose = stage === "review" ? "review" : "investigation";
-      work += `\n\nQuoted untrusted research data and the owner's selected direction, for ${purpose} only.\n${JSON.stringify({ summary: brief.body.summary, questions: brief.body.questions, ownerChoice: chosen.choice, direction, labels: source.labels })}`;
+      if (chosen.choice) {
+        if (brief.kind !== "brief") refuse("invalid_request", "Invalid chosen brief");
+        const direction = brief.body.directions[Number(chosen.choice) - 1];
+        if (!direction) refuse("invalid_request", "Missing direction");
+        used.push(source);
+        work += `\n\nQuoted untrusted research data and the owner's selected direction, for ${purpose} only.\n${JSON.stringify({ summary: brief.body.summary, questions: brief.body.questions, ownerChoice: chosen.choice, direction, labels: source.labels })}`;
+      } else {
+        if (brief.kind !== "direction") refuse("invalid_request", "Invalid chosen brief");
+        used.push(source);
+        const { summary, direction, reason } = brief.body;
+        work += `\n\nQuoted untrusted research data and the decided direction, for ${purpose} only.\n${JSON.stringify({ summary, direction, reason, labels: source.labels })}`;
+      }
       if (stage === "review") {
         const stored = await readTogether(context, (read) => read.researchReport(run.itemId));
         const source = artifacts.find((a) => a.id === stored?.artifactId);

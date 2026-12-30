@@ -3,7 +3,7 @@ export { isPlanTitle } from "@acharapakha/factory-domain/work";
 // The format and rules of a planned ticket list. The text is that of the research ticket in PLAN.md of the Linear agent
 // connector, and a test keeps the two equal.
 
-const FORMAT = `Plan the work as tickets that the factory can build. Your findings must hold exactly one block that starts with three backticks and \`json\`, and it holds the list of tickets. All your findings together have at most 16,000 characters, so a plan holds about eight tickets. If there is more to do, say first, before the block, what the plan leaves out.
+const FORMAT = `Plan the work as tickets that the factory can build. Before the block, state in one sentence the chosen direction and the reason for it. Your findings must hold exactly one block that starts with three backticks and \`json\`, and it holds the list of tickets. All your findings together have at most 16,000 characters, so a plan holds about eight tickets. If there is more to do, also say before the block what the plan leaves out.
 
 ### The fields
 

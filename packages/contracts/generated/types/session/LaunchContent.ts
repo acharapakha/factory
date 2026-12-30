@@ -54,6 +54,10 @@ export interface LaunchContent {
    */
   research?: {
     kind: "brief" | "report" | "triage" | "test";
+    /**
+     * Allow a plan brief to record a decided direction when there is no fork.
+     */
+    plan?: boolean;
     itemId: ItemId;
     traversalId: Id;
   };

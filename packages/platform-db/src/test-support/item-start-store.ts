@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
-import type { CommandReceipt, IntakeRecord, ItemId, ProjectId } from "@acharapakha/factory-contracts";
+import type { CommandReceipt, Digest, IntakeRecord, ItemId, Labels, ProjectId } from "@acharapakha/factory-contracts";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import { openRepositoriesFor } from "../repositories/activity.ts";
 import * as approvals from "../statements/approvals.ts";
-import { direction, saveDirection } from "../statements/assemblies.ts";
+import { direction, researchResult, saveDirection } from "../statements/assemblies.ts";
 import * as core from "../statements/core.ts";
 import * as delivery from "../statements/delivery.ts";
 import * as evidence from "../statements/evidence.ts";
@@ -33,6 +33,13 @@ type ItemRow = {
   status: string;
   end_reason: string | null;
 } & Row;
+type OutputRow = {
+  item_id: string;
+  traversal_id: string;
+  output_id: string;
+  output_ref: string;
+  head_revision: string | null;
+};
 type StepRow = {
   item_id: string;
   state: string;
@@ -47,6 +54,16 @@ export class ItemStartStore {
   readonly #intakes = new Map<string, IntakeRow>();
   readonly #items = new Map<string, ItemRow>();
   readonly #directions = new Map<string, Row>();
+  readonly #research: {
+    item_id: string;
+    traversal_id: string;
+    checkpoint_id: string;
+    run_id: string;
+    digest: Digest;
+    labels: Labels;
+    media_kind: string;
+  }[] = [];
+  readonly #outputs: OutputRow[] = [];
   readonly #steps = new Map<string, StepRow>();
   readonly #receipts = new Map<string, CommandReceipt>();
   readonly #outbox = new Map<string, Row>();
@@ -141,6 +158,7 @@ export class ItemStartStore {
       rows([...this.#receipts.values()].find((r) => r.principalScopeId === scope && r.commandId === id)),
     );
     this.#on(delivery.receiptByKey, (key) => rows(this.#receipts.get(key)));
+    this.#on(delivery.recordChannel, () => []);
     this.#raw(delivery.accept, (_project, _scope, _id, key, _digest, proposed) => {
       this.#receipts.set(key, JSON.parse(proposed));
       return [{}];
@@ -211,10 +229,77 @@ export class ItemStartStore {
 
     this.#raw(items.item, (id) => rows(this.#items.get(id)));
     this.#raw(items.itemsOf, (ids) => ids.flatMap((id) => rows(this.#items.get(id))));
+    this.#on(intakes.originalStart, () => []);
     this.#raw(direction, (id) => rows(this.#directions.get(id)));
     this.#on(saveDirection, (_project, id, traversal_id, result_digest, choice, command_key) => {
       this.#directions.set(id, { traversal_id, result_digest, choice, command_key });
       return [];
+    });
+    this.#raw(researchResult, (item_id, traversal_id) => {
+      const item = this.#items.get(item_id);
+      const route = Array.isArray(item?.route) ? (item.route as { stageId?: string; traversalId?: string }[]) : [];
+      const reviewing = traversal_id === null && item?.work_type === "research" && route.at(-1)?.stageId === "review";
+      const target = traversal_id ?? (reviewing ? route.at(-2)?.traversalId : route.at(-1)?.traversalId);
+      const found = this.#research.findLast(
+        (row) =>
+          row.item_id === item_id &&
+          row.traversal_id === target &&
+          (!reviewing ||
+            this.#outputs.some(
+              (o) =>
+                o.item_id === item_id &&
+                o.traversal_id === row.traversal_id &&
+                o.output_id === "report" &&
+                o.output_ref === row.checkpoint_id,
+            )),
+      );
+      return rows(found);
+    });
+    this.#on(items.saveOutput, (_project, item_id, traversal_id, output_id, output_ref, head_revision) => {
+      if (
+        this.#outputs.some((o) => o.item_id === item_id && o.traversal_id === traversal_id && o.output_id === output_id)
+      )
+        return [];
+      this.#outputs.push({ item_id, traversal_id, output_id, output_ref, head_revision });
+      return [true];
+    });
+    this.#on(items.matchingOutput, (item_id, traversal_id, output_id, output_ref, head_revision) =>
+      this.#outputs.some(
+        (o) =>
+          o.item_id === item_id &&
+          o.traversal_id === traversal_id &&
+          o.output_id === output_id &&
+          o.output_ref === output_ref &&
+          o.head_revision === head_revision,
+      )
+        ? [true]
+        : [],
+    );
+    this.#raw(items.outputs, (item_id) => {
+      const item = this.#items.get(item_id);
+      const route = Array.isArray(item?.route) ? (item.route as { traversalId?: string }[]) : [];
+      const active = new Map(route.map((step, index) => [step.traversalId, index]));
+      const latest = new Map<string, OutputRow>();
+      for (const row of this.#outputs) {
+        const seq = active.get(row.traversal_id);
+        if (row.item_id !== item_id || seq === undefined) continue;
+        const prior = latest.get(row.output_id);
+        if (!prior || (active.get(prior.traversal_id) ?? -1) <= seq) latest.set(row.output_id, row);
+      }
+      return [...latest.values()].sort((a, b) => a.output_id.localeCompare(b.output_id));
+    });
+    this.#on(items.takeEdge, (_project, item_id, edge_id, cap, revision) => {
+      const item = this.#items.get(item_id);
+      const edges = Array.isArray(item?.edges)
+        ? [...(item.edges as { edgeId: string; count: number; cap: number | null; revision: number }[])]
+        : [];
+      const index = edges.findIndex((e) => e.edgeId === edge_id);
+      const count = (edges[index]?.count ?? 0) + 1;
+      const entry = { edgeId: edge_id, count, cap, revision };
+      if (index >= 0) edges[index] = entry;
+      else edges.push(entry);
+      if (item) this.#items.set(item_id, { ...item, edges });
+      return [count];
     });
     this.#on(approvals.newestOfItem, () => []);
     this.#on(items.traversalRuns, () => []);
@@ -283,6 +368,12 @@ export class ItemStartStore {
     this.#on(items.releaseFinished, (id) => {
       this.#turns.delete(id);
       return [];
+    });
+    this.#raw(items.releaseStageTurn, (id, traversal_id) => {
+      const turn = this.#turns.get(id);
+      if (turn?.traversal_id !== traversal_id) return [];
+      this.#turns.delete(id);
+      return [{ kind: turn.kind }];
     });
     this.#on(lost.lockItem, () => []);
     this.#on(lost.itemRuns, () => []);
@@ -375,7 +466,27 @@ export class ItemStartStore {
       .map(({ state, waiter }) => ({ state, waiter }));
   }
 
-  async open() {
+  sealResearch(entry: {
+    itemId: ItemId;
+    traversalId: string;
+    runId: string;
+    artifactId: string;
+    resultDigest: Digest;
+    mediaKind: string;
+    labels?: Labels;
+  }) {
+    this.#research.push({
+      item_id: entry.itemId,
+      traversal_id: entry.traversalId,
+      checkpoint_id: entry.artifactId,
+      run_id: entry.runId,
+      digest: entry.resultDigest,
+      media_kind: entry.mediaKind,
+      labels: entry.labels ?? { untrusted: true, sensitive: false, uSources: [entry.runId], sSources: [] },
+    });
+  }
+
+  async open({ verifiedOwnerChannel = false }: { verifiedOwnerChannel?: boolean } = {}) {
     const actor = { instanceId: "test", actorId: "worker", kind: "service" } as const;
     const run = <T>(fn: (tx: ProjectTx) => Promise<T>) => {
       const query: Tx["query"] = async (statement, ...args) => {
@@ -401,19 +512,31 @@ export class ItemStartStore {
     });
     const service = await db.resolveScope(actor, this.projectId);
     const owner = await db.resolveScope(
-      {
-        kind: "client",
-        actor,
-        principalScopeId: "owner",
-        clientId: "owner",
-        accountId: "owner",
-        sessionId: "owner",
-        verifiedOwnerChannel: false,
-        origin: "connector",
-      },
+      verifiedOwnerChannel
+        ? {
+            kind: "client",
+            actor: { instanceId: "owners-login", actorId: "owner", kind: "human" },
+            principalScopeId: "owner",
+            clientId: "cli",
+            accountId: "owner",
+            sessionId: "owner",
+            verifiedOwnerChannel: true,
+            origin: "human",
+            channel: "cli",
+          }
+        : {
+            kind: "client",
+            actor,
+            principalScopeId: "owner",
+            clientId: "owner",
+            accountId: "owner",
+            sessionId: "owner",
+            verifiedOwnerChannel: false,
+            origin: "connector",
+          },
       this.projectId,
     );
     if (!service.ok || !owner.ok) throw new Error("Could not open in-memory item-start project");
-    return { context: service.value, owner: owner.value, actor };
+    return { context: service.value, owner: owner.value, actor, db };
   }
 }

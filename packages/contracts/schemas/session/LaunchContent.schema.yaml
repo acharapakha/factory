@@ -68,6 +68,7 @@ properties:
     required: [kind, itemId, traversalId]
     properties:
       kind: { type: string, enum: [brief, report, triage, test] }
+      plan: { type: boolean, description: Allow a plan brief to record a decided direction when there is no fork. }
       itemId: { $ref: "urn:factory:common:ItemId:1" }
       traversalId: { $ref: "urn:factory:common:Id:1" }
   review:

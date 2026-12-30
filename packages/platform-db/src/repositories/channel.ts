@@ -404,7 +404,10 @@ interface Checkpoint {
   summary?: C.ChangeSummary;
   /** What a review answered. It has to be about the change that its run was started for. */
   review?: C.ReviewAnswer;
-  research?: { result: C.ResearchBrief | C.ResearchReport | C.BugTriage | C.BugTest; resultDigest: C.Digest };
+  research?: {
+    result: C.ResearchBrief | C.ResearchReport | C.PlanDirection | C.BugTriage | C.BugTest;
+    resultDigest: C.Digest;
+  };
   report?: { digest: C.Digest; size: number };
   labels: C.Labels;
   publication?: {
@@ -466,6 +469,7 @@ function validate(command: C.TurnCommit, data: Checkpoint) {
       c.turnOutcome !== "result" ||
       (!C.validateResearchBrief(brief) &&
         !C.validateResearchReport(brief) &&
+        !C.validatePlanDirection(brief) &&
         !C.validateBugTriage(brief) &&
         !C.validateBugTest(brief)) ||
       brief.projectId !== c.logicalTurn.projectId ||
@@ -648,10 +652,13 @@ async function checkpoint(
       invalid("The answer is not about the reviewed change");
     if (launch?.research || data.research) {
       const brief = data.research?.result;
+      const matchesKind =
+        launch?.research?.kind === brief?.kind ||
+        (launch?.research?.kind === "brief" && launch.research.plan === true && brief?.kind === "direction");
       if (
         !brief ||
         !launch?.research ||
-        launch.research.kind !== brief.kind ||
+        !matchesKind ||
         launch.research.itemId !== brief.itemId ||
         launch.research.traversalId !== brief.traversalId ||
         launch.workspace?.baseRevision !== brief.sourceRevision
