@@ -20,6 +20,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -1349,7 +1350,8 @@ async function checkPreviousStart(
     );
   }
   const dockerEnv = forDocker(env);
-  const findProxy = () => system.ask("docker", ["ps", "-aq", "--filter", `name=^${own.proxy}$`], dockerEnv);
+  const findProxy = () =>
+    system.ask("docker", ["ps", "-aq", "--no-trunc", "--filter", `name=^${own.proxy}$`], dockerEnv);
   // Capture the ID before checking ports so removal cannot target a replacement by name.
   const proxy = docker ? await findProxy() : "";
   // Not the board's port: without it only the board is off, and that is said when it can't start.
@@ -1357,7 +1359,12 @@ async function checkPreviousStart(
     if (!(await system.portFree(port)))
       found.push(`Another program uses port ${port}, which the factory needs. Stop it, or set FACTORY_PORT.`);
   if (strict && proxy === undefined) found.push("Docker cannot check for the proxy of an earlier start.");
-  else if (proxy && clean && found.length === 0) {
+  else if (
+    proxy &&
+    clean &&
+    found.length === 0 &&
+    proxy === (await readFile(proxyIdFile(at), "utf8").catch(() => "")).trim()
+  ) {
     if ((await system.ask("docker", ["rm", "-f", proxy], dockerEnv)) !== undefined || (await findProxy()) === "")
       clean.say(`Removed the proxy container of an earlier start (${own.proxy}).`);
     else found.push(`Docker could not remove the proxy container of an earlier start (${own.proxy}).`);

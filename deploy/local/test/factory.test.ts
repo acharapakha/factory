@@ -2260,7 +2260,7 @@ describe("factory", () => {
     expect(await problems()).toMatch(new RegExp(`Another program uses port ${first}`));
   });
 
-  it("a start removes the earlier proxy container and starts the factory", async () => {
+  it.each(["matching", "different", "missing"] as const)("startup checks a %s proxy ID record", async (record) => {
     const site = startMachine();
     const { at, env, system } = site;
     const proxy = `factory-proxy-${env.FACTORY_PORT}`;
@@ -2272,12 +2272,16 @@ describe("factory", () => {
       exists: () => false,
       stop: () => expect.unreachable("No processes survived"),
     };
-    let container = "old-proxy-id";
+    const id = "a".repeat(64);
+    const idFile = join(at.home, "proxy.id");
+    const recorded = record === "matching" ? id : `${id.slice(0, -1)}b`;
+    if (record !== "missing") writeFileSync(idFile, recorded);
+    let container = id;
     delete system.previousStart;
     system.portFree = async () => true;
     system.run = async (file, args, settings, raw) => {
       if (file === "docker" && args[0] === "ps") {
-        expect(args).toStrictEqual(["ps", "-aq", "--filter", `name=^${proxy}$`]);
+        expect(args).toStrictEqual(["ps", "-aq", "--no-trunc", "--filter", `name=^${proxy}$`]);
         return container;
       }
       if (file === "docker" && args[0] === "rm") {
@@ -2292,8 +2296,19 @@ describe("factory", () => {
       return run(file, args, settings, raw);
     };
     const { status, stderr, stdout, seen } = await launchMachine(site);
+    if (record !== "matching") {
+      expect(status).toBe(1);
+      expect(stderr).toMatch(/proxy's container of an earlier start is still there/);
+      expect(container).toBe(id);
+      expect(stdout).not.toContain("Removed the proxy");
+      expect(seen).toStrictEqual([]);
+      if (record === "missing") expect(existsSync(idFile)).toBe(false);
+      else expect(readFileSync(idFile, "utf8")).toBe(recorded);
+      return;
+    }
     expect(status, stderr).toBe(0);
     expect(container).toBe("");
+    expect(existsSync(idFile)).toBe(false);
     expect(stdout.split("\n").filter((line) => line.includes("Removed the proxy"))).toStrictEqual([
       `Removed the proxy container of an earlier start (${proxy}).`,
     ]);
