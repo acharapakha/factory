@@ -116,6 +116,14 @@ it("keys and builds every external stage by its local image ID", async () => {
   );
 });
 
+it("resolves stage names case-insensitively in FROM and COPY", async () => {
+  const { docker, builds } = engine();
+  input.choice = { dockerfile: "Dockerfile" };
+  file("Dockerfile", "FROM debian AS Alpine\nFROM aLpInE\nCOPY --from=ALPINE /etc/os-release /release");
+  expect(await buildEnvironment(input, docker)).toMatchObject({ image });
+  expect(builds[0]?.[3]).toBe(`FROM ${parentId} AS Alpine\nFROM aLpInE\nCOPY --from=ALPINE /etc/os-release /release`);
+});
+
 // Why: only a missing image warrants a pull or an expensive rebuild.
 it("reports inspection problems without pulling or rebuilding", async () => {
   const { docker, builds } = engine();
@@ -137,6 +145,29 @@ it("reports inspection problems without pulling or rebuilding", async () => {
   expect(invalid).toMatchObject({ sentence: expect.stringMatching(/inspect/i) });
   expect(pulls).toEqual([]);
   expect(builds).toHaveLength(2);
+});
+
+it("checks the network before pulling but skips it on cache hits", async () => {
+  const { docker } = engine();
+  input.choice = { image: "tools:dev" };
+  await buildEnvironment(input, docker);
+  input.network = { ...network, env: { ...network.env, HTTPS_PROXY: "bad-url" } };
+  const calls: string[] = [];
+  const build = (reply?: typeof absent) =>
+    buildEnvironment(input, async (...call) => {
+      const [args] = call;
+      if (args[0] === "network" || args[0] === "pull") calls.push(args[0]);
+      if (reply && args[1] === "inspect" && args[2] === "tools:dev") return reply;
+      return docker(...call);
+    });
+  expect(await build()).toMatchObject({ image });
+  expect(calls).toEqual([]);
+  expect(await build(absent)).toMatchObject({ sentence: expect.stringContaining("proxy") });
+  expect(calls).toEqual(["network"]);
+  expect(await build({ code: 1, output: "daemon busy bad-url" })).toMatchObject({
+    sentence: expect.stringContaining("inspect"),
+    lines: ["daemon busy [proxy]"],
+  });
 });
 
 it("reports the failed parent pull with sanitized diagnostics", async () => {

@@ -109,18 +109,19 @@ function check(file: string, parents: Set<string>) {
       const match = /^\s*from\s+(\S+)(?:\s+as\s+([\w.-]+))?\s*$/i.exec(line);
       if (!match?.[1] || !reference.test(match[1]))
         throw new Refusal("Use a literal FROM image so the factory can check it before building.");
-      if (!stages.has(match[1])) {
+      if (!stages.has(match[1].toLowerCase())) {
         const parent = match[1];
         parents.add(parent);
         rows.length = start;
         rows.push((ids) => line.replace(/^(\s*from\s+)\S+/i, `$1${ids.get(parent)}`));
       }
-      if (match[2]) stages.add(match[2]);
+      if (match[2]) stages.add(match[2].toLowerCase());
     }
     if (/^\s*copy\s/i.test(line)) {
       for (const flag of line.trim().split(/\s+/).slice(1)) {
         if (!flag.startsWith("--")) break;
-        if (!/^--chown=[\w.:-]+$/.test(flag) && !stages.has(/^--from=([\w.-]+)$/.exec(flag)?.[1] ?? ""))
+        const from = /^--from=([\w.-]+)$/.exec(flag)?.[1];
+        if (!/^--chown=[\w.:-]+$/.test(flag) && !stages.has(from?.toLowerCase() ?? ""))
           throw new Refusal("Use COPY with only --chown or --from naming a build stage.");
       }
     }

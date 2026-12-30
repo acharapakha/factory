@@ -164,13 +164,11 @@ export async function buildEnvironment(
       DOCKER_CONFIG: dockerConfig,
     };
     function diagnostics(output: string) {
-      const proxy = network.env.HTTPS_PROXY;
-      return output
-        .replaceAll(proxy, "[proxy]")
-        .replaceAll(new URL(proxy).username || proxy, "[proxy]")
-        .trimEnd()
-        .split("\n")
-        .slice(-20);
+      const proxy = network?.env?.HTTPS_PROXY;
+      const username = proxy && URL.parse(proxy)?.username;
+      if (proxy) output = output.replaceAll(proxy, "[proxy]");
+      if (username) output = output.replaceAll(username, "[proxy]");
+      return output.trimEnd().split("\n").slice(-20);
     }
     async function run(args: string[], file?: string) {
       const { code, output: raw } = await docker(args, env, signal, file);
@@ -204,11 +202,19 @@ export async function buildEnvironment(
       lines = diagnostics(stripVTControlCharacters(output));
       throw new Refusal(`Docker could not inspect ${name}.`);
     }
+    let checkedOptions: string[] | undefined;
+    async function networkOptions() {
+      if (checkedOptions) return checkedOptions;
+      if (!network?.name || !/^\w[\w.-]*$/.test(network.name)) throw new Refusal("Supply an isolated build network.");
+      checkedOptions = buildOptions(network, first(await run(["network", "inspect", network.name])));
+      return checkedOptions;
+    }
     const ids = new Map<string, string>();
     for (const parent of parents) {
       let metadata = await inspect(parent);
       if (!metadata) {
         if (localRegistry(parent)) throw new Refusal("Pull this base image yourself before building.");
+        await networkOptions();
         await run(["pull", parent]);
         metadata = await inspect(parent);
       }
@@ -246,8 +252,7 @@ export async function buildEnvironment(
         return ready(saved, "reuse");
       }
     }
-    if (!network?.name || !/^\w[\w.-]*$/.test(network.name)) throw new Refusal("Supply an isolated build network.");
-    const options = buildOptions(network, first(await run(["network", "inspect", network.name])));
+    const options = await networkOptions();
     const id = randomUUID();
     const project = `factory-project:${id}`;
     const result = `factory-environment-${id}`;
