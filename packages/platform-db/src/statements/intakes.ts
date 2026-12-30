@@ -395,6 +395,8 @@ interface TrackerFacts {
   status: ItemState | null;
   takenOver: boolean;
   accepted: boolean;
+  /** Delivered work whose start has no stage that ships, such as a plan or a report. It never has a merge. */
+  deliveredReport: boolean;
   unsettledMerge: boolean;
   previous: TrackerStatus | null;
   expectedStateId: string;
@@ -421,6 +423,10 @@ export const trackerFacts = declare<[string | null], TrackerFacts>(
     (${owned}) taken_over,
     u.desired,u.expected_state_id,u.target_state_id,u.state,u.reason,u.claims,
     proof.revision,proof.assessment,
+    p.status in ('delivered','closed') and exists(select from public.outbox o
+      where o.project_id=i.project_id and o.kind=1 and o.target_ref=i.item_id and o.dedupe_key=i.intake_id
+        and jsonb_typeof(o.preconditions#>'{start,stagePlans}')='object'
+        and not jsonb_path_exists(o.preconditions,'$.start.stagePlans.*.gates[*] ? (@ == "ship_gate")')) delivered_report,
     exists(select from public.operations o
       cross join lateral jsonb_array_elements(o.proposal->'steps') step
       left join public.steps s on (s.project_id,s.operation_id,s.step_id)=(o.project_id,o.operation_id,step->>'stepId')
@@ -479,6 +485,7 @@ export const trackerFacts = declare<[string | null], TrackerFacts>(
       status,
       takenOver: row.taken_over === true,
       accepted,
+      deliveredReport: row.delivered_report === true,
       unsettledMerge,
       previous,
       expectedStateId,

@@ -85,6 +85,7 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
 - `settleDisabledUpdates(context, enabled)` handles switch-off before delivery. A pending update with zero claims and no target becomes superseded. Other pending updates, sending and verifying go to the owner with `status_updates_off`. Confirmed, superseded and owner decisions stay as they are. Only new owner decisions are returned.
 - `trackerUpdates(context, include?)` repairs the queue for the selected connectors and teams from admissions, item outcomes and accepted revisions.
   An acceptance on the current route keeps the ticket in a started state until delivery.
+  Delivery completes the ticket when it has such an acceptance, or when its start has no stage that ships, as for a plan or a report.
   A takeover keeps the ticket started, including after a confirmed return to Todo.
   Otherwise stopping pauses new writes.
   A failed or cancelled item stays as it is after a merge.

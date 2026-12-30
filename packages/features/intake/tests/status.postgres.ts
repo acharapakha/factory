@@ -29,7 +29,7 @@ const read = {
   ],
 } satisfies TrackerObservation;
 
-async function setup() {
+async function setup(stagePlans?: Record<string, { gates: string[] }>) {
   const { context, projectId, openAsClient, asOwner } = await openProject();
   const client = await openAsClient();
   const start = async (commandId: string, stateId = "todo", trackerVersion?: number) =>
@@ -56,7 +56,7 @@ async function setup() {
           objective: { text: "Text", labels: untrusted("issue") },
         },
       },
-      (n) => ({ ok: true, value: { itemId: `item-${n}` } }),
+      (n) => ({ ok: true, value: { itemId: `item-${n}`, ...(stagePlans && { stagePlans }) } }),
       (recoveryRef) => ({ code: "invalid_request", recovery: { variant: "ref", recoveryRef } }),
     );
   const admit = async (command: string) => {
@@ -415,6 +415,57 @@ describe("status", () => {
       stateId: "done",
     });
     await observeTrackerUpdate(context, await next(), { ...read, stateId: "done" });
+    expect(await trackerUpdates(context)).toStrictEqual([]);
+  });
+
+  const report = { investigate: { gates: [] }, review: { gates: [] } };
+
+  // Why: a plan or report never has a merge, so its delivery alone has to complete the ticket.
+  for (const end of ["delivered", "closed"]) {
+    it(`a report that is ${end} completes its ticket, but not before`, async () => {
+      const { context, projectId, admit, projectItem, next, asOwner } = await setup(report);
+      await admit("first");
+      await projectItem("running");
+      await observeTrackerUpdate(context, await next(), { ...read, stateId: "working" });
+      expect(await trackerUpdates(context)).toStrictEqual([]);
+      await asOwner("update public.items_projection set status=$2 where project_id=$1", [projectId, end]);
+      const update = await next();
+      expect(update).toMatchObject({ desired: "completed", expectedStateId: "working" });
+      expect(await observeTrackerUpdate(context, update, { ...read, stateId: "working" })).toStrictEqual({
+        issueId: "issue",
+        stateId: "done",
+      });
+      await observeTrackerUpdate(context, await next(), { ...read, stateId: "done" });
+      expect(await trackerUpdates(context)).toStrictEqual([]);
+    });
+  }
+
+  it("a delivered report leaves a ticket that a person moved alone", async () => {
+    const { context, admit, projectItem, next } = await setup(report);
+    await admit("first");
+    await observeTrackerUpdate(context, await next(), { ...read, stateId: "working" });
+    await projectItem("delivered");
+    expect(await observeTrackerUpdate(context, await next(), read)).toStrictEqual({
+      desired: "completed",
+      reason: "state_conflict",
+    });
+    expect(await trackerUpdates(context)).toStrictEqual([]);
+  });
+
+  for (const status of ["cancelled", "failed"]) {
+    it(`a report that is ${status} is not completed`, async () => {
+      const { admit, projectItem, next } = await setup(report);
+      await admit("first");
+      await projectItem(status);
+      expect((await next()).desired).toBe("unstarted");
+    });
+  }
+
+  // Why: a change without a proved merge must not look done.
+  it("a delivered change without an accepted merge is not completed", async () => {
+    const { context, admit, projectItem } = await setup({ implement: { gates: [] }, ship: { gates: ["ship_gate"] } });
+    await admit("first");
+    await projectItem("delivered");
     expect(await trackerUpdates(context)).toStrictEqual([]);
   });
 

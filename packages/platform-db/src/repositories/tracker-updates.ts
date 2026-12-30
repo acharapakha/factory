@@ -10,7 +10,7 @@ export type { TrackerStatus, TrackerUpdate } from "../statements/intakes.ts";
 
 type Facts = ReturnType<typeof sql.trackerFacts.decode>;
 type Desired = (
-  facts: Pick<Facts, "status" | "accepted" | "unsettledMerge" | "takenOver">,
+  facts: Pick<Facts, "status" | "accepted" | "deliveredReport" | "unsettledMerge" | "takenOver">,
 ) => sql.TrackerStatus | "pause" | null;
 
 async function reconcile(
