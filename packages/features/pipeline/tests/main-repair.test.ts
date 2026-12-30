@@ -13,10 +13,13 @@ const poll = "gate.verifyRepair.v1";
 const red = { variant: "failed", check: "unit", cause: "caused_here" } as const;
 const repairItemId = "repair-example" as ItemId;
 const started = { variant: "started", repairItemId } as const;
-const repairing = { [verify]: async () => red, [start]: async () => started };
+const green = { variant: "passed" } as const;
+let reads = 0;
+const repairing = { [verify]: async () => (reads++ < 2 ? red : green), [start]: async () => started };
 
 describe("main repair", () => {
   beforeEach(async () => {
+    reads = 0;
     lab = await Lab.open();
   });
 
@@ -31,13 +34,14 @@ describe("main repair", () => {
         async (item) => {
           await approve(item, "appr-1");
           const result = await item.result();
-          expect(item.inputs(start)).toStrictEqual(item.inputs(verify));
+          expect(item.inputs(start)).toStrictEqual(item.inputs(verify).slice(0, 1));
           expect(item.inputs(start).length).toBe(1);
           expect(polls).toBe(2);
           expect(item.inputs(poll)[0]).toMatchObject({ repairItemId });
           expect(result.item.tag).toBe("closed");
-          expect(result.lastEscalation).toBe(variant === "repaired" ? null : "main_red:unit:repair-example");
-          expect(item.inputs("pipeline.assessStage.v1").length).toBe(variant === "repaired" ? 1 : 0);
+          expect(result.lastEscalation).toBeNull();
+          expect(item.inputs(verify)).toHaveLength(variant === "repaired" ? 1 : 3);
+          expect(item.inputs("pipeline.assessStage.v1").length).toBe(1);
         },
       );
     });
@@ -49,7 +53,7 @@ describe("main repair", () => {
       await item.called(poll);
       await item.command({ variant: "cancel" });
       const result = await item.result();
-      expect(result.item.tag).toBe("closed");
+      expect(result.item.tag).toBe("cancelled");
       expect(result.lastEscalation).toBe("main_red:unit:repair-example");
       expect(item.inputs(poll).length).toBe(1);
     });
@@ -90,7 +94,7 @@ describe("main repair", () => {
         await approve(item, "appr-1");
         const result = await item.result();
         expect(result.item.tag).toBe("closed");
-        expect(result.lastEscalation).toBe("main_red:unit");
+        expect(item.inputs(verify)).toHaveLength(3);
         expect(starts).toBe(2);
         expect(item.inputs(poll).length).toBe(0);
       },

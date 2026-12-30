@@ -143,7 +143,7 @@ export async function workTiming(context: ProjectContext, itemId: string): Promi
   });
   if (!stored) return undefined;
   const { item, endedAt, intake, rows } = stored;
-  // Without a transition the item failed if its start was refused or could not be delivered. No time says when.
+  // Only old dead starts count as undelivered. A pending start is still received.
   const refused =
     intake.record.disposition === "dismissed" ? intake.record.rejectionRef : intake.undelivered && START_NOT_DELIVERED;
   const status = item?.takenOverAt ? "taken_over" : (item?.status ?? (refused ? "failed" : "received"));

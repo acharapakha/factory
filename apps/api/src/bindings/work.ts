@@ -53,7 +53,7 @@ const MAX_TASKS = 200;
 /** Leaves room for the other HTTP response headers within a client's 16 KiB header limit. */
 const MAX_REPORTS_BYTES = 14_336;
 
-/** Why the item never began, when it has no transition: its start was refused or could not be delivered. */
+/** Only old dead starts can be undelivered. Pending delivery leaves the item received. */
 function neverBegan({ item, intake }: Work): string | undefined {
   if (item || !intake) return undefined;
   if (intake.record.disposition === "dismissed") return intake.record.rejectionRef;
@@ -133,7 +133,11 @@ async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(item
 function reasonOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): WorkReason {
   if (work.item?.takenOverAt) return { projectId, itemId };
   const retry = work.item?.status === "running" ? work.traversal?.roundRetry : undefined;
-  const endReason = retry ? roundRetryReason(retry) : (work.item?.endReason ?? neverBegan(work));
+  let endReason = retry ? roundRetryReason(retry) : (work.item?.endReason ?? neverBegan(work));
+  if (!work.item && !endReason && work.intake) {
+    const { record, delayed } = work.intake;
+    endReason = record.rejectionRef ?? (delayed ? START_NOT_DELIVERED : undefined);
+  }
   const ciWaitUntil = work.item?.ciWaitUntil;
   return {
     projectId,

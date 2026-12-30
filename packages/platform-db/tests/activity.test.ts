@@ -110,6 +110,7 @@ const dispatch = {
 const answer = (sql: string, row: object) =>
   sql.includes("with due") ? [row] : sql.includes("public.human_steps") ? [] : [{}];
 const targets: RelayTargets = {
+  decideItemEnd: () => "cancelled",
   async check() {
     return "absent";
   },
@@ -890,6 +891,28 @@ describe("activity", () => {
     expect(stored).toMatchObject({ factType: "item.outline", statement: "Failed. Reason: journal_unread." });
   });
 
+  it("sends nothing when the claim returns at the delivery deadline", async () => {
+    jest.useFakeTimers();
+    const ctx = await session((sql) => {
+      if (sql.includes("with due")) jest.advanceTimersByTime(20);
+      return answer(sql, dispatch);
+    });
+    let sends = 0;
+    const result = await relayOnce(
+      ctx,
+      {
+        ...targets,
+        async dispatch() {
+          sends++;
+          return "delivered";
+        },
+      },
+      25,
+    );
+    expect(sends).toBe(0);
+    expect(result).toMatchObject({ state: "pending", code: "uncertain" });
+  });
+
   // A hung target must see cancellation before the row can be claimed again.
   it("relay timeout aborts wake, check and dispatch and prevents a late resend", async () => {
     let row = wake;
@@ -899,6 +922,7 @@ describe("activity", () => {
     let sends = 0;
     const late = Promise.withResolvers<void>();
     const slow: RelayTargets = {
+      decideItemEnd: () => "cancelled",
       async check(_, limit) {
         seen.push(limit.signal);
         jest.advanceTimersByTime(20);
@@ -961,24 +985,38 @@ describe("activity", () => {
     if (sends !== 0) expect.unreachable();
   });
 
+  const intakeRow = {
+    ...dispatch,
+    contract: "urn:factory:pipeline:BoundIntakeSignal:1",
+    payload: {
+      projectId,
+      intakeId: "intake",
+      bindingRef: "binding",
+      sourceEvent: {
+        connectorInstanceId: "connector",
+        sourceEventId: "one",
+        observedAt: "2026-01-01T00:00:00.000Z",
+        provenanceRef: "prov",
+      },
+    },
+  };
+  it("after six days only a provably unsent open start can still be sent", async () => {
+    const row = { ...intakeRow, open_start: true, age: 6 * 86400, attempt_count: 2, delivery_outcome: "" };
+    const ctx = await session((sql) => answer(sql, row));
+    expect((await relayOnce(ctx, targets))?.state).toBe("pending");
+    expect((await relayOnce(ctx, { ...targets, check: async () => "duplicate" }))?.outcome).toBe("duplicate");
+    row.age--;
+    expect((await relayOnce(ctx, targets))?.state).toBe("delivered");
+    row.age *= 2;
+    row.delivery_outcome = "never_sent";
+    const refused = await relayOnce(ctx, { ...targets, dispatch: async () => "target_rejected" });
+    expect(refused?.outcome).toBe("never_sent");
+    expect((await relayOnce(ctx, targets))?.state).toBe("delivered");
+  });
+
   // The projection may already be final while the workflow still waits for handlers.
   it("ended intake uses only evidence for its own row and exposes rejection on first send and retry", async () => {
-    const row = {
-      ...dispatch,
-      contract: "urn:factory:pipeline:BoundIntakeSignal:1",
-      ended: true,
-      payload: {
-        projectId,
-        intakeId: "intake",
-        bindingRef: "binding",
-        sourceEvent: {
-          connectorInstanceId: "connector",
-          sourceEventId: "one",
-          observedAt: "2026-01-01T00:00:00.000Z",
-          provenanceRef: "prov",
-        },
-      },
-    };
+    const row = { ...intakeRow, ended: true };
     const ctx = await session((sql) => answer(sql, row));
     for (const attempt of [1, 2]) {
       row.attempt_count = attempt;
@@ -1154,7 +1192,7 @@ describe("activity", () => {
     state.route = [{ stageId: "implement", traversalId: "trv-1" }];
     const result = await relay({ "item-1": closed("run-1"), "run-1": closed() }, "target_not_found");
     if (result?.state !== "delivered") expect.unreachable();
-    expect([saved.item?.[3], saved.item?.[10], saved.receipt]).toStrictEqual(["failed", "workflow_gone", "applied"]);
+    expect([saved.item?.[3], saved.item?.[10], saved.receipt]).toStrictEqual(["cancelled", "workflow_gone", "applied"]);
     // The stored end of the run gives its slot to the next item.
     expect(saved.ended).toStrictEqual(["run-1", "cancelled"]);
     // A turn that comes late finds no live attempt.
@@ -1167,7 +1205,7 @@ describe("activity", () => {
     if (transition.body.factType !== "item.transition") expect.unreachable();
     if (transition.body.statement !== '{"endedWithoutWorkflow":true,"cancelledRuns":["run-1"]}') expect.unreachable();
     if (outline.body.factType !== "item.outline") expect.unreachable();
-    if (outline.body.statement !== "Failed. Stage: implement. Reason: workflow_gone.") expect.unreachable();
+    if (outline.body.statement !== "Cancelled. Stage: implement. Reason: workflow_gone.") expect.unreachable();
     expect(outline.inputs).toStrictEqual([{ kind: "ledger", id: transition.id }]);
     expect(outline.provenance.parentRefs).toStrictEqual([transition.id]);
   });
@@ -1230,7 +1268,7 @@ describe("activity", () => {
       if (path === "relay") {
         const result = await relay({ "item-1": closed(), "run-1": closed(), "run-2": closed() }, "target_not_found");
         if (result?.state !== "delivered") expect.unreachable();
-        if (saved.item?.[3] !== "failed") expect.unreachable();
+        if (saved.item?.[3] !== "cancelled") expect.unreachable();
       } else {
         state.status = "failed";
         state.active = true;
@@ -1376,7 +1414,7 @@ describe("activity", () => {
     state.operation = `sha256:${"cd".repeat(32)}`;
     await relay({ "item-1": closed() }, "target_not_found");
     expect(saved.item?.[10]).toBe(`workflow_gone_while_shipping:${state.operation}`);
-    if (facts[1]?.body.statement !== "Failed. Reason: workflow_gone_while_shipping.") expect.unreachable();
+    if (facts[1]?.body.statement !== "Cancelled. Reason: workflow_gone_while_shipping.") expect.unreachable();
   });
 
   // Why: a delivered item was merged, so its lost workflow must not turn it into a failure.
@@ -1477,7 +1515,7 @@ describe("activity", () => {
     if ((await ask(closed()))?.state !== "delivered") expect.unreachable();
     if (saved.item?.[10] !== "workflow_end_unproven:op-1") expect.unreachable();
     if (JSON.parse(facts[0]?.body.statement ?? "{}").workflowEndUnproven !== true) expect.unreachable();
-    if (facts[1]?.body.statement !== "Failed. Reason: workflow_end_unproven.") expect.unreachable();
+    if (facts[1]?.body.statement !== "Cancelled. Reason: workflow_end_unproven.") expect.unreachable();
   });
 
   // Why: only the owner's cancel of the whole item may end it, and only when the workflow is gone.

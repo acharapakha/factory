@@ -263,6 +263,7 @@ export function statusSentence(facts: Facts, at: number): Sentence {
   if (status === "taken_over") return { now: now.takenOver, next: next.takenOver };
   if (progress.waitsFor?.kind === "workflow_missing")
     return { now: reasonText("workflow_missing"), next: next.workflowMissing, action: "workflow_missing" };
+  if (status === "received" && endReason) return { now: reasonText(endReason), next: next.receivedLate };
   const retry = status === "running" && readRoundRetry(facts.reason);
   if (retry) {
     const reason =
@@ -272,7 +273,7 @@ export function statusSentence(facts: Facts, at: number): Sentence {
           ? now.roundReturned
           : reasonText(retry.reason);
     return {
-      now: fill(now.roundRetry, { reason }),
+      now: retry.reason.startsWith("main_") ? reason : fill(now.roundRetry, { reason }),
       next: fill(next.roundRetry, { time: minute(retry.at) }),
       action: "resume",
     };
@@ -291,7 +292,7 @@ export function statusSentence(facts: Facts, at: number): Sentence {
       if (!lateStart(facts.work, at))
         return { now: now.begins, next: fill(next.begins, { nobody: lastTransitionAt === undefined ? "" : nobody }) };
       return status === "received"
-        ? { now: now.receivedLate, next: next.receivedLate, action: "cancel" }
+        ? { now: now.receivedLate, next: next.receivedLate }
         : { now: now.begins, next: next.beginsLate };
     case "awaiting_type":
       return { now: now.noType, next: next.noType };

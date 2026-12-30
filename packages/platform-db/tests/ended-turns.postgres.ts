@@ -121,7 +121,7 @@ describe("ended turns", () => {
   it("a journal sealed during inspection keeps its reservation", async () => {
     const project = await openProject();
     const { context, asOwner } = project;
-    const { runId } = await startRun(project, "sealing");
+    const { runId, itemId } = await startRun(project, "sealing");
     await asOwner("update public.run_fences set run_state=$1", [JSON.stringify({ runId, tag: "cancelled" })]);
     const before = await readRunState(context, runId);
     const progress = { reported: new Set<string>() };
@@ -145,8 +145,9 @@ describe("ended turns", () => {
     await sweep();
     await sweep();
     if (inspected !== 1) expect.unreachable();
-    if (reports.length !== 1) expect.unreachable();
-    if (!reports[0]?.includes(runId)) expect.unreachable();
+    expect(reports).toHaveLength(2);
+    expect(reports).toContain(`Cannot recover ${itemId}: missing execution ID, start or position. Will retry.`);
+    expect(reports.some((line) => line.includes(runId))).toBe(true);
     expect(await readRunState(context, runId)).toStrictEqual(before);
   });
 });

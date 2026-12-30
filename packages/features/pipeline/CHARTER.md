@@ -209,13 +209,10 @@ with fixed kinds and carry no turn content or decision evidence.
 - **The item moves when its move is stored.** Each record names the number of the last one, so a record that arrives late is refused. After a refusal the workflow still knows what storage has.
 - **Ownership follows from state.** Held slots are the running tasks, waiters are the tasks waiting for a step, and each change of a task owes at most one lease release.
 - A ship stage requires approval for the exact change, verified effects and a matching acceptance.
-  A confirmed merge stays delivered even when acceptance fails.
-  In that case storage checks the completed merge operation and its traversal before recording delivery with a note.
-- After recording a merge, the workflow checks its revision on the target branch every minute.
-  A green result or ten minutes without checks lets delivery proceed.
-  An unrelated failure or no result within two hours leaves a note on the delivery.
-  A failure left after repair also becomes a note.
-  A cancel waits for that result too.
+  After a merge the workflow retries acceptance and target checks with backoff under the same operation and traversal.
+  Pending or unavailable checks poll quietly for two hours from the first verification, then show a warning and the next try.
+  Red checks can trigger repair or a retry with a warning.
+  Green checks or an explicit absence of checks at least ten minutes after verification began let delivery proceed.
   A new repeated failure can start one independent repair through intake.
   If intake gives no answer or reports `unproved` or `draining`, the workflow repeats the same request every minute within the original two hours.
   The item polls for proof every minute for the first hour, every fifteen minutes for the rest of the first day and hourly for the next six days.
@@ -305,7 +302,8 @@ with fixed kinds and carry no turn content or decision evidence.
   So a merge that is done isn't given up while the database is away.
   Only a step the broker says it sent, or may have sent, is probed.
 - **A call that never left is made again.** The broker alone says when an absence is proof. The step then goes the way of a first dispatch, with a new attempt ID and under the same approval, so a void, a cancel or a pause stops it.
-- **What was sent is proved.** A cancel sends nothing more. The item is `stopping` until its runs have closed and the last sent step is proved or its time for that is over. If the change was merged and verified, the item is assessed and delivered. A merge that could not be recorded ends as a failure. A recorded merge that broke the target branch ends as `cancelled` with `cancelled_after_merge`.
+- A cancel sends nothing more and waits for open runs and the outcome of sent steps.
+  A verified merge can still deliver before cancellation finishes.
 - **Storage has the last word on what the owner said.** A signal is taken in as it comes, but it can be late, and the relay gives it up after a day. So the stage also asks `approval.readAnswer.v1` for the answers of its pass before every new plan, before a join, before any other end of a stage that sent nothing, when storage refuses the next request, when the broker saw a withdrawal first, every six hours while it waits for the owner, and before each further attempt while an approved delivery waits for its turn. A no ends the pass as the owner said, whatever else the stage found. After a withdrawal the owner is asked again. If the owner stopped the item during the question, it is put again after the resume. An item that waits for a runtime is not stopped, so it waits for no resume. The question is also put again when they stopped and resumed it before the answer came. A question that fails for good, or for a day, and whose answer no signal told meanwhile, is not a "no answer": the item ends with `answer_unreadable`.
 - A withdrawn runtime can start a pass with another runtime.
   A review starts again on that runtime even if the earlier reviewer had already answered.
@@ -382,10 +380,14 @@ with fixed kinds and carry no turn content or decision evidence.
   The `unlimited-ticket-returns` patch applies the current return and second-look routes even when a ticket's stored definition has caps on those edges or a smaller transition budget.
   A workflow exception takes the same path.
   Storage and shipment reconciliation retry with their own backoff of up to ten minutes.
-  Only a successful read showing that a stored record was lost or damaged permits failure.
+  Only proof of permanent loss permits failure.
+  A lower revision warns and retries from the remembered position.
   Before the first transition the item has no stored revision yet.
   Histories before `same-item-rounds` replay the old terminal path.
-- **Never terminate the workflow of an item by hand.** It would store no end. The item then keeps its last status, and every other start of the project is refused with `open_item` until the owner cancels the item. The relay stores that end once the workflow and its runs are confirmed as gone. What was sent is not proved any more. If the workflow of a run was terminated, too, the runner still holds its session and refuses the next run with `host_busy` until it is restarted. Use `cancel` first.
+- After confirmed workflow closure and cleanup, a replacement execution reconciles the stored position before resuming the same item.
+  It retains the revision, traversal, activity sequence, merge and cancellation.
+  If a research item's workflow closes, the factory leaves the item open with a `workflow_missing` warning without restarting the workflow, and a person can cancel the item.
+  Missing history leaves the item waiting for the next inspection.
 - A cancel that leaves a ship operation behind has that as its reason.
 - **What the owner should see is recorded when it changes:** the stage the item enters, and until when it waits for CI.
 - **A stage passes only on its assessment.**
@@ -401,10 +403,10 @@ with fixed kinds and carry no turn content or decision evidence.
   Delivery requires the chosen brief or decided plan direction and a verified report from the same route.
   A completed independent review of the current plan can return it to investigation, with the same backoff as other returns.
   For a plan the progress check compares the report findings across passes.
-  An unavailable review is retried on the same investigation, and a missing reviewer ends the plan with a reason.
+  An unavailable review is retried on the same investigation, and a missing reviewer ends the round.
   An approved report is recorded in its review traversal, and the item waits there for a matching publication receipt, carrying that traversal across workflow runs.
   An invalid ticket list returns to investigation for correction and another review.
-  Other final publication refusals end the item with their reason, and delivery requires a receipt that the tickets are ready.
+  Other refusals retry publication on the same review until a receipt proves the tickets are ready.
   The `plan-review-returns` patch preserves the commands already recorded by earlier workflows.
 - **Refused at the start:** a plan with gates, outputs or checkpoints that this workflow does not carry or record, a stage that would be repeated after its own failure, and a person's setup step in a stage that has a time limit or whose failure leads to another stage.
 

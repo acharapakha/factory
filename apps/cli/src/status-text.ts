@@ -3,11 +3,11 @@ import {
   commandLine,
   isMerged,
   minute,
-  missingWorkflowCommand,
   notMoving,
   notMovingLine,
   type Progress,
   type Reason,
+  readRoundRetry,
   span,
   statusSentence,
   usageLines,
@@ -157,7 +157,13 @@ export function workText(facts: Facts, clock = Date.now()): string {
         ? "End the item now"
         : undefined;
   const cancel =
-    !missing && !end && work.status !== "stopping" && !isMerged(progress) && work.revision !== undefined
+    !missing &&
+    !end &&
+    !(work.status === "received" && facts.reason.endReason) &&
+    work.status !== "stopping" &&
+    !isMerged(progress) &&
+    !readRoundRetry(facts.reason)?.reason.startsWith("main_") &&
+    work.revision !== undefined
       ? commandLine(facts.project, "cancel", work.itemId, "--revision", work.revision)
       : undefined;
   // Since when an approval waits is said with it. A pause and a new end of a wait are changes, too, so no step is named.
@@ -166,9 +172,6 @@ export function workText(facts: Facts, clock = Date.now()): string {
     now,
     `Next: ${next}`,
     ...(stalled ? [notMovingLine(facts.summaryOnly ? stalled : { since: stalled.since }, clock)] : []),
-    ...(missing && work.revision !== undefined
-      ? [missingWorkflowCommand(work.projectId, work.itemId, work.revision)]
-      : []),
     ...(action === "talk" ? [`  Read and answer it: ${commandLine(facts.project, "talk", work.itemId)}`] : []),
     ...(action === "direction"
       ? [

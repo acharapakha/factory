@@ -43,7 +43,13 @@ import { continueAsNew, receiveSignal, receiveUpdate } from "./generated/calls.t
 import { orNull } from "./io.ts";
 import { ItemEnded, ItemRun, RoundEnded, reasonOf } from "./item-run.ts";
 import { type EndReason, reported } from "./reasons.ts";
-import { progressBackoffEnabled, roundsEnabled, roundThinkingEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
+import {
+  itemEndEnabled,
+  progressBackoffEnabled,
+  roundsEnabled,
+  roundThinkingEnabled,
+  unlimitedReturnsEnabled,
+} from "./round-patch.ts";
 import { finishMerge } from "./ship-stage.ts";
 import { resumePlanTickets, resumePublication, routeShip, traverse } from "./traversal.ts";
 import {
@@ -78,7 +84,7 @@ const added = () =>
   }) satisfies Partial<WorkItemState>;
 
 function initialState(start: WorkItemStart, initialStage: string): WorkItemState {
-  const { kind: _, intake, waiters, ...config } = start;
+  const { kind: _, intake, waiters, recovery: _recovery, ...config } = start;
   return {
     ...config,
     intake: { tag: "observed", record: intake },
@@ -116,7 +122,39 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
   const config = input.kind === "start" ? input : input.state;
   const state =
     input.kind === "start" ? initialState(input, config.workDefinition.initialStage) : { ...added(), ...input.state };
-  const run = new ItemRun(state);
+  const recovery = input.kind === "start" && input.recovery;
+  if (recovery && itemEndEnabled()) {
+    const { status: tag, revision, effectSeq, manifestId, visit, committedOutputs } = recovery;
+    const { itemId, workDefinition } = state;
+    const { typeId, requiredOutputs } = workDefinition;
+    const workType = { id: typeId, requiredOutputs: requiredOutputs.map((o) => o.outputId) };
+    const open = { itemId, waiters: input.waiters, workType };
+    state.item =
+      tag === "paused"
+        ? { ...open, tag, by: "human" }
+        : tag === "awaiting_type"
+          ? { ...open, tag, proposed: workType }
+          : { ...open, tag };
+    state.revision = revision;
+    state.effectSeq = effectSeq;
+    state.joins = recovery.joins ?? 0;
+    state.itemManifestRef = manifestId ?? null;
+    state.committedOutputs = [...committedOutputs];
+    if (visit) {
+      const { stageId, traversalSeq, traversalId } = visit;
+      state.nextStageId = stageId;
+      state.traversalSeq = traversalSeq;
+      state.closedTraversalId = traversalId;
+      if (visit.roundHistory) state.roundHistory = visit.roundHistory;
+      state.stage = {
+        tag: "exited",
+        traversal: { itemId, stageId, traversalSeq },
+        outcome: { variant: "passed" },
+        findings: [],
+      };
+    }
+  }
+  const run = new ItemRun(state, recovery ? recovery.commandKey : undefined);
   setHandler(receiveSignal("pipeline.intakeReceived.v1"), (raw) => {
     const signal = raw as BoundIntakeSignal;
     if (signal.projectId === state.projectId) run.intakeSignal = signal;
@@ -182,7 +220,8 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
       const def = validWorkType(config.workDefinition);
       const problem = planProblem(def, config.stagePlans);
       if (problem !== null) throw ApplicationFailure.nonRetryable(problem, "invalid_request");
-      if (state.settlingRoundReason) {
+      if (recovery && itemEndEnabled()) goesOn = await restart(run, "workflow_failed");
+      else if (state.settlingRoundReason) {
         const reason = state.settlingRoundReason;
         delete state.settlingRoundReason;
         goesOn = await restart(run, reason, true);
@@ -224,14 +263,17 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
 /** A refusal here has the same consequence as one in the stage. Never abandon a merge or a cancellation. */
 async function restart(run: ItemRun, reason: EndReason, retry = false): Promise<boolean> {
   const { state } = run;
-  let delay = 0;
+  let delay = state.merge?.delay ?? 0;
   for (;;) {
     try {
       if (retry) {
         if (progressBackoffEnabled()) {
           // Storage and shipment reconciliation are retried independently of the ends of working rounds.
           delay = retryDelay(delay);
-          await legacyPauseBeforeRound(run, delay, 0);
+          if ((state.merge || state.behind) && itemEndEnabled() && !isOver(state.item)) {
+            if (state.merge) state.merge.delay = delay;
+            await pauseForRetry(run, reason, delay).catch(() => legacyPauseBeforeRound(run, delay, 0));
+          } else await legacyPauseBeforeRound(run, delay, 0);
         } else {
           state.round ??= { reason, delayMs: 0 };
           await legacyWaitForRound(run, reason, state.round.headRevision);
@@ -239,6 +281,7 @@ async function restart(run: ItemRun, reason: EndReason, retry = false): Promise<
       }
       const resumed = await resumeStored(run, reason, retry);
       if (resumed !== null) return resumed;
+      if (itemEndEnabled()) reason = state.lastEscalation ?? reason;
       const { historyLength, continueAsNewSuggested } = workflowInfo();
       if (historyLength >= state.historySoftLimit || continueAsNewSuggested) {
         const progressBackoff = progressBackoffEnabled();
@@ -264,9 +307,18 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
   await run.cancelTasks("workflow_failed").catch(() => run.tellRuns("workflow_failed"));
   await run.runsClosed();
   await run.settle(() => !run.openRuns().length && !run.asksForSetup() && allHandlersFinished());
-  const read = () => run.call.readRound({ projectId, itemId });
+  const read = async () => {
+    const call = run.call.readRound({ projectId, itemId });
+    const stored = await (state.merge && itemEndEnabled() ? orNull(call) : call);
+    if (!stored) return null;
+    delete state.behind;
+    if (stored.revision >= (state.revision ?? 0) || !itemEndEnabled()) return stored;
+    state.behind = true;
+    state.lastEscalation = "workflow_failed";
+    return null;
+  };
   let stored = await read();
-  // Before the first transition there is legitimately no projection. A recorded revision cannot disappear.
+  if (!stored) return null;
   const lost = stored.revision < (state.revision ?? 0);
   state.revision = stored.revision;
   if (run.pendingMove?.tag === stored.status) state.item = run.pendingMove;
@@ -282,7 +334,7 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
     await run.item({ type: "pipeline_stopped", reasonRef: "workflow_failed" });
     return false;
   }
-  while (stored.shipment && !run.merged && !stored.mergedOperationId && state.item.tag !== "stopping") {
+  while (stored.shipment && !state.merge && !run.merged && !stored.mergedOperationId && state.item.tag !== "stopping") {
     const { traversalId, operationId, stepId, publication } = stored.shipment;
     const scope = { projectId, itemId, traversalId };
     let settled = false;
@@ -315,6 +367,7 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
     }
     if (settled) {
       const next = await read();
+      if (!next) return null;
       if (
         next.shipment?.operationId !== operationId ||
         next.shipment.stepId !== stepId ||
@@ -330,21 +383,27 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
       state.round = legacyNextRound(undefined, reason, stored.headRevision);
     return null;
   }
-  if (stored.mergedOperationId) {
+  const verify = itemEndEnabled();
+  const operationId = (verify && state.merge?.operationId) || stored.mergedOperationId;
+  if (operationId) {
     await run.runningAfterMerge();
-    const acceptance = stored.mergedAcceptance;
+    if (verify && state.merge && !waited) return state.item.tag === "stopping" ? false : null;
+    if (verify) state.merge ??= { operationId };
+    const saved = stored.mergedOperationId === operationId ? stored.mergedAcceptance : undefined;
+    const acceptance = (verify && state.merge?.acceptance) || saved;
     const traversalId = acceptance?.scope.traversalId;
     if (
       acceptance &&
       traversalId &&
-      (!run.merged ||
+      (verify ||
+        !run.merged ||
         state.shipPhase === "recording" ||
         state.shipPhase === "verifying_main" ||
         state.shipPhase === "waiting_repair")
     ) {
       const scope = { projectId, itemId, traversalId };
       state.shipPhase = "recording";
-      const exit = await finishMerge(run, scope, acceptance, stored.mergedOperationId, {
+      const exit = await finishMerge(run, scope, acceptance, operationId, {
         ...scope,
         stageId: state.nextStageId,
         assessmentRef: acceptance.approvalId,
@@ -358,9 +417,13 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
       }
       reason = state.lastEscalation = next.reason;
     }
-    run.merged ??= { operationId: stored.mergedOperationId };
+    if (verify) {
+      if (!acceptance || !traversalId) state.lastEscalation = "acceptance_not_recorded";
+      return state.item.tag === "stopping" ? false : null;
+    }
+    run.merged ??= { operationId };
   }
-  if (run.merged) {
+  if (!verify && run.merged) {
     await run.runningAfterMerge();
     await run.item(
       { type: "pipeline_completed", committedOutputs: state.committedOutputs ?? [], dispositions: [] },
@@ -433,7 +496,11 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
 async function waitForRound(run: ItemRun, reason: EndReason, headRevision?: string) {
   const { state } = run;
   state.round = nextRound(state.round, reason, headRevision);
-  const { delayMs } = state.round;
+  await pauseForRetry(run, reason, state.round.delayMs);
+}
+
+async function pauseForRetry(run: ItemRun, reason: EndReason, delayMs: number) {
+  const { state } = run;
   if (delayMs > 0 && !isOver(state.item)) {
     const until = Date.now() + delayMs;
     const pauses = run.pauses;
@@ -537,7 +604,7 @@ async function advanceStage(run: ItemRun, next: NextStage): Promise<boolean> {
       await finishCancel(run, true);
       return false;
     }
-    if (next.terminal) {
+    if (next.replayFailure) {
       state.lastEscalation = next.reason;
       await run.item({ type: "pipeline_stopped", reasonRef: next.reason });
       return false;
@@ -547,7 +614,12 @@ async function advanceStage(run: ItemRun, next: NextStage): Promise<boolean> {
   if (next.to === "delivered") {
     const committedOutputs = [...(state.committedOutputs ?? []), ...next.evidence.outputs.map((o) => o.outputId)];
     state.lastEscalation = next.note ?? (state.round ? null : state.lastEscalation);
-    const completed: ItemEvent = { type: "pipeline_completed", committedOutputs, dispositions: [] };
+    const accepted = run.merged?.evidence?.acceptedRevisionRef;
+    const targetGreen = state.shipPhase === "shipped" && !!accepted && accepted === next.evidence.acceptedRevisionRef;
+    const delivery = Object.values(state.stagePlans).some(ships)
+      ? { kind: "change" as const, merged: !!state.merge, targetGreen }
+      : { kind: "report" as const, outputsComplete: true };
+    const completed: ItemEvent = { type: "pipeline_completed", delivery, committedOutputs, dispositions: [] };
     await run.item(completed, undefined, next.evidence, next.note);
     return false;
   }
