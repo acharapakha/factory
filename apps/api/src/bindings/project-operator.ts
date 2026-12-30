@@ -3,6 +3,7 @@ import { basename } from "node:path";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { formats, validateProjectId, validateSettingsKey } from "@acharapakha/factory-contracts";
+import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
 import {
   abandonSetup,
   claimsOf,
@@ -11,6 +12,7 @@ import {
   questionOffer,
   readProjectSetting,
 } from "@acharapakha/factory-features/projects/api";
+import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { ProvisionError, readiness } from "@acharapakha/factory-platform-db";
 import { openDirectory } from "@acharapakha/factory-platform-db/provision";
@@ -143,8 +145,11 @@ export function projectFileReader(env: Env) {
     const file = env.FACTORY_PROJECT_FILE;
     if (!file?.trim()) throw new SetupProblem("Set FACTORY_PROJECT_FILE to the project file in force.");
     try {
-      const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
-      const parsed = parseProjectFileWithLaunch(await readProjectFile(file), defaults);
+      const packs = await loadPacks();
+      const { entries, refused } = await loadOwnWorkTypes(env.FACTORY_OWN_ROOT, packs, whyOwnWorkTypeCannotRun);
+      const workTypes = [...packs.workTypes, ...entries];
+      const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { ...packs, workTypes });
+      const parsed = parseProjectFileWithLaunch(await readProjectFile(file), defaults, refused);
       if (parsed.ok)
         return {
           project: parsed.value.project,

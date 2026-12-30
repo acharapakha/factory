@@ -11,6 +11,7 @@ import type {
   OwnerCommand,
   PipelineApprovalResolved,
   ReleaseRevoked,
+  RoundHistory,
   SuccessorRequestedSignal,
   WorkDefinition,
 } from "@acharapakha/factory-contracts";
@@ -28,18 +29,21 @@ import {
   hasEnded,
   intakeEvaluation,
   isOver,
+  legacyNextRound,
   migrationTarget,
   type NextStage,
   nextRound,
   noteAnswer,
   planProblem,
+  retryDelay,
   sameCommand,
+  ships,
 } from "./decisions.ts";
 import { continueAsNew, receiveSignal, receiveUpdate } from "./generated/calls.ts";
 import { orNull } from "./io.ts";
 import { ItemEnded, ItemRun, RoundEnded, reasonOf } from "./item-run.ts";
 import { type EndReason, reported } from "./reasons.ts";
-import { roundsEnabled } from "./round-patch.ts";
+import { progressBackoffEnabled, roundsEnabled, roundThinkingEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
 import { finishMerge } from "./ship-stage.ts";
 import { resumePublication, routeShip, traverse } from "./traversal.ts";
 import {
@@ -178,7 +182,11 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
       const def = validWorkType(config.workDefinition);
       const problem = planProblem(def, config.stagePlans);
       if (problem !== null) throw ApplicationFailure.nonRetryable(problem, "invalid_request");
-      if (state.round?.settling && roundsEnabled()) {
+      if (state.settlingRoundReason) {
+        const reason = state.settlingRoundReason;
+        delete state.settlingRoundReason;
+        goesOn = await restart(run, reason, true);
+      } else if (state.round?.settling && roundsEnabled()) {
         delete state.round.settling;
         goesOn = await restart(run, state.round.reason, true);
       } else goesOn = await work(run, def);
@@ -216,19 +224,30 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
 /** A refusal here has the same consequence as one in the stage. Never abandon a merge or a cancellation. */
 async function restart(run: ItemRun, reason: EndReason, retry = false): Promise<boolean> {
   const { state } = run;
+  let delay = 0;
   for (;;) {
     try {
       if (retry) {
-        state.round ??= { reason, delayMs: 0 };
-        await waitForRound(run, reason, state.round.headRevision);
+        if (progressBackoffEnabled()) {
+          // Storage and shipment reconciliation are retried independently of the ends of working rounds.
+          delay = retryDelay(delay);
+          await legacyPauseBeforeRound(run, delay, 0);
+        } else {
+          state.round ??= { reason, delayMs: 0 };
+          await legacyWaitForRound(run, reason, state.round.headRevision);
+        }
       }
       const resumed = await resumeStored(run, reason, retry);
       if (resumed !== null) return resumed;
       const { historyLength, continueAsNewSuggested } = workflowInfo();
-      if (state.round && (historyLength >= state.historySoftLimit || continueAsNewSuggested)) {
-        await run.settle(allHandlersFinished);
-        state.round.settling = true;
-        return !isOver(state.item);
+      if (historyLength >= state.historySoftLimit || continueAsNewSuggested) {
+        const progressBackoff = progressBackoffEnabled();
+        if (progressBackoff || state.round) {
+          await run.settle(allHandlersFinished);
+          if (progressBackoff) state.settlingRoundReason = reason;
+          else if (state.round) state.round.settling = true;
+          return !isOver(state.item);
+        }
       }
       retry = true;
     } catch (error) {
@@ -307,8 +326,8 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
         continue;
       }
     }
-    if (!state.round || state.round.headRevision !== stored.headRevision)
-      state.round = nextRound(undefined, reason, stored.headRevision);
+    if (!progressBackoffEnabled() && (!state.round || state.round.headRevision !== stored.headRevision))
+      state.round = legacyNextRound(undefined, reason, stored.headRevision);
     return null;
   }
   if (stored.mergedOperationId) {
@@ -372,6 +391,13 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
   }
   if (run.intakeSignal) state.admission = run.intakeSignal;
   if (state.item.tag === "parked_runtime") await run.item({ type: "runtime_available" });
+  const history =
+    state.stage && state.stage.tag !== "pending" && roundThinkingEnabled()
+      ? endedRound(state.roundHistory, reason, stored.headRevision)
+      : undefined;
+  const progressBackoff = progressBackoffEnabled();
+  const count = !progressBackoff && history ? pausingCount(state, history) : 0;
+  if (history) state.roundHistory = history;
   state.enteringRound = true;
   state.nextStageId = stored.implemented ? "implement" : state.workDefinition.initialStage;
   state.stage = null;
@@ -392,8 +418,10 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
   state.joinsBeforeRound = state.joins;
   state.replacements = 0;
   state.usedApprovals = state.usedApprovals.slice(-1);
-  if (!waited || stored.headRevision !== state.round?.headRevision)
-    await waitForRound(run, reason, stored.headRevision);
+  if (progressBackoff) await waitForRound(run, reason, stored.finishedRevision);
+  else if (!waited || stored.headRevision !== state.round?.headRevision)
+    await legacyWaitForRound(run, reason, stored.headRevision, count);
+  else if (count >= 3) await legacyPauseBeforeRound(run, 0, count);
   else await run.settle(allHandlersFinished);
   return true;
 }
@@ -401,8 +429,54 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
 async function waitForRound(run: ItemRun, reason: EndReason, headRevision?: string) {
   const { state } = run;
   state.round = nextRound(state.round, reason, headRevision);
+  const { delayMs } = state.round;
+  if (delayMs > 0 && !isOver(state.item)) {
+    const until = Date.now() + delayMs;
+    const pauses = run.pauses;
+    try {
+      await run.waitsForRound({ at: new Date(until).toISOString(), reason });
+      await run.settle(
+        () => isOver(state.item) || run.pauses !== pauses || state.roundRetry === undefined,
+        Math.max(0, until - Date.now()),
+      );
+    } finally {
+      if (state.roundRetry) await run.waitsForRound(undefined);
+    }
+  }
+  await run.settle(allHandlersFinished);
+}
+
+async function legacyWaitForRound(run: ItemRun, reason: EndReason, headRevision?: string, count = 0) {
+  const { state } = run;
+  state.round = legacyNextRound(state.round, reason, headRevision);
+  await legacyPauseBeforeRound(run, state.round.delayMs, count);
+}
+
+function endedRound(history: RoundHistory | undefined, reason: EndReason, headRevision?: string): RoundHistory {
+  return {
+    count: (history?.count ?? 0) + 1,
+    ends: [...(history?.ends ?? []).slice(-9), { reason, ...(headRevision && { headRevision }) }],
+  };
+}
+
+/**
+ * Only a shipping stage opens approvals, and no other stage is entered while one is open. So after a round that ended
+ * before shipping nobody can answer an approval in vain during the pause. The other rounds go on without this pause.
+ */
+function pausingCount({ stage, stagePlans }: WorkItemState, { count }: RoundHistory) {
+  const plan = stage && stagePlans[stage.traversal.stageId];
+  return plan && !ships(plan) ? count : 0;
+}
+
+async function legacyPauseBeforeRound(run: ItemRun, delayMs: number, count: number) {
+  const { state } = run;
   const finishing = isOver(state.item);
-  await run.settle(() => !finishing && isOver(state.item), state.round.delayMs);
+  const pauses = run.pauses;
+  const minimum = count < 3 ? 0 : 60_000 * Math.min(60, 2 ** (count - 3));
+  await run.settle(
+    () => (!finishing && isOver(state.item)) || (minimum > 0 && (state.item.tag === "paused" || run.pauses !== pauses)),
+    Math.max(delayMs, minimum),
+  );
   await run.settle(allHandlersFinished);
 }
 
@@ -447,7 +521,23 @@ async function advanceStage(run: ItemRun, next: NextStage): Promise<boolean> {
     await run.item(completed, undefined, next.evidence, next.note);
     return false;
   }
-  if (next.to === "stage") state.nextStageId = next.stageId;
+  if (next.to === "stage") {
+    if (next.returnReason && roundThinkingEnabled()) {
+      if (progressBackoffEnabled()) {
+        const { projectId, itemId } = state;
+        const { finishedRevision: headRevision } = await run.outlast(run.call.readRound({ projectId, itemId }));
+        state.roundHistory = endedRound(state.roundHistory, next.returnReason, headRevision);
+        await waitForRound(run, next.returnReason, headRevision);
+      } else {
+        const history = endedRound(state.roundHistory, next.returnReason);
+        const count =
+          next.returnReason === "sent_back" && unlimitedReturnsEnabled() ? history.count : pausingCount(state, history);
+        if (count >= 3) await legacyPauseBeforeRound(run, 0, count);
+        state.roundHistory = history;
+      }
+    }
+    state.nextStageId = next.stageId;
+  }
   return true;
 }
 

@@ -135,15 +135,21 @@ export const runStart = declare<[string], { headRevision: string; journalId: str
 const researchResultSql = `select t.checkpoint_id, r.run_id, r.traversal_id, t.checkpoint->>'resultDigest' as digest,
     t.checkpoint->'disposition'->'labels' as labels
    from (
-     select r.project_id, r.run_id, r.traversal_id
+     select r.project_id, r.item_id, r.run_id, r.traversal_id,
+       ($2::text is null and i.work_type='research' and i.route->-1->>'stageId'='review') as reviewing_report
      from public.items_projection i join public.runs r using(project_id,item_id)
-     where i.item_id=$1 and r.traversal_id=coalesce($2,case
-       when i.route->-1->>'stageId'='plan_review' then i.route->-2->>'traversalId'
-       else i.route->-1->>'traversalId' end)
+     where i.item_id=$1 and r.traversal_id=coalesce($2,
+       case when i.work_type='research' and i.route->-1->>'stageId'='review'
+         then i.route->-2->>'traversalId' else i.route->-1->>'traversalId' end)
      order by public.run_began_at(r.run_id) desc, r.run_id desc limit 1
    ) r join public.run_fences f using(project_id,run_id)
    join public.turns t using(project_id,run_id)
    where f.run_state->>'tag'='completed' and t.checkpoint->>'resultDigest' is not null
+     and (r.reviewing_report is not true or exists (
+       select from public.stage_outputs o
+       where (o.project_id,o.item_id,o.traversal_id)=(r.project_id,r.item_id,r.traversal_id)
+         and o.output_id='report' and o.output_ref=t.checkpoint_id
+     ))
    order by t.logical_turn_seq desc limit 1`;
 /** Choose the newest run before checking its state or turns. A replacement must hide its predecessor immediately. */
 export const researchResult = declare<

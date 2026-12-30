@@ -487,9 +487,8 @@ async function runnable(testCleanups: Cleanup[], type: "ticket_with_review" | "t
   const pools = await readCapacityPools(context, "main", "mac");
   expect(pools.map(({ totalSlots, provider }) => [totalSlots, provider])).toStrictEqual([[2, "claude"]]);
 
-  // The worker loads the packs the same way and compares them with the release.
-  const { common, presets, roles, workTypes, shippedPacks, catalogue } = await loadPacks();
-  const digests = Object.fromEntries(shippedPacks.map(({ packId, digest }) => [packId, digest]));
+  // The worker uses the same pack loader.
+  const { common, presets, roles, workTypes, catalogue } = await loadPacks();
   const ticket = workTypes.find(({ definition }) => definition.typeId === setup.setup.workType);
   if (!ticket) expect.unreachable();
   if (ticket.definition.typeId !== type) expect.unreachable();
@@ -528,7 +527,7 @@ async function runnable(testCleanups: Cleanup[], type: "ticket_with_review" | "t
   const scheduling = schedulingActivities({
     context,
     hostId: "mac",
-    packs: { roles, workTypes, digests },
+    packs: { roles, workTypes },
     writers: async () => undefined,
   });
   const workType = ticket.definition.typeId;
@@ -612,7 +611,7 @@ async function runnable(testCleanups: Cleanup[], type: "ticket_with_review" | "t
   const files = new Map<string, unknown>();
   const host: AssemblyHost = {
     context,
-    packs: { common, roles, workTypes, digests },
+    packs: { common, roles, workTypes },
     ownText: (scope) => readOwnText(own, scope),
     catalogue,
     servedTools: SERVED_TOOLS,
@@ -715,7 +714,9 @@ async function runnable(testCleanups: Cleanup[], type: "ticket_with_review" | "t
   expect(said).toMatch(/Claude is version 2\.1\.0, and they started with 2\.0\.0/);
   expect(said).toMatch(new RegExp(`FACTORY_SANDBOX_IMAGE=example/sandbox@sha256:${"b".repeat(64)}`));
   expect(said).toMatch(/status, approve, reject and cancel work/);
-  expect(await run({ env: { FACTORY_WORKFLOW_BUILD: "build-2" } })).toMatch(/git checkout build\b.*\n.*are stored/);
+  const newBuild = await run({ env: { FACTORY_WORKFLOW_BUILD: "build-2" } });
+  expect(newBuild).toMatch(/is active/);
+  expect(newBuild).not.toMatch(/Open tickets keep|git checkout/);
   write(undefined, undefined, "claude-test-3");
   expect(await run()).toMatch(/The model, its effort or the tools are different[\s\S]*next turn is refused/);
   // A program that doesn't answer is no reason to hide the ticket either. What else changed is still told.
@@ -745,17 +746,15 @@ async function runnable(testCleanups: Cleanup[], type: "ticket_with_review" | "t
   write("project.parallelism.max_sessions: 2");
   expect(await refused()).toMatch(/a ticket is still open/);
   expect(await rows(projectId)).toStrictEqual(kept);
-  // An update of the factory can change how it starts Claude. Nobody changed the model then, so it isn't blamed.
+  // An open ticket can continue after the factory changes the Claude adapter version.
   write();
   await within(
     projectId,
     `update public.runtime_releases set manifest=regexp_replace(manifest::text,'claude-host-\\d+','claude-host-0','g')::jsonb`,
   );
   const updated = await run({ env: { FACTORY_WORKFLOW_BUILD: "build-2" } });
-  expect(updated).toMatch(
-    /starts Claude in another way \(claude-host-[1-9]\d*\) than they began with \(claude-host-0\)/,
-  );
-  expect(updated).not.toMatch(/The model/);
+  expect(updated).toMatch(/is active/);
+  expect(updated).not.toMatch(/Open tickets keep|The model/);
 }
 
 /** As the package manager installs it: a small script before the program. */
@@ -2167,8 +2166,7 @@ exit 1
     if (again.disposition !== "applied") expect.unreachable();
   });
 
-  // Why: the same type ID can name a different definition in the next release, including while a ticket is being read.
-  it("a start refuses a different work type pack in the active release", async () => {
+  it("a pack release that changes during intake still lets the ticket start", async () => {
     const { projectId, file, run } = project("changed-release");
     withTracker(file, "linear:agent:0b1c:example");
     await run();
@@ -2178,22 +2176,33 @@ exit 1
     testCleanups.push(() => directory.close());
     const scope = await directory.resolveScope(login.value.actor, projectId);
     if (!scope.ok) expect.unreachable();
-    const { shippedPacks } = await loadPacks();
-    const core = shippedPacks.find(({ packId }) => packId === "core");
-    if (!core) expect.unreachable();
+    const active = await readRuntimeRelease(scope.value);
+    if (!active) expect.unreachable();
     const finish = await pauseStart(testCleanups, login.value, projectId);
-    const release = aRelease({ releaseId: "next-release" });
-    release.manifest.components = release.manifest.components.map((component) =>
-      component.kind === "work_type_pack" && component.family === core.packId
-        ? { ...component, digest: core.digest, version: core.version }
-        : component,
+    const manifest = {
+      ...active.manifest,
+      manifestId: "next-release",
+      digest: digest("next-release"),
+      components: active.manifest.components.map((component) =>
+        component.kind === "work_type_pack" && component.family === "ticket"
+          ? { ...component, digest: digest("changed-ticket-pack") }
+          : component,
+      ),
+    };
+    await recordRuntimeRelease(
+      scope.value,
+      { workflowId: "setup-next", effectSeq: 0 },
+      {
+        releaseId: manifest.manifestId,
+        manifest,
+        createdAt: new Date().toISOString(),
+        compatibilityEvidenceRef: manifest.compatibilityEvidenceRefs[0] ?? expect.unreachable(),
+      },
     );
-    await recordRuntimeRelease(scope.value, { workflowId: "setup-next", effectSeq: 0 }, release);
     const [early, again, reads] = await finish();
-    const refusal = { variant: "ref", recoveryRef: "work_type_release_mismatch" };
-    expect<unknown>(early.decline?.recovery).toStrictEqual(refusal);
-    expect<unknown>(again.decline?.recovery).toStrictEqual(refusal);
-    if (reads !== 1) expect.unreachable();
+    expect(early.disposition).toBe("applied");
+    expect(again.resultingRef).toMatchObject({ kind: "running_item", id: early.resultingRef?.id });
+    expect(reads).toBe(2);
   });
 
   // Nothing but this command prepares a project, so what it stores has to be enough for a first run.
@@ -2704,15 +2713,15 @@ if [ -f "$0.seen" ]; then echo '2.1.0 (Claude Code)'; else touch "$0.seen"; echo
     expect(await refused({ env })).toMatch(/ticket is still open/);
     expect(await rows(projectId)).toStrictEqual(beforeAll);
 
-    // Same version and digest under another family do not supply a component an open ticket needs.
+    // Renaming the adapter family keeps the same profile, provider, version and configuration.
     configure(edit);
     await within(
       projectId,
       "update public.runtime_releases set manifest=replace(manifest::text,'runtime-claude-spare','earlier-adapter')::jsonb",
     );
-    expect(await run({ env: { ...env, FACTORY_WORKFLOW_BUILD: "build-2" } })).toMatch(
-      /session configuration is missing/,
-    );
+    const renamed = await run({ env: { ...env, FACTORY_WORKFLOW_BUILD: "build-2" } });
+    expect(renamed).toMatch(/is active/);
+    expect(renamed).not.toMatch(/Open tickets keep|session configuration is missing/);
 
     // The worker must check the additional pools too, or requests on another host wait indefinitely.
     await within(projectId, "update public.capacity_pools set host_id='elsewhere' where profile_id='other'");

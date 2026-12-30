@@ -119,6 +119,7 @@ describe("shipped commit programs", () => {
       "RETRY",
       "ORDER",
       "DESCRIPTION",
+      "REPOSITORY_CHECK",
       "CORRECTION",
       "COMPARISON",
       "LABELS",
@@ -182,6 +183,10 @@ async function runWriter(
   let start = pushed;
   let head = revised;
   const read: FixtureReads = {
+    itemWorkType: async (_, name, shipped) => ({
+      entry: shipped?.find(({ definition }) => definition.typeId === name),
+      own: false,
+    }),
     item: async () => ({ route: [writer, scope] }),
     intake: async () => ({
       repository: "repo",
@@ -326,6 +331,19 @@ async function runWriter(
       assert.ok((await resolves()).body.includes("- and 3 more (2 failed or unfinished)"));
       break;
     }
+    case "REPOSITORY_CHECK": {
+      const command = "pnpm run check:changed";
+      let checks: ChangeSummary["checks"] = [
+        { command, end: { variant: "exited", exitCode: 1 }, output: "FAIL imported.test.ts" },
+      ];
+      read.changeSummary = async () => ({ baseRevision: base, headRevision: head, checks });
+      expect(await ships()).toBeNull();
+      await expect(resolves()).rejects.toThrow("the repository check failed");
+      checks = [{ command, end: { variant: "not_finished", reason: "time_limit" } }];
+      expect(await ships()).not.toBeNull();
+      expect((await resolves()).body).toContain("NOT FINISHED (time limit): `pnpm run check:changed`");
+      break;
+    }
     case "DESCRIPTION": {
       const diffDigest = digest("diff");
       const stage = { traversalId: "again", stageId: "review" };
@@ -375,6 +393,9 @@ async function runWriter(
       reason.code = "weaker_test";
       assert.equal(await again(), undefined);
       history.push({ kind: "review_return" });
+      assert.equal(await again(), undefined);
+      assert.match(await describe(), /A second agent raised an objection/);
+      reason.code = "unsure";
       assert.equal(await again(), true);
       answer.diffDigest = digest("old");
       assert.equal(await again(), undefined);
@@ -689,8 +710,7 @@ async function runWriter(
         headRevision: pushed,
         paths: ["new.test.ts", "old.test.ts", "source.ts"],
       });
-      // The stand-in's ticket has no text. That is not the same as a ticket without commands.
-      assert.equal((await facts()).critical?.commands, "unreadable");
+      assert.deepEqual((await facts()).critical?.commands, []);
       await assert.rejects(facts({ headRevision: "f".repeat(40), baseRevision: base }), /can't be read/);
       break;
     }

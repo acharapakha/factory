@@ -125,7 +125,11 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   return parsed.ok ? ok(parsed.value.project) : parsed;
 }
 
-export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInputs) {
+export function parseProjectFileWithLaunch(
+  text: string,
+  defaults: ResolutionInputs,
+  refusedWorkTypes?: ReadonlyMap<string, string>,
+) {
   const read = readProjectYaml(text);
   if (!read.ok) return read;
   const { doc, lines } = read.value;
@@ -157,6 +161,8 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
   if (!validateProjectId(projectId) || !UUID.test(projectId)) return fail("invalid_project", "projectId");
   if (typeof input.provider !== "string" && !namesNoModel(input)) return fail("unsupported_provider", "provider");
   if (!validateId(workType)) return fail("invalid_work_type", "workType");
+  const refusal = refusedWorkTypes?.get(workType);
+  if (refusal) return err({ code: "refused_work_type" as const, line: line("workType"), message: refusal });
   // Refuse the default before looking for bindings for a role chosen only at ticket start.
   const work = defaults.pack.workTypes?.find(({ definition }) => definition.typeId === workType);
   const kind = work && kindOfWork(work);

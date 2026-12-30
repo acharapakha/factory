@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
 import {
+  checkRules,
   validateCommonPackDefaults,
+  validatePackManifest,
   validatePolicyPreset,
   validateRoleDefinition,
   validateToolCatalogueEntry,
@@ -17,13 +19,6 @@ export class DamagedPacks extends Error {
   }
 }
 
-type Pack = {
-  packId: string;
-  version: string;
-  contents: Partial<Record<"roles" | "policyPresets" | "workTypes", string[]>>;
-};
-const isPack = (value: unknown): value is Pack =>
-  typeof value === "object" && value !== null && "packId" in value && "version" in value && "contents" in value;
 const isCatalogue = (value: unknown): value is { tools: unknown[] } =>
   typeof value === "object" && value !== null && "tools" in value && Array.isArray(value.tools);
 
@@ -41,12 +36,14 @@ export async function loadPacks(root = new URL("../../../../", import.meta.url))
     } catch {
       throw new DamagedPacks();
     }
-    if (!valid(value)) throw new DamagedPacks();
+    if (!valid(value) || checkRules(value).length) throw new DamagedPacks();
     return value;
   }
-  const load = async (name: string) => {
-    const folder = `packages/packs/${name}/`;
-    const { packId, version, contents } = await shipped(`${folder}pack.yaml`, isPack);
+  const load = async (id: string) => {
+    const folder = `packages/packs/pack-${id}/`;
+    const manifest = await shipped(`${folder}pack.yaml`, validatePackManifest);
+    const { packId, version, contents } = manifest;
+    if (packId !== id) throw new DamagedPacks();
     const all = <T>(paths: string[] | undefined, valid: (value: unknown) => value is T) =>
       Promise.all((paths ?? []).map((path) => shipped(`${folder}${path}`, valid)));
     const files = ["pack.yaml", ...Object.values(contents).flat()].sort();
@@ -58,7 +55,7 @@ export async function loadPacks(root = new URL("../../../../", import.meta.url))
       workTypes: await all(contents.workTypes, validateWorkTypePackEntry),
     };
   };
-  const packs = [await load("pack-core"), await load("pack-ticket")];
+  const packs = [await load("core"), await load("ticket")];
   const { tools } = await shipped("packages/contracts/documents/mcp-catalogue.v1.json", isCatalogue);
   return {
     common: await shipped("packages/packs/pack-core/defaults/common.yaml", validateCommonPackDefaults),

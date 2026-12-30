@@ -239,8 +239,10 @@ export function engine(
       const workspace = join(folder(spec.scope), "workspace");
       const at = argv.indexOf("git");
       if (at >= 0) {
-        if (argv[at + 1] === "ls-tree" && argv.includes("--")) {
-          const revision = argv[at + 2] ?? expect.unreachable();
+        let subcommand = at + 1;
+        while (argv[subcommand] === "-c") subcommand += 2;
+        if (argv[subcommand] === "ls-tree" && argv.includes("--")) {
+          const revision = argv[subcommand + 1] ?? expect.unreachable();
           const path = argv.at(-1) ?? expect.unreachable();
           const entries = gitCommand(workspace, ["ls-tree", "-r", revision]).toString().split("\n");
           return execAnswer(

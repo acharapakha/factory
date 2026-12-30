@@ -41,17 +41,46 @@ export const WORK_SOURCE_EFFECT_CLASSES = [
 /** Effect class identifier for a work-source mutation. */
 export type WorkSourceEffectClass = (typeof WORK_SOURCE_EFFECT_CLASSES)[number];
 
+export interface TrackerTeam {
+  readonly key: string;
+  readonly name: string;
+}
+
+/** Result of looking for a team before a project has an allowlist. */
+export type TrackerFindResult =
+  | {
+      readonly ok: true;
+      readonly team: TrackerTeam & { readonly id: string };
+      readonly settings: {
+        readonly connector: string;
+        readonly connectorInstanceId: string;
+        readonly allowedTeamIds: readonly string[];
+      };
+    }
+  | { readonly ok: false; readonly code: "linear_login" }
+  | {
+      readonly ok: false;
+      readonly code: "team_not_found" | "team_ambiguous";
+      readonly matches: readonly TrackerTeam[];
+    };
+
+type TrackerLogin = {
+  /** Read a login stored by the user for this connector. */
+  readonly secret: (name: string) => Promise<string>;
+};
+
 /** The plain `connector` object exported by an own tracker's index.ts. */
 export interface WorkSourceConnector {
   /** The folder name and the connector name in the project's configuration. */
   readonly id: string;
   readonly title: string;
-  open(input: {
-    readonly connectorInstanceId: string;
-    readonly allowedTeamIds: readonly string[];
-    /** Read a login stored by the user for this connector. */
-    readonly secret: (name: string) => Promise<string>;
-  }): WorkSource;
+  find?(query: string, login: TrackerLogin): Promise<TrackerFindResult | undefined>;
+  open(
+    input: {
+      readonly connectorInstanceId: string;
+      readonly allowedTeamIds: readonly string[];
+    } & TrackerLogin,
+  ): WorkSource;
 }
 
 /** What a work-source connector declares about its supported features. */
@@ -81,7 +110,7 @@ export type WorkSourceHealth =
       readonly status: "ok";
       readonly workspaceId: string;
       readonly actorId: string;
-      readonly actorKind: "app" | "service";
+      readonly actorKind: "app" | "service" | "human";
       readonly rateLimit?: WorkSourceRateLimitSnapshot;
     }
   | { readonly status: "unavailable"; readonly reason: string };
@@ -533,11 +562,18 @@ export interface UpdateIssueInput {
   readonly rendered: RenderedWorkSourcePayload;
 }
 
+export interface IssueStatus {
+  readonly issueId: string;
+  readonly teamId: string;
+  readonly stateId: string;
+  readonly archived: boolean;
+}
+
 export interface UpdateIssueStatusInput {
   readonly issueId: string;
   readonly stateId: string;
-  /** If supplied, refuse a write when the last read observes a different revision. */
-  readonly expectedRevision?: string;
+  /** When supplied, verify this revision at the last read before dispatch. */
+  readonly sourceRevision?: string;
 }
 
 export interface CreateCommentInput {
@@ -659,7 +695,7 @@ export interface WorkSourceObserver {
 /** The replaceable work-source effect port. */
 export interface WorkSource {
   capabilities(): WorkSourceCapabilities;
-  effectDeclarations(): readonly WorkSourceEffectDeclaration[];
+  effectDeclarations?(): readonly WorkSourceEffectDeclaration[];
   health(): Promise<WorkSourceHealth>;
   render(
     destination: WorkSourceRenderDestination,
@@ -672,13 +708,23 @@ export interface WorkSource {
   /** The open tickets of the allowed teams, in no promised order, without their texts and comments. */
   listQueue(): Promise<WorkSourceResult<WorkSourceQueue>>;
   listWorkflowStates(teamId: string): Promise<WorkSourceResult<readonly WorkflowStateInfo[]>>;
-  authenticateWebhook(input: WebhookAuthenticateInput): Promise<WorkSourceResult<WebhookAuthOutcome>>;
-  resolveWebhookScope(event: AuthenticatedWebhookEvent): Promise<WorkSourceResult<WebhookScopeOutcome>>;
-  pollChanges(cursor: PollCursor): Promise<WorkSourceResult<PollBatch>>;
+  authenticateWebhook?(input: WebhookAuthenticateInput): Promise<WorkSourceResult<WebhookAuthOutcome>>;
+  resolveWebhookScope?(event: AuthenticatedWebhookEvent): Promise<WorkSourceResult<WebhookScopeOutcome>>;
+  pollChanges?(cursor: PollCursor): Promise<WorkSourceResult<PollBatch>>;
   createIssue(input: CreateIssueInput): Promise<WorkSourceResult<IssueMutationReceipt>>;
-  updateIssue(input: UpdateIssueInput): Promise<WorkSourceResult<IssueMutationReceipt>>;
+  updateIssue?(input: UpdateIssueInput): Promise<WorkSourceResult<IssueMutationReceipt>>;
   updateIssueStatus(input: UpdateIssueStatusInput): Promise<WorkSourceResult<IssueMutationReceipt>>;
-  createComment(input: CreateCommentInput): Promise<WorkSourceResult<CommentMutationReceipt>>;
+  /**
+   * Read fresh scoped status before asking for a committed claim. An undefined claim sends nothing.
+   * Write only the claimed state ID for a live ticket, then return a fresh read even after a lost reply.
+   * Report a write failure to writeFailed when supplied.
+   */
+  syncIssueStatus?(
+    issueId: string,
+    claim: (current: IssueStatus) => Promise<string | undefined>,
+    writeFailed?: (error: WorkSourceError) => void,
+  ): Promise<WorkSourceResult<IssueStatus | undefined>>;
+  createComment?(input: CreateCommentInput): Promise<WorkSourceResult<CommentMutationReceipt>>;
   createBlockingRelation(input: CreateBlockingRelationInput): Promise<WorkSourceResult<RelationMutationReceipt>>;
-  probe(query: WorkSourceProbeQuery): Promise<WorkSourceResult<WorkSourceProbeResult>>;
+  probe?(query: WorkSourceProbeQuery): Promise<WorkSourceResult<WorkSourceProbeResult>>;
 }

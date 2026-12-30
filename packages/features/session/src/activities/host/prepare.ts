@@ -8,9 +8,9 @@ import type { ContainerRuntimeResult } from "@acharapakha/factory-ports/containe
 import type { SessionHostOptions } from "./bindings.ts";
 import { attemptPath, Resources } from "./cleanup.ts";
 import { interrupted, RuntimeLoss } from "./execute.ts";
-import type { freshStarts } from "./fresh-start.ts";
+import { changedWorkspacePaths, type freshStarts } from "./fresh-start.ts";
 import { mirror } from "./git.ts";
-import { author, localSource, stageSkills } from "./materialize.ts";
+import { author, keepPushed, localSource, stageSkills } from "./materialize.ts";
 import { mirrorPath } from "./mirrors.ts";
 import { hash, privateParent, Refusal, read, requireHost, take } from "./private.ts";
 import type { checks } from "./probe.ts";
@@ -57,7 +57,7 @@ export async function prepare(
   requireHost(workspace || !review, "launch_content_mismatch");
   requireHost(model === check.profile.model && effort === check.profile.effort, "profile_mismatch");
   const { passed } = check;
-  const { pins, evidence } = await passed(binding);
+  const { pins, evidence } = await check.launch(binding);
   const { containers, image, root } = host;
   const checked = take(await containers.inspectImage(image), "image_missing");
   requireHost(
@@ -109,6 +109,13 @@ export async function prepare(
     await resources.folders("made");
     requireHost(!!folders.workspace === !!workspace, "mount_mismatch");
     const sink = host.output(structuredClone(receipt));
+    const pushedNote =
+      content.writer && !review && !research && workspace?.pushed && folders.workspace
+        ? await keepPushed(host.root, folders.workspace, workspace.pushed, sink.runGit).catch(() => {
+            host.report("last_pushed_unavailable", "The local copy of the last pushed commit could not be loaded");
+            return undefined;
+          })
+        : undefined;
     if (review?.previousMirror && folders.workspace) {
       // Only import objects, before mounting the read-only clone. Its checkout stays at the head being judged.
       const name = review.previousMirror;
@@ -144,7 +151,12 @@ export async function prepare(
     const recoveryNote = await fresh.take(receipt, revision, writer ? box : undefined);
     const continued =
       !recoveryNote && earlier ? await fresh.goOn(box, revision, earlier.diffDigest, earlier.objection) : undefined;
-    const note = [recoveryNote ?? continued?.note, content.objections?.text].filter(Boolean).join("\n\n") || undefined;
+    const carriedPaths =
+      earlier && (recoveryNote || continued?.result.variant === "applied")
+        ? new Set(await changedWorkspacePaths(box, AbortSignal.timeout(30_000)))
+        : undefined;
+    const note =
+      [recoveryNote ?? continued?.note, pushedNote, content.objections?.text].filter(Boolean).join("\n\n") || undefined;
     resources.move("materialize");
     await resources.issued();
     resources.move("issue");
@@ -186,9 +198,8 @@ export async function prepare(
         ...box,
         token,
         hosts: source.hosts,
-        ...((research || review?.plan) && { research: true }),
+        ...(research && { research: true }),
         ...(review &&
-          !review.plan &&
           workspace && { review: { baseRevision: review.baseRevision, headRevision: workspace.baseRevision } }),
         scan: async (bytes) => {
           const reason = await scan(output, bytes);
@@ -230,6 +241,7 @@ export async function prepare(
       ready,
       box,
       revision,
+      carriedPaths,
       note,
       content,
       factoryTools: binding.factoryTools,

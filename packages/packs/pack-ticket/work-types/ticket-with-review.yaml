@@ -71,18 +71,14 @@ definition:
       to:
         variant: stage
         stageId: review
-      cap: 1
-      onCap: ship_escalate
-    # The owner and eligible failed checks share two returns. The writer gets the owner's notes or the scanned check output.
+    # The writer gets the owner’s notes or the scanned finding.
     - edgeId: ship_sent_back
       from: ship
       onOutcome: sent_back
       to:
         variant: stage
         stageId: implement
-      cap: 2
-      onCap: ship_rejected
-    # A failed check ends the item here if it cannot trigger a return or both returns are spent.
+    # A failed check ends the round here if it cannot trigger a return.
     - edgeId: ship_ci_failed
       from: ship
       onOutcome: ship_condition_unmet
@@ -129,8 +125,7 @@ definition:
   lineageRules:
     maximumDepth: 3
   limits:
-    # Two initial transitions, two writer returns of three each, three joins and one second look of two each.
-    maxTransitions: 16
+    maxTransitions: 9007199254740991
 verificationLevel: minimal
 humanInteraction: gated
 # The gate still needs a recorded approval, including when the desk takes it from the review.

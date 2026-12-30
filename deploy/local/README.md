@@ -69,7 +69,9 @@ With the owner's login, use `project list` to find a name or UUID, then `project
 
 A project that is asked for through the API needs neither a file nor a restart. The running launcher finds the repository and the team, copies the rules and profiles of the first project that is served, and runs setup. Then it writes `~/.factory/projects/<name>.yaml`, without network hosts, and starts the worker and the runner. The other projects go on meanwhile. It never replaces a file, and serves at most three projects at once. The project counts as ready once the API has confirmed its runner's checks, within 30 seconds. If it doesn't fit the others any more by the time its setup is done, it stays out with the reason. A request never takes over a project that exists already. If any project has the repository or the team, even one that is archived or lost its file, the request is refused and names it. Only a project whose first setup failed doesn't count, so you can ask again. A project that was set up and then stayed out is yours to serve: the log names its draft in `~/.factory/project-requests`, kept for a week after a refusal. Move it to `~/.factory/projects/<name>.yaml` and start the factory again. If a start or a stop comes between, the next `pnpm factory:up` finishes the request. After `resume`, after 29 days without a new start, or if the checkout changed, start the factory again first. A file of your own still counts from the next start.
 
-The same queue carries changes of a project's Linear teams, model, effort and kind of work. The owner asks with `project change <name>` and `--team` (once for each team), `--model`, `--effort` or `--work-type`. The launcher closes the project for new tickets, refuses if one is open, and writes the next version of its file beside the old one. It ends the worker and the runner, runs setup with the new version, and only then puts it in the place of the file and starts them again. The other projects go on meanwhile. The new settings count for the next ticket.
+Use `project add <owner>/<repository> --team <team>` with a team key or full name. The factory asks Linear and every accepted tracker that supports team search. Use `--team "Tracker: Team"` to choose one tracker.
+
+The same queue carries changes of a project's tracker teams, model, effort and kind of work. The owner asks with `project change <name>` and `--team` (once for each team), `--model`, `--effort` or `--work-type`. The launcher closes the project for new tickets, refuses if one is open, and writes the next version of its file beside the old one. It ends the worker and the runner, runs setup with the new version, and only then puts it in the place of the file and starts them again. The other projects go on meanwhile. The new settings count for the next ticket. A team change must use the project's current tracker and workspace.
 
 - If setup fails, or you edited the file meanwhile, the earlier settings are set up again and the change is refused with the reason. If that doesn't work either, for example because GitHub is away, it is tried again every minute, and the project is down until then.
 - While a project goes back, an update or a backup is refused and names it with the reason. To go on without it, stop the factory first: the next full start uses the file that is there. No project can be added either if this is the only one that works, because an added project copies its rules from one that works.
@@ -142,7 +144,7 @@ The reviewer must use a different provider from every writer, including helpers 
 
 If the target branch moves after the review, the factory joins it with the change and has the joined commit reviewed again, up to three times per ticket. After that the change waits for another approval.
 
-If the agent can correct everything that the reviewer objects to and the objection holds nothing private, the factory first sends the change back to it, as long as the ticket has a return left. Otherwise a doubt, a failed or missing review, or a reviewer sharing a provider with any writer leaves the change waiting for another approval. After such a return only a new passed review of the corrected version lets a review or a program approve it. Only you can decide about private text, an earlier refusal or withdrawal, instructions you sent back or an open question.
+If the agent can correct everything that the reviewer objects to and the objection holds nothing private, the factory first sends the change back to it. Otherwise a doubt, a failed or missing review, or a reviewer sharing a provider with any writer leaves the change waiting for another approval. After such a return only a new passed review of the corrected version lets a review or a program approve it. Only you can decide about private text, an earlier refusal or withdrawal, instructions you sent back or an open question.
 
 To turn this off, write `reviewApproval: false` in the project file. Changes count from the next start. After you switch it off, a review approval no longer counts. If nothing was pushed yet, the factory asks again. After the push the merge is held until you switch it on again and restart, and `status` says so. A project that requires a code always has review approval off.
 
@@ -161,9 +163,14 @@ With this login a program can read the inbox, the card of an approval, its exact
 
 It can't decide what the card marks as `owner`: a change you refused, took back or sent back with your own words, an open question of the agent, and private text that would be published, also when a reviewer found it. The first line of the card says whose decision it is. A card from before this version stays yours if it is critical. The program can't read your conversation with the agent or a reviewer's full text, only the kinds of objection.
 
-A change is critical, too, when a command that its ticket names failed, did not finish or was not run on the agent's finished commit. The factory finds a command only in a line of the ticket's description that begins with `- [ ] ` or `* [ ] ` (or a ticked box), in single backticks, and starting with `pnpm ` or `node --test `. It runs the first 20, each of up to 1,000 characters. One beyond that counts as not run. Everything else is refused by the service, not only by the program: an unclear change, an incomplete list, a rejection, starting or cancelling work, and reading its state. The card's title and the factory's records name the program, so its approval never looks like one of yours. `status <item>` shows it, too.
+Before shipping, the factory runs `pnpm run check:changed` if the pinned base revision defines it.
+If the check exits nonzero, the writer gets a correction turn.
+A result that is still red starts another round of the same ticket with the scanned output.
+If the check cannot finish, the pull request records that outcome.
 
-When the target branch moved, the factory joins it with the change, and the joined change keeps the results of the agent's commit: the ticket's commands don't run again on the joined commit. What protects there is the required CI on the joined commit, so switch this on only in a project whose CI must be green before a merge.
+Everything else is refused by the service, not only by the program: an unclear change, an incomplete list, a rejection, starting or cancelling work, and reading its state. The card's title and the factory's records name the program, so its approval never looks like one of yours. `status <item>` shows it, too.
+
+When the target branch moved, the factory joins it with the change, and the joined change keeps the results of the agent's commit: the sandbox check ran on the writer's commit. What protects there is the required CI on the joined commit, so switch this on only in a project whose CI must be green before a merge.
 
 - To stop one program at once, run `login revoke my-agent` the same way. What it approved before stands. Take it back with `withdraw`, or end the work with `cancel`.
 - To end the mode, write `passthrough: false` and start again. What a program approved and what was not merged yet no longer counts. If the factory has not begun to push, it asks you again. Once it has begun, the merge is held, and `status` says so. Write `passthrough: true` again and restart, or cancel the ticket. If its pull request is open, you can also merge it yourself. A held merge is looked at every hour, after the first day once a day, and at once when you pause and resume the ticket. As long as it is held, no other ticket of the project is merged. If the target branch or the change moves in the meantime, the approval ends and the ticket goes on as it would without the hold.
@@ -237,7 +244,6 @@ If a login is refused or a plan runs out during a turn, the runner reports the c
 - **`project setup … The project file changed, and ticket … is still open …`** The ticket goes on with the earlier file. Put the earlier values back and start again. Once the ticket has ended or is cancelled, stop the factory, change the file and start it.
 - **`project setup … The project file changed configuration.repos …`** `configuration` and `profileId` are fixed once a ticket was started. Put the earlier value back. For another repository or tracker, give the file a new `projectId`.
 - **`project setup … The project file loosens …`** A setting that protects, such as `ci.tainted_mode: deny`, can't be taken out or made looser once a ticket was started. Put the earlier value back, or give the file a new `projectId`.
-- **`database migration … only build … can end the open tickets`** You updated the factory while a ticket was open. Run the `git checkout` in the line, end the ticket, then update again.
 - **`database migration … older than its database …`** You started an earlier version after an update. It changed nothing. Start the newer version again, or restore the copy of the database from before the update.
 - **`API … The approval code is required …`** The code's file is damaged. Setting it up again doesn't repair it. Delete `~/.factory/secrets/stepup/owner` and set the code up anew, or write `approvalCode: false`.
 - **`API …` or `worker …` about the database** The database stopped. Look at it with `pnpm stack:logs`.
@@ -296,11 +302,10 @@ After checking the preview, enter a six-digit code if any of those projects has 
 
 ## When something changed while a ticket is open
 
-A ticket keeps the versions it started with. Claude updates itself, so a start can find another one. The factory then starts anyway, and the line `Open tickets keep what they started with …` says what is different and how to go back.
+Any factory build can continue an open ticket. A ticket keeps its agent CLI, sandbox image and model settings. Claude updates itself, so a start can find another version. The factory then starts anyway, and the line `Open tickets keep what they started with …` says what is different and how to go back.
 
 - **Claude, the sandbox image or the model changed:** `status`, `approve`, `reject` and `cancel` work. An agent's next turn is refused, and that ends its ticket. This is also true after a `resume`.
 - **No profile is available at startup.** The runner needs a readable program and version for each profile it serves. The factory says `The factory runs without its runner`, and the line above says why and what to do. `status` and `cancel` work, but no agent does: a step that needs one fails after a minute, and that can end the ticket. Fix the reported program and restart the factory.
-- **The factory itself changed:** it says `The factory runs without its worker`. `status` works. Your decisions are stored, and take effect when the earlier version runs again.
 
 Once no ticket is open, the next start takes what is installed.
 
@@ -359,7 +364,7 @@ node apps/cli/src/main.ts own list
 node apps/cli/src/main.ts own undo <commit>
 ```
 
-A connector or tool is `waiting` in the list until you accept it, and again after each change of its files. Accept a connector with `node deploy/local/factory.ts own accept <connector>` and a tool with `node deploy/local/factory.ts own accept tool <name>`.
+A connector or tool is `waiting` in the list until you accept it, and again after each change of its files. Accept a connector with `node deploy/local/factory.ts own accept <connector>` and a tool with `node deploy/local/factory.ts own accept tool <name>`. A newly accepted tracker is available while the factory runs. An updated version of a loaded tracker takes effect at the next start.
 
 The chat login can't do this. If an agent should do it for you through MCP, make another login with `login create own-layer` and save it in a file like the chat login. Then set up `apps/cli/src/mcp.ts` a second time with `FACTORY_TOKEN_FILE` naming that file. There, of the tools that ask the factory, only `factory_own_list`, `factory_own_add` and `factory_own_undo` work. The file holds a login with all your rights, so an agent that can read files could also approve with it.
 

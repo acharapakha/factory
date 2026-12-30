@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  findLinearTeam,
   linearAgentCalls,
   linearAgentRequirements,
   linearAgentWorkSource,
@@ -39,6 +40,15 @@ const reasons: Record<string, string> = {
 export const linearTracker = (env: NodeJS.ProcessEnv): TrackerEntry => ({
   id: "connector-linear",
   title: "Linear",
+  async find(query) {
+    try {
+      const agent = linearAgentSettings(env);
+      if (agent) return await findLinearTeam(query, { agent });
+    } catch {
+      // The local plugin may be absent or unreadable.
+    }
+    return { ok: false, code: "linear_login" };
+  },
   requirements: linearAgentRequirements,
   connect(quota) {
     const agent = linearAgentSettings(env);

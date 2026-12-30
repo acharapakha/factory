@@ -15,11 +15,9 @@ import {
 } from "../../packages/connectors/linear-agent/scripts/create-tickets.ts";
 import { linearPlugin } from "../../packages/connectors/linear-agent/src/index.ts";
 import { fileSecretStore } from "../../packages/connectors/secrets-file/src/index.ts";
-import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
 import { installed } from "../../packages/platform/host-program/src/find.ts";
-import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { pick } from "./command.ts";
-import { addresses, folderProblem, type Places, places, writePrivate } from "./factory.ts";
+import { addresses, folderProblem, localProjectDefaults, type Places, places, writePrivate } from "./factory.ts";
 import { readProjects } from "./projects.ts";
 
 const USAGE = "Use: pnpm factory:tickets <item> [--team <team ID>] [--todo] [--retry <key>]... [--seen <digest>]";
@@ -110,7 +108,7 @@ async function run(argv: readonly string[], io: Required<TicketsIo>): Promise<nu
     return 1;
   }
 
-  const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+  const defaults = await localProjectDefaults(at);
   const { projects } = readProjects(at.home, defaults, env.FACTORY_ALLOWED_HOSTS);
   const home = env.HOME ?? homedir();
   const asked = {

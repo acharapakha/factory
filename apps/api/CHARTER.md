@@ -79,11 +79,24 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   It follows the same rules, leaves a drain and existing work alone, and starts nothing by itself.
   In the mode `auto`, `auto-start.ts` looks once a minute for room and takes the next ready ticket.
   A running ticket keeps its place through all rounds.
+  The same minute timer reads open tickets even when automatic starts are off and logs each ticket that has not moved for 30 minutes without an active agent, at most once per hour.
 - `GetDeliveryOrder` tells the project's readers, chat logins included, which item holds the delivery turn, its stage and since when, and which items follow, or that the order is undecided. It grants nothing.
 - `GetTicket` asks the tracker for the current text and revision of one ticket, or the reason intake cannot read it. Only the owner in person can ask. The answer must never be cached.
-- `SubmitIntake` checks an optional `expectedRevision` against the same read it stores. An invalid digest gets `invalid_request` without a receipt. A change gets a stored `stale_revision` with reason `ticket_changed`. It starts a kind of work that changes the repository, or research. It uses the project file's work type when the owner leaves the choice out and refuses a choice that drops the project's review (`review_weakened`). Other types are refused with `unsupported_work_type`. The service checks that the loaded ticket and core packs match the project's active release (`work_type_release_mismatch`) before it reads the ticket, and checks the release again under the start lock. A duplicate start of an open ticket with another work type is declined with `work_type_mismatch:<itemId>`. A repeat of the command answers from storage. While the tracker gives no answer (a limit, a timeout, an outage), nothing is stored and the caller can repeat the command. Until something supplies a project's setup, each start is declined with `project_not_set_up`.
+- `SubmitIntake` checks an optional `expectedRevision` against the same read it stores.
+  An invalid digest gets `invalid_request` without a receipt.
+  A change gets a stored `stale_revision` with reason `ticket_changed`.
+  It starts a kind of work that changes the repository, or research.
+  It uses the project file's work type when the owner leaves the choice out and refuses a choice that drops the project's review (`review_weakened`).
+  Other types are refused with `unsupported_work_type`.
+  The service uses the installed work types and checks for a live release before it reads the ticket.
+  It checks release revocation again under the start lock.
+  A duplicate start of an open ticket with another work type is declined with `work_type_mismatch:<itemId>`.
+  A repeat of the command answers from storage.
+  While the tracker gives no answer (a limit, a timeout, an outage), nothing is stored and the caller can repeat the command.
+  Until something supplies a project's setup, each start is declined with `project_not_set_up`.
 - `GetWorkPath` gives a verified owner the item's stage visits, their queue and release times and the untrusted steps reported by its agents. Chat logins cannot read them.
 - `GetWorkStatus` answers what is stored and says `unknown` for the rest. `lastTransitionAt` is the time of the last transition, or of the start while there is none. `GetWorkReason` has why the item ended and until when it waits for CI. `GetWorkProgress` has the pull request, its merge commit and whether the item waits for a run slot, the checks, the code host or an approval that no longer counts (`approval`), or (`resume`) for a person who lets its stopped run go on. A cancel declined for missing history at this revision takes precedence in `waitsFor` as `workflow_missing`. It reads the stored delivery, broker and slot records and asks the code host nothing. `GetWorkReview` has what the last review of the change answered, or that it runs or is over without a valid answer. A review is over once the item has left its stage, also when its run broke. Once the change was sent back, its answer counts as none (`unanswered`), because it is about an earlier change, until the next review starts or the item moves on without one. At shipping, a pass without a reviewer turn or a recorded spending refusal reports `none`.
+- `GetWorkReason` and each `ListWork` row report a scheduled round retry in the existing open reason code, with the time and the reason the last round ended.
 - For the verified owner and the owner's chats, `ListWork` and `GetWorkStatus` can include a `Factory-Agent-Reports` response header.
   It holds a JSON array with the run ID, time and optional progress line for visible working runs.
   The API scans each note again before release and forbids caching a response carrying notes.
@@ -284,10 +297,17 @@ The `connector` of a project's `work-source` picks one by its name.
 Setup refuses each name that isn't in the list, also one that nothing uses yet.
 At its start the API looks at the first tracker of each project that it serves and can read, and names one that isn't in the list.
 Neither opens another tracker instead.
-The API, `project setup` and `project check` share a loader that appends the accepted `work-source` connectors in `FACTORY_OWN_ROOT` to the built-in entries.
+Project setup and project check also recognize accepted worker-runtime connectors in `FACTORY_OWN_ROOT`.
+Setup uses the named connector to read the program pins of each own profile.
+
+The API, `project setup`, `project check` and project team discovery share a loader that appends the accepted `work-source` connectors in `FACTORY_OWN_ROOT` to the built-in entries.
 The folder name, the exported ID and the project's `connector` are identical.
-The API reports a waiting or refused connector at startup, and a project that needs it gets the same reason.
+An own tracker must have a title usable in a team search, and the loader refuses a title already in use, ignoring case.
+The API reports a waiting or refused connector at startup, and setup gives the reason when a project needs it.
+For a ticket read that names a missing tracker, the API checks once more for accepted connectors, sharing a check among concurrent reads.
+Loaded connectors stay in use until the next start.
 An own connector opens with the project's `connectorInstanceId`, `allowedTeamIds` and a `secret(name)` callback that reads only from the connector's folder under `FACTORY_OWN_SECRETS_ROOT`.
+Its optional team search receives the same scoped callback.
 The launcher sets that root to `secrets/own`, and the callback reads the current value on each call.
 A failed read names the command to supply the login.
 Ticket text goes through the existing intake checks.
@@ -301,27 +321,52 @@ The folder is `tickets/<name>` in `FACTORY_DATA_ROOT`, and setup says so if it i
 The factory never changes a file there.
 A delivered ticket doesn't start again by itself, but a ticket that waits for it stays blocked until its user sets it to `done`.
 
-Linear status changes are off by default. After checking the team's automations, the owner can add its ID to `trackerStatusTeamIds` in the project file and restart. This permits To Do, In Progress and Done for that team, including outstanding work. The launcher passes only those permissions as `FACTORY_TRACKER_STATUS`, a JSON array of objects with `projectId`, `connectorInstanceId` and `teamIds`. An empty array switches off updates for every configured project. A recovery-only start omits the setting and leaves outstanding updates alone.
+Tracker status changes are off by default.
+After checking the team's automations, the owner can add its ID to `trackerStatusTeamIds` in the project file and restart.
+This permits writes for the started, completed and unstarted steps on that team, including outstanding work, when the tracker supports status sync.
+The launcher passes only those permissions as `FACTORY_TRACKER_STATUS`, a JSON array of objects with `projectId`, `connectorInstanceId` and `teamIds`.
+An empty array switches off updates for every configured project.
+A recovery-only start omits the setting and leaves outstanding updates alone.
 
-Finished plans use the same team permission to publish tickets in Backlog.
-After an independent validator approves the exact list, the publisher confirms its links and moves eligible tickets to Todo.
-The plan status at `plans/<project>/<item>.json` under `FACTORY_DATA_ROOT` records the review outcome and any releasable reasons.
-Tickets whose text changed stay in Backlog.
-A report with both labels set or with unreadable labels produces no tracker writes.
-
-The API checks each configured project at startup and retries until the project is active and served. With no permission it stops checking that project once settlement succeeds. Otherwise it checks again one minute after a successful pass. Only pending sends and unsettled writes need Linear. They share the project's tracker queue and quota. Background reads give the owner up to six turns to queue more calls. A claimed write and its read-back each join the queue immediately. A pass looks up each team's workflow at most once.
+The API checks each configured project at startup and retries until the project is active and served.
+With no permission it stops checking that project once settlement succeeds.
+Otherwise it checks again one minute after a successful pass.
+Only pending sends and unsettled writes use status sync.
+On Linear they share the project's tracker queue and quota.
+Linear background reads give the owner up to six turns to queue more calls.
+A Linear claimed write and its read-back each join the queue immediately.
+A pass looks up each team's workflow at most once.
 
 A connection failure, timeout, lost login or quota limit ends the pass and doubles the project delay up to 30 minutes. A failure confined to one ticket or team is logged and the pass continues. The API remembers failures in memory and doubles the delay for each affected ticket or team up to 30 minutes. Fresh work goes first, then retries in order of oldest failure. This lets other tickets through even when a refusal looks like a connection failure.
 
-A conflicting state, archive, missing ticket or team, or unclear mapping leaves the ticket for the owner. The API logs the item, desired status and reason on that transition. Correct the status in Linear. The factory leaves the ticket alone until the desired status changes, even after restart. Shutdown cancels reads, finishes a claim already in progress and waits for the write and read-back before closing storage. After a forced exit, verification resumes if the team is still enabled. An unsettled write blocks another try of that ticket.
+A conflicting state, archive, missing ticket or team, or ambiguous mapping leaves the ticket for the owner.
+The API logs the item, desired status and reason on that transition.
+Correct the status in the tracker.
+The factory leaves the ticket alone until the desired status changes, even after restart.
+An unclaimed step with no state of its kind rests quietly until the desired status changes.
+Shutdown cancels reads, finishes a claim already in progress and waits for the write and read-back before closing storage.
+After a forced exit, verification resumes if the team is still enabled.
+An unsettled write blocks another try of that ticket.
 
-Removing the team or tracker drops unsent updates. If a write might have gone out, the API logs `status_updates_off` for the owner to check in Linear. Both outcomes allow archive. Enabling the team again leaves those updates alone. The next change of desired status can go out as usual.
+Removing the team or tracker drops unsent updates.
+If a write might have gone out, the API logs `status_updates_off` for the owner to check in the tracker.
+Both outcomes allow archive.
+Enabling the team again leaves those updates alone.
+The next change of desired status can go out as usual.
 
 `project abandon <project ID>` is the launcher's, for an interrupted setup that can't be finished. It marks the project as failed at step `access`, so that it holds up no update or recovery. A project that isn't in provisioning stays as it is.
 
 The launcher's `project find <request> <first file> <project ID>` runs only while checking a request. It needs the owner's own login, and the request must be of the same installation. Whoever may ask, such as a chat, can have made it. Only an active project can supply the settings. It looks up the repository and team, then writes `<key>.draft.yaml` and a JSON summary `<key>.found.json` with `ok: true` beside the request. A refusal writes `ok: false`, a code and possible team matches. Both exit successfully. The launcher checks the whole set of files before setup.
 
 `project edit <request> [profile...]` writes the next version of a project's file for a change request. It reads `<key>.earlier.yaml`, the launcher's exact copy of the file, looks up the teams that the request names, and writes `<key>.draft.yaml` and `<key>.found.json` as `project find` does. The other arguments are the profile names of all other projects. If the project has one of them too, a new model or effort usually gets profiles of its own. With an automatic Codex reviewer the command refuses a change that would need a separate primary profile. It opens no database and changes no project.
+
+Project addition asks the listed trackers that expose `find`, including Linear, unless a tracker title qualifies the search as `Tracker: Team`.
+An exact match can supply settings even when another tracker needs a login or gives no answer.
+An ambiguous search reports qualified choices only when matches come from multiple trackers.
+Each qualified choice uses a full name or key that resolves to its team on that tracker.
+An own tracker's team is displayed with its tracker title and its full name, or with its key when the full name is too long.
+A change reads the project's file first and asks only its existing tracker for each key or full name.
+A team must belong to the project's existing tracker instance.
 
 `project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network. It checks the model and effort syntax of every profile with its connector. An optional `profiles` map adds named Claude, Codex or Antigravity (`agy`) profiles with `provider`, `model`, `effort` and `modelClass`. A choice in `settings` under `project.bindings.{role}` needs a nonempty `chain` for each active role.
 

@@ -265,7 +265,11 @@ export function toolServer(env: NodeJS.ProcessEnv = process.env, suite?: RunSuit
     "Ask for one more project, only when the user wants it and named the repository and the team. The factory sets it up while it runs. Then look with factory_projects until the project is ready.",
     {
       repository: { type: "string", maxLength: 200, description: "GitHub repository: owner/name or its address." },
-      team: { type: "string", maxLength: 200, description: "The key or the full name of the Linear team." },
+      team: {
+        type: "string",
+        maxLength: 200,
+        description: 'The team key or full name, optionally as "Tracker: Team".',
+      },
       name: { type: "string", maxLength: 64, description: "Default: the repository's name." },
       requestId: {
         type: "string",

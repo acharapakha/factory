@@ -88,7 +88,7 @@ export const publications = declare<[string], { openedAt: number; body: unknown 
    left join public.ship_records j on j.project_id=o.project_id and j.kind='joined' and j.subject_id=a.item_id
      and j.body#>>'{joined,headRevision}'=o.body#>>'{source,headRevision}'
    ${completePublication}
-   group by o.project_id,o.operation_id order by opened_at desc,max((j.body#>>'{request,number}')::int) desc nulls last,o.operation_id`,
+   group by o.project_id,o.operation_id order by opened_at desc,max((j.body#>>'{request,number}')::bigint) desc nulls last,o.operation_id`,
   ({ opened_at, body }) => ({ openedAt: counter(opened_at), body }),
 );
 export const hasPublication = declare<[string], boolean>(

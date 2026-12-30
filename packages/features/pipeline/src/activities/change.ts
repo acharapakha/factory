@@ -1,4 +1,4 @@
-import type { WorkTypePackEntry } from "@acharapakha/factory-contracts";
+import type { ChangeSummary, StageAssessment, WorkTypePackEntry } from "@acharapakha/factory-contracts";
 import { delegationReviewStage } from "@acharapakha/factory-domain/work";
 import type { Reads } from "@acharapakha/factory-platform-db";
 
@@ -46,4 +46,26 @@ export async function stageChange(
   )
     return null;
   return { run, reviewStage, journalId: final.journalId };
+}
+
+/** Legacy ticket commands remain evidence. The repository check alone stops a round. */
+export function failedChangeCheck(checks: ChangeSummary["checks"]) {
+  return checks?.find(
+    ({ command, end }) => command === "pnpm run check:changed" && end.variant === "exited" && end.exitCode !== 0,
+  );
+}
+
+export async function assessChangeCheck(
+  read: Pick<Reads, "changeSummary">,
+  itemId: string,
+  requestId: string,
+  runs: readonly Pick<Runs[number], "phase" | "headRevision">[],
+): Promise<Extract<StageAssessment, { variant: "finding" }> | undefined> {
+  for (const { phase, headRevision } of runs) {
+    if (phase !== "completed" || !headRevision) continue;
+    const summary = await read.changeSummary(itemId, headRevision);
+    if (failedChangeCheck(summary?.checks))
+      return { variant: "finding", findingId: requestId, kind: "local_fix", reasonRef: "change_checks_failed" };
+  }
+  return undefined;
 }

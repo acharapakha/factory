@@ -12,9 +12,6 @@ export type GitObjectId = string;
 /** Canonical SHA-256 digest (`sha256:` followed by 64 lowercase hex digits). */
 export type Sha256Digest = `sha256:${string}`;
 
-/** Non-human service account identity kind used by a code-host connector. */
-export type CodeHostAuthKind = "app_installation" | "github_app" | "service_account";
-
 /** Effect classes declared by a code-host connector. */
 export const CODE_HOST_EFFECT_CLASSES = ["git_push", "open_pr", "update_pr", "merge"] as const;
 export type CodeHostEffectClass = (typeof CODE_HOST_EFFECT_CLASSES)[number];
@@ -74,16 +71,6 @@ export interface CodeHostRepo {
 export type CodeHostPermissionLevel = "read" | "write" | "admin";
 export type CodeHostGrantedPermissions = Readonly<Record<string, CodeHostPermissionLevel>>;
 
-export interface CodeHostCapabilities {
-  readonly port: "code-host";
-  /** The connector's unit name, for example `connector-code-host`. */
-  readonly connector: string;
-  readonly authKind: CodeHostAuthKind;
-  readonly supportsSha256Repos: true;
-  readonly supportsBranchProtectionCheck: true;
-  readonly supportsPerRevisionEditAuthorship: boolean;
-}
-
 /**
  * Connector effect declaration structurally matching `urn:factory:security:EffectDeclaration:1`.
  * All code-host destinations are outside, independent of the current readers.
@@ -106,19 +93,6 @@ export interface CodeHostEffectDeclaration {
   readonly absenceAuthoritativeAfter: string;
   readonly tier: CodeHostRiskTier;
 }
-
-export type CodeHostHealth =
-  | {
-      readonly status: "ok";
-      readonly appId?: string;
-      readonly appSlug?: string;
-      readonly installationId?: string;
-      readonly grantedPermissions?: CodeHostGrantedPermissions;
-    }
-  | {
-      readonly status: "unavailable";
-      readonly reason: string;
-    };
 
 /**
  * Resolved destination matching `urn:factory:common:Destination:1` (`additionalProperties: false`).
@@ -557,139 +531,7 @@ export type RevisionAuthorship =
       readonly reason: "per_revision_authorship_unproven" | "missing_edit_history" | "multiple_or_unknown_editors";
     };
 
-export interface PrDetails {
-  readonly prNumber: number;
-  readonly url: string;
-  readonly state: "open" | "closed";
-  readonly merged: boolean;
-  readonly draft: boolean;
-  readonly headRef: string;
-  readonly headSha: GitObjectId;
-  readonly baseRef: string;
-  readonly baseSha: GitObjectId;
-  readonly title: string;
-  readonly body: string;
-  readonly authorId: CodeHostAuthorId | null;
-  readonly createdAtIso: string;
-  readonly updatedAtIso: string;
-  readonly mergedAtIso: string | null;
-  readonly authorship: RevisionAuthorship;
-}
-
 export type PrReviewState = "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | "PENDING";
-
-export interface PrReview {
-  readonly reviewId: string;
-  readonly prNumber: number;
-  readonly state: PrReviewState;
-  readonly body: string;
-  readonly commitSha: GitObjectId | null;
-  readonly authorId: CodeHostAuthorId | null;
-  readonly submittedAt: string | null;
-  readonly authorship: RevisionAuthorship;
-}
-
-export interface PrComment {
-  readonly commentId: string;
-  readonly prNumber: number;
-  readonly kind: "issue_comment" | "review_comment";
-  readonly body: string;
-  readonly authorId: CodeHostAuthorId | null;
-  readonly createdAtIso: string;
-  readonly updatedAtIso: string;
-  readonly authorship: RevisionAuthorship;
-}
-
-export interface PocBranchPolicy {
-  readonly defaultBranch: string;
-  readonly pocBranchPrefix?: string;
-  readonly pocGuardCheckName?: string;
-}
-
-export type PocProtectionStatus =
-  | {
-      readonly status: "enforced";
-      readonly mechanism: "required_status_check";
-      readonly checkName: string;
-      readonly rulesetOrProtectionId: string;
-    }
-  | {
-      readonly status: "not_enforced" | "unverifiable";
-      readonly missingReasons: readonly string[];
-    };
-
-export interface WebhookVerifyInput {
-  readonly headers: Readonly<Record<string, string | readonly string[] | undefined>>;
-  readonly rawBody: Uint8Array | string;
-}
-
-export type CodeHostWebhookEvent =
-  | {
-      readonly kind: "push";
-      readonly deliveryId: string;
-      readonly repo: CodeHostRepo;
-      readonly ref: string;
-      readonly beforeSha: GitObjectId | null;
-      readonly afterSha: GitObjectId | null;
-      readonly forced: boolean;
-    }
-  | {
-      readonly kind: "pull_request";
-      readonly deliveryId: string;
-      readonly repo: CodeHostRepo;
-      readonly action: string;
-      readonly prNumber: number;
-      readonly state: "open" | "closed";
-      readonly merged: boolean;
-      readonly headRef: string;
-      readonly headSha: GitObjectId;
-      readonly baseRef: string;
-    }
-  | {
-      readonly kind: "pull_request_review";
-      readonly deliveryId: string;
-      readonly repo: CodeHostRepo;
-      readonly action: string;
-      readonly prNumber: number;
-      readonly reviewId: string;
-      readonly state: PrReviewState;
-      readonly authorId: CodeHostAuthorId | null;
-      readonly submittedAt: string | null;
-    }
-  | {
-      readonly kind: "issue_comment";
-      readonly deliveryId: string;
-      readonly repo: CodeHostRepo;
-      readonly action: string;
-      readonly issueNumber: number;
-      readonly isPullRequest: boolean;
-      readonly commentId: string;
-      readonly authorId: CodeHostAuthorId | null;
-    }
-  | {
-      readonly kind: "check_suite";
-      readonly deliveryId: string;
-      readonly repo: CodeHostRepo;
-      readonly action: string;
-      readonly headSha: GitObjectId;
-      readonly status: string;
-      readonly conclusion: string | null;
-    }
-  | {
-      readonly kind: "check_run";
-      readonly deliveryId: string;
-      readonly repo: CodeHostRepo;
-      readonly action: string;
-      readonly name: string;
-      readonly headSha: GitObjectId;
-      readonly status: string;
-      readonly conclusion: string | null;
-    }
-  | {
-      readonly kind: "ignored";
-      readonly event: string;
-      readonly deliveryId: string;
-    };
 
 export type CodeHostError =
   | { readonly kind: "invalid_spec"; readonly field: string; readonly reason: string }
@@ -803,9 +645,7 @@ export type CodeHostProbeOutcome =
   | { readonly ok: false; readonly failure: CodeHostProbeFailure };
 
 export interface CodeHost {
-  capabilities(): CodeHostCapabilities;
   manifest(): readonly CodeHostEffectDeclaration[];
-  health(repo?: CodeHostRepo): Promise<CodeHostHealth>;
   render(req: RenderRequest): CodeHostResult<RenderedBody>;
   liveFacts(target: CodeHostLiveFactsTarget): Promise<CodeHostResult<CodeHostLiveFacts>>;
   /**
@@ -832,9 +672,4 @@ export interface CodeHost {
     requiredChecks?: readonly string[],
     branch?: string,
   ): Promise<CodeHostResult<ChecksSummary>>;
-  getPr(repo: CodeHostRepo, prNumber: number): Promise<CodeHostResult<PrDetails>>;
-  listPrReviews(repo: CodeHostRepo, prNumber: number): Promise<CodeHostResult<readonly PrReview[]>>;
-  listPrComments(repo: CodeHostRepo, prNumber: number): Promise<CodeHostResult<readonly PrComment[]>>;
-  verifyPocBranchProtection(repo: CodeHostRepo, policy: PocBranchPolicy): Promise<CodeHostResult<PocProtectionStatus>>;
-  verifyWebhook(input: WebhookVerifyInput): Promise<CodeHostResult<CodeHostWebhookEvent>>;
 }

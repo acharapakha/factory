@@ -5,7 +5,6 @@ purpose: Start control workers for project workflows and control activities.
 imports:
   - connector-artifacts-fs
   - connector-github
-  - connector-linear-agent
   - connector-providers
   - connector-secrets-file
   - contracts
@@ -51,7 +50,10 @@ Owns the process of the control worker: its settings, its connections, and the b
 ## Interface
 
 The worker refreshes the target on entry to a new round and finds the item's last finished change, including a recorded join.
+It supplies the finished writer commit separately for the comparison between rounds.
 The writer receives an eligible diff with its labels and any verified, scanned objection to the same change.
+For an open pull request, the worker names the last verified push and its sealed local copy in the continuing writer's launch.
+It asks the host to point out the ref when the carried summary has fewer files than the pushed summary.
 When the diff cannot be carried, the writer starts from the refreshed base and its objective says that the earlier change and objection were left out.
 Shipping checks the pinned base of this round and retains the item's branch and pull request.
 A return or a second writer starts from the finished work of the current round.
@@ -59,10 +61,9 @@ A later reviewer compares with the previous head only when a complete review on 
 Otherwise the reviewer sees the full change from the pinned base.
 The answer always covers the current head.
 The worker supplies the previous base for the head being compared and stores the Git host's proof when a clean join preserves the base-relative change.
+It includes protected paths recorded only in the joined history in the evidence supplied to the ship gate.
 It uses that proof to describe the original review on the pull request.
 Sandbox results identify the writer's commit, and the repository checks run on the joined commit.
-For plan review the worker uses the same validator and identifies the provider that committed the investigation.
-It uses the ticket list parser to bind the answer to the digest that the tracker publisher reads.
 
 `pnpm start` serves the one project in `FACTORY_PROJECTS` until `SIGINT` or `SIGTERM`. It prints `Worker ready for <project ID>` when it takes work, and ends with exit code 1 and the reason when it can't go on. It refuses to start while `FACTORY_FAULTS`, the switch of the crash tests, is set.
 
@@ -72,7 +73,7 @@ It uses the ticket list parser to bind the answer to the digest that the tracker
 | `PGHOST`, `PGPORT`, `PGDATABASE`, `FACTORY_SECRETS_ROOT`                 | The database, and the folder with its password                                                                                               |
 | `FACTORY_DATA_ROOT`                                                      | The runner's data folder                                                                                                                     |
 | `FACTORY_HOST_ID`                                                        | This machine, as the runner names it. Each release profile needs a pool on this machine                                                      |
-| `FACTORY_INSTANCE_ID`, `FACTORY_WORKFLOW_BUILD`, `FACTORY_SANDBOX_IMAGE` | As the project was set up. Another build or image is refused                                                                                 |
+| `FACTORY_INSTANCE_ID`, `FACTORY_WORKFLOW_BUILD`, `FACTORY_SANDBOX_IMAGE` | The running instance, build and configured sandbox image                                                                                     |
 | `FACTORY_CRITICAL_PATHS`                                                 | A JSON list of path patterns whose change is critical (`project_path`). Default none                                                         |
 | `FACTORY_HELPERS`                                                        | Optional. `on` lets the agent that writes a change split it among helpers. The launcher sets it from `helpers` in the project file           |
 | `FACTORY_OWN_ROOT`                                                       | Optional. The user's own folder. The worker adds its instructions and skills and, for writers with `own_tool`, approved tool texts to a run. |
@@ -108,7 +109,8 @@ It uses the ticket list parser to bind the answer to the digest that the tracker
 
 The worker starts only for an active project. An archived one still opens for reading, so the worker checks this before it polls or publishes its build.
 
-Open tickets can only go on with the build they started on. For another build the worker ends with exit code 75, and a supervisor may let the rest run without it. A changed sandbox image is no reason to stop: the runner refuses turns that need the earlier one.
+The worker serves open tickets from earlier builds.
+The runner still requires the sandbox image selected for each session.
 
 A lost database is tried again. After a minute the worker ends with that reason. After any failure the cleanup gets five seconds, because a database that hangs would hold the reason back. Delivery of stored requests pauses meanwhile.
 
@@ -121,9 +123,11 @@ When a worker dies during dispatch, Temporal retries the same request after 30 s
 - After a verified push, the worker joins from the pushed mirror and plans an update of the same pull request under the recorded branch lease and text digest.
 - An automatic return resumes the writer's own commit on the original base, also when a stored join of that commit was pushed. The worker joins the correction by its own content and puts the result on top of the pushed commit. A failed commit that is neither the writer's nor a stored join of it is refused. **Limit:** the writer doesn't see what the target branch got since the ticket began, so it can hardly repair a check that fails only together with it.
 - The pull request's title is the subject of the first commit that has one, and its summary comes from the writer's last commit, even after a join. Without a body, the subject serves as the summary. The worker supplies the files of the whole change, sandbox commands and results, review outcome for this pass and warnings from the fixed file rules. The gate decides the final mark later. The broker binds both to the approval, and an approved item keeps them when an update words them anew. The command lines can become public. Keep private details out of them. The worker scans the writer's commit messages, all file paths in the change summary and each command for secrets and provider addresses before formatting, then scans the finished title and body. A finding or content limit hides the command but keeps its result, or blocks the proposal for other text. Other scan failures cause a retry. The description withholds lines with home paths. The agent's commits are pushed as they are. **Limit:** what the host does by a commit message itself, such as closing an issue at the merge, it still does. The agent is told to keep the ticket out of them. Before the approval, the worker reads every commit message, file name and added line of the range from the checked mirror and looks for the ticket's exact code and the tracker's ID, which every address of the ticket contains. The result is part of what the approval covers. Nothing is refused for it: the card tells the owner. **Limit:** other words of the ticket, an encoded code and the commits' author names are not searched.
+- A nonzero repository check on the writer's commit prevents shipping.
+  An unfinished check is reported in the pull request.
 - No setting names the required checks. The merge needs every check to be green, and at least one.
 - The broker treats every repository as outside the project.
-- An open item stays with the build it started on.
+- Open items continue on the current worker build.
 - Nothing revokes a release or starts a successor to a stopped run. The item can replace a run that safely gave up its role after a limit or outage.
 - A run that waits for a slot doesn't show in the item's status.
 

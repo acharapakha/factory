@@ -155,4 +155,147 @@ describe("request text", () => {
     );
     expect(said(usual).title).toBe(usual);
   });
+
+  it("keeps requested sections with nested lists and a safe mermaid diagram ahead of the file list", () => {
+    const diagram = ["```mermaid", "graph LR", "  Commit[request-text.ts] --> Pull[pull request]", "```"].join("\n");
+    const message = [
+      "Format pull request sections",
+      "",
+      "## Motivation",
+      "",
+      "Keep structured explanations from the last commit.",
+      "",
+      "## Scope",
+      "",
+      "- Broker formatting is long and",
+      "  continues on the next line:",
+      "  - keep nested lists and safe diagrams",
+      "    even when a nested item wraps",
+      "  - list changed files under Summary",
+      "- Session prompt wraps",
+      "without leading spaces:",
+      "  - ask for sections when requested",
+      "",
+      "Outside paragraph ends the list.",
+      "",
+      "  - top-level after paragraph",
+      "",
+      diagram,
+    ].join("\n");
+    const { title, body } = pullRequestText(
+      [
+        { id: "1", message: "Format pull request sections\n\nEarlier draft." },
+        { id: "2", message },
+      ],
+      {
+        files: [{ path: "src/request-text.ts", status: "modified", additions: 12, deletions: 3, binary: false }],
+        review: "approve",
+      },
+    );
+    expect(title).toBe("Format pull request sections");
+    expect(body).toBe(
+      [
+        [
+          "## Motivation",
+          "",
+          "Keep structured explanations from the last commit.",
+          "",
+          "## Scope",
+          "",
+          "- Broker formatting is long and",
+          "  continues on the next line:",
+          "  - keep nested lists and safe diagrams",
+          "    even when a nested item wraps",
+          "  - list changed files under Summary",
+          "- Session prompt wraps",
+          "without leading spaces:",
+          "  - ask for sections when requested",
+          "",
+          "Outside paragraph ends the list.",
+          "",
+          "- top-level after paragraph",
+          "",
+          diagram,
+        ].join("\n"),
+        "## Summary",
+        "- `src/request-text.ts` +12 -3",
+        "## Evidence",
+        "- A second agent reviewed this change and raised no objection.",
+        MADE,
+      ].join("\n\n"),
+    );
+  });
+
+  it("renders links, mentions, HTML and private paths inside sections as harmless text", () => {
+    const message = [
+      "Sanitize section lines",
+      "",
+      "## Motivation #12",
+      "",
+      "Ping @team about https://example.org/x and <img src=x>.",
+      "- Check /home/agent/secret:",
+      "  and @owner on wrapped line",
+      "  - avoid [link](https://example.org) and **bold**",
+      "> no quote block",
+      "### no deeper heading",
+    ].join("\n");
+    expect(said(message).body).toBe(
+      [
+        [
+          "## Motivation `#12`",
+          "",
+          "Ping `@team` about `https://example.org/x` and `<img` `src=x>.`",
+          "- `[private` path withheld]",
+          "  and `@owner` on wrapped line",
+          "  - avoid `[link](https://example.org)` and `**bold**`",
+          "`>` no quote block",
+          "`###` no deeper heading",
+        ].join("\n"),
+        MADE,
+      ].join("\n\n"),
+    );
+  });
+
+  it("shows a mermaid diagram with links, click, directives or HTML as plain code", () => {
+    for (const bad of [
+      '  A["https://example.org"] --> B',
+      '  A --> B\n  click A "/target"',
+      '  %%{init: {"securityLevel": "loose"}}%%\n  A --> B',
+      '  A["<b>unsafe</b>"] --> B',
+    ]) {
+      const message = `Guard diagrams\n\n## Diagrams\n\n\`\`\`mermaid\ngraph LR\n${bad}\n\`\`\``;
+      expect(said(message).body).toBe(`## Diagrams\n\n\`\`\`\ngraph LR\n${bad}\n\`\`\`\n\n${MADE}`);
+    }
+  });
+
+  it("cuts long sections between lines without splitting a diagram block and notes the cut", () => {
+    const eightyOne = ["## Motivation", "", ...Array.from({ length: 79 }, (_, n) => `Line ${n + 1}`)];
+    const byLines = said(`Shorten lines\n\n${eightyOne.join("\n")}`).body;
+    expect(byLines).toBe(`${eightyOne.slice(0, 80).join("\n")}\n\nThe summary was shortened.\n\n${MADE}`);
+
+    const beforeBlock = ["## Motivation", "", ...Array.from({ length: 75 }, (_, n) => `Item ${n + 1}`)];
+    const block = ["```mermaid", "graph LR", "  A --> B", "  B --> C", "```"];
+    const withBlock = said(`Keep whole blocks\n\n${[...beforeBlock, "", ...block].join("\n")}`).body;
+    expect(withBlock).toBe(`${beforeBlock.join("\n")}\n\nThe summary was shortened.\n\n${MADE}`);
+
+    const paragraph = "w".repeat(120);
+    const byChars = said(
+      `Shorten characters\n\n## Scope\n\n${Array.from({ length: 60 }, () => paragraph).join("\n")}`,
+    ).body;
+    expect(byChars).not.toContain("w".repeat(121));
+    expect(byChars.endsWith(`\n${paragraph}\n\nThe summary was shortened.\n\n${MADE}`)).toBeTruthy();
+    expect(byChars.length).toBeLessThan(6_100);
+  });
+
+  it("keeps the quoted summary unchanged when the commit body has no headings", () => {
+    const { body } = pullRequestText(
+      [{ id: "1", message: "Plain change\n\nFirst paragraph.\n\n- One item\n- Two items" }],
+      {
+        files: [{ path: "src/index.ts", status: "modified", additions: 2, deletions: 1, binary: false }],
+      },
+    );
+    expect(body).toBe(
+      ["## Summary", "> First paragraph.\n>\n> - One item\n> - Two items", "- `src/index.ts` +2 -1", MADE].join("\n\n"),
+    );
+  });
 });

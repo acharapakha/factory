@@ -140,7 +140,7 @@ export function checks(options: SessionHostOptions, profileId: string, runtime: 
     if (!runtime.probe) offered = tuple(actual);
     return actual;
   }
-  async function current(approved: ProgramPins | undefined, signal?: AbortSignal) {
+  async function current(approved: ProgramPins | undefined, signal?: AbortSignal, launch = false) {
     const checked = state;
     if (runtime.probe) requireHost(checked?.tag === "isolated", "check_missing");
     const actual = await runtime.pins(signal).catch((error: unknown) => {
@@ -149,7 +149,14 @@ export function checks(options: SessionHostOptions, profileId: string, runtime: 
     });
     requireHost(state === checked, "check_missing");
     const changed = !matches(actual) || !sameProbeTuple(checked?.tuple ?? offered ?? tuple(actual), tuple(actual));
-    if (!changed && (!approved || sameProbeTuple(tuple(approved), tuple(actual))))
+    const matchesRelease =
+      !approved ||
+      sameProbeTuple(tuple(approved), tuple(actual)) ||
+      (launch &&
+        approved.adapterVersion !== actual.adapterVersion &&
+        approved.cliVersion === actual.cliVersion &&
+        approved.cliDigest === actual.cliDigest);
+    if (!changed && matchesRelease)
       return {
         pins: actual,
         evidence: checked?.tag === "isolated" ? checked.evidenceRef : `${provider}-${actual.adapterVersion}`,
@@ -196,6 +203,7 @@ export function checks(options: SessionHostOptions, profileId: string, runtime: 
     probe: runtime.probe ? probe : undefined,
     withdraw,
     status,
+    launch: (approved: ProgramPins) => current(approved, undefined, true),
     passed: (approved: ProgramPins, signal?: AbortSignal) => current(approved, signal),
   };
 }

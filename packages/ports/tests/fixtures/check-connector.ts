@@ -4,11 +4,14 @@ import { checkConnector } from "../../scripts/check-connector.ts";
 type LockedProcess = {
   env: NodeJS.ProcessEnv;
   assertReadable(file: string): void;
+  startProgram(): never;
 };
 type Load = (
   file: string,
   locked: LockedProcess,
-) => { connector?: unknown; open?: unknown } | Promise<{ connector?: unknown; open?: unknown }>;
+) =>
+  | { connector?: unknown; open?: unknown; provider?: unknown }
+  | Promise<{ connector?: unknown; open?: unknown; provider?: unknown }>;
 
 export async function check(
   kind: string,
@@ -29,6 +32,11 @@ export async function check(
       const readable = args.filter((arg) => arg.startsWith(readFlag)).map((arg) => arg.slice(readFlag.length));
       const locked: LockedProcess = {
         env: flags.includes("--permission") && !args.includes("--permission") ? (caller.env ?? {}) : env,
+        startProgram() {
+          if (!args.includes("--permission") || args.includes("--allow-child-process"))
+            throw new Error("The lock would have allowed starting a program");
+          throw new Error("Starting a program is restricted");
+        },
         assertReadable(file) {
           const allowed =
             args.includes("--permission") &&

@@ -159,6 +159,19 @@ export function shippedType(file: "ticket-first" | "ticket-with-review" | "resea
   return { entry, stagePlans };
 }
 
+/** The persisted definition used by a ticket started before the return caps were removed. */
+export function cappedTicket(definition: WorkDefinition): WorkDefinition {
+  return {
+    ...definition,
+    limits: { maxTransitions: definition.typeId === "ticket_with_review" ? 16 : 5 },
+    edges: definition.edges.map((edge) => {
+      if (edge.onOutcome === "sent_back") return { ...edge, cap: 2, onCap: "ship_rejected" };
+      if (edge.onOutcome === "second_look") return { ...edge, cap: 1, onCap: "ship_escalate" };
+      return edge;
+    }),
+  };
+}
+
 /** build → ship → delivered, with rework from ship to build; `stages` picks a prefix-free subset. */
 export function workType(...stageIds: string[]): WorkDefinition {
   const last = stageIds.at(-1) ?? "build";
@@ -392,10 +405,10 @@ export class Lab {
     const bundle = await workflowBundle(path ?? fileURLToPath(new URL("./test-workflows.ts", import.meta.url)));
     return new Lab(new MemoryTemporal(bundle, activityNames, { reuseV8Context: true }));
   }
-  /** Generate histories without the rounds marker, then replay with the current patch logic. */
-  static async legacy(): Promise<Lab> {
+  /** Generate histories with an older set of patches, then replay with the current bundle. */
+  static async legacy(file = "pre-rounds.ts"): Promise<Lab> {
     const path = fileURLToPath(new URL("./test-workflows.ts", import.meta.url));
-    const replacement = fileURLToPath(new URL("./pre-rounds.ts", import.meta.url));
+    const replacement = fileURLToPath(new URL(file, import.meta.url));
     const bundle = await workflowBundle(path, [], ["./round-patch.ts", replacement]);
     return new Lab(new MemoryTemporal(bundle, activityNames), await workflowBundle(path));
   }
@@ -405,6 +418,10 @@ export class Lab {
       if (!input || typeof input !== "object") expect.unreachable();
       return { ...input, workDefinition };
     });
+  }
+  replayWithCurrent(item: Item) {
+    if (!this.#replayBundle) expect.unreachable("no current bundle");
+    return this.env.replayWithBundle(`wi/${item.itemId}`, item.firstRunId, this.#replayBundle, activityNames);
   }
   /** Runs one item through `script`, then checks its histories. The worker's own errors fail the test. */
   async item(
@@ -466,8 +483,7 @@ export class Lab {
       const item = new Item(this.env, itemId, calls, handle.signaledRunId, answers);
       await script(item);
       await checkHistories(this.env.client.workflow, handle.workflowId, handle.signaledRunId);
-      if (this.#replayBundle)
-        await this.env.replayWithBundle(handle.workflowId, handle.signaledRunId, this.#replayBundle, activityNames);
+      if (this.#replayBundle) await this.replayWithCurrent(item);
     });
   }
 }

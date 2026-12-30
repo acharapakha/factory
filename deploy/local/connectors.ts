@@ -12,7 +12,7 @@ import {
   linearPlugin,
   listLinearTeams,
 } from "../../packages/connectors/linear-agent/src/index.ts";
-import { PROVIDERS } from "../../packages/connectors/providers/src/index.ts";
+import { loadOwnProviders, PROVIDERS, providerSearchEnv } from "../../packages/connectors/providers/src/index.ts";
 import type { CodeHostSettings, TrackerSettings } from "../../packages/features/projects/src/api/index.ts";
 import { installed } from "../../packages/platform/host-program/src/find.ts";
 import { type ProviderConnector, RuntimeFault } from "../../packages/ports/src/worker-runtime/index.ts";
@@ -54,7 +54,7 @@ export interface Connector {
 
 const LONGEST_MS = 120_000;
 
-export const providerEntry = (provider: ProviderConnector): Connector => ({
+export const providerEntry = (provider: ProviderConnector<unknown>): Connector => ({
   id: `runtime-${provider.id}`,
   name: provider.title,
   purpose: "does the work of a ticket",
@@ -179,6 +179,17 @@ export const CONNECTORS: readonly Connector[] = [
   linearEntry,
   folderEntry,
 ];
+
+export async function machineConnectors(home: string, report: (line: string) => void): Promise<readonly Connector[]> {
+  const own = await loadOwnProviders(join(home, "own"), report);
+  return [
+    ...CONNECTORS,
+    ...own.map((provider) => {
+      const entry = providerEntry(provider);
+      return { ...entry, check: (env: NodeJS.ProcessEnv) => entry.check(providerSearchEnv(env)) };
+    }),
+  ];
+}
 
 /** The folders in `packages/connectors` that nobody chooses: the factory uses them by itself. */
 export const INTERNAL: readonly string[] = [

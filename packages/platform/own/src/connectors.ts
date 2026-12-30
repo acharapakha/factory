@@ -10,6 +10,7 @@ export async function loadOwnConnectors<T extends { readonly id: string }>(
   kind: ConnectorKind,
   builtInIds: ReadonlySet<string>,
   parse: (value: unknown) => T | undefined,
+  loadedIds?: ReadonlySet<string>,
 ): Promise<{ entries: T[]; problems: Map<string, string>; scanProblem?: string }> {
   const entries: T[] = [];
   const problems = new Map<string, string>();
@@ -17,7 +18,8 @@ export async function loadOwnConnectors<T extends { readonly id: string }>(
   const output = { entries, problems };
   const scanned = await acceptedOwn(root, kind).catch(() => undefined);
   if (!scanned) return { ...output, scanProblem: "The own connectors folder could not be read." };
-  const { accepted, waiting, refused } = scanned;
+  const { waiting, refused } = scanned;
+  const accepted = scanned.accepted.filter(({ name }) => !loadedIds?.has(name));
   for (const name of waiting)
     problems.set(name, `Own connector ${name} is waiting for acceptance until you run factory.ts own accept ${name}.`);
   for (const name of refused) problems.set(name, unavailable(name));
@@ -28,8 +30,6 @@ export async function loadOwnConnectors<T extends { readonly id: string }>(
     for (const { name } of accepted) problems.set(name, unavailable(name));
     return output;
   }
-  // Keep the accepted files available for relative imports made later by the reader.
-  process.once("exit", () => rmSync(copies, { recursive: true, force: true }));
   for (const { name, files } of accepted) {
     if (builtInIds.has(name)) {
       problems.set(name, `Own connector ${name} uses the name of a built-in connector.`);
@@ -56,5 +56,8 @@ export async function loadOwnConnectors<T extends { readonly id: string }>(
     }
     await rm(copy, { recursive: true, force: true }).catch(() => {});
   }
+  // Keep the accepted files available for relative imports made later by the reader.
+  if (entries.length) process.once("exit", () => rmSync(copies, { recursive: true, force: true }));
+  else await rm(copies, { recursive: true, force: true }).catch(() => {});
   return output;
 }

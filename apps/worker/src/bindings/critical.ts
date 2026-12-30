@@ -1,7 +1,6 @@
 import { changedFiles } from "@acharapakha/factory-connectors/github";
 import type { ActorRef, ChangeSummary } from "@acharapakha/factory-contracts";
 import { host_unreadable } from "@acharapakha/factory-features/broker/activities";
-import { namedCommands } from "@acharapakha/factory-features/session/activities";
 import { contentMatters } from "@acharapakha/factory-features/ship/activities";
 
 /**
@@ -46,18 +45,9 @@ interface Change {
   readonly headRevision: string;
   /** The ticket of the item and its comments. */
   readonly ownSources: readonly string[];
-  /** The ticket as the agent got it, and how its commands ended on the agent's commit. */
-  readonly objective: string;
   readonly checks: ChangeSummary["checks"];
-}
-
-/** A command without a stored result was not run. A result counts even if the ticket no longer names its command. */
-function ticketCommands({ objective, checks = [] }: Pick<Change, "objective" | "checks">) {
-  const named = namedCommands(objective);
-  if (!named) return "unreadable" as const;
-  const ran = new Set(checks.map(({ command }) => command));
-  const missing = named.filter((command) => !ran.has(command));
-  return [...checks.map(({ command, end }) => ({ command, end })), ...missing.map((command) => ({ command }))];
+  readonly summary: Pick<ChangeSummary, "files">;
+  readonly joined?: object;
 }
 
 /** What the rules for critical changes look at. `paths` are those that the project file calls critical. */
@@ -68,9 +58,23 @@ export async function criticalFacts(
   compare: typeof changedFiles = changedFiles,
 ) {
   const { mirrorPath, baseRevision, headRevision, ownSources } = change;
-  const files = await compare({ mirrorPath, baseSha: baseRevision, headSha: headRevision }, contentMatters);
-  if (!files.ok) throw new host_unreadable("The files of the finished change can't be read now");
-  const facts = { files: files.value, paths: criticalPaths, ownSources, commands: ticketCommands(change) };
+  const compared = await compare({ mirrorPath, baseSha: baseRevision, headSha: headRevision }, contentMatters);
+  if (!compared.ok) throw new host_unreadable("The files of the finished change can't be read now");
+  const files = compared.value.slice();
+  if (change.joined) {
+    // The sealed joined summary also names protected paths with no net diff. Include them in the approval evidence.
+    const comparedPaths = new Set(files.map(({ path }) => path));
+    for (const { path, status, additions, deletions, binary } of change.summary.files ?? []) {
+      if (status === "modified" && additions === 0 && deletions === 0 && !binary && !comparedPaths.has(path))
+        files.push({ path, change: "changed" });
+    }
+  }
+  const facts = {
+    files,
+    paths: criticalPaths,
+    ownSources,
+    commands: (change.checks ?? []).filter(({ command }) => command !== "pnpm run check:changed"),
+  };
   if (!firstFailed) return facts;
   const changed = async (baseSha: string, headSha: string) => {
     const compared = await compare({ mirrorPath, baseSha, headSha }, () => false);
@@ -81,7 +85,7 @@ export async function criticalFacts(
   if (firstFailed.baseRevision !== baseRevision) {
     // What the target branch got meanwhile is nobody's correction. A file of the change that both touched stays named.
     const before = await changed(firstFailed.baseRevision, firstFailed.headRevision);
-    const own = new Set([...before, ...files.value.map(({ path }) => path)]);
+    const own = new Set([...before, ...compared.value.map(({ path }) => path)]);
     paths = paths.filter((path) => own.has(path));
   }
   return { ...facts, afterRed: { headRevision: firstFailed.headRevision, paths } };

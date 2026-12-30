@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { codeHost } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { approvalScope, Lab, scopeDigest, shippedType } from "./harness.ts";
+import { approvalScope, cappedTicket, Lab, scopeDigest, shippedType } from "./harness.ts";
 
 describe("the owner's answer to a finished change", () => {
   let lab: Lab;
@@ -22,7 +22,7 @@ describe("the owner's answer to a finished change", () => {
     [["sent back", "denied"], "rejected"],
     [["sent back", "sent back", "approved"], "closed"],
     [["sent back", "sent back", "denied"], "rejected"],
-    // The desk refuses the third before it gets here. The work type holds without it.
+    // A history before the patch still replays the old cap.
     [["sent back", "sent back", "sent back"], "sent_back"],
   ] as const) {
     it(`${answers.join(", then ")}: ${end} after ${answers.length} of the agent's runs`, async () => {
@@ -36,7 +36,7 @@ describe("the owner's answer to a finished change", () => {
           approvalScope: approvalScope(operationKey.replace("op-key", "appr"), undefined, operationKey),
         }),
       };
-      await lab.item({ stagePlans, workDefinition: entry.definition }, fakes, async (item) => {
+      await lab.item({ stagePlans, workDefinition: cappedTicket(entry.definition) }, fakes, async (item) => {
         for (const [index, answer] of answers.entries()) {
           const approvalId = `appr-${index + 1}`;
           const digest = scopeDigest(`op-key-${index + 1}`);

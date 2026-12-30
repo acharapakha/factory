@@ -30,7 +30,7 @@ export function lockOptions(folder: string, kind: string, script: string, canSta
     env: {},
   };
 }
-export function checkExport(folder: string, connector: unknown) {
+export function checkExport(folder: string, connector: unknown, kind: string) {
   const entry = join(folder, "index.ts");
   const fields =
     typeof connector === "object" && connector !== null && Object.getPrototypeOf(connector) === Object.prototype
@@ -41,4 +41,16 @@ export function checkExport(folder: string, connector: unknown) {
     refuse(`${entry} must export a plain object \`connector\` with id, title and open.`);
   }
   if (id !== basename(folder)) refuse(`${entry} must use the folder name as its connector id.`);
+  const title: string = fields.title.value;
+  if (
+    kind === "work-source" &&
+    (!title ||
+      title !== title.trim() ||
+      title.includes(": ") ||
+      /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(title) ||
+      [...title].length > 34)
+  )
+    refuse(
+      'A tracker title must have 1–34 characters with no surrounding whitespace, control characters, line breaks or ": ".',
+    );
 }

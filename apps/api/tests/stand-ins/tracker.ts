@@ -1,10 +1,13 @@
 // Run the service with a synthetic tracker and the rows it would find after a restart.
 import { jest, mock, spyOn } from "bun:test";
+import { tmpdir } from "node:os";
 import * as timers from "node:timers/promises";
 import * as auth from "@acharapakha/factory-connectors/client-auth-file";
 import * as linear from "@acharapakha/factory-connectors/linear-agent";
+import { validateProjectId } from "@acharapakha/factory-contracts";
 import * as scan from "@acharapakha/factory-platform/scan";
 import * as database from "@acharapakha/factory-platform-db";
+import type { WorkSource } from "@acharapakha/factory-ports/work-source";
 
 const realTimers = { ...timers };
 const realDatabase = { ...database };
@@ -12,7 +15,11 @@ const realAuth = { ...auth };
 const realLinear = { ...linear };
 const realScan = { ...scan };
 
-export async function trackerScenario(mode: string, plugin: string) {
+export async function trackerScenario(
+  mode: string,
+  plugin?: string,
+  registerCleanup?: (cleanup: () => Promise<void>) => void,
+) {
   const events: string[] = [];
   const errors: string[] = [];
   let stopService: (() => void) | undefined;
@@ -23,7 +30,11 @@ export async function trackerScenario(mode: string, plugin: string) {
   });
   try {
     const projectId = "11111111-aaaa-4111-8111-111111111111";
-    const connectorInstanceId = "linear:agent:org:address";
+    if (!validateProjectId(projectId)) throw new Error("Invalid test project");
+    const ownTracker = mode === "open-done" || mode === "read-only";
+    const connector = ownTracker ? "connector-example" : "connector-linear";
+    const connectorInstanceId = ownTracker ? "example:team" : "linear:agent:org:address";
+    let trackerState = "open";
     const teamId = "team";
     const record = (line: string) => events.push(line);
     const update = (issueId: string, fields: Partial<database.TrackerUpdate> = {}): database.TrackerUpdate => ({
@@ -41,6 +52,7 @@ export async function trackerScenario(mode: string, plugin: string) {
     });
 
     let pass = 0;
+    let resting: database.TrackerUpdate["desired"] | undefined;
     let active = mode !== "disabled";
     jest.useFakeTimers({ now: Date.now() });
     const stopped = Promise.withResolvers<void>();
@@ -64,7 +76,7 @@ export async function trackerScenario(mode: string, plugin: string) {
         jest.advanceTimersByTime(ms);
         if (mode === "retry" || mode === "disabled") record(`wait ${ms / 60_000}`);
         active = true;
-        if (pass >= (mode === "retry" ? 9 : mode === "isolated" ? 92 : 3)) stop();
+        if (pass >= (mode === "retry" ? 9 : mode === "isolated" ? 92 : mode === "open-done" ? 4 : 3)) stop();
         await realTimers.setImmediate();
       },
     }));
@@ -102,8 +114,7 @@ export async function trackerScenario(mode: string, plugin: string) {
         setup: {
           allowedTeamIds: [teamId, "other", "lost"],
           configuration: {
-            connectors:
-              mode === "removed" ? [] : [{ port: "work-source", connector: "connector-linear", connectorInstanceId }],
+            connectors: mode === "removed" ? [] : [{ port: "work-source", connector, connectorInstanceId }],
           },
         },
       }),
@@ -127,6 +138,16 @@ export async function trackerScenario(mode: string, plugin: string) {
       },
       reconcileTrackerUpdates: async (...args: Parameters<typeof database.reconcileTrackerUpdates>) => {
         record("scan");
+        if (ownTracker) {
+          const desired = args[1]({
+            status: pass <= 2 ? null : "delivered",
+            accepted: pass > 2,
+            unsettledMerge: false,
+          });
+          return pass < 4 && desired !== resting && (desired === "started" || desired === "completed")
+            ? [update("ticket", { desired, expectedStateId: "open" })]
+            : [];
+        }
         if (mode === "partial") return [];
         if (mode === "idle") return pass === 2 ? [] : [owner];
         if (mode === "repeat")
@@ -166,7 +187,10 @@ export async function trackerScenario(mode: string, plugin: string) {
             .filter(Boolean)
             .join(" "),
         );
-        if (decision.state === "needs_owner") return { desired: seen.desired, reason: decision.reason };
+        if (decision.state === "needs_owner") {
+          if (ownTracker) resting = seen.desired;
+          return { desired: seen.desired, reason: decision.reason };
+        }
         if (decision.state === "sending" && mode === "commit") stop();
         if (decision.state === "sending") return { issueId: seen.issueId, stateId: decision.targetStateId };
       },
@@ -186,7 +210,8 @@ export async function trackerScenario(mode: string, plugin: string) {
     mock.module("@acharapakha/factory-connectors/secrets-file", () => ({ fileSecretStore }));
 
     const env = {
-      FACTORY_LINEAR_PLUGIN: plugin,
+      ...(plugin && { FACTORY_LINEAR_PLUGIN: plugin }),
+      ...(ownTracker && { FACTORY_OWN_ROOT: tmpdir() }),
       PGHOST: "unused",
       FACTORY_ACCOUNT_FILE: "/unused/account",
       FACTORY_SECRETS_ROOT: "/unused",
@@ -201,7 +226,7 @@ export async function trackerScenario(mode: string, plugin: string) {
       }),
     };
 
-    const tracker: linear.StatusSync = {
+    const tracker: Required<Pick<WorkSource, "syncIssueStatus">> = {
       async syncIssueStatus(issueId, claim, writeFailed) {
         if (mode !== "on") record(`read ${issueId}`);
         if (issueId === "broken") return { ok: false, error: { kind: "malformed_payload", reason: "bad answer" } };
@@ -209,11 +234,13 @@ export async function trackerScenario(mode: string, plugin: string) {
         if (mode === "retry" && pass === 2) return { ok: false, error: { kind: "unauthenticated", reason: "login" } };
         const missing = { ok: false, error: { kind: "not_found", resource: "issue", id: issueId } } as const;
         if (issueId === "missing" || issueId === "gone") return missing;
-        const stateId = ["interrupted", "corrected", "landed"].includes(issueId)
-          ? "working"
-          : issueId === "edited"
-            ? "done"
-            : "todo";
+        const stateId = ownTracker
+          ? trackerState
+          : ["interrupted", "corrected", "landed"].includes(issueId)
+            ? "working"
+            : issueId === "edited"
+              ? "done"
+              : "todo";
         const before = {
           issueId,
           teamId: issueId === "landed" ? "lost" : teamId,
@@ -223,6 +250,7 @@ export async function trackerScenario(mode: string, plugin: string) {
         const target = await claim(before);
         if (!target) return { ok: true, value: undefined };
         record(`write ${issueId} ${target}`);
+        if (ownTracker) trackerState = target;
         if (issueId === "removed") return missing;
         if (issueId === "denied") {
           writeFailed?.({ kind: "forbidden", reason: "refused" });
@@ -267,6 +295,48 @@ export async function trackerScenario(mode: string, plugin: string) {
         },
       }),
     }));
+
+    if (ownTracker) {
+      const { loadTrackers } = await import("../../src/bindings/trackers.ts");
+      const { trackerDelivery } = await import("../../src/bindings/tracker-updates.ts");
+      const entries = await loadTrackers(env, undefined, async (_root, _kind, _ids, parse) => {
+        const entry = parse({
+          id: connector,
+          title: "Example",
+          open: () => ({
+            ...(mode === "open-done" && tracker),
+            listWorkflowStates: async () => {
+              record("states team");
+              return {
+                ok: true,
+                value: [
+                  { teamId, id: "open", name: "Open", category: "unstarted" },
+                  { teamId, id: "done", name: "Done", category: "completed" },
+                ],
+              };
+            },
+          }),
+        });
+        if (!entry) throw new Error("The own tracker did not load");
+        return { entries: [entry], problems: new Map() };
+      });
+      const project = { connectorInstanceId, allowedTeamIds: [teamId] };
+      const reader = entries.find(({ id }) => id === connector)?.connect()(project);
+      if (!reader) throw new Error("The own tracker did not open");
+      const delivery = trackerDelivery(
+        env,
+        { resolveScope: async () => ({ ok: true, value: { projectId } }) },
+        async () => ({ reader, project }),
+        [projectId],
+      );
+      stopService = () => {
+        void delivery.stop().then(closed.resolve);
+      };
+      registerCleanup?.(delivery.stop);
+      delivery.start();
+      await closed.promise;
+      return { events, errors };
+    }
 
     const { serve } = await import("../../src/bindings/serve.ts");
     const server = {

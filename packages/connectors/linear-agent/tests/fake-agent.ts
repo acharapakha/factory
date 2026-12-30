@@ -11,7 +11,6 @@ import {
 import type {
   ObjectAuthorshipEvidence,
   UnattributedAuthorshipReason,
-  WorkSource,
   WorkSourceComment,
   WorkSourceIntegrationSnapshot,
   WorkSourceIssue,
@@ -447,7 +446,10 @@ function reasonOf(author: ConformanceSeedAuthor | undefined, edited: boolean): U
 }
 
 /** Adds the missing facts to the connector's answers, so that every other check of a known gap still runs. */
-function withMissing(source: WorkSource, missing: Missing): WorkSource {
+function withMissing(
+  source: ReturnType<typeof linearAgentWorkSource>,
+  missing: Missing,
+): ReturnType<typeof linearAgentWorkSource> {
   const known = <T extends { readonly id: string; readonly authorship: ObjectAuthorshipEvidence }>(item: T): T => {
     const unattributedReason = missing.reasons.get(item.id) ?? "bot_or_delegated";
     const { connectorInstanceId, sourceObjectId, objectKind, sourceRevision } = item.authorship;
@@ -490,6 +492,7 @@ export async function openFake(canaries: WorkSourceSecretCanaries, complete = fa
   const state = (category: string) => `${TEAM.slice(-2)}-${category}`;
   return {
     source: complete ? withMissing(source, missing) : source,
+    gaps: { revisionAuthor: true },
     instanceId: "linear-main",
     organizationId: ORG.id,
     otherOrganizationId: "0a000000-0000-4000-8000-000000000002",
@@ -507,7 +510,19 @@ export async function openFake(canaries: WorkSourceSecretCanaries, complete = fa
     },
     labelName,
     mutationDispatchCount: () => fake.mutations,
-    async seedIssue({ author, createdAtMs, updatedAtMs, stateId, labelIds, milestoneId, priority, archived, ...rest }) {
+    async seedIssue({
+      author,
+      createdAtMs,
+      updatedAtMs,
+      stateId,
+      labelIds,
+      milestoneId,
+      priority,
+      archived,
+      projectId,
+      projectArchived,
+      ...rest
+    }) {
       const issue = fake.addIssue({
         teamId: rest.teamId,
         title: rest.title,
@@ -516,7 +531,8 @@ export async function openFake(canaries: WorkSourceSecretCanaries, complete = fa
         labelIds: [...(labelIds ?? [])],
         milestoneId: milestoneId ?? null,
         priority: priority ?? 0,
-        archived: archived ?? false,
+        projectId: projectId ?? null,
+        archived: archived === true || projectArchived === true,
         ...(stateId !== undefined ? { stateId } : {}),
         ...(createdAtMs !== undefined ? { createdAt: createdAtMs } : {}),
         ...(updatedAtMs !== undefined ? { updatedAt: updatedAtMs } : {}),

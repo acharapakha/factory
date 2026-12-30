@@ -25,11 +25,12 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
-import { trackerNamed, trackers } from "../../apps/api/src/bindings/trackers.ts";
+import { trackers } from "../../apps/api/src/bindings/trackers.ts";
 import { deviceLogins } from "../../packages/connectors/client-auth-file/src/index.ts";
 import { fileSecretStore } from "../../packages/connectors/secrets-file/src/index.ts";
 import { uuid } from "../../packages/contracts/src/formats.ts";
 import { type ProjectId, validateProjectId } from "../../packages/contracts/src/index.ts";
+import { whyOwnWorkTypeCannotRun } from "../../packages/features/intake/src/api/index.ts";
 import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
 import { namesNoModel, readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
@@ -42,6 +43,7 @@ import {
 import { hostClean } from "../../packages/features/session/src/activities/host/cleanup.ts";
 import { startLimitMs } from "../../packages/features/session/src/activities/host/start-limit.ts";
 import { installed } from "../../packages/platform/host-program/src/find.ts";
+import { loadOwnWorkTypes } from "../../packages/platform/own/src/index.ts";
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { additionEffects } from "./addition-effects.ts";
 import { additions } from "./additions.ts";
@@ -57,7 +59,7 @@ import {
 import { readBuild, sameBuild } from "./build.ts";
 import { writeClientFile } from "./client.ts";
 import { ask, type Env, PLAIN, pick } from "./command.ts";
-import { connectorCommand } from "./connectors.ts";
+import { connectorCommand, machineConnectors } from "./connectors.ts";
 import { imageProgram, sandboxImage } from "./images.ts";
 import { compatible, directory, inventory, launch } from "./launch.ts";
 import {
@@ -191,7 +193,7 @@ export interface Project {
 /** What a project needs on this machine. */
 export interface Machine {
   readonly project: Project;
-  /** Names the code that runs. An open item stays with the build it started on. */
+  /** Names the code that runs. */
   readonly build: string;
   /** Local prerequisite settings for setup and the API. */
   readonly apiEnv: Env;
@@ -240,7 +242,7 @@ export function plan(at: Places, stack: Stack, machine: Machine, env: NodeJS.Pro
     p.proxy,
     p.worker(project),
     p.runner(project),
-    // The supervisor skips the rest of the plan when the worker or runner sits out.
+    // The supervisor skips the rest of the plan when the runner sits out.
     ...(start.afterUpdate ? [p.reopen([project])] : []),
   ];
 }
@@ -508,8 +510,6 @@ export function programs(
         FACTORY_SCANNER: machine.scanner,
       },
       ready: /^Worker ready /,
-      // Open tickets of another build wait for that build. The owner can still see and cancel them.
-      maySitOut: true,
       // It first bundles the workflows.
       withinMs: 180_000,
     }),
@@ -986,9 +986,22 @@ type Found =
     }
   | { readonly missing: string[]; readonly projects: LocalProject[] };
 
+export async function localProjectDefaults(at: Places, load = loadPacks) {
+  const packs = await load();
+  const { entries, refused: refusedWorkTypes } = await loadOwnWorkTypes(
+    join(at.home, "own"),
+    packs,
+    whyOwnWorkTypeCannotRun,
+  );
+  return {
+    ...machineDefaults({ image: "none", dataRoot: "/" }, { ...packs, workTypes: [...packs.workTypes, ...entries] }),
+    refusedWorkTypes,
+  };
+}
+
 /** Every project file as the programs need it. A draft counts as if it stood at its place already. */
 export async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: Draft, packs = loadPacks) {
-  const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await packs());
+  const defaults = await localProjectDefaults(at, packs);
   const { projects, notices } = readProjects(at.home, defaults, env.FACTORY_ALLOWED_HOSTS, draft);
   return {
     notices,
@@ -1047,7 +1060,7 @@ export async function localProjects(at: Places, env: NodeJS.ProcessEnv) {
     if (Array.isArray(project)) throw new Refused(project.join("\n"));
     return [project];
   }
-  const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+  const defaults = await localProjectDefaults(at);
   return readProjects(at.home, defaults, env.FACTORY_ALLOWED_HOSTS).projects.map(
     ({ project: { projectId }, approvalCode }) => ({ projectId, approvalCode }),
   );
@@ -1082,13 +1095,16 @@ export function providerRequirements(projects: readonly LocalProject[], env: Nod
   );
   const requirements = new Set<string>();
   const apiEnv: Record<string, string> = {};
-  for (const name of names) {
-    if (name === undefined) continue;
-    const result = trackerNamed(entries, name)?.requirements?.(env);
-    if (!result) continue;
-    if ("missing" in result) {
-      for (const sentence of result.missing) requirements.add(sentence);
-    } else Object.assign(apiEnv, result.env);
+  for (const entry of entries) {
+    try {
+      const result = entry.requirements?.(env);
+      if (!result) continue;
+      if ("missing" in result) {
+        if (names.has(entry.id)) for (const sentence of result.missing) requirements.add(sentence);
+      } else Object.assign(apiEnv, result.env);
+    } catch (error) {
+      if (names.has(entry.id)) throw error;
+    }
   }
   const needsClaude = projects.some((project) => needs(project, "claude"));
   // Setup may discover Claude on the first start or when it refreshes saved models.
@@ -1980,7 +1996,7 @@ export async function factoryCommand(
     else if (command === "connector") {
       const refused = testVariables(env);
       if (refused.length > 0) throw new Error(refused.join("\n"));
-      output.log(await connectorCommand(rest, env));
+      output.log(await connectorCommand(rest, env, await machineConnectors(places(undefined, env).home, output.error)));
     } else if (
       (!options && !temporary && rest.length > 0) ||
       !["up", "resume", "recovery", "secrets"].includes(command ?? "")

@@ -5,18 +5,26 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { caseFailure } from "../src/conformance/failure.ts";
+import { type ConformanceProvider, providerCases } from "../src/conformance/provider.ts";
 import { type OpenWorkSource, workSourceCases } from "../src/conformance/work-source.ts";
 import { type OpenRuntime, workerRuntimeCases } from "../src/conformance/worker-runtime.ts";
-import type { RuntimeValues } from "../src/worker-runtime/index.ts";
+import { isProviderConnector, type RuntimeValues } from "../src/worker-runtime/index.ts";
 import { checkExport, lockOptions } from "./connector-policy.ts";
 
-const SUITES = new Map<string, (open: unknown) => readonly { name: string; run: () => Promise<void> }[]>([
-  ["work-source", (open) => workSourceCases(open as OpenWorkSource)],
+const SUITES = new Map<
+  string,
+  (
+    open: unknown,
+    reportGaps: (names: readonly string[]) => void,
+  ) => readonly { name: string; run: () => Promise<void> | Promise<string | undefined> }[]
+>([
+  ["work-source", (open, reportGaps) => workSourceCases(open as OpenWorkSource, reportGaps)],
   ["worker-runtime", (open) => workerRuntimeCases(open as OpenRuntime<RuntimeValues>, 15_000)],
 ]);
 const SCRIPT = fileURLToPath(import.meta.url);
 
-type ConnectorModule = { connector?: unknown; open?: unknown };
+type ConnectorModule = { connector?: unknown; open?: unknown; provider?: unknown };
 interface CheckOptions {
   readonly canStart?: boolean;
   readonly writeError?: (message: string) => void;
@@ -55,22 +63,39 @@ export async function checkConnector(
         throw new Error(`Could not load ${file}: ${message.replace(/\s*[\r\n]\s*/g, " ")}`);
       }
     };
-    if (kind === "work-source") {
-      const { connector } = await loadModule(join(folder, "index.ts"));
-      checkExport(folder, connector);
-    }
+    const { connector } = await loadModule(join(folder, "index.ts"));
+    checkExport(folder, connector, kind);
+    if (kind === "worker-runtime" && !isProviderConnector(connector))
+      return fail(`${join(folder, "index.ts")} must export a ProviderConnector as \`connector\`.`);
     const file = join(folder, "conformance.ts");
-    const { open } = await loadModule(file);
+    const { open, provider } = await loadModule(file);
     if (typeof open !== "function") return fail(`${file} exports no function \`open\`.`);
 
-    let status = 0;
-    for (const { name, run: runCase } of suite(open)) {
-      try {
-        await runCase();
-      } catch (error) {
-        status = fail(`${name} ${error instanceof Error ? error.message : "failed"}`);
+    let trackerGaps: readonly string[] = [];
+    const cases = [
+      ...suite(open, (names) => {
+        trackerGaps = names;
+      }),
+    ];
+    const skipped: string[] = [];
+    if (kind === "worker-runtime") {
+      if (typeof provider !== "function") return fail(`${file} exports no function \`provider\`.`);
+      for (const test of providerCases(provider as () => ConformanceProvider)) {
+        if (test.unchecked) skipped.push(test.unchecked);
+        else cases.push({ ...test, run: async () => test.run() });
       }
     }
+    let status = 0;
+    for (const { name, run: runCase } of cases) {
+      try {
+        const unchecked = await runCase();
+        if (unchecked) skipped.push(unchecked);
+      } catch (error) {
+        status = fail(caseFailure(name, error));
+      }
+    }
+    if (skipped.length) writeError(`Not checked: ${skipped.join(", ")}.`);
+    if (trackerGaps.length) writeError(`Declared tracker gaps: ${trackerGaps.join(", ")}.`);
     return status;
   } catch (error) {
     return fail(error instanceof Error ? error.message : String(error));
@@ -78,5 +103,23 @@ export async function checkConnector(
 }
 
 if (import.meta.main) {
-  process.exitCode = await checkConnector(process.argv.slice(2));
+  const args = process.argv.slice(2);
+  if (args[2] === "--locked") {
+    // The stand-in receives secret canaries. Only the checker's diagnostics reach the caller.
+    const report = process.stderr.write.bind(process.stderr);
+    const discard: typeof process.stdout.write = (
+      _chunk: string | Uint8Array,
+      encoding?: BufferEncoding | ((error?: Error | null) => void),
+      callback?: (error?: Error | null) => void,
+    ) => {
+      const done = typeof encoding === "function" ? encoding : callback;
+      if (done) queueMicrotask(done);
+      return true;
+    };
+    process.stdout.write = discard;
+    process.stderr.write = discard;
+    process.exitCode = await checkConnector(args, { writeError: (message) => report(`${message}\n`) });
+  } else {
+    process.exitCode = await checkConnector(args);
+  }
 }

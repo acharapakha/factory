@@ -427,7 +427,7 @@ async function checkPullRequestText(reviewed: boolean) {
   const files = [{ path: "greeting.txt", status: "modified" as const, additions: 1, deletions: 1, binary: false }];
   const { title, body } = pullRequestText(commits, {
     files,
-    checks: () => ({ lines: ["The factory ran none of the ticket's commands on this commit."], failedOrUnfinished: 0 }),
+    checks: () => ({ lines: ["The factory ran no sandbox checks on this commit."], failedOrUnfinished: 0 }),
     review: reviewed ? "ask_owner" : "none",
     critical: { files: [{ path: "greeting.txt", change: "changed" }], paths: [] },
   });
@@ -439,7 +439,7 @@ async function checkPullRequestText(reviewed: boolean) {
       "> Say how big the world is",
       "- `greeting.txt` +1 -1",
       "## Evidence",
-      "The factory ran none of the ticket's commands on this commit.",
+      "The factory ran no sandbox checks on this commit.",
       `- ${review}`,
       "## Merge Danger",
       "No fixed file rule flagged this change.",

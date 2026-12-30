@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { findModels, PROVIDERS } from "../../../packages/connectors/providers/src/index.ts";
+import { parseWorkerProfiles } from "../../../packages/features/projects/src/api/index.ts";
+import { filesDigest } from "../../../packages/platform/own/src/store.ts";
 import { readLocal } from "../factory.ts";
 import { refreshModels } from "../models.ts";
 import { cleanHomes, PROJECT, recoveryHome } from "./home.ts";
@@ -8,6 +11,88 @@ import { runLaunch } from "./launch-machine.ts";
 
 describe("models", () => {
   afterEach(cleanHomes);
+
+  // Why: only an accepted and loadable own provider can add models after the shipped providers.
+  it("adds accepted own models and reports each refusal", async () => {
+    const { at } = recoveryHome();
+    const root = join(at.home, "own");
+    const approval: string[] = [];
+    function connector(name: string, source: string, accepted = true) {
+      const folder = join(root, "connectors", name);
+      mkdirSync(folder, { recursive: true });
+      const files = [
+        { path: "connector.yaml", bytes: Buffer.from("kind: worker-runtime\n"), executable: false },
+        { path: "index.ts", bytes: Buffer.from(source), executable: false },
+      ];
+      for (const { path, bytes } of files) writeFileSync(join(folder, path), bytes);
+      if (accepted) approval.push(`${name}: ${filesDigest(files)}`);
+    }
+    const source = `export const connector = {
+      id: "local-agent", title: "Local agent", install: "Install it.", signIn: "Sign in.",
+      find(env) {
+        if (env.FACTORY_TOKEN) throw new Error("another login reached the provider");
+        return "/bin/local-agent";
+      },
+      async models() {
+        return [{
+          model: "local-model", effort: "medium", tier: "strong", strengths: ["coding"],
+          description: "Local model", beyondPlan: false,
+        }];
+      },
+      async quota() { return { variant: "unavailable" }; },
+      open() {},
+    };`;
+    const throws = 'throw new Error("private diagnostic");';
+    connector("local-agent", source);
+    connector("waiting", throws, false);
+    connector("broken", throws);
+    connector("codex", throws);
+    connector("mismatch", source);
+    connector(
+      "empty",
+      source
+        .replace("local-agent", "empty")
+        .replace("async models()", "async unused()")
+        .replace("async quota()", "async models() { return []; }, async quota()"),
+    );
+    writeFileSync(join(root, "accepted.yaml"), approval.join("\n"));
+
+    const lines: string[] = [];
+    const models = await refreshModels(
+      at.home,
+      [],
+      {
+        env: { FACTORY_TOKEN: "private" },
+        signal: new AbortController().signal,
+        find: (input) => {
+          expect(input.providers?.map(({ id }) => id)).toEqual([
+            ...PROVIDERS.map(({ id }) => id),
+            "empty",
+            "local-agent",
+          ]);
+          return findModels({ ...input, providers: input.providers?.slice(PROVIDERS.length) ?? [] });
+        },
+      },
+      (line) => lines.push(line),
+    );
+    expect(models.latest).toBeDefined();
+    expect(parseWorkerProfiles(JSON.stringify(models.latest))).toEqual(models.latest);
+    expect(Object.values(models.latest ?? {}).map(({ provider }) => provider)).toEqual([
+      "local-agent",
+      "local-agent",
+      "local-agent",
+    ]);
+    expect(lines).toEqual(
+      expect.arrayContaining([
+        "Own connector waiting is waiting for acceptance until you run factory.ts own accept waiting.",
+        "Own connector broken could not be loaded.",
+        "Own connector codex uses the name of a built-in connector.",
+        "Own connector mismatch must use its folder name as its id.",
+        "Local agent takes no work: it offers no model that the factory knows.",
+      ]),
+    );
+    expect(lines.join("\n")).not.toContain("private diagnostic");
+  });
 
   // The models of this machine must reach setup and the runner alike, or a ticket would name a profile that nobody serves.
   it("a full start gives every role the installed models, except under an open ticket", async () => {

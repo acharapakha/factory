@@ -1,8 +1,8 @@
 import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import type { CodeHostHealth, CodeHostRepo, CodeHostResult } from "@acharapakha/factory-ports/code-host";
-import { type Access, type PermissionSet, rejected, renewOnce } from "./access.ts";
+import type { CodeHostRepo, CodeHostResult } from "@acharapakha/factory-ports/code-host";
+import { type Access, type PermissionSet, rejected } from "./access.ts";
 import { entity, matchesFullName } from "./facts.ts";
 import { authFailed, type client, fail, invalid, ok, readCheckpoint, record, unavailable, validRepo } from "./http.ts";
 
@@ -186,16 +186,14 @@ export function ghCredentials(
   }
 
   async function access(
-    repo?: CodeHostRepo,
+    repo: CodeHostRepo,
     permission: PermissionSet = "read",
     verify = true,
   ): Promise<CodeHostResult<Access>> {
     if (!base.ok) return base;
-    if (repo !== undefined) {
-      repo = { ...repo };
-      const refusal = guard(repo);
-      if (refusal) return refusal;
-    }
+    repo = { ...repo };
+    const refusal = guard(repo);
+    if (refusal) return refusal;
     const result = await acquire();
     if (!result.ok) return result;
     const token = result.value;
@@ -213,7 +211,7 @@ export function ghCredentials(
       }
       return response;
     };
-    if (!token.verified || !repo) {
+    if (!token.verified) {
       const user = await send(`${base.value}/user`, "GET");
       if (!user.ok) {
         forget(token);
@@ -234,7 +232,7 @@ export function ghCredentials(
       token.verified = true;
     }
     const session = { token, invalidated, send };
-    if (!repo || !verify) return ok({ ...session, grantedPermissions: {} });
+    if (!verify) return ok({ ...session, grantedPermissions: {} });
     const { owner, name } = repo;
     const url = `${base.value}/repos/${owner}/${name}`;
     async function readRole() {
@@ -266,19 +264,9 @@ export function ghCredentials(
     return role.ok ? ok({ ...session, grantedPermissions: role.value }) : role;
   }
 
-  async function health(repo?: CodeHostRepo): Promise<CodeHostHealth> {
-    const target = repo === undefined ? undefined : { ...repo };
-    const result = await renewOnce(() => access(target));
-    if (!result.ok) {
-      const { error } = result;
-      const reason = error.kind === "auth_failed" || error.kind === "permission_denied" ? error.reason : error.kind;
-      return { status: "unavailable", reason };
-    }
-    return repo ? { status: "ok", grantedPermissions: result.value.grantedPermissions } : { status: "ok" };
-  }
   async function dispose() {
     forget(cached);
     await pending;
   }
-  return { access, health, guard, dispose };
+  return { access, guard, dispose };
 }

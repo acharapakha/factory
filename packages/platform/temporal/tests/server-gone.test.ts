@@ -1,11 +1,12 @@
 // The start of a worker against a Temporal server that isn't ready or is gone. A small gRPC server stands in for it.
 
-import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from "bun:test";
 import { once } from "node:events";
 import { createServer, type IncomingHttpHeaders, type ServerHttp2Session, type ServerHttp2Stream } from "node:http2";
 import type { AddressInfo } from "node:net";
 import { implementActivity, type ProjectId } from "@acharapakha/factory-contracts";
 import { connectProject, inspectTemporal, runWorkers } from "@acharapakha/factory-platform/temporal";
+import { Connection } from "@temporalio/client";
 
 const projectId = "11111111-aaaa-4111-8111-111111111111" as ProjectId;
 const otherProjectId = "22222222-bbbb-4222-8222-222222222222" as ProjectId;
@@ -100,6 +101,41 @@ describe("server gone", () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it("a new build moves only running pinned workflows to automatic upgrades", async () => {
+    const execution = { workflowId: "ticket-of-an-earlier-build", runId: "earlier-run" };
+    const register = jest.fn(async () => ({}));
+    const list = jest.fn(async () => ({ executions: [{ execution }] }));
+    const move = jest.fn(async () => ({}));
+    const connect = spyOn(Connection, "connect").mockResolvedValue({
+      workflowService: {
+        setWorkerDeploymentCurrentVersion: register,
+        listWorkflowExecutions: list,
+        updateWorkflowExecutionOptions: move,
+      },
+      withAbortSignal: (_: AbortSignal, call: () => Promise<unknown>) => call(),
+      close: async () => {},
+    } as unknown as Connection);
+    cleanups.push(() => connect.mockRestore());
+    const connection = await connectProject("unused", projectId);
+    cleanups.push(() => void connection.close());
+    await connection.serveBuild("build", new AbortController().signal);
+    const namespace = `proj-${projectId}`;
+    expect(register).toHaveBeenCalledWith(expect.objectContaining({ namespace, buildId: "build" }));
+    expect(list).toHaveBeenCalledWith({
+      namespace,
+      query: "ExecutionStatus = 'Running' AND TemporalWorkflowVersioningBehavior = 'Pinned'",
+    });
+    expect(move).toHaveBeenCalledTimes(1);
+    expect(move).toHaveBeenCalledWith(
+      expect.objectContaining({
+        namespace,
+        workflowExecution: execution,
+        workflowExecutionOptions: { versioningOverride: { autoUpgrade: true } },
+        updateMask: { paths: ["versioning_override"] },
+      }),
+    );
   });
 
   describe("", () => {

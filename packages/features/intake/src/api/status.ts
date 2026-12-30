@@ -65,16 +65,14 @@ export interface TrackerObservation {
 
 const names = { unstarted: "todo", started: "inprogress", completed: "done" };
 
-function mapping(teamId: string, states: readonly WorkflowStateInfo[]) {
-  const ids = new Map<TrackerStatus, string>();
-  for (const category of ["unstarted", "started", "completed"] as const) {
-    const [state, ...others] = states.filter(
-      (s) => s.teamId === teamId && s.name.toLowerCase().replaceAll(" ", "") === names[category],
-    );
-    if (!state || others.length || state.category !== category || !validateId(state.id)) return;
-    ids.set(category, state.id);
-  }
-  if (new Set(ids.values()).size === ids.size) return ids;
+/** Undefined means no valid state, while null means the available states are ambiguous. */
+export function trackerTarget(teamId: string, states: readonly WorkflowStateInfo[], desired: TrackerStatus) {
+  const candidates = states.filter(
+    (state) => state.teamId === teamId && state.category === desired && validateId(state.id),
+  );
+  const named = candidates.filter((state) => state.name.toLowerCase().replaceAll(" ", "") === names[desired]);
+  const preferred = named.length ? named : candidates;
+  return preferred.length > 1 ? null : preferred[0]?.id;
 }
 
 /** Only an explicit miss for this issue or its team settles its disappearance. A lost answer is null. */
@@ -96,7 +94,11 @@ export function observeTrackerUpdate(
       return { state: "needs_owner", reason: "issue_changed" };
     }
     if (read.archived || read.teamId !== current.teamId) return { state: "needs_owner", reason: "issue_changed" };
-    const targetStateId = read.states ? mapping(read.teamId, read.states)?.get(current.desired) : current.targetStateId;
+    const targetStateId = read.states
+      ? trackerTarget(read.teamId, read.states, current.desired)
+      : current.targetStateId;
+    if (targetStateId === undefined && current.targetStateId === null)
+      return { state: "needs_owner", reason: "no_such_state" };
     if (!targetStateId || (current.targetStateId && current.targetStateId !== targetStateId))
       return { state: "needs_owner", reason: "state_mapping" };
     if (read.stateId === targetStateId) return { state: "confirmed", targetStateId };

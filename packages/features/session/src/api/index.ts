@@ -24,7 +24,7 @@ import type { Execution } from "../samples.ts";
 import { type activityBuffer, isCurrent } from "./activity.ts";
 import type { outputBuffer } from "./output.ts";
 
-export { type HostQuestions, profileCheck, type StoredPolicy } from "../questions.ts";
+export { checkedProfile, type HostQuestions, profileCheck, type StoredPolicy } from "../questions.ts";
 export { activityBuffer, readRunActivity } from "./activity.ts";
 export { outputBuffer, readAgentReport, readRunOutput } from "./output.ts";
 export {

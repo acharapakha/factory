@@ -50,6 +50,17 @@ properties:
         properties:
           headRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
           journalId: { type: string, pattern: "^journal-[0-9a-f]{64}$" }
+      pushed:
+        description: The last commit pushed for this ticket and the local sealed copy that holds it.
+        type: object
+        additionalProperties: false
+        required: [headRevision, mirror]
+        properties:
+          headRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+          mirror:
+            type: string
+            pattern: "^(journal-[0-9a-f]{64}|[A-Za-z0-9][A-Za-z0-9._~-]*[.][0-9a-f-]{36})$"
+          suggest: { type: boolean, description: The carried change has fewer files than this commit. }
   research:
     description: Read only the intake revision, with no network and at most the checkpoint tool. The host supplies the identity.
     type: object
@@ -65,9 +76,8 @@ properties:
       joinedMirror names the checked copy to clone instead. diffDigest is the one of the change's stored summary.
     type: object
     additionalProperties: false
-    required: [baseRevision, diffDigest]
+    required: [baseRevision, diffDigest, journalId]
     properties:
-      plan: { const: true, description: The digest names a plan's exact ticket list. }
       baseRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
       previousMirror:
         description: Sealed journal or checked join holding the last reviewed commit for the comparison only.

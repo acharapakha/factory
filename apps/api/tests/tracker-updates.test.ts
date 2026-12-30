@@ -31,6 +31,33 @@ async function events(mode: string, messages?: string[]) {
 }
 
 describe("tracker updates", () => {
+  // Why: a skipped start must rest silently across polls until Done can use the admission state.
+  it("delivers an own tracker's open ticket after quietly skipping start", async () => {
+    const { events, errors } = await trackerScenario("open-done", undefined, registerTestCleanup);
+    expect(errors).toStrictEqual([]);
+    expect(events).toStrictEqual([
+      "scan",
+      "states team",
+      "read ticket",
+      "ticket pending needs_owner no_such_state",
+      "scan",
+      "scan",
+      "states team",
+      "read ticket",
+      "ticket pending sending",
+      "write ticket done",
+      "ticket sending 1 confirmed",
+      "scan",
+    ]);
+  });
+
+  // Why: an own tracker that only reads tickets should need no status calls or status queue entries.
+  it("opens an own tracker without status sync and leaves delivery idle", async () => {
+    const { events, errors } = await trackerScenario("read-only", undefined, registerTestCleanup);
+    expect(errors).toStrictEqual([]);
+    expect(events).toStrictEqual([]);
+  });
+
   it("without a launch setting recovery leaves tracker updates alone", async () => {
     expect(await events("off")).toStrictEqual(["closed"]);
   });

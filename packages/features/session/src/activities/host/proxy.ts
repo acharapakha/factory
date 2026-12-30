@@ -5,6 +5,9 @@ import type { SessionHostOptions } from "./bindings.ts";
 import { hash, Refusal, read, replace, requireHost, take } from "./private.ts";
 
 type Entry = { tokenSha256: string; proxyAddress: string; hosts: readonly string[] };
+const loopback = "localhost,127.0.0.1,::1,[::1]";
+export const loopbackProxyEnv = { NO_PROXY: loopback, no_proxy: loopback } as const;
+
 function entry(value: unknown): value is Entry {
   return (
     !!value &&
@@ -103,5 +106,5 @@ export async function attach(
   const tokenSha256 = hash(token).slice(7);
   await publish(host, tokenSha256, { tokenSha256, proxyAddress, hosts });
   const url = `http://${token}@${proxyAddress}:8080`;
-  return { HTTPS_PROXY: url, HTTP_PROXY: url, NO_PROXY: "" };
+  return { HTTPS_PROXY: url, HTTP_PROXY: url, ...loopbackProxyEnv };
 }

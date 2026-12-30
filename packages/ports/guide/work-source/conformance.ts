@@ -16,17 +16,18 @@ const STATUS: Partial<Record<WorkSourceFaultMode, number>> = {
   unauthenticated: 401,
 };
 const APP: ConformanceSeedAuthor = { accountId: "app-factory", actorKind: "app" };
-const CATEGORIES = ["triage", "backlog", "unstarted", "started", "completed", "canceled", "duplicate"] as const;
+const STATES = [
+  { id: "open", category: "unstarted" },
+  { id: "done", category: "completed" },
+] as const;
 
-export const open: OpenWorkSource = async () => {
+export const open = (async (_canaries: Parameters<OpenWorkSource>[0]) => {
   const teams = ["team-1", "team-2", "team-other"];
   const tickets = new Map<string, Ticket>();
   const notes: Note[] = [];
   const links: Link[] = [];
   const live = new Map<string, Team>();
-  const states: State[] = teams.flatMap((teamId) =>
-    CATEGORIES.map((category) => ({ id: `${teamId}-${category}`, teamId, name: category, category })),
-  );
+  const states: State[] = teams.flatMap((teamId) => STATES.map((state) => ({ ...state, teamId, name: state.id })));
   let fault: WorkSourceFaultMode | null = null;
   let writes = 0;
   let count = 0;
@@ -54,25 +55,35 @@ export const open: OpenWorkSource = async () => {
   };
 
   const api: TrackerApi = {
-    me: () => read(() => ({ workspaceId: "org-1", actorId: "app-factory" })),
+    me: () => read(() => ({ workspaceId: "org-1", actorId: "signed-in-person" })),
     team: (teamId) =>
       read(() => {
-        const team = live.get(teamId) ?? {
-          visibility: "private",
-          memberAccountIds: [],
-          hasGuests: false,
-          integrations: [],
-        };
+        const team = live.get(teamId) ?? {};
         return { ...team, truncated: fault === "truncated" };
       }),
     states: (teamId) => read(() => states.filter((state) => state.teamId === teamId)),
     tickets: () => read(() => [...tickets.values()]),
+    issueFacts: (ids) =>
+      read(() =>
+        ids.flatMap((id) => {
+          const ticket = tickets.get(id);
+          if (!ticket) return [];
+          const { key, teamId, archived, revision } = ticket;
+          return [
+            {
+              ticket: { id, key, teamId, archived, revision },
+              state: states.find((state) => state.teamId === teamId && state.id === ticket.stateId),
+              links: links.filter((link) => link.from === id || link.to === id),
+            },
+          ];
+        }),
+      ),
     notes: () => read(() => [...notes]),
     links: () => read(() => [...links]),
     create: ({ teamId, ...fields }) =>
       write(() =>
         put({
-          stateId: `${teamId}-unstarted`,
+          stateId: "open",
           labelIds: [],
           priority: 0,
           ...fields,
@@ -92,25 +103,9 @@ export const open: OpenWorkSource = async () => {
         if (!ticket) throw new Error("no such ticket");
         return put({ ...ticket, ...patch, updatedAtMs: Date.now(), revision: next("rev"), author: APP });
       }),
-    addNote: (ticketId, body) =>
-      write(() => {
-        const now = Date.now();
-        const note = {
-          id: next("note"),
-          ticketId,
-          body,
-          createdAtMs: now,
-          updatedAtMs: now,
-          editedAtMs: null,
-          revision: next("rev"),
-          author: APP,
-        };
-        notes.push(note);
-        return note;
-      }),
   };
 
-  const harness: ConformanceWorkSource = {
+  const harness = {
     source: connect(api, { instanceId: "example-1", allowedTeamIds: ["team-1", "team-2"] }),
     instanceId: "example-1",
     organizationId: "org-1",
@@ -118,21 +113,34 @@ export const open: OpenWorkSource = async () => {
     inScopeTeamId: "team-1",
     secondInScopeTeamId: "team-2",
     outOfScopeTeamId: "team-other",
-    workflowStateIdsByCategory: Object.fromEntries(
-      CATEGORIES.map((category) => [category, `team-1-${category}`]),
-    ) as ConformanceWorkSource["workflowStateIdsByCategory"],
+    // The connector returns native states, no verified author, unknown disclosure facts and no queue label names.
+    gaps: {
+      workflowStates: STATES,
+      revisionAuthor: true,
+      teamVisibility: true,
+      audience: true,
+      queueLabelNames: true,
+    },
+    workflowStateIdsByCategory: { unstarted: "open", completed: "done" },
     mutationDispatchCount: () => writes,
-    seedIssue: async ({ description, stateId, milestoneId: _, updatedAtMs = Date.now(), ...input }) => {
+    seedIssue: async ({
+      description,
+      stateId,
+      milestoneId: _,
+      projectArchived,
+      updatedAtMs = Date.now(),
+      ...input
+    }) => {
       const ticket = put({
         labelIds: [],
         priority: 0,
-        archived: false,
         createdAtMs: updatedAtMs,
         ...input,
+        archived: projectArchived === true || input.archived === true,
         id: input.id ?? next("ticket"),
         key: next("KEY"),
         body: description,
-        stateId: stateId ?? `${input.teamId}-unstarted`,
+        stateId: stateId ?? "open",
         updatedAtMs,
         revision: next("rev"),
       });
@@ -156,16 +164,14 @@ export const open: OpenWorkSource = async () => {
       links.push({ id, from: issueId, to: relatedIssueId, type });
       return { id };
     },
-    seedUnknownWorkflowState: async (teamId, category) => {
-      states.push({ id: next("state"), teamId, name: category, category });
-    },
-    setTeamLiveState: async (teamId, state) => {
-      live.set(teamId, state);
+    setTeamLiveState: async (teamId) => {
+      // The service exposes neither visibility nor membership.
+      live.set(teamId, {});
     },
     setFault: (mode) => {
       fault = mode;
     },
     dispose: async () => {},
-  };
+  } satisfies ConformanceWorkSource;
   return harness;
-};
+}) satisfies OpenWorkSource;

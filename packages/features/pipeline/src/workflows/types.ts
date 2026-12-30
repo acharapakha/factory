@@ -13,6 +13,7 @@ import type {
   OwnerCommand,
   OwnerCommandDisposition,
   PipelineApprovalResolved,
+  RoundHistory,
   RunStart,
   StageBinding,
   WorkDefinition,
@@ -130,7 +131,10 @@ export interface WorkItemState extends ItemConfig {
   itemManifestRef: Id | null;
   nextStageId: string;
   admission?: BoundIntakeSignal;
-  round?: { reason: EndReason; delayMs: number; headRevision?: string; settling?: true };
+  roundHistory?: RoundHistory;
+  round?: { reason: EndReason; delayMs: number; headRevision?: string; noProgress?: true; settling?: true };
+  roundRetry?: { at: string; reason: EndReason };
+  settlingRoundReason?: EndReason;
   enteringRound?: boolean;
   joinsBeforeRound?: number;
   traversalSeq: number;

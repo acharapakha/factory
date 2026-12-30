@@ -21,6 +21,7 @@ import * as sql from "../statements/intakes.ts";
 import { projectActive } from "../statements/project-active.ts";
 import { readSetup } from "../statements/projects.ts";
 import type { QuotaAccount } from "../statements/quota.ts";
+import { release as storedRelease } from "../statements/releases.ts";
 import { clock } from "../statements/step-up.ts";
 import type { Tx } from "../transaction.ts";
 import { rejectNul, repository } from "./activity.ts";
@@ -334,7 +335,11 @@ function startIntake(
       return refused(PROJECT_CHANGED);
     if (releaseId !== undefined) {
       const release = await runtimeReleaseOf(tx);
-      if (release?.releaseId !== releaseId || release.revoked) return refused(WORK_TYPE_RELEASE_MISMATCH);
+      if (!release || release.revoked) return refused(WORK_TYPE_RELEASE_MISMATCH);
+      if (release.releaseId !== releaseId) {
+        const [earlier] = await tx.query(storedRelease, releaseId, null);
+        if (!earlier || earlier.reason !== null) return refused(WORK_TYPE_RELEASE_MISMATCH);
+      }
     }
     const [last] = await tx.query(sql.latestTry, connectorInstanceId, sourceObjectId);
     const active = await activeTries(tx.query);
@@ -483,7 +488,7 @@ async function repairSource(tx: Tx, input: MainVerificationRequest): Promise<Rep
   const { mode, draining } = await policy(tx);
   if (mode !== "auto" || !(await tx.query(projectActive))[0]) return refused;
   if (draining) return { variant: "refused", reason: "draining" };
-  const [start] = await tx.query(sql.originalStart, original.record.intakeId, itemId);
+  const [start] = await tx.query(sql.originalStart, original.record.intakeId, itemId, true);
   if (start?.kind !== "start" || start.itemId !== itemId || start.projectId !== input.projectId) return refused;
   return { original, target: merge.target, start };
 }

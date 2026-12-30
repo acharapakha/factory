@@ -83,6 +83,9 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - `RuntimeEvent`: `session.started` first, then `working`, `assistant.text`, paired `tool.requested` and `tool.completed`, `usage` (an unreported count is absent, never zero), `rate_limit_observed`, and exactly one terminal event last: `turn.completed`, `turn.limit` or `error`; a refusal before the session opens is a lone `turn.limit` or `error`. Details are fixed codes (`REASON_CODE`), never raw output.
   - `working` carries only its type. It tells the silence watch that the model is working, even while the connector holds its words. Provider retries and unknown lines never count.
   - `RuntimeFault(errorClass, reason)` is the only failure a method throws before streaming; classes are `transient`, `auth`, `adapter_incompatible` and `fatal`.
+- `ProviderConnector.open` constructs a host runtime from the program, profile, tool names and profile bindings.
+  Its `runToken` first waits for the binding and gives back a function that checks and releases the token.
+  `pins` identifies the installed program and settings, and `sessionRef` binds a native session to the project, assignment, prompt and the program identity it started with.
 - `ProviderConnector.prices` optionally supplies published model rates, their source and the date they were checked.
 - `ProviderConnector.ask` optionally asks a fast model once and returns its answer or nothing on failure.
   The question runs without tools, a run token or a stored session, and its text travels outside process arguments.
@@ -104,8 +107,14 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - Engine-specific name truncation or case-folding collisions outside the checked joined-name scope collisions.
   - Cross-instance or multi-host isolation (every case runs against a single connector instance).
 - `./work-source`: the `WorkSource` effect port for issue trackers.
-  - `WorkSourceConnector` describes the plain `connector` export from an own tracker's `index.ts`. Its `id` matches the folder name and the project's `connector` setting. Its `title` names the tracker and `open({ connectorInstanceId, allowedTeamIds, secret })` returns the work source. The async `secret(name)` reads a login stored for that connector.
-  - `capabilities()` declares webhook, polling, client-supplied ID, per-revision authorship, blocking-relation and milestone support; `effectDeclarations()` declares the five write effect classes (`work_source_create_issue`, `work_source_update_issue`, `work_source_update_status`, `work_source_comment`, `work_source_create_relation`); `health()` reports workspace readiness without secret values.
+  - `WorkSourceConnector` describes the plain `connector` export from an own tracker's `index.ts`.
+    Its `id` matches the folder name and the project's `connector` setting.
+    Its `title` names the tracker and `open({ connectorInstanceId, allowedTeamIds, secret })` returns the work source.
+    The optional `find(query, { secret })` returns the team and its settings, suggested matches or a lookup refusal before a project has an allowlist.
+    The async `secret(name)` reads a login stored for that connector.
+  - `capabilities()` declares webhook, polling, client-supplied ID, per-revision authorship, blocking-relation and milestone support.
+    The optional `effectDeclarations()` declares the five write effect classes.
+    `health()` reports workspace readiness without secret values.
   - `render(destination, payload, labels)` deterministically renders and canonicalizes the complete dispatched fields (including `title`) under monotonic provenance labels, sanitizes or rejects unsafe constructs for untrusted-and-sensitive content, and embeds canonical markers; `liveFacts(target)` reads uncached `teamVisibility`, `audience` and `integrations`, failing closed to `"unknown"`.
   - Reads (`getIssue`, `listIssues`, `listWorkflowStates`) enforce allowed-team scope (`not_found` across teams), map the seven `WorkflowStateCategory` values (failing closed on unknown categories), and emit per-revision `ObjectAuthorshipEvidence`.
   - `listQueue()` gives the open tickets of the allowed teams that are to do or in progress, each with its link, priority, age and the state of every ticket it waits for (`open`, `closed`, `cancelled` or `unknown`, never a guess), and the number of those in triage and backlog.
@@ -115,14 +124,20 @@ The typed contracts the factory uses for any product a user might swap: trackers
     `labels` holds the names of all the ticket's labels as untrusted text.
     It is absent if the tracker doesn't give them or cut the list.
   - For automatic choice, `QueueReader` names its instance, includes each ticket's source revision in the queue and supplies `getIssueFacts(ids)` in one tracker answer without ticket text or comments. A missing or out-of-scope issue refuses the batch.
-  - Inbound synchronization separates raw-byte HMAC webhook authentication (`authenticateWebhook`, deduplicated by signed bytes) from async team-scope resolution (`resolveWebhookScope`), alongside bounded-window Relay polling (`pollChanges`).
-  - Writes (`createIssue`, `updateIssue`, `updateIssueStatus`, `createComment`, `createBlockingRelation`) validate lowercase `UUID_V4` client IDs and rendered bytes, restrict relation mutations to `blocks` with bidirectional conflict checks, and reconcile through `probe()` without mapping errors to `absent`.
-- `./work-source/conformance`: `workSourceConformance(label, open)` registers the black-box suite every work-source connector must pass, covering capabilities, health, effect declarations, deterministic rendering and sanitization, uncached live facts, workflow states, the queue, team-scope isolation, authorship evidence, mutations, blocking-relation conflicts, probes, two-stage webhooks, multi-page polling, and secret-canary non-leakage.
+  - Optional inbound synchronization separates raw-byte HMAC webhook authentication (`authenticateWebhook`, deduplicated by signed bytes) from async team-scope resolution (`resolveWebhookScope`), alongside bounded-window Relay polling (`pollChanges`).
+  - Optional `syncIssueStatus` reads scoped ticket status and asks for a committed claim before sending a status-only write.
+    It writes once and reads the status back even after a lost reply.
+  - Writes validate rendered bytes and any supported client IDs against lowercase `UUID_V4`.
+    Relation mutations are restricted to `blocks` with bidirectional conflict checks.
+    Generic updates and comment creation are optional, as is reconciliation through `probe()`, which never maps errors to `absent`.
+- `./work-source/conformance`: `workSourceCases(open)` checks the tracker contract used by the product, including scoped reads, queue and batch facts for automatic start, workflow states, revision binding, disclosure facts, safe rendering, supported plan and status writes, and secret-canary non-leakage.
+  The check exercises status sync when offered and reports it as unchecked otherwise.
+  The stand-in can declare a limited native state inventory, unavailable revision authorship, unknown visibility, unknown audience and unavailable queue label names, with required answers for each.
+  `workSourceConformance(label, open)` registers the shared cases in Bun.
+  `workSourceFullCases(open)` and `workSourceFullConformance(label, open)` retain complete protocol coverage for the existing connector fixtures, including effect declarations, integrations, exact comment edit times, generic updates, comment creation, UUIDs, milestones, probes, webhooks and polling.
 - `./code-host`: the `CodeHost` effect port.
-  - `capabilities()` declares the port, the connector, non-human service authentication, SHA-256 repository support, branch-protection verification support and whether per-revision edit authorship is proven.
-    `manifest()` declares `git_push`, `open_pr`, `update_pr` and `merge` with outside reach, no live facts for reach and a settle time or `never` for each class.
+  - `manifest()` declares `git_push`, `open_pr`, `update_pr` and `merge` with outside reach, no live facts for reach and a settle time or `never` for each class.
     Only `merge` declares shipping.
-    `health(repo?)` reports `ok` or `unavailable` without secrets.
   - `render(req)` deterministically renders a pull request payload against a strict `Destination` and mandatory `proposerLabels`, rejects spoofed factory markers, strips remote images, raw HTML and external links for untrusted-and-sensitive content, and returns a canonical SHA-256 representation digest.
   - `liveFacts(target)` returns uncached `repo_visibility`, `ref_state`, `base_ref`, `branch_protection`, `checks_on_head`, `pr_state` and `headIncludesBase`, failing closed to `unknown` whenever enumeration, ancestry or access verification is incomplete.
   - `mirrorRepository({ repo, branch, path })` makes or updates a bare copy of one branch and returns the commit that this call fetched. A failed fetch is an error, never the commit of an earlier call. Each ticket starts from this copy.
@@ -136,9 +151,6 @@ The typed contracts the factory uses for any product a user might swap: trackers
     Every check named by the project must succeed.
     Before a merge or queue entry and when verifying the merged commit, the fourth argument names the branch whose required checks must also be present.
     A missing branch check gives `pending` with its name even when the commit has no checks yet.
-    `getPr`, `listPrReviews` and `listPrComments` read pull request provenance with explicit `RevisionAuthorship` (`proven` or `unknown`).
-    `verifyPocBranchProtection` audits required status-check protection for exploratory `poc/*` branches.
-    `verifyWebhook` verifies host webhook authenticity in constant time and normalizes events without mutating state.
   - Errors belong to the `CodeHostError` union (`invalid_spec`, `policy_violation`, `auth_failed`, `permission_denied`, `not_found`, `conflict`, `precondition_failed`, `rate_limited`, `ambiguous`, `unavailable`, `webhook_invalid`, `unsupported`) and carry no secret value.
 - `./code-host` also exports `judgeChecks`, a pure function: suites, runs, statuses and required checks give `green`, `pending`, `failed` or `none`, with what a merge waits for or the names of the failed checks as plain identifiers. A host uses it for `checks_on_head` and before a merge.
 - `./code-host` exposes the separate read-only `CheckEvidenceReader`. Given the refused checks and the head and base commits, `readCheckEvidence` returns `CheckEvidence`. It gives either an unavailable reason or the failed `CheckExecution`, the passing one if the job ran on the base, step number and scanned, untrusted JSON extract. Keep the extract out of workflow results and diagnostics.
@@ -150,9 +162,9 @@ The typed contracts the factory uses for any product a user might swap: trackers
   Only the merge probe proves delivery.
 - `./code-host/conformance` exports `codeHostConformance(label, open)` for every connector.
   `codeHostCases(open)` returns the same cases for checking faulty connectors.
-  It checks health, capabilities, declarations, rendering, sanitization, ref leases, exploratory protection and pull request updates.
+  It checks declarations, rendering, sanitization, ref leases, exploratory guards and pull request updates.
   It exercises recovery by operation ID, ambiguous history, guarded merges, drift, probe failures and lost replies.
-  It also checks fresh `liveFacts`, authorship, webhook verification and secret handling.
+  It also checks fresh `liveFacts` and secret handling.
 - `./comms`: the `Comms<Body>` effect port, one owner notice through one channel binding. `Body` is the notice's structured content in its labelled envelope; the feature and each connector bind it to the generated contract type.
   - The caller owns the durable `CommsOperation`: the target (project, binding, binding revision, target reference, recipient), notice key, step key, entry and its revision, input digest and render digest. It hands all of it to `send` and to `probe`, so a connector keeps no memory and a restart changes no answer.
   - `capabilities()` declares the channel's flags, `maxBytes` of plain text and its `owner_notice` effect declaration. `health()` is `ok` only while a notice could be sent.
@@ -171,8 +183,17 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - `remove(scope)` removes these folders and nothing else of the run. `not_emptied` means that the agent left folders the host can't open.
 - `./workspace/conformance`: `workspaceConformance(label, open)` registers the suite on local Git fixtures and checks for no shared file between runs, no remote, login or hook in the copy, clear refusals, private and empty folders, and exact removal.
 - `./connector-resolver` exposes the type-only `ConnectorResolver<P>`. It takes a structural project ID and returns the bound port or a closed refusal.
-- `node packages/ports/scripts/check-connector.ts <kind> <folder>` runs the `work-source` or `worker-runtime` suite against the connector in a folder, whose `conformance.ts` exports `open`. The suite runs in its own process with an empty environment and `--permission`: it may read only that folder and this package, and can't write, start a program or use the network. For work sources, the same locked process checks the shape of the `connector` export and compares its ID to the folder name before running the suite. A folder that holds a symbolic link is refused, since the lock would follow it. Exit 0 means every case passed; 1 means a failed case or a refusal. The connector shares the suite's process, so the result is no proof against one written to fake it.
-- `guide/` is what an agent of a user reads to build a connector: the skill `build-connector/SKILL.md` and, in `work-source/`, the smallest connector that the check passes. The command line program reads these files and each port's `src/<kind>` types by path.
+- `node packages/ports/scripts/check-connector.ts <kind> <folder>` runs the `work-source` or `worker-runtime` suite against the connector in a folder, whose `conformance.ts` exports `open`.
+  The suite runs in its own process with an empty environment and `--permission`: it may read only that folder and this package, and can't write, start a program or use the network.
+  The locked process checks the shape of the named `connector` export and compares its ID to the folder name before running the suite.
+  It also checks that a tracker title has 1–34 characters with no surrounding whitespace, control characters, line breaks or `: `.
+  For worker runtimes it also takes the provider stand-in from `provider()` in `conformance.ts` and runs the cases shared with `providerConformance`, reporting models, signed out and quota as unchecked.
+  A folder that holds a symbolic link is refused, since the lock would follow it.
+  Exit 0 means every checked case passed.
+  Exit 1 means a failed case or a refusal.
+  The connector shares the suite's process, so the result is no proof against one written to fake it.
+- `guide/` is what an agent of a user reads to build a connector: the skill `build-connector/SKILL.md` and, in `work-source/`, the smallest connector that the check passes.
+  The command line program reads these files, each port's `src/<kind>` types and the provider suite by path.
 - Other ports join as entries when the parts that need them land.
 
 ## State

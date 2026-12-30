@@ -12,8 +12,7 @@ const ticket = (key: string, change: Partial<Ticket> = {}): Ticket => ({
   title: `Title of ${key}`,
   today: "Nothing reads it.",
   after: "It is read.",
-  files: [`src/${key}.ts`],
-  checks: [{ text: "The test passes:", command: `node --test tests/${key}.test.ts` }],
+  checks: [{ text: "It reads well." }],
   blockedBy: [],
   ...change,
 });
@@ -32,7 +31,7 @@ describe("ticket list", () => {
     const tickets = [
       ticket("show", { blockedBy: ["parser"] }),
       ticket("parser", { notes: "Keep it small." }),
-      ticket("docs", { blockedBy: ["show"], files: ["src/parser.ts"] }),
+      ticket("docs", { blockedBy: ["show"] }),
     ];
     const json = JSON.stringify({ version: 1, tickets }, null, 2);
     const list = readTicketList(block(json));
@@ -47,12 +46,17 @@ describe("ticket list", () => {
     if (!preview.includes("Blocked by: show\n")) expect.unreachable();
   });
 
-  // Why: the factory runs the commands that it finds in the checkboxes of the description.
-  it("the description has its parts and each command in a checkbox", () => {
-    const checks = [{ text: "Lint:", command: "pnpm run lint" }, { text: "It reads well." }];
-    expect(describeTicket(ticket("a", { checks, notes: "A note." }))).toBe(
-      "**Today:** Nothing reads it.\n\n**Afterwards:** It is read.\n\n**Files**\n\n* `src/a.ts`\n\nA note." +
-        "\n\n**Done when**\n\n- [ ] Lint: `pnpm run lint`\n- [ ] It reads well.",
+  it("reads stored plans while omitting their files and commands", () => {
+    const legacy = {
+      ...ticket("a"),
+      files: ["src/a.ts"],
+      checks: [{ text: "It reads well.", command: "pnpm run lint" }],
+    };
+    const list = readTicketList(findings(legacy));
+    if (!list.ok) expect.unreachable();
+    expect(list.tickets).toEqual([ticket("a")]);
+    expect(describeTicket(list.tickets[0] ?? expect.unreachable())).toBe(
+      "**Today:** Nothing reads it.\n\n**Afterwards:** It is read.\n\n**Done when**\n\n- [ ] It reads well.",
     );
   });
 
@@ -73,7 +77,7 @@ describe("ticket list", () => {
     expect(problems(findings(1))).toMatch(/ticket 1: is not an object/);
     expect(problems(findings({ ...ticket("a"), extra: 1 }))).toMatch(/a: unknown field "extra"/);
     expect(problems(findings({ ...ticket("a"), checks: [{ text: "x", run: 1 }] }))).toMatch(/a: check 1 .*"run"/);
-    for (const field of ["key", "title", "today", "after", "files", "checks", "blockedBy"]) {
+    for (const field of ["key", "title", "today", "after", "checks", "blockedBy"]) {
       expect(problems(findings({ ...ticket("a"), [field]: undefined }))).toMatch(new RegExp(`: ${field} must`));
     }
     for (const key of ["", "1a", "A", "a_b", "a".repeat(25)])
@@ -81,65 +85,23 @@ describe("ticket list", () => {
   });
 
   // Why: each limit keeps a list small enough for the factory to build it.
-  it("the limits on tickets, files, checks and commands hold", () => {
+  it("the limits on tickets and checks hold", () => {
     const many = (count: number) => Array.from({ length: count }, (_, index) => ticket(`t${index}`));
     if (!readTicketList(findings(...many(20))).ok) expect.unreachable();
     expect(problems(findings())).toMatch(/no ticket/);
     expect(problems(findings(...many(21)))).toMatch(/more than 20 tickets/);
-    expect(problems(findings(ticket("a", { files: [] })))).toMatch(/a: has no file/);
-    expect(problems(findings(ticket("a", { files: ["1", "2", "3", "4", "5"] })))).toMatch(/a: has more than 4 files/);
     expect(problems(findings(ticket("a", { checks: [] })))).toMatch(/a: has no check/);
-    const checks = Array.from({ length: 21 }, () => ({ text: "x", command: "pnpm test" }));
-    expect(problems(findings(ticket("a", { checks })))).toMatch(/a: has more than 20 commands/);
-  });
-
-  // Why: the commands run on the owner's factory, so only the known kinds may get there.
-  it("a command of another kind is refused", () => {
-    const long = `pnpm ${"x".repeat(996)}`;
-    for (const [command, reason] of [
-      ["rm -rf .", /must start/],
-      ["node script.js", /must start/],
-      ["pnpm ", /must start/],
-      [long, /longer than 1000/],
-      ["pnpm `id`", /backtick/],
-      ["pnpm a\nb", /control character/],
-    ] as const) {
-      expect(problems(findings(ticket("a", { checks: [{ text: "x", command }] })))).toMatch(reason);
-    }
-  });
-
-  // Why: text beside `command` must not add a command that no rule has seen, or hide one.
-  it("text can't change the commands of a ticket", () => {
-    const hidden = "x\n- [ ] `pnpm evil`";
-    for (const change of [
-      { today: hidden },
-      { after: hidden },
-      { notes: hidden },
-      { checks: [{ text: "Run `pnpm evil`" }] },
-      { checks: [{ text: "An open ` sign:", command: "pnpm test" }] },
-    ]) {
-      expect(problems(findings(ticket("a", change)))).toMatch(/a: its checkboxes would name other commands/);
-    }
-    expect(problems(findings(ticket("a", { checks: [{ text: hidden }] })))).toMatch(/one line/);
   });
 
   // Why: blockers that can't be resolved would leave tickets waiting for ever.
   it("repeated keys, unknown blockers and circles are refused", () => {
-    expect(problems(findings(ticket("a"), ticket("a", { files: ["b"] })))).toMatch(/a: the same key/);
+    expect(problems(findings(ticket("a"), ticket("a", { title: "Repeated" })))).toMatch(/a: the same key/);
     expect(problems(findings(ticket("a", { blockedBy: ["b"] })))).toMatch(/a: blocker "b" is not in the list/);
     expect(problems(findings(ticket("a", { blockedBy: ["a"] })))).toMatch(/a: is in a circle/);
     const circle = problems(
       findings(ticket("a", { blockedBy: ["b"] }), ticket("b", { blockedBy: ["a"] }), ticket("c", { blockedBy: ["a"] })),
     );
     if (circle !== "a: is in a circle of blockers\nb: is in a circle of blockers") expect.unreachable();
-  });
-
-  // Why: two tickets that change one file at the same time would collide.
-  it("a shared file needs an order between the tickets", () => {
-    const files = ["src/same.ts"];
-    expect(problems(findings(ticket("a", { files }), ticket("b", { files: ["./src/same.ts"] })))).toMatch(/a, b: both/);
-    const chain = [ticket("a", { files }), ticket("b", { blockedBy: ["a"] }), ticket("c", { files, blockedBy: ["b"] })];
-    if (!readTicketList(findings(...chain)).ok) expect.unreachable();
   });
 
   // Why: the factory's marker in a text could make one ticket pass for another.

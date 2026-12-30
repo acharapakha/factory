@@ -59,6 +59,7 @@ export type Fault =
   | "throws_mid_stream"
   | "turns_after_close"
   | "reports_every_tool_ok"
+  | "reports_denied_tool_ok"
   | "replaces_bad_bytes"
   | "ignores_exit_status"
   | "keeps_running_after_break"
@@ -66,7 +67,7 @@ export type Fault =
   | "ignores_cancel_during_launch";
 
 /** Something a correct runtime may do, which the suite must accept. */
-export type Trait = "limits_before_start" | "starts_slowly";
+export type Trait = "limits_before_start" | "starts_slowly" | "undifferentiated_tool_failures";
 
 type Frame =
   | { readonly k: "init"; readonly id: string }
@@ -97,7 +98,7 @@ const turnOf = (id: string): readonly Frame[] => [
   { k: "done" },
 ];
 
-function framesOf(scenario: RuntimeScenario, id: string): readonly Frame[] {
+function framesOf(scenario: RuntimeScenario, id: string, distinguishesDenied: boolean): readonly Frame[] {
   switch (scenario) {
     case "completed":
     case "completed_split":
@@ -112,9 +113,9 @@ function framesOf(scenario: RuntimeScenario, id: string): readonly Frame[] {
     case "mixed_tools":
       return [
         { k: "init", id },
-        ...(["ok", "denied", "error"] as const).flatMap((status): Frame[] => [
-          { k: "call", id: status, tool: "read" },
-          { k: "result", id: status, tool: "read", status },
+        ...(["ok", distinguishesDenied ? "denied" : "error", "error"] as const).flatMap((status, i): Frame[] => [
+          { k: "call", id: `c${i + 1}`, tool: "read" },
+          { k: "result", id: `c${i + 1}`, tool: "read", status },
         ]),
         { k: "done" },
       ];
@@ -246,6 +247,7 @@ export function openStandIn(
   faults: readonly (Fault | Trait)[] = [],
 ): ConformanceRuntime<StandInValues> {
   const lacks = (fault: Fault | Trait): boolean => faults.includes(fault);
+  const distinguishesDenied = !lacks("undifferentiated_tool_failures");
   let scenario: RuntimeScenario = "completed";
   let launched = 0;
   let running = 0;
@@ -272,7 +274,7 @@ export function openStandIn(
       await stopped;
       throw new Error("launch cancelled");
     }
-    const all = framesOf(armed, id);
+    const all = framesOf(armed, id, distinguishesDenied);
     const frames = armed === "limit" && lacks("limits_before_start") ? all.slice(1) : all;
     const chunks = async function* (): AsyncGenerator<Uint8Array> {
       for (const frame of frames) {
@@ -347,7 +349,8 @@ export function openStandIn(
             return;
           }
           open.delete(frame.id);
-          const status = lacks("reports_every_tool_ok") ? "ok" : frame.status;
+          const misreports = lacks("reports_every_tool_ok") || (lacks("reports_denied_tool_ok") && frame.id === "c2");
+          const status = misreports ? "ok" : frame.status;
           yield { type: "tool.completed", tool: frame.tool, callId: frame.id, status };
         } else if (frame.k === "usage") {
           yield { type: "usage", inputTokens: frame.input, outputTokens: frame.output, quality: "exact" };
@@ -469,6 +472,7 @@ export function openStandIn(
   return {
     runtime,
     spec,
+    ...(!distinguishesDenied && { distinguishesDenied: false }),
     ref: NATIVE_ID,
     input,
     play: (next) => {

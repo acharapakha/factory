@@ -231,6 +231,7 @@ export type { OperationDecisionRequest } from "./types/pipeline/OperationDecisio
 export type { OwnerCommand } from "./types/pipeline/OwnerCommand.ts";
 export type { OwnerCommandDisposition } from "./types/pipeline/OwnerCommandDisposition.ts";
 export type { PipelineApprovalResolved } from "./types/pipeline/PipelineApprovalResolved.ts";
+export type { RoundHistory } from "./types/pipeline/RoundHistory.ts";
 export type { RoundState } from "./types/pipeline/RoundState.ts";
 export type { RunWaitSignal } from "./types/pipeline/RunWaitSignal.ts";
 export type { SpawnRequestedSignal } from "./types/pipeline/SpawnRequestedSignal.ts";
@@ -844,6 +845,7 @@ export {
   validateOwnerCommand,
   validateOwnerCommandDisposition,
   validatePipelineApprovalResolved,
+  validateRoundHistory,
   validateRoundState,
   validateRunWaitSignal,
   validateSpawnRequestedSignal,

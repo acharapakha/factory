@@ -23,21 +23,20 @@ export const shipments = `select ${operation} from public.operations o where (${
 export const queuedMerges = `select ${operation} from public.operations o
   where ${unfinished} and body->>'queued'='true'`;
 
-// A recorded outcome does not free the ticket, build or slot until both kinds of work are gone.
-export const retained = (turns = true) => `
-  ${turns ? "select item_id from public.stage_turns where active union all" : ""}
+// A recorded outcome does not free the ticket or slot until both kinds of work are gone.
+export const retained = `
+  select item_id from public.stage_turns where active union all
   select item_id from (${shipments}) s where item_id is not null`;
 
 // A dead first claim was refused or expired before the send. Later claims need explicit proof.
 export const unsent = "(o.attempt_count=1 or o.delivery_outcome='never_sent')";
 
-// During upgrades the human desk may not have been installed yet.
-const closedStep = `or (contract='urn:factory:human-desk:HumanReportRef:1' and exists(
-  select from public.human_steps h where h.step_id=o.target_ref and h.outcome is not null))`;
-export const pendingDeliveries = (humanSteps: boolean) => `
+export const deliveries = `
   select id,kind,state,target_ref,contract,failure_code,delivery_outcome
     from public.outbox o where state<>2 and (state=3 and (
-      kind=2 ${humanSteps ? closedStep : ""}
+      kind=2
+      or (contract='urn:factory:human-desk:HumanReportRef:1' and exists(
+        select from public.human_steps h where h.step_id=o.target_ref and h.outcome is not null))
       or (contract='urn:factory:human-desk:HumanStepClosedSignal:1'
         and not exists(select from public.items_projection p where p.item_id=o.target_ref)
         and exists(select from public.intakes i where i.item_id=o.target_ref and i.try_number is not null
@@ -50,4 +49,3 @@ export const pendingDeliveries = (humanSteps: boolean) => `
       or (contract in ('urn:factory:human-desk:HumanStepClosedSignal:1','urn:factory:pipeline:PipelineApprovalResolved:1','urn:factory:pipeline:BoundIntakeSignal:1','urn:factory:pipeline:DirectionReceived:1')
         and exists(select from public.items_projection p where p.item_id=o.target_ref and p.status in ('closed','failed','cancelled')))
     )) is not true`;
-export const deliveries = pendingDeliveries(true);

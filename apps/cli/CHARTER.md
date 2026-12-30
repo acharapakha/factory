@@ -34,8 +34,11 @@ A token is never read from the command line. The registry escapes control codes 
   `factory suggestions accept <id>` and `factory suggestions decline <id>` bind the answer to the listed report digest.
 - `factory result <item>` checks the brief or report against its digest before showing it to the owner with its source revision. It quotes each agent text on one line and numbers the directions in order. `factory direction <item> <number|decline>` binds the choice to the current visit, digest and item revision.
 - `FACTORY_HOME` names the factory's folder by absolute path and defaults to `~/.factory`.
-- `factory connector guide <kind>` shows how to build a `work-source` or `worker-runtime` connector with the skill `build-connector`, its interface types and, for `work-source`, an example.
+- `factory connector guide <kind>` shows how to build a `work-source` or `worker-runtime` connector with the skill `build-connector` and the interface types.
+  It shows an example for `work-source` and both conformance suites and their stand-in types for `worker-runtime`.
   `factory connector check <id>` runs `packages/ports/scripts/check-connector.ts` on `own/connectors/<id>` in the factory's folder with the kind from the line `kind:` of its `connector.yaml`.
+  For trackers it names the tool gaps declared by the stand-in, including when the check passes.
+  For worker runtimes it names the provider cases that the locked process leaves unchecked.
   A failed check prints the failed cases and exits 1.
   A check over 2 minutes is stopped.
   Both commands only read repository files by path and start that one script.
@@ -53,7 +56,13 @@ A token is never read from the command line. The registry escapes control codes 
   Only the owner's login may use these.
 - `factory guide` prints what an agent has to know: the flow, the commands, the exit codes, what only the owner does and what a program's own login may do.
 - `factory project list` names the projects that the login opens and the requests that it may see, and says for each what happens now. `factory project add <owner>/<repository> --team <team> [--name <name>]` asks for one more and looks for up to 20 seconds what comes of it. A refused request and a project whose programs do not run exit 1. A request still under way exits 0 and says so. `factory project change <name>` with `--team` (once for each team), `--model`, `--effort` or `--work-type` asks for other settings, for the owner only. What isn't named stays, and `--team` names all teams of the project from then on. The receipt says only that the factory has the change, so the command looks for up to 20 seconds what comes of it, and exits 3 if that isn't clear by then. An open ticket refuses it and is named. If another project has the same profile name, this one gets a profile of its own, `p-` and the first eight characters of its ID. Network hosts and passthrough are refused with a sentence: the owner edits them in the project's file.
+- In `project add`, `--team` accepts a key or full name, or `"Tracker: Team"` to search within one tracker.
+  In `project change`, `--team` accepts a key or full name on the project's current tracker.
 - `factory ticket <ticket>` shows a ticket as a start would use it, with the digest for `start --seen`.
+- `factory list`, `factory status` and `factory waiting` mark open tickets with no active agent and no stored move for 30 minutes, with the time and the visible wait.
+- `factory list`, `factory status` and `factory waiting` show the next try time and reason as soon as a round retry is scheduled.
+  `factory resume <item>` can start that try immediately.
+  A scheduled retry also ends the polling of `status --wait` and `waiting --wait`.
 - `factory waiting` shows what waits for the owner: approvals with the commands that decide them, open questions of an agent, and steps for a person. It names each of the three that the login can't read. It decides nothing. The option `--wait <seconds>` (1 to 86400) repeats the look at 10-second intervals until an entry is pending, a part is unreadable or the time runs out. Once a look was answered, a dropped connection is tried again.
 - `factory attach <run>` opens the checkout’s local read-only tmux viewer on the terminal connected to standard input. Leave with Ctrl-B d. It takes no `--json`. The CLI sends the client binding over private IPC. Only the viewer draws the activity, and the registry prints the outcome.
 - `factory queue` shows the tickets to do in the tracker, by priority and then by age: which are ready, and what the others wait for. It says how old the answer is and whether the list is cut. A cancelled ticket still holds up the others, and the text says that somebody should look. `--refresh` asks the tracker now, at most once a minute for everybody. It starts nothing and doesn't say what is started next.

@@ -33,22 +33,20 @@ The connector takes a case-insensitive snapshot of owner and repository names. C
 
 ## Access and failure handling
 
-- `health()` checks the login. `health(repo)` also checks repository access. `checkAccess` reports only observed repository roles, with `pull` mapped to `read` and `push` to `write`. A repository role cannot prove every endpoint scope. Facts without sufficient evidence stay unknown.
+- `checkAccess` reports only observed repository roles, with `pull` mapped to `read` and `push` to `write`. A repository role cannot prove every endpoint scope. Facts without sufficient evidence stay unknown.
 - The connector requires `pull` for reads and both `pull` and `push` for `push`, `pr_write` and `merge`. It checks the repository again before a REST write. Token permissions and branch rules can still prevent a write.
 - For `auth_failed`, install GitHub CLI if missing and sign in to the configured host and account. For `permission_denied`, check the allowlist and grant the account and token the required access. For `invalid_spec`, correct the named configuration field.
 - A definitive HTTP 401 triggers one fresh token lookup and repeats the access checks. Reconcile an ambiguous push or PR write with the corresponding probe before taking further action.
 
 The connector runs `gh auth token --hostname <hostname> --user <account>` without a shell. Only a fixed executable search path, the home directory and the prompt-disable flag reach the process. The default runner limits output to 4 KiB per stream and runtime to five seconds or the shorter configured timeout. The connector keeps the token in memory for up to 60 seconds. It sends credentials through REST authorization headers and Git's isolated environment. Git ignores user configuration and credential helpers.
 
-## App installations and webhooks
+## App installations
 
-Existing App callers keep passing `appId`, `installationId` and `auth.getPrivateKey`. App grants remain scoped to one repository and permission set. Either binding can provide `auth.getWebhookSecret` for signed deliveries. Disposal attempts to revoke installation tokens and leaves the CLI login intact.
+Existing App callers keep passing `appId`, `installationId` and `auth.getPrivateKey`. App grants remain scoped to one repository and permission set. Disposal attempts to revoke installation tokens and leaves the CLI login intact.
 
 ## Identity compatibility
 
-The code-host port's charter, `CodeHostAuthKind` comment and conformance test describe non-human authentication. The CLI binding uses the existing `service_account` label for compatibility. Health omits App fields and revision provenance uses `github:gh:<hostname>:<account>`. The App keeps `github:installation:<id>`. Revision authorship remains unknown for both.
-
-The conformance fixture calls its bypass flag `appCanBypass`. The real guard checks the current actor's bypass rights for either binding. App setup examples in handover and contract fixtures still apply to the App binding.
+Revision provenance uses `github:gh:<hostname>:<account>` for a CLI login and `github:installation:<id>` for an App. With either binding, `listReviewThreads` can verify revision authorship for an unedited review comment or one whose complete edit history shows only the original author as editor.
 
 ## Tests
 

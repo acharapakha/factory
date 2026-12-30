@@ -17,7 +17,7 @@ import {
   put,
 } from "./session-host-stand-ins.ts";
 
-const NAMED = "node --test tests/new.test.cjs";
+const CHECK = "pnpm run check:changed";
 const write = "mkdir tests && echo 1 > value && git add . && git commit -qm checked && echo left > value2";
 
 describe("session host", () => {
@@ -46,11 +46,17 @@ describe("session host", () => {
       f.options.workspace = workspaceClone({ dataRoot: data });
       mkdirSync(f.workspace);
       git(f.workspace, "init");
+      if (checked && !restart) {
+        put(
+          join(f.workspace, "package.json"),
+          JSON.stringify({ scripts: { "check:changed": "pnpm run test:changed" } }),
+        );
+      }
       f.launch.workspace = { repository: "sample", baseRevision: git(f.workspace, "commit", "-m", "initial") };
       const folder = e.folder(f.receipt);
       const workspace = join(folder, "workspace");
       const content = {
-        objective: `Implement the ticket.\n${JSON.stringify({ description: { text: `- [ ] \`${NAMED}\` and \`pnpm --version\` pass.` } })}`,
+        objective: "Implement the ticket.",
         messages: [],
       };
       f.options.readTurn = async (input) => ({ execution: input, content });
@@ -70,9 +76,11 @@ describe("session host", () => {
           return execAnswer();
         }
         if (request.argv[3] === "check") {
-          const command = request.argv.at(-1);
-          if (command === NAMED) return execAnswer("", existsSync(join(workspace, "value")) ? 0 : 1);
-          if (command === "pnpm --version") return execAnswer("10.0.0");
+          if (request.argv[4] === "node") return execAnswer();
+          if (request.argv.slice(6).join(" ") === CHECK) {
+            expect(request.argv.slice(4, 6)).toStrictEqual(["env", `BASE=${f.launch.workspace?.baseRevision}`]);
+            return execAnswer("", existsSync(join(workspace, "value")) ? 0 : 1);
+          }
         }
         return exec(id, scope, request);
       };
@@ -131,11 +139,7 @@ describe("session host", () => {
         if (checked) {
           if (!(mirror && result.wipCommit)) expect.unreachable();
           expect(git(mirror, "cat-file", "-t", result.wipCommit)).toBe("commit");
-          const passed = { variant: "exited", exitCode: 0 };
-          expect<unknown>(checks).toStrictEqual([
-            { command: NAMED, end: passed, oldCode: { variant: "exited", exitCode: 1 } },
-            { command: "pnpm --version", end: passed },
-          ]);
+          expect<unknown>(checks).toStrictEqual([{ command: CHECK, end: { variant: "exited", exitCode: 0 } }]);
         }
       } finally {
         await a.end();

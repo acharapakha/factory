@@ -82,7 +82,12 @@ Setup stores explicit bindings in the project layer and configured profiles in t
   Only the owner can remove it with `allowQuestions`, for `tool:pipeline_ask` and for the skills in the active release, with one confirmation for all of them.
   The file, the current user layer and the pack can each forbid this.
   A skill needs a project without open tickets, because their release may not have it.
-- A revoked release is refused. Open items keep their release: `setUpProject` then writes nothing and answers with the changes of the parts that differ. If a program cannot confirm one profile, the comparison uses the stored pins for that provider and reports the program as unreadable. With no open items, a changing program or an unreadable profile used by a role fails the release step with a `ProgramFailure` as its cause. Setup leaves unreadable unused profiles out of the release, reports each through `host.skippedProfile` and keeps their settings and pools. Setup answers `undefined` when the project has what is installed.
+- A revoked release is refused.
+  Open items keep their release: `setUpProject` then writes nothing and answers with the changes to pinned CLI programs, the sandbox image and session settings for the same adapter version.
+  If a program cannot confirm one profile, the comparison uses the stored pins for that provider and reports the program as unreadable.
+  With no open items, a changing program or an unreadable profile used by a role fails the release step with a `ProgramFailure` as its cause.
+  Setup leaves unreadable unused profiles out of the release, reports each through `host.skippedProfile` and keeps their settings and pools.
+  Setup answers `undefined` when the project has what is installed.
 - `host.checkTracker()` is asked in the step `ticket_tracker`, while the project isn't active yet, because it can cost a call of the model.
 - `serviceIdentities(instanceId)` names the worker and the `gateway`, the server of the run's tools. Each gets member access to the project, the lowest right that opens one. They get it in the last step, so a setup that fails adds no access. A repeated setup adds a missing grant. Another instance ID adds that instance's services and closes none.
 - The model belongs to the owner's settings, which all projects share. Setup adds the profile there and keeps a copy with the project, because services can't open the owner's settings. That copy holds every profile of the owner, also one that another project added. The first version runs one project.

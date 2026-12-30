@@ -81,11 +81,11 @@ describe("last try", () => {
   afterEach(closeCliFixtures);
 
   // Why: A retry should take account of how the previous attempt ended.
-  it("ticket and start name how the last try ended, above the lines about the commands", async () => {
+  it("ticket and start name how the last try ended, above the digest", async () => {
     const { ticket, json, start } = await factory([row("failed", known)]);
     const block = [first, `  Its pull request: ${PULL_REQUEST}`, more, advice];
     const lines = await ticket();
-    expect(lines.slice(-6, -2)).toStrictEqual(block);
+    expect(lines.slice(-5, -1)).toStrictEqual(block);
     expect(lines.at(-1)).toBe(DIGEST);
     expect((await json()).lastTry).toStrictEqual({
       itemId: "item-1",
@@ -101,7 +101,7 @@ describe("last try", () => {
   // Why: A missing pull request must not be offered as a link.
   it("without a pull request its line is missing", async () => {
     const { ticket, json } = await factory([row("failed")]);
-    expect((await ticket()).slice(-5, -2)).toStrictEqual([first, more, advice]);
+    expect((await ticket()).slice(-4, -1)).toStrictEqual([first, more, advice]);
     expect("pullRequest" in (await json()).lastTry).toBe(false);
   });
 

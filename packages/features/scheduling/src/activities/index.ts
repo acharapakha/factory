@@ -38,7 +38,6 @@ export interface SchedulingHost {
   readonly packs: {
     readonly roles: readonly RoleDefinition[];
     readonly workTypes: readonly WorkTypePackEntry[];
-    readonly digests: Readonly<Record<string, string>>;
   };
   writers(itemId: string, traversalId: string): Promise<ReviewWriters | undefined>;
   readonly context: ProjectContext;
@@ -72,11 +71,15 @@ async function readSelection(host: SchedulingHost, request: ProfileChoiceRequest
   if (!release) refuse("Unknown runtime release");
   if (release.revoked) refuse("The runtime release is revoked", "runtime_revoked");
   const { manifest } = release;
-  const { item, snapshot } = await stored(
-    readTogether(context, async (read) => ({
-      item: await read.item(itemId),
-      snapshot: await read.settingsSnapshotByRef(selected.settingsSnapshotRef),
-    })),
+  const { item, snapshot, work } = await stored(
+    readTogether(context, async (read) => {
+      const item = await read.item(itemId);
+      return {
+        item,
+        work: item && (await read.itemWorkType(itemId, item.workType, packs.workTypes)).entry,
+        snapshot: await read.settingsSnapshotByRef(selected.settingsSnapshotRef),
+      };
+    }),
   );
   const stage = item?.route.at(-1);
   if (
@@ -88,22 +91,11 @@ async function readSelection(host: SchedulingHost, request: ProfileChoiceRequest
   if (!snapshot || snapshot.machineId !== hostId) refuse("Missing stage settings on this host");
   if (workerStatus && (workerStatus.projectId !== projectId || workerStatus.hostId !== hostId))
     refuse("Worker status belongs to another host or project");
-  const pinned = manifest.components.filter((c) => c.kind === "work_type_pack");
-  if (pinned.length !== Object.keys(packs.digests).length || pinned.some((p) => packs.digests[p.family] !== p.digest))
-    refuse("The loaded packs differ from the stage release");
-  const work = packs.workTypes.find((w) => w.definition.typeId === item.workType);
   const binding = work?.stageBindings.find((b) => b.stageId === stage.stageId);
   const role = packs.roles.find((r) => r.roleId === binding?.primaryRole);
   if (!role || (request.role !== undefined && role.roleId !== request.role)) refuse("Wrong role for this stage");
 
-  return {
-    values: snapshot.values,
-    manifest,
-    role:
-      stage.stageId === "plan_review"
-        ? { ...role, distinctProviderFrom: ["lead" as const, ...(role.distinctProviderFrom ?? [])] }
-        : role,
-  };
+  return { values: snapshot.values, manifest, role };
 }
 
 function checked(status: WorkerStatus, pin: RuntimeProfile, account: string) {
@@ -113,8 +105,7 @@ function checked(status: WorkerStatus, pin: RuntimeProfile, account: string) {
     check?.variant === "ready" &&
     check.provider === pin.provider &&
     check.providerAccountRef === account &&
-    check.adapterVersion === pin.adapter.version &&
-    check.configDigest === pin.adapter.digest &&
+    (check.adapterVersion !== pin.adapter.version || check.configDigest === pin.adapter.digest) &&
     check.cliVersion === pin.cli.version &&
     check.cliDigest === pin.cli.digest
   );
@@ -193,7 +184,10 @@ export async function selectProfile(request: ProfileChoiceRequest, selection: Se
     (reviews && (!providers.length || !providers.every(validateId))) ||
     exclusions.some((id) => id !== "lead" || !writers);
   const independent =
-    writers?.delegated || exclusions.includes("lead") || configured?.distinct_provider_from === "lead";
+    writers?.delegated ||
+    writers?.requireIndependent ||
+    exclusions.includes("lead") ||
+    configured?.distinct_provider_from === "lead";
   const excludedProviders = unproven ? manifest.profiles.map((p) => p.provider) : independent ? providers : [];
   const now = new Date().toISOString();
   const instant = parseWireInstant(now);

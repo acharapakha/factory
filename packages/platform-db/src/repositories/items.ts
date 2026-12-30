@@ -264,22 +264,7 @@ export const itemArea = (tx: Tx, project: string) => ({
       } else if (stageEvidence.stageId !== "triage" || output.outputId !== "triage") invalid("Unknown bug output");
       outputLabels = current.labels;
     }
-    if (prior?.workType === "research" && active?.stageId === "plan_review" && toState === "delivered") {
-      const visit = route.at(-2);
-      const [report] = await tx.query(researchResult, itemId, visit?.traversalId ?? null);
-      if (
-        visit?.stageId !== "investigate" ||
-        fromState !== "running" ||
-        stageEvidence?.stageId !== "plan_review" ||
-        stageEvidence.outputs.length !== 0 ||
-        stageEvidence.acceptedRevisionRef ||
-        !report ||
-        !(await tx.query(sql.matchingOutput, itemId, visit.traversalId, "report", report.artifactId, null))[0] ||
-        !(await chosenBrief(tx, itemId))
-      )
-        invalid("Plan review delivery requires a committed report");
-      outputLabels = report.labels;
-    } else if (prior?.workType === "research" && (stageEvidence || toState === "delivered")) {
+    if (prior?.workType === "research" && (stageEvidence || toState === "delivered")) {
       const [decision] = await tx.query(direction, itemId);
       const [current] = await tx.query(researchResult, itemId, null);
       const output = stageEvidence?.outputs[0];
@@ -293,15 +278,18 @@ export const itemArea = (tx: Tx, project: string) => ({
       )
         invalid("Missing research evidence");
       outputLabels = current.labels;
-      if (stageEvidence.stageId === "investigate") {
+      if (toState === "delivered") {
         if (
-          (toState !== "running" && toState !== "delivered") ||
+          (stageEvidence.stageId !== "investigate" &&
+            (stageEvidence.stageId !== "review" || route.at(-2)?.stageId !== "investigate")) ||
           output.outputId !== "report" ||
           !(await chosenBrief(tx, itemId))
         )
           invalid("Research delivery requires the chosen brief and report");
+      } else if (stageEvidence.stageId === "investigate") {
+        if (toState !== "running" || output.outputId !== "report" || !(await chosenBrief(tx, itemId)))
+          invalid("Research review requires the chosen brief and report");
       } else if (
-        toState === "delivered" ||
         stageEvidence.stageId !== "brief" ||
         output.outputId !== "brief" ||
         current.traversalId !== decision.traversalId ||
@@ -324,6 +312,11 @@ export const itemArea = (tx: Tx, project: string) => ({
       }
     }
     const enter = change.enter ?? request.enteredStage;
+    if (active) {
+      if (request.roundRetry && fromState === "running" && toState === "running" && !enter)
+        active.roundRetry = request.roundRetry;
+      else delete active.roundRetry;
+    }
     const { turnKind } = change;
     if (turnKind !== undefined && (!enter || (turnKind !== "agent" && turnKind !== "delivery")))
       invalid("Invalid stage turn");
@@ -339,8 +332,9 @@ export const itemArea = (tx: Tx, project: string) => ({
       const traversalSeq = (active?.traversalSeq ?? route.length) + 1;
       const previous = route.findIndex((r) => r.stageId === enter.stageId);
       const round = change.round ?? route[previous]?.round;
+      const roundHistory = request.enteredStage?.roundHistory;
       if (previous >= 0) route.splice(previous);
-      const step = { ...enter, traversalSeq, ...(round && { round }) };
+      const step = { ...enter, traversalSeq, ...(round && { round }), ...(roundHistory && { roundHistory }) };
       if (!sql.traversal(step)) invalid("Invalid round");
       route.push(step);
     }
@@ -440,6 +434,7 @@ const OUTLINE_REASONS = new Set([
   "bug_shipping_unavailable",
   "cancelled_after_merge",
   "cancelled_with_ship_operation_in_progress",
+  "change_checks_failed",
   "ci_check_missing",
   "ci_failed",
   "ci_never_started",

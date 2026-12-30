@@ -24,9 +24,14 @@ async function run(mode: string, projects = [first], data = false) {
     mkdirSync(join(folder, "tickets/NOTES"), { recursive: true });
     writeFileSync(join(folder, "tickets/NOTES/12.md"), "# Sell socks\n");
   }
+  if (mode.startsWith("broken-")) {
+    mkdirSync(join(folder, "work-types"));
+    writeFileSync(join(folder, "work-types/docs.yaml"), "definition: {}\n");
+  }
   const readiness = join(folder, "readiness.json");
   writeFileSync(readiness, JSON.stringify({ bootId: boot, served: projects, ready: projects }), { mode: 0o600 });
   const { events, stderr } = await playAutoStart(mode, {
+    ...(mode.startsWith("broken-") && { FACTORY_OWN_ROOT: folder }),
     FACTORY_LINEAR_PLUGIN: folder,
     FACTORY_BOOT_ID: boot,
     FACTORY_READINESS_FILE: readiness,
@@ -38,6 +43,7 @@ async function run(mode: string, projects = [first], data = false) {
   expect(stderr).not.toMatch(/Secret/);
   return {
     events,
+    stalled: stderr.split("\n").filter((line) => line.includes("Not moving since")),
     lines: stderr.split("\n").filter((line) => /automatic|tickets to start|by itself|No tickets for/.test(line)),
   };
 }
@@ -58,6 +64,34 @@ function minutesOf(events: string[], name: string) {
 
 describe("auto start", () => {
   afterEach(() => closeFixtures());
+
+  it("logs an unattended approval at 30 minutes and again an hour later in manual mode", async () => {
+    const { events, stalled } = await run("not-moving");
+    expect(minutesOf(events, "not moving")).toEqual([30, 90]);
+    expect(events).not.toContain("queue");
+    expect(stalled).toEqual([
+      'Ticket "TICKET" (waiting). Not moving since 2026-01-05 12:00 UTC (30 min). The change is ready and waits for an approval.',
+      'Ticket "TICKET" (waiting). Not moving since 2026-01-05 12:00 UTC (1 h 30 min). The change is ready and waits for an approval.',
+    ]);
+  });
+
+  it("automatic start reports the validation sentence for a broken own work type", async () => {
+    const { events, lines } = await run("broken-work-type");
+    expect(events).toStrictEqual(["minute", ...end]);
+    expect(lines).toStrictEqual([
+      `No automatic start for ${first}. Own work type "docs" can't be used because the file does not match the work type format.`,
+    ]);
+  });
+
+  it("a broken own label refuses its ticket and leaves the next ticket its turn", async () => {
+    const { events, lines } = await run("broken-label");
+    expect(events).toStrictEqual(["minute", "queue", "submit EX-2", ...end]);
+    expect(lines).toStrictEqual([
+      `Ticket EX-1 cannot start automatically. Own work type "docs" can't be used because the file does not match the work type format.`,
+      started("EX-2"),
+    ]);
+  });
+
   it("one look starts the most urgent ready ticket that is not at work, and only that one", async () => {
     const { events, lines } = await run("urgent");
     expect(events).toStrictEqual([

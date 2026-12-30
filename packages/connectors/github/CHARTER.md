@@ -1,12 +1,11 @@
 ---
 kind: connector
 name: github
-purpose: Authenticates with a GitHub App or CLI login, checks repository access and verifies webhooks.
+purpose: Authenticates with a GitHub App or CLI login and checks repository access.
 owner: core
 implements_port: code-host
 imports: [contracts, platform-scan, ports/code-host]
 external:
-  - { name: yaml, verdict: direct, reason: "YAML 1.2 parser for the guard workflow audit" }
   - {
       name: marked,
       dev: true,
@@ -17,15 +16,15 @@ external:
 
 # connector-github (module)
 
-Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests, merges, remote checks and inbound webhook verification for the code-host port.
+Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests, merges and remote checks for the code-host port.
 
 ## Boundary
 
-- **Owns** GitHub API requests, credential scope and lifetime, Git transport and verification and normalization of GitHub deliveries.
+- **Owns** GitHub API requests, credential scope and lifetime, Git transport and normalization of GitHub responses.
 - The application chooses an App installation or an existing `gh` login. Only the login binding may ask GitHub CLI for the configured account's token. The connector never logs secrets or decides what a delivery should trigger.
 - With `gh`, the owner's account makes commits, opens and updates PRs, and merges. GitHub sees that account as the actor. A push preserves the author and committer fields of existing Git objects. An account ID alone cannot distinguish automation from a human edit.
 - The login binding snapshots an explicit repository allowlist at construction.
-  It refuses other repositories before any request and rejects signed events for unlisted repositories.
+  It refuses other repositories before any request.
   It checks the account at `/user`.
   Delivery uses that identity or an installation grant scoped to the repository.
   GitHub enforces access on each request.
@@ -39,8 +38,10 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 - `githubEntry` is what an app's list of code hosts takes: the `id` `connector-github`, `place` for a repository's IDs (or nothing), `invalidIds`, `repositoryName(place)` in lower case for comparing projects, `pullRequestUrl`, `open(place, checkLogs?)`, which reads check logs on github.com only, and `readGuide(place)`.
 - `githubReadGuide(place)` describes the browser login and checks the named account and repository on github.com with a fresh CLI binding. Its `diagnoseAccess` option preserves a missing repository and treats malformed replies as unknown.
 
-- `githubCodeHost(options)` exposes `capabilities()`, `health(repo?)`, `pushBranch(input)`, `probeRef(input)`, `verifyWebhook(input)`, `checkAccess(repo, permissionSet)` and `dispose()`. The application supplies App and installation IDs and a private key callback, or a `gh` hostname, account and allowed repositories. Either can supply a webhook secret callback. See the [package guide](README.md).
-- Health checks the live installation or login. The login uses the existing `service_account` capability and omits App identifiers. With a repository it also checks read access. The connector's `checkAccess(repo, permissionSet)` returns the installation grants or the verified repository roles for that login, or a typed refusal.
+- `githubCodeHost(options)` exposes `pushBranch(input)`, `probeRef(input)`, `checkAccess(repo, permissionSet)` and `dispose()`.
+  The application supplies App and installation IDs and a private key callback, or a `gh` hostname, account and allowed repositories.
+  See the [package guide](README.md).
+- `checkAccess(repo, permissionSet)` returns the installation grants or the verified repository roles for that login, or a typed refusal.
 - `pushBranch` atomically updates a SHA-1 or SHA-256 branch with a lease. With a non-null `expectedOldSha`, `headSha` must be a strict descendant in the mirror. An unchanged, amended or rewritten commit is refused with reason `non_fast_forward` once the ancestry is known. Missing or unreadable history is `host_unreadable`. These local refusals are marked `notSent` and precede the request for write access. It rejects linked or alternate object stores before requesting write access. For both `pushBranch` and `headIncludesBase`, the host owns the mirror, fills it by fetch and keeps it stable during a call.
 - `probeRef` compares the remote branch with an expected commit using read access. Callers can reconcile an uncertain push without retrying it.
 - `mirrorRepository({ repo, branch, path })` makes or updates a bare copy of one branch and returns the commit that this call fetched. The port's suite covers a first copy, an update and a missing branch. The credential goes to Git through its environment alone. The copy names its repository. A folder that names another one, two addresses, or any setting Git doesn't write for a new copy is refused. Two calls at the same time each return the commit they fetched themselves. A failed fetch is an error, so an old commit is never returned as the current one. The first copy appears under its name only when it is complete. Each Git step has `mirrorTimeoutMs`, 10 minutes by default.
@@ -90,8 +91,6 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 - One deadline of four times `timeoutMs` covers the read. An authentication rejection can restart it once within that deadline. Shared App token minting and revocation have their own request timeouts. The log request may redirect once over HTTPS, anonymously, to a log storage host that GitHub's `/meta` lists by its exact name for Actions. The reader screens both forms of the redirect address for the raw or encoded login before following it. The download is limited to 8 MiB.
 - The reader checks the original bytes, cleaned text, unescaped names and JSON extract against the login, both forms of the signed address and caller-supplied `checkLogs.protectedValues()` with the platform's exact scanner. A caller supplies an address as `{ email: address }` to compare ASCII letters without regard to case. The values may be read asynchronously. Each input must also pass `checkLogs.clean(bytes, signal)` under the same deadline. A match or scan failure withholds the entire extract. Only a successful read of a public repository returns `publicVisibility: true`. The extract names up to ten other failures and counts the rest in `omitted`.
 - `probePr` and `probeMerge` compare the PR or merged commit with the approval. An absence is `authoritative` only after a read of the pull request itself or of every page of the list, never after a 404. The manifest declares 5 minutes for `git_push`, `open_pr` and `merge` as the time after which that is proof. A pull request or a merge leaves within two minutes of its call or not at all. A push can land later, because Git can outlive its host. Its lease allows no second effect, but the approved commit can then be left on its branch, so only the owner of the branch may rely on the time. An update stays `never`.
-- `getPr`, `listPrReviews` and `listPrComments` return numeric account IDs. Who made a later edit stays unknown.
-- `verifyPocBranchProtection` reports `enforced` only for a required check without bypass and the exact active guard workflow on the default branch. GitHub binds the required check only to its name and the Actions app. The audit covers the default branch. The factory refuses workflow changes in every commit it pushes to `poc/*`, but a push outside the factory can still introduce a job with the same name. GitHub counts a skipped required check as passed, so the guard must have no job conditions, job dependencies or trigger filters that can skip it. The factory independently refuses to merge a pull request from a `poc/*` branch.
 - `judgeChecks` is the port's own function, passed on for a stand-in of this host in a test.
 - Tests can supply `gitExec` of type `GitExec`.
   The executor receives the scoped environment, arguments, working directory, timeout and abort signal.
@@ -106,8 +105,6 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 - `headIncludesBase` uses GitHub compare for pushed commits and checks the trusted mirror with the isolated Git runner when the commit is unpushed.
 - All four effects declare outside reach and no live facts for reach.
   Delivery does not enumerate readers, hooks or installations and does not read workflows to predict jobs.
-  The separate protection audit still reads the guard workflow.
-- Webhooks require a valid signature over the original bytes. Unknown events are ignored only after verification.
 
 ## State
 

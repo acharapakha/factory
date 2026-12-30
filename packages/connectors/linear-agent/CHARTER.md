@@ -59,11 +59,7 @@ Implements the `work-source` port without a Linear app or key. Each call starts 
 
 `syncIssueStatus(issueId, claim, writeFailed?)` holds the ticket's turn while it reads the current state and asks the caller for a committed claim. Only a returned state ID permits a write. It sends just the issue and state IDs, then reads the state again even if the answer was lost. It passes the write error to `writeFailed` and returns the read-back for reconciliation, without fetching ticket text or comments. During service shutdown, `stopReads()` cancels ordinary calls and leaves claimed status writes and their read-backs running. Wait for those before calling `dispose()`. Linear offers no conditional write. A person can still change the state between the read and the write.
 
-Look, write once, look again in a separate process.
-If the wanted state is already there, nothing is sent.
-When the caller supplies an expected revision for a status update, a different revision in the last read refuses the write.
-Anything unclear after the write is `ambiguous_uncertain`, and the write is not repeated.
-`probe` finds out what happened.
+Look, write once, look again in a separate process. If the wanted state is already there, nothing is sent. Anything unclear after the write is `ambiguous_uncertain`, and the write is not repeated. `probe` finds out what happened.
 
 - Writes to the same ticket, or with the same target and marker, wait for each other inside one connector. Two processes do not see each other: there the factory's own effect record prevents a second dispatch. Equal requests that are under way at the same time share one run and its outcome, also an unclear one.
 - A new ticket or comment needs a marker, or a lost one could not be found again.
@@ -79,12 +75,14 @@ Anything unclear after the write is `ambiguous_uncertain`, and the write is not 
 - **No webhooks.** Polling reads the tickets changed in the window and the comment times of every ticket in the allowed teams, because nothing shows that a comment changes its ticket's time. A ticket deleted while pages are read can push another one out of that poll.
 - **No proof of who wrote something.** Everything is `unattributed`, so ticket text stays untrusted. A comment whose change time is after its creation counts as edited.
 - **Unknown integrations and limits.** `liveFacts()` reports integrations as `unknown`. `health()` reports no rate limit.
-- **A person's login.** Linear shows the factory's changes as the owner's. `health()` reports `service`, because the port has no word for a person.
+- **A person's login.** Linear shows the factory's changes as the owner's.
+  `health()` reports `service` for the agent binding.
 - **No relation IDs.** The ID is made from the two tickets and the type.
 
 ### Known limits in the port's conformance suite
 
-Three cases cannot pass, because they need facts that Linear's agent tools do not return:
+The product check runs with the agent's real read and write shapes and declares unavailable revision authorship.
+Three cases in the full protocol suite need facts that Linear's agent tools do not return:
 
 | Case                | Missing fact                            |
 | ------------------- | --------------------------------------- |
@@ -92,7 +90,8 @@ Three cases cannot pass, because they need facts that Linear's agent tools do no
 | Authorship evidence | A separate edit timestamp for comments  |
 | Polling windows     | A separate edit timestamp for comments  |
 
-The tests pin the check where each case stops. They also run each case with only these facts filled in, so everything else in it is checked.
+The tests pin the check where each case stops.
+They also run each case with only these facts filled in, so everything else in it is checked.
 
 ## Cost
 
@@ -106,6 +105,9 @@ Measured on 2026-12-22 with Claude Code 2.1.356 and the `haiku` model. Each numb
 The queue was measured on 2026-12-23 with Claude Code 2.1.357. 26 tickets and the count took three processes, 11 s, 110,000 tokens and $0.012. No queue larger than 26 tickets was measured live. A page of 25 tickets had 30 KB. One of up to 50 had 63 KB, which Claude Code doesn't return.
 
 A write takes three processes, about 20 s. Its text is also written out by the model, so a long text costs that many more output tokens. A process stops at 60 s, 4 MB of output or $0.25.
+
+- A plan describes what is wrong today and what is true afterwards.
+  The reader accepts old plans with file lists or check commands and omits those fields when it describes tickets.
 
 ## State
 

@@ -1,6 +1,7 @@
 // Look, write once, look again. Writes to one target wait for each other.
 
 import {
+  type IssueStatus,
   type RenderedCommentFields,
   type RenderedCreateIssueFields,
   type RenderedUpdateIssueFields,
@@ -17,8 +18,6 @@ import { unavailable } from "./stream.ts";
 import { id, type TicketReader } from "./tickets.ts";
 
 type Wanted = Partial<Omit<RenderedCreateIssueFields, "kind" | "milestoneId">> & { milestoneId?: string | null };
-export type IssueStatus = Awaited<ReturnType<TicketReader["readStatus"]>>;
-
 const conflict = (resource: "issue" | "relation", message: string) =>
   new Fault({ kind: "conflict", resource, message });
 const unclear = (operation: string, reason: string) => new Fault({ kind: "ambiguous_uncertain", operation, reason });
@@ -128,7 +127,11 @@ export function ticketWriter(agent: LinearAgent, reader: TicketReader) {
     throw unsupported("clientSuppliedIds", "Linear's agent tools choose the ID");
   }
 
-  const changeIssue = (operation: string, issueId: string, wanted: Wanted, expectedRevision?: string) =>
+  const changeIssue = (
+    ...[operation, issueId, wanted, sourceRevision]:
+      | [operation: "updateIssue", issueId: string, wanted: Wanted]
+      | [operation: "updateIssueStatus", issueId: string, wanted: Wanted, sourceRevision: string | undefined]
+  ) =>
     writeOnce({
       operation,
       targets: [id(issueId, "issueId")],
@@ -138,8 +141,8 @@ export function ticketWriter(agent: LinearAgent, reader: TicketReader) {
         return differences(issue, wanted).length === 0 ? { receipt: receiptOf(issue), seen: issue } : { seen: issue };
       },
       dispatch(issue) {
-        if (expectedRevision !== undefined && issue.sourceRevision !== expectedRevision)
-          throw conflict("issue", "the ticket changed before the status write");
+        if (sourceRevision !== undefined && issue.sourceRevision !== sourceRevision)
+          throw conflict("issue", "the ticket has changed since it was read");
         const changed = differences(issue, wanted);
         const { labelIds = issue.labelIds, milestoneId } = wanted;
         const labels = [
@@ -204,8 +207,8 @@ export function ticketWriter(agent: LinearAgent, reader: TicketReader) {
       return changeIssue("updateIssue", issueId, wanted);
     }),
 
-    updateIssueStatus: shared(async (issueId: string, stateId: string, expectedRevision?: string) =>
-      changeIssue("updateIssueStatus", issueId, { stateId: id(stateId, "stateId") }, expectedRevision),
+    updateIssueStatus: shared(async (issueId: string, stateId: string, revision?: string) =>
+      changeIssue("updateIssueStatus", issueId, { stateId: id(stateId, "stateId") }, revision),
     ),
 
     // Let the durable claim decide on the last read inside the ticket's turn. A lost reply still needs a read.

@@ -449,6 +449,7 @@ export function mirror(cwd: string, length: number, run: RunGit = execute) {
   return {
     init,
     take,
+    updateRef: (ref: string, id: string) => git(["update-ref", ref, id]),
     descends,
     merge,
     messages,

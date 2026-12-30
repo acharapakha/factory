@@ -127,6 +127,18 @@ const merges =
 
 describe("projects", () => {
   afterEach(() => closeFixtures());
+
+  it("project check keeps the shipped work type when an own file takes its name", async () => {
+    const folder = realpathSync(mkdtempSync(join(tmpdir(), "project-shipped-type-")));
+    fixtureCleanups.push(() => rmSync(folder, { recursive: true }));
+    mkdirSync(join(folder, "work-types"));
+    writeFileSync(join(folder, "work-types", "ticket_without_validation.yaml"), "[");
+    const file = join(folder, "project.yaml");
+    writeFileSync(file, example());
+    const { status, stderr } = await invoke(["project", "check", file], { FACTORY_OWN_ROOT: folder });
+    expect(status, stderr).toBe(0);
+  });
+
   // Why: the operator has only this text to go by, and it must never quote a login or start the service instead.
   it("the project command names what is missing and refuses what it can't do", async () => {
     expect(await command([])).toMatch(/project inventory.*project idle/);

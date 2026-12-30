@@ -11,7 +11,7 @@ const unfinished = (reason: "time_limit" | "output_limit" | "sandbox_failed"): C
 });
 const quoted = (text: string) => JSON.stringify(text);
 const lines = (checks: ChangeSummary["checks"]) => checkLines(checks, quoted);
-const HEADING = "The factory ran the ticket's own commands on this commit, in the agent's sandbox:";
+const HEADING = "The factory ran sandbox checks on this commit, in the agent's sandbox:";
 
 describe("named checks", () => {
   it("each command says how it ended, in the order of the commands", () => {
@@ -48,7 +48,7 @@ describe("named checks", () => {
   });
 
   it("a commit without commands that were run says so", () => {
-    const none = ["The factory ran none of the ticket's commands on this commit."];
+    const none = ["The factory ran no sandbox checks on this commit."];
     expect(lines(undefined)).toStrictEqual(none);
     expect(lines([])).toStrictEqual(none);
   });
@@ -77,11 +77,11 @@ describe("named checks", () => {
       { command: "b", end: failed },
     ];
     expect(checkLines(checks, quoted, true)).toStrictEqual([
-      "The factory ran the ticket's own commands before the join, on the agent's commit in its sandbox, and not again on this one:",
+      "The factory ran sandbox checks before the join, on the agent's commit in its sandbox, and not again on this one:",
       '  passed: "a"',
       '  FAILED with exit code 1: "b"',
     ]);
-    const none = ["The factory ran none of the ticket's commands on this commit."];
+    const none = ["The factory ran no sandbox checks on this commit."];
     expect(checkLines(undefined, quoted, true)).toStrictEqual(none);
     expect(checkLines([], quoted, true)).toStrictEqual(none);
   });

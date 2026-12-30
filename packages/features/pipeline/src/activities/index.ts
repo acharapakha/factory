@@ -27,14 +27,14 @@ import {
   takeStageTurn,
 } from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
-import { stageChange } from "./change.ts";
+import { assessChangeCheck, failedChangeCheck, stageChange } from "./change.ts";
 import { advanceDelegation } from "./delegation.ts";
 
 export { isBigChange } from "@acharapakha/factory-domain/work";
 export { readHelperResult } from "./delegation.ts";
 export { readInterruption } from "./interruption.ts";
 export { workflowTiming } from "./timing.ts";
-export { stageChange };
+export { assessChangeCheck, failedChangeCheck, stageChange };
 
 export interface PipelineOptions {
   /** The one project this worker serves. */
@@ -43,12 +43,15 @@ export interface PipelineOptions {
   readonly producer: ActorRef;
   readonly servingBuild: string;
   /**
-   * Closes any approvals left open at the end of the item or before entering another round.
+   * Closes any approvals left open at the end of the item or before waiting for or entering another round.
    */
   readonly closeApprovals: (itemId: ItemId) => Promise<void>;
   /** Whether this revision is stored as accepted for the traversal. Without it no shipped stage passes. */
   readonly isAccepted?: (request: StageRequest & { readonly acceptedRevisionRef: string }) => Promise<boolean>;
-  readonly lastChange?: (itemId: ItemId, read: Reads) => Promise<string | undefined>;
+  readonly lastChange?: (
+    itemId: ItemId,
+    read: Reads,
+  ) => Promise<Pick<RoundState, "headRevision" | "finishedRevision"> | undefined>;
   readonly refresh?: () => Promise<{ repository: string; baseRevision: string } | undefined>;
   readonly hostId?: string;
   readonly readResult?: (digest: Digest) => Promise<Uint8Array | undefined>;
@@ -57,7 +60,7 @@ export interface PipelineOptions {
   /** Whether the writers of this project may ask for helpers. */
   readonly helpers?: boolean;
   /** Whether the agents of this stage change the repository. Those of a review don't. Default: they do. */
-  readonly writes?: (workType: string | null | undefined, stageId: string) => boolean;
+  readonly writes?: (workType: string | null | undefined, stageId: string, entry?: WorkTypePackEntry) => boolean;
 }
 
 /** The stage's agents ended without a stored change to go on with. */
@@ -141,8 +144,7 @@ export function pipelineActivities({
           }),
         };
       }
-      const headRevision = await lastChange?.(itemId, read);
-      const round = { ...position, ...(headRevision && { headRevision }) };
+      const round = { ...position, ...(await lastChange?.(itemId, read)) };
       if (!delivery) return round;
       const { operationId, traversalId: oldTraversal, stepId, operationKey } = delivery;
       if (delivery.published) return { ...round, completedPublication: { traversalId: oldTraversal, operationKey } };
@@ -235,22 +237,27 @@ export function pipelineActivities({
       },
     );
     // Not in one transaction: a failure here fails the activity, and its repeat finds the stored transition.
-    if (OVER.includes(request.toState)) await closeApprovals(itemId);
+    if (request.roundRetry || OVER.includes(request.toState)) await closeApprovals(itemId);
     return receipt;
   }
 
   async function judge(request: StageRequest): Promise<StageAssessment> {
     const { projectId, itemId, traversalId, stageId, requestId, acceptedRevisionRef } = request;
-    const { work, change } = await readTogether(context, async (read) => {
+    const { work, change, red, type } = await readTogether(context, async (read) => {
       const work = await read.work(itemId);
       if (work?.traversal?.traversalId !== traversalId || work.traversal.stageId !== stageId)
         return fail("stale_revision", "the item is not in this traversal");
-      const type = workTypes?.find(({ definition }) => definition.typeId === work.item?.workType);
+      const { entry: type } = await read.itemWorkType(itemId, work.item?.workType, workTypes);
       const change =
         stageId === "implement" && acceptedRevisionRef === undefined
           ? await stageChange(read, itemId, traversalId, work.runs, type)
           : undefined;
-      return { work, change };
+      const candidates = change ? [change.run] : [...new Map(work.runs.map((run) => [run.assignmentId, run])).values()];
+      const red =
+        acceptedRevisionRef === undefined && writes(work.item?.workType, stageId, type)
+          ? await assessChangeCheck(read, itemId, requestId, candidates)
+          : undefined;
+      return { work, change, red, type };
     });
     const evidence = {
       projectId,
@@ -323,8 +330,6 @@ export function pipelineActivities({
       };
     }
     if (work.item?.workType === "research") {
-      // The completed investigation already committed the report. An unanswered review still delivers it.
-      if (stageId === "plan_review" && acceptedRevisionRef === undefined) return { variant: "passed", evidence };
       const first = stageId === "brief";
       const { stored, direction, chosen } = await readTogether(context, async (read) => ({
         stored: await read.researchBrief(itemId),
@@ -346,7 +351,16 @@ export function pipelineActivities({
         );
       };
       const outputId = first ? "brief" : "report";
-      if (acceptedRevisionRef || (!first && stageId !== "investigate") || stored?.traversalId !== traversalId)
+      const producer =
+        stageId === "review" && work.item.route.at(-2)?.stageId === "investigate"
+          ? work.item.route.at(-2)?.traversalId
+          : traversalId;
+      if (
+        acceptedRevisionRef ||
+        (!first && stageId !== "investigate" && stageId !== "review") ||
+        !stored ||
+        stored.traversalId !== producer
+      )
         return reject(first ? "invalid_brief" : "invalid_report");
       if (first && direction) {
         if (direction.traversalId !== traversalId) return reject("invalid_brief");
@@ -371,10 +385,11 @@ export function pipelineActivities({
       return (await isAccepted?.({ ...request, acceptedRevisionRef }))
         ? { variant: "passed", evidence: { ...evidence, acceptedRevisionRef } }
         : { variant: "escalated", findingId: requestId };
+    if (red) return red;
     if (change) return { variant: "passed", evidence };
     // Only the run that began last counts: what an earlier one stored is not the result the workflow accepted.
     const last = [...new Map(work.runs.map((run) => [run.assignmentId, run])).values()];
-    const changes = writes(work.item?.workType, stageId);
+    const changes = writes(work.item?.workType, stageId, type);
     return last.length > 0 && last.every((run) => run.phase === "completed" && (!changes || run.headRevision !== null))
       ? { variant: "passed", evidence }
       : { variant: "finding", findingId: requestId, kind: "local_fix", reasonRef: NO_CHANGE_SUMMARY };

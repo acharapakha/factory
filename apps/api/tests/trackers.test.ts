@@ -6,7 +6,14 @@ import { validateProjectId } from "@acharapakha/factory-contracts";
 import * as database from "@acharapakha/factory-platform-db";
 import { projectSource } from "../src/bindings/project-source.ts";
 import { projectCommand, setupMessage } from "../src/bindings/projects.ts";
-import { checkTrackers, type TrackerEntry, trackerNamed, trackers } from "../src/bindings/trackers.ts";
+import {
+  checkTrackers,
+  loadTrackers,
+  noTracker,
+  type TrackerEntry,
+  trackerNamed,
+  trackers,
+} from "../src/bindings/trackers.ts";
 
 const projectId = (id: string) => {
   if (!validateProjectId(id)) throw new Error("Invalid project ID");
@@ -60,6 +67,33 @@ function trackerList() {
 }
 
 describe("trackers", () => {
+  // Why: A qualified search needs one owner for a case-insensitive title, including across reloads.
+  it("leaves out invalid or taken tracker titles", async () => {
+    const env = { FACTORY_OWN_ROOT: tmpdir() };
+    const load = (titles: Record<string, string>, previous?: readonly TrackerEntry[]) =>
+      loadTrackers(env, previous, async (_root, _kind, _builtIn, parse) => ({
+        entries: Object.entries(titles).flatMap(([id, title]) => parse({ id, title, open() {} }) ?? []),
+        problems: new Map(),
+      }));
+    const initial = await load({
+      "connector-clash": "lInEaR",
+      "connector-own": "My tracker",
+      "connector-later": "MY TRACKER",
+      "connector-invalid": "My: tracker",
+    });
+    expect(initial.map(({ title }) => title)).toEqual(["Linear", "The folder of tickets", "My tracker"]);
+    for (const id of ["connector-clash", "connector-later"])
+      expect(noTracker(id, initial)).toBe(`Own connector ${id} uses a tracker title that is already taken.`);
+    expect(noTracker("connector-invalid", initial)).toBe(
+      "Own connector connector-invalid has an invalid tracker title.",
+    );
+    const reloaded = await load({ "connector-reloaded": "my tracker" }, initial);
+    expect([...reloaded]).toEqual([...initial]);
+    expect(noTracker("connector-reloaded", reloaded)).toBe(
+      "Own connector connector-reloaded uses a tracker title that is already taken.",
+    );
+  });
+
   describe("with home", () => {
     const makeFixture = () => mkdtempSync(join(tmpdir(), "tracker-settings-"));
     let home: Awaited<ReturnType<typeof makeFixture>>;
@@ -112,6 +146,71 @@ describe("trackers", () => {
       tickets: ["Linear 1 linear:agent:org:address team", "Second 1 linear:agent:org:address team", null],
       opened: ["Linear", "Second"],
     });
+  });
+
+  // Why: Acceptance after API startup must serve tickets, with one load shared by concurrent reads.
+  it("opens a newly accepted tracker without restarting", async () => {
+    const { list } = trackerList();
+    const context = { projectId: projectId("one") };
+    connector = "connector-own";
+    const title = "A ticket from the accepted tracker";
+    const own: TrackerEntry = {
+      id: connector,
+      title: "Own tracker",
+      connect: () => () => ({
+        async getIssue() {
+          return {
+            ok: true,
+            value: {
+              id: "issue",
+              identifier: "T-1",
+              teamId: "team",
+              title,
+              description: "",
+              state: { id: "todo", teamId: "team", name: "To do", category: "unstarted" },
+              labelIds: [],
+              archived: false,
+              priority: 0,
+              createdAtMs: 1,
+              updatedAtMs: 1,
+              sourceRevision: "one",
+              authorship: {
+                verdict: "unattributed",
+                connectorInstanceId: "linear:agent:org:address",
+                sourceObjectId: "issue",
+                objectKind: "issue",
+                sourceRevision: "one",
+              },
+              comments: [],
+              relations: [],
+            },
+          };
+        },
+        health: async () => ({ status: "ok", workspaceId: "test", actorId: "test", actorKind: "service" }),
+        listQueue: async () => ({
+          ok: true,
+          value: { tickets: [], complete: true, backlog: { count: 0, complete: true } },
+        }),
+      }),
+    };
+    let accepted = false;
+    const reload = mock(async (_env, previous: readonly TrackerEntry[] = []) =>
+      accepted ? [...previous, own] : previous,
+    );
+    const source = await projectSource(
+      list,
+      { resolveScope: async () => ({ ok: true, value: context }) },
+      { FACTORY_INSTANCE_ID: "local", FACTORY_OWN_ROOT: "stand-in" },
+      reload,
+    );
+    const ticket = async () => (await source(context))?.reader.getIssue({ kind: "identifier", identifier: "T-1" });
+    expect(await ticket()).toBeUndefined();
+    expect(reload).toHaveBeenCalledTimes(1);
+    accepted = true;
+    for (const result of [...(await Promise.all([ticket(), ticket()])), await ticket()]) {
+      expect(result?.ok && result.value.title).toBe(title);
+    }
+    expect(reload).toHaveBeenCalledTimes(2);
   });
 
   // Why: the API waits for its database. A check at the start must not end it before that.

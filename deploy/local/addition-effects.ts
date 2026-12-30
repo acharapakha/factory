@@ -296,7 +296,11 @@ export function additionEffects({
       if ((await step(projectId, job, "edit-")) === "stopped") return "stopped";
       const edited = JSON.parse(readFileSync(found, "utf8"));
       if (edited.ok !== true) {
-        const problem = { step: "checking", code: edited.code, ...(edited.matches && { matches: edited.matches }) };
+        const problem = {
+          step: edited.step ?? "checking",
+          code: edited.code,
+          ...(edited.matches && { matches: edited.matches }),
+        };
         return isProjectRequestProblem(problem) ? problem : checking("setup_failed");
       }
       const [digest, earlierDigest] = [draftDigest(draft), draftDigest(earlier)];

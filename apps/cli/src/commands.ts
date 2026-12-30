@@ -531,8 +531,11 @@ export function createCommands(
             project,
             message: `The factory has the request. ${now} ${NO_HOSTS_YET}`,
           };
-        const data = { project, settled: true, note: NO_HOSTS_YET };
-        return { status: "ok", data, text: `${project.name}: ${now}\n${NO_HOSTS_YET}` };
+        const { found } = project;
+        const team = found && "team" in found ? found.team : undefined;
+        const summary = team ? `${now} Its tickets come from ${team.name}.` : now;
+        const data = { project: { ...project, now: summary }, settled: true, note: NO_HOSTS_YET };
+        return { status: "ok", data, text: `${project.name}: ${summary}\n${NO_HOSTS_YET}` };
       } catch (error) {
         // The client checks the form of a request before it sends it.
         if (checked && !sent && error instanceof TypeError)
@@ -639,6 +642,11 @@ export function createCommands(
             ? receiptOutcome(receipt, intent)
             : await resolveReceipt(client, receipt, intent, wait);
         } catch (error) {
+          if (operation === "SubmitIntake" && error instanceof ApiError && error.problem.code === "invalid_request") {
+            const { title } = error.problem;
+            if (title.startsWith('Own work type "'))
+              return { status: "refused", code: error.problem.code, commandId, sentence: title };
+          }
           const failure = knownFailure(error, commandId);
           if (failure) return failure;
           if (recorded) return unknownOutcome(intent);

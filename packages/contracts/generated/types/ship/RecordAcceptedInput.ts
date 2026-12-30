@@ -8,5 +8,9 @@ export interface RecordAcceptedInput {
   scope: Scope;
   operationKey: Id;
   approvalId: Id;
+  /**
+   * When set by gate.outsideReview.v1 after observing a conflict, close the pending merge approval.
+   */
+  closePending?: true;
   mergeStepId: Id;
 }

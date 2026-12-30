@@ -8,7 +8,7 @@ definition:
   stages:
     - stageId: brief
     - stageId: investigate
-    - stageId: plan_review
+    - stageId: review
   edges:
     - edgeId: chosen
       from: brief
@@ -17,17 +17,13 @@ definition:
     - edgeId: reported
       from: investigate
       onOutcome: passed
-      to: { variant: stage, stageId: plan_review }
+      to: { variant: stage, stageId: review }
     - edgeId: reviewed
-      from: plan_review
+      from: review
       onOutcome: passed
       to: { variant: terminate, outcomeId: delivered }
-    - edgeId: review_unfinished
-      from: plan_review
-      onOutcome: local_fix
-      to: { variant: terminate, outcomeId: delivered }
-    - edgeId: review_failed
-      from: plan_review
+    - edgeId: review_unavailable
+      from: review
       onOutcome: escalated
       to: { variant: terminate, outcomeId: delivered }
   requiredOutputs:
@@ -73,7 +69,7 @@ stageBindings:
     skills: []
     tools: []
     permittedEffectClasses: []
-  - stageId: plan_review
+  - stageId: review
     primaryRole: validator
     allowedDetourRoles: []
     parallelism: single

@@ -110,7 +110,9 @@ describe("host workspace", () => {
       /every 3 minutes.*another part.*Progress: writing tests \| 60% \| 15 min.*up or down/,
     );
     expect(f.specs[0]?.prompt ?? "").toMatch(/Commit your work/);
-    expect(f.specs[0]?.prompt ?? "").toMatch(/subject.*two to six short sentences.*whole change/);
+    expect(f.specs[0]?.prompt ?? "").toMatch(
+      /subject.*two to six short sentences.*own instructions.*## .*whole change/,
+    );
     expect(f.specs[0]?.prompt ?? "").toMatch(/ticket's code, a link to it or any of its text/);
     if (!f.state.head) expect.unreachable();
     expect(result.wipCommit).toBe(f.state.head);
@@ -265,7 +267,17 @@ describe("host workspace", () => {
       const url = new URL(env.HTTPS_PROXY);
       if (url.host !== "172.19.0.2:8080") expect.unreachable();
       expect(env.HTTP_PROXY).toBe(url.href.slice(0, -1));
-      if (env.NO_PROXY !== "") expect.unreachable();
+      for (const bypass of [env.NO_PROXY, env.no_proxy]) {
+        expect(bypass?.split(",")).toEqual(["localhost", "127.0.0.1", "::1", "[::1]"]);
+        const destination = (request: string) => {
+          const target = new URL(request);
+          return bypass?.split(",").includes(target.hostname) ? target.host : new URL(env.HTTP_PROXY ?? "").host;
+        };
+        expect(destination("http://localhost:3000")).toBe("localhost:3000");
+        expect(destination("http://127.0.0.1:3000")).toBe("127.0.0.1:3000");
+        expect(destination("http://[::1]:3000")).toBe("[::1]:3000");
+        expect(destination("http://localhost.example:3000")).toBe(url.host);
+      }
       if (!fails) {
         if (result.variant !== "ready") expect.unreachable();
         if (!(hash(url.username) !== result.tokenHash)) expect.unreachable();

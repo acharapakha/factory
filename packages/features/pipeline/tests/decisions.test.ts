@@ -20,6 +20,7 @@ import {
 import { type Approval, decisions, type ShipPhase, type StagePlan } from "../src/workflows/index.ts";
 import {
   approvalScope,
+  cappedTicket,
   DIGEST,
   OTHER_DIGEST,
   PROJECT,
@@ -422,7 +423,7 @@ describe("decisions", () => {
       findings,
     });
     const to = (findings: string[], exit: Parameters<typeof decisions.nextStage>[2]) =>
-      decisions.nextStage(definition, exited(findings), exit, {}).to;
+      decisions.nextStage(definition, exited(findings), exit, {}, {}).to;
     const evidence: StageEvidence = {
       projectId: "proj-1" as ProjectId,
       itemId: "item-1" as ItemId,
@@ -438,7 +439,7 @@ describe("decisions", () => {
     expect(to(["f-1"], { result: "finding", findingId: "f-1", kind: "ship_condition_unmet" })).toBe("stage");
     for (const reason of ["main_red:unit", "main_red_before:unit", "main_red_once:unit", "main_unverified"] as const) {
       const failure = { result: "escalated", findingId: "rev-1", reason, afterMerge: true } as const;
-      expect(decisions.nextStage(definition, exited(["rev-1"]), failure, {})).toStrictEqual({
+      expect(decisions.nextStage(definition, exited(["rev-1"]), failure, {}, {})).toStrictEqual({
         to: "stopped",
         reason,
         counters: {},
@@ -463,7 +464,7 @@ describe("decisions", () => {
     });
 
     it("neither a spent edge nor a missing route allows the call", () => {
-      expect(decisions.reviewReturn(def, "ship", { ship_sent_back: 2 })).toBe(null);
+      expect(decisions.reviewReturn(valid(cappedTicket(definition)), "ship", { ship_sent_back: 2 })).toBe(null);
       expect(decisions.reviewReturn(def, "review", {})).toBe(null);
       const terminal = valid({
         ...definition,

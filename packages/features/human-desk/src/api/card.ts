@@ -3,7 +3,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { type ChangeSummary, type StepScopeFacts, validateDigest } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { MAX_RETURNS, ruleOf } from "@acharapakha/factory-domain/policy";
+import { ruleOf } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import { type Joined, joinedOf, joinLines } from "./joined.ts";
 import { agentReview, hitLines, type Mark, markOf, ownerLine, shownMark, storedMark } from "./mark.ts";
@@ -485,10 +485,7 @@ export async function card(
           published: operation.kind === "merge",
         })
       : null;
-  const reviewText =
-    review === "ask_owner" && returns.length >= MAX_RETURNS
-      ? `The reviewer still objects. The change can't go back again: all ${returns.length} returns are used. Read the objection in the item's status before approving.`
-      : REVIEW[review];
+  const reviewText = REVIEW[review];
   const checks = effect.steps.find((step) => step.action === "merge")?.checks;
   const subject = operation.kind === "merge" ? `Merge pull request #${operation.openPr}` : operation.text?.title;
   if (!subject) return unshown("the pull request title cannot be read.");

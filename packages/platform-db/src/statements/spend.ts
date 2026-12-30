@@ -4,6 +4,7 @@ import {
   validateId,
   validateItemId,
   validateSettingsPatchForProject,
+  validateWorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import { declare } from "./declare.ts";
 import { type AttemptUsage, attemptRows, decodeAttempt, itemAttempts, itemAttemptUsage } from "./runs.ts";
@@ -12,7 +13,7 @@ interface SpendStart {
   itemId: ItemId;
   workType: string | null;
   ticket: { connectorId: string; sourceObjectId: string; ticketIdentifier: string; tryNumber: number } | null;
-  settings: { cap: SettingsValues["spend.hard_cap"]; warnThresholds: number[] } | null;
+  settings: { cap: SettingsValues["spend.hard_cap"]; warnThresholds: number[]; softTokenBudget?: number } | null;
 }
 
 // A start can precede its item projection. An item without a ticket still belongs to the project.
@@ -21,7 +22,7 @@ interface SpendStart {
 export const spendStarts = declare<[], SpendStart>(
   "callback",
   `with starts as (
-   select project_id,item_id,connector_id,source_object_id,try_number,ticket->>'identifier' as identifier,work_type,
+   select project_id,item_id,intake_id,connector_id,source_object_id,try_number,ticket->>'identifier' as identifier,work_type,
      max(received_at) over (partition by connector_id,source_object_id) as latest_start
    from public.intakes where try_number is not null
  ), last_decision as (
@@ -30,9 +31,12 @@ export const spendStarts = declare<[], SpendStart>(
    order by r.project_id,r.item_id,m.decided_at desc,m.run_id,m.logical_turn_seq desc,m.generation desc
  )
  select item_id,coalesce(i.work_type,s.work_type) as work_type,connector_id,source_object_id,try_number,identifier,
-   v.snapshot#>'{values,spend.hard_cap}' as cap,v.snapshot#>'{values,spend.warn_thresholds}' as thresholds
+   v.snapshot#>'{values,spend.hard_cap}' as cap,v.snapshot#>'{values,spend.warn_thresholds}' as thresholds,
+   o.preconditions#>'{start,workTypeEntry}' as entry
  from starts s full join public.items_projection i using(project_id,item_id)
  left join last_decision d using(project_id,item_id)
+ left join public.outbox o on o.project_id=s.project_id and o.target_ref=s.item_id and o.dedupe_key=s.intake_id
+   and o.kind=1 and o.contract='urn:factory:pipeline:BoundIntakeSignal:1'
  left join public.activity_results a on s.item_id is null and a.operation='pipeline.recordTransition.v1'
    and a.result->>'itemId'=i.item_id and a.result->>'revision'='1'
  left join public.settings_snapshots v on v.snapshot_id=coalesce(d.snapshot_id,(
@@ -68,6 +72,24 @@ export const spendStarts = declare<[], SpendStart>(
       throw new Error("Invalid spend settings");
     const cap = patch["spend.hard_cap"];
     const warnThresholds = patch["spend.warn_thresholds"];
+    const entry = row.entry;
+    if (entry != null) {
+      if (!validateWorkTypePackEntry(entry) || entry.definition.typeId !== workType)
+        throw new Error("The item's stored work type is invalid.");
+      if (!cap || cap.variant === "off") {
+        const { softTokenBudget, warnPercent } = entry.defaultBudget;
+        return {
+          itemId,
+          workType,
+          ticket,
+          settings: {
+            cap: { variant: "off" },
+            softTokenBudget,
+            warnThresholds: warnPercent.map((percent) => percent / 100),
+          },
+        };
+      }
+    }
     return { itemId, workType, ticket, settings: cap && warnThresholds ? { cap, warnThresholds } : null };
   },
 );

@@ -163,6 +163,7 @@ function scenario() {
   const publications: { body: object; openedAt: number }[] = [];
   let clock = 0;
   const read: FixtureReads = {
+    itemWorkType: async () => ({ entry: type, own: false }),
     publications: async () => publications,
     approval: async (id) => history.find(({ approvalId }) => approvalId === id),
     item: async () => ({
@@ -651,11 +652,8 @@ describe("corrected change programs", () => {
       facts.critical?.files.map(({ path }) => path),
       ["ours"],
     );
-    // The join ran no command, so the results of the agent's own commit count, and so does a missing one.
-    assert.deepEqual(facts.critical?.commands, [
-      { command: "pnpm one", end: { variant: "exited", exitCode: 1 } },
-      { command: "pnpm two" },
-    ]);
+    // The join keeps the sandbox results of the agent's own commit.
+    assert.deepEqual(facts.critical?.commands, [{ command: "pnpm one", end: { variant: "exited", exitCode: 1 } }]);
     // Main moves once more after the new push.
     state.main = mains[2];
     const third = await joined({ ...state.proofOf(second), baseSha: second.baseRevision });

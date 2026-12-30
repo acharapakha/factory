@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { ItemState } from "@acharapakha/factory-contracts";
-import { desired } from "../src/api/index.ts";
+import type { WorkflowStateInfo } from "@acharapakha/factory-ports/work-source";
+import { desired, trackerTarget } from "../src/api/index.ts";
 
 const states = {
   received: ["started", "started"],
@@ -30,4 +31,50 @@ describe("status", () => {
       }
     });
   }
+});
+
+describe("tracker status targets", () => {
+  const state = (id: string, name: string, category: WorkflowStateInfo["category"]): WorkflowStateInfo => ({
+    id,
+    name,
+    category,
+    teamId: "team",
+  });
+  const active = state("working", "Doing", "started");
+  const open = state("open", "To Do", "unstarted");
+  const done = state("done", "Done", "completed");
+
+  // Why: each write chooses only among valid states of the wanted kind in the ticket's team.
+  it.each([
+    [
+      "known name among alternatives",
+      "started",
+      [open, active, state("progress", "In  Progress", "started"), done],
+      "progress",
+    ],
+    ["renamed single state", "started", [open, active, done], "working"],
+    ["several renamed states", "started", [active, state("building", "Building", "started")], null],
+    [
+      "no valid state",
+      "started",
+      [
+        open,
+        done,
+        state("wrong-kind", "In Progress", "unstarted"),
+        state("", "Invalid", "started"),
+        { ...active, teamId: "elsewhere" },
+      ],
+      undefined,
+    ],
+    ["another step's name is missing", "completed", [open, done], "done"],
+    ["known name has the wrong kind", "started", [active, state("wrong-kind", "In Progress", "unstarted")], "working"],
+    [
+      "known name occurs twice",
+      "started",
+      [state("first", "In Progress", "started"), state("second", "In Progress", "started")],
+      null,
+    ],
+  ] as const)("%s", (_label, desired, states, target) => {
+    expect(trackerTarget("team", states, desired)).toBe(target);
+  });
 });

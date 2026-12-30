@@ -39,10 +39,17 @@ identifiers. It cannot supply a path, choose a login or assert a successful obse
 
 `./activities` exports `brokerActivities({ store, host, clock, repositories, ... })`.
 It returns the four validated activity handlers.
-`brokerStore(context, { resolve, access })` is the store on the project's database. Both functions read
-storage only through the `read` they receive. `publishedChange(texts, ticket, { title, body, branch }, home)` lists where a change names its ticket or a private path, for the resolver's `published`, which the approval covers.
-A private path is the home folder of whoever runs the worker, as that exact text. Other spellings and other people's folders aren't searched for.
-`publicationFindings(source)` gives the gate both searches. A missing path search stays unknown. `pullRequestText(commits, facts)` makes the title and summary from the commits and reports changed files, sandbox evidence, review and known file risks. A dispatch gives `resolve` the text its operation was approved with, to keep it. `readShipment(body)` gives the ship gate the merge proof, the verified pull request and whether the factory ever began to send a merge of its own.
+`brokerStore(context, { resolve, access })` is the store on the project's database.
+Both functions read storage only through the `read` they receive.
+`publishedChange(texts, ticket, { title, body, branch }, home)` lists where a change names its ticket or a private path, for the resolver's `published`, which the approval covers.
+A private path is the home folder of whoever runs the worker, as that exact text.
+Other spellings and other people's folders aren't searched for.
+`publicationFindings(source)` gives the gate both searches.
+A missing path search stays unknown.
+`pullRequestText(commits, facts)` makes the title and summary from the commits and reports changed files, sandbox evidence, review and known file risks.
+When the last commit body has `## ` headings, those bounded sections lead the pull request with sanitized prose, one-level nested lists and safe `mermaid` blocks (unsafe ones become plain code blocks), and `Summary` lists only the changed files.
+A dispatch gives `resolve` the text its operation was approved with, to keep it.
+`readShipment(body)` gives the ship gate the merge proof, the verified pull request and whether the factory ever began to send a merge of its own.
 
 `readFailedMerge(body, request)` gives the checks and verified pull request of the exact attempt that ended the operation for a failed check.
 A failed queue group keeps its own tested commit and checks beside the approved head.
@@ -68,6 +75,8 @@ It reads the broker's own calls and probes, never the title or text of the chang
   When settlement closes an incomplete shipment, the operation closes and its approval is voided in the same transaction.
 - `effect.reconcile.v1` verifies an uncertain call using the broker's own matching probe evidence.
   The workflow cannot make an owner decision.
+- `closeConflictedMerge` locks the approval for a planned merge on a published change.
+  It records `target_changed` if the approval is still pending and recognizes the same outcome on retry.
 - `closeForJoin` closes a delivery whose merge was denied because the target moved, after checking the verified push and matching open, unmerged pull request. A retry reads the stored evidence. After the new push, a pull request still showing the previous base waits for the host to catch up.
 - For an ended item, `recoverShipment` checks the stored target without sending another write. It returns `pending`, `needs_owner` or `settled`. After a verified push and pull request the worker can abandon the operation if the merge was never claimed, or if every attempt was rejected or released before it was sent. The same holds after a verified push whose update of the pull request was never sent. A push found after a proved absence still needs the owner. The worker reads the branch and pull request again and records the factory's decision with the matching commit and unmerged pull request evidence. A host that can't be read for the moment waits for another sweep. A conflict needs the owner, and so does a lasting refusal, such as a rejected login or a missing permission.
 

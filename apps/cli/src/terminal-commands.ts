@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { ApiError, type StepUpOptions } from "@acharapakha/factory-contracts/sdk";
-import { commandLine, deliveryLine, missingWorkflowCommand, PROGRAM } from "@acharapakha/factory-contracts/words";
+import {
+  commandLine,
+  deliveryLine,
+  missingWorkflowCommand,
+  notMoving,
+  PROGRAM,
+  readRoundRetry,
+} from "@acharapakha/factory-contracts/words";
 import { type Approval, approvalCard, mergeOnly } from "./approval-card.ts";
 import type { Client, createCommands } from "./commands.ts";
 import { checkedRefusal, criticalOf, criticalRefusal } from "./critical.ts";
@@ -303,7 +310,7 @@ function resumeVerb(commands: Commands): Verb {
   return {
     name: "resume",
     summary:
-      "Use resume <item> to let a paused item or its stopped run go on. Use resume <item> <run> for a particular run.",
+      "Use resume <item> to start a scheduled retry or let a paused item or its stopped run go on. Use resume <item> <run> for a particular run.",
     options: commandOption,
     async run({ args, options, project }) {
       const [id, named] = args;
@@ -312,7 +319,12 @@ function resumeVerb(commands: Commands): Verb {
         return { status: "usage", message: `use ${PROGRAM} resume <item> [<run>] [--command-id <id>]` };
       return commands.read(project, ["GetWorkStatus", "ResumeWork", "GetCommand"], async (scope, request) => {
         const { status, tasks, revision } = await scope.client.getWorkStatus(id, request);
-        const item = status === "paused" && named === undefined;
+        const retry =
+          named === undefined &&
+          status === "running" &&
+          scope.operations.includes("GetWorkReason") &&
+          readRoundRetry(await scope.client.getWorkReason(id, request));
+        const item = named === undefined && (status === "paused" || retry);
         const runs = !item && tasks.variant === "known" ? tasks.items.flatMap(({ run }) => run ?? []) : [];
         // A stop can hold up the replacement of a superseded run. Its ID still names that wait.
         const [run, ...others] = runs.filter(
@@ -344,7 +356,9 @@ function resumeVerb(commands: Commands): Verb {
         if (outcome.status !== "applied") return outcome;
         return {
           ...outcome,
-          note: `The run goes on as soon as a run slot is free. If the agent had finished this step, its result counts. If not, a new session starts the step from its beginning: the files and commits from before the stop are lost. See how far it is with: ${commandLine(project, "status", id)}`,
+          note: retry
+            ? "The factory starts the next try now."
+            : `The run goes on as soon as a run slot is free. If the agent had finished this step, its result counts. If not, a new session starts the step from its beginning: the files and commits from before the stop are lost. See how far it is with: ${commandLine(project, "status", id)}`,
         };
       });
     },
@@ -407,7 +421,7 @@ function readStatus(
     // Null when the conversation could not be read, and undefined when the item can have no question.
     const openQuestion = talk ? question !== undefined : talk;
     let step: string | undefined;
-    // A wait has to know of a step even when the answer doesn't show it.
+    // An explicit wait also checks steps because an open step ends the wait.
     if (
       (!json || seen) &&
       work.status === "received" &&
@@ -468,8 +482,18 @@ function readStatus(
       ({ approvalId, title, canTakeBack }) =>
         `Approved: ${approvalId} ${JSON.stringify(title)}${canTakeBack ? `. Take it back with: ${commandLine(project, "withdraw", approvalId)}` : ""}`,
     );
+    const stalled = notMoving(
+      { work, reason, progress, openApprovals: approvals?.length ?? null, openQuestion, step },
+      Date.now(),
+    );
     const data = {
       ...work,
+      ...(stalled && {
+        notMoving:
+          json && work.status === "received" && progress.waitsFor?.kind !== "workflow_missing" && !approvals?.length
+            ? { since: stalled.since }
+            : stalled,
+      }),
       ...reason,
       ...progress,
       ...review,
@@ -514,6 +538,7 @@ function readStatus(
       // Null means that it can't be read, which must never look like "nothing waits".
       goesOn:
         ["received", "running", "stopping"].includes(work.status) &&
+        !readRoundRetry(reason) &&
         approvals?.length === 0 &&
         openQuestion !== true &&
         openQuestion !== null &&
@@ -606,7 +631,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     {
       name: "status",
       summary:
-        "Show progress on <item>, or on the newest item of a ticket's key. With --wait <seconds> it looks until the item needs somebody, has ended or the time is over.",
+        "Show progress on <item>, or on the newest item of a ticket's key. With --wait <seconds> it looks until a retry is scheduled, the item needs somebody, it ends or the time is over.",
       usage: "<item|ticket> [--wait <seconds>] [--json]",
       options: { wait: { type: "string" } },
       run: async ({ args, project, options }) => {

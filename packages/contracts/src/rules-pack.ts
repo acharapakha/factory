@@ -13,6 +13,7 @@ import {
   validateRoleDefinition,
   validateWorkTypePackEntry,
 } from "../generated/validators/packs.js";
+import { validateSettingsPatchForWorkType } from "../generated/validators/settings-patch.js";
 
 export type PackValue = CommonPackDefaults | RoleDefinition | PolicyPreset | WorkTypePackEntry;
 export interface PackFile {
@@ -202,51 +203,16 @@ export function checkPackRules(
     if ("commonTools" in value) defaults = value;
   }
   const supervised = presets.find((p) => p.presetId === "supervised");
-  const floor = new Set(defaults?.hardDenyFloor);
-  const checkEffects = (effects: readonly string[], path: string, report: Report, readOnly = false) => {
-    if (effects.some((effect) => readOnly || floor.has(`effect:${effect}`)))
-      report(
-        "pack-tool-permissions",
-        `${path}/permittedEffectClasses`,
-        readOnly ? "read-only roles cannot permit effects" : "effect denied by the hard-deny floor",
-        "Remove the disallowed effects",
-      );
-  };
-  const common = defaults?.commonTools ?? [];
-  const pending = new Set<string>();
   const types = new Set(
     packs.flatMap((p) => p.files.flatMap(({ value }) => ("definition" in value ? [value.definition.typeId] : []))),
   );
-  const checkTools = (names: readonly string[], path: string, report: Report) => {
-    for (const [i, name] of names.entries()) {
-      const tool = catalogue.tools.get(name);
-      if (tool?.entry.audience !== "run" || floor.has(`tool:${name}`)) {
-        report(
-          "pack-tools-exist",
-          `${path}/${i}`,
-          `${name} is unknown, denied or unavailable to runs`,
-          "Choose an allowed run tool",
-        );
-      } else if (tool.pending) {
-        pending.add(name);
-        if (mode === "activate")
-          report("pack-tool-pending", `${path}/${i}`, `${name} is unavailable`, "Publish the tool before activation");
-      }
-    }
-  };
-  const exceeds = (names: readonly string[], role: RoleDefinition, effects: readonly string[]) =>
-    names.find(
-      (name) =>
-        (role.writeAccess === "none" && name.startsWith("propose_")) ||
-        catalogue.tools
-          .get(name)
-          ?.entry.effects.some(
-            (effect) =>
-              floor.has(`effect:${effect}`) ||
-              !effects.includes(effect) ||
-              !role.permittedEffectClasses.includes(effect),
-          ),
-    );
+  const { floor, common, pending, checkEffects, checkTools, exceeds, checkEntry } = workTypeChecks(
+    defaults,
+    roles,
+    catalogue,
+    mode,
+    types,
+  );
   for (const { folder, manifest, files } of packs) {
     const header = at(folder, "pack.yaml");
     if (folder !== `pack-${manifest.packId}`)
@@ -306,6 +272,79 @@ export function checkPackRules(
     }
   }
   return [...pending].sort();
+}
+
+/** Check permissions and references after the entry passed its schema and graph checks. */
+export function checkWorkTypePackRules(
+  entry: WorkTypePackEntry,
+  common: CommonPackDefaults,
+  roles: readonly RoleDefinition[],
+  tools: readonly ToolCatalogueEntry[],
+  types: ReadonlySet<string>,
+  report: Report,
+) {
+  workTypeChecks(
+    common,
+    new Map(roles.map((role) => [role.roleId, role])),
+    {
+      tools: new Map(tools.map((entry) => [entry.name, { entry, pending: false }])),
+      setting: (name, value) => validateSettingsPatchForWorkType({ [name]: value }),
+    },
+    "activate",
+    types,
+  ).checkEntry(entry, report);
+}
+
+function workTypeChecks(
+  defaults: CommonPackDefaults | undefined,
+  roles: ReadonlyMap<string, RoleDefinition>,
+  catalogue: Pick<Catalogue, "tools" | "setting">,
+  mode: PackCheckMode,
+  types: ReadonlySet<string>,
+) {
+  const floor = new Set(defaults?.hardDenyFloor);
+  const checkEffects = (effects: readonly string[], path: string, report: Report, readOnly = false) => {
+    if (effects.some((effect) => readOnly || floor.has(`effect:${effect}`)))
+      report(
+        "pack-tool-permissions",
+        `${path}/permittedEffectClasses`,
+        readOnly ? "read-only roles cannot permit effects" : "effect denied by the hard-deny floor",
+        "Remove the disallowed effects",
+      );
+  };
+  const common = defaults?.commonTools ?? [];
+  const pending = new Set<string>();
+  const checkTools = (names: readonly string[], path: string, report: Report) => {
+    for (const [i, name] of names.entries()) {
+      const tool = catalogue.tools.get(name);
+      if (tool?.entry.audience !== "run" || floor.has(`tool:${name}`)) {
+        report(
+          "pack-tools-exist",
+          `${path}/${i}`,
+          `${name} is unknown, denied or unavailable to runs`,
+          "Choose an allowed run tool",
+        );
+      } else if (tool.pending) {
+        pending.add(name);
+        if (mode === "activate")
+          report("pack-tool-pending", `${path}/${i}`, `${name} is unavailable`, "Publish the tool before activation");
+      }
+    }
+  };
+  const exceeds = (names: readonly string[], role: RoleDefinition, effects: readonly string[]) =>
+    names.find(
+      (name) =>
+        (role.writeAccess === "none" && name.startsWith("propose_")) ||
+        catalogue.tools
+          .get(name)
+          ?.entry.effects.some(
+            (effect) =>
+              floor.has(`effect:${effect}`) ||
+              !effects.includes(effect) ||
+              !role.permittedEffectClasses.includes(effect),
+          ),
+    );
+  return { floor, common, pending, checkEffects, checkTools, exceeds, checkEntry };
 
   function checkEntry(entry: WorkTypePackEntry, report: Report) {
     const { definition, stageBindings, mergePolicy } = entry;

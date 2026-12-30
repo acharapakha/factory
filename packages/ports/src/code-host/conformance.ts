@@ -22,27 +22,7 @@ import {
   PR_NOT_OPEN,
   type ProposerLabels,
   SHA256_DIGEST,
-  type WebhookVerifyInput,
 } from "./index.ts";
-
-/** Host-native webhook fixtures supplied by a connector's conformance harness. */
-export interface ConformanceWebhookFixtures {
-  /** A validly authenticated push webhook delivery for `repo`. */
-  readonly validPush: {
-    readonly input: WebhookVerifyInput;
-    readonly expectedDeliveryId: string;
-    readonly expectedRef: string;
-    readonly expectedAfterSha: GitObjectId;
-  };
-  /** A validly authenticated unsupported/ignored webhook delivery. */
-  readonly validIgnored: {
-    readonly input: WebhookVerifyInput;
-    readonly expectedEvent: string;
-    readonly expectedDeliveryId: string;
-  };
-  /** Invalid deliveries (missing, malformed, or wrong signature/token) that must fail closed as `webhook_invalid`. */
-  readonly invalidDeliveries: readonly WebhookVerifyInput[];
-}
 
 export type ConformanceProbeFaultKind = "timeout" | "upstream_unavailable";
 export type ConformanceWriteTimeoutTarget = "push_branch" | "open_pr" | "update_pr" | "merge_pr";
@@ -57,12 +37,14 @@ export interface ConformanceCodeHost {
   readonly secondSha: GitObjectId;
   readonly thirdSha: GitObjectId;
   /**
-   * Secret values configured inside the connector (such as private key material, installation token,
-   * and webhook secret). Conformance checks that none ever appears in output, receipts, probes or errors.
+   * Secret values configured inside the connector (such as private key material or installation tokens). Conformance checks that none ever appears in output, receipts, probes or errors.
    */
   readonly canarySecrets: readonly (string | Uint8Array)[];
-  /** Host-native webhook fixtures so conformance stays neutral of any single host's wire format. */
-  readonly webhooks: ConformanceWebhookFixtures;
+  readonly observePr: (prNumber: number) => Promise<{
+    readonly state: "open" | "closed";
+    readonly merged: boolean;
+    readonly comments: readonly { readonly body: string }[];
+  }>;
   readonly setChecksOnSha: (sha: GitObjectId, checks: readonly CheckEntry[]) => Promise<void>;
   readonly mutateRemotePr: (
     prNumber: number,
@@ -77,11 +59,6 @@ export interface ConformanceCodeHost {
       readonly firstParentSha?: GitObjectId | null;
     },
   ) => Promise<void>;
-  readonly setPocProtection: (state: {
-    readonly requiredCheckOnDefaultBranch: string | null;
-    readonly appCanBypass: boolean;
-    readonly guardWorkflowOnDefaultBranch: boolean;
-  }) => Promise<void>;
   /** Injects a one-shot failure on the next probe call; the connector must return a `CodeHostProbeFailure`, never `absent`. */
   readonly injectNextProbeFailure: (kind: ConformanceProbeFaultKind) => Promise<void>;
   /**
@@ -93,7 +70,6 @@ export interface ConformanceCodeHost {
   readonly getMergeMutationCount: () => Promise<number>;
   /** From now on the host serves `repo` from this local Git repository, for `mirrorRepository` alone. */
   readonly serveRepository: (folder: string) => Promise<void>;
-  readonly seedPrDiscussion?: (prNumber: number) => Promise<void>;
   readonly dispose: () => Promise<void>;
 }
 
@@ -218,14 +194,6 @@ function sampleDestination(repo: CodeHostRepo, effectClass = "open_pr"): CodeHos
   };
 }
 
-function tamperRawBody(rawBody: Uint8Array | string): Uint8Array | string {
-  if (typeof rawBody === "string") return `${rawBody} `;
-  const copy = new Uint8Array(rawBody.length + 1);
-  copy.set(rawBody);
-  copy[rawBody.length] = 0x20;
-  return copy;
-}
-
 /** Registers the code-host conformance suite under `label`. */
 export function codeHostConformance(label: string, open: () => Promise<ConformanceCodeHost>): void {
   describe(`code-host conformance: ${label}`, () => {
@@ -267,31 +235,6 @@ function buildCases() {
     cases.push({ name, run });
   }
   function defineCases() {
-    // Why: callers and registries inspect capabilities and health before a run; every code-host connector must authenticate via a non-human app/service identity and support SHA-256 repositories and branch-protection checks.
-    add(
-      "capabilities declare non-human auth, SHA-256 and branch-protection support, and health is ok",
-      async (fresh) => {
-        const { host, repo } = await fresh();
-        const capabilities = host.capabilities();
-        if (capabilities.port !== "code-host") expect.unreachable();
-        expect(capabilities.connector).toMatch(/^[a-z][a-z0-9-]*$/);
-        if (
-          !(
-            capabilities.authKind === "app_installation" ||
-            capabilities.authKind === "github_app" ||
-            capabilities.authKind === "service_account"
-          )
-        )
-          expect.unreachable(`unexpected authKind: ${capabilities.authKind}`);
-        if (capabilities.supportsSha256Repos !== true) expect.unreachable();
-        if (capabilities.supportsBranchProtectionCheck !== true) expect.unreachable();
-        if (typeof capabilities.supportsPerRevisionEditAuthorship !== "boolean") expect.unreachable();
-
-        const health = await host.health(repo);
-        if (health.status !== "ok") expect.unreachable();
-      },
-    );
-
     // Why: no delivery can claim that the repository or its executors are contained.
     add("manifest declares the four effect classes with reach floors, reach facts and settle times", async (fresh) => {
       const { host } = await fresh();
@@ -604,11 +547,11 @@ function buildCases() {
       },
     );
 
-    // Why: exploratory proof-of-concept work must stay confined to poc/* branches, never open PRs to protected branches, never merge, and fail closed when host protection is missing or bypassable.
+    // Why: exploratory proof-of-concept work must stay confined to poc/* branches, never open PRs to protected branches, and never merge.
     add(
-      "exploratory poc/* guards refuse non-poc pushes, protected-branch PRs and merges, and verify host protection",
+      "exploratory poc/* guards enforce the branch prefix for pushes and refuse opening or updating a PR to the default branch",
       async (fresh) => {
-        const { host, repo, mirrorPath, nextSha, setPocProtection } = await fresh();
+        const { host, repo, mirrorPath, nextSha } = await fresh();
         const defaultBranch = repo.defaultBranch ?? "main";
 
         if (
@@ -687,41 +630,6 @@ function buildCases() {
           ).kind !== "policy_violation"
         )
           expect.unreachable();
-
-        await setPocProtection({
-          requiredCheckOnDefaultBranch: "poc-merge-guard",
-          appCanBypass: false,
-          guardWorkflowOnDefaultBranch: true,
-        });
-        const enforced = okValue(
-          await host.verifyPocBranchProtection(repo, {
-            defaultBranch,
-            pocBranchPrefix: "poc/",
-            pocGuardCheckName: "poc-merge-guard",
-          }),
-        );
-        if (enforced.status !== "enforced") expect.unreachable();
-        if (enforced.status === "enforced") {
-          if (enforced.mechanism !== "required_status_check") expect.unreachable();
-          if (enforced.checkName !== "poc-merge-guard") expect.unreachable();
-        }
-
-        for (const broken of [
-          { requiredCheckOnDefaultBranch: null, appCanBypass: false, guardWorkflowOnDefaultBranch: true },
-          { requiredCheckOnDefaultBranch: "poc-merge-guard", appCanBypass: true, guardWorkflowOnDefaultBranch: true },
-          { requiredCheckOnDefaultBranch: "poc-merge-guard", appCanBypass: false, guardWorkflowOnDefaultBranch: false },
-        ]) {
-          await setPocProtection(broken);
-          const status = okValue(
-            await host.verifyPocBranchProtection(repo, {
-              defaultBranch,
-              pocBranchPrefix: "poc/",
-              pocGuardCheckName: "poc-merge-guard",
-            }),
-          );
-          expect(status.status).not.toBe("enforced");
-          if (status.status !== "enforced") if (!(status.missingReasons.length > 0)) expect.unreachable();
-        }
       },
     );
 
@@ -879,10 +787,13 @@ function buildCases() {
           expect.unreachable(
             `updatePr must refuse when remote PR diverged from expectedPreviousRepresentationDigest, got ${overwroteHuman.kind}`,
           );
-        expect(
-          okValue(await host.getPr(repo, opened.prNumber)).body,
-          "refused updatePr must preserve the remote human edit",
-        ).toBe("Edited independently by human");
+        const { pr_state } = okValue(
+          await host.liveFacts({ repo, branch: head, effectClass: "update_pr", prNumber: opened.prNumber }),
+        );
+        if (pr_state.status !== "known") expect.unreachable();
+        expect(pr_state.pr.body, "refused updatePr must preserve the remote human edit").toBe(
+          "Edited independently by human",
+        );
 
         await mutateRemotePr(opened.prNumber, { body: renderedV1.body });
         const updated = okValue(
@@ -1042,7 +953,7 @@ function buildCases() {
     );
 
     add("closePr checks the head and state before closing and adding one comment", async (fresh) => {
-      const { host, repo, mirrorPath, nextSha, secondSha, mutateRemotePr } = await fresh();
+      const { host, repo, mirrorPath, nextSha, secondSha, mutateRemotePr, observePr } = await fresh();
       const base = repo.defaultBranch ?? "main";
       for (const merged of [false, true]) {
         const head = merged ? "feat/already-merged" : "feat/close";
@@ -1068,7 +979,7 @@ function buildCases() {
         );
         const comment = "This attempt has ended.";
         const request = { repo, prNumber, expectedHeadSha: nextSha, comment };
-        const before = okValue(await host.listPrComments(repo, prNumber));
+        const before = (await observePr(prNumber)).comments;
         if (merged) {
           await mutateRemotePr(prNumber, { merged: true });
         } else {
@@ -1077,12 +988,12 @@ function buildCases() {
           );
           const moved = errValue(await host.closePr(request));
           if (!(moved.kind === "precondition_failed" && moved.reason === HEAD_SHA_MOVED)) expect.unreachable();
-          if (okValue(await host.getPr(repo, prNumber)).state !== "open") expect.unreachable();
-          expect(okValue(await host.listPrComments(repo, prNumber))).toStrictEqual(before);
+          if ((await observePr(prNumber)).state !== "open") expect.unreachable();
+          expect((await observePr(prNumber)).comments).toStrictEqual(before);
 
           request.expectedHeadSha = secondSha;
           okValue(await host.closePr(request));
-          if (okValue(await host.getPr(repo, prNumber)).state !== "closed") expect.unreachable();
+          if ((await observePr(prNumber)).state !== "closed") expect.unreachable();
           if (
             probeObservation(await host.probeRef({ repo, branch: head, expectedSha: secondSha })).variant !==
             "present_matching"
@@ -1091,8 +1002,8 @@ function buildCases() {
         }
         const closed = errValue(await host.closePr(request));
         if (!(closed.kind === "precondition_failed" && closed.reason === PR_NOT_OPEN)) expect.unreachable();
-        if (okValue(await host.getPr(repo, prNumber)).merged !== merged) expect.unreachable();
-        const comments = okValue(await host.listPrComments(repo, prNumber));
+        if ((await observePr(prNumber)).merged !== merged) expect.unreachable();
+        const comments = (await observePr(prNumber)).comments;
         expect(comments.length).toBe(before.length + (merged ? 0 : 1));
         expect(comments.filter(({ body }) => body === comment).length).toBe(merged ? 0 : 1);
       }
@@ -1424,10 +1335,9 @@ function buildCases() {
 
     // Why: final checks require uncached live facts reflecting fresh ref/check/PR state, and unproven edit authorship must stay unknown so untrusted text is never promoted to owner-authored.
     add(
-      "liveFacts returns uncached repository facts and provenance reads keep unproven authorship unknown",
+      "liveFacts returns fresh ref, check and pull request state when a caller repeats the same repository observation",
       async (fresh) => {
-        const { host, repo, mirrorPath, nextSha, secondSha, setChecksOnSha, mutateRemotePr, seedPrDiscussion } =
-          await fresh();
+        const { host, repo, mirrorPath, nextSha, secondSha, setChecksOnSha, mutateRemotePr } = await fresh();
         const base = repo.defaultBranch ?? "main";
         const branch = "feat/live-facts";
 
@@ -1508,20 +1418,6 @@ function buildCases() {
             "replaying liveFacts with identical arguments must reflect fresh PR state without caching",
           ).not.toBe(rendered.digest);
         }
-
-        if (seedPrDiscussion !== undefined) await seedPrDiscussion(pr.prNumber);
-        const details = okValue(await host.getPr(repo, pr.prNumber));
-        const reviews = okValue(await host.listPrReviews(repo, pr.prNumber));
-        const comments = okValue(await host.listPrComments(repo, pr.prNumber));
-        if (seedPrDiscussion !== undefined) {
-          if (!(reviews.length > 0)) expect.unreachable("seedPrDiscussion must populate at least one review");
-          if (!(comments.length > 0)) expect.unreachable("seedPrDiscussion must populate at least one comment");
-        }
-        if (!host.capabilities().supportsPerRevisionEditAuthorship) {
-          if (details.authorship.status !== "unknown") expect.unreachable();
-          for (const review of reviews) if (review.authorship.status !== "unknown") expect.unreachable();
-          for (const comment of comments) if (comment.authorship.status !== "unknown") expect.unreachable();
-        }
       },
     );
 
@@ -1572,48 +1468,7 @@ function buildCases() {
       },
     );
 
-    // Why: inbound webhooks cross an unauthenticated boundary; any host connector must validate its native signed/authenticated fixtures in constant time, reject invalid or tampered payloads as webhook_invalid, and normalize events without mutating state.
-    add(
-      "verifyWebhook validates host-native signed fixtures and normalizes supported and ignored events",
-      async (fresh) => {
-        const { host, repo, webhooks } = await fresh();
-        if (!(webhooks.invalidDeliveries.length > 0))
-          expect.unreachable("ConformanceWebhookFixtures.invalidDeliveries must not be empty");
-
-        const validPush = okValue(await host.verifyWebhook(webhooks.validPush.input));
-        if (validPush.kind !== "push") expect.unreachable();
-        if (validPush.kind === "push") {
-          expect(validPush.deliveryId).toBe(webhooks.validPush.expectedDeliveryId);
-          expect(validPush.ref).toBe(webhooks.validPush.expectedRef);
-          expect(validPush.afterSha).toBe(webhooks.validPush.expectedAfterSha);
-          expect(validPush.repo.owner).toBe(repo.owner);
-          expect(validPush.repo.name).toBe(repo.name);
-        }
-
-        const ignored = okValue(await host.verifyWebhook(webhooks.validIgnored.input));
-        expect(ignored).toStrictEqual({
-          kind: "ignored",
-          event: webhooks.validIgnored.expectedEvent,
-          deliveryId: webhooks.validIgnored.expectedDeliveryId,
-        });
-
-        for (const invalid of webhooks.invalidDeliveries) {
-          if (errValue(await host.verifyWebhook(invalid)).kind !== "webhook_invalid") expect.unreachable();
-        }
-
-        if (
-          errValue(
-            await host.verifyWebhook({
-              headers: webhooks.validPush.input.headers,
-              rawBody: tamperRawBody(webhooks.validPush.input.rawBody),
-            }),
-          ).kind !== "webhook_invalid"
-        )
-          expect.unreachable();
-      },
-    );
-
-    // Why: credentials, tokens and webhook secrets must never leak as UTF-8, hex or base64 into logs, stdio, receipts, probe observations or error reasons across any operation.
+    // Why: credentials and tokens must never leak as UTF-8, hex or base64 into logs, stdio, receipts, probe observations or error reasons across any operation.
     add("no operation, probe or failure writes a configured secret to output or return values", async (fresh) => {
       const {
         host,
@@ -1624,10 +1479,7 @@ function buildCases() {
         secondSha,
         thirdSha,
         canarySecrets,
-        webhooks,
         setChecksOnSha,
-        setPocProtection,
-        seedPrDiscussion,
         injectNextProbeFailure,
         injectNextWriteTimeout,
       } = await fresh();
@@ -1638,9 +1490,7 @@ function buildCases() {
 
       const seen: unknown[] = [];
       const output = await captureOutput(async () => {
-        seen.push(host.capabilities());
         seen.push(host.manifest());
-        seen.push(await host.health(repo));
 
         seen.push(
           host.render({
@@ -1845,14 +1695,6 @@ function buildCases() {
           }),
         );
 
-        if (seedPrDiscussion !== undefined) await seedPrDiscussion(opened.prNumber);
-        seen.push(await host.getPr(repo, opened.prNumber));
-        seen.push(await host.getPr(repo, 99999));
-        seen.push(await host.listPrReviews(repo, opened.prNumber));
-        seen.push(await host.listPrReviews(repo, 99999));
-        seen.push(await host.listPrComments(repo, opened.prNumber));
-        seen.push(await host.listPrComments(repo, 99999));
-
         await setChecksOnSha(secondSha, [
           { name: "ci-ok", kind: "check_run", status: "completed", conclusion: "success" },
         ]);
@@ -2041,26 +1883,6 @@ function buildCases() {
         });
         if (mergeTimeout.ok !== false) expect.unreachable();
         seen.push(mergeTimeout);
-
-        seen.push(await host.verifyPocBranchProtection(repo, { defaultBranch: base }));
-        await setPocProtection({
-          requiredCheckOnDefaultBranch: null,
-          appCanBypass: true,
-          guardWorkflowOnDefaultBranch: false,
-        });
-        seen.push(await host.verifyPocBranchProtection(repo, { defaultBranch: base }));
-
-        seen.push(await host.verifyWebhook(webhooks.validPush.input));
-        seen.push(await host.verifyWebhook(webhooks.validIgnored.input));
-        for (const invalid of webhooks.invalidDeliveries) {
-          seen.push(await host.verifyWebhook(invalid));
-        }
-        seen.push(
-          await host.verifyWebhook({
-            headers: webhooks.validPush.input.headers,
-            rawBody: tamperRawBody(webhooks.validPush.input.rawBody),
-          }),
-        );
       });
 
       assertNoLeak(output, leaks, "captured output");

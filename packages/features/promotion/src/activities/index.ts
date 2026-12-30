@@ -11,8 +11,10 @@ import {
 import { digest, effectiveWorkDefinitionDigest } from "@acharapakha/factory-contracts/digest";
 import {
   type ProjectContext,
+  readItemManifest,
   readRuntimeRelease,
   readStageRuntime,
+  readTogether,
   recordItemManifest,
   recordStageRuntime,
   StorageError,
@@ -48,8 +50,16 @@ async function stored<T>(work: Promise<T>) {
 
 async function resolveItemManifest({ context, workTypes }: PromotionHost, scope: AdmissionScope) {
   const { projectId, itemId, workType } = scope;
+  const manifestId = `manifest-${digest({ ...scope }).slice(7)}`;
+  // The write may have succeeded before an update or a lost activity reply.
+  const prior = await stored(readItemManifest(context, itemId));
+  if (prior?.manifestId === manifestId) return prior;
   const [found, ...others] = workTypes.filter(({ entry }) => entry.definition.typeId === workType);
-  if (!found || others.length) refuse(`Expected one loaded work type ${workType}`);
+  const { entry, own } = await stored(
+    readTogether(context, (read) => read.itemWorkType(itemId, workType, found ? [found.entry] : [])),
+  );
+  const packId = own ? "ticket" : found?.packId;
+  if (!entry || !packId || (!own && others.length)) refuse(`Expected one loaded work type ${workType}`);
   const release = await stored(readRuntimeRelease(context));
   if (!release) refuse("The project has no active release", "EMPTY_ACTIVE_BINDING");
   const { releaseId, manifest } = release;
@@ -59,9 +69,9 @@ async function resolveItemManifest({ context, workTypes }: PromotionHost, scope:
     if (!match || matches.length > 1) refuse(`The release must hold one ${kind} ${family ?? ""}`.trim());
     return match;
   };
-  const pack = component("work_type_pack", found.packId);
+  const pack = component("work_type_pack", packId);
   const item: ItemManifest = {
-    manifestId: `manifest-${digest({ ...scope }).slice(7)}`,
+    manifestId,
     projectId,
     itemId,
     admittedReleaseRef: releaseId,
@@ -70,7 +80,7 @@ async function resolveItemManifest({ context, workTypes }: PromotionHost, scope:
     effectiveWorkDefinitionRef: effectiveWorkDefinitionDigest({
       packArchiveDigest: pack.digest,
       corePackArchiveDigest: component("work_type_pack", "core").digest,
-      effectiveEntry: found.entry,
+      effectiveEntry: entry,
     }),
     contractMajors: {},
     cohort: { variant: "stable" },

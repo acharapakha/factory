@@ -423,7 +423,7 @@ describe("connector", () => {
       const result = await source.updateIssueStatus({
         issueId: issue.id,
         stateId: STARTED,
-        expectedRevision: "earlier",
+        sourceRevision: "earlier",
       });
       expect(errorKind(result)).toBe("conflict");
       expect(fake.mutations).toBe(0);

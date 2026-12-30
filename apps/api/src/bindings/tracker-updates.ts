@@ -84,13 +84,13 @@ export async function deliverTrackerUpdate(
   signal: AbortSignal,
   record: typeof observeTrackerUpdate,
 ) {
-  const { listWorkflowStates, syncIssueStatus } = reader;
-  if (!listWorkflowStates || !syncIssueStatus) return;
+  if (!reader.listWorkflowStates || !reader.syncIssueStatus) return;
+  const listWorkflowStates = reader.listWorkflowStates.bind(reader);
   const { connectorInstanceId, teamId, issueId, itemId } = update;
   const observe = async (seen: TrackerUpdate, read: Parameters<typeof observeTrackerUpdate>[2]) => {
     const result = await record(context, seen, read);
     if (!result || result.reason === undefined) return result;
-    warn(context.projectId, itemId, result);
+    if (result.reason !== "no_such_state") warn(context.projectId, itemId, result);
   };
 
   let failure: Failure | undefined;
@@ -116,7 +116,7 @@ export async function deliverTrackerUpdate(
   if (signal.aborted) return;
   const scope = { connectorInstanceId, authorized: true };
   let sent: TrackerUpdate | undefined;
-  const result = await syncIssueStatus(
+  const result = await reader.syncIssueStatus(
     issueId,
     async (before) => {
       if (signal.aborted) return;
@@ -189,6 +189,7 @@ export function trackerDelivery(
     for (const warning of await settleDisabledUpdates(context, enabled)) warn(projectId, warning.itemId, warning);
     if (!permission) return "settled";
     if (!setup || setup.project.connectorInstanceId !== permission.connectorInstanceId) return;
+    if (!setup.reader.syncIssueStatus) return;
     const current = async () =>
       (await db.resolveScope(principal, projectId)).ok &&
       (await isProjectActive(context)) &&

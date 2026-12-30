@@ -15,6 +15,10 @@ export function database(rows: Partial<Reads>): Reads {
     repairIntake: unexpected,
     deliveryOrder: unexpected,
     intake: unexpected,
+    itemWorkType: async (_, name, shipped) => ({
+      entry: shipped?.find(({ definition }) => definition.typeId === name),
+      own: false,
+    }),
     work: unexpected,
     workRuns: unexpected,
     startedWork: unexpected,

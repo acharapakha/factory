@@ -3,11 +3,13 @@ import { lstat, mkdir, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { LoginError } from "@acharapakha/factory-connectors/client-auth-file";
 import type { MergeRule } from "@acharapakha/factory-connectors/github";
+import { loadOwnProviders, providerSearchEnv } from "@acharapakha/factory-connectors/providers";
 import { agyRuntime } from "@acharapakha/factory-connectors/runtime-agy";
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
 import { showsText } from "@acharapakha/factory-connectors/workspace-clone";
 import { type Digest, type ProjectConfiguration, validateDigest, validateId } from "@acharapakha/factory-contracts";
+import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
 import {
   checkWorkType,
   choosesModels,
@@ -27,6 +29,7 @@ import {
   withModels,
 } from "@acharapakha/factory-features/projects/api";
 import { WORKSPACE_TOOL_NAMES } from "@acharapakha/factory-features/session/activities/host";
+import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { DamagedPacks, loadPacks } from "@acharapakha/factory-platform/packs";
 import { listSkills } from "@acharapakha/factory-platform/skills";
 import { ensureProjectNamespace } from "@acharapakha/factory-platform/temporal";
@@ -152,10 +155,12 @@ const PROGRAMS = {
 const programOf = (provider: string) => Object.entries(PROGRAMS).find(([id]) => id === provider)?.[1];
 const titleOf = (provider = "") => programOf(provider)?.title ?? provider;
 
+type OpenProvider = (options: Parameters<typeof codexRuntime>[0]) => Pick<ReturnType<typeof codexRuntime>, "pins">;
+
 /** Construction checks the arguments offline. Only the returned reader asks the program for its pins. */
 function programReader(
   program: string,
-  runtime: (typeof PROGRAMS)[keyof typeof PROGRAMS]["runtime"],
+  runtime: OpenProvider,
   profile: { provider: string; model: string; effort: string },
   helpers: boolean,
   line?: number,
@@ -217,15 +222,28 @@ function readProject(
   { roles, workTypes }: Packs,
   hosts: readonly CodeHostEntry[],
   trackers: readonly TrackerEntry[],
+  own: Awaited<ReturnType<typeof loadOwnProviders<OpenProvider>>>,
   env?: Env,
+  refused?: ReadonlyMap<string, string>,
 ) {
-  const parsed = parseProjectFileWithLaunch(text, {
-    ...defaults,
-    pack: { ...defaults.pack, roles, workTypes },
-  });
+  const parsed = parseProjectFileWithLaunch(
+    text,
+    {
+      ...defaults,
+      pack: { ...defaults.pack, roles, workTypes },
+    },
+    refused,
+  );
   if (!parsed.ok) {
-    if ("workType" in parsed.error && typeof parsed.error.workType === "string")
+    if (
+      parsed.error.code === "refused_work_type" &&
+      "message" in parsed.error &&
+      typeof parsed.error.message === "string"
+    )
+      throw new SetupProblem(parsed.error.message);
+    if ("workType" in parsed.error && typeof parsed.error.workType === "string") {
       checkWorkType(parsed.error.workType, workTypes);
+    }
     const { code, line } = parsed.error;
     const message = "message" in parsed.error ? parsed.error.message : (fileProblems[code] ?? code);
     throw new SetupProblem(`Project file, line ${line}: ${message}`);
@@ -252,6 +270,20 @@ function readProject(
   const readers = Object.entries(project.storedProfiles).map(([id, profile]) => {
     const known = programOf(profile.provider);
     if (!known) {
+      const provider = own.find(({ id }) => id === profile.provider);
+      if (provider) {
+        let program: string | undefined;
+        try {
+          program = env ? provider.find(providerSearchEnv(env)) : undefined;
+        } catch {
+          return { id, read: async () => null };
+        }
+        const read =
+          program && isAbsolute(program)
+            ? programReader(program, provider.open.bind(provider), profile, helpers, project.profileLines[id])
+            : async () => null;
+        return { id, read };
+      }
       const titles = Object.values(PROGRAMS).map(({ title }) => title);
       throw new SetupProblem(
         `Profile ${id} names a provider that this factory has no connector for. It has one for ${titles.join(", ")}.`,
@@ -304,7 +336,15 @@ async function setUp(
   const workflowBuild = setting(env, "FACTORY_WORKFLOW_BUILD");
   if (!/^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/.test(workflowBuild))
     throw new SetupProblem("FACTORY_WORKFLOW_BUILD must be a version of letters, digits, dots, plus, hyphens.");
-  const { catalogue, presets, shippedPacks, ...packs } = await loadPacks();
+  const shipped = await loadPacks();
+  const { catalogue, presets, shippedPacks, common, roles } = shipped;
+  const { entries, refused } = await loadOwnWorkTypes(
+    env.FACTORY_OWN_ROOT,
+    shipped,
+    whyOwnWorkTypeCannotRun,
+    console.error,
+  );
+  const packs = { common, roles, workTypes: [...shipped.workTypes, ...entries] };
   const machine = { image, dataRoot: folder };
   const pack = { common: packs.common, presets };
   const { project, helpers, tracker, pins } = readProject(
@@ -313,7 +353,9 @@ async function setUp(
     packs,
     hosts,
     trackers,
+    await loadOwnProviders<OpenProvider>(env.FACTORY_OWN_ROOT, console.error),
     env,
+    refused,
   );
   // Only projects choosing another program need different defaults. These values identify stored snapshots.
   const used = usedProviders({ ...project.bindings, main: { chain: [project.profileId] } }, project.profiles);
@@ -488,25 +530,16 @@ const goBack: Record<ReleaseChange["part"], (change: ReleaseChange, image: strin
   sandbox_image: ({ needed }, image) =>
     "The sandbox image is another one. To let their agents go on, set " +
     `FACTORY_SANDBOX_IMAGE=${image.slice(0, image.indexOf("@"))}@${needed}, if Docker still has it.`,
-  // The adapter version comes with the build. It says nothing about the model.
-  session: ({ provider, needed, installed }) =>
+  session: ({ installed }) =>
     installed === null
       ? "A required session configuration is missing. Restore the earlier profiles."
-      : needed === installed
-        ? "The model, its effort or the tools are different. Check the earlier model and effort and the program's model list."
-        : `This factory starts ${titleOf(provider)} in another way (${installed}) than they began with (${needed}). ` +
-          "Go back to the earlier build of the factory to restore those settings.",
-  factory: ({ needed, installed }) =>
-    `The factory is build ${installed}, and only build ${needed} can go on with them. The worker doesn't start. To let ` +
-    `them go on, run: git checkout ${needed.split("-")[0]}${needed.includes("-") ? " (it also had changes of its own)" : ""}`,
+      : "The model, its effort or the tools are different. Check the earlier model and effort and the program's model list.",
 };
 /** Nothing is changed under an open ticket, so this says what works, what doesn't, and how to go on. */
 function keptMessage(kept: readonly ReleaseChange[], image: string): string {
-  const warning = kept.some(({ part }) => part === "factory")
-    ? "Until then status shows them, and cancel, approve and reject are stored and take effect when that build runs."
-    : kept.some(({ affectsTurn }) => affectsTurn)
-      ? "Until then status, approve, reject and cancel work, but an agent's next turn is refused and ends its ticket."
-      : undefined;
+  const warning = kept.some(({ affectsTurn }) => affectsTurn)
+    ? "Until then status, approve, reject and cancel work, but an agent's next turn is refused and ends its ticket."
+    : undefined;
   return [
     "Open tickets keep what they started with, and this machine has changed since:",
     ...new Set(kept.map((change) => `- ${goBack[change.part](change, image)}`)),
@@ -576,7 +609,10 @@ export async function projectCommand(
     );
   const list = outside.trackers ?? (await loadTrackers(env));
   if (verb === "check") {
-    const { common, presets, roles, workTypes } = await loadPacks();
+    const shipped = await loadPacks();
+    const { common, presets, roles } = shipped;
+    const { entries, refused } = await loadOwnWorkTypes(env.FACTORY_OWN_ROOT, shipped, whyOwnWorkTypeCannotRun);
+    const workTypes = [...shipped.workTypes, ...entries];
     // The machine's own values don't decide whether the file is well formed.
     const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { common, presets });
     const { project } = readProject(
@@ -585,6 +621,9 @@ export async function projectCommand(
       { common, roles, workTypes },
       outside?.codeHosts ?? codeHosts,
       list,
+      await loadOwnProviders<OpenProvider>(env.FACTORY_OWN_ROOT, console.error),
+      undefined,
+      refused,
     );
     checkWorkType(project.workType, workTypes);
     return "The project file is well formed.";
@@ -598,7 +637,7 @@ export async function projectCommand(
     skills: listSkills,
     ...outside,
   });
-  const state = kept
+  const state = kept?.length
     ? keptMessage(kept, image)
     : "A worker and a runner that already run must be started again: they read it only at their start.";
   return [`Project ${projectId} is active. ${state}`, ...notes].join("\n");

@@ -23,11 +23,12 @@ Opens database transactions bound to one project and one authorized caller, and 
 
 A traversal can pin the base, last finished head and reason for its round in the stored route.
 Reentering its stage retains the pin until the workflow starts another round.
+A traversal can also carry recent round ends and their total for the writer's assembly.
 The route and the lookup of a completed writer's journal are internal reads.
 A round's reason does not become an item outcome.
 
 - `readiness(role)` at `.` starts closed. `selfCheck(login)` closes the old connection before verifying the new one. Check `open` before admission and call `close()` on shutdown. Losing the connection closes admission.
-- A migration with a new step is refused while a ticket is open. `run` then answers `{ openTicketsNeed: <build> }`, because that build refuses a newer schema and its tickets could never end.
+- `run` applies compatible schema expansions while tickets are open.
 - `keepReady(ready, login, lost)` checks a closed gate again every five seconds. It calls `lost` once when the database stayed away for a minute, so a service can end with that reason. It returns what ends the watch.
 - `openRepositories(options)` exposes `resolveScope` and `close`. Resolve a context from an authenticated actor or verified client principal. The caller handles authentication and policy. Only the original context works.
 - `recordActivity(context, { workflowId, effectSeq, operation, input }, write)` calls `write` with inbox and label operations. Return a JSON `result` and optional `entries`, `artifacts`, `intents` and `quotes`, the caller's own words, each under the rules of `recordCitation`. List every producing context in the nonempty `contexts` of each entry and artifact. Include all contexts raised in this transaction. Use `labelCursor()` after raising labels. A retry returns the saved result. A changed operation or input fails with `IDEMPOTENCY_CONFLICT`. A tool observation takes its identity from the logical turn and validated input. A fact uses its stable event ID. `listPositions(context)` gives the committed order. `readLedger(context, after, limit)` reads up to 100 bodies in that order, starting strictly after the given position. Start at zero.
@@ -119,6 +120,9 @@ The machine definitions live in `machines/` and their generated tables live in `
 
 - `recordSettingsLayer(context, identity, change)` stores a complete, validated layer after comparing its expected revision. Read the current revision with `readSettingsLayer(context, { layer, subjectId })`. Only the instance scope holds user and machine layers. A deferred trigger publishes the machine pointer. The settings feature calls `recordSnapshot(context, placement, request, resolve)` with its domain resolver and previously authorized shared layers. A missing or stale machine revision refuses publication. Project policy versions are shared across machines.
 - `recordItemTransition(context, request, change, fact, intents?, addWaitForEdge?)` receives the workflow's accepted transition, expected item revision, incoming links, edge taken and traversal entered. For a new `blocks` link, pass the work domain’s `addWaitForEdge` as the sixth argument. Storage checks the project graph under the label lock and refuses a missing rule or a cycle. Omit the expected revision when one writer records the item in order: the stored state is still compared with `fromState`. The request can enter a stage, end the item with a reason or name the end of its wait for CI. Every record without that end clears it, and a reason stays once stored. `readWork(context, itemId)` returns the item, `movedAt` (when its last transition was stored, if the feed has it), its intake and the runs of its present traversal in one read. In `readTogether`, `itemUsage(itemId)` gives how long its runs held a slot, their turns, and the tokens of each counted attempt; `work(itemId)` gives the same, `startedItems(after, limit)` lists the items that tickets started, the newest start first, and `itemEffect(itemId)` gives the broker's private record of the operation that the item last asked its owner about, and `waitsForSlot(itemId)` whether a run of the item has asked for a slot and got none. `earlierPass(itemId, assignmentId, traversalId)` names the last other pass in which the assignment finished a change, which the route forgets. The runtime that the run selected names its item. Stage evidence belongs to the traversal being left. Re-entering a stage replaces its route suffix. The fact carries the transition request in its registered data and the canonical projection change in its statement. Entering `delivered`, `failed` or `cancelled` appends one deterministic `item.outline` fact right after the transition in the same batch, naming the transition as its input and parent and stating the outcome, the last stage when known and the end reason code when present (`Delivered.`, `Failed.` or `Cancelled.`, followed by `Stage: <stageId>.` and `Reason: <code>.` when applicable). The outline uses a fixed list of reason codes, drops the colon and any suffix, and uses `other` for unknown codes. The transition keeps the full reason. Closing a delivered item leaves that outline unchanged. `readItem(context, itemId)` includes incoming links and edge counts. `readStageOutputs(context, itemId)` returns the latest visible artifact per output on that route. The request can carry the revision. Without a work type or a manifest in `change`, the item gets those stored for it, and a repeated request keeps its first answer when they were stored in between.
+- A transition can record the scheduled round retry on the active traversal of a running item.
+  The next transition clears it unless it supplies the same facts again.
+  Work reads carry those facts with the traversal.
 - `readTogether` offers `itemAttemptUsage(itemId)` for the reservations that could execute, including replaced attempts and excluding completed journal adoptions. Each row gives the attempt's traversal, its stage if still on the route, its own session's provider and model, and either the recorded counts or null. A report without a known split omits `counts.cacheWriteTokens`. A null `receivedAt` with counts means the report predates receipt times.
 - `readTogether` offers `projectSpendRows()` for the owner report. It returns ticket identifiers for numbered starts, unlinked items, spend settings at the last decision (or the latest resolved settings before a decision), and usage by attempt with UTC decision and receipt times. A live reservation without counts is pending. A refusal or a proven non-launch leaves no gap. No ticket or launch text is returned.
 - `readTogether` offers `itemTiming(itemId)` with the item's work intervals and the turn samples of its runs, each in order of start, as stored milliseconds and identities. The item's own start and end aren't part of it. For an item that was closed after its delivery, `deliveredAt(itemId)` says when it was delivered.
@@ -127,7 +131,14 @@ The machine definitions live in `machines/` and their generated tables live in `
 
 ### Stage turns
 
-- `recoverStageTurns(context, options)` inspects active turns outside transactions. Only a recorded end, confirmed workflow and child closure, and settled operations allow release. For a claimed agent turn it commits run and approval cleanup before checking the host marker, then checks the item revision, runs and operations again under lock. A retained turn or unsettled shipment keeps the ticket, capacity slot and build in use, even after the item ends. An owner who accepts missing history with the exact cancel reason below can do so before or after the recorded end. Open workflows still block release. A merged item that already gave its delivery turn back is only inspected and reported when its workflow is gone. It takes no ticket place while it waits for the target branch or its repair, and it never asks for one again.
+- `recoverStageTurns(context, options)` inspects active turns outside transactions.
+  Only a recorded end, confirmed workflow and child closure, and settled operations allow release.
+  For a claimed agent turn it commits run and approval cleanup before checking the host marker, then checks the item revision, runs and operations again under lock.
+  A retained turn or unsettled shipment keeps the ticket and capacity slot in use, even after the item ends.
+  An owner who accepts missing history with the exact cancel reason below can do so before or after the recorded end.
+  Open workflows still block release.
+  A merged item that already gave its delivery turn back is only inspected and reported when its workflow is gone.
+  It takes no ticket place while it waits for the target branch or its repair, and it never asks for one again.
 
 - The same sweep passes verified opening operations of failed or cancelled items to the probe callback after their shipments settle.
   It excludes items with a merge that may have applied.
@@ -145,7 +156,21 @@ The machine definitions live in `machines/` and their generated tables live in `
 
 ### Starts
 
-- `submitIntake(context, request, source, build, refuse, ready?)` decides a start in one transaction, under a lock of the project. It checks the active lifecycle and the local readiness predicate under that lock. A project starts with room for one open ticket. During a drain, new start commands are refused with `admission_draining`. An earlier command still returns its receipt. The first start stores the ticket, its intake, the receipt and the start for the relay. A second start of its ticket with the same work type is stored as a duplicate, with a `running_item` receipt that names the item; one with another work type is refused with `work_type_mismatch:<itemId>`. At the limit, a start of another ticket is refused with `open_item:<itemId>` naming the oldest item occupying a place. When only requests to go on reserve the available places, the refusal is `open_item` without an ID. With `setupDigest`, a start made from another setup than the stored one is refused with `project_changed`. Release activation uses the same lock. With `releaseId`, the start checks under that lock that this release is still active and unrevoked (`work_type_release_mismatch`). After an end with no retained turn or unsettled shipment the next start is a new try with an item ID of its own. `build(tryNumber)` makes the start, and `refuse(reason)` turns a reason into the receipt's decline.
+- `submitIntake(context, request, source, build, refuse, ready?)` decides a start in one transaction, under a lock of the project.
+  It checks the active lifecycle and the local readiness predicate under that lock.
+  A project starts with room for one open ticket.
+  During a drain, new start commands are refused with `admission_draining`.
+  An earlier command still returns its receipt.
+  The first start stores the ticket, its intake, the receipt and the start for the relay.
+  A second start of its ticket with the same work type is stored as a duplicate, with a `running_item` receipt that names the item.
+  A duplicate with another work type is refused with `work_type_mismatch:<itemId>`.
+  At the limit, a start of another ticket is refused with `open_item:<itemId>` naming the oldest item occupying a place.
+  When only requests to go on reserve the available places, the refusal is `open_item` without an ID.
+  With `setupDigest`, a start made from another setup than the stored one is refused with `project_changed`.
+  Release activation uses the same lock.
+  With `releaseId`, the release read before intake and the active release must both exist and be unrevoked under that lock (`work_type_release_mismatch`).
+  After an end with no retained turn or unsettled shipment the next start is a new try with an item ID of its own.
+  `build(tryNumber)` makes the start, and `refuse(reason)` turns a reason into the receipt's decline.
 - `submitIntake(context, automatic)` takes a service context and the verified candidate, blocker IDs, account, deadline rule and start builder.
   It checks automatic mode under the same lock as owner starts.
   Any earlier intake of the ticket rules out an automatic start with `earlier_try`.
@@ -163,6 +188,7 @@ The machine definitions live in `machines/` and their generated tables live in `
 - `isOwner(context)` tells an owner of the project from a member. `readsAsOwner(context)` is also true for a chat of the owner. Only a read may ask it. `listProjects(client)` of `openRepositories` gives the projects the client has a grant on, without the reserved one. With the second argument, `sponsor`, a login issued on behalf of that person gets the projects that person owns. A connector gets none.
 - The ticket is free again if the relay gives up before sending the start or if Temporal refuses the first send outright. `readWork` reports `intake.undelivered`. If a send may have reached the workflow, the ticket stays open. Until the first transition the owner sees `received` and the queue shows `started`. The owner can run `node apps/cli/src/main.ts cancel <item>` to end the work. If the server knows no workflow, the rules for a missing workflow below apply even to an unconfirmed start.
 - `readItemIntake(context, itemId)` and `readIntake(context, intakeId)` return the ticket's text with its labels. Never give the text on without them.
+- `readTogether` exposes `itemWorkType(itemId, workType, shipped)` to read the entry pinned in the original intake dispatch or find the shipped entry by name.
 - `ticketsAtWork(connectorInstanceId)`, one of the reads of `readTogether`, maps each source ID to its ticket key at start for items that can still do something, also one that is stopping. A delivered one is done.
 - `recordAdmission(context, intakeId, outcome)` ends an intake, with the repository and its base revision or with the reason. The first outcome stays, and every later call gets it.
 
@@ -171,7 +197,15 @@ The machine definitions live in `machines/` and their generated tables live in `
 - Take `readTrackerVersion(context)` before reading the ticket and pass it to `submitIntake` as `source.trackerVersion`. A later confirmation for that issue declines a new try with `ticket_changed`. Without a version every confirmation counts as later.
 - `settleTrackerUpdates(context, switchedOff)` takes the same start lock and checks outstanding updates, including paused ones. The decision can leave a row alone, supersede it or refer it to the owner. The switch-off reason prevents requeuing that status. A late answer on the same sending claim adds its outcome to the reason without confirming or retrying the write.
 - `reconcileTrackerUpdates(context, decide, include?)` scans the latest admitted tries with a recorded team and initial state. The optional predicate excludes sources before queuing work. The intake rule selects the desired status from the item and its ship records. The scan persists each change once and returns pending, sending and verifying updates. It takes the project start lock.
-- `advanceTrackerUpdate(context, seen, decide, observe)` checks that the try, desired status, phase and claim count still match after the caller's read. An explicit miss on the same ticket or team can also settle a replacement pending update or a paused update. Only a new claim returns the issue and state IDs. Only a transition to `needs_owner` returns the desired status and reason. A send awaiting read-back prevents a new try of that issue (`tracker_write_unsettled`). A new try pauses unsent updates and reported conflicts until admission supersedes them. A dismissal or failed delivery lets the earlier try resume. Tracker updates do not count as open work for a drain. A permanent archive waits for updates that are pending, being sent or being verified. One that needs the owner is never sent again and does not block it.
+- `advanceTrackerUpdate(context, seen, decide, observe)` checks that the try, desired status, phase and claim count still match after the caller's read.
+  An explicit miss on the same ticket or team can also settle a replacement pending update or a paused update.
+  Only a new claim returns the issue and state IDs.
+  Only a transition to `needs_owner` returns the desired status and reason.
+  A send awaiting read-back prevents a new try of that issue (`tracker_write_unsettled`).
+  A new try pauses pending and resting updates until admission supersedes them.
+  A dismissal or failed delivery lets the earlier try resume.
+  Tracker updates do not count as open work for a drain.
+  A permanent archive waits for updates that are pending, being sent or being verified.
 
 ### Human steps
 
@@ -193,7 +227,30 @@ The original decision, evidence and signal digest stay unchanged.
 
 The statement allowlist also includes `approvals`, `effects`, `ship` and `step-up`. The desk owns approvals, challenges and receipts. The ship gate owns its records. The platform holds the private installation store and broker tables. The app supplies policy functions and trusted identity. No credentials enter an activity request or the ledger.
 
-- `recordApproval(context, request, policy, write, principal?)` has the activity replay and ledger semantics above. Pass the policy domain's `approval`, `issueChallenge` and `stepUpTransition`. The write callback can use `area.replace`, `open`, `issue`, `decide`, `approveWithoutOwner`, `approveByReview`, `approveByPublicationRule`, `sendBack`, `withdraw`, `close` or `release`. `open` refuses a second gate request while one of the item is pending. `approveWithoutOwner` stores the answer of a program under its own actor and is refused for anybody else, and once the item is over or stopping. `approveByReview` accepts only a service acting for itself without an intermediary and records it with `via: "agent-review"`. `approveByPublicationRule` requires the same service identity, records it via `publication-rule` and accepts only a stored `git_push` followed by one `open_pr` or `update_pr`. All three require an active project and a live item and call `mayApprove` under the approval lock. `sendBack` denies a pending approval and keeps a ship record `sent_back` with its number and the citation of the caller’s words. A program return also records the authenticated actor’s `via` and requires an active project and a successful `programMay` under lock. The return history identifies a program only when its record matches the denied approval and untrusted citation. It holds the item alone, so two returns at once can't both be the last. Its dispatch says `sentBack`. Its `mayReturn` judges the approval under its lock. `withdraw` voids an approval as `revoked` while none of its steps was ever reserved, and is `operation_already_started` afterwards. Supply the authenticated client used to resolve the context for challenge work. The context retains actor, principal scope and verified channel. The client supplies the session. Use the connector's successful proof only. Its method is stored with it, also `yes` for a gate approved without a code. For any other approval a `yes` is refused. The policy rules on the answer before the proof is spent. A failed write rolls back its proof use. Only an approval can be challenged: a settings change that needs a proof is not stored, and `issue` refuses it.
+- `recordApproval(context, request, policy, write, principal?)` has the activity replay and ledger semantics above.
+  Pass the policy domain's `approval`, `issueChallenge` and `stepUpTransition`.
+  The write callback can use `area.replace`, `open`, `issue`, `decide`, `approveWithoutOwner`, `approveByReview`, `approveByPublicationRule`, `sendBack`, `withdraw`, `close` or `release`.
+  `open` refuses a second gate request while one of the item is pending.
+  `approveWithoutOwner` stores the answer of a program under its own actor and is refused for anybody else, and once the item is over or stopping.
+  `approveByReview` accepts only a service acting for itself without an intermediary and records it with `via: "agent-review"`.
+  `approveByPublicationRule` requires the same service identity, records it via `publication-rule` and accepts only a stored `git_push` followed by one `open_pr` or `update_pr`.
+  All three require an active project and a live item and call `mayApprove` under the approval lock.
+  `sendBack` denies a pending approval and keeps a ship record `sent_back` with its number and the citation of the caller’s words.
+  A program return also records the authenticated actor’s `via` and requires an active project and a successful `programMay` under lock.
+  The return history identifies a program only when its record matches the denied approval and untrusted citation.
+  The send-back transaction locks the item to assign distinct numbers to concurrent returns.
+  Its dispatch says `sentBack`.
+  Its `mayReturn` judges the approval under its lock.
+  `withdraw` voids an approval as `revoked` while none of its steps was ever reserved, and is `operation_already_started` afterwards.
+  Supply the authenticated client used to resolve the context for challenge work.
+  The context retains actor, principal scope and verified channel.
+  The client supplies the session.
+  Use the connector's successful proof only.
+  Its method is stored with it, also `yes` for a gate approved without a code.
+  For any other approval a `yes` is refused.
+  The policy rules on the answer before the proof is spent.
+  A failed write rolls back its proof use.
+  Only an approval can be challenged: a settings change that needs a proof is not stored, and `issue` refuses it.
 - `readApproval(context, id)` includes the item or run waiter, immutable scope, binding digest, optional evidence bundle, approver, the steps that were sent under it, predecessor and reverse successor. A voided approval has its cause in `state.cause` and its database time in `voidedAt`. `readReleaseReceipt(context, id)` returns the reviewed copy and source labels. Both return null on a miss.
 - Every change of an approval that an item waits for, by the desk or by the broker, adds the dispatch `PipelineApprovalResolved` for that item in the same transaction. A use adds none, and neither does an approval that a run waits for or a void with `item_cancelled`: that item is over or stopping and waits for no answer.
 - `readApprovalResult(context, request)` gives a service the result of its earlier approval activity, or `undefined`. Inside `recordApproval`, call `area.automaticReturn` before locking an approval or the project labels. Its verifier reads the broker proof under lock. On success it stores the numbered ship record, voids the approval and registers the finding together before returning `{ result }`.

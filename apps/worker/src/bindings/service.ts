@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { recoverShipment } from "@acharapakha/factory-features/broker/activities";
+import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
 import {
   enabledProviders,
   machineDefaults,
@@ -10,6 +11,7 @@ import {
   serviceIdentities,
 } from "@acharapakha/factory-features/projects/api";
 import { canAbandonTurn, hostClean, readAccountEmails } from "@acharapakha/factory-features/session/activities/host";
+import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { openScanner } from "@acharapakha/factory-platform/scan";
 import { connectProject, outboxSink, runWorkers } from "@acharapakha/factory-platform/temporal";
@@ -36,9 +38,6 @@ export interface Outside {
   codeHost(place: Place): WorkerHost & { dispose?(): Promise<void> };
 }
 
-/** The open tickets need another build. The rest of the factory goes on without this worker. */
-export class OtherBuild extends Error {}
-
 export function stepReader(
   guide: ReturnType<ReturnType<typeof chooseCodeHost>["readGuide"]>,
   repoId: string,
@@ -56,7 +55,7 @@ export function stepReader(
 }
 
 /** The project as it was set up, or why this worker can't serve it. */
-async function readSetup(context: ProjectContext, { projectId, hostId, buildId }: WorkerConfig) {
+async function readSetup(context: ProjectContext, { projectId, hostId }: WorkerConfig) {
   // An archived project still opens for reading, but nothing may work on it or publish a build.
   if (!(await isProjectActive(context))) throw new Error(`Project ${projectId} is not active`);
   const [stored, release] = await Promise.all([readProjectSetup(context), readRuntimeRelease(context)]);
@@ -68,9 +67,6 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
         `Project ${projectId} profile ${profileId} has no run slot on ${hostId}. Runs would wait for ever`,
       );
   }
-  const build = release.manifest.components.find(({ kind }) => kind === "workflow_build")?.version;
-  if (build !== buildId)
-    throw new OtherBuild(`Project ${projectId} needs a worker of build ${build}, and this one is ${buildId}`);
   const [repo, ...others] = configuration.repos;
   if (!repo || others.length > 0) throw new Error(`Project ${projectId} must name one repository`);
   const codeHost = chooseCodeHost(configuration, repo);
@@ -114,6 +110,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
     const host = openHost();
     closing.push(async () => host.dispose?.());
     const packs = await loadPacks();
+    await loadOwnWorkTypes(ownRoot, packs, whyOwnWorkTypeCannotRun, report);
     const activities = controlActivities({
       context,
       brokerContext,

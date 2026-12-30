@@ -9,7 +9,7 @@ import {
 } from "./facts.ts";
 import { fail, invalid, ok, record, unavailable } from "./http.ts";
 import { malformed, readPr, readWith, sha, timestamp } from "./pr-read.ts";
-import { author, reviewState } from "./webhook.ts";
+import { author, reviewState } from "./review-state.ts";
 
 /** `blocked` is by a rule of the host, which includes that a draft can't be merged. */
 export type PrMergeability = "mergeable" | "conflict" | "behind" | "blocked" | "calculating";

@@ -21,6 +21,7 @@ export interface OrderTicketsInput {
     readonly planned: ReadonlyMap<string, PlannedText>;
     /** Whether a ticket that is not as planned stays too when nobody can say what its first text was. */
     readonly keepUnknown: boolean;
+    readonly checkRevision?: boolean;
   };
 }
 export interface ChangedTicket {
@@ -59,7 +60,7 @@ export async function orderTickets(input: OrderTicketsInput): Promise<OrderTicke
     ...progress(),
   });
 
-  /** What somebody changed in the ticket. What Linear itself rewrote at the creation does not count. */
+  /** Differences from the plan, allowing the recorded text Linear returned at creation. */
   const changedText = (key: string, issue: WorkSourceIssue): CreatedTicket["differs"] => {
     if (texts === undefined) return [];
     const planned = texts.planned.get(key);
@@ -126,7 +127,7 @@ export async function orderTickets(input: OrderTicketsInput): Promise<OrderTicke
       const result = await source.updateIssueStatus({
         issueId,
         stateId: todoStateId,
-        ...(texts?.keepUnknown && { expectedRevision: issue.value.sourceRevision }),
+        ...(texts?.checkRevision && { sourceRevision: issue.value.sourceRevision }),
       });
       if (!result.ok) {
         const advice = `look at the state of the ticket of ${key} in Linear, then run again`;

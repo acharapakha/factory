@@ -29,7 +29,8 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
 
 - `readTicket(reader, scope, identifier, workType?)` asks for the owner's ticket in an allowed team and accepts triage, backlog, unstarted and started issues. The preview carries the raw text under the same untrusted labels as the quoted objective. Its revision covers the connector, ticket ID and key, raw title, description and comment IDs and bodies in the order the agent receives them. It is independent of tracker revisions and planning fields.
 - `readQueue(reader)` orders the open tickets through `domain-work` by priority (none last), age and key. It keeps source IDs separate from the display list. `withQueueWork` matches current work by source ID where available and by key otherwise, including dependencies the tracker reported closed.
-- `chooseLabeledWorkType(labels, projectKind, workTypes)` checks the label choice and whether the chosen kind can run.
+- `chooseLabeledWorkType(labels, projectKind, workTypes, refused?)` checks the label choice and whether the chosen kind can run.
+  A label for a refused own work type carries its startup diagnostic.
   The automatic selector and queue use the same check.
 - `selectReadyTicket(query)` requires a kind that `kindOfWork` of `domain-work` calls a change and a fresh complete queue from the project's connector.
   Missing ticket revisions, missing or invalid source IDs, conflicting identities and tracker failures end the choice.
@@ -56,7 +57,8 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
   With several, the task names the role so each new run can choose from the pinned chain.
   A missing profile or an empty choice for another role is refused.
   Each single execution stage gets one assignment.
-  A review stage has 30 minutes, because at its provider's limit a run waits for days.
+  A review stage has at most 30 minutes, because at its provider's limit a run waits for days.
+  An own work type's duration budget limits each stage with an assignment and can shorten the review.
   A ship stage gets no agent because the item workflow plans the ship step from the work.
   Apart from research and read-only kinds without required outputs, human checkpoints or completion predicates, a work type that `kindOfWork` refuses is refused with `unsupported_work_type` and its reason.
   Item identity stays stable across ticket edits within a try.
@@ -75,13 +77,36 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
 
 - `intake.startRepair.v1` calls `startRepair`, which reads the accepted merge and asks the worker for a fresh scanned finding. A repeated failure starts an independent item with the original plans and fresh task IDs. A synthetic source names the original item and has no tracker state. The quoted ticket keeps its top-level fields, with the finding under `repair`. If the worker withholds the log, the objective asks the agent to run the check. Admission keeps all original labels and adds the untrusted source of the check.
 - `settleDisabledUpdates(context, enabled)` handles switch-off before delivery. A pending update with zero claims and no target becomes superseded. Other pending updates, sending and verifying go to the owner with `status_updates_off`. Confirmed, superseded and owner decisions stay as they are. Only new owner decisions are returned.
-- `trackerUpdates(context, include?)` repairs the queue for the selected connectors and teams from admissions, item outcomes and accepted revisions. An acceptance on the current route keeps the ticket In Progress until delivery. Stopping pauses new writes. A failed or cancelled item stays as it is after a merge. Without a merge it waits for compensation before returning to To Do. An end replaces an unsent start. A send with an unknown outcome must be checked first. An update left to the owner stays out of the queue until the desired status changes.
-- `observeTrackerUpdate(context, update, read)` takes a fresh issue state and team workflow, or null after an uncertain send. It returns a new claim only for an authorized team with one To Do, In Progress and Done in the matching categories and an unchanged previous state. Read back a sending or verifying row before proceeding. A fresh read at the expected state permits another claim up to three claims in all. After that, `write_not_applied` needs the owner only if the change is still wanted. An unchanged ticket settles a paused or obsolete send without an owner warning even after three claims. An archive, a move to another team or a change to the claimed mapping also needs the owner. A read without the workflow checks a stored target and cannot authorize a send. A stopped or obsolete change and an exhausted retry allowance need only that check. Pass `not_found` or `team_not_found` only for an explicit miss on that issue or team, and always then: a deleted ticket must not keep its project from being archived. A miss settles the update even during stopping or a change of desired status. A new owner decision returns the desired status and reason after commit. Neither function contacts a tracker.
+- `trackerUpdates(context, include?)` repairs the queue for the selected connectors and teams from admissions, item outcomes and accepted revisions.
+  An acceptance on the current route keeps the ticket in a started state until delivery.
+  Stopping pauses new writes.
+  A failed or cancelled item stays as it is after a merge.
+  Without a merge it waits for compensation before returning it to an unstarted state.
+  An end replaces an unsent start.
+  A send with an unknown outcome must be checked first.
+  Owner decisions and skipped steps stay out of the queue until the desired status changes.
+- `observeTrackerUpdate(context, update, read)` takes a fresh issue state and team workflow, or null after an uncertain send.
+  It returns a new claim only for an authorized team with an unchanged previous state and a target of the desired kind.
+  Prefer To Do, In Progress or Done for its kind when uniquely named, or use the only valid state of that kind.
+  Ambiguity needs the owner.
+  An unclaimed step with no valid state rests with `no_such_state` and leaves the last confirmed state as the baseline.
+  Read back a sending or verifying row before proceeding.
+  A fresh read at the expected state permits another claim up to three claims in all.
+  After that, `write_not_applied` needs the owner only if the change is still wanted.
+  An unchanged ticket settles a paused or obsolete send without an owner warning even after three claims.
+  An archive, a move to another team or a change to the claimed mapping also needs the owner.
+  A read without the workflow checks a stored target and cannot authorize a send.
+  A stopped or obsolete change and an exhausted retry allowance need only that check.
+  Pass `not_found` or `team_not_found` for every explicit miss on that issue or team.
+  This lets a project with a deleted ticket be archived.
+  A miss settles the update even during stopping or a change of desired status.
+  A new resting update returns the desired status and reason after commit.
+  Neither function contacts a tracker.
 
 ## State
 
 The `intakes` table holds each start of a ticket, with its text, its try and its outcome.
 
-The `tracker_updates` table keeps each item’s desired statuses, expected and claimed state IDs, delivery states and reasons for manual correction.
+The `tracker_updates` table keeps each item’s desired statuses, expected and claimed state IDs, delivery states and reasons.
 
 The project's `admission_policy` holds the start mode, open ticket limit, revision and drain flag.

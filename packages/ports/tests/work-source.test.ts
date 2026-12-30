@@ -9,8 +9,8 @@ import {
 } from "@acharapakha/factory-ports/work-source";
 import {
   type OpenWorkSource,
-  workSourceCases,
-  workSourceConformance,
+  workSourceFullCases,
+  workSourceFullConformance,
 } from "@acharapakha/factory-ports/work-source/conformance";
 import { openInMemoryWorkSource, type StubFault, type StubOptions } from "./fixtures/work-source-stub.ts";
 
@@ -18,7 +18,7 @@ const LIMITED_TOOL: StubOptions = { limitedTool: true, clientSuppliedIds: false,
 
 async function runSuiteAgainst(open: OpenWorkSource): Promise<{ readonly failedCases: readonly string[] }> {
   const failedCases: string[] = [];
-  for (const candidate of workSourceCases(open)) {
+  for (const candidate of workSourceFullCases(open)) {
     try {
       await candidate.run();
     } catch {
@@ -60,9 +60,9 @@ describe("work source", () => {
     ]);
   });
 
-  workSourceConformance("in-memory-stub", openInMemoryWorkSource);
+  workSourceFullConformance("in-memory-stub", openInMemoryWorkSource);
 
-  workSourceConformance("polling-only-stub", (canaries) =>
+  workSourceFullConformance("polling-only-stub", (canaries) =>
     openInMemoryWorkSource(canaries, {
       webhooks: false,
       blockingRelations: false,
@@ -72,11 +72,11 @@ describe("work source", () => {
     }),
   );
 
-  workSourceConformance("webhooks-only-stub", (canaries) =>
+  workSourceFullConformance("webhooks-only-stub", (canaries) =>
     openInMemoryWorkSource(canaries, { polling: false, milestones: false }),
   );
 
-  workSourceConformance("limited-tool-stub", (canaries) => openInMemoryWorkSource(canaries, LIMITED_TOOL));
+  workSourceFullConformance("limited-tool-stub", (canaries) => openInMemoryWorkSource(canaries, LIMITED_TOOL));
 
   describe("the conformance suite refuses faulty connectors", () => {
     const openWith =
