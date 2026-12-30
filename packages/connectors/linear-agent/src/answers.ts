@@ -111,6 +111,8 @@ export const priorityNumber = (label: ReturnType<typeof PRIORITY>): number => PR
 
 const LIMIT = 50;
 const REF_FIELDS = { select: { id: true } };
+const LABEL_FIELDS = { limit: LIMIT, select: { name: true } };
+const LABEL = object({ id: text, name: text });
 const COMMENT_FIELDS = {
   body: true,
   createdAt: true,
@@ -157,7 +159,7 @@ export const ISSUE_FIELDS = {
   projectMilestone: REF_FIELDS,
   creator: { select: { role: true } },
   stateHistory: true,
-  labels: { limit: LIMIT, ...REF_FIELDS },
+  labels: LABEL_FIELDS,
   priority: true,
   archivedAt: true,
   createdAt: true,
@@ -174,7 +176,7 @@ const ISSUE = {
   projectMilestone: nullable(REF),
   creator: nullable(ROLE),
   stateHistory: array(object({ state: STATE, startedAt: time, endedAt: optional(nullable(time)) })),
-  labels: whole(REF),
+  labels: whole(LABEL),
   priority: PRIORITY,
   archivedAt: nullable(time),
   createdAt: time,
@@ -200,7 +202,7 @@ export const QUEUE_FIELDS = {
   title: true,
   statusType: true,
   priority: true,
-  labels: { limit: LIMIT, select: { name: true } },
+  labels: LABEL_FIELDS,
   createdAt: true,
   updatedAt: true,
   relations: {
@@ -215,7 +217,7 @@ const QUEUE_TICKET = {
   title: text,
   statusType: text,
   priority: PRIORITY,
-  labels: wholeOrNone(object({ id: text, name: text })),
+  labels: wholeOrNone(LABEL),
   createdAt: time,
   updatedAt: time,
   relations: whole(

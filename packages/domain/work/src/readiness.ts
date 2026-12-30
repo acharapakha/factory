@@ -14,7 +14,7 @@ interface Candidate extends Identity {
   readonly dependsOn: readonly (Identity & Ticket["dependsOn"][number])[];
 }
 
-/** A ticket with such a title asks for a plan. An automatic start runs it as research. */
+/** A ticket with such a title asks for a plan. */
 export function isPlanTitle(title: string | undefined): boolean {
   return title?.startsWith("Plan:") === true;
 }

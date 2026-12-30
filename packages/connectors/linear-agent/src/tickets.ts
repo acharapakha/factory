@@ -209,6 +209,7 @@ export function ticketReader(agent: LinearAgent, { instanceId, organization, all
         category: category(state.stateType),
       },
       labelIds: raw.labels.map((label) => label.id),
+      labels: raw.labels.map((label) => label.name),
       priority: priorityNumber(raw.priority),
       archived: raw.archivedAt !== null,
       createdAtMs: raw.createdAt,

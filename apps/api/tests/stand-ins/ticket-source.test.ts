@@ -47,7 +47,7 @@ describe("ticket source", () => {
     const ticket = await readTicket(source, scope, "EX-1");
     if (!ticket.ok) expect.unreachable(JSON.stringify(ticket));
     for (const text of ["Greet", "Say hello", "Soon"])
-      if (!ticket.value.objective.text.includes(text)) expect.unreachable(text);
+      if (!ticket.value.objective().text.includes(text)) expect.unreachable(text);
     expect(await readTicket(source, scope, "EX-2")).toStrictEqual({ ok: false, error: "not_found" });
     save({ state: "completed" });
     expect(await readTicket(source, scope, "EX-1")).toStrictEqual({ ok: false, error: "closed_ticket" });

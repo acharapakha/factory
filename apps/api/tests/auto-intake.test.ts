@@ -1,9 +1,77 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { chooseLabeledWorkType } from "@acharapakha/factory-features/intake/api";
 import { checkedProfile } from "@acharapakha/factory-features/session/api";
-import { admitAuto } from "../src/bindings/intake.ts";
+import * as db from "@acharapakha/factory-platform-db";
+import { admitAuto, intakeBindings } from "../src/bindings/intake.ts";
 import { admission } from "./fixtures/admission.ts";
+import { principal } from "./fixtures/client-sessions.ts";
+
+describe("manual intake", () => {
+  it.each([
+    { labels: [], requested: undefined, expected: "research" },
+    { labels: ["retro"], requested: undefined, expected: "retro" },
+    { labels: ["retro"], requested: "ticket_without_validation", expected: "ticket_without_validation" },
+  ])(
+    "selects $expected for a plan with labels $labels and request $requested",
+    async ({ labels, requested, expected }) => {
+      const { source, storage } = await admission();
+      const { projectId } = source.project;
+      const reader = {
+        async getIssue(ref: Parameters<typeof source.reader.getIssue>[0]) {
+          const issue = await source.reader.getIssue(ref);
+          if (!issue.ok) return issue;
+          return { ok: true, value: { ...issue.value, title: "Plan: Add a feature", labels } } as const;
+        },
+      };
+      const submitted = new Error("Reached storage with the expected start");
+      const mocks = [
+        spyOn(db, "isOwner").mockReturnValue(true),
+        spyOn(db, "isProjectActive").mockImplementation(storage.isProjectActive),
+        spyOn(db, "replayCommand").mockResolvedValue(undefined),
+        spyOn(db, "readRuntimeRelease").mockImplementation(storage.readRuntimeRelease),
+        spyOn(db, "readTrackerVersion").mockImplementation(storage.readTrackerVersion),
+        spyOn(db, "submitIntake").mockImplementation(
+          async (...args: Parameters<typeof db.submitIntake> | [unknown, unknown]) => {
+            if (args.length === 2) expect.unreachable("expected a manual start");
+            const [, , intake, build] = args;
+            expect(intake.workType).toBe(expected);
+            expect(build(1)).toMatchObject({ ok: true, value: { workDefinition: { typeId: expected } } });
+            const instruction = expected === "research" ? "Research" : expected === "retro" ? "Work on" : "Implement";
+            expect(intake.ticket.objective.text.startsWith(instruction)).toBe(true);
+            throw submitted;
+          },
+        ),
+      ];
+      try {
+        const submit = new Map(
+          intakeBindings({
+            db: { resolveScope: async () => ({ ok: true, value: { projectId } }) },
+            servingBuild: "test",
+            source: async () => ({ ...source, reader }),
+            ready: () => true,
+            researchAvailable: true,
+          }),
+        ).get("SubmitIntake");
+        if (!submit) expect.unreachable();
+        await expect(
+          submit(
+            principal("owner"),
+            {
+              commandId: "start",
+              schemaId: "urn:factory:intake:SubmitIntake:1",
+              payload: { ticketRef: "EX-1", ...(requested && { workType: requested }) },
+            },
+            { projectId },
+          ),
+        ).rejects.toBe(submitted);
+        expect(source.asked.get("EX-1")).toBe(1);
+      } finally {
+        for (const mock of mocks) mock.mockRestore();
+      }
+    },
+  );
+});
 
 // Automatic admission has no HTTP route. Exercise the binding up to the transaction it requests.
 async function admit(
