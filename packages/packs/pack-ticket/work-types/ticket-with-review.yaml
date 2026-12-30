@@ -160,8 +160,7 @@ stageBindings:
     parallelism: single
     gates: []
     hostedCiPolicy: none
-    skills:
-      - least-change
+    skills: []
     tools: []
     permittedEffectClasses: []
   - stageId: ship
