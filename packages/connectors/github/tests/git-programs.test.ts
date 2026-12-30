@@ -71,13 +71,13 @@ function installGit(format: string, parent?: string) {
     expect(args.at(-2)).toBe(remote);
     expect(args).toContain("core.hooksPath=/dev/null");
     expect(args).toContain("credential.helper=");
-    expect(env.GIT_CONFIG_GLOBAL).toBe("/dev/null");
+    expect(args).toContain("http.followRedirects=false");
     expect(env.GIT_CONFIG_NOSYSTEM).toBe("1");
-    expect(env.GIT_CONFIG_KEY_0).toBe("http.https://github.com/.extraHeader");
-    expect(env.GIT_CONFIG_VALUE_0).toBe(
-      `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
+    const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+    expect(readFileSync(env.GIT_CONFIG_GLOBAL ?? "", "utf8")).toBe(
+      `[http "https://github.com/"]\nextraHeader = Authorization: Basic ${basic}\n`,
     );
-    expect(args.join(" ")).not.toContain(token);
+    for (const secret of [token, basic]) expect(JSON.stringify({ args, env })).not.toContain(secret);
     expect(cwd).toBeDefined();
     if (parent) expect(dirname(cwd ?? "")).toBe(parent);
     expect(existsSync(join(cwd ?? "", "config"))).toBe(false);
@@ -123,7 +123,7 @@ function installGit(format: string, parent?: string) {
       expect(args).toContain("core.hooksPath=/dev/null");
       expect(args).toContain("core.commitGraph=false");
       expect(args).toContain("core.multiPackIndex=false");
-      expect(env.GIT_CONFIG_COUNT).toBeUndefined();
+      expect(env.GIT_CONFIG_GLOBAL).toBe("/dev/null");
       if (args.includes("cat-file")) {
         return objects.has(args.at(-1) ?? "") ? { stdout: "commit\n" } : { status: 128 };
       }
@@ -176,7 +176,7 @@ class GitChild extends EventEmitter {
 
 // Keep the in-memory push alive until the runner requests its process group's termination.
 function startStalledPush(cleanup: (() => void)[], timeoutMs: number, delayExit = false) {
-  const started = Promise.withResolvers<{ child: GitChild; cwd: string }>();
+  const started = Promise.withResolvers<{ child: GitChild; cwd: string; config: string }>();
   const killed = Promise.withResolvers<void>();
   const deadline = new AbortController();
   const timeout = AbortSignal.timeout;
@@ -203,7 +203,7 @@ function startStalledPush(cleanup: (() => void)[], timeoutMs: number, delayExit 
       return true;
     });
     cleanup.push(() => kill.mockRestore());
-    started.resolve({ child, cwd: String(options.cwd) });
+    started.resolve({ child, cwd: String(options.cwd), config: String(options.env?.GIT_CONFIG_GLOBAL) });
     return child;
   });
   const { host } = open(execute, timeoutMs);
@@ -422,12 +422,14 @@ describe("git programs", () => {
   }, 5000);
 
   // Why: process.exit cannot wait for disposal, and detached Git would survive it.
-  it("the exit hook synchronously kills the live Git group and is removed afterwards", async () => {
+  it("the exit hook synchronously kills the live Git group and removes its login folder", async () => {
     const before = process.listeners("exit");
     const { host, started, pending, killed } = stall(3000);
-    const { child } = await started;
+    const { child, config } = await started;
+    expect(existsSync(config)).toBe(true);
     for (const hook of process.listeners("exit")) if (!before.includes(hook)) hook(0);
     expect(child.signalCode).toBe("SIGKILL");
+    expect(existsSync(dirname(config))).toBe(false);
     await killed;
     await pending;
     expect(process.listeners("exit")).toStrictEqual(before);

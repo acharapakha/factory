@@ -38,7 +38,7 @@ The connector takes a case-insensitive snapshot of owner and repository names. C
 - For `auth_failed`, install GitHub CLI if missing and sign in to the configured host and account. For `permission_denied`, check the allowlist and grant the account and token the required access. For `invalid_spec`, correct the named configuration field.
 - A definitive HTTP 401 triggers one fresh token lookup and repeats the access checks. Reconcile an ambiguous push or PR write with the corresponding probe before taking further action.
 
-The connector runs `gh auth token --hostname <hostname> --user <account>` without a shell. Only a fixed executable search path, the home directory and the prompt-disable flag reach the process. The default runner limits output to 4 KiB per stream and runtime to five seconds or the shorter configured timeout. The connector keeps the token in memory for up to 60 seconds. It sends credentials through REST authorization headers and Git's isolated environment. Git ignores user configuration and credential helpers.
+The connector runs `gh auth token --hostname <hostname> --user <account>` without a shell. Only a fixed executable search path, the home directory and the prompt-disable flag reach the process. The default runner limits output to 4 KiB per stream and runtime to five seconds or the shorter configured timeout. The connector keeps the token in memory for up to 60 seconds. It sends REST authorization headers directly. For each authenticated Git command it writes the header to a private temporary config file, passes only the path in `GIT_CONFIG_GLOBAL` and removes the file when Git exits. Git ignores user configuration and credential helpers.
 
 ## App installations
 

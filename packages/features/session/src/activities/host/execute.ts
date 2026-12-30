@@ -89,6 +89,7 @@ export async function execute(
     prompt: [
       content.rules,
       ...skillPrompt.rules,
+      ...(p.projectBrief && (content.writer || content.review) ? [p.projectBrief] : []),
       "About every 3 minutes and when you begin another part, write one line in a normal message before your next tool call, exactly like “Progress: writing tests | 60% | 15 min”. Use a short activity (up to 60 English letters, spaces or hyphens) and honest whole estimates of percent done (0-100) and minutes left (0-1440). Both may go up or down.",
       ...(factoryTools.includes("checkpoint")
         ? [

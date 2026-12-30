@@ -53,7 +53,12 @@ The typed contracts the factory uses for any product a user might swap: trackers
 
 - `./artifact-store` exposes the `ArtifactStore` port for per-project, content-addressed binary artifacts keyed by `sha256:<64 lowercase hex>` under a lowercase RFC 9562 project UUID. `put` writes privately, checks the digest (and optional expected digest) and publishes atomically; `get` re-verifies the digest on read; `has` checks presence without exposing another project's bytes. Deletion is omitted.
 - `./artifact-store/conformance` exports `artifactStoreConformance(label, open)`, covering capabilities, health, binary and empty round-trips, expected-digest verification, absent reads, cross-project isolation for identical digests, invalid project/digest refusal, and concurrent puts.
-- `./attach-view` exposes `AttachView`. A host starts a private view, appends validated metadata and opens read-only terminals under a continuously verified grant. Handles are local. Close and stop are idempotent.
+- `./attach-view` exposes `AttachView`.
+  A host starts a private view, appends validated activity metadata and opens read-only terminals under a continuously verified grant.
+  A command update replaces the previous command and its output or explains why they cannot be shown.
+  The connector must keep untrusted command and output text on marked, bounded lines separate from the viewer’s own facts.
+  Handles are local.
+  Close and stop are idempotent.
 - `./attach-view/conformance` registers `attachViewConformance(label, open)` with synthetic grants, test terminals and a fake clock.
   It checks isolation, bounded display, input rejection, renewal and teardown.
 - `./client-auth` authenticates a request-bound client and returns its verified principal, `unauthenticated`, or `unavailable`. The caller binds the principal type.

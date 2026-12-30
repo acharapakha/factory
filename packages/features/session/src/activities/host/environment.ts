@@ -1,0 +1,205 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { connect, createServer, type Socket } from "node:net";
+import { join } from "node:path";
+import { validateItemId } from "@acharapakha/factory-contracts";
+import lifecycle from "../../../environment.machine.json" with { type: "json" };
+import type { SessionHostOptions } from "./bindings.ts";
+import { hash, privateParent, Refusal, read, replace, requireHost, take } from "./private.ts";
+import { attach, publish } from "./proxy.ts";
+
+type Phase = "requested" | "building" | "ready" | "refused";
+function transition(phase: Phase, event: "reuse" | "build" | "pin" | "fail"): Phase {
+  const next = lifecycle.transitions.find((row) => row.from === phase && row.event === event)?.to;
+  if (next === "ready" || next === "building" || next === "refused") return next;
+  throw new Error(`${phase} does not accept ${event}`);
+}
+
+type Target = { itemId: string; repository: string; baseRevision: string };
+type Pin = Target & { image: string; brief: string };
+type Build = (input: {
+  repository: string;
+  network: {
+    name: string;
+    env: Record<"HTTP_PROXY" | "HTTPS_PROXY" | "http_proxy" | "https_proxy" | "NO_PROXY", string>;
+  };
+  signal: AbortSignal;
+}) => Promise<string | undefined>;
+
+function target(value: unknown): value is Target {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    "itemId" in value &&
+    validateItemId(value.itemId) &&
+    "repository" in value &&
+    typeof value.repository === "string" &&
+    /^[A-Za-z0-9][\w.-]{0,127}$/.test(value.repository) &&
+    "baseRevision" in value &&
+    typeof value.baseRevision === "string" &&
+    /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.baseRevision)
+  );
+}
+const imageRef = /^[\w][\w./:-]*@sha256:[a-f0-9]{64}$/;
+const path = (root: string, itemId: string) => join(root, `environment-${hash(itemId).slice(7)}.json`);
+
+export async function ticketEnvironment(root: string, itemId: string) {
+  const raw = await read(path(root, itemId));
+  if (raw === undefined) return;
+  const pin: unknown = JSON.parse(raw);
+  requireHost(
+    target(pin) &&
+      pin.itemId === itemId &&
+      "image" in pin &&
+      typeof pin.image === "string" &&
+      imageRef.test(pin.image) &&
+      "brief" in pin &&
+      typeof pin.brief === "string",
+    "invalid_environment_pin",
+  );
+  return { ...pin, image: pin.image, brief: pin.brief };
+}
+
+async function buildImage(
+  host: SessionHostOptions,
+  { repository, baseRevision }: Target,
+  build: Build,
+  signal: AbortSignal,
+) {
+  const { containers, workspace, projectId } = host;
+  const source = await host.repository(repository);
+  const runId = randomUUID();
+  const scope = { projectId, runId, assignmentId: runId };
+  const clone = take(
+    await workspace.prepare({ scope, repository: { path: source.path, baseRevision }, signal }),
+    "export_failed",
+  );
+  await using cleanup = new AsyncDisposableStack();
+  cleanup.defer(async () => {
+    take(await workspace.remove(scope), "export_cleanup_failed");
+  });
+  requireHost(clone.workspace, "export_failed");
+  // Only the checkout goes to Docker. Git metadata would also defeat the content cache.
+  await rm(join(clone.workspace, ".git"), { recursive: true, force: true });
+  const net = take(
+    await containers.createNetwork({ operationId: runId, scope: { kind: "sandbox-network", projectId, runId } }),
+    "network_failed",
+  );
+  cleanup.defer(async () => {
+    take(await containers.removeNetwork(net.id, net.scope, { force: true }), "network_cleanup_failed");
+  });
+  const token = randomBytes(32).toString("hex");
+  cleanup.defer(() => publish(host, hash(token).slice(7)));
+  const proxy = await attach(host, net, source.hosts, token);
+  const url = proxy.HTTPS_PROXY.replace("@", ":@");
+  const env = { HTTPS_PROXY: url, HTTP_PROXY: url, https_proxy: url, http_proxy: url, NO_PROXY: proxy.NO_PROXY };
+  // Await before disposing the network, proxy grant and checkout.
+  return await build({ repository: clone.workspace, network: { name: net.name, env }, signal });
+}
+
+const address = (root: string) => join(root, "environment.socket");
+// One bounded line per private connection. Only a completed pin can let admission continue.
+async function line(socket: Socket) {
+  let text = "";
+  for await (const chunk of socket.iterator({ destroyOnReturn: false })) {
+    text += String(chunk);
+    requireHost(text.length <= 2048, "invalid_environment_request");
+    if (text.endsWith("\n")) return text.trimEnd();
+  }
+  throw new Error("Missing environment reply");
+}
+
+/** Only an explicit refusal returns false. A missing or broken connection gives no answer. */
+export async function requestEnvironment(root: string, request: Target) {
+  const socketPath = await read(address(root));
+  if (!socketPath) return;
+  const socket = connect(socketPath);
+  socket.setTimeout(26 * 60_000, () => socket.destroy());
+  try {
+    socket.write(`${JSON.stringify(request)}\n`);
+    const reply = await line(socket);
+    if (reply === "ready" || reply === "refused") return reply === "ready";
+  } finally {
+    socket.destroy();
+  }
+}
+
+/** Only the local control worker can ask for a build. It never supplies a path, proxy grant or image. */
+export async function serveEnvironments(host: SessionHostOptions, brief: string | false, build?: Build) {
+  const { root } = host;
+  await privateParent(root);
+  // A full project path can exceed the platform's Unix socket path limit.
+  const folder = await mkdtemp("/tmp/factory-environment-");
+  const socketPath = join(folder, "build");
+  await using lifetime = new AsyncDisposableStack();
+  lifetime.defer(() => rm(folder, { recursive: true, force: true }));
+  const stop = new AbortController();
+  const pending = new Set<Promise<void>>();
+  const busy = new Set<string>();
+  async function handle(socket: Socket) {
+    const cancelled = new AbortController();
+    socket.on("error", () => cancelled.abort());
+    socket.on("close", () => cancelled.abort());
+    socket.setTimeout(26 * 60_000, () => socket.destroy());
+    const signal = AbortSignal.any([cancelled.signal, stop.signal]);
+    const input: unknown = JSON.parse(await line(socket));
+    requireHost(target(input), "invalid_environment_request");
+    if (brief === false) {
+      socket.end("refused\n");
+      return;
+    }
+    const { itemId, repository, baseRevision } = input;
+    requireHost(!busy.has(itemId), "environment_busy");
+    busy.add(itemId);
+    let phase: Phase = "requested";
+    try {
+      const pin = await ticketEnvironment(root, itemId);
+      if (pin) {
+        requireHost(pin.repository === repository && pin.baseRevision === baseRevision, "environment_target_changed");
+        phase = transition(phase, "reuse");
+      } else {
+        phase = transition(phase, "build");
+        const image = build ? await buildImage(host, input, build, signal) : host.image;
+        requireHost(image && imageRef.test(image), "environment_build_failed");
+        signal.throwIfAborted();
+        await replace(
+          path(root, itemId),
+          JSON.stringify({ itemId, repository, baseRevision, image, brief } satisfies Pin),
+        );
+        host.progress(`Item ${itemId} uses ${image} from ${repository} at ${baseRevision}.`);
+        phase = transition(phase, "pin");
+      }
+    } catch (error) {
+      phase = transition(phase, "fail");
+      const reason = error instanceof Refusal ? error.message : "environment_unavailable";
+      host.report(reason, `Could not prepare item ${itemId} at ${baseRevision}.`);
+    } finally {
+      busy.delete(itemId);
+    }
+    requireHost(phase === "ready", "environment_refused");
+    socket.end("ready\n");
+  }
+  const server = createServer((socket) => {
+    const job = handle(socket)
+      .catch(() => {
+        host.report(
+          "environment_refused",
+          "Check the project environment, target revision, proxy and Docker, then start the ticket again.",
+        );
+        socket.end("refused\n");
+      })
+      .finally(() => pending.delete(job));
+    pending.add(job);
+  });
+  server.listen(socketPath);
+  await once(server, "listening");
+  lifetime.defer(async () => {
+    server.close();
+    stop.abort();
+    await Promise.allSettled(pending);
+    await rm(address(root), { force: true });
+  });
+  await replace(address(root), socketPath);
+  return lifetime.move();
+}

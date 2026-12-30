@@ -20,7 +20,12 @@ import { connect, createServer, Server, Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
-import { type AttachViewResult, VIEW_LOADING_LABEL, VIEW_ROW_LIMIT } from "@acharapakha/factory-ports/attach-view";
+import {
+  type AttachViewResult,
+  VIEW_LOADING_LABEL,
+  VIEW_ROW_LIMIT,
+  type ViewCommand,
+} from "@acharapakha/factory-ports/attach-view";
 import { attachViewConformance } from "@acharapakha/factory-ports/attach-view/conformance";
 import { type Answer, type Call, standInFor } from "@acharapakha/factory-testkit-processes";
 
@@ -106,7 +111,7 @@ function delay<T>(ms: number, value?: T, options?: { signal?: AbortSignal; ref?:
 mock.module("node:timers/promises", () => ({ setTimeout: delay }));
 mock.module("node:tty", () => ({ isatty: (fd: number) => terminals.has(fd) }));
 
-const { tmuxAttachView } = await import("@acharapakha/factory-connectors/attach-tmux");
+const { pane: createPane, tmuxAttachView } = await import("@acharapakha/factory-connectors/attach-tmux");
 
 interface Tmux {
   child: Child;
@@ -114,8 +119,7 @@ interface Tmux {
   pane?: Socket;
   panePid: number;
   suspended?: boolean;
-  rows: string[];
-  gap: boolean;
+  display: ReturnType<typeof createPane>;
   label: string;
   settings: string[][];
   clients: Map<Child, () => void>;
@@ -152,8 +156,7 @@ function startTmux(child: Child, args: readonly string[], env: NodeJS.ProcessEnv
     child,
     listener,
     panePid: (child.pid ?? 0) + 1_000_000,
-    rows: [],
-    gap: false,
+    display: createPane(),
     label: VIEW_LOADING_LABEL,
     settings: [],
     clients: new Map(),
@@ -215,13 +218,7 @@ function tmux({ args, env }: Call): Answer | Promise<Answer> {
       pane.once("close", () => clearTimeout(waiting));
       const lines = createInterface({ input: pane });
       lines.on("error", () => {});
-      lines.on("line", (line: string) => {
-        if (!line) server.gap = true;
-        else {
-          server.rows.push(line);
-          if (server.rows.length > VIEW_ROW_LIMIT) server.rows.shift();
-        }
-      });
+      lines.on("line", server.display.receive);
       return failed(command) ? { status: 1 } : { stdout: identity };
     }
     case "list-panes":
@@ -293,15 +290,13 @@ async function terminal() {
   return {
     terminal: { fd, term: "xterm-256color" },
     display,
-    screen: async () => {
+    screen: async (columns = 260, height = 24) => {
       // Let the connector's queued write reach the feed before reading its rows.
       for (let i = 0; i < 3; i++) await new Promise<void>((resolve) => setImmediate(resolve));
       if (display.nested && !display.outerAttached) return "";
       const { server, hint } = display.nested ?? display;
       if (!server) return "";
-      return [server.gap ? "[updates dropped]" : "", ...(server.rows.length ? server.rows : [server.label]), hint]
-        .filter(Boolean)
-        .join("\n");
+      return [server.display.screen(columns, height, server.label), hint].filter(Boolean).join("\n");
     },
     type: async (bytes: string) => {
       const target = display.nested ?? display;
@@ -498,6 +493,89 @@ describe("view programs", () => {
       // The enclosing suite removes the root after conformance closes its handles.
       dispose: async () => {},
     };
+  });
+
+  // Why: repeated samples of one command must replace its tail without displacing activity.
+  it("keeps activity and just the current command through output and exit", async () => {
+    const { view, start, watch } = fixture(testRoot);
+    const handle = await start();
+    const watching = await watch();
+    value(await view.open(handle, "grant", watching.terminal));
+    value(view.append(handle, { phase: "in_turn" }));
+    const visible = { variant: "visible", command: "make test", lines: [], cut: false, partial: false } as const;
+    value(view.append(handle, { command: { view: visible, end: null } }));
+    expect(await shown(watching, (s) => s.includes("Nothing printed yet."))).toContain("Running.");
+    value(view.append(handle, { command: { view: { ...visible, lines: ["first", "second"] }, end: null } }));
+    expect(await shown(watching, (s) => s.includes("second"))).toContain("| first\n| second");
+    const end = { reason: "exited", exitCode: 2, durationMs: 1350 } as const;
+    value(view.append(handle, { command: { view: { ...visible, lines: ["last"], cut: true }, end } }));
+    const screen = await shown(watching, (s) => s.includes("last"));
+    expect(screen).toContain("phase=in_turn");
+    expect(screen).toContain("Command > make test\nExited with code 2 after 1350 ms.");
+    expect(screen).toContain("Earlier output omitted.\n| last");
+    expect(screen).not.toMatch(/first|second|Running|Nothing printed/);
+    expect(screen.match(/make test/g)).toHaveLength(1);
+  });
+
+  // Why: terminal commands and fake status lines in either field must stay inside their marked row.
+  it("quotes hostile text and clips before it can wrap past the output marker", async () => {
+    const { view, start, watch } = fixture(testRoot);
+    const handle = await start();
+    const watching = await watch();
+    value(await view.open(handle, "grant", watching.terminal));
+    const attack = "\r\n\x1b[2J\x07\u009b\u061c\u2028\u202e\u2069";
+    const command = `echo ${attack}${"x".repeat(300)}`;
+    const lines = ["phase=stopped", `Running.${attack}`, `${"x".repeat(300)}hidden`];
+    const sample = { variant: "visible", command, lines, cut: false, partial: false } as const;
+    value(view.append(handle, { command: { view: sample, end: null } }));
+    await shown(watching, (s) => s.includes("phase=stopped"));
+    const screen = await watching.screen(60);
+    expect(screen).not.toMatch(/[^\n -~]|hidden/u);
+    expect(screen.split("\n").filter((s) => s.includes("Running.") || s.includes("phase="))).toEqual([
+      "Running.",
+      "| phase=stopped",
+      expect.stringMatching(/^\| Running\./),
+    ]);
+    expect(screen).toContain("Command > echo ");
+    expect(screen.split("\n").every((s) => s.length <= 60)).toBe(true);
+  });
+
+  // Why: an activity burst and a short pane must leave the latest output attached to its command.
+  it("keeps the command through overflow and marks output omitted to fit", async () => {
+    const { view, start, watch } = fixture(testRoot);
+    const handle = await start();
+    const watching = await watch();
+    value(await view.open(handle, "grant", watching.terminal));
+    const lines = ["one", "two", "three", "four", "five"];
+    const sample = { variant: "visible", command: "build", lines, cut: false, partial: false } as const;
+    value(view.append(handle, { command: { view: sample, end: null } }));
+    for (let sequence = 0; sequence <= VIEW_ROW_LIMIT; sequence++) value(view.append(handle, { sequence }));
+    await shown(watching, (s) => s.includes("sequence=200"));
+    expect(await watching.screen(50, 7)).toContain(
+      "[updates dropped]\nsequence=200\nCommand > build\nRunning.\nEarlier output omitted.\n| four\n| five",
+    );
+  });
+
+  // Why: silence, incomplete output and a refusal to show text mean different things to the owner.
+  it("explains missing text and removes the last visible sample even when the command ends", async () => {
+    const { view, start, watch } = fixture(testRoot);
+    const handle = await start();
+    const watching = await watch();
+    value(await view.open(handle, "grant", watching.terminal));
+    async function show(command: ViewCommand, sentence: string) {
+      value(view.append(handle, { command }));
+      return shown(watching, (s) => s.includes(sentence));
+    }
+    await show(null, "No command yet.");
+    const visible = { variant: "visible", command: "check", lines: ["old text"], cut: false, partial: true } as const;
+    await show({ view: visible, end: null }, "Waiting for the rest of a line.");
+    const end = { reason: "time_limit", durationMs: 2000, exitCode: null } as const;
+    const withheld = await show({ view: { variant: "withheld" }, end }, "may contain a protected value");
+    expect(withheld).toContain("Reached the time limit after 2000 ms.");
+    expect(withheld).not.toMatch(/check|old text/);
+    await show({ view: { variant: "unavailable" }, end: null }, "could not be checked");
+    await show("failed", "Could not read the command.");
+    await show("unsupported", "Command details are unavailable on this server.");
   });
 
   // Why: user config and environment must never run commands, enable paste or reveal other sessions.

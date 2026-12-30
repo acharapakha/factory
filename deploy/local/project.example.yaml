@@ -79,3 +79,16 @@ settings:
 # For starts that read a set of project files, list sandbox network destinations as plain lowercase hostnames.
 # An empty list allows no network. If the list is absent, only the legacy project.yaml can inherit FACTORY_ALLOWED_HOSTS.
 # allowedHosts: [registry.npmjs.org]
+
+# Optional. Each ticket uses the target commit at admission. Choose at most one
+# image, dockerfile or devcontainer. File paths are relative to the repository.
+# Instructions add Dockerfile lines. Commands are advice for the agents.
+# environment:
+#   run: container
+#   dockerfile: Dockerfile
+#   instructions: |
+#     RUN python --version
+#   commands:
+#     install: python -m pip install -r requirements.txt
+#     build: python -m build
+#     test: python -m pytest
