@@ -98,14 +98,16 @@ function decode(row: Readonly<Record<string, unknown>>): Intake {
   return { record, ticket, itemId, tryNumber, workType, repository, baseRevision };
 }
 
-export const lockTakeover = declare<[string], ItemState | "taken">(
+export const lockTakeover = declare<[string], { status: ItemState; taken: boolean; cancelFailed: boolean }>(
   "callback",
-  `select status,exists(select from public.item_takeovers where item_id=$1) taken
+  `select status,exists(select from public.item_takeovers where item_id=$1) taken,
+     (select c.receipt->>'disposition' from public.outbox o join public.command_receipts c on c.command_key=o.receipt_key
+      where o.target_ref=$1 and o.payload->>'variant'='cancel' and not o.payload ? 'runId'
+      order by o.created_at desc limit 1) last_cancel
    from public.items_projection where item_id=$1 for update`,
-  ({ status, taken }) => {
-    if (taken === true) return "taken";
+  ({ status, taken, last_cancel }) => {
     if (!validateItemState(status)) throw new Error("Invalid item");
-    return status;
+    return { status, taken: taken === true, cancelFailed: last_cancel === "declined" };
   },
 );
 export const stoppedByOwner = declare<[string], boolean>(

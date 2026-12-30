@@ -137,9 +137,10 @@ export async function takeOverWork(
     const previous = await replayWithin(tx, ctx, request);
     if (previous) return previous;
     const refuse = (reason: string) => disposeWithin(tx, ctx, request, async () => decline(reason));
-    const [status] = await tx.query(sql.lockTakeover, target);
-    const open = status !== "taken" && status !== "failed" && status !== "cancelled";
-    if (open) {
+    const [item] = await tx.query(sql.lockTakeover, target);
+    const status = item?.status;
+    const open = status && !ended.includes(status) && status !== "delivered";
+    if (!item?.taken && status !== "failed" && status !== "cancelled") {
       if (!status || status === "closed" || status === "delivered" || parked === undefined)
         return refuse("takeover_requires_end");
       const runs = await tx.query(sql.takeoverRuns, [target]);
@@ -160,7 +161,7 @@ export async function takeOverWork(
       await tx.query(sql.takeOver, projectId, target, key);
       await tx.query(sql.supersedeTrackerUpdates, target, "pending", "unstarted");
       // The relay cannot deliver the cancel before the takeover protects the publication.
-      if (open) await cancel(tx);
+      if (open && (!item.taken || item.cancelFailed)) await cancel(tx);
       return { variant: "applied", resultingRef: itemRef(ctx.projectId, "item", target, key) };
     });
   });

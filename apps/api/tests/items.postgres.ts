@@ -676,6 +676,15 @@ describe("items", () => {
         [itemId],
       ),
     ).toEqual([{ action: "cancel" }]);
+    await asOwner("update public.outbox set created_at=now()-interval '2 days' where target_ref=$1", [itemId]);
+    expect((await relayOnce(context, accepting, undefined, "dispatch"))?.outcome).toBe("retry_exhausted");
+    expect((await take("retry")).disposition).toBe("applied");
+    expect(
+      await asOwner(
+        "select state from public.outbox where target_ref=$1 and payload->>'variant'='cancel' order by state",
+        [itemId],
+      ),
+    ).toEqual([{ state: 1 }, { state: 3 }]);
     expect(
       await checkRunTokenBinding(context, {
         projectId,
