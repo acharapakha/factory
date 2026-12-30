@@ -7757,7 +7757,7 @@ describe("platform-db", () => {
       return (await listStageTurns(ctx, "agent")).length;
     };
     expect(await sweep(async () => closed)).toBe(1);
-    expect(reports.pop() ?? "").toMatch(/owner.*cancel/);
+    expect(reports.pop()).toBe("Cannot recover ticket: missing execution ID, start or position. Will retry.");
     expect(await item.take("last", "holder")).toBe("granted");
     await item.move(3, "paused", "running");
     await recordApproval(

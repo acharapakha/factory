@@ -309,7 +309,7 @@ export async function recoverStageTurns(
         if (!ended) {
           const id = confirmed.execution;
           if (!id || !(await tx.query(sql.restart, itemId, id))[0])
-            options.report(`Cannot recover ${itemId}: missing execution ID, start or position. Will retry.`);
+            reportOnce(reports, `Cannot recover ${itemId}: missing execution ID, start or position. Will retry.`);
         } else if (traversalId && !held.approvals.length && !(await tx.query(pendingShipment, itemId)).length)
           await tx.query(releaseStageTurn, itemId, traversalId);
       });
