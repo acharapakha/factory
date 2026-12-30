@@ -512,9 +512,10 @@ Files matching `*.lock` and files named `pnpm-lock.yaml` or `package-lock.json` 
 If the attributes cannot be read or the list would fill the answer, the full patch is used.
 The stat includes all changed files, and a diff for a literal path can still show a generated file.
 If the diff is cut, the reviewer is told to ask file by file.
-For a new file whose diff is still cut, `read_file` can show the contents in parts.
-If an ordinary change remains unreadable, the reviewer is told to answer `ask_owner` with reason `unsure` and name the file.
-A generated file named by the tool is no reason for `unsure`, and reviewers still report any problems they see in it.
+When a file diff or `--stat` is cut, the reviewer repeats the command with the separate `start_byte` argument from the cut until the output ends.
+The host scans the whole decoded command output before showing each page.
+Reviewers may skip generated files named by the tool but still report any problems they see in them.
+A cut diff is never an objection or a reason for `unsure`.
 The agent's CLI on the host has no other way to act.
 
 - **Address and token.** MCP over HTTP at `http://127.0.0.1:<port>/mcp`. Every request needs `Authorization: Bearer <token>` with this run's token. A request with an origin or another host name is refused. The worker process that created the container must serve it.

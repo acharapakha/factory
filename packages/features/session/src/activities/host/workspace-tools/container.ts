@@ -21,7 +21,7 @@ export interface Command {
 }
 
 export interface Output {
-  readonly head: Uint8Array;
+  readonly head: Buffer;
   /** Follows the head directly when nothing was dropped. */
   readonly tail: Uint8Array;
   readonly dropped: number;
@@ -35,6 +35,7 @@ export type CommandEnd =
 
 /** More than this ends the command. Nobody reads it, and passing it on would keep the host busy. */
 const maxOutputBytes = 64 * 1024 * 1024;
+export const keepAll = { head: maxOutputBytes, tail: 0 };
 const sweepLimitMs = 10_000;
 /** How long the output of an ended command may take to end, before each next sweep and at last the container's stop. */
 const outputEndLimitsMs = [1000, 2000, 4000];
