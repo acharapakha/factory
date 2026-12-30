@@ -20,10 +20,12 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { setTimeout as pause } from "node:timers/promises";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { trackers } from "../../apps/api/src/bindings/trackers.ts";
 import { deviceLogins } from "../../packages/connectors/client-auth-file/src/index.ts";
@@ -78,11 +80,12 @@ import { ownCommand } from "./own.ts";
 import { checkConflicts, type Draft, ProjectConflict, readProjects } from "./projects.ts";
 import { installation, lastProjects, localReport, type recoveryReport, verifiedStorage } from "./recovery.ts";
 import { firstProject, hasProject, startTickets } from "./setup.ts";
-import { type Program, type Projects, type SupervisorSystem, supervise } from "./supervisor.ts";
+import { DEFAULT_STOP_WITHIN_MS, type Program, type Projects, type SupervisorSystem, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
 const LOOPBACK = "127.0.0.1";
 const SELF = "factory:up";
+const TRACKER_STOP_WITHIN_MS = 150_000;
 
 export class Refused extends Error {}
 
@@ -420,7 +423,7 @@ export function programs(
       return {
         name: "API",
         // Allow the active tracker call and its read-back to finish, including their quota checks.
-        ...(permissions.length && { stopWithinMs: 150_000 }),
+        ...(permissions.length && { stopWithinMs: TRACKER_STOP_WITHIN_MS }),
         command: [node, "apps/api/src/main.ts"],
         cwd,
         env: {
@@ -1123,7 +1126,8 @@ export interface StartSystem {
   watch?: typeof watchPath;
   poll?: (check: () => void) => () => void;
   docker?: NonNullable<Parameters<typeof verifiedStorage>[4]>;
-  processes?: Parameters<typeof leftOver>[2];
+  processes?: Parameters<typeof leftOver>[2] & { stop?: typeof stopProcess };
+  portFree?: typeof portFree;
   recovery?: Parameters<typeof recoveryReport>[1];
   project?: Parameters<typeof runProject>[5];
   inspect?: Parameters<typeof outsideWork>[3];
@@ -1226,6 +1230,7 @@ async function problems(
   docker: boolean,
   mode: StartMode,
   system: StartSystem,
+  recover?: (line: string) => void,
 ): Promise<string[]> {
   const found = testVariables(env);
   if (Number((system.nodeVersion ?? process.versions.node).split(".")[0]) < 26)
@@ -1240,7 +1245,18 @@ async function problems(
   const lock = join(at.logins, ".writer");
   if (existsSync(lock))
     found.push(`Another login command runs, or one was stopped half-way. If none runs, run: rmdir '${lock}'`);
-  return found.concat(await (system.previousStart ?? previousStart)(at, env, mode, docker));
+  const prior =
+    recover && !system.previousStart
+      ? await checkPreviousStart(
+          at,
+          env,
+          mode,
+          docker,
+          { ...priorSystem, ...system.processes, portFree: system.portFree ?? portFree, ask: system.run ?? ask },
+          { say: recover, stop: system.processes?.stop ?? stopProcess },
+        )
+      : await (system.previousStart ?? previousStart)(at, env, mode, docker);
+  return found.concat(prior);
 }
 
 function commandLeft(old: readonly Started[]) {
@@ -1255,38 +1271,104 @@ function commandLeft(old: readonly Started[]) {
 export const runningCommand = async (at: Places, system?: Parameters<typeof leftOver>[2]) =>
   commandLeft(await leftOver(at, undefined, system));
 
-export async function previousStart(
+function stopProcess(pid: number, signal: NodeJS.Signals) {
+  try {
+    // The earlier launcher recorded this PID. Its descendants have no recorded identity.
+    process.kill(pid, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+}
+
+const priorSystem = { startOf, commandStart, exists, portFree, ask };
+
+async function stopPrevious(
+  at: Places,
+  { name, pid, since }: Started,
+  system: typeof priorSystem,
+  stop: typeof stopProcess,
+) {
+  const stillRuns = async () => {
+    const now = await system.startOf(pid);
+    if (now && since && now === since && Number.isSafeInteger(pid) && pid > 0) return true;
+    if ((now && since && now !== since) || !system.exists(pid)) return false;
+    throw new Refused(`Cannot identify a process of the previous start (PID ${pid} in ${at.running}).`);
+  };
+  if (!(await stillRuns())) return;
+  stop(pid, "SIGTERM");
+  const wait = async (ms: number) => {
+    const until = performance.now() + ms;
+    while (await stillRuns()) {
+      if (performance.now() >= until) return false;
+      await pause(100);
+    }
+    return true;
+  };
+  // The earlier API may have been finishing a tracker write.
+  if (await wait(name === "API" ? TRACKER_STOP_WITHIN_MS : DEFAULT_STOP_WITHIN_MS)) return;
+  if (!(await stillRuns())) return;
+  stop(pid, "SIGKILL");
+  if (!(await wait(5_000))) throw new Refused(`The earlier ${name} (process ${pid}) did not stop.`);
+}
+
+export function previousStart(
   at: Places,
   env: NodeJS.ProcessEnv,
   mode: StartMode | "stopped",
   docker = true,
-  system = { startOf, commandStart, exists, portFree, ask },
+  system = priorSystem,
+) {
+  return checkPreviousStart(at, env, mode, docker, system);
+}
+
+async function checkPreviousStart(
+  at: Places,
+  env: NodeJS.ProcessEnv,
+  mode: StartMode | "stopped",
+  docker: boolean,
+  system: typeof priorSystem,
+  recover?: { say: (line: string) => void; stop: typeof stopProcess },
 ) {
   const found: string[] = [];
   const own = addresses(env);
   // The installed build still owns its ports, processes and proxy during the update check.
   if (mode === "update") return found;
-  const strict = mode === "resume" || mode === "stopped";
+  const strict = !!recover || mode === "resume" || mode === "stopped";
   const old = await leftOver(at, strict ? found : undefined, system);
   const command = commandLeft(old);
+  const first = old.filter(({ name }) => name === SELF);
+  const clean = !command && first.length === 0 && found.length === 0 ? recover : undefined;
   if (command) found.push(command);
-  else if (old.length > 0) {
+  else if (clean && old.length > 0) {
+    for (const program of old.toReversed()) await stopPrevious(at, program, system, clean.stop);
+    clean.say(`Stopped programs of an earlier start: ${old.map(({ name, pid }) => `${name} (${pid})`).join(", ")}.`);
+  } else if (old.length > 0) {
     // The first of them stops the others in order, if it still runs.
-    const first = old.filter(({ name }) => name === SELF);
     found.push(
       `An earlier start still runs: ${old.map(({ name, pid }) => `${name} (process ${pid})`).join(", ")}. ` +
         `Stop it with: kill ${(first.length > 0 ? first : old).map(({ pid }) => pid).join(" ")}`,
     );
   }
+  const dockerEnv = forDocker(env);
+  const findProxy = () =>
+    system.ask("docker", ["ps", "-aq", "--no-trunc", "--filter", `name=^${own.proxy}$`], dockerEnv);
+  // Capture the ID before checking ports so removal cannot target a replacement by name.
+  const proxy = docker ? await findProxy() : "";
   // Not the board's port: without it only the board is off, and that is said when it can't start.
-  for (const port of old.length > 0 ? [] : [own.api, own.tools, own.runner])
+  for (const port of old.length > 0 && !clean ? [] : [own.api, own.tools, own.runner])
     if (!(await system.portFree(port)))
       found.push(`Another program uses port ${port}, which the factory needs. Stop it, or set FACTORY_PORT.`);
-  const proxy = docker
-    ? await system.ask("docker", ["ps", "-aq", "--filter", `name=^${own.proxy}$`], forDocker(env))
-    : "";
   if (strict && proxy === undefined) found.push("Docker cannot check for the proxy of an earlier start.");
-  else if (proxy)
+  else if (
+    proxy &&
+    clean &&
+    found.length === 0 &&
+    proxy === (await readFile(proxyIdFile(at), "utf8").catch(() => "")).trim()
+  ) {
+    if ((await system.ask("docker", ["rm", "-f", proxy], dockerEnv)) !== undefined || (await findProxy()) === "")
+      clean.say(`Removed the proxy container of an earlier start (${own.proxy}).`);
+    else found.push(`Docker could not remove the proxy container of an earlier start (${own.proxy}).`);
+  } else if (proxy)
     found.push(`The proxy's container of an earlier start is still there. Remove it with: docker rm -f ${own.proxy}`);
   return found;
 }
@@ -1367,6 +1449,7 @@ async function checkPrerequisites(
   imageMode: "look" | "get",
   noProject?: string,
   system: StartSystem = {},
+  recover?: (line: string) => void,
 ) {
   const run = system.run ?? ask;
   const image = (mode: "look" | "get") =>
@@ -1402,7 +1485,7 @@ async function checkPrerequisites(
   }
   const missing = [
     ...listed(homeProblem),
-    ...(await problems(at, env, docker, mode, system)),
+    ...(await problems(at, env, docker, mode, system, "machine" in found ? recover : undefined)),
     ...unsuitable,
     ...("missing" in found ? found.missing : []),
     ...listed(looked?.problem),
@@ -1493,6 +1576,7 @@ export async function up(
     resume ? "look" : "get",
     noProject,
     system,
+    kind === "start" && _held ? say : undefined,
   );
   if (choice.config && config !== choice.config) throw new Refused("The selected stack changed.");
   const unchanged = async () => {

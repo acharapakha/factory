@@ -2260,6 +2260,147 @@ describe("factory", () => {
     expect(await problems()).toMatch(new RegExp(`Another program uses port ${first}`));
   });
 
+  it.each(["matching", "different", "missing"] as const)("startup checks a %s proxy ID record", async (record) => {
+    const site = startMachine();
+    const { at, env, system } = site;
+    const proxy = `factory-proxy-${env.FACTORY_PORT}`;
+    const run = system.run ?? expect.unreachable();
+    writeFileSync(at.running, JSON.stringify([{ name: "factory:up", pid: 101, since: "earlier" }]));
+    system.processes = {
+      startOf: async () => undefined,
+      commandStart: async () => undefined,
+      exists: () => false,
+      stop: () => expect.unreachable("No processes survived"),
+    };
+    const id = "a".repeat(64);
+    const idFile = join(at.home, "proxy.id");
+    const recorded = record === "matching" ? id : `${id.slice(0, -1)}b`;
+    if (record !== "missing") writeFileSync(idFile, recorded);
+    let container = id;
+    delete system.previousStart;
+    system.portFree = async () => true;
+    system.run = async (file, args, settings, raw) => {
+      if (file === "docker" && args[0] === "ps") {
+        expect(args).toStrictEqual(["ps", "-aq", "--no-trunc", "--filter", `name=^${proxy}$`]);
+        return container;
+      }
+      if (file === "docker" && args[0] === "rm") {
+        expect(() => {
+          using _lock = onlyStart(at);
+        }).toThrow(/Another start/);
+        expect(args).toStrictEqual(["rm", "-f", container]);
+        const removed = container;
+        container = "";
+        return removed;
+      }
+      return run(file, args, settings, raw);
+    };
+    const { status, stderr, stdout, seen } = await launchMachine(site);
+    if (record !== "matching") {
+      expect(status).toBe(1);
+      expect(stderr).toMatch(/proxy's container of an earlier start is still there/);
+      expect(container).toBe(id);
+      expect(stdout).not.toContain("Removed the proxy");
+      expect(seen).toStrictEqual([]);
+      if (record === "missing") expect(existsSync(idFile)).toBe(false);
+      else expect(readFileSync(idFile, "utf8")).toBe(recorded);
+      return;
+    }
+    expect(status, stderr).toBe(0);
+    expect(container).toBe("");
+    expect(existsSync(idFile)).toBe(false);
+    expect(stdout.split("\n").filter((line) => line.includes("Removed the proxy"))).toStrictEqual([
+      `Removed the proxy container of an earlier start (${proxy}).`,
+    ]);
+    expect(seen.some(({ name }) => name === "API")).toBe(true);
+  });
+
+  it("a start stops only the verified surviving programs and checks their ports before starting", async () => {
+    const site = startMachine();
+    const { at, env, system } = site;
+    const [launcher, api, board, proxy, worker, runner, reused, foreign] = [101, 102, 103, 104, 105, 106, 107, 108];
+    const record = [
+      { name: "factory:up", pid: launcher },
+      { name: "API", pid: api },
+      { name: "board", pid: board },
+      { name: "proxy", pid: proxy },
+      { name: "worker", pid: worker },
+      { name: "runner", pid: runner },
+      { name: "worker", pid: reused },
+    ];
+    writeFileSync(at.running, JSON.stringify(record.map((entry) => ({ ...entry, since: "earlier" }))));
+    const times = new Map<number, string>([api, board, proxy, worker, runner].map((pid) => [pid, "earlier"]));
+    times.set(reused, "later");
+    times.set(foreign, "earlier");
+    const stopped: [number, NodeJS.Signals][] = [];
+    const checked: number[] = [];
+    delete system.previousStart;
+    system.processes = {
+      startOf: async (pid) => {
+        const since = times.get(pid);
+        if (pid === runner && stopped.length === 1) times.delete(pid);
+        return since;
+      },
+      commandStart: async () => undefined,
+      exists: (pid) => times.has(pid),
+      stop(pid, signal) {
+        expect(() => {
+          using _lock = onlyStart(at);
+        }).toThrow(/Another start/);
+        if (pid !== runner) {
+          expect(times.has(runner)).toBe(false);
+          times.delete(pid);
+        }
+        stopped.push([pid, signal]);
+      },
+    };
+    system.portFree = async (port) => {
+      expect([...times.keys()]).toStrictEqual([reused, foreign]);
+      checked.push(port);
+      return true;
+    };
+    const { status, stderr, stdout, seen } = await launchMachine(site);
+    expect(status, stderr).toBe(0);
+    expect(stopped).toStrictEqual([runner, worker, proxy, board, api].map((pid) => [pid, "SIGTERM"]));
+    expect(checked).toStrictEqual([0, 1, 2].map((offset) => Number(env.FACTORY_PORT) + offset));
+    expect(stdout.split("\n").filter((line) => line.includes("Stopped programs of an earlier start"))).toStrictEqual([
+      "Stopped programs of an earlier start: API (102), board (103), proxy (104), worker (105), runner (106).",
+    ]);
+    expect(seen.some(({ name }) => name === "API")).toBe(true);
+  });
+
+  it("a start refuses a living launcher and leaves its programs and proxy alone", async () => {
+    const site = startMachine();
+    const { at, system } = site;
+    const record = JSON.stringify([
+      { name: "factory:up", pid: 101, since: "earlier" },
+      { name: "API", pid: 102, since: "earlier" },
+    ]);
+    writeFileSync(at.running, record);
+    const run = system.run ?? expect.unreachable();
+    delete system.previousStart;
+    system.processes = {
+      startOf: async () => "earlier",
+      commandStart: async () => undefined,
+      exists: () => true,
+      stop: () => expect.unreachable("A living launcher owns its programs"),
+    };
+    system.portFree = async () => expect.unreachable("The earlier launcher owns its ports");
+    system.run = async (file, args, settings, raw) => {
+      if (file === "docker" && args[0] === "ps") return "old-proxy-id";
+      expect(args[0]).not.toBe("rm");
+      return run(file, args, settings, raw);
+    };
+    const { status, stderr, stdout, seen } = await launchMachine(site);
+    expect(status).toBe(1);
+    expect(stderr).toMatch(
+      /An earlier start still runs: factory:up \(process 101\), API \(process 102\)\. Stop it with: kill 101/,
+    );
+    expect(stdout).not.toMatch(/Stopped programs|Removed the proxy/);
+    expect(seen).toStrictEqual([]);
+    expect(readFileSync(at.running, "utf8")).toBe(record);
+  });
+
   it("a start with the newest board installs a newer release and uses it", async () => {
     const folder = home();
     const { web, archive, newest } = releases(folder, contractFile);
