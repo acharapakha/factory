@@ -3,7 +3,7 @@ import { openForOwner } from "../../apps/api/src/bindings/commands.ts";
 import { databaseLogin, openDatabase } from "../../apps/api/src/bindings/database.ts";
 import { clientAuth } from "../../apps/api/src/bindings/logins.ts";
 import { clock } from "../../apps/worker/src/bindings/activities.ts";
-import { chooseCodeHost } from "../../apps/worker/src/bindings/code-hosts.ts";
+import { chooseCodeHost, loadCodeHosts } from "../../apps/worker/src/bindings/code-hosts.ts";
 import { validateId, validateProjectId } from "../../packages/contracts/src/index.ts";
 import { answerFoundPush, readRecovery, recoverShipment } from "../../packages/features/broker/src/activities/index.ts";
 import { readProjectSetup } from "../../packages/platform-db/src/index.ts";
@@ -25,7 +25,11 @@ async function recheck(env: NodeJS.ProcessEnv) {
     const configuration = (await readProjectSetup(context))?.setup.configuration;
     const [target, ...others] = configuration?.repos ?? [];
     if (!configuration || !target || others.length) throw new Error();
-    const { place, open } = chooseCodeHost(configuration, target);
+    const hosts = await loadCodeHosts({
+      ownRoot: env.FACTORY_OWN_ROOT,
+      ownSecretsRoot: env.FACTORY_OWN_SECRETS_ROOT,
+    });
+    const { place, open } = chooseCodeHost(configuration, target, hosts);
     const host = open();
     try {
       const deps = {

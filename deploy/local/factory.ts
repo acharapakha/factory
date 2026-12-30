@@ -26,6 +26,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as pause } from "node:timers/promises";
+import { loadCodeHosts } from "../../apps/api/src/bindings/code-hosts.ts";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { trackers } from "../../apps/api/src/bindings/trackers.ts";
 import { deviceLogins } from "../../packages/connectors/client-auth-file/src/index.ts";
@@ -345,7 +346,13 @@ export function programs(
       name: "project inventory",
       command: [node, "apps/api/src/main.ts", "project", "inventory"],
       cwd,
-      env: { ...plain, ...database, FACTORY_LOGIN_ROOT: logins, FACTORY_TOKEN: token },
+      env: {
+        ...plain,
+        ...database,
+        FACTORY_OWN_ROOT: ownEnv(at).FACTORY_OWN_ROOT,
+        FACTORY_LOGIN_ROOT: logins,
+        FACTORY_TOKEN: token,
+      },
     } satisfies Program,
     control: (project: LocalProject, file: string, bootId: string): Program => ({
       name: "project control",
@@ -508,7 +515,7 @@ export function programs(
         ...mode(project),
         FACTORY_REVIEW_APPROVAL: project.reviewApproval ? project.projectId : "false",
         ...(project.helpers && { FACTORY_HELPERS: "on" }),
-        FACTORY_OWN_ROOT: join(at.home, "own"),
+        ...ownEnv(at),
         FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_SCANNER: machine.scanner,
       },
@@ -991,14 +998,15 @@ type Found =
 
 export async function localProjectDefaults(at: Places, load = loadPacks) {
   const packs = await load();
-  const { entries, refused: refusedWorkTypes } = await loadOwnWorkTypes(
-    join(at.home, "own"),
-    packs,
-    whyOwnWorkTypeCannotRun,
-  );
+  const FACTORY_OWN_ROOT = join(at.home, "own");
+  const [{ entries, refused: refusedWorkTypes }, codeHosts] = await Promise.all([
+    loadOwnWorkTypes(FACTORY_OWN_ROOT, packs, whyOwnWorkTypeCannotRun),
+    loadCodeHosts({ FACTORY_OWN_ROOT }),
+  ]);
   return {
     ...machineDefaults({ image: "none", dataRoot: "/" }, { ...packs, workTypes: [...packs.workTypes, ...entries] }),
     refusedWorkTypes,
+    codeHosts,
   };
 }
 
@@ -1182,7 +1190,13 @@ async function lookAtMachine(
   if (docker && !dockerSocket) missing.push("Docker must run on this machine, behind a local socket.");
   const { requirements, apiEnv } = providerRequirements(projects, env);
   missing.push(...requirements);
-  if (!installed(env, "gh")) missing.push("GitHub's program gh is not installed. Install it and run: gh auth login");
+  const needsGitHub =
+    !projects.length ||
+    projects.some(({ project }) =>
+      project.configuration.connectors.some(({ connector }) => connector === "connector-github"),
+    );
+  if (needsGitHub && !installed(env, "gh"))
+    missing.push("GitHub's program gh is not installed. Install it and run: gh auth login");
   const fetchScanner = join(repository, "packages/platform/scan/scripts/fetch-gitleaks.ts");
   const scannerEnv = { ...pick(env, PLAIN) };
   // Match readBuild's release selection, including Git worktrees with a .git file.
@@ -2034,6 +2048,7 @@ export async function runProject(
       ...pick(env, PLAIN),
       ...databaseEnv(at, stack),
       ...defaults,
+      ...(recheck && ownEnv(at)),
       ...(file && { FACTORY_PROJECT_FILE: file }),
       ...(abandon && { FACTORY_INSTANCE_ID: INSTANCE_ID }),
       FACTORY_LOGIN_ROOT: at.logins,

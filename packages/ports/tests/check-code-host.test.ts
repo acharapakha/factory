@@ -12,6 +12,40 @@ function checkHost(open: OpenCodeHost) {
 }
 
 type Host = Awaited<ReturnType<OpenCodeHost>>["host"];
+
+const noChecks = (headSha: string) => ({
+  headSha,
+  overall: "none" as const,
+  entries: [] as const,
+  awaited: "ci_never_started",
+});
+
+const openWithoutHostChecks: OpenCodeHost = async (canary) => {
+  const standIn = await openExample(canary);
+  const { host } = standIn;
+  return {
+    ...standIn,
+    gaps: { ...standIn.gaps, hostChecks: true },
+    setChecksOnSha: async () => {},
+    host: {
+      ...host,
+      async liveFacts(target) {
+        const result = await host.liveFacts(target);
+        return result.ok && target.headSha
+          ? {
+              ok: true,
+              value: { ...result.value, checks_on_head: { status: "known", checks: noChecks(target.headSha) } },
+            }
+          : result;
+      },
+      async getChecks(repo, headSha, requiredChecks, baseBranch) {
+        const result = await host.getChecks(repo, headSha, requiredChecks, baseBranch);
+        return result.ok ? { ok: true, value: noChecks(headSha) } : result;
+      },
+    },
+  };
+};
+
 const wrongAnswers: readonly [name: string, diagnostic: string, patch: (host: Host) => Partial<Host>][] = [
   [
     "merge queue",
@@ -85,17 +119,25 @@ const wrongAnswers: readonly [name: string, diagnostic: string, patch: (host: Ho
 ];
 
 describe("check a code host", () => {
-  // Why: an agent can copy the example and check it with all four honest gaps under the locked runner.
+  // Why: an agent can copy the example and check it with honest gaps under the locked runner.
   it("passes the guide example and reports its gaps on one line", async () => {
     const run = await checkHost(openExample);
+    expect(run.status, run.output).toBe(0);
+    expect(run.output).toBe("Declared code host gaps: branchProtection, mergeQueue, repoVisibility.\n");
+  });
+
+  // Why: a code host with no check API must still pass the locked check when it declares hostChecks honestly.
+  it("passes a code host that honestly declares no host checks", async () => {
+    const run = await checkHost(openWithoutHostChecks);
     expect(run.status, run.output).toBe(0);
     expect(run.output).toBe("Declared code host gaps: branchProtection, hostChecks, mergeQueue, repoVisibility.\n");
   });
 
   // Why: a gap declaration cannot be used to pass by inventing the missing answer.
-  it.each(wrongAnswers)("refuses a made-up answer for %s", async (_name, diagnostic, patch) => {
+  it.each(wrongAnswers)("refuses a made-up answer for %s", async (name, diagnostic, patch) => {
+    const openBase = name === "host checks" ? openWithoutHostChecks : openExample;
     const run = await checkHost(async (canary) => {
-      const standIn = await openExample(canary);
+      const standIn = await openBase(canary);
       return { ...standIn, host: { ...standIn.host, ...patch(standIn.host) } };
     });
     expect(run.status).toBe(1);
@@ -146,7 +188,7 @@ describe("check a code host", () => {
       let waiting = false;
       return {
         ...standIn,
-        gaps: { hostChecks: true, branchProtection: true, repoVisibility: true },
+        gaps: { branchProtection: true, repoVisibility: true },
         host: {
           ...host,
           async readQueue(input) {

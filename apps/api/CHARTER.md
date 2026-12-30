@@ -292,6 +292,8 @@ In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostna
 
 `src/bindings/code-hosts.ts` is the one list of code hosts, for setup, repository claims and pull request links.
 The `code-host` connector whose `connectorInstanceId` matches a repository's `codeHostInstanceId` picks the entry by its name, and setup refuses each `code-host` name that isn't in the list, also one that nothing uses yet.
+`project setup`, `project check` and `project inventory` append the accepted `code-host` connectors in `FACTORY_OWN_ROOT` to the built-in entry, giving the refusal sentence when a project names a waiting or broken connector.
+An own code host takes `<owner>:<name>` as `externalRepoId`, opens with a scoped `secret(name)` callback under `FACTORY_OWN_SECRETS_ROOT`, leaves pull request links out, and says plainly during setup that branch merge rules aren't reported.
 
 `src/bindings/trackers.ts` lists the ticket trackers.
 The `connector` of a project's `work-source` picks one by its name.

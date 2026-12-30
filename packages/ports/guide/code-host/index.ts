@@ -1,6 +1,7 @@
 // A teaching connector for one in-memory repository. Replace the remote with the host's API and Git transport.
 import { createHash } from "node:crypto";
 import type {
+  CheckEntry,
   ChecksSummary,
   CodeHost,
   CodeHostConnector,
@@ -46,6 +47,7 @@ export function memoryRemote() {
     [thirdSha, [baseSha]],
   ]);
   const pushed = new Set([baseSha]);
+  const checks = new Map<string, readonly CheckEntry[]>();
   const pulls = new Map<number, Pr>();
   const mirrors = new Map<string, string>();
   let probeFault: CodeHostProbeFailureCode | undefined;
@@ -58,11 +60,21 @@ export function memoryRemote() {
     refs,
     parents,
     pushed,
+    checks,
     pulls,
     mirrors,
     includes,
-    recordPush(branch: string, revision: string) {
+    setChecks(revision: string, entries: readonly CheckEntry[]) {
+      checks.set(revision, [...entries]);
+    },
+    recordPush(branch: string, revision: string, mirrorPath?: string) {
       pushes++;
+      if (branch !== repo.defaultBranch && !parents.has(revision)) {
+        const origin = (mirrorPath ? mirrors.get(mirrorPath) : undefined) ?? [...mirrors.values()].at(-1) ?? baseSha;
+        parents.set(revision, [origin]);
+      }
+      if (branch !== repo.defaultBranch && !checks.has(revision))
+        checks.set(revision, [{ name: "check", kind: "check_run", status: "completed", conclusion: "success" }]);
       refs.set(branch, revision);
       pushed.add(revision);
       for (const pr of pulls.values()) if (pr.state === "open" && pr.headRef === branch) pr.headSha = revision;
@@ -192,6 +204,49 @@ const noChecks = (headSha: string): ChecksSummary => ({
   awaited: "ci_never_started",
 });
 
+const failedConclusions = new Set(["failure", "cancelled", "timed_out", "action_required", "stale", "startup_failure"]);
+
+function summarizeChecks(
+  headSha: string,
+  entries: readonly CheckEntry[],
+  required: readonly string[] = [],
+): ChecksSummary {
+  const finished = (entry: CheckEntry) =>
+    entry.status === "completed" && entry.conclusion !== null && entry.conclusion !== "pending";
+  const failed = entries.filter(
+    (entry) =>
+      finished(entry) &&
+      (failedConclusions.has(entry.conclusion ?? "") ||
+        (entry.conclusion !== "success" && required.includes(entry.name))),
+  );
+  if (failed.length) {
+    const names = [
+      ...new Set(
+        failed.map(({ name }) => name.replace(/[^A-Za-z0-9._~-]+/g, "_").replace(/^_+|_+$/g, "")).filter(Boolean),
+      ),
+    ];
+    return {
+      headSha,
+      overall: "failed",
+      entries,
+      awaited: names.length ? `ci_failed:${names.join(":")}`.slice(0, 128) : "ci_failed",
+    };
+  }
+  if (!entries.every(finished)) return { headSha, overall: "pending", entries };
+  if (!entries.length) return noChecks(headSha);
+  const missing = required.find((name) => !entries.some((entry) => entry.name === name));
+  if (missing)
+    return {
+      headSha,
+      overall: "pending",
+      entries,
+      awaited: `ci_check_missing:${missing.replace(/[^A-Za-z0-9._:~-]+/g, "_")}`.slice(0, 128),
+    };
+  if (!entries.some(({ conclusion }) => conclusion === "success"))
+    return { headSha, overall: "pending", entries, awaited: "ci_only_skipped" };
+  return { headSha, overall: "green", entries };
+}
+
 function observe(evidence: ProbeEvidence, differences: readonly ProbeFieldMismatch[] = []): CodeHostProbeOutcome {
   const targetId =
     evidence.prNumber === undefined
@@ -311,30 +366,43 @@ export function connectorFor(remote: ReturnType<typeof memoryRemote>): CodeHostC
         async liveFacts(target) {
           if (!(await authed())) return authFailed();
           if (!forRepo(target.repo)) return missing("repo");
-          const { branch, baseBranch = repo.defaultBranch, headSha, prNumber } = target;
+          const { branch, baseBranch = repo.defaultBranch, headSha, prNumber, pushedCommitTree } = target;
           const base = refs.get(baseBranch);
           const head = headSha ?? refs.get(branch);
           const pr = prNumber === undefined ? undefined : pulls.get(prNumber);
+          const localMirror =
+            head !== undefined && pushedCommitTree?.commitSha === head ? pushedCommitTree.mirrorPath : undefined;
+          const origin =
+            head !== undefined && remote.parents.has(head)
+              ? head
+              : localMirror
+                ? (remote.mirrors.get(localMirror) ?? [...remote.mirrors.values()].at(-1) ?? baseSha)
+                : undefined;
           return ok({
             checkedAtMs: Date.now(),
             ref_state: ref(branch),
             base_ref: ref(baseBranch),
             branch_protection: unknown,
             repo_visibility: unknown,
-            checks_on_head: headSha ? { status: "known", checks: noChecks(headSha) } : { status: "not_applicable" },
+            checks_on_head: headSha
+              ? {
+                  status: "known",
+                  checks: summarizeChecks(headSha, remote.checks.get(headSha) ?? [], target.requiredChecks),
+                }
+              : { status: "not_applicable" },
             pr_state: pr
               ? { status: "known", pr: livePr(pr) }
               : prNumber === undefined
                 ? { status: "not_applicable" }
                 : unknown,
             headIncludesBase:
-              base && head && remote.pushed.has(head)
+              base && head && (remote.pushed.has(head) || Boolean(localMirror)) && origin
                 ? {
                     status: "known",
                     headSha: head,
                     baseBranch,
                     baseSha: base,
-                    includesBase: remote.includes(base, head),
+                    includesBase: remote.includes(base, origin),
                   }
                 : { status: "unknown", reason: "ancestry_unverified" },
           } satisfies CodeHostLiveFacts);
@@ -358,7 +426,7 @@ export function connectorFor(remote: ReturnType<typeof memoryRemote>): CodeHostC
           const previousSha = refs.get(branch) ?? null;
           if (previousSha !== expectedOldSha)
             return stale("head_sha_moved", expectedOldSha ?? "absent", previousSha ?? "absent");
-          remote.recordPush(branch, headSha);
+          remote.recordPush(branch, headSha, req.mirrorPath);
           return writeResult("push_branch", { branch, headSha, previousSha });
         },
         probeRef: (req) =>
@@ -499,10 +567,17 @@ export function connectorFor(remote: ReturnType<typeof memoryRemote>): CodeHostC
               ),
             );
           }),
-        async getChecks(repo, headSha) {
+        async getChecks(repo, headSha, requiredChecks = []) {
           if (!(await authed())) return authFailed();
           if (!forRepo(repo)) return missing("repo");
-          return sha.test(headSha) ? ok(noChecks(headSha)) : invalid("headSha");
+          if (
+            !Array.isArray(requiredChecks) ||
+            !requiredChecks.every((name) => typeof name === "string" && name.trim())
+          )
+            return invalid("requiredChecks");
+          return sha.test(headSha)
+            ? ok(summarizeChecks(headSha, remote.checks.get(headSha) ?? [], requiredChecks))
+            : invalid("headSha");
         },
         async readQueue(req) {
           if (!(await authed())) return authFailed();

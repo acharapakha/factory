@@ -26,18 +26,18 @@ A connector is the code between the factory and one tool. Its kind is `work-sour
      For `provider`, supply the connector and an explicit fixture environment where `find` finds the absolute program path. Supply `signOut` and, if you implement `ask`, `failQuestion`. The stand-in's short question answers `"answer"` before that failure.
 4. **Check it**: `connector check <id>`, in MCP `factory_connector_check`. The check verifies the named export and its ID before running the suite. For trackers and code hosts it reports all declared gaps, even on a pass. For worker runtimes it reports models, signed out and quota as unchecked.
 5. **Correct it until it passes.** A connector has no option or switch used only by its stand-in. Fix the connector or bring the stand-in into line with the tool, then check again until every case passes. Stop only if the tool itself makes a case impossible to pass, and tell the user which case and why.
-6. **Tell the user** that it passed and what the tool can't do. For trackers and worker runtimes, their yes is needed before the factory uses it.
-   Code hosts can be built and checked now. Accepting and using them in a project comes later.
+6. **Tell the user** that it passed and what the tool can't do. Their yes is needed before the factory uses it.
+   For a tracker or a code host, ask the user to store any required login with `node deploy/local/factory.ts own secret <id> <name>` and say yes with `node deploy/local/factory.ts own accept <id>`. For a code host, name `connector: <id>` and `<owner>:<repository>` as `externalRepoId` in the project file, then start the factory again.
    For a worker runtime, ask the user to install the program, sign in with it, say yes with `node deploy/local/factory.ts own accept <id>`, and start the factory again. The connector's eligible models join the pool automatically.
 
 ## Names
 
-Use the same name for the folder, the exported `connector.id` and the `id` in `connector.yaml`. Use lowercase letters, digits and hyphens, beginning with a letter for worker runtimes.
+Use the same name for the folder, the exported `connector.id` and the `id` in `connector.yaml`. Use lowercase letters, digits and hyphens, starting with `connector-` for trackers and code hosts named in a project file and beginning with a letter for worker runtimes.
 
 ## Code host check
 
 The host must have pull requests or merge requests. Plain Git servers without them are unsupported.
-Mirror the requested branch and report the commit just fetched. Use a compare-and-swap lease for pushes and pin every merge to the head that the owner approved.
+Mirror the requested branch and report the commit just fetched. Before a push, `liveFacts` receives `pushedCommitTree: { commitSha, mirrorPath }` for the local mirror on the factory host, so check ancestry in `mirrorPath` against the live base commit when the remote does not have `headSha` yet. Use a compare-and-swap lease for pushes and pin every merge to the head that the owner approved.
 Simulate a lost reply after the host commits a write. Reconcile through an independent read and count the writes at the remote, including repeated writes of the same commit.
 
 Declare a gap only when the host lacks that capability or fact. Every fixture must declare the same gaps.
@@ -51,7 +51,7 @@ Declare a gap only when the host lacks that capability or fact. Every fixture mu
 
 ### Give Git its login
 
-When code-host loading is available, the host-side connector will get a scoped `secret(name)` callback. Use it to read the login the owner stores with `node deploy/local/factory.ts own secret <id> <name>`. Git fetches and pushes run on the factory host. Keep mirror URLs and configuration free of credentials. For those calls, use `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` and an empty `credential.helper`.
+The host-side connector gets a scoped `secret(name)` callback. Use it to read the login the owner stores with `node deploy/local/factory.ts own secret <id> <name>`. Git fetches and pushes run on the factory host. Keep mirror URLs and configuration free of credentials. For those calls, use `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` and an empty `credential.helper`.
 
 For HTTPS, pass the authorization header only in the Git child's environment, using `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=http.<origin>/.extraHeader` and `GIT_CONFIG_VALUE_0`. For SSH, give the Git child a private temporary key file through `GIT_SSH_COMMAND`, with the key file readable only by the owner, and delete it in `finally`. Keep the secret value out of arguments, config, logs, receipts and errors. The runner, ticket agents and their workspaces receive no host login. During the check, use only the synthetic login and in-memory transport.
 

@@ -13,9 +13,9 @@ import {
   HOST_UNREADABLE,
   POC_BRANCH_NAME,
 } from "@acharapakha/factory-ports/code-host";
-import type { Command, GitReply, gitRunner } from "./git-runner.ts";
+import { type Command, type GitExec, type GitReply, gitRunner } from "./git-runner.ts";
 import { authFailed, fail, invalid, isTimeout, ok, unavailable, validRepo } from "./http.ts";
-import { WRITE_WITHIN_MS } from "./limits.ts";
+import { MAX_REQUEST_MS, WRITE_WITHIN_MS } from "./limits.ts";
 
 export const NON_FAST_FORWARD = "non_fast_forward";
 
@@ -114,6 +114,16 @@ export type Access = (
 export type MirrorAncestryResult =
   | { readonly status: "known"; readonly includesBase: boolean }
   | { readonly status: "unknown"; readonly reason: "ancestry_unverified" | "timeout" };
+
+export async function mirrorIncludes(
+  mirrorPath: string,
+  baseSha: string,
+  headSha: string,
+  executeGit?: GitExec,
+): Promise<boolean | null> {
+  const result = await checkMirrorAncestry(gitRunner(MAX_REQUEST_MS, executeGit), mirrorPath, baseSha, headSha);
+  return result.status === "known" ? result.includesBase : null;
+}
 
 export async function checkMirrorAncestry(
   runner: ReturnType<typeof gitRunner>,

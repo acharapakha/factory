@@ -148,15 +148,60 @@ describe("own", () => {
     expect(readdirSync(secrets)).toStrictEqual([]);
   });
 
-  // Why: authors can check a code-host connector before its kind is available for acceptance.
-  it("refuses a code host before running its check or asking for approval", async () => {
+  // Why: a code-host connector uses the same check, gap report and approval record as an own tracker or provider.
+  it("a yes accepts a checked code-host connector, shows its gaps, and waits again after a change", async () => {
     const { at } = home();
-    writeFileSync(join(at, "own/connectors/tracker/connector.yaml"), "kind: code-host\n");
-    const refused = await typing(at, "yes\r", ACCEPT, undefined, async () => {
-      throw new Error("The refusal must happen before the check");
-    });
-    expect(refused).toBe("You can check a code-host connector, but the factory cannot accept it yet.");
-    expect(existsSync(join(at, "own/accepted.yaml"))).toBe(false);
+    const root = join(at, "own");
+    const addHost = async (name: string, noChecks = false) => {
+      const files = ["connector.yaml", "index.ts", "conformance.ts"].map((path) => {
+        let bytes =
+          path === "connector.yaml"
+            ? `id: ${name}\nkind: code-host\n`
+            : readFileSync(join(repository, "packages/ports/guide/code-host", path), "utf8").replace(
+                'id: "code-host"',
+                `id: "${name}"`,
+              );
+        if (noChecks)
+          bytes = bytes
+            .replace(
+              '      if (branch !== repo.defaultBranch && !checks.has(revision))\n        checks.set(revision, [{ name: "check", kind: "check_run", status: "completed", conclusion: "success" }]);\n',
+              "",
+            )
+            .replace(
+              "gaps: { mergeQueue: true, branchProtection: true, repoVisibility: true },",
+              "gaps: { mergeQueue: true, hostChecks: true, branchProtection: true, repoVisibility: true },",
+            )
+            .replace("remote.setChecks(revision, checks);", "");
+        return { path, bytes };
+      });
+      await addOwn(root, { kind: "connector", name, files, why: "Add code host" }, git);
+    };
+    const name = "connector-code-host";
+    await addHost(name);
+    const shown = await typing(at, "yes\r", ["accept", name]);
+    expect(shown).toContain(`Connector: ${name}\nKind: code-host`);
+    expect(shown).toContain(
+      "This tool can't tell: which branches are protected, a merge queue, who can see the repository.",
+    );
+    expect(shown).toContain("This connector takes effect at the next start.");
+    expect(shown).toMatch(new RegExp(`Accepted the connector ${name}\\.$`));
+    const state = async () => {
+      const { accepted, waiting } = await acceptedOwn(root, "code-host");
+      return { accepted: accepted.map(({ name }) => name), waiting };
+    };
+    expect(await state()).toStrictEqual({ accepted: [name], waiting: [] });
+
+    const noChecksName = "connector-no-checks";
+    await addHost(noChecksName, true);
+    const noChecksShown = await typing(at, "yes\r", ["accept", noChecksName]);
+    expect(noChecksShown).toContain(
+      "This tool can't tell: which branches are protected, checks from the host, a merge queue, who can see the repository.",
+    );
+    expect(noChecksShown).toMatch(new RegExp(`Accepted the connector ${noChecksName}\\.$`));
+    expect(await state()).toStrictEqual({ accepted: [name, noChecksName], waiting: [] });
+
+    appendFileSync(join(root, "connectors", name, "index.ts"), "// changed\n");
+    expect(await state()).toStrictEqual({ accepted: [noChecksName], waiting: [name] });
   });
 
   it("without a terminal the command refuses and prints no value", async () => {

@@ -28,7 +28,7 @@ import {
 import { calledActivities, clock, controlActivities } from "./activities.ts";
 import { checkLogs } from "./check-log.ts";
 import { closeAll } from "./closing.ts";
-import { chooseCodeHost, type Place, type WorkerHost } from "./code-hosts.ts";
+import { chooseCodeHost, loadCodeHosts, type Place, type WorkerHost } from "./code-hosts.ts";
 import { openDatabase } from "./database.ts";
 import { endedCopies } from "./joining.ts";
 import { runRelay } from "./relay.ts";
@@ -55,7 +55,8 @@ export function stepReader(
 }
 
 /** The project as it was set up, or why this worker can't serve it. */
-async function readSetup(context: ProjectContext, { projectId, hostId }: WorkerConfig) {
+async function readSetup(context: ProjectContext, config: WorkerConfig, report: (line: string) => void) {
+  const { projectId, hostId } = config;
   // An archived project still opens for reading, but nothing may work on it or publish a build.
   if (!(await isProjectActive(context))) throw new Error(`Project ${projectId} is not active`);
   const [stored, release] = await Promise.all([readProjectSetup(context), readRuntimeRelease(context)]);
@@ -69,7 +70,7 @@ async function readSetup(context: ProjectContext, { projectId, hostId }: WorkerC
   }
   const [repo, ...others] = configuration.repos;
   if (!repo || others.length > 0) throw new Error(`Project ${projectId} must name one repository`);
-  const codeHost = chooseCodeHost(configuration, repo);
+  const codeHost = chooseCodeHost(configuration, repo, await loadCodeHosts(config, report));
   const reader = stepReader(codeHost.readGuide(), repo.repoId, stored);
   const used = enabledProviders(stored.snapshot?.values);
   return {
@@ -99,7 +100,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       gone.reject(new Error("The database did not come back within a minute")),
     );
     closing.push(close);
-    const repository = await readSetup(context, config);
+    const repository = await readSetup(context, config, report);
     const { place, repoId, baseRef } = repository;
     const files = fsArtifactStore({ root: join(dataRoot, "artifacts") });
     if ((await files.health()).status !== "ok") throw new Error("The file store in FACTORY_DATA_ROOT can't be used");

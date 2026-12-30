@@ -57,6 +57,7 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
   A renamed file is one removed and one added.
   A side without a text is a link, no UTF-8 or larger than 4 MB.
   Git only reads objects, so nothing of the change can run.
+- `mirrorIncludes(mirrorPath, baseSha, headSha, executeGit?)` checks in the local mirror alone whether the head commit contains the base commit, returning null when ancestry cannot be verified.
 - `pullRequestUrl(connectorInstanceId, repo, number)` gives the address of a pull request on the host that this instance ID names. It asks nobody. Another connector's ID gives nothing.
 - `openPr` and `updatePr` write only rendered text whose digest matches the approval.
   An open sends the request once with a hidden hash of the operation ID.

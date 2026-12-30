@@ -58,4 +58,32 @@ describe("connectors", () => {
     if (problems.size !== 0) expect.unreachable();
     if (scanProblem !== undefined) expect.unreachable();
   });
+
+  it("loads the guide's accepted code-host example", async () => {
+    const name = "code-host";
+    const guide = new URL("../../../ports/guide/code-host/", import.meta.url);
+    await addOwn(
+      root,
+      {
+        kind: "connector",
+        name,
+        why: "Install the code host example",
+        files: ["connector.yaml", "index.ts", "conformance.ts"].map((path) => ({
+          path,
+          bytes: readFileSync(new URL(path, guide)),
+        })),
+      },
+      git,
+    );
+    const found = await findOwnConnector(root, name, undefined, git);
+    if (found?.connectorKind !== "code-host") expect.unreachable();
+    if (!(await acceptOwn(root, name, found.digest, undefined, git))) expect.unreachable();
+    const { entries, problems, scanProblem } = await loadOwnConnectors(root, "code-host", new Set(), (value) => {
+      if (typeof value !== "object" || value === null || !("id" in value) || typeof value.id !== "string") return;
+      if (!("open" in value) || typeof value.open !== "function") return;
+      return { id: value.id };
+    });
+    expect(entries).toStrictEqual([{ id: name }]);
+    if (problems.size !== 0 || scanProblem !== undefined) expect.unreachable();
+  });
 });
