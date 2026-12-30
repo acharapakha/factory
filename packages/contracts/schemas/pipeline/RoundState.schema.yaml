@@ -2,7 +2,9 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:pipeline:RoundState:1
 title: RoundState
 $comment: "lifecycle: draft."
-description: Stored item position, owner decision, last finished change and delivery facts before a new round.
+description: >-
+  Stored item position, owner decision, last finished change and delivery facts before a new round.
+  finishedRevision names the writer commit before any join and is absent when only the pinned head is known.
 type: object
 additionalProperties: false
 required: [status, revision, denied]
@@ -12,6 +14,7 @@ properties:
   denied: { type: boolean }
   implemented: { type: boolean, description: Whether the stored route has reached implementation. }
   headRevision: { $ref: "urn:factory:common:Id:1" }
+  finishedRevision: { $ref: "urn:factory:common:Id:1" }
   mergedOperationId: { $ref: "urn:factory:common:Id:1" }
   mergedAcceptance: { $ref: "urn:factory:ship:RecordAcceptedInput:1" }
   completedPublication:

@@ -175,6 +175,7 @@ export function commandRefusal(
     readonly tasks?: Readonly<Record<AssignmentId, TaskState>>;
     readonly runsStopped: boolean;
     readonly stoppedRuns: readonly RunId[];
+    readonly roundRetry?: WorkItemState["roundRetry"];
   },
 ): CommandRefusal | null {
   const refuse = (message: string, code: ProblemCode = "invalid_request"): CommandRefusal => ({ code, message });
@@ -200,7 +201,7 @@ export function commandRefusal(
     case "stop":
       return tag === "running" ? null : notNow;
     case "resume":
-      return tag === "paused" ? null : notNow;
+      return tag === "paused" || (tag === "running" && now.roundRetry) ? null : notNow;
     case "cancel":
     case "request_migration":
       return isOver(now.item) ? notNow : null;
@@ -656,7 +657,16 @@ export function nextStage(
   }
 }
 
-export function nextRound(previous: WorkItemState["round"], reason: EndReason, headRevision?: string) {
+export function nextRound(previous: WorkItemState["round"], reason: EndReason, finishedRevision?: string) {
+  const headRevision = finishedRevision ?? previous?.headRevision;
+  const progressed = finishedRevision !== undefined && finishedRevision !== previous?.headRevision;
+  const delayMs = !progressed && previous?.noProgress ? retryDelay(previous.delayMs) : 0;
+  return { reason, delayMs, ...(headRevision && { headRevision }), ...(!progressed && { noProgress: true as const }) };
+}
+
+export const retryDelay = (previous: number) => Math.min(600_000, Math.max(60_000, previous * 2));
+
+export function legacyNextRound(previous: WorkItemState["round"], reason: EndReason, headRevision?: string) {
   const repeated = previous && previous.headRevision === headRevision;
   const delayMs = repeated ? Math.min(3_600_000, Math.max(60_000, previous.delayMs * 2)) : 0;
   return { reason, delayMs, ...(headRevision && { headRevision }) };

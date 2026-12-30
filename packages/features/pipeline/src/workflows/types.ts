@@ -132,7 +132,9 @@ export interface WorkItemState extends ItemConfig {
   nextStageId: string;
   admission?: BoundIntakeSignal;
   roundHistory?: RoundHistory;
-  round?: { reason: EndReason; delayMs: number; headRevision?: string; settling?: true };
+  round?: { reason: EndReason; delayMs: number; headRevision?: string; noProgress?: true; settling?: true };
+  roundRetry?: { at: string; reason: EndReason };
+  settlingRoundReason?: EndReason;
   enteringRound?: boolean;
   joinsBeforeRound?: number;
   traversalSeq: number;

@@ -38,6 +38,17 @@ export const minute = (instant: string) => `${new Date(instant).toISOString().sl
 export const isMerged = ({ pullRequest }: Partial<Progress>) =>
   pullRequest?.variant === "known" && pullRequest.mergeRevision !== undefined;
 
+/** The last round's reason and retry time travel in the existing open reason code. */
+export function roundRetryReason({ at, reason }: { at: string; reason: string }): string {
+  return `round_retry:${Date.parse(at)}:${reason}`.slice(0, 128);
+}
+
+export function readRoundRetry({ endReason }: Partial<Reason>) {
+  const match = endReason?.match(/^round_retry:(\d{1,15}):(.+)$/);
+  if (!match?.[1] || !match[2]) return undefined;
+  return { at: new Date(Number(match[1])).toISOString(), reason: match[2] };
+}
+
 // Substitute only once. A value from a newer server can itself look like a placeholder.
 function fill(template: string, values: Readonly<Record<string, string>>): string {
   return template.replace(/\{(\w+)\}/g, (_, name: string) => values[name] ?? "");
@@ -229,6 +240,20 @@ export function statusSentence(facts: Facts, at: number): Sentence {
   } = facts;
   if (progress.waitsFor?.kind === "workflow_missing")
     return { now: reasonText("workflow_missing"), next: next.workflowMissing, action: "workflow_missing" };
+  const retry = status === "running" && readRoundRetry(facts.reason);
+  if (retry) {
+    const reason =
+      retry.reason === "review_objected"
+        ? now.roundReview
+        : retry.reason === "sent_back"
+          ? now.roundReturned
+          : reasonText(retry.reason);
+    return {
+      now: fill(now.roundRetry, { reason }),
+      next: fill(next.roundRetry, { time: minute(retry.at) }),
+      action: "resume",
+    };
+  }
   const nobody = facts.openApprovals === 0 && facts.openQuestion !== null ? words.status.nobody : "";
   if (facts.openQuestion && !ENDED.includes(status)) {
     const { run, work } = words.status.pauses;

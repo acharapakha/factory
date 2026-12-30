@@ -462,6 +462,22 @@ describe("terminal", () => {
     expect((await run("resume", "--help")).stdout).toMatch(/resume <item>.*paused item/);
   });
 
+  it("list, status and waiting name the reason and time of a retry, and resume targets the item", async () => {
+    const { run, observed } = await setup("round-retry");
+    for (const args of [["list"], ["status", "item-1"], ["waiting"]]) {
+      const { status, stdout, stderr } = await run(...args);
+      expect(status, stderr).toBe(0);
+      expect(stdout).toContain("The review sent the change back (review_objected).");
+      expect(stdout).toContain("the next try starts at 2099-01-02 05:04 UTC.");
+    }
+    const { status, stdout, stderr } = await run("resume", "item-1");
+    expect(status, stderr).toBe(0);
+    expect(stdout).toContain("The factory starts the next try now.");
+    expect((await observed()).writes).toEqual([
+      { operationName: "ResumeWork", expectedRevision: "rev-4", payload: { target: { variant: "item" } } },
+    ]);
+  });
+
   for (const scenario of ["paused", "paused-with-stop"]) {
     // An unrelated stopped run must stay stopped when the owner releases the replacement.
     it(`resume targets the paused item by default: ${scenario}`, async () => {

@@ -6,10 +6,12 @@ import {
   type ItemState,
   type RoundHistory,
   type RunId,
+  type TransitionRecordRequest,
   type UntrustedReproduction,
   validateAssignmentId,
   validateCohort,
   validateId,
+  validateInstant,
   validateItemId,
   validateItemLink,
   validateItemState,
@@ -30,6 +32,7 @@ export interface Traversal {
   /** Pinned for the writer even after the route has dropped the preceding pass. */
   round?: { traversalId: string; baseRevision: string; headRevision?: string; reason: string };
   roundHistory?: RoundHistory;
+  roundRetry?: NonNullable<TransitionRecordRequest["roundRetry"]>;
 }
 export interface Item {
   status: ItemState;
@@ -65,6 +68,13 @@ export function traversal(v: unknown): v is Traversal {
         validateId(v.round.baseRevision) &&
         (!("headRevision" in v.round) || validateId(v.round.headRevision)))) &&
     (!("roundHistory" in v) || validateRoundHistory(v.roundHistory)) &&
+    (!("roundRetry" in v) ||
+      (!!v.roundRetry &&
+        typeof v.roundRetry === "object" &&
+        "at" in v.roundRetry &&
+        validateInstant(v.roundRetry.at) &&
+        "reason" in v.roundRetry &&
+        validateId(v.roundRetry.reason))) &&
     (!("traversalSeq" in v) || Number.isSafeInteger(v.traversalSeq))
   );
 }
