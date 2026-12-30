@@ -811,6 +811,50 @@ export function startedServiceTests(cli: {
     it("the owner and their chat ask for a project once the owner owns the installation", projectRequests);
     it("the API serves only FACTORY_PROJECTS and drains each project separately", separateDrains);
     it("the API follows only the current boot’s published projects for reads and commands", publishedProjects);
+    it("the terminal lets only the project owner take over ended work without dispatching anything", async () => {
+      const { grant, seedItem, factory, owner, items, traversalRuns, outbox, enableChat, terminalOf } = await setup();
+      grant(1);
+      const id = "item-1";
+      await seedItem(id);
+      const take = () => factory("take-over", id);
+      expect((await take()).output).toContain("Only a cancelled or failed item can be taken over.");
+      items.set(id, {
+        item_id: id,
+        status: "cancelled",
+        depth: 0,
+        work_type: "ticket-first",
+        cohort: { variant: "stable" },
+        manifest_id: null,
+        fact_ref: "end",
+        revision: "2",
+        route: [],
+        edges: [],
+        links: [],
+        end_reason: "owner_cancelled",
+        ci_wait_until: null,
+      });
+      const sent = outbox.length;
+      expect((await terminalOf(enableChat(), "take-over", id)).code).toBe(1);
+      grant(2);
+      expect((await take()).code).toBe(1);
+      grant(1);
+      expect((await factory("status", id)).output).toContain("Cancelled.");
+      const result = await factory("take-over", id);
+      expect(result.code, result.output).toBe(0);
+      const status = await owner.getWorkStatus(id);
+      expect(status.status).toBe("taken_over");
+      expect(status.lastTransitionAt).toBeDefined();
+      traversalRuns.push({ item_id: id, changed_at: new Date(Date.now() + 60_000) });
+      expect((await take()).code).toBe(0);
+      expect(await owner.getWorkStatus(id)).toEqual(status);
+      expect((await owner.listWork({})).items[0]?.status).toEqual(status);
+      for (const shown of [await factory("status", id), await factory("list")]) {
+        expect(shown.output).toContain("Taken over");
+        expect(shown.output).not.toMatch(/ancelled|owner_cancelled|resume item|cancel item/);
+      }
+      expect(outbox).toHaveLength(sent);
+    });
+
     it("the terminal drains, reads and reopens without changing the manual policy", terminalDrain);
 
     // Two viewers can share rows, but closing one login or withdrawing the owner grant takes effect on the next poll.

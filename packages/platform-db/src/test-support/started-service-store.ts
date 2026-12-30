@@ -162,6 +162,16 @@ function transaction(project: Project): ProjectTx {
         });
         return [];
       }
+      case intakesSql.lockEndedItem: {
+        const item = project.items.get(String(first));
+        return item?.status === "failed" || item?.status === "cancelled" ? [{}] : [];
+      }
+      case intakesSql.takeOver: {
+        const item = project.items.get(String(second));
+        if (!item) throw new Error("Missing item");
+        if (!item.taken_at) project.items.set(String(second), { ...item, taken_at: new Date() });
+        return [];
+      }
       case intakesSql.latestTry:
         return [...intakes.values()]
           .filter(
@@ -176,6 +186,10 @@ function transaction(project: Project): ProjectTx {
         return [...intakes.values()];
       case intakesSql.triesOfItems:
         return [...intakes.values()].filter(({ item_id }) => Array.isArray(first) && first.includes(item_id));
+      case runSql.itemOfRun:
+        return project.spendRuns.filter(({ run_id }) => run_id === first);
+      case runSql.itemAttemptUsage:
+        return project.spendAttempts.filter(({ item_id }) => item_id === first);
       case runSql.readRun: {
         const row = runs.get(String(first));
         if (!row) return [];
@@ -250,7 +264,9 @@ function transaction(project: Project): ProjectTx {
       case capacitySql.waitingForSlot:
       case deliverySql.recordChannel:
       case intakesSql.lockStarts:
+      case intakesSql.supersedeTrackerUpdates:
       case intakesSql.repairWaits:
+      case itemsSql.pendingShipment:
       case itemsSql.anyShipment:
       case itemsSql.deliveryClaims:
       case itemsSql.stageTurns:

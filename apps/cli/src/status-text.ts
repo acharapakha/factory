@@ -110,6 +110,8 @@ export function endWord({ status }: Work): string | undefined {
       return "Delivered";
     case "failed":
       return "Failed";
+    case "taken_over":
+      return "Taken over";
     case "cancelled":
       return "Cancelled";
     default:
@@ -190,7 +192,11 @@ export function workText(facts: Facts, clock = Date.now()): string {
       ({ runId, program, model, part }) =>
         `${part === "reviewed" ? "Reviewed" : "Worked"}: ${program.charAt(0).toUpperCase()}${program.slice(1)}, ${model} (${runId})`,
     ),
-    ...(at === undefined ? [] : [`${end ? "Ended" : "Last change"}: ${minute(at)}, ${age(at, clock)} ago`]),
+    ...(at === undefined
+      ? []
+      : [
+          `${work.status === "taken_over" ? "Taken over" : end ? "Ended" : "Last change"}: ${minute(at)}, ${age(at, clock)} ago`,
+        ]),
     ...(facts.usage ? usageLines(facts.usage) : []),
     ...(facts.timing ? timingLines(facts.timing) : []),
     ...pullRequestLines(progress, end),

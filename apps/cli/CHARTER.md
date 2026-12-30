@@ -67,7 +67,16 @@ A token is never read from the command line. The registry escapes control codes 
   `factory resume <item>` can start that try immediately.
   A scheduled retry also ends the polling of `status --wait` and `waiting --wait`.
 - `factory waiting` shows what waits for the owner: approvals with the commands that decide them, open questions of an agent, and steps for a person. It names each of the three that the login can't read. It decides nothing. The option `--wait <seconds>` (1 to 86400) repeats the look at 10-second intervals until an entry is pending, a part is unreadable or the time runs out. Once a look was answered, a dropped connection is tried again.
+- `factory open <item|ticket> [<run>] [--editor <name>]` opens the working agent's own folder on the local Mac.
+  A ticket selects its newest item.
+  When several agents are working, name one of the listed runs.
+  Without a run ID and with no agent working, the command tries only the newest run that has not ended.
+  A folder can open only after preparation and before the run ends.
+  The agent can see and overwrite edits, so keep the editor in restricted mode.
 - `factory attach <run>` opens the checkout’s local read-only tmux viewer on the terminal connected to standard input. Leave with Ctrl-B d. It takes no `--json`. The CLI sends the client binding over private IPC. Only the viewer draws the activity, and the registry prints the outcome.
+- `factory take-over <item>` records that the owner took over a cancelled or failed item.
+  Status and list show when the owner took over.
+  The queue marks a taken-over last try as “Taken over”.
 - `factory queue` shows the tickets to do in the tracker, by priority and then by age: which are ready, and what the others wait for. It says how old the answer is and whether the list is cut. A cancelled ticket still holds up the others, and the text says that somebody should look. `--refresh` asks the tracker now, at most once a minute for everybody. It starts nothing and doesn't say what is started next.
 - The queue gives one reason beside each ticket whose labels prevent an automatic start.
 - `factory start <ticket>` starts a ticket, or names the item that already works on it. At a terminal it shows the full ticket and asks for a typed yes when the server offers `GetTicket`. A changed ticket needs another confirmation under a new command ID. With `--seen <digest>` it sends that revision without asking and refuses a server without `GetTicket`. Without a terminal or a preview on the server, a start without `--seen` keeps the original unguarded behaviour.

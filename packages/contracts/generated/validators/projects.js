@@ -3408,6 +3408,7 @@ const schema69 = {
     "AnswerSuggestion",
     "SubmitIntake",
     "SubmitSteer",
+    "TakeOverWork",
     "UpdateProjectSettings",
     "UploadEnrollmentSecret",
     "VerifySettingsChallenge",

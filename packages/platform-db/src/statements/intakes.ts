@@ -95,6 +95,18 @@ function decode(row: Readonly<Record<string, unknown>>): Intake {
   return { record, ticket, itemId, tryNumber, workType, repository, baseRevision };
 }
 
+export const lockEndedItem = declare<[string], boolean>(
+  "callback",
+  "select from public.items_projection where item_id=$1 and status in ('cancelled','failed') for update",
+  () => true,
+);
+export const takeOver = declare<[string, string, string], void>(
+  "callback",
+  `insert into public.item_takeovers (project_id,item_id,command_key,taken_at)
+    values ($1,$2,$3,clock_timestamp()) on conflict do nothing`,
+  () => {},
+);
+
 /** One start of a project is decided at a time. */
 export const lockStarts = declare<[string], void>(
   "callback",
@@ -161,10 +173,10 @@ function decodeTry(row: Readonly<Record<string, unknown>>): LatestTry {
     throw new Error("Invalid stored intake");
   return { ...decode(row), status, endReason, undelivered, delayed: row.delayed === true };
 }
-export const latestTry = declare<[string, string], LatestTry>(
+export const latestTry = declare<[string, string], LatestTry & { takenOver: boolean }>(
   "callback",
-  `${latest} i.connector_id=$1 and i.source_object_id=$2 order by i.try_number desc limit 1`,
-  decodeTry,
+  `${latest.replace("select ", "select exists(select from public.item_takeovers where item_id=i.item_id) taken_over,")} i.connector_id=$1 and i.source_object_id=$2 order by i.try_number desc limit 1`,
+  (row) => ({ ...decodeTry(row), takenOver: row.taken_over === true }),
 );
 /** How many tries a suggestion has had. A cancelled one says nothing about the suggestion, so it doesn't count. */
 export const countedSuggestionTries = declare<[string, string], number>(
@@ -172,6 +184,7 @@ export const countedSuggestionTries = declare<[string, string], number>(
   `select count(*)::int as tries from public.intakes i
    left join public.items_projection p on (p.project_id,p.item_id)=(i.project_id,i.item_id)
    where i.try_number is not null and i.connector_id=$1 and i.source_object_id=$2
+     and not exists(select from public.item_takeovers where item_id=i.item_id)
      and p.status is distinct from 'cancelled'`,
   ({ tries }) => {
     if (typeof tries !== "number") throw new Error("Invalid stored intake");
@@ -366,6 +379,7 @@ interface TrackerFacts {
   intakeId: string;
   source: Pick<TrackerUpdate, "itemId" | "connectorInstanceId" | "issueId" | "teamId">;
   status: ItemState | null;
+  takenOver: boolean;
   accepted: boolean;
   unsettledMerge: boolean;
   previous: TrackerStatus | null;
@@ -390,6 +404,7 @@ export const trackerFacts = declare<[string | null], TrackerFacts>(
   )
   select i.intake_id,i.item_id,i.connector_id,i.source_object_id,i.ticket#>>'{tracker,teamId}' team_id,
     coalesce(c.target_state_id,i.ticket#>>'{tracker,stateId}') expected,c.desired previous,p.status,
+    exists(select from public.item_takeovers where item_id=i.item_id) taken_over,
     u.desired,u.expected_state_id,u.target_state_id,u.state,u.reason,u.claims,
     proof.revision,proof.assessment,
     exists(select from public.operations o
@@ -444,7 +459,16 @@ export const trackerFacts = declare<[string | null], TrackerFacts>(
     )
       throw new Error("Invalid tracker facts");
     const source = { itemId, connectorInstanceId, issueId, teamId };
-    const facts = { intakeId, source, status, accepted, unsettledMerge, previous, expectedStateId };
+    const facts = {
+      intakeId,
+      source,
+      status,
+      takenOver: row.taken_over === true,
+      accepted,
+      unsettledMerge,
+      previous,
+      expectedStateId,
+    };
     if (row.desired === null) return facts;
     return { ...facts, update: trackerUpdate(source, row) };
   },

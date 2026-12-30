@@ -390,12 +390,15 @@ export type { JournalRef } from "./types/session/JournalRef.ts";
 export type { JournalRequest } from "./types/session/JournalRequest.ts";
 export type { LaunchContent } from "./types/session/LaunchContent.ts";
 export type { MailboxWakeup } from "./types/session/MailboxWakeup.ts";
+export type { OpenRunFolderInput } from "./types/session/OpenRunFolderInput.ts";
+export type { OpenRunFolderResult } from "./types/session/OpenRunFolderResult.ts";
 export type { PrepareCommitRequest } from "./types/session/PrepareCommitRequest.ts";
 export type { ProvisionDisposition } from "./types/session/ProvisionDisposition.ts";
 export type { QuotaPollRequest } from "./types/session/QuotaPollRequest.ts";
 export type { ReadTurnRequest } from "./types/session/ReadTurnRequest.ts";
 export type { ReproductionRequest } from "./types/session/ReproductionRequest.ts";
 export type { ReviewAnswer } from "./types/session/ReviewAnswer.ts";
+export type { RunActions } from "./types/session/RunActions.ts";
 export type { RunActivity } from "./types/session/RunActivity.ts";
 export type { RunCommandSignal } from "./types/session/RunCommandSignal.ts";
 export type { RunFence } from "./types/session/RunFence.ts";
@@ -577,6 +580,7 @@ export type { SubmitDirection } from "./types/work/SubmitDirection.ts";
 export type { SubmitSteer } from "./types/work/SubmitSteer.ts";
 export type { SuggestionList } from "./types/work/SuggestionList.ts";
 export type { SuggestionWorkList } from "./types/work/SuggestionWorkList.ts";
+export type { TakeOverWork } from "./types/work/TakeOverWork.ts";
 export type { TaskStatus } from "./types/work/TaskStatus.ts";
 export type { WorkDefinition } from "./types/work/WorkDefinition.ts";
 export type { WorkList } from "./types/work/WorkList.ts";
@@ -1024,12 +1028,15 @@ export {
   validateJournalRequest,
   validateLaunchContent,
   validateMailboxWakeup,
+  validateOpenRunFolderInput,
+  validateOpenRunFolderResult,
   validatePrepareCommitRequest,
   validateProvisionDisposition,
   validateQuotaPollRequest,
   validateReadTurnRequest,
   validateReproductionRequest,
   validateReviewAnswer,
+  validateRunActions,
   validateRunActivity,
   validateRunCommandSignal,
   validateRunFence,
@@ -1227,6 +1234,7 @@ export {
   validateSubmitSteer,
   validateSuggestionList,
   validateSuggestionWorkList,
+  validateTakeOverWork,
   validateTaskStatus,
   validateWorkDefinition,
   validateWorkList,

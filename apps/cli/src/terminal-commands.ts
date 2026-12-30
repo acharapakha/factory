@@ -267,6 +267,36 @@ const commandOption = { "command-id": { type: "string" } } as const;
 
 const OVER: readonly string[] = ["stopped", "cancelled", "failed", "superseded", "completed"];
 
+function openVerb(commands: Commands): Verb {
+  const usage = "<item|ticket> [<run>] [--editor <name>]";
+  return {
+    name: "open",
+    usage,
+    summary: "Open the agent's own workspace folder in a local editor.",
+    options: { editor: { type: "string" } },
+    async run({ args, project, options: { editor } }) {
+      const [id, runId] = args;
+      if (
+        !id ||
+        args.length > 2 ||
+        !args.every((value) => ID.test(value)) ||
+        (editor !== undefined && (typeof editor !== "string" || !editor))
+      )
+        return { status: "usage", message: `use ${PROGRAM} open ${usage}` };
+      const ticket = TICKET_KEY.test(id);
+      return commands.read(project, ticket ? ["ListWork"] : [], async (scope, call) => {
+        const itemId = ticket ? await itemOfTicket(scope.client, id, call) : id;
+        if (!itemId)
+          return { status: "refused", code: "ticket_not_started", sentence: "This ticket has no workspace folder." };
+        const input = { requestId: randomUUID(), targetProjectId: scope.project, itemId, runId, editor };
+        const { answer } = await scope.client.openRunFolder(input as Parameters<Client["openRunFolder"]>[0], call);
+        if (answer.variant === "refused") return { status: "refused", code: "open_refused", sentence: answer.reason };
+        return { status: "ok", data: answer, text: `Opened in ${answer.editor}.\n${answer.warning}` };
+      });
+    },
+  };
+}
+
 function stopVerb(commands: Commands): Verb {
   return {
     name: "stop",
@@ -437,7 +467,7 @@ function readStatus(
           step = "The factory could not check for a step that needs you.";
       }
     }
-    const open = (await openApprovals(scope, call))(id);
+    const open = work.status === "taken_over" ? [] : (await openApprovals(scope, call))(id);
     // The approval's mark names a spending refusal. The review alone only says that no answer counted.
     let reviewReason: string | undefined;
     const pending = open?.[0];
@@ -472,7 +502,12 @@ function readStatus(
         earlier = "Its finished change could not be merged. This one goes on with it if that can be applied.";
       return { result, earlier, costs: showCosts ? (report ? statusCosts(report, id) : ["Cost unavailable."]) : [] };
     };
-    const given = operations.includes("GetInbox") ? await givenApprovals(client, id, call) : null;
+    const given =
+      work.status === "taken_over"
+        ? []
+        : operations.includes("GetInbox")
+          ? await givenApprovals(client, id, call)
+          : null;
     const givenLines = (given ?? []).map(
       ({ approvalId, title, canTakeBack }) =>
         `Approved: ${approvalId} ${JSON.stringify(title)}${canTakeBack ? `. Take it back with: ${commandLine(project, "withdraw", approvalId)}` : ""}`,
@@ -663,9 +698,33 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     talkVerb(commands),
     steerVerb(commands),
     answerVerb(commands),
+    openVerb(commands),
     stopVerb(commands),
     resumeVerb(commands),
     cancelVerb(commands),
+    {
+      name: "take-over",
+      summary: "Record that the owner took over a cancelled or failed item.",
+      options: commandOption,
+      async run({ args, options, project }) {
+        const [id] = args;
+        const commandId = options["command-id"] ?? randomUUID();
+        if (args.length !== 1 || !id || !ID.test(id) || typeof commandId !== "string")
+          return {
+            status: "usage",
+            message: `use ${PROGRAM} take-over <item> [--command-id <id>]`,
+          };
+        const outcome = await commands.submit({
+          commandId,
+          project,
+          operation: "TakeOverWork",
+          input: { id },
+          send: (client, commandId, { id }, call) =>
+            client.takeOverWork(id, { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: {} }, call),
+        });
+        return outcome.status === "applied" ? { ...outcome, note: "Taken over." } : outcome;
+      },
+    },
     diffVerb(commands),
     resultVerb(commands),
     directionVerb(commands),

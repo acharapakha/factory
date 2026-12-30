@@ -16,6 +16,7 @@
     "unknown": { "word": "State unknown", "mark": "?" },
     "delivered": { "word": "Delivered", "mark": "✓" },
     "failed": { "word": "Failed", "mark": "×" },
+    "taken_over": { "word": "Taken over", "mark": "↗" },
     "cancelled": { "word": "Cancelled", "mark": "–" }
   },
   "failures": {
@@ -174,6 +175,8 @@
     "runtime_revoked:sent_back": "You sent the change back. Before the agent could go on, the version of the factory that this ticket began with was withdrawn. Nothing was merged. Your words are kept with the approval. Start the ticket again.",
     "runtime_revoked:rejected": "You rejected the change, and the version of the factory that this ticket began with was withdrawn. Nothing was merged.",
     "workflow_failed": "The factory failed while it worked on this item.",
+    "takeover_requires_end": "Only a cancelled or failed item can be taken over. A start that never became an item cannot be taken over.",
+    "takeover_pending_shipment": "This item has an unsettled shipment. Retry take-over after it settles.",
     "owner_cancelled": "You cancelled it.",
     "cancelled_with_ship_operation_in_progress": "You cancelled it while it was shipping. Check the repository.",
     "cancelled_after_merge": "You cancelled it after the change was merged.",
@@ -280,6 +283,7 @@
       "deliveredNote": "Delivered. {reason}",
       "unproven": "Delivered. {reason}",
       "failed": "Failed. {reason}",
+      "takenOver": "Taken over.",
       "cancelled": "Cancelled. {reason}",
       "slot": "Waiting for a free run slot.",
       "checkFailed": "A check on the pull request failed{names}.",
@@ -326,6 +330,7 @@
       "unknown": "Unknown.",
       "delivered": "nothing. The work on this ticket is done.",
       "unproven": "the factory has stopped watching this item.",
+      "takenOver": "the owner is continuing the work.",
       "endedItem": "nothing more happens with this item. A new start of the ticket makes a new one.",
       "slot": "an agent starts as soon as another run ends.{nobody}",
       "checkFailed": "the factory tries to run the failed check once more and waits{until} for the result.",

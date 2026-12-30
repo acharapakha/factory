@@ -178,7 +178,15 @@ with fixed kinds and carry no turn content or decision evidence.
     The closing writer keeps its assignment and works alone after a refusal.
     An enabled project gives an implementation that a review follows four hours unless the stage sets its own limit.
     A revoked runtime ends a split pass.
-  - `pipeline.assessStage.v1` passes an implementation with that final even if a helper failed or supplied only a report. Otherwise it passes a stage of agents when the run that began last in each assignment is completed and committed a change with its summary. An earlier run doesn't count. Of a stage that `writes` says changes nothing, such as a review, it asks only for the completed run. Otherwise it answers with the finding `no_change_summary`. The answer isn't stored under its request ID: a repeat judges the stored facts again, and it is refused once the item has left the traversal. A shipped stage passes when `isAccepted` finds the stored acceptance. Without that function, or without the acceptance, it goes to a person.
+  - `pipeline.assessStage.v1` passes an implementation with that final even if a helper failed or supplied only a report.
+    Otherwise it passes a stage of agents when the run that began last in each assignment is completed and committed a change with its summary.
+    When two stages write, the first passes even when the repository check on its commit failed, and the second may leave the first commit unchanged on its initial pass if that commit passes the check.
+    An earlier run doesn't count.
+    Of a stage that `writes` says changes nothing, such as a review, it asks only for the completed run.
+    Otherwise it answers with the finding `no_change_summary`.
+    The answer isn't stored under its request ID: a repeat judges the stored facts again, and it is refused once the item has left the traversal.
+    A shipped stage passes when `isAccepted` finds the stored acceptance.
+    Without that function, or without the acceptance, it goes to a person.
 - Update `pipeline.ownerCommand.v1` accepts pause, resume, stop, cancel and request_migration.
   Stop, cancel and resume may name one run.
   A resume of a run that the owner has not stopped is refused, and so is one for an item that is being cancelled.
@@ -367,6 +375,7 @@ with fixed kinds and carry no turn content or decision evidence.
   The owner can resume or cancel during the wait.
   A restart after a pass and a routed return to a writing stage both count, and the workflow carries the total, retained ends and recorded durations into its next run.
   Every third return supplies the history to the incoming writer.
+  With two writing stages, returns go to the second writer without a designer turn or a ticket split.
   Routed returns to a writer use the same comparison.
   The `round-progress-backoff` patch preserves the timers already scheduled under the earlier backoff rules.
   The `unlimited-ticket-returns` patch applies the current return and second-look routes even when a ticket's stored definition has caps on those edges or a smaller transition budget.

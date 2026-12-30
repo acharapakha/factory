@@ -79,6 +79,7 @@ A transition can name a verified refusal as the cause of cancellation or carry m
 The draft launch can name a previous mirror and a reviewed head for recreating a conflicted comparison tree without changing the review answer.
 The draft runtime resolution can name the earlier answers and the review required on a return.
 It can also name the sealed local copy of the last push for a continuing writer.
+A draft launch workspace can also mark when another writing stage follows or when the starting commit may be left unchanged.
 
 - `.` exports `buildAttachCommand`, which builds read-only attach arguments from a grant and structured target.
 - `.` exports `foldPath`, `foldPlainPath`, `foldLiteralRoot` and `unsupportedGlobSyntax` so policy and delegation compare repository paths with the same Unicode and syntax rules. These functions inspect spellings only.

@@ -5,7 +5,7 @@ import type { HttpOperation } from "@acharapakha/factory-contracts/operations";
 
 export type HttpRequest = Readable &
   Pick<IncomingMessage, "headers" | "headersDistinct" | "trailers" | "method" | "url"> & {
-    socket: Pick<IncomingMessage["socket"], "localAddress" | "localPort">;
+    socket: Pick<IncomingMessage["socket"], "localAddress" | "localPort"> & { remoteAddress?: string | undefined };
   };
 
 type Params = Readonly<Record<string, string>>;

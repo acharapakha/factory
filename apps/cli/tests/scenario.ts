@@ -242,6 +242,7 @@ function replies(scenario: string) {
         const reason = staleStart
           ? "ticket_changed"
           : {
+              "still-running": "takeover_requires_end",
               "closed-ticket": "closed_ticket",
               "open-item": "open_item:item-9",
               "missing-workflow": "workflow_missing",
@@ -270,7 +271,12 @@ function replies(scenario: string) {
                     projectId: "proj-1",
                     kind: intake ? (scenario === "running" ? "running_item" : "item") : "approval",
                     id: intake ? "item-1" : "appr-1",
-                    schemaId: intake ? "urn:factory:work:WorkItem:1" : schemaId,
+                    schemaId:
+                      operationName === "TakeOverWork"
+                        ? "urn:factory:work:WorkStatus:1"
+                        : intake
+                          ? "urn:factory:work:WorkItem:1"
+                          : schemaId,
                     labels: approval.labels,
                     provenanceRef: "prov-1",
                   },
@@ -318,6 +324,7 @@ function replies(scenario: string) {
           ended: "failed",
           "new-reason": "failed",
           cancelled: "cancelled",
+          takeover: "taken_over",
           closed: "closed",
           "closed-unproven": "closed",
           "review-rejected": "failed",
@@ -594,6 +601,10 @@ function replies(scenario: string) {
           };
           return { projectId, items: [{ ...open, status: { ...open.status, stage, tasks } }] };
         }
+        if (scenario === "takeover") {
+          const status = { ...failed.status, status: "taken_over", lastTransitionAt: "2026-01-02T03:04:05.000Z" };
+          return { projectId, items: [{ ...failed, status, reason: { projectId, itemId: status.itemId } }] };
+        }
         if (scenario === "nothing-started") return { projectId, items: [] };
         // The newest is over here, so the terminal has to put the open one first.
         const over = { ...failed, status: { ...failed.status, lastTransitionAt: "2026-01-02T03:04:05.000Z" } };
@@ -652,6 +663,7 @@ function replies(scenario: string) {
       },
     ],
     write("CancelWork"),
+    write("TakeOverWork"),
     [
       "GetApproval",
       () => {

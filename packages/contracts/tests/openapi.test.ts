@@ -156,7 +156,7 @@ describe("openapi", () => {
   it("the gate reports each missing schema and only ready operations are published", async () => {
     const r = await runCli(["check", "--only", "http"]);
     expect(r.status, r.stdout + r.stderr).toBe(0);
-    if (rows.length !== 105) expect.unreachable();
+    if (rows.length !== 108) expect.unreachable();
     const pending = rows.filter((row) => row.includes("pending: true"));
     if (pending.length !== 11) expect.unreachable();
     for (const row of pending) {
@@ -198,6 +198,7 @@ describe("openapi", () => {
             "suggestions/work",
             "items/{id}/suggestions",
             "items/{id}/direction",
+            "items/{id}/take-over",
             "items/{id}/research",
             "items/{id}/result",
             "work/{id}/timing",
@@ -228,6 +229,7 @@ describe("openapi", () => {
             "work/{id}/talk",
             "work/{id}/talk/thread",
             "commands/{commandId}",
+            "runs/{id}/actions",
             "runs/{id}/activity",
             "runs/{id}/output",
             "runs/{id}/attach",
@@ -261,6 +263,7 @@ describe("openapi", () => {
           "/v1/instance/commands/{commandId}",
           "/v1/instance/project-requests",
           "/v1/instance/projects",
+          "/v1/instance/open-run-folder",
           "/v1/instance/own",
           "/v1/instance/own/undo",
           "/v1/instance/settings/user",

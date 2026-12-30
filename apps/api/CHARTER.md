@@ -104,7 +104,7 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   Until something supplies a project's setup, each start is declined with `project_not_set_up`.
 - `GetWorkPath` gives a verified owner the item's stage visits, their queue and release times and the untrusted steps reported by its agents. Chat logins cannot read them.
 - `GetWorkStatus` answers what is stored and says `unknown` for the rest.
-  `lastTransitionAt` gives the latest recorded change of the item or any of its runs, or the start while there is none.
+  Unless the owner has taken over, `lastTransitionAt` gives the latest recorded change of the item or any of its runs, or the start while there is none.
   A run whose turn reservation has ended is shown as idle until the next phase is recorded.
   A finished launch under a current reservation is shown as collecting the result until the turn advances or a correction launches.
   `GetWorkReason` gives the end reason or the current wait, including delayed starts and held ticket storage.
@@ -115,6 +115,9 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   A review is over once the item has left its stage, also when its run broke.
   Once the change was sent back, its answer counts as none (`unanswered`), because it is about an earlier change, until the next review starts or the item moves on without one.
   At shipping, a pass without a reviewer turn or a recorded spending refusal reports `none`.
+- A verified owner can use `TakeOverWork` on a cancelled or failed item once any shipment has settled.
+  Status and list then give `taken_over` with the first takeover time in `lastTransitionAt`.
+  The reason and waits disappear, and timing keeps the original end.
 - `GetWorkReason` and each `ListWork` row report a scheduled round retry in the existing open reason code, with the time and the reason the last round ended.
 - For the verified owner and the owner's chats, `ListWork` and `GetWorkStatus` can include a `Factory-Agent-Reports` response header.
   It holds a JSON array with entries for visible working runs.
@@ -134,6 +137,11 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   For an item without a ticket it lists only that item’s runs.
   The caller requests it directly, since the published project capabilities keep their existing values.
 - `GetResearchResult` applies the same checks to briefs and reports. It gives the report of any item whose last stage is `investigate`, whatever its work type, and a brief only for `research`. Only an unanswered brief on a running visit offers a revision. `SubmitDirection` accepts one verified owner choice or decline for that revision, visit and digest.
+- With `FACTORY_DATA_ROOT`, the verified owner of both the installation and the project can call `GetRunActions` and `OpenRunFolder` directly over loopback.
+  Neither operation changes the published capability lists.
+  The read reports whether the run's workspace can open and, for a working run with activity viewing available, the local command to copy.
+  Never cache this answer.
+  The action accepts an item and optionally a run and editor, checks the run belongs to the item, and returns the editor and a warning or one refusal without a host path.
 - `GetRunActivity` is available with the runner address for projects in `FACTORY_PROJECTS`. Each request needs the owner's own login and a current owner grant. It returns the stored run phase and only the current turn's observations. The answer must never be cached.
 - `GetRunOutput` is available alongside `GetRunActivity` for the verified owner alone. Chats and programs with delegated logins cannot read it. It returns only the live turn's scanned agent text, held in memory. The API scans the whole answer again and forbids caching. Treat each message as an untrusted statement and escape controls when displaying it as plain text.
 - `GetSpend` gives the owner the item's agent time in seconds (how long its runs held a slot), its turns, and its tokens as the program reported them: `new_input_tokens`, `cached_input_tokens` and `output_tokens`. `turns_without_tokens` counts the turns that the tokens leave out: one still at work, one that failed, or one whose numbers never arrived. Input counts every call of a turn, so the same conversation counts again each time it is sent. No cost is recorded, so the answer is always incomplete. Only `own` is answered. **Limits:** the time is measured with the worker's clock, so a clock that is ahead of the database's shows too little while a run holds its slot. The time of a run whose workflow was lost runs on until the item is cancelled. After that it ends at the run's last recorded change, which can be too early. A run that ended before its first session was assembled belongs to no item yet, so its time is missing.

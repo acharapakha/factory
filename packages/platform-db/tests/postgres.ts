@@ -264,8 +264,6 @@ describe("platform-db", () => {
     }));
     await owner.query("insert into public.stage_outputs values ($1,'same','old','code','proof',null)", [ctx.projectId]);
     const item = stageItem(project, "same");
-    const ended = await readItem(ctx, "same");
-    if (ended?.status !== "closed") expect.unreachable();
     // An old turn needs no backfill and must keep its history across the expansion.
     expect(await installBefore("delivery_waits", config)).toBe("ready");
     await owner.query(
@@ -279,7 +277,21 @@ describe("platform-db", () => {
     expect((await owner.query("select * from public.delivery_waits")).rows).toStrictEqual([]);
     expect(await readCapacityPools(ctx, "profile")).toStrictEqual([pool]);
     expect(await readQuotaAccount(ctx, subscription)).toBe(undefined);
-    expect(await readItem(ctx, "same")).toStrictEqual(ended);
+    // The current reader needs item_takeovers, so compare against the seeded values after upgrading.
+    expect(await readItem(ctx, "same")).toStrictEqual({
+      status: "closed",
+      depth: 0,
+      workType: "task",
+      cohort: { variant: "stable" },
+      manifestId: null,
+      route: [{ stageId: "write", traversalId: "old" }],
+      revision: 4,
+      factRef: "end",
+      edges: [],
+      links: [],
+      endReason: null,
+      ciWaitUntil: null,
+    });
     expect(await readStageOutputs(ctx, "same")).toStrictEqual([
       { outputId: "code", outputRef: "proof", traversalId: "old", headRevision: null },
     ]);

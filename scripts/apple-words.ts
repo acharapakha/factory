@@ -199,6 +199,7 @@ function situations(): Map<string, Case> {
   all.set("stopping", { status: "stopping", openApprovals: 0 });
   all.set("unknown", { status: "unknown", openApprovals: 0 });
   all.set("otherStatus", { status: "{value}", openApprovals: 0 });
+  all.set("takenOver", { status: "taken_over", openApprovals: 0 });
   all.set("delivered", { status: "delivered", openApprovals: 0 });
   all.set("delivered.merged", { status: "delivered", merged: true, openApprovals: 0 });
   for (const end of ["failed", "cancelled"]) {
@@ -229,6 +230,7 @@ export function statusCases(): readonly Case[] {
     ...filled,
     ...unsure,
     // The terminal keeps an unfamiliar reason code. The apps explain that they don't know it.
+    { status: "taken_over", openApprovals: 1 },
     ...["failed", "cancelled"].flatMap((status) =>
       [0, null].map((openApprovals) => ({ status, endReason: "something_new", openApprovals })),
     ),

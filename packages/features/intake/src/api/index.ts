@@ -215,7 +215,6 @@ export function whyOwnWorkTypeCannotRun(entry: WorkTypePackEntry): string | unde
   if (!validateWorkType(entry.definition).ok) return "the definition has an invalid stage graph";
   const kind = kindOfWork(entry);
   if (!kind.ok) return kind.error;
-  if (kind.value.variant === "change" && kind.value.secondWriter) return "it has a second writing stage";
   return undefined;
 }
 
