@@ -36,3 +36,6 @@ export { span, usageLines } from "./usage-text.ts";
 
 /** One character per ticket in the queue response, in list order. A dash means no refusal. */
 export const TICKET_LABEL_REFUSALS_HEADER = "Factory-Ticket-Label-Refusals";
+
+/** Comma-separated own-layer commit IDs for the suggestions in `ListSuggestionWork`, in list order. */
+export const SUGGESTION_OWN_COMMITS_HEADER = "Factory-Suggestion-Own-Commits";

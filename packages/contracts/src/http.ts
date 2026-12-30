@@ -6,7 +6,13 @@ import { validateCommandReceipt } from "../generated/validators/commands.js";
 import { validateCommandId, validateId, validateInstant, validateRunId } from "../generated/validators/common.js";
 import { decodeProblemCore } from "./problems.ts";
 import { checkRules } from "./rules.ts";
-import { AGENT_REPORTS_HEADER, type AgentReport, progressLine, TICKET_LABEL_REFUSALS_HEADER } from "./words/index.ts";
+import {
+  AGENT_REPORTS_HEADER,
+  type AgentReport,
+  progressLine,
+  SUGGESTION_OWN_COMMITS_HEADER,
+  TICKET_LABEL_REFUSALS_HEADER,
+} from "./words/index.ts";
 
 export interface ClientOptions {
   readonly baseUrl: string;
@@ -40,6 +46,8 @@ export interface CallOptions {
   /** Live estimates for this list or status only. Empty also on an older server. */
   readonly onAgentReports?: (reports: readonly AgentReport[]) => void;
   readonly signal?: AbortSignal;
+  /** For listSuggestionWork, receives each suggestion's own-layer commit in list order when the server gives them. */
+  readonly onSuggestionOwnCommits?: (commits: readonly (string | undefined)[]) => void;
   /** For getTicketQueue, receives the label refusal codes in ticket order when the server gives them. */
   readonly onTicketLabelRefusals?: (codes: string) => void;
   /** Milliseconds for this call. Defaults to 30 seconds per request or two minutes for the entire poll. */
@@ -245,6 +253,14 @@ export function transport({
     if (schemaId === "urn:factory:intake:TicketQueue:1" && call.onTicketLabelRefusals) {
       const codes = response.headers.get(TICKET_LABEL_REFUSALS_HEADER);
       if (codes && /^[-cd]{1,500}$/.test(codes)) call.onTicketLabelRefusals(codes);
+    }
+    if (schemaId === "urn:factory:work:SuggestionWorkList:1" && call.onSuggestionOwnCommits) {
+      const commits = response.headers.get(SUGGESTION_OWN_COMMITS_HEADER);
+      if (commits) {
+        const parts = commits.split(",");
+        if (parts.length <= 500 && parts.every((part) => part === "" || /^[0-9a-f]{40,64}$/.test(part)))
+          call.onSuggestionOwnCommits(parts.map((part) => part || undefined));
+      }
     }
     notify(response, secrets);
     return value;

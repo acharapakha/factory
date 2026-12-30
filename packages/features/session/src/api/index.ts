@@ -31,6 +31,7 @@ export {
   quoteRetroData,
   type RetroItem,
   type RetroNumbers,
+  type RetroOwn,
   readRetroNumbers,
   readRetroObjective,
   readSuggestionWork,

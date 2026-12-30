@@ -175,9 +175,9 @@ function replies(scenario: string) {
   const terminalSuggestionList = () => ({
     projectId: "proj-1",
     suggestions:
-      scenario !== "suggestions"
+      scenario !== "suggestions" && scenario !== "suggestions-refused"
         ? []
-        : [1, 2].map((number) => ({
+        : [1, 2, 3].map((number) => ({
             id: `item-1.${number}`,
             resultDigest: digest("retro"),
             labels: { untrusted: true, sensitive: false, uSources: ["retro-checkpoint"], sSources: [] },
@@ -190,7 +190,12 @@ function replies(scenario: string) {
               expect: "One run",
               number: "checks",
               kind: "factory",
-              own: { kind: "skill", name: "checks", text: "First line\nLast line" },
+              ...(number !== 3 && {
+                own:
+                  scenario === "suggestions-refused" && number === 1
+                    ? { kind: "instruction", name: "wrong", text: "Invalid target" }
+                    : { kind: "skill", name: "checks", text: "First line\nLast line" },
+              }),
             },
           })),
   });
@@ -725,15 +730,43 @@ function replies(scenario: string) {
     ],
     write("SubmitIntake"),
     ["GetResult", () => undefined],
-    ...(scenario === "suggestions" || scenario === "no-suggestions" || scenario === "suggestion-work"
+    ...(scenario === "suggestions" ||
+    scenario === "suggestions-refused" ||
+    scenario === "no-suggestions" ||
+    scenario === "suggestion-work"
       ? ([
           ["ListSuggestions", terminalSuggestionList],
           [
             "ListSuggestionWork",
-            () =>
-              scenario === "suggestion-work"
-                ? readFixture<unknown>("work/SuggestionWorkList/examples").value
-                : terminalSuggestionList(),
+            () => {
+              if (scenario !== "suggestion-work") return terminalSuggestionList();
+              const base = readFixture<{ projectId: string; suggestions: Record<string, unknown>[] }>(
+                "work/SuggestionWorkList/examples",
+              ).value;
+              return {
+                ...base,
+                suggestions: [
+                  ...base.suggestions,
+                  {
+                    id: "retro-6.1",
+                    resultDigest: digest("retro"),
+                    labels: { untrusted: true, sensitive: false, uSources: ["retro"], sSources: [] },
+                    state: "done",
+                    measurement: { before: 4, after: 1 },
+                    suggestion: {
+                      title: "Shorten checks",
+                      happened: ["EX-1"],
+                      cost: "Two runs",
+                      change: "Add instruction",
+                      expect: "One run",
+                      number: "checks",
+                      kind: "factory",
+                      own: { kind: "instruction", name: "all", text: "Run affected tests." },
+                    },
+                  },
+                ],
+              };
+            },
           ],
           write("AnswerSuggestion", (_proof, payload) => {
             if (
@@ -747,7 +780,10 @@ function replies(scenario: string) {
             )
               return "invalid_request";
             if (suggestionAnswers.has(payload.number)) return "stale_revision";
-            suggestionAnswers.set(payload.number, payload.choice === "accept" ? "accepted" : "declined");
+            suggestionAnswers.set(
+              payload.number,
+              payload.choice === "accept" ? (payload.number === 3 ? "accepted" : "done") : "declined",
+            );
           }),
         ] satisfies Binding[])
       : []),
@@ -958,6 +994,15 @@ export function terminalServer(
       return send(problem("POLICY_STORE_UNAVAILABLE", 503), 503);
     if (name === "GetTicketQueue" && queue?.refusalCodes)
       res.setHeader("Factory-Ticket-Label-Refusals", queue.refusalCodes);
+    if (name === "AnswerSuggestion" && scenario === "suggestions-refused")
+      return send(
+        {
+          ...problem("invalid_request", 400),
+          title:
+            'Own instruction "wrong" must be one of all, lead, validator, researcher, implement, review, investigate.',
+        },
+        400,
+      );
     const challengeId = req.headers["factory-challenge-id"];
     const proof = challengeId ? { challengeId, proof: req.headers["factory-step-up"] } : undefined;
     const input: Record<string, unknown> =
@@ -965,6 +1010,13 @@ export function terminalServer(
         ? Object.fromEntries(searchParams)
         : JSON.parse(Buffer.concat(await req.toArray()).toString());
     const value = handlers.get(name)?.(input, route.pattern.exec(pathname)?.groups ?? {}, proof);
+    if (name === "ListSuggestionWork" && value && typeof value === "object" && "suggestions" in value) {
+      const list = value.suggestions as { id?: string; state?: string }[];
+      const commits = list.map((s) =>
+        s.state === "done" && (s.id === "item-1.1" || s.id === "retro-6.1") ? "c".repeat(40) : "",
+      );
+      if (commits.some(Boolean)) res.setHeader("Factory-Suggestion-Own-Commits", commits.join(","));
+    }
     return value === undefined ? send(problem(), 404) : send(value, route.status);
   });
   return { baseUrl, observed: async () => ({ ...observed(), requests, costReads, stepReads }) };

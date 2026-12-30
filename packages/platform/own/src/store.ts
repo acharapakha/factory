@@ -25,6 +25,7 @@ export interface OwnEntry {
   readonly name: string;
   readonly files: readonly OwnFile[];
   readonly why: string;
+  readonly singleFile?: boolean | undefined;
 }
 
 export interface ListedOwn {
@@ -34,6 +35,18 @@ export interface ListedOwn {
   readonly commit: string;
   readonly time: string;
   readonly why: string;
+}
+
+export interface OwnCommit {
+  readonly commit: string;
+  readonly time: string;
+  readonly why: string;
+}
+
+export interface OwnSnapshot {
+  readonly entries: readonly ListedOwn[];
+  readonly instructions: readonly { readonly name: string; readonly text: string }[];
+  readonly commits: readonly OwnCommit[];
 }
 
 const MAX_ENTRY_FILES = 64;
@@ -99,6 +112,20 @@ export function filesDigest(files: readonly NormalizedFile[]): string {
   return `sha256:${createHash("sha256").update(lines.join("")).digest("hex")}`;
 }
 
+export function ownSuggestionFile(own: {
+  readonly kind: "instruction" | "skill" | "work-type";
+  readonly name: string;
+  readonly text: string;
+}): { readonly path: string; readonly bytes: string; readonly digest: string } {
+  const path =
+    own.kind === "instruction" ? `${own.name}.md` : own.kind === "work-type" ? `${own.name}.yaml` : "SKILL.md";
+  return {
+    path,
+    bytes: own.text,
+    digest: filesDigest([{ path, bytes: Buffer.from(own.text, "utf8"), executable: false }]),
+  };
+}
+
 function validSegments(path: string): string[] | undefined {
   if (typeof path !== "string" || !path || /[\\\r\n\0]/.test(path)) return undefined;
   const parts = path.split("/");
@@ -132,7 +159,7 @@ function validateEntry(entry: OwnEntry): {
   readonly why: string;
   readonly relPath: string;
 } {
-  const { kind, name, files, why } = entry;
+  const { kind, name, files, why, singleFile } = entry;
   if (!OWN_KINDS.includes(kind)) throw new Error(`Own entry kind must be one of ${OWN_KINDS.join(", ")}.`);
   if (typeof name !== "string" || !NAME.test(name)) {
     throw new Error("Own entry names may use only small letters, digits and hyphens.");
@@ -143,6 +170,9 @@ function validateEntry(entry: OwnEntry): {
   const message = typeof why === "string" ? why.trim() : "";
   if (!message || message.includes("\0")) throw new Error("Give a reason for the own change.");
   if (!Array.isArray(files) || files.length === 0) throw new Error("An own entry needs at least one file.");
+  if (singleFile && files.length !== 1) {
+    throw new Error("A single-file own entry cannot have more than one file.");
+  }
   if (files.length > MAX_ENTRY_FILES) throw new Error("An own entry cannot have more than 64 files.");
 
   const { folder, extension } = PLACES[kind];
@@ -155,6 +185,9 @@ function validateEntry(entry: OwnEntry): {
   for (const file of files) {
     const segments = validSegments(file.path);
     if (!segments) throw new Error("A file path leaves the own entry.");
+    if (singleFile && segments.length !== 1) {
+      throw new Error("A single-file own entry must stand at the root of the entry.");
+    }
     if (expectedFile !== undefined) {
       if (file.path !== expectedFile) {
         throw new Error(`Own ${kind} "${name}" holds only "${expectedFile}", so another path leaves the entry.`);
@@ -558,13 +591,31 @@ export async function addOwn(root: string, entry: OwnEntry, execute?: typeof exe
           throw new Error("A file stands where the own folder expects a folder.");
         }
 
+        const entryPath = join(root, checked.relPath);
+        const entryStat = await lstatOrUndefined(entryPath);
+        if (entryStat?.isSymbolicLink()) throw new Error("Symbolic links are not allowed in the own folder.");
+        if (entry.singleFile && extension === undefined && entryStat) {
+          if (!entryStat.isDirectory()) throw new Error("A file stands where the own folder expects a folder.");
+          const [single] = checked.files;
+          const existing = await readdir(entryPath);
+          if (!single || existing.some((item) => item !== single.path)) {
+            throw new Error(
+              `Own ${checked.kind} "${checked.name}" has other files besides ${single?.path ?? "SKILL.md"}.`,
+            );
+          }
+          if (existing.length === 1) {
+            const inner = await lstat(join(entryPath, single.path));
+            if (inner.isSymbolicLink()) throw new Error("Symbolic links are not allowed in the own folder.");
+            if (!inner.isFile()) throw new Error("A folder stands where the own folder expects a file.");
+          }
+        }
+
         const nextDigest = filesDigest(checked.files);
         const currentDigest = await readDiskDigest(root, checked.kind, checked.name, false);
         if (currentDigest === nextDigest) return undefined;
 
         const hadCategoryDir = Boolean(categoryStat);
-        const entryPath = join(root, checked.relPath);
-        const hadEntry = Boolean(await lstatOrUndefined(entryPath));
+        const hadEntry = Boolean(entryStat);
         const backupPath = join(root, ".git", "own.backup");
         await rm(backupPath, { recursive: true, force: true });
         if (hadEntry) await rename(entryPath, backupPath);
@@ -636,6 +687,21 @@ async function lastChange(
   return { commit, time: new Date(seconds * 1000).toISOString(), why };
 }
 
+async function commitHistory(root: string): Promise<OwnCommit[]> {
+  if (!(await revParse(root, "HEAD"))) return [];
+  const out = await git(root, ["log", "--no-show-signature", "--format=%H%x00%ct%x00%B%x00"]);
+  const parts = out.split("\0");
+  const commits: OwnCommit[] = [];
+  for (let i = 0; i + 2 < parts.length; i += 3) {
+    const commit = parts[i]?.trim();
+    const seconds = Number(parts[i + 1]);
+    const why = parts[i + 2]?.trim() ?? "";
+    if (!commit || !Number.isFinite(seconds)) throw new Error("The own Git history is incomplete.");
+    commits.push({ commit, time: new Date(seconds * 1000).toISOString(), why });
+  }
+  return commits;
+}
+
 /**
  * Lists every own entry with its kind, name, digest and last change (`commit`, `time`, `why`). Commits any files
  * changed by hand first so every entry on disk has a recorded commit.
@@ -644,11 +710,39 @@ export async function listOwn(root: string, execute?: typeof executeGit): Promis
   return (await withOwnListing(root, async (entries) => entries, "all", execute)) ?? [];
 }
 
+/**
+ * Reads the listed own entries, the usable own instructions with their trimmed text, and the repository's commit log
+ * under one lock. Returns empty lists when the folder has no entries.
+ */
+export async function ownSnapshot(root: string, execute?: typeof executeGit): Promise<OwnSnapshot> {
+  const snapshot = await withOwnListing(
+    root,
+    async (entries) => {
+      const instructions: { readonly name: string; readonly text: string }[] = [];
+      for (const entry of entries) {
+        if (entry.kind !== "instruction") continue;
+        try {
+          const text = decodeInstruction(entry.name, await readFile(join(root, "instructions", `${entry.name}.md`)));
+          if (text) instructions.push({ name: entry.name, text });
+        } catch {
+          // Leave out a hand-edited instruction file that exceeds the limit or is not UTF-8.
+        }
+      }
+      return { entries, instructions, commits: await commitHistory(root) };
+    },
+    "all",
+    execute,
+    true,
+  );
+  return snapshot ?? { entries: [], instructions: [], commits: [] };
+}
+
 export async function withOwnListing<T>(
   root: string,
   fn: (entries: ListedOwn[]) => Promise<T>,
   scope: "all" | "tools" = "all",
   execute?: typeof executeGit,
+  waitForLock = false,
 ): Promise<T | undefined> {
   const kinds: readonly OwnKind[] = scope === "tools" ? ["tool"] : OWN_KINDS;
   const list = async () => {
@@ -685,7 +779,7 @@ export async function withOwnListing<T>(
     }
     return fn(entries);
   };
-  if (scope === "all") return withOwnLock(root, list, { execute });
+  if (scope === "all") return withOwnLock(root, list, { waitForLock, execute });
   const paths = ["accepted.yaml", ...kinds.map((kind) => PLACES[kind].folder)];
   return withOwnLock(root, list, { waitForLock: true, paths, execute });
 }

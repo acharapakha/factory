@@ -26,7 +26,7 @@ import { settingsBinding } from "./settings.ts";
 import { spendBindings } from "./spend.ts";
 import { readApprovalCode } from "./step-up.ts";
 import { stepBindings } from "./steps.ts";
-import { readSuggestions, suggestionBindings } from "./suggestions.ts";
+import { readRetroOwn, readSuggestions, suggestionBindings } from "./suggestions.ts";
 import { talkBindings } from "./talk.ts";
 import { ticketBindings } from "./tickets.ts";
 import { timingBindings } from "./timing.ts";
@@ -142,20 +142,23 @@ export async function openItems(
   // Only approvals and a program's own receipts go through this.
   const approving = programReach(db, owner, passthrough, ready);
   const researchAvailable = !!files;
+  const cleanJson = async (value: unknown) => (await scanJson(value, checks)) === "clean";
+  const ownsInstance = async (who: ActorRef | ClientPrincipal) => {
+    const instance = await opened.resolveScope(who, "_instance");
+    return instance.ok && isOwner(instance.value);
+  };
   const auto = autoStarts(env, db, source, {
     served: () => served?.() ?? [],
     ready,
     passed,
     researchAvailable,
     ...(files && {
-      suggestions: (context) =>
-        readSuggestions(context, null, files, async (value) => (await scanJson(value, checks)) === "clean"),
+      suggestions: (context) => readSuggestions(context, null, files, cleanJson),
+    }),
+    ...(ownRoot !== undefined && {
+      own: (entries) => readRetroOwn(ownRoot, entries, cleanJson),
     }),
   });
-  const ownsInstance = async (who: ActorRef | ClientPrincipal) => {
-    const instance = await opened.resolveScope(who, "_instance");
-    return instance.ok && isOwner(instance.value);
-  };
   const bindings = [
     ...admissionBindings(db, servingBuild),
     settingsBinding(
@@ -165,7 +168,7 @@ export async function openItems(
       env,
     ),
     ...resultBindings(db, files, servingBuild),
-    ...suggestionBindings(db, files, servingBuild),
+    ...suggestionBindings(db, files, servingBuild, ownRoot === undefined ? undefined : { root: ownRoot, ownsInstance }),
     ...intakeBindings({ db, servingBuild, source, ready, passed, researchAvailable }),
     ...workBindings(db, servingBuild, runner),
     ...talkBindings(db, servingBuild),

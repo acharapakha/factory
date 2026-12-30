@@ -1,7 +1,14 @@
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { openRepositories } from "@acharapakha/factory-platform-db";
 import { Pool } from "pg";
-import { type RetroItem, readRetroObjective, retroNumbers, retroObjective, shippedSummary } from "../src/api/index.ts";
+import {
+  type RetroItem,
+  readRetroObjective,
+  retroNumbers,
+  retroObjective,
+  retroSuggestions,
+  shippedSummary,
+} from "../src/api/index.ts";
 
 const MONDAY = Date.parse("2026-01-05T00:00:00.000Z");
 const WEEK = 7 * 24 * 3600 * 1000;
@@ -226,6 +233,81 @@ describe("retro", () => {
       { id: "retro-1.3", title: suggestion.title, state: "done", number: "returns", before: 9, after: "not measured" },
     ]);
     expect(labels).toStrictEqual(entry.labels);
+  });
+
+  // Why: stored answers alone keep factory suggestions accepted (until an own commit is confirmed) while settings are done immediately, and retros see existing own instructions and other entry names so they refine instructions rather than duplicate or blindly overwrite skills.
+  it("retroSuggestions keeps accepted own entries accepted until confirmed and retroObjective quotes own instructions and other entry names", async () => {
+    const resultDigest = `sha256:${"b".repeat(64)}` as const;
+    const labels = { untrusted: true, sensitive: false, uSources: ["retro-checkpoint"], sSources: [] };
+    const base = {
+      title: "Tighten instructions",
+      happened: ["EX-1"],
+      cost: "Repeated round",
+      change: "Clarify rule",
+      expect: "Fewer retries",
+      number: "failed_tries",
+      kind: "factory",
+    } as const;
+    const findings = [
+      "```json",
+      JSON.stringify({
+        version: 1,
+        suggestions: [
+          { ...base, own: { kind: "instruction", name: "all", text: "Run affected tests." } },
+          base,
+          { ...base, kind: "setting" },
+        ],
+      }),
+      "```",
+    ].join("\n");
+    const parsed = retroSuggestions(
+      {
+        itemId: "retro-2" as RetroItem["itemId"],
+        projectId: "proj-1" as RetroItem["projectId"],
+        kind: "report",
+        runId: id.runId as Parameters<typeof retroSuggestions>[0]["runId"],
+        traversalId: "visit-1",
+        sourceRevision: "a".repeat(40),
+        body: {
+          findings,
+          references: [{ path: "AGENTS.md", line: 1 }],
+          unverified: "None",
+          recommendations: "Apply",
+          followUps: "None",
+        },
+      },
+      { resultDigest, labels },
+      [
+        { number: 1, resultDigest, choice: "accept" },
+        { number: 2, resultDigest, choice: "accept" },
+        { number: 3, resultDigest, choice: "accept" },
+      ],
+    );
+    expect(parsed.map(({ id, state }) => [id, state])).toStrictEqual([
+      ["retro-2.1", "accepted"],
+      ["retro-2.2", "accepted"],
+      ["retro-2.3", "done"],
+    ]);
+
+    const quoted = await retroObjective([], MONDAY, async () => null, [], {
+      instructions: [{ name: "all", text: "Ping @owner or https://example.test." }],
+      entries: [
+        { kind: "skill", name: "checks" },
+        { kind: "work-type", name: "fast-fix" },
+        { kind: "tool", name: "lookup" },
+        { kind: "connector", name: "tracker" },
+      ],
+    });
+    expect(quoted.text).not.toMatch(/@owner|https:\/\//);
+    expect(JSON.parse(quoted.text.split("\n")[1] ?? "").own).toStrictEqual({
+      instructions: [{ name: "all", text: "Ping @owner or https://example.test." }],
+      entries: [
+        { kind: "skill", name: "checks" },
+        { kind: "work-type", name: "fast-fix" },
+        { kind: "tool", name: "lookup" },
+        { kind: "connector", name: "tracker" },
+      ],
+    });
   });
 
   it("readRetroObjective collects the objections and labels of every review across rounds and tries", async () => {
@@ -456,7 +538,36 @@ describe("retro", () => {
     const scope = await db.resolveScope({ kind: "service", actorId: "gateway", instanceId: "local" }, projectId);
     if (!scope.ok) expect.unreachable();
 
-    const objective = await readRetroObjective(scope.value, "retro-2026-01-12", MONDAY + WEEK);
+    const ownSuggestion = {
+      id: "retro-0.1",
+      resultDigest: `sha256:${"e".repeat(64)}` as const,
+      labels: { untrusted: true, sensitive: false, uSources: ["retro-0"], sSources: [] },
+      state: "accepted" as const,
+      suggestion: {
+        title: "Clarify retries",
+        happened: ["EX-1"],
+        cost: "Extra retry",
+        change: "Update instruction",
+        expect: "Fewer failures",
+        number: "failed_tries" as const,
+        kind: "factory" as const,
+        own: { kind: "instruction" as const, name: "lead", text: "Check logs first." },
+      },
+    };
+    const objective = await readRetroObjective(
+      scope.value,
+      "retro-2026-01-12",
+      MONDAY + WEEK,
+      [ownSuggestion, { ...ownSuggestion, id: "retro-0.2" }, { ...ownSuggestion, id: "retro-0.3" }],
+      {
+        instructions: [{ name: "lead", text: "Check logs first." }],
+        entries: [{ kind: "skill", name: "checks" }],
+        times: new Map([
+          ["retro-0.1", MONDAY],
+          ["retro-0.2", MONDAY + 20_000],
+        ]),
+      },
+    );
     if (!objective) expect.unreachable();
     const data = JSON.parse(objective.text.split("\n")[1] ?? "");
     expect(data.tickets).toStrictEqual([
@@ -467,10 +578,19 @@ describe("retro", () => {
         objections: [r3, r1, r2],
       },
     ]);
+    expect(data.suggestions).toStrictEqual([
+      { id: "retro-0.1", title: "Clarify retries", state: "done", number: "failed_tries", before: 0, after: 2 },
+      { id: "retro-0.2", title: "Clarify retries", state: "done", number: "failed_tries" },
+      { id: "retro-0.3", title: "Clarify retries", state: "accepted", number: "failed_tries" },
+    ]);
+    expect(data.own).toStrictEqual({
+      instructions: [{ name: "lead", text: "Check logs first." }],
+      entries: [{ kind: "skill", name: "checks" }],
+    });
     expect(objective.labels).toStrictEqual({
       untrusted: true,
       sensitive: true,
-      uSources: ["rev-1", "rev-2", "rev-3", "ticket"],
+      uSources: ["retro-0", "rev-1", "rev-2", "rev-3", "ticket"],
       sSources: ["secret-review"],
     });
   });
