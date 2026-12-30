@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { linearAgentWorkSource } from "@acharapakha/factory-connectors/linear-agent";
@@ -23,12 +23,13 @@ function fixture(root: string) {
     allowedTeamIds: [teamId],
     agent: { executable: "/unused", pluginDir: "/unused", plugin: "linear", server: "linear" },
   });
-  const tracker: Pick<WorkSource, "render" | "listWorkflowStates" | "createIssue"> = {
+  const tracker: Pick<WorkSource, "render" | "listWorkflowStates" | "createIssue" | "probe"> = {
     render: renderer.render,
     listWorkflowStates: async () => ({
       ok: true,
       value: [{ id: stateId, teamId, name: "Backlog", category: "backlog", position: 0 }],
     }),
+    probe: async () => ({ ok: true, value: { variant: "absent", authoritative: true, observedAtMs: 1 } }),
     async createIssue({ rendered }) {
       dispatched.push(rendered.renderedFields);
       // The write may have landed even though its reply was lost.
@@ -76,6 +77,11 @@ it("asks the publisher only for the unconfirmed ticket again, with the same mark
     const first = fixture(root);
     expect(await first.publish()).toEqual([true, false]);
     const repeated = fixture(root);
+    expect(await repeated.publish()).toEqual([true, false]);
+    // The earlier write can still arrive.
+    expect(repeated.dispatched).toEqual([]);
+    for (const name of await readdir(root, { recursive: true }))
+      if (name.endsWith(".sent")) await utimes(join(root, name), 0, 0);
     expect(await repeated.publish()).toEqual([true, false]);
     // The publisher looks for the marker in this text before it creates a ticket.
     expect(repeated.dispatched).toEqual(

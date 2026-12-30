@@ -6,11 +6,14 @@ import type { WorkSource, WorkSourceIssue } from "@acharapakha/factory-ports/wor
 
 type Parts = Parameters<NonNullable<HostQuestions["split"]>>[0]["parts"];
 
+/** A write that was sent before the API stopped can still arrive for a while. Until then it is only looked for. */
+const ARRIVAL_MS = 5 * 60_000;
+
 /** A runner can ask again while its earlier question is still at work. */
 const running = new Map<string, Promise<boolean>>();
 
 export async function publishRoundSplit(
-  tracker: Pick<WorkSource, "listWorkflowStates" | "render" | "createIssue">,
+  tracker: Pick<WorkSource, "listWorkflowStates" | "render" | "createIssue" | "probe">,
   root: string,
   itemId: string,
   round: number,
@@ -46,6 +49,7 @@ export async function publishRoundSplit(
     parts.map(({ title, text }, index) => {
       const markerKey = `split.${roundKey}.${index}`;
       const confirmed = join(folderPath, `${index}.confirmed`);
+      const sent = join(folderPath, `${index}.sent`);
       async function create() {
         try {
           if (
@@ -71,6 +75,15 @@ export async function publishRoundSplit(
           );
           if (!rendered.ok) return false;
 
+          const sentAt = await stat(sent).then(
+            ({ mtimeMs }) => mtimeMs,
+            () => undefined,
+          );
+          if (sentAt !== undefined && Date.now() - sentAt < ARRIVAL_MS) {
+            const found = await tracker.probe?.({ kind: "issue", teamId, markerKey });
+            return found?.ok === true && found.value.variant === "present_matching";
+          }
+          await writeFile(sent, "", { mode: 0o600 });
           // The publisher looks for the marker first, so after an interruption it finds the ticket or creates it.
           const result = await tracker.createIssue({ rendered: rendered.value });
           if (!result.ok) return false;

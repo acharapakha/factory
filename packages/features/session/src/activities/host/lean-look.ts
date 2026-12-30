@@ -103,7 +103,7 @@ export async function roundDesign(
       : []),
     "For other decisions return a short diagnosis and the chosen next step in plain text. Do not include secrets.",
   ].join("\n");
-  let saved: string | undefined;
+  let mayBeSplit = false;
   const design = async () => {
     const earlier = workspace.earlier?.labels.sensitive ? undefined : workspace.earlier;
     const decode = new TextDecoder("utf-8", { fatal: true });
@@ -208,7 +208,10 @@ export async function roundDesign(
   try {
     const { assignmentId } = execution.logicalTurn;
     const planFile = join(root, `round-design-${hash(`${assignmentId}:${roundHistory.count}`).slice(7)}.json`);
-    saved = split ? await read(planFile) : undefined;
+    // A plan that cannot be read may have led to tickets, too.
+    mayBeSplit = Boolean(split);
+    const saved = split ? await read(planFile) : undefined;
+    mayBeSplit = saved !== undefined;
     const answer = saved ?? (await design());
     if (!answer || answer.length > 4000 || !answer.isWellFormed() || answer.includes("\0"))
       throw new Error("invalid design answer");
@@ -261,10 +264,10 @@ export async function roundDesign(
   } catch {
     report(
       "round_design_failed",
-      `The separate design turn could not supply safe advice. The writer will diagnose the round.${saved ? " An earlier attempt had split the ticket. Check the tracker for its follow-up tickets." : ""}`,
+      `The separate design turn could not supply safe advice. The writer will diagnose the round.${mayBeSplit ? " An earlier attempt may have split the ticket. Check the tracker for its follow-up tickets." : ""}`,
     );
-    return saved
-      ? "An earlier attempt at this round split the ticket, but its decision and follow-up tickets could not be read again. Say in your answer that the follow-up tickets are unconfirmed."
+    return mayBeSplit
+      ? "An earlier attempt at this round may have split the ticket, but its decision and follow-up tickets could not be read again. Say in your answer that the follow-up tickets are unconfirmed."
       : undefined;
   }
 }
