@@ -199,6 +199,7 @@ export const INTERNAL: readonly string[] = [
   "container-docker",
   // The other way to Linear, with an app and a key. The local factory doesn't offer it.
   "linear",
+  "machine-seatbelt",
   "providers",
   "secrets-file",
   "stepup-local",
