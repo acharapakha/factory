@@ -260,14 +260,11 @@ async function setup(profiles: readonly string[], strict = false) {
       servingBuild: "test",
     });
   };
-  const digests = Object.fromEntries(
-    release.manifest.components.filter((c) => c.kind === "work_type_pack").map((c) => [c.family, c.digest]),
-  );
   const writer: { provider: string | undefined; helpers?: string[] } = { provider: "claude" };
   const call = schedulingActivities({
     context,
     hostId: "mac",
-    packs: { ...loaded, digests },
+    packs: loaded,
     writers: async () =>
       writer.provider
         ? { providers: [writer.provider, ...(writer.helpers ?? [])], delegated: !!writer.helpers }

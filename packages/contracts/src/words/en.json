@@ -191,7 +191,7 @@
     "admission_draining": "New starts are closed while this project drains. Existing work continues. Try again when starts reopen.",
     "not_found": "The tracker has no such ticket.",
     "ticket_too_large": "The ticket and its comments are too long.",
-    "work_type_release_mismatch": "Let any open ticket finish or cancel it. Then stop the factory and run pnpm factory:up again so setup can activate the installed version.",
+    "work_type_release_mismatch": "The release for this start is missing or has been revoked. Check project setup and try again.",
     "review_weakened": "This work type weakens the review that the project requires for a change.",
     "work_type_mismatch": "This ticket is already open under another work type. Wait for it to finish or cancel it.",
     "unsupported_work_type": "Choose a ticket type with or without a validator."

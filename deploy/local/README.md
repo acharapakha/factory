@@ -244,7 +244,6 @@ If a login is refused or a plan runs out during a turn, the runner reports the c
 - **`project setup … The project file changed, and ticket … is still open …`** The ticket goes on with the earlier file. Put the earlier values back and start again. Once the ticket has ended or is cancelled, stop the factory, change the file and start it.
 - **`project setup … The project file changed configuration.repos …`** `configuration` and `profileId` are fixed once a ticket was started. Put the earlier value back. For another repository or tracker, give the file a new `projectId`.
 - **`project setup … The project file loosens …`** A setting that protects, such as `ci.tainted_mode: deny`, can't be taken out or made looser once a ticket was started. Put the earlier value back, or give the file a new `projectId`.
-- **`database migration … only build … can end the open tickets`** You updated the factory while a ticket was open. Run the `git checkout` in the line, end the ticket, then update again.
 - **`database migration … older than its database …`** You started an earlier version after an update. It changed nothing. Start the newer version again, or restore the copy of the database from before the update.
 - **`API … The approval code is required …`** The code's file is damaged. Setting it up again doesn't repair it. Delete `~/.factory/secrets/stepup/owner` and set the code up anew, or write `approvalCode: false`.
 - **`API …` or `worker …` about the database** The database stopped. Look at it with `pnpm stack:logs`.
@@ -303,11 +302,10 @@ After checking the preview, enter a six-digit code if any of those projects has 
 
 ## When something changed while a ticket is open
 
-A ticket keeps the versions it started with. Claude updates itself, so a start can find another one. The factory then starts anyway, and the line `Open tickets keep what they started with …` says what is different and how to go back.
+Any factory build can continue an open ticket. A ticket keeps its agent CLI, sandbox image and model settings. Claude updates itself, so a start can find another version. The factory then starts anyway, and the line `Open tickets keep what they started with …` says what is different and how to go back.
 
 - **Claude, the sandbox image or the model changed:** `status`, `approve`, `reject` and `cancel` work. An agent's next turn is refused, and that ends its ticket. This is also true after a `resume`.
 - **No profile is available at startup.** The runner needs a readable program and version for each profile it serves. The factory says `The factory runs without its runner`, and the line above says why and what to do. `status` and `cancel` work, but no agent does: a step that needs one fails after a minute, and that can end the ticket. Fix the reported program and restart the factory.
-- **The factory itself changed:** it says `The factory runs without its worker`. `status` works. Your decisions are stored, and take effect when the earlier version runs again.
 
 Once no ticket is open, the next start takes what is installed.
 

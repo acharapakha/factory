@@ -257,8 +257,8 @@ Their names and digests are read and stored once for each session, too.
 If one that no deny names can't be used, the assembly is refused in the same way.
 So it is when two skills of the run have the same files, because an assembly takes each digest once: `report` names both.
 A later attempt that resumes the session gets the first assembly, with the own skills of that time.
-`packs.digests` holds the archive digest of every loaded pack.
-Another digest than the pinned release has fails and names both.
+Assembly uses the work type captured at intake when present, or the installed definition for an older start without a snapshot.
+Role definitions and common defaults come from the installed packs.
 
 A researcher in either research stage runs in code mode on the original revision. The host gives it a read-only clone, `read_file` and `search`, without a proxy. The only factory tool it can get is `checkpoint`. It discards the raw transcript and accepts only a valid brief or report after the last tool call. Both the message and the bound artifact must fit in 64 KiB. The host checks cited lines in regular files at the pinned revision. Withholding ends the run immediately with `brief_withheld` or `report_withheld`. After clean exact and pattern scans the host calls `keepArtifact` and seals `resultDigest` separately from a review. Control checks the bytes from `files.readResult(digest)` before commit. A missing file follows the same retry limit as a review and ends with `result_not_found`.
 
@@ -308,7 +308,18 @@ The read-only researcher can also return a triage finding or a single test for t
 `await createSessionHost(options)` opens as many worker slots as `maxSessions` says, one if it is absent, shared by all profiles of a project. A run cannot take a slot until the session in it ends. Pass its `activities` to `registerActivities`. Use a dedicated private root on persistent local storage, outside every container mount. One host owns each root. Hosts in one runner can share a proxy settings file. Only that process may write it. Each successful update also removes credentials whose revocation failed. After ten seconds without a result the runner reports `proxy_writer_stopped` and refuses all further updates to that file. Each refused update repeats the advice. Check the disk, then stop the factory and start it again with the same projects so the runner can recover their cleanup plans. Supply the same data root to the workspace and container connectors.
 
 - Supply `accountEmails` from `readAccountEmails(file)`. It gives the usable addresses of a private file with one `provider: address` line each, or none if there is no such file. Every run protects every listed address, and an unknown address stops nothing.
-- Supply `profiles` keyed by ID with provider, model, effort and account reference. Supply `createRuntime` for the named provider and bare gateway tool names. The host adds the five sandbox tools. Each profile has its own runtime and native session references where supported. The host compares the installed program and settings with the release before launch. Without a `probe` the assembly names the start options as `<provider>-<adapterVersion>`. For a runtime with a `probe`, use `await host.pins(profileId)` to build its request. A higher generation, a change to the checked program or settings, or a call to `onHostTool` withdraws its pass and calls `onInvalidated(profileId)` if supplied. The request ID identifies that evidence. Quota polling requires an available runtime for the configured provider and account.
+- Supply `profiles` keyed by ID with provider, model, effort and account reference.
+  Supply `createRuntime` for the named provider and bare gateway tool names.
+  The host adds the five sandbox tools.
+  Each profile has its own runtime and native session references where supported.
+  The host checks the CLI pins and the model and effort before launch.
+  The same adapter version must match the release configuration digest.
+  A different shipped adapter version uses its current checked configuration.
+  Without a `probe` the assembly names the start options as `<provider>-<adapterVersion>`.
+  For a runtime with a `probe`, use `await host.pins(profileId)` to build its request.
+  A higher generation, a change to the checked program or settings, or a call to `onHostTool` withdraws its pass and calls `onInvalidated(profileId)` if supplied.
+  The request ID identifies that evidence.
+  Quota polling requires an available runtime for the configured provider and account.
 - `session.workerStatus.v1` answers on the snapshot machine before profile selection. It reads the installed program, verifies the isolation pass where required and gives scheduling its versions, digests, account reference and polling capability or a fixed refusal. Before choice the workflow refreshes stale or missing readings once per pollable account in the binding. An exact start checks only its named profile for polling and still asks scheduling for that exact pair. A refusal prompts a new poll of the affected account when possible. A run keeps its chosen profile through recovery and resume.
 - `readLaunch(receipt)` returns the authenticated receipt, profile ID, program and adapter versions and digests, and stored launch content.
   The host uses only the named profile and requires its current pins to match the release.

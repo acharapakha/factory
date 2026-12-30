@@ -129,9 +129,7 @@ describe("reason text", () => {
     for (const code of ["review_weakened", "unsupported_work_type"]) expect(reasonText(code)).not.toBe(code);
     expect(reasonText(`${WORK_TYPE_MISMATCH}:item-1`)).toMatch(/another work type.*item-1/);
     const releaseMismatch = reasonText("work_type_release_mismatch");
-    expect(releaseMismatch).toMatch(
-      /open ticket finish or cancel it.*pnpm factory:up again.*activate the installed version/,
-    );
-    expect(releaseMismatch).not.toMatch(/selected work type/);
+    expect(releaseMismatch).toMatch(/release for this start.*missing or has been revoked.*Check project setup/);
+    expect(releaseMismatch).not.toMatch(/open ticket|selected work type/);
   });
 });

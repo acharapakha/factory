@@ -38,7 +38,6 @@ export interface SchedulingHost {
   readonly packs: {
     readonly roles: readonly RoleDefinition[];
     readonly workTypes: readonly WorkTypePackEntry[];
-    readonly digests: Readonly<Record<string, string>>;
   };
   writers(itemId: string, traversalId: string): Promise<ReviewWriters | undefined>;
   readonly context: ProjectContext;
@@ -92,9 +91,6 @@ async function readSelection(host: SchedulingHost, request: ProfileChoiceRequest
   if (!snapshot || snapshot.machineId !== hostId) refuse("Missing stage settings on this host");
   if (workerStatus && (workerStatus.projectId !== projectId || workerStatus.hostId !== hostId))
     refuse("Worker status belongs to another host or project");
-  const pinned = manifest.components.filter((c) => c.kind === "work_type_pack");
-  if (pinned.length !== Object.keys(packs.digests).length || pinned.some((p) => packs.digests[p.family] !== p.digest))
-    refuse("The loaded packs differ from the stage release");
   const binding = work?.stageBindings.find((b) => b.stageId === stage.stageId);
   const role = packs.roles.find((r) => r.roleId === binding?.primaryRole);
   if (!role || (request.role !== undefined && role.roleId !== request.role)) refuse("Wrong role for this stage");
@@ -109,8 +105,7 @@ function checked(status: WorkerStatus, pin: RuntimeProfile, account: string) {
     check?.variant === "ready" &&
     check.provider === pin.provider &&
     check.providerAccountRef === account &&
-    check.adapterVersion === pin.adapter.version &&
-    check.configDigest === pin.adapter.digest &&
+    (check.adapterVersion !== pin.adapter.version || check.configDigest === pin.adapter.digest) &&
     check.cliVersion === pin.cli.version &&
     check.cliDigest === pin.cli.digest
   );

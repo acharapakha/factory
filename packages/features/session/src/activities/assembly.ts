@@ -57,8 +57,6 @@ export interface AssemblyHost {
     readonly common: CommonPackDefaults;
     readonly roles: readonly RoleDefinition[];
     readonly workTypes: readonly WorkTypePackEntry[];
-    /** The archive digest of every loaded pack, by pack ID. They must be those of the pinned release. */
-    readonly digests: Readonly<Record<string, string>>;
   };
   readonly catalogue: readonly ToolCatalogueEntry[];
   /** The tools the gateway has a handler for. A run that needs another one is refused. */
@@ -292,16 +290,6 @@ function bugRules(stageId: string, writerRules: string) {
   ].join("\n");
 }
 
-/** The rules are written from the loaded packs, so other packs than the pinned ones would change them unseen. */
-function requirePinnedPacks(loaded: AssemblyHost["packs"]["digests"], components: readonly ComponentRef[]) {
-  const pinned = components.filter(({ kind }) => kind === "work_type_pack");
-  for (const { family, digest } of pinned)
-    if (loaded[family] !== digest)
-      refuse(`The release pins pack ${family} at ${digest}, but ${loaded[family] ?? "none"} is loaded`);
-  const extra = Object.keys(loaded).find((id) => !pinned.some(({ family }) => family === id));
-  if (extra) refuse(`Pack ${extra} is loaded at ${loaded[extra]}, but the release pins none`);
-}
-
 /** Everything but the attempt, so a later attempt of the same session finds the first assembly. */
 function sessionKey({ fence, resumeFromDigest: _, ...selectors }: AssemblyRequest) {
   return {
@@ -398,7 +386,6 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
   const release = await stored(readRuntimeRelease(context, request.runtimeManifestRef));
   if (!release) refuse("Unknown runtime release");
   const { manifest } = release;
-  requirePinnedPacks(packs.digests, manifest.components);
 
   const { item, workType } = await stored(
     readTogether(context, async (read) => {

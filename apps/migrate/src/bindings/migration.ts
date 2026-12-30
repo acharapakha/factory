@@ -61,12 +61,7 @@ export async function migrate(
       return { output: outcome };
     } else if (typeof outcome === "object" && "state" in outcome) {
       return { output: JSON.stringify(outcome), failed: outcome.state === "incomplete" };
-    } else if (typeof outcome === "object")
-      throw new Reason(
-        `This version changes the database, and only build ${outcome.openTicketsNeed} can end the open tickets. ` +
-          `Go back to it (git checkout ${outcome.openTicketsNeed.split("-")[0]}), let them end or cancel them, then update again.`,
-      );
-    else if (outcome === "RECOVERY_PLAN_REQUIRED")
+    } else if (outcome === "RECOVERY_PLAN_REQUIRED")
       throw new Reason(
         "This version of the factory is older than its database and can't use it. Nothing in the database was changed. " +
           "Start the newer version again, or restore the copy of the database from before the update.",

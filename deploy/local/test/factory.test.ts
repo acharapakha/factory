@@ -1289,7 +1289,7 @@ describe("factory", () => {
     // Only the board may be gone while the others go on.
     expect(programs.flatMap(({ name, aside }) => (aside === undefined ? [] : [name]))).toStrictEqual(["board"]);
     // Without these two the API still shows and cancels open tickets. Without anything else nothing works.
-    expect(programs.flatMap(({ name, maySitOut }) => (maySitOut ? [name] : []))).toStrictEqual(["worker", "runner"]);
+    expect(programs.flatMap(({ name, maySitOut }) => (maySitOut ? [name] : []))).toStrictEqual(["runner"]);
     // The stack itself is started as by hand, with the caller's variables. No other program gets one of them.
     for (const { name, env, command } of programs.slice(1)) {
       const values = JSON.stringify([env, command]);
@@ -1544,8 +1544,7 @@ describe("factory", () => {
     for (const name of gates)
       if (programs.find((p) => p.name === name)?.env.FACTORY_PROJECTS !== PROJECT) expect.unreachable();
     const { noted } = await run((log) =>
-      programs.map(({ name, ready, maySitOut }) => {
-        if (name === "worker") return { ...lasting(name, log, (child) => child.exit(75)), maySitOut: !!maySitOut };
+      programs.map(({ name, ready }) => {
         if (ready) return lasting(name, log);
         return step(name, (child) => {
           note(log, name);
@@ -1555,7 +1554,9 @@ describe("factory", () => {
     );
     if (!(noted.indexOf("close admission") >= 0 && noted.indexOf("close admission") < noted.indexOf("start API")))
       expect.unreachable();
-    if (!(noted.includes("start worker") && !noted.includes("reopen admission"))) expect.unreachable();
+    expect(noted.indexOf("start worker")).toBeGreaterThan(noted.indexOf("start API"));
+    expect(noted.indexOf("start runner")).toBeGreaterThan(noted.indexOf("start worker"));
+    expect(noted.indexOf("reopen admission")).toBeGreaterThan(noted.indexOf("start runner"));
     if (programs.at(-2)?.name !== "runner") expect.unreachable();
     if (programs.at(-1)?.name !== "reopen admission") expect.unreachable();
     // Discovery, reopen and its read, then rollback and its read, with room for process startup.

@@ -196,7 +196,8 @@ const defaultWorkerFactory: WorkerFactory = async (params) => {
           workerDeploymentOptions: {
             version: { deploymentName: DEPLOYMENT_NAME, buildId: params.buildId },
             useWorkerVersioning: true,
-            defaultVersioningBehavior: "PINNED",
+            // Open work goes on with the build that serves now. `patched` keeps its stored progress valid.
+            defaultVersioningBehavior: "AUTO_UPGRADE",
           },
         }
       : {}),

@@ -1,4 +1,4 @@
-export { profileCheck } from "../../questions.ts";
+export { checkedProfile, profileCheck } from "../../questions.ts";
 export { readAccountEmails } from "./accounts.ts";
 export type { HostRuntime, LaunchBinding, Pins, Resume, SessionHostOptions, TurnFacts, Values } from "./bindings.ts";
 export { runChangeChecks } from "./change-checks.ts";

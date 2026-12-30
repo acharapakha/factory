@@ -10,7 +10,7 @@ import {
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
 import { UNDELIVERED } from "./intakes.ts";
-import { pendingDeliveries, retained } from "./work.ts";
+import { deliveries, retained } from "./work.ts";
 
 export const active = declare<[], { releaseId: string; revision: number }>(
   "callback",
@@ -21,15 +21,14 @@ export const active = declare<[], { releaseId: string; revision: number }>(
   },
 );
 
-/** Started tickets whose workflow still runs or is about to. Only the build they started on can end them. */
-const openWork = (turns: boolean) => `select item_id,status,revision,null as intake_id
+/** Started tickets whose workflow still runs or is about to. */
+export const OPEN_WORK = `select item_id,status,revision,null as intake_id
  from public.items_projection where status not in ('failed','closed','cancelled')
-  or item_id in (${retained(turns)})
+  or item_id in (${retained})
  union all select i.item_id,null,null,i.intake_id from public.intakes i
  where i.try_number is not null and i.record->>'disposition'<>'dismissed'
   and not exists(select from public.items_projection p where p.item_id=i.item_id)
   and not ${UNDELIVERED}`;
-export const OPEN_WORK = openWork(true);
 export const holdQuestions = declare<[string, number], void>(
   "private",
   `insert into public.question_holds (project_id,item_id,revision)
@@ -45,16 +44,18 @@ export const questionsHeld = declare<[string], boolean>(
 export const openItemId = declare<[], string>(
   "private",
   `select item_id from (${OPEN_WORK}) work
- union all select target_ref from (${pendingDeliveries(true)}) d where kind=1 limit 1`,
+ union all select target_ref from (${deliveries}) d where kind=1 limit 1`,
   (row) => {
     if (!validateId(row.item_id)) throw new Error("Invalid open item");
     return row.item_id;
   },
 );
-// An undelivered workflow message still needs a compatible receiver, even without an item row.
-export const needsBuild = (turns: boolean, humanSteps = true) =>
-  `exists(${openWork(turns)}) or exists(select from (${pendingDeliveries(humanSteps)}) d where kind=1)`;
-export const hasOpenItem = declare<[], boolean>("callback", `select where ${needsBuild(true)}`, () => true);
+// An undelivered workflow message still needs its receiver, even without an item row.
+export const hasOpenItem = declare<[], boolean>(
+  "callback",
+  `select where exists(${OPEN_WORK}) or exists(select from (${deliveries}) d where kind=1)`,
+  () => true,
+);
 
 export const insertRelease = declare<[string, string, string, string, string, string], boolean>(
   "callback",

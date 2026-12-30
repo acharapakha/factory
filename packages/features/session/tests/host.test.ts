@@ -457,19 +457,38 @@ describe("host", () => {
     expect(f.sandboxes).toStrictEqual([]);
   });
 
-  // A valid check of the installed program does not authorize an assembly for another release.
-  it("every program pin must match the release before a sandbox is made", async () => {
+  // A valid isolation check does not authorize a different CLI or unexpected configuration.
+  it("CLI pins and settings for the same adapter must match before a sandbox is made", async () => {
     const f = fixtureHost();
     const read = f.options.readLaunch;
     let changed: Record<string, string> = {};
     f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), ...changed });
     const a = await f.open();
-    for (const field of ["cliVersion", "cliDigest", "adapterVersion", "configDigest"]) {
+    for (const field of ["cliVersion", "cliDigest", "configDigest"]) {
       changed = { [field]: field.endsWith("Digest") ? hash("other") : "other" };
       const result = await a.calls["session.provision.v1"](f.receipt);
       expect(result.variant === "provision_failed" && result.failingCheck, field).toBe("program_changed");
     }
     expect(f.sandboxes).toStrictEqual([]);
+  });
+
+  it("a stored assembly reaches sandbox startup on the freshly checked adapter", async () => {
+    const f = fixtureHost();
+    const read = f.options.readLaunch;
+    f.options.readLaunch = async (receipt) => ({
+      ...(await read(receipt)),
+      adapterVersion: "earlier-adapter",
+      configDigest: hash("earlier-config"),
+    });
+    const a = await f.open();
+    const before = f.sandboxes.length;
+    const start = spyOn(f.options.containers, "start").mockImplementation(async (id) =>
+      err({ kind: "not_found", resource: "container", id }),
+    );
+    const result = await a.calls["session.provision.v1"](f.receipt);
+    expect(result).toMatchObject({ variant: "provision_failed", failingCheck: "start_failed" });
+    expect(start).toHaveBeenCalled();
+    expect(f.sandboxes.length).toBeGreaterThan(before);
   });
 
   it("worker status withdraws a changed check and gives no program output", async () => {

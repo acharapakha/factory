@@ -36,7 +36,9 @@ The database counts the held slots of a capacity pool under a lock and remembers
 - `scheduling.chooseProfile.v1` checks the current attempt, stage, pinned release and settings.
   An exact pair stays exact.
   An older request without a selector needs one unambiguous pool.
+  Scheduling uses the stored work type when present, or the installed work type otherwise.
   A role request draws the order of the binding's providers from the item's ID and uses the host's checked pins.
+  It matches the checked CLI to the pinned release and accepts a checked configuration from a different shipped adapter version.
   Of the first two that can work, the one with more quota left does the work.
   A provider with unknown remaining quota ranks last.
   A correction goes to the provider that last wrote for that assignment so another provider can still review it.

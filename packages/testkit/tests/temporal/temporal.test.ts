@@ -1917,7 +1917,7 @@ describe("temporal", () => {
           {
             version: { deploymentName: DEPLOYMENT_NAME, buildId: "test-build" },
             useWorkerVersioning: true,
-            defaultVersioningBehavior: "PINNED",
+            defaultVersioningBehavior: "AUTO_UPGRADE",
           },
         ],
         [client.namespace, input.queue, undefined],
