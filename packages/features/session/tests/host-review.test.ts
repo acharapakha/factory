@@ -40,7 +40,7 @@ function reviewing(...last: string[]) {
 describe("host review", () => {
   afterEach(closeHostFixtures);
 
-  it("only a reviewer gets the two pinned least-change sections in place of the folder", async () => {
+  it("a reviewer gets only the four questions from least-change in place of the folder", async () => {
     const questions = "## Four questions\nTrace the input.";
     const guidance = "## When you review a change\nName the harm.";
     const bytes = Buffer.from(`${questions}\n## Writing\nWrite first.\n${guidance}\n## Done\nFinish.`);
@@ -54,7 +54,7 @@ describe("host review", () => {
       await a.run(execution);
       const prompt = f.specs[0]?.prompt ?? "";
       expect(prompt.includes(questions)).toBe(!!f.launch.review);
-      expect(prompt.includes(guidance)).toBe(!!f.launch.review);
+      expect(prompt).not.toContain(guidance);
       expect(prompt.includes("/etc/factory/skills/least-change")).toBe(!f.launch.review);
       expect(prompt).not.toMatch(/Write first|Finish\./);
       await a.end();

@@ -56,20 +56,16 @@ export async function keepPushed(
     return `The carried change has fewer files than the last commit pushed to this ticket's open pull request. Inspect \`git show ${LAST_PUSHED_REF}\` for missing work and recover only the changes the ticket still needs.`;
 }
 
-function reviewSections(bytes: Uint8Array) {
-  const sections = Buffer.from(bytes)
+function fourQuestions(bytes: Uint8Array) {
+  const heading = "## Four questions";
+  const text = Buffer.from(bytes)
     .toString("utf8")
     .replaceAll("\r\n", "\n")
-    .split(/(?=^## )/m);
-  function section(heading: string, missing: string) {
-    const text = sections.find((part) => part.startsWith(`${heading}\n`))?.trimEnd();
-    requireHost(text && text !== heading, missing);
-    return text;
-  }
-  return [
-    section("## Four questions", "least_change_missing_four_questions"),
-    section("## When you review a change", "least_change_missing_review_section"),
-  ];
+    .split(/(?=^## )/m)
+    .find((part) => part.startsWith(`${heading}\n`))
+    ?.trimEnd();
+  requireHost(text && text !== heading, "least_change_missing_four_questions");
+  return text;
 }
 
 export async function stageSkills(host: SessionHostOptions, root: string, { skills, review }: LaunchContent) {
@@ -97,7 +93,7 @@ export async function stageSkills(host: SessionHostOptions, root: string, { skil
     if (review && skillId === "least-change") {
       const file = files.find(({ path }) => path === "SKILL.md");
       requireHost(file, "least_change_missing_skill_md");
-      rules.push(...reviewSections(file.bytes));
+      rules.push(fourQuestions(file.bytes));
     } else {
       folders.push(`/etc/factory/skills/${skillId}`);
     }

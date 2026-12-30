@@ -29,11 +29,15 @@ Input from users, the network, files or other services is always real and expose
 
 ## When you review a change
 
-Name unneeded code in the summary unless the review rules make it an objection.
-Say which case it handles, which question it fails and what would be simpler.
+Object only when the change breaks the ticket's main flow, loses work, leaks information, approves or merges wrongly, or does work outside the ticket.
+Unneeded code is itself a reason to say “remove this”. Name the case, the question it fails, and the smaller or clearer way.
+Accept a clear error for a rare case. If a fix would expand the ticket, suggest a separate ticket and let this one pass.
 
-Look for retries or caches without a measured need and checks for states the types rule out.
-Trace silent failures too, such as an empty `catch` or a default that hides missing data.
+On a return, check each earlier objection, the assigned diff and what those lines affect.
+Raise a new objection to unchanged code only for lost work, a leak or a wrong merge.
+
+- **Too much:** an interface with one implementation, a setting that never changes, a retry or cache without a measured need, a check for a state that the types rule out.
+- **Silent failure:** an empty `catch`, a default that hides missing data, an early return that says nothing, an error turned into a boolean.
 
 ## Done
 
