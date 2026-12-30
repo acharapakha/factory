@@ -92,7 +92,7 @@ export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=/wo
 git unpack-objects -q
 git update-index -q --refresh
 git read-tree -m -u HEAD "$2"
-git read-tree -m -u "$1" "$2" HEAD
+git read-tree --aggressive -m -u "$1" "$2" HEAD
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 # Start the expected tree with the paths read-tree merged.

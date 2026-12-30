@@ -89,8 +89,10 @@ function writer(root?: string, target = execution, base = revision) {
         const added = readFileSync(join(path, "new"), "utf8");
         captured = { tracked, added };
         const patch = JSON.stringify(captured);
-        const size = Buffer.byteLength(patch);
-        output = Buffer.from(`${size} ${size} ${revision}\n${patch}${patch}tracked\0${tracked}\0new\0${added}\0`);
+        const pack = JSON.stringify({ ...captured, untouched: existsSync(join(path, "untouched")) });
+        output = Buffer.from(
+          `${Buffer.byteLength(patch)} ${Buffer.byteLength(pack)} ${revision}\n${pack}${patch}tracked\0${tracked}\0new\0${added}\0`,
+        );
       }
     } else if (argv[0] === "git" && argv[1] === "apply") {
       expect(stdin).toBeInstanceOf(Uint8Array);
@@ -114,7 +116,7 @@ function writer(root?: string, target = execution, base = revision) {
       rmSync(extra, { force: true });
     } else if (argv[4]?.includes("git unpack-objects -q")) {
       expect(stdin).toBeInstanceOf(Uint8Array);
-      const { tracked, added } = JSON.parse(Buffer.from(stdin as Uint8Array).toString());
+      const { tracked, added, untouched } = JSON.parse(Buffer.from(stdin as Uint8Array).toString());
       if (engine.rejectTree) {
         writeFileSync(file, "incomplete recovery");
         exitCode = 1;
@@ -122,6 +124,12 @@ function writer(root?: string, target = execution, base = revision) {
         engine.conflicts = argv[6] !== base;
         writeFileSync(file, engine.conflicts && argv[4].includes("git merge-file") ? markedEdit : tracked);
         writeFileSync(extra, added);
+        if (untouched && argv[6] !== base) {
+          const deleted = join(workspace, "untouched");
+          writeFileSync(deleted, "base");
+          if (argv[4].includes('git read-tree --aggressive -m -u "$1" "$2" HEAD')) rmSync(deleted);
+          else exitCode = 81;
+        }
         if (engine.ignoresNew && argv[4].includes(" read-tree HEAD\n")) exitCode = 82;
       }
     } else return exec(id, scope, command);
@@ -267,6 +275,20 @@ describe("unfinished writer work", () => {
     const last = writer(first.root, third, moved);
     await (await last.open()).ready();
     last.restored(markedEdit);
+  });
+
+  it("recovers writer changes when the target deleted an untouched file", async () => {
+    const first = writer();
+    const host = await first.open();
+    await host.ready();
+    writeFileSync(join(first.workspace, "untouched"), "base");
+    first.edit("first edit");
+    await host.end();
+
+    const next = writer(first.root, retry, moved);
+    await (await next.open()).ready();
+    next.restored(markedEdit);
+    expect(existsSync(join(next.workspace, "untouched"))).toBe(false);
   });
 
   it("keeps the original when the new target would omit a restored addition on capture", async () => {
