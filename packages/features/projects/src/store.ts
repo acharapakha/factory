@@ -105,6 +105,7 @@ export class SetupStepFailed extends Error {
 
 export interface SetupInput {
   readonly places?: number;
+  readonly automatic?: boolean;
   readonly project: Parsed & { readonly file?: Parsed };
   /** Whether the file switches helpers on. Like the other launch switches it isn't stored, but it decides the tools. */
   readonly helpers: boolean;
@@ -555,7 +556,15 @@ export function fileIdentity(given: Parsed & { readonly file?: Parsed }) {
   const { provider, profileId, workType, allowedTeamIds, configuration, merge } = project;
   const setup: ProjectSetup = { provider, profileId, workType, allowedTeamIds, configuration };
   const fileDigest = (settings: Parsed["settings"]) =>
-    digest(json({ setup, settings, ...(!project.legacy && { profiles: project.profiles }), ...(merge && { merge }) }));
+    digest(
+      json({
+        setup,
+        settings,
+        ...(!project.legacy && { profiles: project.profiles }),
+        ...(merge && { merge }),
+        ...(project.providers && { providers: project.providers }),
+      }),
+    );
   // Earlier setups with extra profiles wrote the generated defaults as if the owner had chosen them.
   const earlier =
     project.legacy || project.explicit
@@ -645,6 +654,8 @@ async function runSteps(
       const ctx = await open(projectId);
       for (const slot of slots) await recordCapacityPool(ctx, { ...slot, updatedAt: host.now() });
     });
-  await step("access", () => directory.move(identities, advance({ type: "all_scopes_self_checked" }), settings));
+  await step("access", () =>
+    directory.move(identities, advance({ type: "all_scopes_self_checked" }), settings, input.automatic),
+  );
   return undefined;
 }

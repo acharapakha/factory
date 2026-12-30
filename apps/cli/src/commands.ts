@@ -543,7 +543,7 @@ export function createCommands(
             status: "refused",
             code: "invalid_request",
             sentence:
-              "Name the repository as owner/name or by its GitHub address, and the team by its key or its full name. A name for the project has small letters, digits and hyphens.",
+              "Name the repository as owner/name or give its GitHub address, and check the ticket source, project name and provider IDs.",
           };
         const code = error instanceof ApiError ? error.problem.code : undefined;
         const unavailable = code === "POLICY_STORE_UNAVAILABLE" || code === "login_unavailable";

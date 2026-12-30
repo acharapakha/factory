@@ -27,11 +27,11 @@ import {
   requestPaths,
   stateLimit,
 } from "./project-requests.ts";
-import { loadTrackers, type TrackerEntry, trackerNamed, trackers } from "./trackers.ts";
+import { loadTrackers, type TrackerEntry, type TrackerLookup, trackerNamed, trackers } from "./trackers.ts";
 
 type Lookup = ({ ok: true } & ProjectRequestFound) | TeamProblem;
 export type TeamProblem = { ok: false; step?: "ticket_tracker" } & Pick<ProjectRequestProblem, "code" | "matches">;
-type TeamSearch = TrackerFindResult & { step?: "ticket_tracker" };
+type TeamSearch = TrackerLookup & { step?: "ticket_tracker" };
 
 // Leave room in the state record for its ID, timestamp, digest and setup problem.
 const lookupLimit = stateLimit - 1024;
@@ -45,7 +45,7 @@ export interface Discovery {
 const login = { ok: false, code: "linear_login" } as const;
 const validTeam = (team: TrackerTeam) => validateContract("urn:factory:projects:ProjectTeamMatch:1", team).ok;
 
-export async function searchTeam(entry: TrackerEntry, name: string): Promise<TrackerFindResult> {
+export async function searchTeam(entry: TrackerEntry, name: string): Promise<TrackerLookup> {
   try {
     const found = await entry.find?.(name);
     if (found?.ok) {
@@ -60,7 +60,8 @@ export async function searchTeam(entry: TrackerEntry, name: string): Promise<Tra
         settings.allowedTeamIds[0] === team.id
       )
         return found;
-    } else if (found && "matches" in found && found.matches.every(validTeam)) {
+    } else if (found?.code === "tracker_unreadable") return found;
+    else if (found && "matches" in found && found.matches.every(validTeam)) {
       return { ...found, matches: found.matches.map(({ key, name }) => ({ key, name })) };
     }
   } catch {
@@ -73,13 +74,15 @@ export async function findTrackerTeam(query: string, list: readonly TrackerEntry
   const colon = query.indexOf(": ");
   const prefix = colon < 0 ? undefined : query.slice(0, colon).toLowerCase();
   const qualified = list.filter(({ title }) => title.toLowerCase() === prefix);
-  const entries = qualified.length ? qualified : list;
+  const entries = qualified.length ? qualified : list.filter(({ qualifiedOnly }) => !qualifiedOnly);
   const name = qualified.length ? query.slice(colon + 2) : query;
   const answers = await Promise.all(entries.map(async (entry) => ({ entry, found: await searchTeam(entry, name) })));
   const exact = answers.flatMap(({ found }) => (found.ok ? [found] : []));
   const ambiguous = answers.some(({ found }) => !found.ok && found.code === "team_ambiguous");
   if (!ambiguous && exact.length === 1 && exact[0]) return exact[0];
   if (!ambiguous && !exact.length) {
+    if (answers.some(({ found }) => !found.ok && found.code === "tracker_unreadable"))
+      return { ok: false, code: "tracker_unreadable", step: "ticket_tracker" };
     const matches = answers.flatMap(({ found }) =>
       !found.ok && found.code === "team_not_found" && "matches" in found ? found.matches : [],
     );
@@ -134,7 +137,7 @@ export function addTeamSummary(
   const { key, name } = found.team;
   const { connector } = found.settings;
   const entry = trackerNamed(list, connector);
-  if (!entry || trackerNamed(trackers({}), connector)) return { key, name };
+  if (!entry || (!entry.qualifiedOnly && trackerNamed(trackers({}), connector))) return { key, name };
   const qualified = { key, name: `${entry.title}: ${name}` };
   return !short && validTeam(qualified) ? qualified : { key, name: `${entry.title}: ${key}` };
 }
@@ -227,18 +230,20 @@ export async function findProject(
     { digest: stored.digest, values: stored.snapshot.values },
     {
       projectId,
+      ...(request.providers && { providers: request.providers }),
       ...connections(codeHost, tracker),
     },
   );
   if (!result || Buffer.byteLength(result.text) > 64 * 1024) return answer(invalid);
+  const automatic = request.providers !== undefined;
   const summary: ProjectRequestFound = {
     repository: `${repo.owner}/${repo.name}`,
     account,
     baseBranch,
     team: addTeamSummary(team, list),
-    profile: project.profileId,
-    model: project.model?.model ?? "automatic",
-    effort: project.model?.effort ?? "automatic",
+    profile: automatic ? "main" : project.profileId,
+    model: (automatic ? undefined : project.model?.model) ?? "automatic",
+    effort: (automatic ? undefined : project.model?.effort) ?? "automatic",
     workType: project.workType,
     allowedHosts: [],
     skippedPaths: result.skippedPaths,

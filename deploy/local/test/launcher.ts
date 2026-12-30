@@ -648,9 +648,15 @@ export async function factory() {
     };
   };
   /** As the owner's terminal asks. */
-  async function ask(name = "docs", linearTeam = "Docs") {
+  async function ask(name = "docs", linearTeam = "Docs", providers?: string[]) {
     const requestId = randomUUID();
-    await client.requestProject({ requestId, repository: "octo/repo2", linearTeam, name });
+    await client.requestProject({
+      requestId,
+      repository: "octo/repo2",
+      linearTeam,
+      name,
+      ...(providers && { providers }),
+    });
     return progress({ instanceId: instanceId ?? "", principalScopeId: "owner", requestId });
   }
   /** As a chat of the owner asks. */

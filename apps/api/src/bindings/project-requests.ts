@@ -23,6 +23,7 @@ import {
   PROJECT_PROBLEMS,
   type ProjectId,
   type ProjectRequestProblemCode,
+  type RequestProjectInput,
   validateCommandId,
   validateContract,
   validateDigest,
@@ -30,11 +31,12 @@ import {
   validateInstant,
   validateProjectId,
   validateProjectName,
+  validateRequestProjectInput,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 
 type RequestIdentity = { instanceId: string; principalScopeId: string; requestId: string };
-type Addition = { repository: string; linearTeam: string };
+type Addition = Pick<RequestProjectInput, "repository" | "linearTeam" | "providers">;
 /** What the owner wants to be different. Everything that isn't named stays as it is. */
 export type ProjectSettingsChange = {
   projectId: ProjectId;
@@ -201,16 +203,17 @@ function isSettingsChange(value: unknown): value is ProjectSettingsChange {
 
 function isRequest(value: unknown): value is ProjectRequest {
   const identity = ["instanceId", "principalScopeId", "requestId", "name", "since"];
-  if (!fields(value, identity, ["repository", "linearTeam", "change"])) return false;
+  if (!fields(value, identity, ["repository", "linearTeam", "providers", "change"])) return false;
+  const { instanceId, principalScopeId, since, ...input } = value;
   return (
     ("change" in value
       ? fields(value, [...identity, "change"]) && isSettingsChange(value.change)
-      : repositoryName(value.repository) !== undefined && teamName(value.linearTeam)) &&
-    validateId(value.instanceId) &&
-    validateId(value.principalScopeId) &&
+      : validateRequestProjectInput(input) && repositoryName(input.repository) !== undefined) &&
+    validateId(instanceId) &&
+    validateId(principalScopeId) &&
     uuid(value.requestId) &&
     validateProjectName(value.name) &&
-    validateInstant(value.since)
+    validateInstant(since)
   );
 }
 
