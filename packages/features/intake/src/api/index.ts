@@ -35,6 +35,7 @@ export {
   observeTrackerUpdate,
   settleDisabledUpdates,
   type TrackerObservation,
+  trackerTarget,
   trackerUpdates,
 } from "./status.ts";
 

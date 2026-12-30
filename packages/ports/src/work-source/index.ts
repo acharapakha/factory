@@ -562,6 +562,13 @@ export interface UpdateIssueInput {
   readonly rendered: RenderedWorkSourcePayload;
 }
 
+export interface IssueStatus {
+  readonly issueId: string;
+  readonly teamId: string;
+  readonly stateId: string;
+  readonly archived: boolean;
+}
+
 export interface UpdateIssueStatusInput {
   readonly issueId: string;
   readonly stateId: string;
@@ -705,6 +712,16 @@ export interface WorkSource {
   createIssue(input: CreateIssueInput): Promise<WorkSourceResult<IssueMutationReceipt>>;
   updateIssue?(input: UpdateIssueInput): Promise<WorkSourceResult<IssueMutationReceipt>>;
   updateIssueStatus(input: UpdateIssueStatusInput): Promise<WorkSourceResult<IssueMutationReceipt>>;
+  /**
+   * Read fresh scoped status before asking for a committed claim. An undefined claim sends nothing.
+   * Write only the claimed state ID for a live ticket, then return a fresh read even after a lost reply.
+   * Report a write failure to writeFailed when supplied.
+   */
+  syncIssueStatus?(
+    issueId: string,
+    claim: (current: IssueStatus) => Promise<string | undefined>,
+    writeFailed?: (error: WorkSourceError) => void,
+  ): Promise<WorkSourceResult<IssueStatus | undefined>>;
   createComment?(input: CreateCommentInput): Promise<WorkSourceResult<CommentMutationReceipt>>;
   createBlockingRelation(input: CreateBlockingRelationInput): Promise<WorkSourceResult<RelationMutationReceipt>>;
   probe?(query: WorkSourceProbeQuery): Promise<WorkSourceResult<WorkSourceProbeResult>>;
