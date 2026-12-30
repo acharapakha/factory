@@ -14356,10 +14356,10 @@
       },
       "TakeOverWork_v1": {
         "title": "TakeOverWork",
-        "description": "Record the owner's takeover of a cancelled or failed item and optionally where work continues.",
+        "description": "Record the owner's takeover of a cancelled or failed item.",
         "type": "object",
         "additionalProperties": false,
-        "properties": { "where": { "type": "string", "minLength": 1, "maxLength": 4096 } }
+        "properties": {}
       },
       "TaskStatus_v1": {
         "title": "TaskStatus",

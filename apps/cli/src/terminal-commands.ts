@@ -679,29 +679,22 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     {
       name: "take-over",
       summary: "Record that the owner took over a cancelled or failed item.",
-      options: { ...commandOption, where: { type: "string" } },
+      options: commandOption,
       async run({ args, options, project }) {
         const [id] = args;
         const commandId = options["command-id"] ?? randomUUID();
-        const { where } = options;
-        if (
-          args.length !== 1 ||
-          !id ||
-          !ID.test(id) ||
-          typeof commandId !== "string" ||
-          (where !== undefined && (typeof where !== "string" || !where.trim() || [...where].length > 4096))
-        )
+        if (args.length !== 1 || !id || !ID.test(id) || typeof commandId !== "string")
           return {
             status: "usage",
-            message: `use ${PROGRAM} take-over <item> [--where <path or branch>] [--command-id <id>]`,
+            message: `use ${PROGRAM} take-over <item> [--command-id <id>]`,
           };
         const outcome = await commands.submit({
           commandId,
           project,
           operation: "TakeOverWork",
-          input: { id, payload: where === undefined ? {} : { where } },
-          send: (client, commandId, { id, payload }, call) =>
-            client.takeOverWork(id, { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload }, call),
+          input: { id },
+          send: (client, commandId, { id }, call) =>
+            client.takeOverWork(id, { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: {} }, call),
         });
         return outcome.status === "applied" ? { ...outcome, note: "Taken over." } : outcome;
       },

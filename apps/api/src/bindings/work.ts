@@ -467,16 +467,10 @@ export function workBindings(
         const context = await openForOwner(db, caller, projectId);
         if (!context || !validateItemId(id) || !(await readWork(context, id))) return undefined;
         const command = readCommand(input);
-        if (
-          command.expectedRevision !== undefined ||
-          !validateTakeOverWork(command.payload) ||
-          command.payload.where?.includes("\0")
-        )
+        if (command.expectedRevision !== undefined || !validateTakeOverWork(command.payload))
           throw new OperationProblem("invalid_request");
         await check?.();
-        return storeCommand(
-          takeOverWork(context, commandRequest("TakeOverWork", id, command, { ...command.payload }, servingBuild)),
-        );
+        return storeCommand(takeOverWork(context, commandRequest("TakeOverWork", id, command, {}, servingBuild)));
       },
     ],
   ];

@@ -100,10 +100,10 @@ export const lockEndedItem = declare<[string], boolean>(
   "select from public.items_projection where item_id=$1 and status in ('cancelled','failed') for update",
   () => true,
 );
-export const takeOver = declare<[string, string, string, string | null], void>(
+export const takeOver = declare<[string, string, string], void>(
   "callback",
-  `insert into public.item_takeovers (project_id,item_id,command_key,taken_at,location)
-    values ($1,$2,$3,clock_timestamp(),$4) on conflict do nothing`,
+  `insert into public.item_takeovers (project_id,item_id,command_key,taken_at)
+    values ($1,$2,$3,clock_timestamp()) on conflict do nothing`,
   () => {},
 );
 

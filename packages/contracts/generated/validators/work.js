@@ -14720,10 +14720,10 @@ const schema154 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:work:TakeOverWork:1",
   title: "TakeOverWork",
-  description: "Record the owner's takeover of a cancelled or failed item and optionally where work continues.",
+  description: "Record the owner's takeover of a cancelled or failed item.",
   type: "object",
   additionalProperties: false,
-  properties: { where: { type: "string", minLength: 1, maxLength: 4096 } },
+  properties: {},
 };
 function validate59(
   data,
@@ -14741,73 +14741,22 @@ function validate59(
   }
   if (data && typeof data == "object" && !Array.isArray(data)) {
     for (const key0 in data) {
-      if (!(key0 === "where")) {
-        const err0 = {
-          instancePath,
-          schemaPath: "#/additionalProperties",
-          keyword: "additionalProperties",
-          params: { additionalProperty: key0 },
-          message: "must NOT have additional properties",
-        };
-        if (vErrors === null) {
-          vErrors = [err0];
-        } else {
-          vErrors.push(err0);
-        }
-        errors++;
-      }
-    }
-    if (data.where !== undefined) {
-      let data0 = data.where;
-      if (typeof data0 === "string") {
-        if (func17(data0) > 4096) {
-          const err1 = {
-            instancePath: instancePath + "/where",
-            schemaPath: "#/properties/where/maxLength",
-            keyword: "maxLength",
-            params: { limit: 4096 },
-            message: "must NOT have more than 4096 characters",
-          };
-          if (vErrors === null) {
-            vErrors = [err1];
-          } else {
-            vErrors.push(err1);
-          }
-          errors++;
-        }
-        if (func17(data0) < 1) {
-          const err2 = {
-            instancePath: instancePath + "/where",
-            schemaPath: "#/properties/where/minLength",
-            keyword: "minLength",
-            params: { limit: 1 },
-            message: "must NOT have fewer than 1 characters",
-          };
-          if (vErrors === null) {
-            vErrors = [err2];
-          } else {
-            vErrors.push(err2);
-          }
-          errors++;
-        }
+      const err0 = {
+        instancePath,
+        schemaPath: "#/additionalProperties",
+        keyword: "additionalProperties",
+        params: { additionalProperty: key0 },
+        message: "must NOT have additional properties",
+      };
+      if (vErrors === null) {
+        vErrors = [err0];
       } else {
-        const err3 = {
-          instancePath: instancePath + "/where",
-          schemaPath: "#/properties/where/type",
-          keyword: "type",
-          params: { type: "string" },
-          message: "must be string",
-        };
-        if (vErrors === null) {
-          vErrors = [err3];
-        } else {
-          vErrors.push(err3);
-        }
-        errors++;
+        vErrors.push(err0);
       }
+      errors++;
     }
   } else {
-    const err4 = {
+    const err1 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -14815,9 +14764,9 @@ function validate59(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err4];
+      vErrors = [err1];
     } else {
-      vErrors.push(err4);
+      vErrors.push(err1);
     }
     errors++;
   }

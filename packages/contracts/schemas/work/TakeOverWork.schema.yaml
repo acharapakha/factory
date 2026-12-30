@@ -1,8 +1,7 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:work:TakeOverWork:1
 title: TakeOverWork
-description: Record the owner's takeover of a cancelled or failed item and optionally where work continues.
+description: Record the owner's takeover of a cancelled or failed item.
 type: object
 additionalProperties: false
-properties:
-  where: { type: string, minLength: 1, maxLength: 4096 }
+properties: {}

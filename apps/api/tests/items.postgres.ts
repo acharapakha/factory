@@ -617,15 +617,13 @@ describe("items", () => {
 
   for (const end of ["cancelled", "failed"]) {
     it(`only the verified owner can take over a ${end} item and keep its publication`, async () => {
-      const { projectId, context, owner, member, stranger, unverified, client, start, asOwner } = await setup({
-        scan: true,
-      });
+      const { projectId, context, owner, member, stranger, unverified, client, start, asOwner } = await setup();
       const ref = (await start("first")).resultingRef;
       const id = ref?.id;
       if (!validateItemId(id) || !ref?.provenanceRef) expect.unreachable();
-      const take = (who: typeof owner, commandId: string, where = "local branch") => {
+      const take = (who: typeof owner, commandId: string) => {
         if (!validateCommandId(commandId)) expect.unreachable();
-        return who.takeOverWork(id, { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: { where } });
+        return who.takeOverWork(id, { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: {} });
       };
       expect((await take(owner, "early")).decline?.recovery).toEqual({
         variant: "ref",
@@ -646,15 +644,21 @@ describe("items", () => {
       );
       for (const who of [member, stranger, unverified, client("chat")])
         await expect(take(who, "forbidden")).rejects.toMatchObject(problem("access_denied"));
-      await expect(take(owner, "unsafe", "protected-command")).rejects.toMatchObject(problem("quarantined"));
       expect((await owner.getWorkStatus(id)).status).toBe(end);
       expect((await owner.getWorkReason(id)).endReason).toBe("old_reason");
       const [pending] = await trackerUpdates(context);
       if (pending?.desired !== "unstarted") expect.unreachable();
       await asOwner(
-        `insert into public.operations values ($1,'publish','publish','digest',$2,'complete','digest','{}')`,
+        `insert into public.operations values ($1,'publish','publish','digest',$2,'in_progress','digest','{}')`,
         [projectId, JSON.stringify({ scope: { itemId: id }, effectClass: "open_pr" })],
       );
+      expect((await take(owner, "shipping")).decline?.recovery).toEqual({
+        variant: "ref",
+        recoveryRef: "takeover_pending_shipment",
+      });
+      await asOwner("update public.operations set state='complete' where project_id=$1 and operation_id='publish'", [
+        projectId,
+      ]);
       await asOwner(
         `insert into public.steps values ($1,'publish','open',1,'{"action":"open_pr"}','{"tag":"verified"}')`,
         [projectId],
@@ -679,16 +683,14 @@ describe("items", () => {
       expect(status.status).toBe("taken_over");
       expect(status.lastTransitionAt).toBeDefined();
       expect(await take(owner, "take")).toEqual(receipt);
-      expect((await take(owner, "repeat", "another branch")).disposition).toBe("applied");
+      expect((await take(owner, "repeat")).disposition).toBe("applied");
       expect(await owner.getWorkStatus(id)).toEqual(status);
-      expect(await asOwner("select location from public.item_takeovers")).toEqual([{ location: "local branch" }]);
       expect(await owner.getWorkReason(id)).toEqual({ projectId, itemId: id });
       expect((await owner.getWorkProgress(id)).waitsFor).toBeUndefined();
       expect((await owner.getWorkTiming(id)).status).toBe("taken_over");
       const page = await member.listWork({});
       expect(page.items[0]?.status).toEqual(status);
       expect(page.items[0]?.reason).toEqual({ projectId, itemId: id });
-      expect(JSON.stringify(page)).not.toContain("local branch");
       expect(await trackerUpdates(context)).toEqual([]);
       expect(
         await observeTrackerUpdate(context, pending, {

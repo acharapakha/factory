@@ -5,16 +5,10 @@ const item = key("item_id");
 
 export const takeovers: Expansion = {
   tables: {
-    item_takeovers: scoped(
-      "platform",
-      { item_id: id, command_key: "uuid", taken_at: "instant", location: "varchar(4096)" },
-      ["item_id"],
-      {
-        nullable: ["location"],
-        references: { items_projection: item },
-        foreignKeys: [{ table: "command_receipts", columns: key("command_key"), target: key("command_key") }],
-      },
-    ),
+    item_takeovers: scoped("platform", { item_id: id, command_key: "uuid", taken_at: "instant" }, ["item_id"], {
+      references: { items_projection: item },
+      foreignKeys: [{ table: "command_receipts", columns: key("command_key"), target: key("command_key") }],
+    }),
   },
 };
 

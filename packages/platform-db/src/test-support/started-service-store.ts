@@ -247,6 +247,7 @@ function transaction(project: Project): ProjectTx {
       case intakesSql.lockStarts:
       case intakesSql.supersedeTrackerUpdates:
       case intakesSql.repairWaits:
+      case itemsSql.pendingShipment:
       case itemsSql.anyShipment:
       case itemsSql.deliveryClaims:
       case itemsSql.stageTurns:

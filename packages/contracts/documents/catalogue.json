@@ -3479,7 +3479,7 @@
       "family": "work",
       "name": "TakeOverWork",
       "major": 1,
-      "digest": "sha256:87b609af55297d22ed25dd6634fb287415a3df91ab06759577c775f7b0a796d8"
+      "digest": "sha256:47d53c8e1533e179681c48d01483be090ed8f0d69c26fa11eead0fd1756b7ab2"
     },
     "urn:factory:work:TaskStatus:1": {
       "family": "work",
@@ -8803,7 +8803,7 @@
       "inputSchemaId": "urn:factory:work:TakeOverWork:1",
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
       "resultSchemaId": "urn:factory:work:WorkStatus:1",
-      "inputDigest": "sha256:87b609af55297d22ed25dd6634fb287415a3df91ab06759577c775f7b0a796d8",
+      "inputDigest": "sha256:47d53c8e1533e179681c48d01483be090ed8f0d69c26fa11eead0fd1756b7ab2",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
       "resultDigest": "sha256:1b8d9649f1bd9aa499287b3d5540126fb82c7a9497805aeb110c974f3d1877cd"
     },

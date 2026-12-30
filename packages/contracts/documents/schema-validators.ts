@@ -2617,7 +2617,6 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "warnPercent",
   "web",
   "what",
-  "where",
   "why",
   "whyHuman",
   "widen",

@@ -831,7 +831,7 @@ export function startedServiceTests(cli: {
       expect((await take()).code).toBe(1);
       grant(1);
       expect((await factory("status", id)).output).toContain("Cancelled.");
-      const result = await factory("take-over", id, "--where", "local branch");
+      const result = await factory("take-over", id);
       expect(result.code, result.output).toBe(0);
       const status = await owner.getWorkStatus(id);
       expect(status.status).toBe("taken_over");
@@ -840,7 +840,7 @@ export function startedServiceTests(cli: {
       expect((await owner.listWork({})).items[0]?.status).toEqual(status);
       for (const shown of [await factory("status", id), await factory("list")]) {
         expect(shown.output).toContain("Taken over");
-        expect(shown.output).not.toMatch(/ancelled|owner_cancelled|local branch|resume item|cancel item/);
+        expect(shown.output).not.toMatch(/ancelled|owner_cancelled|resume item|cancel item/);
       }
       expect(outbox).toHaveLength(sent);
     });
