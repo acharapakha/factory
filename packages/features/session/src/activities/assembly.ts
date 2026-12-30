@@ -259,7 +259,7 @@ function reviewRules(role: RoleDefinition, { workspace, review, objections, plan
     "In each reason's text, trace a specific input or sequence in normal use through the code. Say what is lost or which promise or decision fails and why stopping with a clear error isn't enough.",
     'For not_the_ticket, "always" and "every" cover normal use only. The case the ticket is about and any input an outsider can send, even hostile input, count as normal use.',
     "Otherwise, a case that needs a crash or second failure at just the right moment, an unusual size or data older than the change belongs in the summary. The only exception is proven loss of work, money or a secret with no sign of it.",
-    "A weak test (weaker_test) or extra code (outside_ticket) blocks only if it lets such a fault through. Put style, naming and wording in the summary.",
+    "Use weaker_test when a weak test lets such a fault through and outside_ticket when extra code causes one. Put style, naming and wording in the summary.",
     "Give one reason per cause. Never repeat a cause or reopen one the correction settled.",
     "Keep faults no worse than on the target in the summary unless you prove harm under these rules.",
     ...(objections
