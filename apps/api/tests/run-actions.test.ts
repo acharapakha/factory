@@ -1,0 +1,135 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { mkdirSync, rmdirSync } from "node:fs";
+import { join } from "node:path";
+import { workspaceEditor } from "@acharapakha/factory-connectors/workspace-clone";
+import { validateFence, validateOpenRunFolderInput } from "@acharapakha/factory-contracts";
+import { createClient } from "@acharapakha/factory-contracts/sdk";
+import { memoryRepositories, openMemoryProject } from "@acharapakha/factory-platform-db/started-service-store";
+import { runActionBindings } from "../src/bindings/run-actions.ts";
+import { principal } from "./fixtures/client-sessions.ts";
+import { closeFixtures, privateRoot } from "./fixtures/folder.ts";
+import { baseUrl, serveSdk } from "./fixtures/http.ts";
+
+function factory() {
+  const root = privateRoot();
+  const project = openMemoryProject();
+  const { projectId } = project;
+  const { database, grant } = memoryRepositories("owner", project, []);
+  grant(1);
+  project.grants.set("member", 2);
+  const launches: string[][] = [];
+  const folders = workspaceEditor(root, {
+    platform: "darwin",
+    applications: [root],
+    execute: async (file, args) => {
+      if (file === "/usr/bin/mdls")
+        return {
+          stdout: args.at(-1)?.endsWith("Cursor.app") ? "2026-03-02 12:00:00 +0000" : "2026-03-01 12:00:00 +0000",
+        };
+      launches.push([file, ...args]);
+      return { stdout: "" };
+    },
+  });
+  const send = serveSdk(
+    {
+      clientAuth: (token) => ({ authenticate: async () => ({ ok: true, value: principal(token.slice(6)) }) }),
+      checks: { protectedValues: [], scanner: { scan: async () => ({ ok: true, value: [] }) } },
+    },
+    runActionBindings(database, async (who) => who.accountId === "owner", folders, true),
+  );
+  const workspace = (id: string) => join(root, "projects", projectId, "runs", id, "workspace");
+  function add(runId: string, state: "idle" | "completed" | "provisioning" | "awaiting_input", part = "wrote") {
+    const fence = { runId, generation: 1, attemptId: "attempt" };
+    if (!validateFence(fence)) throw new Error();
+    project.runs.set(runId, { fence, state: { runId: fence.runId, tag: state } });
+    project.spendRuns.push({
+      item_id: "item",
+      run_id: runId,
+      state,
+      part,
+      program: "program",
+      model: null,
+      started_at: null,
+      ended_at: null,
+      reason: null,
+      changed: false,
+      objection: false,
+      task: null,
+      interrupt: null,
+    });
+    mkdirSync(workspace(runId), { recursive: true });
+  }
+  function client(who: string) {
+    const sdk = createClient({ baseUrl, projectId, token: `token-${who}` });
+    return {
+      actions: sdk.getRunActions,
+      async open(runId?: string, editor?: string) {
+        const input = { requestId: crypto.randomUUID(), targetProjectId: projectId, itemId: "item", runId, editor };
+        if (!validateOpenRunFolderInput(input)) throw new Error();
+        return (await sdk.openRunFolder(input)).answer;
+      },
+    };
+  }
+  return { root, projectId, launches, workspace, add, client, owner: client("owner"), send };
+}
+
+describe("local run actions", () => {
+  afterEach(closeFixtures);
+
+  it("offers a working run from any directory and opens only the selected agent's files", async () => {
+    const { root, projectId, add, owner, launches, workspace } = factory();
+    for (const app of ["Cursor.app", "Visual Studio Code.app"]) mkdirSync(join(root, app));
+    add("first", "idle");
+    const { attachCommand, canOpen } = await owner.actions("first");
+    expect(canOpen).toBe(true);
+    expect(attachCommand).toStartWith(`'${process.execPath}' '/`);
+    expect(attachCommand).toEndWith(`/apps/cli/src/main.ts' '--project' '${projectId}' 'attach' 'first'`);
+    expect(await owner.open()).toMatchObject({ variant: "opened", editor: "Cursor", runId: "first" });
+    add("second", "idle", "reviewed");
+    expect(await owner.open()).toMatchObject({
+      variant: "refused",
+      reason: expect.stringMatching(/program writer first.*program reviewer second/),
+    });
+    expect(await owner.open("second", "code")).toMatchObject({ variant: "opened", editor: "Visual Studio Code" });
+    expect(launches).toEqual([
+      ["/usr/bin/open", "-a", join(root, "Cursor.app"), workspace("first")],
+      ["/usr/bin/open", "-a", join(root, "Visual Studio Code.app"), workspace("second")],
+    ]);
+  });
+
+  it("tries only the newest unfinished run when nobody is working", async () => {
+    const { add, owner, launches, workspace } = factory();
+    add("older", "awaiting_input");
+    add("newer", "awaiting_input");
+    add("done", "completed");
+    const actions = await owner.actions("done");
+    expect(actions.canOpen).toBe(false);
+    expect(actions.attachCommand).toBeUndefined();
+    expect(await owner.open("done")).toEqual({ variant: "refused", reason: "This run has already ended." });
+    expect(await owner.open()).toMatchObject({ variant: "opened", runId: "newer", editor: "Finder" });
+    rmdirSync(workspace("newer"));
+    expect(await owner.open()).toEqual({ variant: "refused", reason: "This item has no remaining workspace folder." });
+    add("starting", "provisioning");
+    expect((await owner.actions("starting")).canOpen).toBe(false);
+    expect(await owner.open("starting")).toEqual({
+      variant: "refused",
+      reason: "This agent's folder is still being prepared.",
+    });
+    expect(launches).toEqual([["/usr/bin/open", "-a", "Finder", workspace("newer")]]);
+  });
+
+  it("denies a member both operations and refuses a remote owner even with a matching Host", async () => {
+    const { add, client, send, projectId, launches } = factory();
+    add("first", "idle");
+    const member = client("member");
+    for (const call of [member.actions("first"), member.open()])
+      await expect(call).rejects.toMatchObject({ problem: { code: "access_denied" } });
+    const remote = send.begin(`/v1/projects/${projectId}/runs/first/actions`, {
+      headers: { authorization: "Bearer token-owner" },
+    });
+    remote.request.socket.remoteAddress = "192.0.2.1";
+    remote.finish();
+    expect(await (await remote.reply).json()).toMatchObject({ code: "access_denied" });
+    expect(launches).toBeEmpty();
+  });
+});

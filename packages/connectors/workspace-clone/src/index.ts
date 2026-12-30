@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, readdir, rm, rmdir, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, rm, rmdir, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { pipeline } from "node:stream/promises";
@@ -23,7 +24,7 @@ const run = promisify(execFile);
 type Execute = (
   file: string,
   args: string[],
-  options: { env: typeof env; timeout: number; signal?: AbortSignal | undefined; maxBuffer?: number },
+  options: { env: NodeJS.ProcessEnv; timeout: number; signal?: AbortSignal | undefined; maxBuffer?: number },
 ) => Promise<{ stdout: string }>;
 const SAFE_SEGMENT = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const REVISION = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -102,17 +103,23 @@ async function clone(
   }
 }
 
+function runPaths(dataRoot: string, projectId: string, runId: string) {
+  if (![projectId, runId].every((id) => typeof id === "string" && SAFE_SEGMENT.test(id))) return;
+  const root = join(dataRoot, "projects", projectId, "runs", runId);
+  return { root, workspace: join(root, "workspace") };
+}
+
 export function workspaceClone({ dataRoot }: WorkspaceCloneOptions, execute: Execute = run): Workspace {
   if (!isAbsolute(dataRoot)) throw new TypeError("dataRoot must be an absolute path");
 
   /** The run's folder and what this connector owns in it. Other parts of the run, such as its journal, stay. */
   function locate({ projectId, runId, assignmentId }: WorkspaceScope) {
-    for (const id of [projectId, runId, assignmentId])
-      if (typeof id !== "string" || !SAFE_SEGMENT.test(id)) return undefined;
-    const root = join(dataRoot, "projects", projectId, "runs", runId);
+    const paths = runPaths(dataRoot, projectId, runId);
+    if (!paths || typeof assignmentId !== "string" || !SAFE_SEGMENT.test(assignmentId)) return;
+    const { root, workspace } = paths;
     const homes = join(root, "home");
     const folders = {
-      workspace: join(root, "workspace"),
+      workspace,
       home: join(homes, assignmentId),
       skills: join(root, "skills"),
     };
@@ -250,4 +257,79 @@ export async function changedPackageFiles(root: string, base: string, path: stri
   const folder = dirname(manifests.find((name) => found.includes(name)) ?? "package.json");
   const files = await git("diff", "--no-renames", "--name-only", "-z", base, "HEAD", "--", folder);
   return files.filter((name) => name !== path);
+}
+
+const editors = [
+  { name: "Visual Studio Code", aliases: ["code", "vscode"] },
+  { name: "Cursor", aliases: [] },
+];
+
+/** Look only at the folder itself. The agent controls everything inside. */
+export function workspaceEditor(
+  dataRoot: string,
+  {
+    platform = process.platform,
+    applications = ["/Applications", join(homedir(), "Applications")],
+    execute = run,
+  }: { platform?: NodeJS.Platform; applications?: string[]; execute?: Execute } = {},
+) {
+  if (!isAbsolute(dataRoot)) throw new TypeError("dataRoot must be an absolute path");
+  const env = { HOME: homedir(), PATH: "/usr/bin:/bin" };
+  async function folder(project: string, id: string) {
+    const path = runPaths(dataRoot, project, id)?.workspace;
+    if (!path) return;
+    try {
+      if ((await lstat(path)).isDirectory() && (await realpath(path)) === path) return path;
+    } catch {
+      // Cleanup can remove a run at any time.
+    }
+  }
+
+  async function installed(choice?: string) {
+    const found = [];
+    for (const { name, aliases } of editors) {
+      if (choice && ![name.toLowerCase(), ...aliases].includes(choice.toLowerCase())) continue;
+      for (const root of applications) {
+        const app = join(root, `${name}.app`);
+        const bundle = await stat(app).catch(() => undefined);
+        if (!bundle?.isDirectory()) continue;
+        found.push({ name, app });
+        break;
+      }
+    }
+    if (found.length < 2) return found[0];
+    const dated = await Promise.all(
+      found.map(async (editor) => {
+        const date = await execute("/usr/bin/mdls", ["-raw", "-name", "kMDItemLastUsedDate", editor.app], {
+          env,
+          timeout: 1500,
+        }).then(
+          ({ stdout }) => Date.parse(stdout) || 0,
+          () => 0,
+        );
+        return { ...editor, date };
+      }),
+    );
+    return dated.sort((a, b) => b.date - a.date)[0];
+  }
+
+  return {
+    supported: platform === "darwin",
+    async exists(project: string, id: string) {
+      return !!(await folder(project, id));
+    },
+    async open(project: string, id: string, choice?: string) {
+      if (platform !== "darwin") return { reason: "Opening an agent's folder is available only on macOS." };
+      const editor = await installed(choice);
+      if (choice && !editor) return { reason: "The selected editor is unknown or not installed." };
+      const path = await folder(project, id);
+      if (!path) return { reason: "This run has no workspace folder." };
+      try {
+        await execute("/usr/bin/open", ["-a", editor?.app ?? "Finder", path], { env, timeout: 5000 });
+        return { editor: editor?.name ?? "Finder" };
+      } catch {
+        return { reason: "The workspace folder could not be opened." };
+      }
+    },
+  };
 }

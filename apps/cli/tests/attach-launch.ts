@@ -30,7 +30,8 @@ export function fakeViewer() {
         const client = createClient({ ...binding, projectId: "proj-1" });
         void client.getRunActivity("run-1").then(
           (activity) => {
-            child.exitCode = activity.phase === "completed" ? 0 : 1;
+            if (activity.phase === "completed") child.emit("message", "run_ended");
+            child.exitCode = 1;
             child.emit("close", child.exitCode);
           },
           (error: unknown) => child.emit("error", error),

@@ -66,6 +66,7 @@ async function show(
     if (exit === 0 || (child.killed && child.signalCode === "SIGTERM")) {
       return { status: "ok", text: "View closed.", data: {} };
     }
+    if (reason === "run_ended") return { status: "ok", text: "This run has already ended.", data: {} };
     if (reason === "viewer_unavailable") return unavailable;
     if (reason === "access_denied" || reason === "attempt_superseded" || reason === "request_failed") {
       return { status: "refused", code: reason };

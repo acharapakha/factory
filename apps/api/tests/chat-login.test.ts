@@ -80,6 +80,8 @@ const REFUSED = [
   "StopWork",
   "UploadEnrollmentSecret",
   // What an agent does right now, and where a ticket's time went. No chat needs these so far.
+  "OpenRunFolder",
+  "GetRunActions",
   "GetRunActivity",
   "GetRunOutput",
   "GetWorkPath",

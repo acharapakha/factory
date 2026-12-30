@@ -1110,6 +1110,20 @@ operations:
     outputSchemaId: urn:factory:session:RunActivity:1
     noStore: true
 
+  - operationId: GetRunActions
+    draft: true
+    description: Call directly as the local owner. Copy the command only while it is present.
+    method: GET
+    path: /v1/projects/{projectId}/runs/{id}/actions
+    actors: [owner]
+    scope: project
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:session:RunActions:1
+    noStore: true
+
   - operationId: GetRunOutput
     draft: true
     description: >-
@@ -1777,6 +1791,29 @@ operations:
       [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
     status: 200
     outputSchemaId: urn:factory:configuration:OwnList:1
+
+  - operationId: OpenRunFolder
+    draft: true
+    plainJson: true
+    method: POST
+    path: /v1/instance/open-run-folder
+    actors: [human_owner]
+    scope: instance
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        quarantined,
+        scan_timeout,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:session:OpenRunFolderInput:1
+    outputSchemaId: urn:factory:session:OpenRunFolderResult:1
 
   - operationId: AddOwn
     draft: true
