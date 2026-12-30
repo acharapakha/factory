@@ -95,10 +95,21 @@ describe("words", () => {
     const recent = { runId, at: "2026-01-02T03:04:05.000Z" };
     const report = { runId, at: "2026-01-02T02:54:05.000Z", line: "Progress: running tests | 60% | 5 min" };
     const now = Date.parse(recent.at) + 2_000;
+    const repairing = statusSentence(
+      {
+        ...facts,
+        reason: { endReason: "returned:repair-2-check" },
+        reports: [{ ...report, line: "Progress: fixing tests | 5% | 5 min" }],
+      },
+      now,
+    );
+    expect(repairing.now).toMatch(
+      /^Stage: validate\. Repair round 2\. The change went back because a check failed.*5 % of this turn done/,
+    );
     expect(statusSentence({ ...facts, reports: [recent] }, now).now).toContain("last active 2 s ago");
     expect(statusSentence({ ...facts, reports: [recent] }, now + 60_000).now).toContain("last active 1 min ago");
     expect(statusSentence({ ...facts, reports: [report, recent] }, now).now).toContain(
-      "running tests, 60 % done, about 5 more minutes (said 10 min ago)",
+      "running tests, 60 % of this turn done, about 5 more minutes (said 10 min ago)",
     );
     expect(
       statusSentence(

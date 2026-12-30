@@ -98,7 +98,7 @@ A draft launch workspace can also mark when another writing stage follows or whe
 - `.` also exports `implementActivity(decl, fn)`, `registerActivities(implemented)` and `ActivityContractError` (`code: "invalid_request" | "contract_violation"`, `nonRetryable: true`, `activity`, `details`), backed by the generated `documents/activity-validators.ts` map, and `checkSignal(decl, payload, context?)` and `SignalContractError` (`code: "invalid_signal"`, `nonRetryable: true`, `signal`, `details`), backed by the generated `documents/signal-validators.ts` map. Both validate schemas and cross-field rules (scoped to the declaration's schema ID) without importing Temporal. `implementActivity` validates input before running `fn` and validates the result before returning.
 - `./words` parses a progress line such as `Progress: writing tests | 60% | 15 min`.
   The activity uses up to 60 ASCII letters with single spaces or hyphens between words.
-  The integers are percent done from 0 to 100 and minutes left from 0 to 1440.
+  The integers are percent done and minutes left in the current turn, from 0 to 100 and from 0 to 1440 respectively.
   On list and status reads the SDK passes the checked `Factory-Agent-Reports` header to the optional `onAgentReports` callback.
   It passes an empty list when the header is missing or unreadable.
   An entry with a line carries the estimate and its time.
@@ -107,7 +107,8 @@ A draft launch workspace can also mark when another writing stage follows or whe
   The shared status sentence uses these reports and activity times only in `now`.
 - `./words` provides the shared status sentences, reasons, state labels, tracker failures, approval warnings, change and usage text, and command lines. Clients validate command arguments before formatting them. After changing the words, run `node scripts/apple-generate.ts <folder>` for the checkout of the Mac and iPhone apps.
 - The shared status sentence reads a scheduled retry from the open work reason code and names its reason and time.
-- For an open item that went back, it ends `now` with one sentence for the reason, read from the same code.
+- For an open item that went back, it names the current stage, repair round when recorded and reason ahead of the agent's estimate.
+  The existing open reason code carries the repair round as `returned:repair-<number>-<kind>` with the usual optional details.
   A code it doesn't know is said to be unknown.
 - `./sdk` exports `createClient(options: ClientOptions)`, `ApiError` and `canonicalJson` for verifying result digests. Pass `baseUrl` and a bearer `token` for authenticated calls. A `projectId` selects project calls and project receipt polling. Without one, `awaitDisposition(commandId)` polls the instance receipt. Pass an optional `signal` to cancel and `onDeprecation` to handle the first notice per client. The client checks responses against their generated validators and cross-field rules. `ApiError.problem` holds the bootstrap core and `ApiError.versions` the discovery result when available.
 - `client-release.json` holds the version of the client package for other repositories, which `scripts/client-package.ts` builds. `client-package check` compares the package with the last released one. A change needs a higher version, a change to the HTTP document (except its explanations) or a new word a higher minor, and a lost word or placeholder a new major. Breaks of the HTTP contract are found by `compat`. Nobody checks the exported functions and types: a reviewer has to see a removed one.
