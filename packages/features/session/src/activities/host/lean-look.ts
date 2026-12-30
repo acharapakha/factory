@@ -253,7 +253,7 @@ export async function roundDesign(
         if (!part.created)
           report(
             "round_split_ticket_unconfirmed",
-            `Could not confirm creation of backlog ticket ${JSON.stringify(part.title)}. Check the tracker and create it if missing.`,
+            `Could not confirm creation of backlog ticket ${JSON.stringify(part.title)}. It can still arrive for five minutes. Then check the tracker and create it if missing.`,
           );
       }
     }

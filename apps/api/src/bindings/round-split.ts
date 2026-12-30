@@ -77,16 +77,20 @@ export async function publishRoundSplit(
 
           const sentAt = await stat(sent).then(
             ({ mtimeMs }) => mtimeMs,
-            () => undefined,
+            (error: unknown) => {
+              if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+              throw error;
+            },
           );
           if (sentAt !== undefined && Date.now() - sentAt < ARRIVAL_MS) {
             const found = await tracker.probe?.({ kind: "issue", teamId, markerKey });
-            return found?.ok === true && found.value.variant === "present_matching";
+            if (!found?.ok || found.value.variant !== "present_matching") return false;
+          } else {
+            await writeFile(sent, "", { mode: 0o600 });
+            // The publisher looks for the marker first, so after an interruption it finds the ticket or creates it.
+            const result = await tracker.createIssue({ rendered: rendered.value });
+            if (!result.ok) return false;
           }
-          await writeFile(sent, "", { mode: 0o600 });
-          // The publisher looks for the marker first, so after an interruption it finds the ticket or creates it.
-          const result = await tracker.createIssue({ rendered: rendered.value });
-          if (!result.ok) return false;
           await writeFile(confirmed, "", { mode: 0o600 });
           return true;
         } catch {
