@@ -353,70 +353,80 @@ export function reads(tx: Tx, projectId: string, updateWaiting = () => false) {
      * either is the answer, and without both there is no approval.
      */
     async review(itemId: string, evenRevoked = false, selectBy?: "answered") {
-      const answered = selectBy && (await tx.query(itemReviews, known(itemId))).findLast((row) => row.answer);
-      if (selectBy && !answered) return null;
-      const rows = await tx.query(lastReviews, known(itemId), answered?.traversalId ?? null, null);
-      const latestRows = await covered(
-        itemId,
-        rows.filter(({ traversalId }) => traversalId === rows[0]?.traversalId),
-      );
-      const [first, ...others] = latestRows.toSorted((a, b) => (a.focus ?? "").localeCompare(b.focus ?? ""));
-      if (!first) return null;
-      const found = [first, ...others] as const;
-      if (found.some(({ revoked }) => revoked) && !evenRevoked) return null;
-      // A replacement may have selected its runtime but never reached assembly.
-      const [latest] = await tx.query(selectedRun, itemId, first.traversalId);
-      const there = found.some(({ runId }) => runId === latest) && found.every(({ launched }) => launched);
-      const { revoked: _, launched: __, focus: ___, ...single } = first;
-      const pair = first.focus && !first.other;
-      const companion = others[0];
-      const whole =
-        there &&
-        others.length === 1 &&
-        companion?.headRevision === first.headRevision &&
-        first.focus === "correctness" &&
-        companion.focus === "design" &&
-        !first.refusal &&
-        !companion.refusal &&
-        companion.answer?.diffDigest === first.answer?.diffDigest;
-      const review = pair
-        ? bothReviews(found, whole)
-        : there && !others.length
-          ? single.refusal && single.answer?.answer === "approve"
-            ? { ...single, answer: null }
-            : single
-          : null;
-      const [saved] = await tx.query(reviewPlan, itemId, null);
-      if (answered || saved?.plan.kind !== "mechanical") return review;
-      const { plan, traversalId } = saved;
-      if (
-        review?.phase !== "completed" ||
-        review.answer?.answer !== "approve" ||
-        review.refusal ||
-        found.some((row) => row.revoked) ||
-        plan.previous !== first.traversalId ||
-        reviewDigest(latestRows) !== plan.priorDigest ||
-        (await tx.query(selectedRun, itemId, traversalId)).length
-      )
-        return null;
-      const [before] = await tx.query(summary, itemId, first.headRevision);
-      const [after] = await tx.query(summary, itemId, plan.headRevision);
-      if (
-        !before ||
-        !after ||
-        before.repository !== after.repository ||
-        before.headRevision !== first.headRevision ||
-        after.headRevision !== plan.headRevision ||
-        before.truncated ||
-        after.truncated ||
-        (plan.joinedBase ?? before.baseRevision) !== after.baseRevision ||
-        before.diffDigest !== review.answer.diffDigest ||
-        after.diffDigest !== before.diffDigest ||
-        after.diffDigest !== plan.diffDigest
-      )
-        return null;
-      // The aggregate covers this traversal. Keep the actual run and its original commit for display.
-      return { ...review, traversalId, judgement: plan.kind, coveredHead: plan.headRevision };
+      if (!selectBy) return reviewAt(null);
+      const rows = await tx.query(itemReviews, known(itemId));
+      const ids = rows.toReversed().flatMap((row) => (row.answer ? [row.traversalId] : []));
+      for (const id of new Set(ids)) {
+        const review = await reviewAt(id);
+        if (review?.answer && review.phase === "completed") return review;
+      }
+      return null;
+
+      async function reviewAt(id: string | null) {
+        const rows = await tx.query(lastReviews, known(itemId), id, null);
+        const latestRows = await covered(
+          itemId,
+          rows.filter(({ traversalId }) => traversalId === rows[0]?.traversalId),
+        );
+        const [first, ...others] = latestRows.toSorted((a, b) => (a.focus ?? "").localeCompare(b.focus ?? ""));
+        if (!first) return null;
+        const found = [first, ...others] as const;
+        if (found.some(({ revoked }) => revoked) && !evenRevoked) return null;
+        // A replacement may have selected its runtime but never reached assembly.
+        const [latest] = await tx.query(selectedRun, itemId, first.traversalId);
+        const there = found.some(({ runId }) => runId === latest) && found.every(({ launched }) => launched);
+        const { revoked: _, launched: __, focus: ___, ...single } = first;
+        const pair = first.focus && !first.other;
+        const companion = others[0];
+        const whole =
+          there &&
+          others.length === 1 &&
+          companion?.headRevision === first.headRevision &&
+          first.focus === "correctness" &&
+          companion.focus === "design" &&
+          !first.refusal &&
+          !companion.refusal &&
+          companion.answer?.diffDigest === first.answer?.diffDigest;
+        const review = pair
+          ? bothReviews(found, whole)
+          : there && !others.length
+            ? single.refusal && single.answer?.answer === "approve"
+              ? { ...single, answer: null }
+              : single
+            : null;
+        if (id) return review;
+        const [saved] = await tx.query(reviewPlan, itemId, null);
+        if (saved?.plan.kind !== "mechanical") return review;
+        const { plan, traversalId } = saved;
+        if (
+          review?.phase !== "completed" ||
+          review.answer?.answer !== "approve" ||
+          review.refusal ||
+          found.some((row) => row.revoked) ||
+          plan.previous !== first.traversalId ||
+          reviewDigest(latestRows) !== plan.priorDigest ||
+          (await tx.query(selectedRun, itemId, traversalId)).length
+        )
+          return null;
+        const [before] = await tx.query(summary, itemId, first.headRevision);
+        const [after] = await tx.query(summary, itemId, plan.headRevision);
+        if (
+          !before ||
+          !after ||
+          before.repository !== after.repository ||
+          before.headRevision !== first.headRevision ||
+          after.headRevision !== plan.headRevision ||
+          before.truncated ||
+          after.truncated ||
+          (plan.joinedBase ?? before.baseRevision) !== after.baseRevision ||
+          before.diffDigest !== review.answer.diffDigest ||
+          after.diffDigest !== before.diffDigest ||
+          after.diffDigest !== plan.diffDigest
+        )
+          return null;
+        // The aggregate covers this traversal. Keep the actual run and its original commit for display.
+        return { ...review, traversalId, judgement: plan.kind, coveredHead: plan.headRevision };
+      }
     },
     /** Every completed review of the item with a valid answer, the oldest first. */
     reviews: async (itemId: string) =>

@@ -252,7 +252,13 @@ describe("review return", () => {
       priorDigest: digest("missing"),
     };
     let answered = false;
+    const partial = row("third", "correctness", "partial", head);
     const { ctx } = await session([], (sql, params) => {
+      if (params[1] === "partial") {
+        if (sql.includes("planOfReview")) return [];
+        if (sql.includes("candidates")) return [{ run_id: "third" }];
+        return [partial, { ...current, traversal_id: "partial", answer: null }];
+      }
       if (sql.includes("planOfReview"))
         return params[1] === "before"
           ? []
@@ -269,7 +275,8 @@ describe("review return", () => {
                 },
               },
             ];
-      if (sql.includes(") reviews order by began nulls last")) return prior;
+      if (sql.includes(") reviews order by began nulls last"))
+        return answered ? [...prior, current] : focus ? [...prior, partial] : prior;
       if (sql.includes("visible_launch_content"))
         return params[1] === "before" ? prior : [answered ? current : { ...current, answer: null }];
       if (sql.includes("candidates")) return [{ run_id: params[1] === "before" ? "two" : "again" }];
@@ -297,6 +304,7 @@ describe("review return", () => {
       answer: current.answer,
       other: { runId: "one", answer: prior[0]?.answer },
     });
+    expect(await readTogether(ctx, (db) => db.review(itemId, false, "answered"))).toMatchObject({ runId: "again" });
     const approval = prior[0] ?? expect.unreachable();
     approval.revoked = true;
     expect(await read()).toBeNull();
