@@ -288,8 +288,11 @@ export const acceptedOnRoute = declare<
 
 export const repairWaits = declare<[string, readonly string[]], { itemId: string; reason: string }>(
   "callback",
-  `select source_object_id,ticket->>'identifier' as identifier from public.intakes
- where connector_id=$1 and source_object_id=any($2) and try_number=1`,
+  `select i.source_object_id,i.ticket->>'identifier' as identifier from public.intakes i
+   left join public.items_projection p on (p.project_id,p.item_id)=(i.project_id,i.item_id)
+   where i.connector_id=$1 and i.source_object_id=any($2) and i.try_number=1
+     and coalesce(p.status,'received') not in ('closed','failed','cancelled')
+     and not (p.status is null and (i.record->>'disposition'='dismissed' or ${UNDELIVERED}))`,
   ({ source_object_id: itemId, identifier }) => {
     if (!validateItemId(itemId) || !validateId(identifier) || !identifier.startsWith("repair:"))
       throw new Error("Invalid repair");
