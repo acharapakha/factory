@@ -14,7 +14,7 @@ import {
   HOST_UNREADABLE,
   POC_BRANCH_NAME,
 } from "@acharapakha/factory-ports/code-host";
-import { type Command, type GitExec, type GitReply, gitRunner } from "./git-runner.ts";
+import { type Command, type GitExec, type GitReply, gitRunner, trackAuthorizationDir } from "./git-runner.ts";
 import { authFailed, fail, invalid, isTimeout, ok, unavailable, validRepo } from "./http.ts";
 import { MAX_REQUEST_MS, WRITE_WITHIN_MS } from "./limits.ts";
 
@@ -104,6 +104,7 @@ export async function withAuthorization<T>(
   run: (env: typeof environment) => Promise<T>,
 ): Promise<T> {
   const dir = await mkdtemp(resolve(tmpdir(), "github-auth-"));
+  const forgetDir = trackAuthorizationDir(dir);
   try {
     const path = join(dir, "config");
     const basic = Buffer.from(`x-access-token:${token.reveal()}`).toString("base64");
@@ -113,6 +114,7 @@ export async function withAuthorization<T>(
   } finally {
     // Cleanup cannot change a completed push receipt.
     await rm(dir, { recursive: true, force: true }).catch(() => {});
+    forgetDir();
   }
 }
 
