@@ -2268,6 +2268,8 @@
           "linear_login",
           "team_not_found",
           "team_ambiguous",
+          "tracker_unreadable",
+          "provider_unavailable",
           "team_in_use",
           "repository_in_use",
           "name_in_use",
@@ -2303,7 +2305,7 @@
       },
       "RequestProjectInput_v1": {
         "title": "RequestProjectInput",
-        "description": "Request a project from a GitHub repository and a Linear team. Reusing the client-generated requestId with the same content returns the same request. Reusing it with different content gives IDEMPOTENCY_CONFLICT.",
+        "description": "Request a project from a GitHub repository and a ticket source. Reusing the client-generated requestId with the same content returns the same request. Reusing it with different content gives IDEMPOTENCY_CONFLICT.",
         "type": "object",
         "additionalProperties": false,
         "required": ["requestId", "repository", "linearTeam"],
@@ -2311,7 +2313,15 @@
           "requestId": { "type": "string", "format": "uuid" },
           "repository": { "$ref": "#/components/schemas/ProjectRepository_v1" },
           "linearTeam": { "$ref": "#/components/schemas/ProjectTeamName_v1" },
-          "name": { "$ref": "#/components/schemas/ProjectName_v1" }
+          "name": { "$ref": "#/components/schemas/ProjectName_v1" },
+          "providers": {
+            "description": "Installed providers to use for all roles. Omit to use the project's default models.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": { "$ref": "#/components/schemas/Id_v1" }
+          }
         }
       },
       "RequestProjectResult_v1": {

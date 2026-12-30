@@ -316,9 +316,9 @@ export function programs(
           withinMs: 600_000,
         },
       ];
-  const setup = (project: Project): Program => ({
+  const setup = (project: Project, automatic = false): Program => ({
     name: "project setup",
-    command: [node, "apps/api/src/main.ts", "project", "setup", project.file],
+    command: [node, "apps/api/src/main.ts", "project", "setup", project.file, ...(automatic ? ["--automatic"] : [])],
     cwd,
     env: {
       ...plain,

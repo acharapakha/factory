@@ -28,7 +28,7 @@ import { changeFile, generatedModel, type ProjectFileChange } from "./change.ts"
 
 export type { ProjectChange } from "@acharapakha/factory-domain/policy";
 export type { MergeWay } from "../merge-way.ts";
-export { choosesModels, modelProfiles, parseWorkerProfiles, withModels } from "../models.ts";
+export { choosesModels, modelProfiles, parseWorkerProfiles, profilesForProviders, withModels } from "../models.ts";
 export {
   claimsOf,
   enabledProviders,
@@ -75,6 +75,7 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const fields = [
   "projectId",
   "provider",
+  "providers",
   "profileId",
   "model",
   "effort",
@@ -159,7 +160,18 @@ export function parseProjectFileWithLaunch(
   for (const key of Object.keys(input)) if (!fields.includes(key)) return fail("unknown_key", key);
   // The contract allows any text without spaces. The database knows a project by this exact form only.
   if (!validateProjectId(projectId) || !UUID.test(projectId)) return fail("invalid_project", "projectId");
-  if (typeof input.provider !== "string" && !namesNoModel(input)) return fail("unsupported_provider", "provider");
+  const automatic = namesNoModel(input);
+  if (typeof input.provider !== "string" && !automatic) return fail("unsupported_provider", "provider");
+  const { providers } = input;
+  if (
+    providers !== undefined &&
+    (!automatic ||
+      !Array.isArray(providers) ||
+      !providers.length ||
+      !providers.every(validateId) ||
+      new Set(providers).size !== providers.length)
+  )
+    return fail("invalid_providers", "providers");
   if (!validateId(workType)) return fail("invalid_work_type", "workType");
   const refusal = refusedWorkTypes?.get(workType);
   if (refusal) return err({ code: "refused_work_type" as const, line: line("workType"), message: refusal });
@@ -297,6 +309,7 @@ export function parseProjectFileWithLaunch(
       }),
       projectId,
       provider,
+      ...(providers !== undefined && { providers }),
       profileId,
       /** What the profile runs, if the file names it. It belongs to the owner's settings, so it is not part of the project's own. */
       model: primary && { model: primary.model, effort: primary.effort },
@@ -397,7 +410,12 @@ export function draftProjectFile(
   { project, launch }: Extract<ReturnType<typeof parseProjectFileWithLaunch>, { ok: true }>["value"],
   defaults: ResolutionInputs,
   stored: { digest: string; values: SettingsValues },
-  target: { projectId: string; allowedTeamIds: string[]; configuration: ProjectConfiguration },
+  target: {
+    projectId: string;
+    allowedTeamIds: string[];
+    configuration: ProjectConfiguration;
+    providers?: readonly string[];
+  },
 ) {
   const { fileDigest, earlier } = fileIdentity(project);
   // A setup of an earlier version stays in force while a ticket is open.
@@ -429,18 +447,19 @@ export function draftProjectFile(
   }
   // Generated reviewers must be generated again. Only declared profiles have a line in the file.
   const generated = generatedModel(project);
-  if (generated) delete settings[bindingsKey];
+  if (generated || target.providers) delete settings[bindingsKey];
   const primary = project.profiles[(generated && project.bindings.lead?.chain[0]) || project.profileId];
-  const declaredIds = generated ? [] : Object.keys(project.profileLines);
+  const declaredIds = generated || target.providers ? [] : Object.keys(project.profileLines);
   const profiles = Object.fromEntries(declaredIds.map((id) => [id, project.profiles[id]]));
   const text = stringify({
     ...target,
-    ...(primary && {
-      provider: project.provider,
-      profileId: project.profileId,
-      model: primary.model,
-      effort: primary.effort,
-    }),
+    ...(primary &&
+      !target.providers && {
+        provider: project.provider,
+        profileId: project.profileId,
+        model: primary.model,
+        effort: primary.effort,
+      }),
     ...(Object.keys(profiles).length && { profiles }),
     workType: project.workType,
     approvalCode: launch.approvalCode,

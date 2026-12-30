@@ -2,7 +2,7 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:projects:RequestProjectInput:1
 title: RequestProjectInput
 description: >-
-  Request a project from a GitHub repository and a Linear team. Reusing the client-generated requestId with the
+  Request a project from a GitHub repository and a ticket source. Reusing the client-generated requestId with the
   same content returns the same request. Reusing it with different content gives IDEMPOTENCY_CONFLICT.
 type: object
 additionalProperties: false
@@ -12,3 +12,10 @@ properties:
   repository: { $ref: "urn:factory:projects:ProjectRepository:1" }
   linearTeam: { $ref: "urn:factory:projects:ProjectTeamName:1" }
   name: { $ref: "urn:factory:projects:ProjectName:1" }
+  providers:
+    description: Installed providers to use for all roles. Omit to use the project's default models.
+    type: array
+    minItems: 1
+    maxItems: 20
+    uniqueItems: true
+    items: { $ref: "urn:factory:common:Id:1" }

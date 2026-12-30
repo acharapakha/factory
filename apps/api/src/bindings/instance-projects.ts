@@ -270,20 +270,20 @@ export function instanceProjects({
     name: string,
     checkLogin: CheckCommand | undefined,
   ) {
-    const { requestId, repository, linearTeam } = input;
+    const { requestId, ...details } = input;
     const identity = { instanceId: caller.actor.instanceId, principalScopeId: caller.principalScopeId, requestId };
     // The login may have ended while the request was checked or stood in line.
     await checkLogin?.();
     const known = entryAt(folder, requestKey(identity));
     if (known) {
-      if (!sameRequest(known.request, { ...identity, repository, linearTeam, name, since: known.request.since }))
+      if (!sameRequest(known.request, { ...identity, ...details, name, since: known.request.since }))
         throw new OperationProblem("IDEMPOTENCY_CONFLICT");
       return answer(known);
     }
     if (closedBecause(readiness.publication())) throw unavailable();
     if (entriesIn(folder).filter(unfinished).length >= MAX_UNFINISHED) throw unavailable();
     const since = new Date().toISOString();
-    const { status, request } = await store(folder, { ...identity, repository, linearTeam, name, since });
+    const { status, request } = await store(folder, { ...identity, ...details, name, since });
     if (status === "conflict") throw new OperationProblem("IDEMPOTENCY_CONFLICT");
     return answer({ request, state: undefined });
   }

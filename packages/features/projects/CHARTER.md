@@ -43,7 +43,10 @@ The optional launch switch `trackerStatusTeamIds` lists distinct IDs from `allow
 `newProjectFile({ projectId, codeHost, tracker }, defaults)` writes the file of a first project from what the two connectors gave, without provider, model or roles, and validates it. `connections(codeHost, tracker)` gives only the lines about the two connectors.
 
 `draftProjectFile` takes the first project's parsed file and stored settings, checks the setup digest and validates the new file.
-It keeps the work type, profiles, role bindings, approval rule and effective hard denies, carrying over a `skill:` or `tool:` denial only when the source file names it.
+It keeps the work type, approval rule and effective hard denies, carrying over a `skill:` or `tool:` denial only when the source file names it.
+It copies profiles and role bindings unless the request supplies provider IDs for automatic models.
+A file using automatic models can specify a list of distinct provider IDs.
+Setup and the launcher select all role profiles only from those providers, and the IDs count toward the file digest.
 Setup for the new project adds denials for skills and tools that the factory does not serve at that time.
 The draft reports when it leaves out a stored denial of agent questions.
 When the file exactly matches the generated Codex reviewer, the draft omits that profile and both roles.

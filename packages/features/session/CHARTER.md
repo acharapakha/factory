@@ -318,7 +318,13 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
 
 - `binding` says whether a token is bound to the live attempt. `original` gives the batch ID and content digest that a lost attempt of the same run was given, and an explicit `null` when it was given none. An attempt that never held the turn is refused, so a finished turn can't pass for one that never began. `policy` gives the protected paths, the run's labels and the name of the branch. `turn` gives the execution that is stored for the attempt's turn, so the host refuses a request with another batch or content. `staged` lists the messages the turn has staged. Each of these checks the live attempt first. `ended` takes up to 100 runs and names those whose item has ended. `used` is the one that writes: it stores what an attempt at a turn used. It takes the run's ID, the numbers of the attempt and the turn, and counts of new input, cached input and output tokens. An optional `cacheWriteTokens` counts the part of new input written to the cache. The first report and its receipt time stay together, even when a later report has more detail. It doesn't check the live attempt, since a replaced one has used its tokens, too.
 - `activity` accepts up to 32 mapped rows or an empty heartbeat for the live, reserved turn. Give each project's store the same `activityBuffer()` as `activity`. Its `read({ logicalTurn, fence })` returns the latest 200 rows and their freshness for that execution, or nothing. It grants no access. Check the reservation and the caller before reading. The buffer keeps ten executions. Six seconds of silence expires the rows. A newer batch can resume a stale turn. A finished turn stays finished.
-- `output` carries a scanned assistant message or a notice that messages were dropped, withheld or unavailable. Give the stores the same `outputBuffer()`. It keeps up to ten executions in memory. Each window holds the latest 100 messages within 64 KiB, up to 16 KiB per message. Silence leaves the window intact. Final timing clears it. A restart loses it.
+- `output` carries a scanned assistant message or a notice that messages were dropped, withheld or unavailable.
+  Give the stores the same `outputBuffer()`.
+  It keeps message windows for up to ten executions in memory, and the latest report of every live execution until the turn ends.
+  Each window holds the latest 100 messages within 64 KiB, up to 16 KiB per message.
+  Silence leaves the window intact.
+  Final timing clears it.
+  A restart loses it.
 - `readRunOutput(context, runId, output)` requires the verified owner's context. Both publication and reading check the live reservation and fence. An ended or replaced turn has no readable text. Show these untrusted statements as plain text with controls escaped. They prove nothing.
 - `readRunActivity(context, runId, activity)` takes a freshly authorized owner context and that same buffer. It reads the stored phase and fence on every call. Only a matching live reservation in `in_turn` can show observations. Without observations the answer has `absent` freshness and no rows.
 - `timing` stores the final counts and times against the executed turn's lineage, even after replacement. The app can pass separate repositories as `observations` to isolate these questions from the other calls.
@@ -485,6 +491,8 @@ By default it serves `read_file`, `write_file`, `edit_file`, `search` and `run`.
 The description of `run` names the optional `hosts` that the container's network allows, or says that there is no network.
 With `review: { baseRevision, headRevision }` it lists and accepts only `read_file`, `search` and `run`.
 Then `run` calls Git directly with the pinned revisions and accepts only `git diff BASE HEAD`, `git diff --stat BASE HEAD` and `git diff BASE HEAD -- PATH`.
+For a later review, BASE can also be the pinned `fullBaseRevision` if a rewrite requires a full review.
+Both comparisons use the original base for generated file attributes.
 Everything after `-- ` is one literal path.
 A path with no changes is refused.
 Git shows the diff as text even for files marked binary.

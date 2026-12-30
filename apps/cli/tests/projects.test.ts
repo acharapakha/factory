@@ -250,13 +250,21 @@ describe("projects", () => {
     const chat = await api(steps);
     const { isError, json } = await chat.call("project_add", {
       repository: asked.repository,
-      team: "Docs",
+      team: "The folder of tickets: Notes",
       name: "manual",
+      providers: ["codex", "claude"],
     });
     if (isError !== false) expect.unreachable();
     if (json.settled !== true) expect.unreachable();
     if (json.project.projectId !== projectId) expect.unreachable();
-    expect(chat.sent).toMatchObject([{ repository: "octo/docs", linearTeam: "Docs", name: "manual" }]);
+    expect(chat.sent).toMatchObject([
+      {
+        repository: "octo/docs",
+        linearTeam: "The folder of tickets: Notes",
+        name: "manual",
+        providers: ["codex", "claude"],
+      },
+    ]);
   });
 
   // Why: A refused setup needs a reason the requester can act on.
@@ -440,6 +448,8 @@ describe("projects", () => {
       [{ step: "checking", code: "no_push_access" }, /may not push to octo\/docs/],
       [{ step: "checking", code: "github_login" }, /GitHub could not be asked/],
       [{ step: "checking", code: "linear_login" }, /Linear could not be asked/],
+      [{ step: "ticket_tracker", code: "tracker_unreadable" }, /cannot read the ticket source "Docs"\./],
+      [{ step: "checking", code: "provider_unavailable" }, /requested provider has no usable models/],
       [{ step: "checking", code: "team_not_found", matches }, /"Docs"\. Similar.*T9 \("Team"\), and 2 more/],
       [{ step: "checking", code: "team_in_use", subject: "site" }, /"Docs".*site/],
       [{ step: "checking", code: "repository_in_use", subject: "site" }, /octo\/docs.*site/],

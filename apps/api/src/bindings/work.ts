@@ -48,6 +48,8 @@ const OWNER_CANCELLED = "owner_cancelled";
 export const terminal: readonly string[] = ["cancelled", "failed", "superseded", "completed"];
 const ENDED = ["stopped", ...terminal];
 const MAX_TASKS = 200;
+/** Leaves room for the other HTTP response headers within a client's 16 KiB header limit. */
+const MAX_REPORTS_BYTES = 14_336;
 
 /** Why the item never began, when it has no transition: its start was refused or could not be delivered. */
 function neverBegan({ item, intake }: Work): string | undefined {
@@ -325,12 +327,21 @@ export function workBindings(
     if (!live || !clean || !(isChat(caller) || (caller.verifiedOwnerChannel && isOwner(context)))) return body;
     const items = "items" in body ? body.items.map((row) => row.status) : [body];
     const reports: AgentReport[] = [];
+    let bytes = 2;
     for (const { status, tasks } of items) {
-      if (status !== "running" || tasks.variant !== "known") continue;
+      if (tasks.variant !== "known") continue;
       for (const { run } of tasks.items) {
-        if (run?.phase !== "in_turn") continue;
+        if (!run) continue;
+        if (status !== "running" || run.phase !== "in_turn") {
+          live.output.keep(context.projectId, run.runId, null);
+          continue;
+        }
         const report = await readAgentReport(context, run.runId, live).catch(() => undefined);
-        if (report && (await clean(report))) reports.push(report);
+        if (!report) continue;
+        const size = Buffer.byteLength(JSON.stringify(report)) + (reports.length ? 1 : 0);
+        if (bytes + size > MAX_REPORTS_BYTES || !(await clean(report))) continue;
+        bytes += size;
+        reports.push(report);
       }
     }
     if (!reports.length) return body;

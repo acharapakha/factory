@@ -67,6 +67,10 @@ export interface LaunchContent {
   review?: {
     baseRevision: string;
     /**
+     * Original base for a full review if the changes since baseRevision are a rewrite.
+     */
+    fullBaseRevision?: string;
+    /**
      * Sealed journal or checked join holding the last reviewed commit for the comparison only.
      */
     previousMirror?: string;
