@@ -52,20 +52,28 @@ test("only runs in the workspace with the explicit environment and stops permane
   const spawn = mock(deps.spawn);
   const commands = machineCommands(spec, { ...deps, spawn });
   const exec = (workdir: string) =>
-    commands.exec("test", scope, { argv: ["git"], workdir, env: { LANG: "C", HOME: "/elsewhere" } });
+    commands.exec("test", scope, { argv: ["git"], workdir, env: { NO_PROXY: "localhost" } });
   for (const path of ["/work/link", "/work2", "relative"]) expect((await exec(path)).ok).toBe(false);
   const result = await exec("/work/sub");
   expect(result.ok && (await result.value.wait()).ok).toBe(true);
   expect((await commands.stop("test", scope)).ok).toBe(true);
   expect(await exec("/work")).toMatchObject({ ok: false, error: { kind: "invalid_state" } });
   expect(spawn).toHaveBeenCalledTimes(1);
-  const env = { PATH: "/tools", LANG: "C", HOME: "/home", TMPDIR: "/tmp" };
+  const env = { PATH: "/tools", NO_PROXY: "localhost", HOME: "/home", TMPDIR: "/tmp" };
   expect(spawn).toHaveBeenCalledWith(
     machineProfile(spec),
     "/work/sub",
     env,
     expect.objectContaining({ argv: ["git"] }),
   );
+});
+
+test("a command cannot override PATH outside the sandbox allow list", async () => {
+  const spawn = mock(deps.spawn);
+  const commands = machineCommands(spec, { ...deps, spawn });
+  const result = await commands.exec("test", scope, { argv: ["git"], env: { PATH: "/other" } });
+  expect(result).toMatchObject({ ok: false, error: { kind: "policy_violation", rule: "env_allowlist" } });
+  expect(spawn).not.toHaveBeenCalled();
 });
 
 test("the probe must find its own pid and confirm it is gone", async () => {
@@ -103,7 +111,7 @@ test("cleanup kills the direct child and repeats the search until no descendants
 
 const cmd = { argv: ["git"] };
 
-test("abort and repeated cancellation share even a failed cleanup after child exit", async () => {
+test("wait reports the failed cleanup shared by abort and repeated cancellation", async () => {
   const running = child();
   const cleanup = Promise.withResolvers<string>();
   const run = mock(() => cleanup.promise);
@@ -111,12 +119,14 @@ test("abort and repeated cancellation share even a failed cleanup after child ex
   const commands = machineCommands(spec, { ...deps, spawn: () => running, run });
   const start = await commands.exec("test", scope, { ...cmd, signal: signal.signal });
   if (!start.ok) expect.unreachable();
+  const done = start.value.wait();
   signal.abort();
-  await start.value.wait();
+  await running.exited;
   const pending = start.value.cancel();
   expect(start.value.cancel()).toBe(pending);
   cleanup.reject(new Error("finder failed"));
   expect(await pending).toMatchObject({ ok: false, error: { kind: "termination_unconfirmed" } });
+  expect(await done).toEqual(await pending);
   expect(start.value.cancel()).toBe(pending);
   expect(run).toHaveBeenCalledTimes(1);
   expect(await commands.exec("test", scope, cmd)).toMatchObject({ error: { kind: "invalid_state" } });
@@ -136,19 +146,26 @@ test("cancel kills immediately without a grace period and permanently closes the
   expect(await commands.exec("test", scope, cmd)).toMatchObject({ error: { kind: "invalid_state" } });
 });
 
-test("wait follows both output streams even when cleanup has already observed exit", async () => {
+test("child exit starts cleanup while wait still drains both output streams", async () => {
   const stdout = new PassThrough();
   const stderr = new PassThrough();
   const running = child();
-  const commands = machineCommands(spec, { ...deps, spawn: () => ({ ...running, stdout, stderr }) });
+  const searched = Promise.withResolvers<void>();
+  const commands = machineCommands(spec, {
+    ...deps,
+    spawn: () => ({ ...running, stdout, stderr }),
+    run: async () => {
+      searched.resolve();
+      return "";
+    },
+  });
   const start = await commands.exec("test", scope, cmd);
   if (!start.ok) expect.unreachable();
   const out = text(start.value.stdout);
   const err = text(start.value.stderr);
   const done = start.value.wait();
   running.exit(0);
-  await running.exited;
-  expect(await commands.endAll()).toBe(true);
+  await searched.promise;
   expect(running.kill).not.toHaveBeenCalled();
   expect(await Promise.race([done, "pending"])).toBe("pending");
   stdout.end("late output");

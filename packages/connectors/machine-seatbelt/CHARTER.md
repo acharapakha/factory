@@ -41,3 +41,4 @@ Apple tools also share the user's temporary and cache folders with other program
 ## State
 
 The connector tracks direct children and finds detached descendants by testing access to the run marker and a second file beside it.
+In theory, a process ID could be reused between the check and the signal, and macOS provides no way to close that gap.

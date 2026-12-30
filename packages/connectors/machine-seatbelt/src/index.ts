@@ -21,6 +21,16 @@ export { type MachineSpec, machineProfile };
 const sandbox = "/usr/bin/sandbox-exec";
 const python = "/usr/bin/python3";
 
+// The container-runtime port keeps SANDBOX_RUN_ENV_ALLOWLIST private.
+const commandEnv = new Set([
+  "HTTPS_PROXY",
+  "HTTP_PROXY",
+  "NO_PROXY",
+  "no_proxy",
+  "FACTORY_GATEWAY_URL",
+  "FACTORY_RUN_TOKEN",
+]);
+
 interface Child {
   pid: number;
   stdin: Writable;
@@ -143,6 +153,7 @@ export function machineCommands(spec: MachineSpec, deps: MachineDeps = local): C
   const { workspace, marker, home, temp } = spec;
   const active = new Set<Child>();
   let stopped = false;
+  let stopResult: Awaited<ReturnType<Commands["stop"]>> | undefined;
   let owner: { id: string; scope: ContainerScope } | undefined;
 
   function checkOwner(id: string, scope: ContainerScope) {
@@ -179,15 +190,22 @@ export function machineCommands(spec: MachineSpec, deps: MachineDeps = local): C
     async stop(id, scope) {
       const denied = checkOwner(id, scope);
       if (denied) return denied;
+      if (stopResult) return stopResult;
       stopped = true;
-      return (await endAll()) ? { ok: true, value: { exitCode: 0, oomKillSeen: false, error: null } } : unconfirmed(id);
+      if (!(await endAll())) return unconfirmed(id);
+      stopResult = { ok: true, value: { exitCode: 0, oomKillSeen: false, error: null } };
+      return stopResult;
     },
     async exec(id, scope, cmd) {
       const denied = checkOwner(id, scope);
       if (denied) return denied;
       if (stopped) return fail({ kind: "invalid_state", id, expected: "running", actual: "stopped" });
       const failed = fail({ kind: "exec_failed", id, reason: "Machine command could not run" });
-      if (sweeping || cmd.signal?.aborted || !cmd.argv[0] || !deps.exists(marker)) return failed;
+      if (cmd.signal?.aborted) {
+        stopped = true;
+        return (await endAll()) ? failed : unconfirmed(id);
+      }
+      if (sweeping || !cmd.argv[0] || !deps.exists(marker)) return failed;
       if (cmd.outputScanner)
         return fail({ kind: "unsupported", capability: "outputScanner", reason: "Machine output is unscanned" });
       try {
@@ -195,7 +213,12 @@ export function machineCommands(spec: MachineSpec, deps: MachineDeps = local): C
         if (!isAbsolute(cmd.workdir ?? workspace) || !inside(workspace, cwd)) {
           return fail({ kind: "invalid_spec", field: "workdir", reason: "Expected a workspace directory" });
         }
-        const env = { ...spec.env, ...cmd.env, HOME: home, TMPDIR: temp };
+        const overrides = { ...cmd.env };
+        for (const key of Object.keys(overrides)) {
+          if (!commandEnv.has(key))
+            return fail({ kind: "policy_violation", rule: "env_allowlist", reason: "Disallowed environment key" });
+        }
+        const env = { ...spec.env, ...overrides, HOME: home, TMPDIR: temp };
         const child = deps.spawn(profile, cwd, env, cmd);
         active.add(child);
         async function terminate(): ReturnType<MachineHandle["cancel"]> {
@@ -224,21 +247,28 @@ export function machineCommands(spec: MachineSpec, deps: MachineDeps = local): C
         } else child.stdin.on("error", () => {}).end(stdin);
         const exited = child.exited.finally(() => {
           active.delete(child);
+          // Descendants can hold the output pipes open after the direct child exits.
+          if (child.pid) return endAll();
         });
         const done = Promise.allSettled([
           exited,
           finished(child.stdout, { writable: false }),
           finished(child.stderr, { writable: false }),
-        ]).then(([exit, out, err]) => {
-          cmd.signal?.removeEventListener("abort", abort);
+        ]).finally(() => cmd.signal?.removeEventListener("abort", abort));
+        async function wait(): ReturnType<MachineHandle["wait"]> {
+          const [exit, out, err] = await done;
+          if (cancellation) {
+            const result = await cancellation;
+            if (!result.ok) return result;
+          }
           if (inputFailed || exit.status === "rejected" || out.status === "rejected" || err.status === "rejected")
             return failed;
-          return { ok: true, value: { exitCode: exit.value, oomKilledDuringExec: null } } as const;
-        });
+          return { ok: true, value: { exitCode: exit.value, oomKilledDuringExec: false } };
+        }
         if (!child.pid) return failed;
         return {
           ok: true,
-          value: { id: String(child.pid), stdout: child.stdout, stderr: child.stderr, wait: () => done, cancel },
+          value: { id: String(child.pid), stdout: child.stdout, stderr: child.stderr, wait, cancel },
         };
       } catch {
         return failed;
