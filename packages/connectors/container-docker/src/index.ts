@@ -1,4 +1,5 @@
 export { dockerEngine } from "./engine.ts";
+export * from "./environment.ts";
 export { type DockerRuntimeOptions, dockerRuntime } from "./runtime.ts";
 export type { ExecStreamOptions } from "./stream.ts";
 export { reproductionReporter, runReproduction } from "./test-runner.ts";
