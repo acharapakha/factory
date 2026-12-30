@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from "bun:test";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import { Server } from "node:http";
 import { dirname, join } from "node:path";
 import { validateFence, validateLogicalTurn } from "@acharapakha/factory-contracts";
@@ -189,6 +190,7 @@ describe("unfinished writer work", () => {
     "changed objective",
     "missing files",
     "failed preparation",
+    "unreadable workspace",
   ] as const) {
     it(`recovers a checkpointed conversation after ${scenario}`, async () => {
       const first = writer();
@@ -285,8 +287,25 @@ describe("unfinished writer work", () => {
         expect(readFileSync(join(next.kept()[0] ?? "", "new"), "utf8")).toBe("uncommitted");
         next.options.containers.createSandbox = createSandbox;
       }
+      // Why: once moved back, the workspace is the only copy. A failed check must not pass for a missing workspace.
+      if (scenario === "unreadable workspace") {
+        const { lstat } = fs;
+        const check = spyOn(fs, "lstat").mockImplementation((async (...args: Parameters<typeof lstat>) => {
+          if (args[0] === next.workspace && !next.kept().length)
+            throw Object.assign(new Error("read failed"), { code: "EIO" });
+          return lstat(...args);
+        }) as typeof lstat);
+        await expect(second.calls["session.provision.v1"](next.receipt)).resolves.toMatchObject({
+          variant: "provision_failed",
+          failingCheck: "unfinished_work_reset_failed",
+        });
+        expect(readFileSync(next.extra, "utf8")).toBe("uncommitted");
+        check.mockRestore();
+      }
       expect((await second.ready()).tokenHash).not.toBe(original.tokenHash);
-      const continued = ["crash", "stop", "program exit", "failed preparation"].includes(scenario);
+      const continued = ["crash", "stop", "program exit", "failed preparation", "unreadable workspace"].includes(
+        scenario,
+      );
       if (scenario !== "missing files") {
         expect(readFileSync(next.file, "utf8")).toBe("committed");
         expect(readFileSync(next.extra, "utf8")).toBe("uncommitted");

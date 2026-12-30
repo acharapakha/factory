@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
+import fs, { lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { type AssemblyReceipt, type RunId, validateRunId } from "@acharapakha/factory-contracts";
 import { MAX_RUNS } from "../../questions.ts";
 import type { LaunchBinding, Resume, SessionHostOptions } from "./bindings.ts";
-import { hash, read, replace } from "./private.ts";
+import { hash, read, replace, requireHost } from "./private.ts";
 
 type Usage = NonNullable<Resume["usage"]>;
 
@@ -98,7 +98,9 @@ export async function forgetConversation(host: SessionHostOptions, runId: RunId)
 }
 
 export async function directoryIdentity(path: string) {
-  const info = await lstat(path, { bigint: true }).catch(() => undefined);
+  const info = await fs
+    .lstat(path, { bigint: true })
+    .catch((error) => (absent(error) ? undefined : Promise.reject(error)));
   if (info?.isDirectory()) return `${info.dev}:${info.ino}`;
 }
 
@@ -110,7 +112,9 @@ export async function restoreWorkspace(workspace: string, slot: string, director
   // The replacement is still a fresh clone and has never been mounted.
   await rm(workspace, { recursive: true });
   await rename(kept, workspace);
-  return (await directoryIdentity(workspace)) === directory;
+  // This is now the only copy. Going on as if it were a fresh clone could overwrite it.
+  requireHost((await directoryIdentity(workspace)) === directory, "unfinished_work_reset_failed");
+  return true;
 }
 
 export function workLocation(receipt: AssemblyReceipt, workspace: string, legacyRevision?: string) {

@@ -283,12 +283,18 @@ export class Resources {
         if (result.ok || result.error.kind === "not_found") return;
         take(result, "remove_failed");
       });
-    /** The agent may have used the folders. They stay "made" until they are empty. */
-    const uncertain = this.errors.includes("inventory_failed") || this.errors.includes("container_remove_failed");
     // Before the swap the clone and the parked work have different identities.
     const work = plan.work;
     const restoring = work?.restoringDirectory;
-    const directory = work && restoring && (await directoryIdentity(work.workspace));
+    let directory: string | undefined;
+    if (work && restoring)
+      await this.step("workspace_check_failed", async () => {
+        directory = await directoryIdentity(work.workspace);
+      });
+    /** The agent may have used the folders. They stay "made" until they are empty. */
+    const uncertain = ["inventory_failed", "container_remove_failed", "workspace_check_failed"].some((code) =>
+      this.errors.includes(code),
+    );
     const restored = directory !== undefined && directory === restoring;
     const used = plan.folders === "made" && (containerId !== undefined || recovery || uncertain || restored);
     if (network && used && !uncertain)
