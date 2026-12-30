@@ -159,6 +159,7 @@ function foundOf(found: ProjectRequestFound): NonNullable<Row["found"]> {
     effort,
     workType,
     allowedHosts: [],
+    ...(found.approvedHosts && { approvedHosts: [...found.approvedHosts] }),
     skippedPaths: [...skippedPaths],
     ...(found.packageHosts && { packageHosts: [...found.packageHosts] }),
     ...(found.questionNotice && { questionNotice: found.questionNotice }),

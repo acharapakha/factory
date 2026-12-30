@@ -2,6 +2,7 @@
 
 ## 1.6.0
 
+- The list of projects can say `found.approvedHosts`: the network addresses that the owner allowed when the project was added. `found.allowedHosts` stays empty. `projectText` names them. `words/Words.swift` has the same sentences under the facts `hosts` (the list has an entry) and `noHosts` (the list is there and empty), with `{hosts}` for the addresses, separated by a comma and a space.
 - Owners can use the draft `getRunCommand(id)` to read the latest scanned command and output lines of the live turn.
   Show them as untrusted plain text.
   A null snapshot means no command has been observed, and a null end means it was running at the last observation.

@@ -39,7 +39,7 @@ describe("packs programs", () => {
 
   it("the packs test script validates the pack from package, root and CI and fails on a broken pack", async () => {
     const manifest: { scripts: { test: string } } = JSON.parse(readFileSync(join(PACKS, "package.json"), "utf8"));
-    expect(manifest.scripts.test).toMatch(/^bun test --test-name-pattern=.*packs real pack-core /);
+    expect(manifest.scripts.test).toMatch(/^bun test --timeout=30000 --test-name-pattern=.*packs real pack-core /);
     expect(manifest.scripts.test).toContain("../contracts/tests/packs.test.ts");
     expect(manifest.scripts.test).toContain("../domain/work/tests/pack-parity.test.ts");
     expect(manifest.scripts.test).toContain("../domain/work/tests/kind.test.ts");

@@ -84,9 +84,36 @@ function problemText(
   }
 }
 
-/** What a project or a request is doing, or why it was refused. */
+/** The network addresses of an addition. With a problem it may never be served, so that is all there is to say. */
+function hostsText({ state, problem, found }: Row): string {
+  const hosts = found?.approvedHosts;
+  if (!hosts || problem) return "";
+  const names = hosts.join(", ");
+  switch (state) {
+    case "setting_up":
+      return names
+        ? ` Network addresses that will be allowed once it is set up: ${names}.`
+        : " No network address will be allowed once it is set up.";
+    case "starting":
+    case "ready":
+    case "down":
+    case "paused":
+    case "archived":
+      // The owner can edit the project's file later, so this says only what the addition allowed.
+      return names
+        ? ` Network addresses allowed when it was added: ${names}.`
+        : " No network address was allowed when it was added.";
+    default:
+      return "";
+  }
+}
+
+/** What a project or a request is doing, or why it was refused. An addition also names its network addresses. */
 export function projectText(row: Row, closedBecause?: Closed): string {
-  if (row.problem) return problemText(row, row.problem);
+  return `${row.problem ? problemText(row, row.problem) : stateText(row, closedBecause)}${hostsText(row)}`;
+}
+
+function stateText(row: Row, closedBecause?: Closed): string {
   const change = row.changeOf !== undefined;
   switch (row.state) {
     case "checking":
