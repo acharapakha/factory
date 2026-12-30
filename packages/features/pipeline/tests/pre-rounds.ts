@@ -6,3 +6,4 @@ export const unlimitedReturnsEnabled = () => false;
 export const progressBackoffEnabled = () => false;
 
 export const planReviewReturnsEnabled = () => false;
+export const firstPollCiWaitEnabled = () => false;

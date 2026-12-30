@@ -107,6 +107,7 @@ describe("github", () => {
     it("mints once per repository and permission set and requests only that scope", async () => {
       const tiers = {
         read,
+        rerun: { actions: "write", metadata: "read" },
         push: { contents: "write", metadata: "read" },
         pr_write: { pull_requests: "write", metadata: "read" },
         merge: { contents: "write", pull_requests: "write", checks: "read", statuses: "read", metadata: "read" },
@@ -129,7 +130,7 @@ describe("github", () => {
         },
       });
       for (const name of ["widget", "other"]) {
-        for (const tier of ["read", "push", "pr_write", "merge"] as const) {
+        for (const tier of ["read", "rerun", "push", "pr_write", "merge"] as const) {
           const check = () => host.checkAccess({ ...repo, name }, tier);
           for (const result of await Promise.all([check(), check()]))
             expect<unknown>(result).toStrictEqual({ ok: true, value: tiers[tier] });

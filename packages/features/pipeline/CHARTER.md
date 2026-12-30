@@ -235,11 +235,13 @@ with fixed kinds and carry no turn content or decision evidence.
   Earlier histories replay the recorded wait and reclaim any place they released.
 - **A step waits under its approval.**
   While the broker answers `proposed`, the step is asked for again every minute with a new attempt ID, for at most two hours.
-  A merge waits for CI this way, also for a while after a failed check, because the broker says so, and any step for a host that cannot be read.
+  A merge waits this way for unfinished checks, a failure shared with the target branch or one rerun of failed jobs on the approved commit.
+  The rerun starts no writer or review round and keeps the original CI deadline.
+  Any step can wait for a host that cannot be read.
   The proposal and the gate are asked again in the same way.
   That limit is checked before every dispatch, also after a pause and after a call that never left.
   The broker reads the same deadline from the stored item because a request can wait in the queue.
-  Past the deadline the round ends with the broker's reason, such as `ci_never_started`, `ci_check_missing:<name>`, `ci_failed:<names>` or `host_unreadable`, or else with `ci_wait_exhausted`.
+  Past the deadline the round ends with the broker's reason, such as `ci_never_started`, `ci_check_missing:<name>`, `ci_base_failed`, `ci_failed:<names>` or `host_unreadable`, or else with `ci_wait_exhausted`.
   A void or a cancel ends the wait at once, a void also while the item is paused.
 - **A killed worker is noticed within 30 seconds in a join**, because the owner may wait for it. The ship gate sends a heartbeat every ten seconds, so no step of a join may hold up the worker for long.
 - A target move can join the change with the new target before the first send.
@@ -266,6 +268,8 @@ with fixed kinds and carry no turn content or decision evidence.
   Its answer goes straight to the ordinary approval process without another automatic return to the writer.
 - **A merge refused for a failed check** can go back on the same route as an owner's return.
   Only the broker's denial identifies the attempt.
+  The workflow asks for the return immediately, recording the CI wait first if the first poll already found the failure.
+  The `first-poll-ci-wait` patch preserves earlier histories, including polls that answered `proposed` for a failed check.
   Only a stored answer from `gate.returnCi.v1` starts another pass.
   A refusal ends the round with its reason, and a missing answer with `ci_return_unconfirmed`.
   The return is possible for a joined commit too.

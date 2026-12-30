@@ -103,12 +103,6 @@ function statusOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): Wo
   };
 }
 
-/** Until when the item waits. After a failed check that can be earlier than the end that the item stored. */
-const endOf = (ciWaitUntil: string | null, wait: StoredWait | undefined) =>
-  ciWaitUntil !== null && wait?.until !== undefined && Date.parse(wait.until) < Date.parse(ciWaitUntil)
-    ? wait.until
-    : ciWaitUntil;
-
 /** What the broker and the slots say of items beyond their own state. */
 interface Outside {
   readonly change: ReturnType<typeof readChange> | undefined;
@@ -128,13 +122,10 @@ async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(item
   });
 }
 
-function reasonOf({ projectId }: ProjectContext, itemId: ItemId, work: Work, { change }: Outside): WorkReason {
+function reasonOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): WorkReason {
   const retry = work.item?.status === "running" ? work.traversal?.roundRetry : undefined;
   const endReason = retry ? roundRetryReason(retry) : (work.item?.endReason ?? neverBegan(work));
-  // Once the rerun window closes the worker still has the item's own time to return the change.
-  const wait = change?.wait;
-  const rerun = wait?.until && Date.parse(wait.until) > Date.now() ? wait : undefined;
-  const ciWaitUntil = endOf(work.item?.ciWaitUntil ?? null, rerun);
+  const ciWaitUntil = work.item?.ciWaitUntil;
   return {
     projectId,
     itemId,
@@ -195,7 +186,7 @@ export function workNotMoving(context: ProjectContext, now: number) {
       const change = outside(itemId);
       const facts = {
         work: status,
-        reason: reasonOf(context, itemId, work, change),
+        reason: reasonOf(context, itemId, work),
         progress: progressOf(context, itemId, work, change),
       };
       if (!notMoving({ ...facts, openApprovals: null }, now)) continue;
@@ -231,7 +222,7 @@ const listOf = (context: ProjectContext, cursor: string | undefined, limit: numb
         ticket: { key, ...(title && { title }), labels: objective.labels },
         startedAt: startedAt.toISOString(),
         status: statusOf(context, itemId, work),
-        reason: reasonOf(context, itemId, work, outside(itemId)),
+        reason: reasonOf(context, itemId, work),
         progress: progressOf(context, itemId, work, outside(itemId)),
       };
     });
@@ -289,8 +280,9 @@ async function reviewOf(
 function waitsNow(wait: StoredWait, { status, ciWaitUntil }: { status: string; ciWaitUntil: string | null }) {
   // This wait has no end of its own, and no deadline is stored for it.
   if (wait.kind === "approval") return status === "running" && ciWaitUntil === null;
-  const end = endOf(ciWaitUntil, wait);
-  return wait.step === "sent" ? end === null : status === "running" && end !== null && Date.parse(end) > Date.now();
+  return wait.step === "sent"
+    ? ciWaitUntil === null
+    : status === "running" && ciWaitUntil !== null && Date.parse(ciWaitUntil) > Date.now();
 }
 
 function shown({

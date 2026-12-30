@@ -672,6 +672,14 @@ export interface CodeHost {
     requiredChecks?: readonly string[],
     branch?: string,
   ): Promise<CodeHostResult<ChecksSummary>>;
+  /** Observe an acknowledged rerun while checks catch up. After a lost reply, require evidence that it started. */
+  rerunFailed?(
+    repo: CodeHostRepo,
+    checks: ChecksSummary,
+    observeOnly: boolean | "reconcile",
+    branch: string,
+    prNumber: number,
+  ): Promise<"running" | "not">;
 }
 
 /** The plain `connector` export from an own code host's index.ts. */

@@ -3670,21 +3670,19 @@ describe("ship storage", () => {
     expect(await text()).not.toMatch(/taken_back/);
   });
 
-  /** Fail the approved head and let the broker's rerun window pass. Only the private proof reader is a stand-in. */
+  /** Deny the merge on the first poll, then store the CI wait as the workflow does. Only the private proof reader is a stand-in. */
   async function failedMerge(itemId: string) {
     const f = await factory(itemId);
     await shipToMerge(f);
     f.checks.failed = true;
-    if ((await f.dispatch("merge")).receiptState !== "proposed") expect.unreachable();
+    const denied = await f.dispatch("merge");
+    if (denied.receiptState !== "denied" || !denied.authStateRef) expect.unreachable();
     await asOperator("update public.items_projection set ci_wait_until=now()+interval '1 hour' where item_id=$1", [
       itemId,
     ]);
-    f.after.waited += 31 * MINUTE;
-    f.checks.at = Date.now() + f.after.waited;
-    if ((await f.dispatch("merge")).receiptState !== "denied") expect.unreachable();
     if ((await f.operation()).state !== "superseded_by_route") expect.unreachable();
     const { service, approvalId, operationId } = f;
-    const request = { ...f.request, approvalId, operationId, dispatchAttemptId: `try-${itemId}-4` };
+    const request = { ...f.request, approvalId, operationId, dispatchAttemptId: denied.authStateRef };
     const failed = { appId: 1, workflowId: 2, runId: 3, attempt: 1, jobId: 4, checkRunId: 5, suiteId: 6 };
     const assignmentId = `writer-${itemId}`;
     if (!validateAssignmentId(assignmentId)) expect.unreachable();
@@ -3976,7 +3974,7 @@ describe("ship storage", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "check-log-")));
     cleanups.push(() => rmSync(root, { recursive: true, force: true }));
     const extract = JSON.stringify({ job: "test", log: "private step output" });
-    if (mode === "wrong") request.dispatchAttemptId = `try-${itemId}-3`;
+    if (mode === "wrong") request.dispatchAttemptId = `try-${itemId}-4`;
     const output = execFileSync(process.execPath, ["--input-type=module", "--eval", RETURN_CI], {
       cwd: new URL("../../", import.meta.url),
       env: {
