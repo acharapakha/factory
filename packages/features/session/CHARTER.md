@@ -565,6 +565,13 @@ A match withholds both texts for that command, and a failed or missing scan make
 Neither affects the independent tool answer or starts containment.
 A lost update, a newer command or the end of the turn can leave a command or its exit unseen.
 
+Every 30 seconds the host checks CPU time and writes by the command and its children inside the sandbox.
+It counts an interval as idle when they used less than 0.3 seconds of CPU time and neither wrote nor produced output.
+The snapshot's `idleMs` counts consecutive idle intervals in milliseconds, is zero on activity and is absent when activity is unknown.
+A missed or unreadable observation breaks the count.
+After five idle minutes the host ends the command with reason `idle` and tells the agent why in the tool answer.
+The turn and workspace continue.
+
 ### Output checks
 
 `./activities/host` exports `handleOutput(host, input)` and its host and input types.
@@ -631,7 +638,10 @@ The agent's CLI on the host has no other way to act.
   The sandbox program opens each path before checking the open descriptor through `/proc/self/fd`.
   Without it the program may check resolved names only when the caller sets `osSandboxed` to confirm that the operating system enforces the same limits even if a path changes.
 - **One call at a time.** When a command ends, reaches its time limit or is cancelled, every process in the container but its first is killed. If that fails or isn't confirmed, or the command can't be followed to its end, the container is stopped, and each later call says so. A closed connection, a cancel notice and `close()` cancel. If the container could not be stopped, `close()` returns `container_not_stopped`, and the caller must remove it by force.
-- **Limits:** 40,000 bytes shown of each output, 1 MiB for a file, 64 MiB written by a command, 30 seconds for a file tool, 120 seconds for a command unless it asks for up to an hour. An answer says when it is cut.
+- **Limits:** 40,000 bytes shown of each output, 1 MiB for a file, 64 MiB written by a command and 30 seconds for a file tool.
+  The agent can ask for a time limit of up to an hour on a command.
+  Otherwise a working command can continue until the turn ends.
+  An answer says when it is cut.
 - **Output** passes `scan` whole, with a margin around each cut, before it leaves the host. Anything but a clean scan withholds it. It is framed as untrusted under a random number. The caller's `scan` also starts containment. An answer with a protected value also ends the turn as failed with `protected_value_shown`, because the agent has the value in its container and could commit it in another form. The same holds for the agent's own text, its commits and the result. The journal says so even after a stop, and a journal read waits until a running turn has ended and its last record is written, but not until its sandbox is cleared away. One value is an exception: the login for the run's own proxy is in the container's environment, so it is only withheld. The search goes on after a match, so that login can't hide another value. A turn ends only when every tool request is done, also one whose client is gone, and a value found by then decides how it ends. The margin is 256 KiB, which covers every encoding the scan undoes, with one exception: a value in base64 lines with so much indentation that it is longer than the margin. Across a cut, a part of it can be shown.
 - Not offered: more than one call at a time, processes that outlive their command, images and other binary files.
 

@@ -5,6 +5,7 @@
     "turn": 1,
     "snapshot": {
       "startedAt": "2026-01-02T03:04:05.000Z",
+      "idleMs": 30000,
       "view": {
         "variant": "visible",
         "command": "pnpm test",

@@ -1,4 +1,5 @@
 import type { ContainerRuntime, ContainerScope } from "@acharapakha/factory-ports/container-runtime";
+import { watchActivity } from "./activity.ts";
 
 export interface Sandbox {
   readonly runtime: Pick<ContainerRuntime, "exec" | "stop">;
@@ -8,15 +9,15 @@ export interface Sandbox {
 
 export type WatchCommand = (
   command: string,
-  output: { readonly size: number; recent(limit: number): Buffer },
+  output: { readonly size: number; readonly idleMs: number | undefined; recent(limit: number): Buffer },
 ) => ((end?: CommandEnd) => void) | undefined;
 
 export interface Command {
-  readonly live?: { command: string; watch: WatchCommand };
+  readonly live?: { command: string; watch: WatchCommand | undefined };
   readonly argv: readonly string[];
   readonly stdin?: Uint8Array;
   readonly workdir: string;
-  readonly limitMs: number;
+  readonly limitMs: number | null;
   /** Bytes kept from the start and from the end of the output. What is between them is counted and dropped. */
   readonly keep: { readonly head: number; readonly tail: number };
   /**
@@ -33,9 +34,10 @@ export interface Output {
   readonly dropped: number;
 }
 
+type Early = "time_limit" | "idle" | "output_limit" | "cancelled";
 export type CommandEnd =
   | { readonly kind: "exited"; readonly exitCode: number; readonly outOfMemory: boolean; readonly output: Output }
-  | { readonly kind: "time_limit" | "output_limit" | "cancelled"; readonly output: Output }
+  | { readonly kind: Early; readonly output: Output }
   /** The container is stopped or can't be reached. No later command can run. */
   | { readonly kind: "container_lost" };
 
@@ -80,6 +82,7 @@ function collector({ head, tail }: Command["keep"]) {
   let last = Buffer.alloc(0);
   let total = 0;
   return {
+    idleMs: undefined as number | undefined,
     get size() {
       return total;
     },
@@ -97,6 +100,7 @@ function collector({ head, tail }: Command["keep"]) {
     },
     /** True while the output may go on. */
     add(chunk: Uint8Array): boolean {
+      if (chunk.length) this.idleMs = 0;
       total += chunk.length;
       const taken = chunk.subarray(0, head - firstBytes);
       if (taken.length > 0) first.push(taken);
@@ -154,7 +158,6 @@ export function commandRunner({ runtime, containerId, scope }: Sandbox) {
     // Whatever the reason, the command may have started.
     if (!started.ok) return lose();
     const { stdout, stderr, wait } = started.value;
-    type Early = "time_limit" | "output_limit" | "cancelled";
     let early: Early | undefined;
     let stop = (_: Early) => {};
     const stopping = new Promise<void>((resolve) => {
@@ -163,7 +166,8 @@ export function commandRunner({ runtime, containerId, scope }: Sandbox) {
         resolve();
       };
     });
-    const timer = setTimeout(() => stop("time_limit"), limitMs);
+    const timer = limitMs === null ? undefined : setTimeout(() => stop("time_limit"), limitMs);
+    const unwatch = command.live && watchActivity({ runtime, containerId, scope }, kept, () => stop("idle"));
     const onCancel = () => stop("cancelled");
     cancel.addEventListener("abort", onCancel);
     if (cancel.aborted) onCancel();
@@ -176,6 +180,7 @@ export function commandRunner({ runtime, containerId, scope }: Sandbox) {
       () => false,
     );
     await Promise.race([drained, stopping]);
+    unwatch?.();
     clearTimeout(timer);
     cancel.removeEventListener("abort", onCancel);
     const whole = !early && isWhole?.(kept.output().head) === true;
@@ -198,7 +203,7 @@ export function commandRunner({ runtime, containerId, scope }: Sandbox) {
         const kept = collector(command.keep);
         if (cancel.aborted) return { kind: "cancelled", output: kept.output() };
         if (lost) return { kind: "container_lost" };
-        const finish = command.live?.watch(command.live.command, kept);
+        const finish = command.live?.watch?.(command.live.command, kept);
         let end: CommandEnd | undefined;
         try {
           end = await execute(command, cancel, kept);

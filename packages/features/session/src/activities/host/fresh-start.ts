@@ -177,6 +177,8 @@ const refusals = [
   "corrupt patch",
 ] as const;
 function reasonOf(end: CommandEnd | undefined) {
+  if (end?.kind === "idle")
+    throw new Error("The idle check must only run on agent commands, never on workspace recovery.");
   if (end?.kind !== "exited") return end?.kind ?? "the command did not run";
   const said = Buffer.from(end.output.head).toString();
   return refusals.find((words) => said.includes(words)) ?? "another reason";

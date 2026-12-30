@@ -13,7 +13,7 @@ import {
 import { type FileInput, type FileProblem, type FileReply, type FileRequest, fileTool } from "./file-tool.ts";
 
 const fileTimeLimitMs = 30_000;
-const defaultRunSeconds = 120;
+const reviewPreparationMs = 120_000;
 const maxRunSeconds = 3600;
 const maxFileBytes = 1024 * 1024;
 /** What one answer shows of a file, a search or a command. More would fill the model's context. */
@@ -64,7 +64,7 @@ const runTool = (hosts: readonly string[] = []) =>
         type: "integer",
         minimum: 1,
         maximum: maxRunSeconds,
-        description: `The time limit. Default ${defaultRunSeconds}.`,
+        description: "Optional time limit. The factory also stops a command after five idle minutes.",
       },
     },
     ["command"],
@@ -331,9 +331,10 @@ export function workspaceTools({ scan, review, research, hosts, watch, fileRoots
     };
   }
 
-  const early = (end: Exclude<CommandEnd, { kind: "exited" }>, limitMs: number): string =>
+  const early = (end: Exclude<CommandEnd, { kind: "exited" }>, limitMs: number | null): string =>
     ({
-      time_limit: `stopped at the time limit of ${limitMs / 1000} seconds, with every process it started`,
+      time_limit: `stopped at the time limit of ${Number(limitMs) / 1000} seconds, with every process it started`,
+      idle: "stopped after 5 minutes with almost no CPU use and no writes or output from it or its children. Your workspace is intact. Check what it was waiting for and continue",
       output_limit: "stopped because it wrote too much output, with every process it started",
       cancelled: "cancelled, with every process it started",
       container_lost: "the run's container is stopped or can't be reached, no tool works any more in this run",
@@ -425,16 +426,16 @@ export function workspaceTools({ scan, review, research, hosts, watch, fileRoots
   async function run(values: Arguments, cancel: AbortSignal): Promise<ToolAnswer> {
     const command = text(values, "command");
     if (command.includes("\0")) return refusal("command must not contain a zero byte");
-    const limitMs = Number(values.timeout_seconds ?? defaultRunSeconds) * 1000;
+    const limitMs = values.timeout_seconds === undefined ? null : Number(values.timeout_seconds) * 1000;
     // A review never passes model text to a shell. For a writer, one pipe keeps the streams in order.
     const request = diff ? diff.parse(command) : { argv: ["bash", "-c", writerShell, "bash", command], onCut: "" };
     if (!request) return refusal("only the git diff commands in the review instructions are allowed");
     let { argv, onCut } = request;
     const keep = { head: shownHead + scanMargin, tail: shownBytes - shownHead + scanMargin };
     const execute = (keep: Command["keep"]) =>
-      runner.run({ argv, workdir: "/workspace", limitMs, keep, ...(watch && { live: { command, watch } }) }, cancel);
+      runner.run({ argv, workdir: "/workspace", limitMs, keep, live: { command, watch } }, cancel);
     const git = (argv: string[], stdin?: Buffer) =>
-      runner.run({ argv, ...(stdin && { stdin }), workdir: "/workspace", limitMs, keep }, cancel);
+      runner.run({ argv, ...(stdin && { stdin }), workdir: "/workspace", limitMs: reviewPreparationMs, keep }, cancel);
     let omitted = "";
     let rawNames = "";
     if (diff && request.full) {

@@ -21,6 +21,9 @@ const token = randomBytes(32).toString("base64url");
 const scope = { kind: "sandbox", projectId: "p", runId: "r", assignmentId: "a" } as const;
 
 interface Script {
+  readonly probe?: (source: string) => string;
+  readonly watch?: WorkspaceToolsOptions["watch"];
+  readonly firstLine?: string;
   readonly fileRoots?: WorkspaceToolsOptions["fileRoots"];
   readonly review?: WorkspaceToolsOptions["review"];
   /** What a command writes, once it is let go. */
@@ -54,6 +57,7 @@ async function serve(
     async exec(_id, _scope, { argv, stdin }: ExecSpec) {
       if (!(stdin === undefined || stdin instanceof Uint8Array)) expect.unreachable();
       const sweep = argv.some((part) => part.includes("kill -KILL"));
+      const probe = argv[0] === "node" && !stdin && script.probe;
       const run = argv[0] === "git" || argv[0] === "env" ? argv.join(" ") : String(argv.at(-1));
       const command = sweep ? "sweep" : argv[0] === "node" ? "file" : run;
       log.push(command);
@@ -68,13 +72,18 @@ async function serve(
         return { ok: true, value: { id: "s", stdout: nothing(), stderr: nothing(), wait, cancel } };
       }
       const swept = new Promise<string>((resolve) => {
-        if (!sweep) end = () => resolve("");
+        if (!sweep && !probe) end = () => resolve("");
       });
       if (sweep && !script.sweepExit && ++sweeps > (script.earlySweeps ?? 0)) end();
       if (stalled && (!sweep || script.sweepExit || sweeps <= (script.earlySweeps ?? 0)))
         setImmediate(() => jest.advanceTimersByTime(10_000));
-      const text = sweep ? "" : Promise.race([swept, script.output?.(command, argv, stdin) ?? ""]);
+      const text = sweep
+        ? ""
+        : probe
+          ? probe(String(argv[2]))
+          : Promise.race([swept, script.output?.(command, argv, stdin) ?? ""]);
       async function* stdout() {
+        if (!sweep && !probe && script.firstLine) yield Buffer.from(script.firstLine);
         yield Buffer.from(await text);
         if (!sweep && script.breaks === "throws") throw new Error("connection lost");
       }
@@ -109,9 +118,9 @@ async function serve(
     scope,
     token,
     scan,
-    watch(command) {
+    watch(command, output) {
       watched.push(command);
-      return undefined;
+      return script.watch?.(command, output);
     },
     fileRoots: script.fileRoots,
     ...(script.review && { review: script.review }),
@@ -555,6 +564,93 @@ describe("workspace tools", () => {
       },
     });
     expect(await call("run", { command: "build" })).toContain("started");
+  });
+
+  async function longCommand(firstLine = "") {
+    jest.useFakeTimers();
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<string>();
+    let seconds = 0;
+    const child = { ticks: 0, bytes: 0, readable: true };
+    let idle = (): number | undefined => undefined;
+    const { call } = await serve(cleanups, {
+      firstLine,
+      watch(_, output) {
+        idle = () => output.idleMs;
+        return undefined;
+      },
+      output(command) {
+        if (command !== "tests") return "still here";
+        started.resolve();
+        return finish.promise;
+      },
+      probe(source) {
+        const files = {
+          readdirSync: () => ["1", "2", "3", "4", "self"],
+          readFileSync(path: string) {
+            if (!/^\/proc\/[23]\//.test(path)) throw Error("not a command process");
+            const ticks = path.startsWith("/proc/3/") ? seconds * 0.6 + child.ticks : 0;
+            if (path.endsWith("/stat")) return `3 (test) child) S 1 1 1 0 0 0 0 0 0 0 0 0 ${ticks} 0 0`;
+            if (!child.readable) throw Error("cannot read process I/O");
+            return `wchar: ${path.startsWith("/proc/3/") ? child.bytes : 0}\nwrite_bytes: 0\n`;
+          },
+        };
+        let reply = "";
+        const process = { pid: 4, stdout: { write: (text: string) => (reply += text) } };
+        runInNewContext(source.replace('require("node:fs")', "files"), { process, files });
+        return reply;
+      },
+    });
+    const answer = call("run", { command: "tests" });
+    await started.promise;
+    const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+    await tick();
+    async function advance(minutes: number) {
+      for (let i = 0; i < minutes * 2; i++) {
+        seconds += 30;
+        jest.advanceTimersByTime(30_000);
+        await tick();
+      }
+    }
+    return { answer, advance, call, child, idle, finish: () => finish.resolve("finished") };
+  }
+
+  // Why: a test waiting on a connection can use a little CPU and still leave the agent stuck.
+  it("ends only the idle command after five minutes and accepts the next call", async () => {
+    const { answer, advance, call, finish } = await longCommand();
+    await advance(5);
+    finish();
+    expect(await answer).toMatch(/^Error: .*stopped.*5 minutes.*CPU.*writ/);
+    expect(await call("run", { command: "next" })).toContain("still here");
+  });
+
+  // Why: even a silent child can make progress between long waits, and the collector can see output the probe missed.
+  it("keeps running through output, CPU used by waited children and a one-byte write", async () => {
+    const { answer, advance, child, idle, finish } = await longCommand("starting\n");
+    await advance(5);
+    expect(idle()).toBe(270_000);
+    child.ticks += 35;
+    await advance(0.5);
+    expect(idle()).toBe(0);
+    await advance(4.5);
+    child.bytes++;
+    await advance(0.5);
+    expect(idle()).toBe(0);
+    finish();
+    expect(await answer).toMatch(/^Exit code 0[\s\S]*finished/);
+  });
+
+  // Why: an unreadable process must break the idle interval, even if the next reading looks unchanged.
+  it("reports unknown activity on a failed probe and waits for fresh evidence", async () => {
+    const { answer, advance, child, idle, finish } = await longCommand();
+    await advance(4.5);
+    child.readable = false;
+    await advance(0.5);
+    expect(idle()).toBeUndefined();
+    child.readable = true;
+    await advance(5);
+    finish();
+    expect(await answer).toMatch(/^Exit code 0[\s\S]*finished/);
   });
 
   // Why: two commands at once could change each other's files, and ending one would end the other.

@@ -93,7 +93,8 @@ export function liveCommands(host: Prepared["output"]) {
     async function sample() {
       if (controller.signal.aborted) return;
       let delay = 1000;
-      if (size !== output.size || end) {
+      const { idleMs } = output;
+      if (size !== output.size || previous?.idleMs !== idleMs || end) {
         size = output.size;
         const observedEnd = end;
         const before = performance.now();
@@ -103,6 +104,7 @@ export function liveCommands(host: Prepared["output"]) {
         const elapsed = finished - before;
         const snapshot: CommandSnapshot = {
           startedAt,
+          ...(idleMs !== undefined && { idleMs }),
           view: elapsed >= 5000 ? { variant: "unavailable" } : view,
           end: observedEnd,
         };
