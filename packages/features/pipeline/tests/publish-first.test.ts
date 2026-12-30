@@ -3,6 +3,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type {
   BaseJoinRequest,
+  Digest,
   RoundSettlementRequest,
   RoundState,
   StepDispatchRequest,
@@ -80,11 +81,15 @@ describe("a change that is published first", () => {
     const { entry, stagePlans } = shippedType("ticket-with-review");
     const { host, fakes } = publishing();
     let joins = 0;
+    let closePending: () => void;
     await lab.item(
       { stagePlans, workDefinition: entry.definition },
       {
         ...fakes,
-        "gate.outsideReview.v1": async () => "conflict",
+        "gate.outsideReview.v1": async (input) => {
+          if (input.closePending) closePending();
+          return "conflict";
+        },
         "gate.joinBase.v1": async () => {
           if (++joins !== 1) return { variant: "unmoved" };
           host.head += 1;
@@ -93,7 +98,15 @@ describe("a change that is published first", () => {
       },
       async (item) => {
         await approve(item, "publish-1");
-        await item.until("asked for the merge", (s) => s.approval?.approvalId === "publish-1-next");
+        const { approval } = await item.until(
+          "asked for the merge",
+          (s) => s.approval?.approvalId === "publish-1-next",
+        );
+        if (!approval) expect.unreachable();
+        closePending = () => {
+          const { approvalId, scopeDigest } = approval;
+          item.storeAnswer("voided", { approvalId, scopeDigest, voidCause: "target_changed" });
+        };
         await item.sleep("29 minutes");
         expect(item.inputs("gate.outsideReview.v1")).toHaveLength(0);
         await item.sleep("2 minutes");
@@ -102,7 +115,7 @@ describe("a change that is published first", () => {
             ({ operationKey, answer }) => operationKey === "publish-2" && answer?.state === "pending",
           ),
         );
-        expect(item.inputs("gate.outsideReview.v1")).toHaveLength(1);
+        expect(item.inputs("gate.outsideReview.v1")).toHaveLength(2);
         const history = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
         const entered = history.flatMap(({ enteredStage }) => (enteredStage ? [enteredStage.stageId] : []));
         expect(entered.filter((stage) => stage === "implement" || stage === "review")).toEqual([
@@ -113,12 +126,98 @@ describe("a change that is published first", () => {
         ]);
         expect(repairing.lastEscalation).toBe("base_clash:change.ts");
         expect(host.sent).toEqual(["publish-1 push", "publish-1 pr"]);
-        expect(repairing.usedApprovals[0]?.answer).toMatchObject({ approvalId: "publish-1-next", state: "pending" });
+        expect(repairing.usedApprovals[0]?.answer).toMatchObject({
+          approvalId: "publish-1-next",
+          state: "voided",
+          voidCause: "target_changed",
+        });
         expect(repairing.approval?.approvalId).not.toBe("publish-1-next");
         expect(repairing.edgeCounters).not.toHaveProperty("ship_sent_back");
       },
     );
   });
+
+  for (const answer of ["pending", "approved", "denied"] as const) {
+    it(
+      answer === "pending"
+        ? "closes the pending merge approval before entering review for a joined change"
+        : `keeps an owner answer of ${answer} stored while the conflict repair is closing the approval`,
+      async () => {
+        const { entry, stagePlans } = shippedType("ticket-with-review");
+        const { host, fakes } = publishing();
+        const { "gate.assess.v1": assess, "gate.joinBase.v1": join } = fakes;
+        const record = healthy()["pipeline.recordTransition.v1"];
+        if (!assess || !join || !record) expect.unreachable();
+        const open = fakes["approval.request.v1"];
+        if (!open) expect.unreachable();
+        let item: Item;
+        let reviewedJoin = false;
+        let mergeDigest: Digest | undefined;
+        let mergeState: "pending" | "approved" | "denied" | "voided" = "pending";
+        await lab.item(
+          { stagePlans, workDefinition: entry.definition },
+          {
+            ...fakes,
+            "approval.request.v1": async (request) => {
+              const result = await open(request);
+              if (request.variant === "open" && request.approvalScope.approvalId === "publish-1-next")
+                mergeDigest = request.approvalScope.scopeDigest;
+              return result;
+            },
+            "gate.outsideReview.v1": async (input) => {
+              if (input.closePending && mergeDigest) {
+                mergeState = answer === "pending" ? "voided" : answer;
+                item.storeAnswer(mergeState, {
+                  approvalId: input.approvalId,
+                  scopeDigest: mergeDigest,
+                  ...(mergeState === "voided" && { voidCause: "target_changed" }),
+                });
+                return mergeState === "voided" ? "conflict" : "go_on";
+              }
+              return "conflict";
+            },
+            "gate.assess.v1": async (request) => {
+              const verdict = await assess(request);
+              return host.base === 2 && !reviewedJoin && verdict.variant === "owner_required"
+                ? { ...verdict, reviewAfterJoin: true }
+                : verdict;
+            },
+            "gate.joinBase.v1": join,
+            "pipeline.recordTransition.v1": async (input) => {
+              if (mergeDigest && (mergeState === "pending" || mergeState === "approved") && input.enteredStage)
+                throw ApplicationFailure.nonRetryable("APPROVAL_PENDING", "stale_revision");
+              if (host.base === 2 && input.enteredStage?.stageId === "review") reviewedJoin = true;
+              return record(input);
+            },
+          },
+          async (running) => {
+            item = running;
+            await approve(item, "publish-1");
+            await item.until("asked for the merge", (s) => s.approval?.approvalId === "publish-1-next");
+            await item.sleep("31 minutes");
+            if (answer !== "pending") {
+              if (answer === "approved") expect((await item.result()).item.tag).toBe("closed");
+              else {
+                const denied = await item.until("the denial is recorded", (s) => s.approval?.state === "denied");
+                expect(denied.approval?.approvalId).toBe("publish-1-next");
+                expect(item.inputs("effect.dispatch.v1")).toHaveLength(2);
+              }
+              expect(item.inputs("gate.joinBase.v1")).toHaveLength(0);
+              expect(host.sent).toEqual([
+                "publish-1 push",
+                "publish-1 pr",
+                ...(answer === "approved" ? ["op-key-1 merge"] : []),
+              ]);
+              return;
+            }
+            const transitions = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+            expect(transitions.find(({ toState }) => toState === "failed")).toBeUndefined();
+            expect(transitions.filter(({ enteredStage }) => enteredStage?.stageId === "review")).toHaveLength(2);
+          },
+        );
+      },
+    );
+  }
 
   for (const legacy of [true, false]) {
     it(

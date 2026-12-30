@@ -199,7 +199,9 @@ export function notMoving(facts: Facts, at: number) {
     status === "unknown"
   )
     return;
+  const missing = facts.progress.waitsFor?.kind === "workflow_missing";
   if (
+    !missing &&
     tasks.variant === "known" &&
     (tasks.omitted > 0 ||
       tasks.items.some(({ state, run }) => state === "running" || (run && WORKING.includes(run.phase))))
@@ -208,7 +210,7 @@ export function notMoving(facts: Facts, at: number) {
   const { now, next } = statusSentence(facts, at);
   return {
     since: lastTransitionAt,
-    waitingFor: facts.openApprovals ? words.status.now.approval : `${now} Next: ${next}`,
+    waitingFor: !missing && facts.openApprovals ? words.status.now.approval : `${now} Next: ${next}`,
   };
 }
 

@@ -80,6 +80,7 @@ export function shipActivities(
     implementActivity("gate.joinBase.v1", async (input) => alive(() => store.join(input))),
     implementActivity("gate.assess.v1", (input) => assess(store, host, input)),
     implementActivity("gate.outsideReview.v1", async (input) => {
+      if (input.closePending) return (await store.closeConflictedMerge(input)) ? "conflict" : "go_on";
       if (!host.prStatus) return "go_on";
       const data = await store.readPlannedMerge(input);
       if (!data) return "go_on";

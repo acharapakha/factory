@@ -622,6 +622,7 @@ describe("ship storage", () => {
       ...(after.updatedFrom && { openPr: 7, ...after.updatedFrom }),
     });
     const gateStore = shipStore(service, {
+      closeConflictedMerge: async () => expect.unreachable(),
       closeForJoin: (input) => {
         joins.closed += 1;
         return closeForJoin(probes, input);

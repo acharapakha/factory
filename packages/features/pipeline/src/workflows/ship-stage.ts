@@ -330,7 +330,15 @@ export async function ship(
       if (result !== "conflict") continue;
       const denied = await recordedNo(run, scope);
       if (denied) return leave(run, ...saidNo(denied));
-      if (state.approval?.state !== "pending" && state.approval?.state !== "approved") break;
+      if (patched("close-pending-merge-on-conflict")) {
+        if (state.approval?.state !== "pending") break;
+        const closed = await run.outlast(
+          run.call.outsideReview({ scope, operationKey, approvalId, mergeStepId, closePending: true }),
+        );
+        const answered = await recordedNo(run, scope);
+        if (answered) return leave(run, ...saidNo(answered));
+        if (closed !== "conflict" || state.approval.voidCause !== "target_changed") continue;
+      } else if (state.approval?.state !== "pending" && state.approval?.state !== "approved") break;
       const joined = await join(run, scope, baseMoved(approvalId));
       if (joined === "joined") continue passes;
       return joined;

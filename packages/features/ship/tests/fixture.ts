@@ -113,6 +113,9 @@ export class Store implements ShipStore {
       return { ok: true, value: this.live };
     },
   });
+  async closeConflictedMerge(): Promise<boolean> {
+    return expect.unreachable();
+  }
   async readPlannedMerge() {
     const { source, operation } = this.snapshot ?? {};
     return source && operation?.state === "planned" ? { source, proposal: operation.proposal } : null;

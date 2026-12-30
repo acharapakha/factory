@@ -51,6 +51,7 @@ type PublicationFindings = Pick<NonNullable<ShipSnapshot["critical"]>, "ticketNa
 /** What the app knows beyond storage. The storage readers use the transaction's `read`. */
 export interface ShipResolver {
   /** Closes the earlier delivery in the broker's own transaction, before Git starts. */
+  closeConflictedMerge(operationId: string, input: RecordAcceptedInput): Promise<boolean>;
   closeForJoin(input: BaseJoinRequest): Promise<PushedChange | null>;
   /** The checked change of the current traversal and its configured destination. Null when there is no head. */
   source(input: StageRequest, read: Reads): Promise<ShipSource | null>;
@@ -104,7 +105,12 @@ const isPinned = (body: unknown): body is Pinned =>
     (validatePublicationPlan(body.plan) && body.plan.proposal.effectClass === "open_pr"));
 
 type GateActivity =
-  "gate.planPublication.v1" | "gate.joinBase.v1" | "gate.planShip.v1" | "gate.assess.v1" | "gate.recordAccepted.v1";
+  | "gate.planPublication.v1"
+  | "gate.joinBase.v1"
+  | "gate.planShip.v1"
+  | "gate.assess.v1"
+  | "gate.outsideReview.v1"
+  | "gate.recordAccepted.v1";
 // The same call meets the same input and the same stored record, so none of these is worth a retry.
 function refuse(activity: GateActivity, field: string): never {
   throw new ActivityContractError("invalid_request", activity, [field]);
@@ -364,6 +370,11 @@ export function shipStore(
     };
   }
   return {
+    async closeConflictedMerge(input) {
+      own("gate.outsideReview.v1", input.scope.projectId);
+      const effect = await readTogether(context, (read) => read.effect({ operationKey: input.operationKey }));
+      return effect ? resolver.closeConflictedMerge(effect.operationId, input) : false;
+    },
     async readPlannedMerge({ scope, operationKey }) {
       if (scope.projectId !== context.projectId || !scope.itemId) return null;
       const itemId = scope.itemId;

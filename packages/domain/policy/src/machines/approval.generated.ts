@@ -42,6 +42,7 @@ export type ApprovalTransitionId =
   | "pending.deny.denied"
   | "pending.ttl_elapsed.expired"
   | "pending.digest_changed.voided"
+  | "pending.target_changed.voided"
   | "pending.policy_tightened.voided"
   | "pending.revoked.voided"
   | "pending.item_cancelled.voided"
@@ -94,6 +95,9 @@ export function approvalStep(
       }
       if (type === "digest_changed") {
         return { id: "pending.digest_changed.voided", to: "voided" };
+      }
+      if (type === "target_changed") {
+        return { id: "pending.target_changed.voided", to: "voided" };
       }
       if (type === "policy_tightened") {
         return { id: "pending.policy_tightened.voided", to: "voided" };

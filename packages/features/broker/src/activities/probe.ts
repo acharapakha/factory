@@ -4,6 +4,7 @@ import {
   type BaseJoinRequest,
   type ProbeFailure,
   type ProbeResult,
+  type RecordAcceptedInput,
   type RoundSettlementRequest,
   type StepProbeRequest,
   type StepReconciliation,
@@ -632,6 +633,30 @@ async function checkDelivery(
       representationDigest,
     },
   };
+}
+
+/** Close an unanswered merge approval under the same lock used by owner decisions and dispatch. */
+export function closeConflictedMerge(
+  store: BrokerDependencies["store"],
+  operationId: string,
+  { scope, operationKey, approvalId, mergeStepId }: RecordAcceptedInput,
+) {
+  return store.transaction(operationId, async (tx) => {
+    const op = tx.operation;
+    if (
+      op?.plan.tag !== "planned" ||
+      op.proposal.operationKey !== operationKey ||
+      !isDeepStrictEqual(op.proposal.scope, scope) ||
+      op.proposal.steps.length !== 1 ||
+      op.proposal.steps[0]?.stepId !== mergeStepId ||
+      op.proposal.steps[0].actionContract !== "merge"
+    )
+      return false;
+    const grant = await tx.lockApproval(approvalId);
+    if (!grant || grant.bindingDigest !== op.bindingDigest || grant.state.scope.kind !== "gate") return false;
+    invalidate(grant, "target_changed", "pending");
+    return grant.state.tag === "voided" && grant.state.cause === "target_changed";
+  });
 }
 
 /** Close only the delivery whose merge was denied for a moved base. A retry uses the same proof. */

@@ -19,6 +19,26 @@ describe("words", () => {
     expect(notMoving({ ...facts, work: { ...work, status: "closed" } }, threshold)).toBeUndefined();
   });
 
+  it("reports a missing workflow even with an orphaned working run and an open approval", () => {
+    const work: unknown = sample.value;
+    if (!validateWorkStatus(work) || !work.lastTransitionAt || work.tasks.variant !== "known") expect.unreachable();
+    const [task] = work.tasks.items;
+    if (!task?.run) expect.unreachable();
+    const facts = {
+      work: {
+        ...work,
+        tasks: { ...work.tasks, items: [{ ...task, run: { ...task.run, phase: "in_turn" as const } }] },
+      },
+      progress: { waitsFor: { kind: "workflow_missing" as const } },
+      reason: {},
+      openApprovals: 1,
+    };
+    expect(notMoving(facts, Date.parse(work.lastTransitionAt) + 30 * 60_000)).toEqual({
+      since: work.lastTransitionAt,
+      waitingFor: expect.stringContaining("The factory could not find a workflow"),
+    });
+  });
+
   // Why: the reason comes from a tracker as open text, and names like these exist on every plain object.
   it("an unknown reason is shown as it is, also one that every object knows", () => {
     for (const reason of ["constructor", "toString", "brand_new"])

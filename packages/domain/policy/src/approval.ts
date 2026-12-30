@@ -154,6 +154,7 @@ const build: { readonly [K in Id]: Build<K> } = {
     state: { tag: "expired", scope },
     effects: notify(scope, "approval_expired"),
   }),
+  "pending.target_changed.voided": voided("target_changed"),
   "pending.digest_changed.voided": voided("digest_changed"),
   "pending.policy_tightened.voided": voided("policy_tightened"),
   "pending.revoked.voided": voided("revoked"),

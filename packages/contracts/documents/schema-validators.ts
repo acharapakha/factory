@@ -1400,6 +1400,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "cliVersion",
   "clientCallId",
   "clientId",
+  "closePending",
   "closedBecause",
   "closedReason",
   "code",

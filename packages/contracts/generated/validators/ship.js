@@ -12498,6 +12498,10 @@ const schema147 = {
     scope: { $ref: "urn:factory:common:Scope:1" },
     operationKey: { $ref: "urn:factory:common:Id:1" },
     approvalId: { $ref: "urn:factory:common:Id:1" },
+    closePending: {
+      description: "When set by gate.outsideReview.v1 after observing a conflict, close the pending merge approval.",
+      const: true,
+    },
     mergeStepId: { $ref: "urn:factory:common:Id:1" },
   },
 };
@@ -12577,7 +12581,15 @@ function validate61(
       errors++;
     }
     for (const key0 in data) {
-      if (!(key0 === "scope" || key0 === "operationKey" || key0 === "approvalId" || key0 === "mergeStepId")) {
+      if (
+        !(
+          key0 === "scope" ||
+          key0 === "operationKey" ||
+          key0 === "approvalId" ||
+          key0 === "closePending" ||
+          key0 === "mergeStepId"
+        )
+      ) {
         const err4 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -12675,11 +12687,28 @@ function validate61(
         errors++;
       }
     }
+    if (data.closePending !== undefined) {
+      if (true !== data.closePending) {
+        const err9 = {
+          instancePath: instancePath + "/closePending",
+          schemaPath: "#/properties/closePending/const",
+          keyword: "const",
+          params: { allowedValue: true },
+          message: "must be equal to constant",
+        };
+        if (vErrors === null) {
+          vErrors = [err9];
+        } else {
+          vErrors.push(err9);
+        }
+        errors++;
+      }
+    }
     if (data.mergeStepId !== undefined) {
-      let data3 = data.mergeStepId;
-      if (typeof data3 === "string") {
-        if (!pattern4.test(data3)) {
-          const err9 = {
+      let data4 = data.mergeStepId;
+      if (typeof data4 === "string") {
+        if (!pattern4.test(data4)) {
+          const err10 = {
             instancePath: instancePath + "/mergeStepId",
             schemaPath: "urn:factory:common:Id:1/pattern",
             keyword: "pattern",
@@ -12687,14 +12716,14 @@ function validate61(
             message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
           };
           if (vErrors === null) {
-            vErrors = [err9];
+            vErrors = [err10];
           } else {
-            vErrors.push(err9);
+            vErrors.push(err10);
           }
           errors++;
         }
       } else {
-        const err10 = {
+        const err11 = {
           instancePath: instancePath + "/mergeStepId",
           schemaPath: "urn:factory:common:Id:1/type",
           keyword: "type",
@@ -12702,15 +12731,15 @@ function validate61(
           message: "must be string",
         };
         if (vErrors === null) {
-          vErrors = [err10];
+          vErrors = [err11];
         } else {
-          vErrors.push(err10);
+          vErrors.push(err11);
         }
         errors++;
       }
     }
   } else {
-    const err11 = {
+    const err12 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -12718,9 +12747,9 @@ function validate61(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err11];
+      vErrors = [err12];
     } else {
-      vErrors.push(err11);
+      vErrors.push(err12);
     }
     errors++;
   }
