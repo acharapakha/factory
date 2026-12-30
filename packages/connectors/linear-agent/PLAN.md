@@ -4,7 +4,7 @@ A research ticket whose title starts with `Plan:` holds only the goal and is sta
 
 ## The text for the research ticket
 
-Plan the work as tickets that the factory can build. Your findings must hold exactly one block that starts with three backticks and `json`, and it holds the list of tickets. All your findings together have at most 16,000 characters, so a plan holds about eight tickets. If there is more to do, say first, before the block, what the plan leaves out.
+Plan the work as tickets that the factory can build. Before the block, state in one sentence the chosen direction and the reason for it. Your findings must hold exactly one block that starts with three backticks and `json`, and it holds the list of tickets. All your findings together have at most 16,000 characters, so a plan holds about eight tickets. If there is more to do, also say before the block what the plan leaves out.
 
 ### The fields
 

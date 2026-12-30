@@ -6,7 +6,7 @@ import {
   validateItemId,
   validateSubmitDirection,
 } from "@acharapakha/factory-contracts";
-import { readResearchResult } from "@acharapakha/factory-contracts/digest";
+import { readResearchResult, readStageResult } from "@acharapakha/factory-contracts/digest";
 import { type ProjectContext, readTogether, replayCommand, submitDirection } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import {
@@ -67,7 +67,7 @@ export function resultBindings(
       if (stageId !== "investigate" && !(item.workType === "research" && (stageId === "brief" || reviewingReport)))
         return null;
       const stored = await read.researchBrief(id);
-      if (!stored) return null;
+      if (!stored || stored.mediaKind === "research_direction") return null;
       const active =
         !legacy && item.status === "running" && item.route.at(-1)?.stageId === "brief" && !(await read.direction(id));
       return { stored, ...(active && { expectedRevision: String(item.revision) }) };
@@ -81,6 +81,8 @@ export function resultBindings(
     const file = await files?.get(context.projectId, resultDigest);
     if (mode === "direction" && (!file || (!file.ok && file.error.kind === "io")))
       throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
+    if (file?.ok && readStageResult(file.value, resultDigest)?.kind === "direction")
+      return { ...scope, result: { variant: "none" } };
     const result = await verifiedResult(file, context.projectId, id, snapshot.stored, cleanResult);
     if (!result) return { ...scope, result: { variant: "unavailable" } };
     if (legacy && result.kind === "report") return { ...scope, result: { variant: "none" } };

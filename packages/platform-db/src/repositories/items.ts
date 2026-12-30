@@ -268,9 +268,10 @@ export const itemArea = (tx: Tx, project: string) => ({
       const [decision] = await tx.query(direction, itemId);
       const [current] = await tx.query(researchResult, itemId, null);
       const output = stageEvidence?.outputs[0];
+      const decidedPlan = !decision && (await intakeOf(tx, itemId))?.ticket.title?.startsWith("Plan:") === true;
       if (
-        !decision ||
-        decision.choice === "decline" ||
+        decision?.choice === "decline" ||
+        (!decision && !decidedPlan) ||
         !current ||
         stageEvidence?.outputs.length !== 1 ||
         output?.outputRef !== current.artifactId ||
@@ -283,18 +284,29 @@ export const itemArea = (tx: Tx, project: string) => ({
           (stageEvidence.stageId !== "investigate" &&
             (stageEvidence.stageId !== "review" || route.at(-2)?.stageId !== "investigate")) ||
           output.outputId !== "report" ||
+          current.mediaKind === "research_direction" ||
           !(await chosenBrief(tx, itemId))
         )
           invalid("Research delivery requires the chosen brief and report");
       } else if (stageEvidence.stageId === "investigate") {
-        if (toState !== "running" || output.outputId !== "report" || !(await chosenBrief(tx, itemId)))
+        if (
+          toState !== "running" ||
+          output.outputId !== "report" ||
+          current.mediaKind === "research_direction" ||
+          !(await chosenBrief(tx, itemId))
+        )
           invalid("Research review requires the chosen brief and report");
       } else if (
         stageEvidence.stageId !== "brief" ||
         output.outputId !== "brief" ||
-        current.traversalId !== decision.traversalId ||
-        current.resultDigest !== decision.resultDigest ||
-        !stageEvidence.checkpoints.some((c) => c.checkpointId === "direction" && c.evidenceRef === decision.commandKey)
+        (decision
+          ? current.mediaKind === "research_direction" ||
+            current.traversalId !== decision.traversalId ||
+            current.resultDigest !== decision.resultDigest ||
+            !stageEvidence.checkpoints.some(
+              (c) => c.checkpointId === "direction" && c.evidenceRef === decision.commandKey,
+            )
+          : current.mediaKind !== "research_direction" || stageEvidence.checkpoints.length > 0)
       )
         invalid("The direction does not match the brief");
     }
@@ -661,14 +673,27 @@ export async function recordItemTransition(
 /** A brief counts in a later stage only while it is a committed output on the active route. */
 export async function chosenBrief(tx: Tx, itemId: string) {
   const [decision] = await tx.query(direction, itemId);
-  if (!decision || decision.choice === "decline") return null;
-  const [brief] = await tx.query(researchResult, itemId, decision.traversalId);
-  if (!brief || brief.resultDigest !== decision.resultDigest) return null;
+  if (decision) {
+    if (decision.choice === "decline") return null;
+    const [brief] = await tx.query(researchResult, itemId, decision.traversalId);
+    if (!brief || brief.resultDigest !== decision.resultDigest || brief.mediaKind === "research_direction") return null;
+    const outputs = await tx.query(sql.outputs, itemId);
+    return outputs.some(
+      (o) => o.outputId === "brief" && o.outputRef === brief.artifactId && o.traversalId === decision.traversalId,
+    )
+      ? { ...brief, choice: decision.choice }
+      : null;
+  }
+  const [item] = await tx.query(sql.item, itemId);
+  const briefStep = item?.route.find((r) => r.stageId === "brief");
+  if (!briefStep || (await intakeOf(tx, itemId))?.ticket.title?.startsWith("Plan:") !== true) return null;
+  const [brief] = await tx.query(researchResult, itemId, briefStep.traversalId);
+  if (brief?.mediaKind !== "research_direction") return null;
   const outputs = await tx.query(sql.outputs, itemId);
   return outputs.some(
-    (o) => o.outputId === "brief" && o.outputRef === brief.artifactId && o.traversalId === decision.traversalId,
+    (o) => o.outputId === "brief" && o.outputRef === brief.artifactId && o.traversalId === briefStep.traversalId,
   )
-    ? { ...brief, choice: decision.choice }
+    ? { ...brief, choice: null }
     : null;
 }
 
@@ -697,6 +722,7 @@ export function submitDirection(ctx: ProjectContext, request: CommandRequest, ch
       String(item.revision) !== preconditions.expectedRevision ||
       brief?.traversalId !== traversalId ||
       brief.resultDigest !== resultDigest ||
+      brief.mediaKind === "research_direction" ||
       (await tx.query(direction, itemId)).length
     )
       return { variant: "declined", decline: { code: "stale_revision", recovery: { variant: "none" } } };

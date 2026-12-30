@@ -6,6 +6,7 @@ import {
   type TurnExecutionResult,
   validateBugTest,
   validateBugTriage,
+  validatePlanDirection,
   validateResearchBrief,
   validateResearchReport,
 } from "@acharapakha/factory-contracts";
@@ -81,17 +82,22 @@ function lastObject(lastMessage: string): unknown {
 
 async function keepResearch(host: SessionHostOptions, { content, receipt, output, box }: Prepared, last: string) {
   const { projectId, runId } = receipt;
-  const result = {
-    ...content.research,
+  requireHost(content.research, "invalid_brief");
+  const { plan, ...research } = content.research;
+  const candidate = {
+    ...research,
     projectId,
     runId,
     sourceRevision: content.workspace?.baseRevision,
     body: lastObject(last),
   };
+  const decided = plan && research.kind === "brief" ? { ...candidate, kind: "direction" as const } : undefined;
+  const result = decided && validatePlanDirection(decided) ? decided : candidate;
   const bug = result.kind === "triage" || result.kind === "test";
   const invalid = bug ? "invalid_bug_result" : result.kind === "report" ? "invalid_report" : "invalid_brief";
   requireHost(
     (validateResearchBrief(result) ||
+      (Boolean(decided) && validatePlanDirection(result)) ||
       validateResearchReport(result) ||
       validateBugTriage(result) ||
       validateBugTest(result)) &&

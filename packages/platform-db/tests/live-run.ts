@@ -308,7 +308,7 @@ export async function startRun(
 export async function sealResearch(
   project: LiveProject,
   result: {
-    kind: "brief" | "report" | "triage" | "test";
+    kind: "brief" | "direction" | "report" | "triage" | "test";
     itemId: string;
     runId: string;
     resultDigest: Digest;

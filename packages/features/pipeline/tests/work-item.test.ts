@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { inspect } from "node:util";
 import type {
+  Digest,
   LeaseReleaseActivityInput,
   MigrationDisposition,
   MigrationRequest,
@@ -12,9 +13,13 @@ import type {
   RunStart,
   TransitionRecordRequest,
 } from "@acharapakha/factory-contracts";
+import { canonicalJson, digest } from "@acharapakha/factory-contracts/digest";
 import type { AssignmentId, RunId } from "@acharapakha/factory-contracts/kernel";
+import { readTogether, recordAdmission, submitDirection, submitIntake } from "@acharapakha/factory-platform-db";
+import { ItemStartStore } from "@acharapakha/factory-platform-db/started-service-store";
 import { activityInfo } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/workflow";
+import { pipelineActivities } from "../src/activities/index.ts";
 import { WORK_ITEM_CURSOR_QUERY, type WorkflowCursor, type WorkItemSnapshot } from "../src/workflows/index.ts";
 import { contractChecked, type Fakes } from "./contract-checks.ts";
 import {
@@ -200,6 +205,315 @@ describe("WorkItemWorkflow", () => {
       );
     });
   }
+
+  it("a plan with a decided direction advances to reviewed tickets without a human step while a real fork still waits", async () => {
+    const { entry } = shippedType("research");
+    const research = (id: string) => stage({ ...task(id), roleMode: "code" });
+    const sourceRevision = "a".repeat(40);
+    const clear = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+
+    function makeStore(title: string) {
+      const store = new ItemStartStore(PROJECT);
+      const files = new Map<Digest, Uint8Array>();
+      let ready:
+        | Promise<{
+            itemId: Item["itemId"];
+            context: Awaited<ReturnType<typeof store.open>>["context"];
+            owner: Awaited<ReturnType<typeof store.open>>["owner"];
+            activities: ReturnType<typeof pipelineActivities>;
+          }>
+        | undefined;
+      const ensure = (itemId: Item["itemId"]) => {
+        ready ??= (async () => {
+          const { context, owner, actor } = await store.open({ verifiedOwnerChannel: true });
+          const started = await submitIntake(
+            owner,
+            {
+              commandId: `start-${itemId}`,
+              operationName: "SubmitIntake",
+              target: "EX-1",
+              originalSchemaId: "urn:factory:work:SubmitIntake:1",
+              causation: { variant: "root", correlationId: `start-${itemId}` },
+              servingBuild: "test",
+              preconditions: {},
+              payload: {},
+            },
+            {
+              connectorInstanceId: "tracker",
+              sourceObjectId: `issue-${itemId}`,
+              ticket: { identifier: "EX-1", title, objective: { text: "Plan the work.", labels: clear } },
+              workType: "research",
+            },
+            () => ({ ok: true, value: { itemId } }),
+            () => expect.unreachable(),
+          );
+          if (!started.resultingRef) expect.unreachable();
+          await recordAdmission(context, started.resultingRef.provenanceRef, {
+            variant: "admitted",
+            repository: "repo",
+            baseRevision: sourceRevision,
+          });
+          const activities = pipelineActivities({
+            context,
+            producer: actor,
+            servingBuild: "test",
+            closeApprovals: async () => {},
+            readResult: async (hash) => files.get(hash),
+            workTypes: [entry],
+            writes: () => false,
+          });
+          return { itemId, context, owner, activities };
+        })();
+        return ready;
+      };
+      const seal = (
+        itemId: Item["itemId"],
+        traversalId: string,
+        kind: "direction" | "brief" | "report",
+        runId: string,
+        artifactId: string,
+      ) => {
+        const value =
+          kind === "direction"
+            ? {
+                kind,
+                projectId: PROJECT,
+                itemId,
+                traversalId,
+                runId,
+                sourceRevision,
+                body: {
+                  summary: "The ticket defines the duration units and option.",
+                  direction: "Extend the existing CLI duration parser.",
+                  reason: "The ticket already fixes the units and error text.",
+                },
+              }
+            : kind === "brief"
+              ? {
+                  kind,
+                  projectId: PROJECT,
+                  itemId,
+                  traversalId,
+                  runId,
+                  sourceRevision,
+                  body: {
+                    summary: "Two incompatible storage layouts fit the request.",
+                    questions: ["Which storage layout should later work build on?"],
+                    directions: ["Store per-item files.", "Store rows in SQLite."],
+                  },
+                }
+              : {
+                  kind,
+                  projectId: PROJECT,
+                  itemId,
+                  traversalId,
+                  runId,
+                  sourceRevision,
+                  body: {
+                    findings:
+                      'We extend the existing CLI duration parser because the ticket fixes the units.\n\n```json\n{"version":1,"tickets":[]}\n```',
+                    references: [{ path: "src/cli.ts", line: 1 }],
+                    unverified: "None",
+                    recommendations: "Proceed with the tickets.",
+                    followUps: "None",
+                  },
+                };
+        const resultDigest = digest(value);
+        files.set(resultDigest, Buffer.from(canonicalJson(value)));
+        store.sealResearch({
+          itemId,
+          traversalId,
+          runId,
+          artifactId,
+          resultDigest,
+          mediaKind: `research_${kind}`,
+        });
+        return resultDigest;
+      };
+      return { ensure, seal };
+    }
+
+    // 1. Plan with a decided direction: proceeds through brief -> investigate -> review -> delivered without waiting.
+    const decided = makeStore("Plan: Parse durations");
+    const sealedVisits = new Set<string>();
+    let decidedDigest: Digest | undefined;
+    await lab.item(
+      {
+        workDefinition: entry.definition,
+        stagePlans: {
+          brief: research("brief-task"),
+          investigate: research("report-task"),
+          review: stage(task("review-task")),
+        },
+      },
+      {
+        "pipeline.recordTransition.v1": async (input) =>
+          (await decided.ensure(input.itemId)).activities["pipeline.recordTransition.v1"](input),
+        "pipeline.assessStage.v1": async (input) => {
+          const { activities } = await decided.ensure(input.itemId);
+          if (!sealedVisits.has(input.traversalId)) {
+            sealedVisits.add(input.traversalId);
+            if (input.stageId === "brief")
+              decidedDigest = decided.seal(
+                input.itemId,
+                input.traversalId,
+                "direction",
+                "run-brief",
+                "checkpoint-brief",
+              );
+            else if (input.stageId === "investigate")
+              decided.seal(input.itemId, input.traversalId, "report", "run-report", "checkpoint-report");
+          }
+          return activities["pipeline.assessStage.v1"](input);
+        },
+      },
+      async (item) => {
+        expect((await item.result()).item.tag).toBe("closed");
+        const { context, owner } = await decided.ensure(item.itemId);
+        expect(
+          records(item)
+            .filter((record) => record.enteredStage)
+            .map((record) => record.enteredStage?.stageId),
+        ).toEqual(["brief", "investigate", "review"]);
+        expect(
+          await readTogether(context, async (read) => ({
+            outputs: (await read.stageOutputs(item.itemId)).map((o) => o.outputId),
+            chosen: await read.chosenBrief(item.itemId),
+          })),
+        ).toMatchObject({
+          outputs: ["brief", "report"],
+          chosen: { artifactId: "checkpoint-brief", mediaKind: "research_direction", choice: null },
+        });
+        if (!decidedDigest) expect.unreachable();
+        const lateDecline = await submitDirection(
+          owner,
+          {
+            commandId: "late-decline",
+            operationName: "SubmitDirection",
+            target: item.itemId,
+            originalSchemaId: "urn:factory:work:SubmitDirection:1",
+            causation: { variant: "root", correlationId: "late-decline" },
+            servingBuild: "test",
+            preconditions: { expectedRevision: "1" },
+            payload: { traversalId: "trv-late", resultDigest: decidedDigest, choice: "decline" },
+          },
+          0,
+        );
+        expect(lateDecline.disposition).toBe("declined");
+      },
+    );
+
+    // 2. Plan with a real fork: pauses in brief until the owner submits a direction, then finishes review.
+    const fork = makeStore("Plan: Choose storage");
+    const forkVisits = new Set<string>();
+    let forkDigest: Digest | undefined;
+    await lab.item(
+      {
+        workDefinition: entry.definition,
+        stagePlans: {
+          brief: research("brief-task"),
+          investigate: research("report-task"),
+          review: stage(task("review-task")),
+        },
+      },
+      {
+        "pipeline.recordTransition.v1": async (input) =>
+          (await fork.ensure(input.itemId)).activities["pipeline.recordTransition.v1"](input),
+        "pipeline.assessStage.v1": async (input) => {
+          const { activities } = await fork.ensure(input.itemId);
+          if (!forkVisits.has(input.traversalId)) {
+            forkVisits.add(input.traversalId);
+            if (input.stageId === "brief")
+              forkDigest = fork.seal(
+                input.itemId,
+                input.traversalId,
+                "brief",
+                "run-fork-brief",
+                "checkpoint-fork-brief",
+              );
+            else if (input.stageId === "investigate")
+              fork.seal(input.itemId, input.traversalId, "report", "run-fork-report", "checkpoint-fork-report");
+          }
+          return activities["pipeline.assessStage.v1"](input);
+        },
+      },
+      async (item) => {
+        await item.until("fork waits for owner choice", (s) => s.awaitedEvidence === "checkpoint-fork-brief");
+        const { context, owner } = await fork.ensure(item.itemId);
+        const stored = await readTogether(context, (read) => read.item(item.itemId));
+        const briefVisit = stored?.route.at(-1)?.traversalId;
+        if (!stored || !briefVisit || !forkDigest) expect.unreachable();
+        const submitted = await submitDirection(
+          owner,
+          {
+            commandId: "choose-fork",
+            operationName: "SubmitDirection",
+            target: item.itemId,
+            originalSchemaId: "urn:factory:work:SubmitDirection:1",
+            causation: { variant: "root", correlationId: "choose-fork" },
+            servingBuild: "test",
+            preconditions: { expectedRevision: String(stored.revision) },
+            payload: { traversalId: briefVisit, resultDigest: forkDigest, choice: "2" },
+          },
+          2,
+        );
+        expect(submitted.disposition).toBe("applied");
+        await item.signal("pipeline.directionReceived.v1", {
+          projectId: PROJECT,
+          itemId: item.itemId,
+          traversalId: briefVisit,
+        });
+        expect((await item.result()).item.tag).toBe("closed");
+        expect((await readTogether(context, (read) => read.chosenBrief(item.itemId)))?.choice).toBe("2");
+      },
+    );
+
+    // 3. Ordinary research (without Plan: title) rejects a decided-direction artifact instead of bypassing the owner.
+    const ordinaryId = "item-research-only" as Item["itemId"];
+    const ordinary = makeStore("Investigate durations");
+    const { activities: ordinaryActivities, owner: ordinaryOwner } = await ordinary.ensure(ordinaryId);
+    await ordinaryActivities["pipeline.recordTransition.v1"]({
+      projectId: PROJECT,
+      itemId: ordinaryId,
+      workflowId: `wi/${ordinaryId}`,
+      effectSeq: 1,
+      expectedRevision: 0,
+      fromState: "received",
+      toState: "running",
+      enteredStage: { stageId: "brief", traversalId: "trv-ordinary" },
+      causation: { variant: "root", correlationId: "corr-ordinary" },
+    });
+    const badDigest = ordinary.seal(ordinaryId, "trv-ordinary", "direction", "run-ordinary", "checkpoint-ordinary");
+    expect(
+      await ordinaryActivities["pipeline.assessStage.v1"]({
+        projectId: PROJECT,
+        itemId: ordinaryId,
+        traversalId: "trv-ordinary",
+        stageId: "brief",
+        requestId: "req-ordinary",
+      }),
+    ).toStrictEqual({
+      variant: "finding",
+      kind: "rejected",
+      findingId: "req-ordinary",
+      reasonRef: "invalid_brief",
+    });
+    const declinedDirection = await submitDirection(
+      ordinaryOwner,
+      {
+        commandId: "ordinary-decline",
+        operationName: "SubmitDirection",
+        target: ordinaryId,
+        originalSchemaId: "urn:factory:work:SubmitDirection:1",
+        causation: { variant: "root", correlationId: "ordinary-decline" },
+        servingBuild: "test",
+        preconditions: { expectedRevision: "1" },
+        payload: { traversalId: "trv-ordinary", resultDigest: badDigest, choice: "decline" },
+      },
+      0,
+    );
+    expect(declinedDirection.disposition).toBe("declined");
+  });
 
   // The host runs between two assessments. Only its matching report may open the writer stage.
   for (const end of ["non_bug", "refused", "red"] as const)

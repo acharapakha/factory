@@ -2345,7 +2345,7 @@
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:d9f7eb346e351f20e14dc284750ac8798ae200606be06d48fb6a2fd940869ee1"
+      "digest": "sha256:3bfc6dfdf4faf8fabb84cea3d7a2c3e80427794dfae1ed334a7cf5f85a8cfb66"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",
@@ -3396,6 +3396,12 @@
       "name": "PauseWork",
       "major": 1,
       "digest": "sha256:254f7fcb8219209743f8e5b88a0aaf207b82739432614f8bbdfc6d494da02a2a"
+    },
+    "urn:factory:work:PlanDirection:1": {
+      "family": "work",
+      "name": "PlanDirection",
+      "major": 1,
+      "digest": "sha256:42f767dcb8ad2a0d541beedb8b9d0175ea23ac02fef986a36533e0e1529c6a05"
     },
     "urn:factory:work:ResearchBrief:1": {
       "family": "work",

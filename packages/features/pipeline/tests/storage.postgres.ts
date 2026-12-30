@@ -219,7 +219,7 @@ const testBody = {
   path: "tests/sum.test.mjs",
   source: 'import { test } from "node:test"; test("sum", t => t.assert.strictEqual(1, 3));',
 };
-async function writtenResults(workType: "research" | "bug") {
+async function writtenResults(workType: "research" | "bug", title?: string) {
   const files = new Map<string, Buffer>();
   const project = await setup({ hostId: "fixture", readResult: async (hash) => files.get(hash) });
   const { context, asOwner, projectId, openAsClient, assess, record } = project;
@@ -233,7 +233,7 @@ async function writtenResults(workType: "research" | "bug") {
     {
       connectorInstanceId: "tracker",
       sourceObjectId: "issue",
-      ticket: { identifier: "EX-1", objective: { text: "Read", labels: clean } },
+      ticket: { identifier: "EX-1", ...(title && { title }), objective: { text: "Read", labels: clean } },
       workType,
     },
     () => ({ ok: true, value: { itemId } }),
@@ -246,10 +246,14 @@ async function writtenResults(workType: "research" | "bug") {
     baseRevision: sourceRevision,
   });
   const route: { stageId: string; traversalId: string }[] = [];
-  const seal = async (kind: "brief" | "report" | "triage" | "test", verdict = "bug", name: string = kind) => {
+  const seal = async (
+    kind: "brief" | "direction" | "report" | "triage" | "test",
+    verdict = "bug",
+    name: string = kind,
+  ) => {
     const { runId } = await startRun(project, name, { item: "brief", traversal: kind, assignment: kind });
     const visit = {
-      stageId: { brief: "brief", report: "investigate", triage: "triage", test: "reproduce" }[kind],
+      stageId: { brief: "brief", direction: "brief", report: "investigate", triage: "triage", test: "reproduce" }[kind],
       traversalId: `traversal-${kind}`,
     };
     if (name === kind) route.push(visit);
@@ -263,15 +267,17 @@ async function writtenResults(workType: "research" | "bug") {
         ? { verdict, severity: "low", finding: "The last entry was ignored" }
         : kind === "test"
           ? testBody
-          : kind === "brief"
-            ? { summary: "Read", questions: ["Why?"], directions: ["A", "B"] }
-            : {
-                findings: "B",
-                references: [{ path: "notes", line: 1 }],
-                unverified: "None",
-                recommendations: "Keep",
-                followUps: "None",
-              };
+          : kind === "direction"
+            ? { summary: "Read", direction: "Extend parser", reason: "The ticket already decides it." }
+            : kind === "brief"
+              ? { summary: "Read", questions: ["Why?"], directions: ["A", "B"] }
+              : {
+                  findings: "B",
+                  references: [{ path: "notes", line: 1 }],
+                  unverified: "None",
+                  recommendations: "Keep",
+                  followUps: "None",
+                };
     const value = { kind, projectId, itemId, runId, sourceRevision, traversalId: visit.traversalId, body };
     const resultDigest = digest(value);
     const bytes = Buffer.from(canonicalJson(value));
@@ -1022,6 +1028,31 @@ describe("storage", () => {
       await record({ ...move, effectSeq: 3, expectedRevision: 2, toState: "delivered", stageEvidence: last.evidence });
       expect((await readStageOutputs(context, itemId)).map((o) => o.outputId)).toStrictEqual(["brief", "report"]);
     });
+
+  it("plan assessment passes brief and delivers without an owner direction when the direction is decided", async () => {
+    const { seal, judge, owner, context, itemId, record } = await writtenResults("research", "Plan: Parse durations");
+    const decided = await seal("direction");
+    const declined = await submitDirection(
+      owner,
+      {
+        ...command("direction", "SubmitDirection", itemId),
+        preconditions: { expectedRevision: "1" },
+        payload: { choice: "decline", traversalId: decided.traversalId, resultDigest: decided.resultDigest },
+      },
+      0,
+    );
+    expect(declined.disposition).toBe("declined");
+    const first = await judge(decided);
+    if (first.variant !== "passed") expect.unreachable();
+    expect(first.evidence.checkpoints).toStrictEqual([]);
+    const move = { itemId, workflowId: `wi/${itemId}`, fromState: "running", causation: root } as const;
+    await record({ ...move, effectSeq: 2, expectedRevision: 1, stageEvidence: first.evidence });
+    const report = await seal("report");
+    const last = await judge(report);
+    if (last.variant !== "passed") expect.unreachable();
+    await record({ ...move, effectSeq: 3, expectedRevision: 2, toState: "delivered", stageEvidence: last.evidence });
+    expect((await readStageOutputs(context, itemId)).map((o) => o.outputId)).toStrictEqual(["brief", "report"]);
+  });
 
   // A finding ends the item with its sealed text. For a bug only the exact report can become writer input.
   for (const end of ["non_bug", "refused", "red"] as const)
