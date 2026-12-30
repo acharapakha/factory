@@ -225,6 +225,11 @@ The machine definitions live in `machines/` and their generated tables live in `
 - `readTogether` exposes `itemWorkType(itemId, workType, shipped)` to read the entry pinned in the original intake dispatch or find the shipped entry by name.
 - `ticketsAtWork(connectorInstanceId)`, one of the reads of `readTogether`, maps source IDs to ticket keys at start separately for `working` and `takenOver`.
   Stopping counts as work and delivery ends it.
+- `lastTryStates(connectorInstanceId, sourceIds)` gives the item state of each ticket's newest try, or null if it never became an item.
+- `lastReturns(itemIds)` gives why each open item last went back, from the stored returns and the round on its route.
+  A return is over once an approval asked for after it has been given.
+  A second turn of the writer that nothing stored explains has the kind `unknown`, also while its change is reviewed.
+  A check return comes with the operation it recorded, and a round with a failed merge only if there is exactly one.
 - `recordAdmission(context, intakeId, outcome)` can hold the intake while ticket storage is unavailable.
   The first admission or dismissal is final.
 
@@ -296,7 +301,9 @@ The statement allowlist also includes `approvals`, `effects`, `ship` and `step-u
 - `readApproval(context, id)` includes the item or run waiter, immutable scope, binding digest, optional evidence bundle, approver, the steps that were sent under it, predecessor and reverse successor. A voided approval has its cause in `state.cause` and its database time in `voidedAt`. `readReleaseReceipt(context, id)` returns the reviewed copy and source labels. Both return null on a miss.
 - Every change of an approval that an item waits for, by the desk or by the broker, adds the dispatch `PipelineApprovalResolved` for that item in the same transaction. A use adds none, and neither does an approval that a run waits for or a void with `item_cancelled`: that item is over or stopping and waits for no answer.
 - `readApprovalResult(context, request)` gives a service the result of its earlier approval activity, or `undefined`. Inside `recordApproval`, call `area.automaticReturn` before locking an approval or the project labels. Its verifier reads the broker proof under lock. On success it stores the numbered ship record, voids the approval and registers the finding together before returning `{ result }`.
-- `area.reviewReturn` checks the current traversal and its assessment before any approval opens, then registers the finding and numbered `review_return` together under the item lock. All return kinds share the same count.
+- `area.reviewReturn` checks the current traversal and its assessment before any approval opens, then registers the finding and numbered `review_return` together under the item lock.
+  The record keeps the kinds of objection for the item's status.
+  All return kinds share the same count.
 - `area.replace(itemId, earlier)` makes room for the item's next approval: it voids the open one as `digest_changed` and returns the newest one as it is then, or null. `earlier` names every approval that comes before the next one. If the newest isn't among them, a later request came first, and this one is refused with `approval_conflict`. Two requests for one item take turns on its row, and the later one gets `conflict`, which is a retry. `recordApproval` makes a write that ended with `conflict` up to three times, so its callback can run more than once.
 - `area.open` refuses an item that has ended or is `stopping` with `stale_revision`. It holds the item row alone until it commits, so the item can't get there in between. `listOpenApprovals(context, itemId)` returns the IDs of what is pending, or approved and not used up.
 - `area.apply(request, resultingRef)` stores the finished receipt of a command whose whole effect is this write. `replayCommand` finds an earlier attempt before the work starts.

@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateProjectId, validateWorkList, validateWorkReason } from "@acharapakha/factory-contracts";
 import { readRoundRetry } from "@acharapakha/factory-contracts/words";
+import * as broker from "@acharapakha/factory-features/broker/api";
 import * as db from "@acharapakha/factory-platform-db";
 import { workBindings } from "../src/bindings/work.ts";
-import { principal } from "./fixtures/client-sessions.ts";
+import { chatOf, principal } from "./fixtures/client-sessions.ts";
 
 describe("work retry reads", () => {
   afterEach(() => mock.restore());
@@ -25,6 +26,7 @@ describe("work retry reads", () => {
       runs: [],
     });
     const missing = new Set<string>();
+    let last: object | undefined;
     const reads = {
       work,
       startedWork: async () => [
@@ -42,8 +44,11 @@ describe("work retry reads", () => {
       waitingForSlot: async () => new Set(),
       missingWorkflows: async () => missing,
       repairWaits: async () => new Map(),
+      lastReturns: async () => new Map(last ? [[itemId, last]] : []),
     } as unknown as db.Reads;
     spyOn(db, "readTogether").mockImplementation(async (_context, read) => read(reads));
+    let owns = true;
+    spyOn(db, "isOwner").mockImplementation(() => owns);
     const handlers = new Map(workBindings({ resolveScope: async () => ({ ok: true, value: { projectId } }) }, "test"));
     const getReason = handlers.get("GetWorkReason");
     const list = handlers.get("ListWork");
@@ -94,5 +99,66 @@ describe("work retry reads", () => {
     } finally {
       await rm(data, { force: true, recursive: true });
     }
+
+    const code = async (row: object) => {
+      last = { itemId, body: {}, reason: null, operation: null, ...row };
+      const answer = await getReason(caller, {}, params);
+      if (!validateWorkReason(answer)) expect.unreachable();
+      return answer.endReason;
+    };
+    expect(await code({ kind: "automatic_return" })).toBe("returned:unnamed_check");
+    expect(await code({ kind: "review_return", body: { objections: ["weaker_test", 1] } })).toBe(
+      "returned:review:weaker_test",
+    );
+    // A return stored before the objections were kept.
+    expect(await code({ kind: "review_return" })).toBe("returned:review");
+    expect(await code({ kind: "sent_back", body: { via: "checker" } })).toBe("returned:program:checker");
+    expect(await code({ kind: "round", reason: "base_clash:a.ts" })).toBe("returned:round:base_clash");
+    expect(await code({ kind: "unknown" })).toBe("returned:unknown");
+    expect(await code({ kind: "sent_back" })).toBe("returned:person");
+    traversal = { ...stage, roundRetry: { ...roundRetry, reason: "sent_back" } };
+    expect(readRoundRetry({ endReason: (await code({ kind: "sent_back" })) ?? "" })?.reason).toBe("returned:person");
+    for (const cause of ["base_clash", "ci_failed"]) {
+      traversal = { ...stage, roundRetry: { ...roundRetry, reason: `${cause}:private` } };
+      const waiting = await code({ kind: "round", reason: cause });
+      expect(readRoundRetry({ endReason: waiting ?? "" })?.reason).toBe(`returned:round:${cause}`);
+    }
+
+    // The code host chose the check's name, so a member and a chat only get one that is public and passed the scan.
+    traversal = { ...stage, traversalSeq: 6 };
+    last = { itemId, kind: "automatic_return", body: { dispatchAttemptId: "try-1" }, reason: null, operation: {} };
+    const check = { inQueue: true, names: ["unit"], hostNames: ["unit", "private lint"] };
+    const failed = spyOn(broker, "readFailedCheck");
+    const owner = principal("owner");
+    const member = principal("member");
+    const chat = chatOf(owner);
+    const scanned: unknown[] = [];
+    const scan = (passes: boolean) => async (value: unknown) => {
+      scanned.push(value);
+      return passes;
+    };
+    const unnamed = "returned:queue_check";
+    for (const [who, isPublic, clean, said] of [
+      [member, false, scan(true), unnamed],
+      [chat, false, scan(true), unnamed],
+      [member, true, scan(false), unnamed],
+      [chat, true, scan(false), unnamed],
+      [member, true, undefined, unnamed],
+      [member, true, scan(true), `${unnamed}:unit`],
+      [owner, false, scan(false), unnamed],
+      [owner, false, scan(true), `${unnamed}:unit`],
+    ] as const) {
+      owns = who !== member;
+      failed.mockReturnValue({ ...check, isPublic });
+      const one = await getReason(who, {}, params, undefined, undefined, clean);
+      if (!validateWorkReason(one)) expect.unreachable();
+      expect(one.endReason).toBe(said);
+      for (const operation of ["ListWork", "ListWorkWithTicketUrls"]) {
+        const rows = await handlers.get(operation)?.(who, {}, params, undefined, undefined, clean);
+        expect(rows).toMatchObject({ items: [{ reason: { endReason: said } }] });
+      }
+    }
+    expect(failed).toHaveBeenLastCalledWith({}, "try-1");
+    expect(scanned[0]).toEqual([check.names, check.hostNames]);
   });
 });

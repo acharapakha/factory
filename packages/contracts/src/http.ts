@@ -12,6 +12,7 @@ import {
   isConversationReport,
   progressLine,
   SUGGESTION_OWN_COMMITS_HEADER,
+  TICKET_ENDED_TRIES_HEADER,
   TICKET_LABEL_REFUSALS_HEADER,
   WORK_FOLDER_HEADER,
 } from "./words/index.ts";
@@ -55,6 +56,8 @@ export interface CallOptions {
   readonly onSuggestionOwnCommits?: (commits: readonly (string | undefined)[]) => void;
   /** For getTicketQueue, receives the label refusal codes in ticket order when the server gives them. */
   readonly onTicketLabelRefusals?: (codes: string) => void;
+  /** For getTicketQueue, receives how the last try of each ticket ended, in ticket order. Not called by an older server. */
+  readonly onTicketEndedTries?: (codes: string) => void;
   /** Milliseconds for this call. Defaults to 30 seconds per request or two minutes for the entire poll. */
   readonly timeoutMs?: number;
 }
@@ -272,6 +275,10 @@ export function transport({
     if (schemaId === "urn:factory:intake:TicketQueue:1" && call.onTicketLabelRefusals) {
       const codes = response.headers.get(TICKET_LABEL_REFUSALS_HEADER);
       if (codes && /^[-cd]{1,500}$/.test(codes)) call.onTicketLabelRefusals(codes);
+    }
+    if (schemaId === "urn:factory:intake:TicketQueue:1" && call.onTicketEndedTries) {
+      const codes = response.headers.get(TICKET_ENDED_TRIES_HEADER);
+      if (codes && /^[-dcf]{1,500}$/.test(codes)) call.onTicketEndedTries(codes);
     }
     if (schemaId === "urn:factory:work:SuggestionWorkList:1" && call.onSuggestionOwnCommits) {
       const commits = response.headers.get(SUGGESTION_OWN_COMMITS_HEADER);

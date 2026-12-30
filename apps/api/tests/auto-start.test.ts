@@ -242,9 +242,9 @@ describe("auto start", () => {
     ]);
   });
 
-  it("the queue distinguishes conflicting and disallowed labels from an allowed label", async () => {
+  it("the queue tells conflicting and disallowed labels from an allowed label, and an ended try from an open one", async () => {
     const { events } = await run("queue-labels", [first], true);
-    expect(events).toStrictEqual(["queue", "queue response 200 cd-", ...end]);
+    expect(events).toStrictEqual(["queue", "queue response 200 cd- ff-", ...end]);
   });
 
   it("a refusal specific to a labeled kind leaves the next ticket its place", async () => {

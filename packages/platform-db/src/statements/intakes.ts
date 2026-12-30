@@ -187,6 +187,18 @@ export const latestTry = declare<[string, string], LatestTry & { takenOver: bool
   `${latest.replace("select ", `select exists(select from public.intakes i where i.connector_id=$1 and i.source_object_id=$2 and ${owned}) taken_over,`)} i.connector_id=$1 and i.source_object_id=$2 order by i.try_number desc limit 1`,
   (row) => ({ ...decodeTry(row), takenOver: row.taken_over === true }),
 );
+/** Null for a try that never became an item. */
+export const lastTryStates = declare<[string, readonly string[]], { id: string; status: ItemState | null }>(
+  "callback",
+  `select distinct on (i.source_object_id) i.source_object_id as id,p.status from public.intakes i
+   left join public.items_projection p on (p.project_id,p.item_id)=(i.project_id,i.item_id)
+   where i.try_number is not null and i.connector_id=$1 and i.source_object_id=any($2)
+   order by i.source_object_id,i.try_number desc`,
+  ({ id, status }) => {
+    if (!validateId(id) || (status !== null && !validateItemState(status))) throw new Error("Invalid stored intake");
+    return { id, status };
+  },
+);
 /** How many tries a suggestion has had. A cancelled one says nothing about the suggestion, so it doesn't count. */
 export const countedSuggestionTries = declare<[string, string], number>(
   "callback",

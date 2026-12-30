@@ -1,4 +1,5 @@
 import {
+  type ItemState,
   type ProjectId,
   type TicketList,
   type TicketQueue,
@@ -6,7 +7,7 @@ import {
   validateTicketQueueInput,
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
-import { TICKET_LABEL_REFUSALS_HEADER } from "@acharapakha/factory-contracts/words";
+import { TICKET_ENDED_TRIES_HEADER, TICKET_LABEL_REFUSALS_HEADER } from "@acharapakha/factory-contracts/words";
 import {
   chooseLabeledWorkType,
   chooseWorkType,
@@ -19,7 +20,7 @@ import { type Binding, JsonWithHeaders, OperationProblem } from "./http.ts";
 
 interface Tracker {
   readonly name: string;
-  readonly working: () => ReturnType<typeof ownWork>;
+  readonly working: (sourceIds: readonly string[]) => ReturnType<typeof ownWork>;
   readonly reader: Parameters<typeof readQueue>[0];
   readonly labelRefusal?: Parameters<typeof readQueue>[1];
 }
@@ -84,9 +85,8 @@ export function ticketQueues({ now = Date.now, steady = () => performance.now(),
     }
     const { answer, failure, running } = known;
     // The tracker answer is cached, but a local start must show up for the very next caller.
-    const list = answer?.list.tickets.length
-      ? withQueueWork(answer.list, await tracker.working(), answer.ids)
-      : answer?.list;
+    const own = answer?.list.tickets.length ? await tracker.working([...answer.ids.values()]) : undefined;
+    const list = answer && own ? withQueueWork(answer.list, own, answer.ids) : answer?.list;
     const body = {
       projectId,
       source: tracker.name,
@@ -95,9 +95,15 @@ export function ticketQueues({ now = Date.now, steady = () => performance.now(),
       ...(answer && list && { answer: { at: instant(answer.at), list } }),
       ...(failure && { failure: { at: instant(failure.at), reason: failure.reason } }),
     } satisfies TicketQueue;
-    return answer?.refusals && list
-      ? new JsonWithHeaders(body, { [TICKET_LABEL_REFUSALS_HEADER]: answer.refusals })
-      : body;
+    if (!answer || !own || !list) return body;
+    const tries = list.tickets.map(({ key, state }) => {
+      const id = answer.ids.get(key);
+      return state === "unstarted" && id !== undefined && own.lastTries.has(id) ? endCode(own.lastTries.get(id)) : "-";
+    });
+    return new JsonWithHeaders(body, {
+      [TICKET_ENDED_TRIES_HEADER]: tries.join(""),
+      ...(answer.refusals && { [TICKET_LABEL_REFUSALS_HEADER]: answer.refusals }),
+    });
   };
 }
 
@@ -111,9 +117,19 @@ type Source = (context: ProjectContext) => Promise<
   | undefined
 >;
 
-async function ownWork(context: ProjectContext, tracker: string) {
+/** A start that never became an item counts as failed, as in the item's own status. */
+function endCode(status: ItemState | null | undefined): "d" | "c" | "f" | "-" {
+  if (status === "delivered" || status === "closed") return "d";
+  if (status === "cancelled") return "c";
+  return status === "failed" || status === null ? "f" : "-";
+}
+
+async function ownWork(context: ProjectContext, tracker: string, sourceIds: readonly string[]) {
   try {
-    return await readTogether(context, (read) => read.ticketsAtWork(tracker));
+    return await readTogether(context, async (read) => ({
+      ...(await read.ticketsAtWork(tracker)),
+      lastTries: await read.lastTryStates(tracker, sourceIds),
+    }));
   } catch {
     throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
   }
@@ -147,7 +163,7 @@ export function ticketBindings(db: Repositories, source: Source, queue = ticketQ
           labelRefusal,
           name,
           reader: setup.reader,
-          working: () => ownWork(context, setup.project.connectorInstanceId),
+          working: (ids: readonly string[]) => ownWork(context, setup.project.connectorInstanceId, ids),
         };
         const answer = await queue(context.projectId, tracker, input.refresh === "now");
         // The project file may have changed meanwhile and not allow these tickets any more. The next call asks anew.

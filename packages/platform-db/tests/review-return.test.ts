@@ -32,6 +32,7 @@ const finding = {
   assignmentId,
   digest: digest("finding"),
   size: 9,
+  objections: ["weaker_test"],
   provenance: {
     provenanceId: "review",
     sourceKind: "review",
@@ -422,7 +423,15 @@ describe("review return", () => {
     expect(await save()).toBe(2);
     expect(writes[0]).toStrictEqual([
       "review_return",
-      { ...request, ...change, number: 2, artifactId: "finding", digest: finding.digest, assignmentId },
+      {
+        ...request,
+        ...change,
+        number: 2,
+        artifactId: "finding",
+        digest: finding.digest,
+        assignmentId,
+        objections: ["weaker_test"],
+      },
     ]);
     expect(writes[1]).toMatchObject({
       mediaKind: "stage_finding",

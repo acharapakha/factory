@@ -43,6 +43,7 @@ it("the list with ticket URLs shows live transitions and returns only scanned ag
     waitingForSlot: async () => new Set(),
     missingWorkflows: async () => new Set(),
     repairWaits: async () => new Map(),
+    lastReturns: async () => new Map(),
   } as unknown as db.Reads;
   spyOn(db, "readTogether").mockImplementation(async (_context, read) => read(reads));
   spyOn(db, "isOwner").mockReturnValue(true);
