@@ -258,8 +258,8 @@ describe("recovery", () => {
     expect(text).toMatch(
       /Recovery check: consistent.*Starting runner.*No agent.*Starting worker.*The factory runs without its runner/s,
     );
-    onProgram("worker", () => ({ code: 75 }));
-    expect((await start("resume")).text).toMatch(/The factory runs without its runner and worker/);
+    onProgram("worker", () => ({ code: 1 }));
+    expect((await run("resume")).stderr).toMatch(/worker ended with exit code 1/);
   });
 
   // Why: even a plausible answer is incomplete if the inspection failed. The owner can still see the board.
@@ -1581,7 +1581,7 @@ describe("recovery", () => {
     expect(calls).not.toMatch(/compose up .*temporal|migrate|login/);
   });
 
-  // A failed setup, a worker of another build and a skipped host affect different sets of projects.
+  // A failed setup, a failed worker and a skipped host affect different sets of projects.
   it("only a project with setup, worker and registered host is admitted", async () => {
     const { at, start, put, putJson, projectFile, read, run, onProgram } = recoveryHome();
     projectFile(2);
@@ -1598,8 +1598,7 @@ describe("recovery", () => {
     putJson("inventory", { projects: [{ projectId: id(5), lifecycle: "active" }] });
     put(`fail-${id(2)}`, "");
     onProgram("worker", (env) => {
-      if (env.FACTORY_PROJECTS === id(6)) return { code: 1 };
-      if (env.FACTORY_PROJECTS === id(3)) return { code: 75 };
+      if ([id(3), id(6)].includes(env.FACTORY_PROJECTS ?? "")) return { code: 1 };
       putJson(`worker-${env.FACTORY_PROJECTS}`, env);
       return { line: "Worker ready here" };
     });
@@ -2049,31 +2048,30 @@ describe("recovery", () => {
     expect((await run("up")).stderr).toMatch(/repo2\.yaml, line/);
   });
 
-  it("a readable legacy project starts with a warning and keeps the single worker opt-out", async () => {
-    const { at, start, onProgram } = recoveryHome();
+  it("a readable legacy project warns and starts its worker and runner", async () => {
+    const { at, start } = recoveryHome();
     const path = join(at.home, "project.yaml");
     chmodSync(path, 0o644);
-    onProgram("worker", () => ({ code: 75 }));
     const { text } = await start("up");
     if (!text.includes(`chmod 600 '${path}'`)) expect.unreachable(text);
-    expect(text).toMatch(/The factory runs without its worker, for the reason above\. API:/);
-    expect(text).not.toMatch(/Starting runner/);
+    expect(text).toMatch(/Starting worker[\s\S]*Starting runner/);
   });
 
-  it("another build keeps the board available when the last runner fails", async () => {
-    const { start, projectFile, read, onProgram } = recoveryHome();
+  it("keeps the board available when a worker fails and the remaining runner sits out", async () => {
+    const { start, projectFile, read, run, onProgram } = recoveryHome();
     projectFile(2);
-    onProgram("runner", () => ({ code: 1 }));
-    for (const all of [false, true]) {
-      onProgram("worker", (env) =>
-        all || env.FACTORY_PROJECTS === PROJECT ? { code: 75 } : { line: "Worker ready here" },
-      );
-      const { text } = await start("up");
-      expect(text).toMatch(/The factory runs for reads and recovery/);
-      expect(text).toMatch(/Board: http/);
-      expect(read("admission").ready).toStrictEqual([]);
-      expect(text.includes("Starting runner")).toBe(!all);
-    }
+    onProgram("runner", () => ({ code: 75 }));
+    onProgram("worker", (env) => (env.FACTORY_PROJECTS === PROJECT ? { code: 1 } : { line: "Worker ready here" }));
+    const { text } = await start("up");
+    expect(text).toMatch(/The factory runs for reads and recovery/);
+    expect(text).toMatch(/Board: http/);
+    expect(text).toMatch(/Starting runner/);
+    expect(read("admission").ready).toStrictEqual([]);
+
+    onProgram("worker", () => ({ code: 1 }));
+    const failed = await run("up");
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toMatch(/worker.*ended with exit code 1/);
   });
 
   it("a worker or runner crash stops its partner and withdraws only their project until the last one fails", async () => {

@@ -193,7 +193,7 @@ export interface Project {
 /** What a project needs on this machine. */
 export interface Machine {
   readonly project: Project;
-  /** Names the code that runs. An open item stays with the build it started on. */
+  /** Names the code that runs. */
   readonly build: string;
   /** Local prerequisite settings for setup and the API. */
   readonly apiEnv: Env;
@@ -242,7 +242,7 @@ export function plan(at: Places, stack: Stack, machine: Machine, env: NodeJS.Pro
     p.proxy,
     p.worker(project),
     p.runner(project),
-    // The supervisor skips the rest of the plan when the worker or runner sits out.
+    // The supervisor skips the rest of the plan when the runner sits out.
     ...(start.afterUpdate ? [p.reopen([project])] : []),
   ];
 }
@@ -510,8 +510,6 @@ export function programs(
         FACTORY_SCANNER: machine.scanner,
       },
       ready: /^Worker ready /,
-      // Open tickets of another build wait for that build. The owner can still see and cancel them.
-      maySitOut: true,
       // It first bundles the workflows.
       withinMs: 180_000,
     }),

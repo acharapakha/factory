@@ -530,14 +530,10 @@ const goBack: Record<ReleaseChange["part"], (change: ReleaseChange, image: strin
   sandbox_image: ({ needed }, image) =>
     "The sandbox image is another one. To let their agents go on, set " +
     `FACTORY_SANDBOX_IMAGE=${image.slice(0, image.indexOf("@"))}@${needed}, if Docker still has it.`,
-  // The adapter version comes with the build. It says nothing about the model.
-  session: ({ provider, needed, installed }) =>
+  session: ({ installed }) =>
     installed === null
       ? "A required session configuration is missing. Restore the earlier profiles."
-      : needed === installed
-        ? "The model, its effort or the tools are different. Check the earlier model and effort and the program's model list."
-        : `This factory starts ${titleOf(provider)} in another way (${installed}) than they began with (${needed}). ` +
-          "Go back to the earlier build of the factory to restore those settings.",
+      : "The model, its effort or the tools are different. Check the earlier model and effort and the program's model list.",
 };
 /** Nothing is changed under an open ticket, so this says what works, what doesn't, and how to go on. */
 function keptMessage(kept: readonly ReleaseChange[], image: string): string {

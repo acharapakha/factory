@@ -57,7 +57,7 @@ export async function prepare(
   requireHost(workspace || !review, "launch_content_mismatch");
   requireHost(model === check.profile.model && effort === check.profile.effort, "profile_mismatch");
   const { passed } = check;
-  const { pins, evidence } = await passed(binding);
+  const { pins, evidence } = await check.launch(binding);
   const { containers, image, root } = host;
   const checked = take(await containers.inspectImage(image), "image_missing");
   requireHost(

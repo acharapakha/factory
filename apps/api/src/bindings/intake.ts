@@ -6,6 +6,7 @@ import {
   type ProjectId,
   type QuotaQuery,
   type RuntimeManifest,
+  type SettingsValues,
   type TicketText,
   validateDigest,
   validateId,
@@ -21,7 +22,7 @@ import {
   readTicket,
 } from "@acharapakha/factory-features/intake/api";
 import { checkActiveBindings } from "@acharapakha/factory-features/projects/api";
-import { profileCheck } from "@acharapakha/factory-features/session/api";
+import { checkedProfile, profileCheck } from "@acharapakha/factory-features/session/api";
 import {
   declineCommand,
   isProjectActive,
@@ -51,8 +52,7 @@ export interface IntakeSource {
   readonly workTypes: readonly WorkTypePackEntry[];
   readonly refusedWorkTypes?: ReadonlyMap<string, string>;
   readonly ownWorkTypes?: ReadonlySet<string>;
-  /** The two shipped packs that supply these ticket types and their roles. */
-  readonly shippedPacks: readonly { readonly packId: string; readonly digest: Digest }[];
+  readonly profiles?: SettingsValues["user.model_profiles.{id}"];
   /** Of the setup that all this comes from. A start is refused if the project got another one meanwhile. */
   readonly setupDigest?: string;
 }
@@ -83,6 +83,7 @@ function checkStart(
   workType: WorkTypePackEntry,
   manifest: RuntimeManifest,
   passed: ReadonlySet<Digest> | undefined,
+  profiles?: IntakeSource["profiles"],
 ): ReturnType<typeof buildWorkItemStart> {
   if (!start.ok) return start;
   function refusalFor(profileId: string, provider: string | undefined) {
@@ -96,7 +97,16 @@ function checkStart(
       cliVersion: cli.version,
       cliDigest: cli.digest,
     });
-    if (!passed?.has(check)) return `profile_not_checked:${profileId}`;
+    const profile = profiles?.[profileId];
+    if (
+      !passed?.has(check) &&
+      !(
+        profile &&
+        profile.provider === provider &&
+        passed?.has(checkedProfile(profileId, profile, { cliVersion: cli.version, cliDigest: cli.digest }))
+      )
+    )
+      return `profile_not_checked:${profileId}`;
   }
   const roles = [];
   for (const { stageId, primaryRole } of workType.stageBindings) {
@@ -115,24 +125,9 @@ function checkStart(
   return error ? { ok: false, error } : start;
 }
 
-async function matchingRelease(
-  context: ProjectContext,
-  shippedPacks: IntakeSource["shippedPacks"],
-  read = readRuntimeRelease,
-) {
+async function activeRelease(context: ProjectContext, read = readRuntimeRelease) {
   const release = await read(context);
-  if (
-    !release ||
-    release.revoked ||
-    !shippedPacks.every(({ packId, digest }) => {
-      const [pack, ...others] = release.manifest.components.filter(
-        ({ kind, family }) => kind === "work_type_pack" && family === packId,
-      );
-      return pack?.digest === digest && others.length === 0;
-    })
-  )
-    return undefined;
-  return release;
+  return release?.revoked ? undefined : release;
 }
 
 /** The same choices, with only these profiles for the role. */
@@ -153,6 +148,7 @@ function prepare(
   release: { releaseId: string; manifest: RuntimeManifest },
   passed: Options["passed"],
   ownWorkTypes: IntakeSource["ownWorkTypes"],
+  profiles: IntakeSource["profiles"],
 ) {
   const { connectorInstanceId, id, identifier, objective, title, teamId, stateId } = ticket;
   const workType = chosen.definition.typeId;
@@ -175,7 +171,7 @@ function prepare(
       );
       const choices = accountProfiles ? choicesOf(project.choices, accountProfiles) : project.choices;
       return choices || passed
-        ? checkStart(start, choices, chosen, release.manifest, passed?.(context.projectId))
+        ? checkStart(start, choices, chosen, release.manifest, passed?.(context.projectId), profiles)
         : start;
     },
   };
@@ -238,7 +234,7 @@ const startingRole = ({ definition, stageBindings }: WorkTypePackEntry) =>
 /** Admits an internal source through the ordinary start checks, without tracker state. */
 export async function admitWithoutTracker(
   context: ProjectContext,
-  { project, setupDigest, shippedPacks, ownWorkTypes }: IntakeSource,
+  { project, setupDigest, profiles: configuredProfiles, ownWorkTypes }: IntakeSource,
   source: typeof RETRO_SOURCE | typeof SUGGESTION_SOURCE,
   chosen: WorkTypePackEntry,
   id: string,
@@ -250,7 +246,7 @@ export async function admitWithoutTracker(
   if (!setupDigest || context.projectId !== project.projectId || !ready(context.projectId))
     return refused("project_not_ready");
   const workType = chosen.definition.typeId;
-  const release = await matchingRelease(context, shippedPacks);
+  const release = await activeRelease(context);
   if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
   const role = startingRole(chosen);
   if (!role) return refused("invalid_bindings");
@@ -287,6 +283,7 @@ export async function admitWithoutTracker(
           chosen,
           release.manifest,
           passed(context.projectId),
+          configuredProfiles,
         );
       },
       ready: () => ready(context.projectId),
@@ -319,7 +316,7 @@ export type AutomaticStorage = Omit<typeof automaticStorage, "readCapacityPools"
 /** Internal only. The gateway supplies the same setup used for selection and the current runner checks. */
 export async function admitAuto(
   context: ProjectContext,
-  { project, reader, workTypes, refusedWorkTypes, ownWorkTypes, setupDigest, shippedPacks }: IntakeSource,
+  { project, reader, workTypes, refusedWorkTypes, ownWorkTypes, setupDigest, profiles }: IntakeSource,
   selected: ReadyTicket,
   ready: ProjectReady,
   passed: NonNullable<Options["passed"]>,
@@ -341,7 +338,7 @@ export async function admitAuto(
   }
   const readOnly = isReadOnlyTicketWork(chosen);
   if (readOnly && !researchAvailable) return refused("result_unavailable");
-  const release = await matchingRelease(context, shippedPacks, storage.readRuntimeRelease);
+  const release = await activeRelease(context, storage.readRuntimeRelease);
   if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
   const role = startingRole(chosen);
   if (!role) return refused("invalid_bindings");
@@ -350,7 +347,7 @@ export async function admitAuto(
   const trackerVersion = await storage.readTrackerVersion(context);
   const ticket = await readTicket(reader, project, selected.identifier, chosen, selected);
   if (!ticket.ok) return refused(ticket.error);
-  const prepared = prepare(context, project, chosen, ticket.value, release, passed, ownWorkTypes);
+  const prepared = prepare(context, project, chosen, ticket.value, release, passed, ownWorkTypes, profiles);
   const submit = ({ account, profiles }: RoleAccount) =>
     storage.submit(context, {
       source: { ...prepared.source, setupDigest, trackerVersion },
@@ -422,7 +419,7 @@ export function intakeBindings({
         if (!ready(context.projectId)) return decline("project_not_ready", "unroutable");
         const setup = await source(context);
         if (!setup) return decline("project_not_set_up", "unroutable");
-        const { reader, project, setupDigest, shippedPacks, ownWorkTypes, refusedWorkTypes } = setup;
+        const { reader, project, setupDigest, profiles, ownWorkTypes, refusedWorkTypes } = setup;
         const why = refusedWorkTypes?.get(workType ?? project.workType) ?? refusedWorkTypes?.get(project.workType);
         if (why) throw new OperationProblem("invalid_request", why);
         const chosen = chooseWorkType(project.workType, setup.workTypes, workType);
@@ -449,7 +446,7 @@ export function intakeBindings({
           return decline(chosen.error);
         }
         if (isReadOnlyTicketWork(chosen.value) && !researchAvailable) return decline("result_unavailable");
-        const release = await matchingRelease(context, shippedPacks);
+        const release = await activeRelease(context);
         if (!release) return decline(WORK_TYPE_RELEASE_MISMATCH);
         const trackerVersion = await readTrackerVersion(context);
         const ticket = await readTicket(reader, project, ticketRef, chosen.value);
@@ -459,7 +456,7 @@ export function intakeBindings({
         }
         if (expectedRevision !== undefined && expectedRevision !== ticket.value.revision)
           return decline("ticket_changed", "stale_revision");
-        const prepared = prepare(context, project, chosen.value, ticket.value, release, passed, ownWorkTypes);
+        const prepared = prepare(context, project, chosen.value, ticket.value, release, passed, ownWorkTypes, profiles);
         // The tracker can take a minute to answer. A login that ended meanwhile starts nothing.
         await checkLogin?.();
         return store(

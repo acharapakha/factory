@@ -10,7 +10,7 @@ import {
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
 import { UNDELIVERED } from "./intakes.ts";
-import { pendingDeliveries, retained } from "./work.ts";
+import { deliveries, retained } from "./work.ts";
 
 export const active = declare<[], { releaseId: string; revision: number }>(
   "callback",
@@ -24,7 +24,7 @@ export const active = declare<[], { releaseId: string; revision: number }>(
 /** Started tickets whose workflow still runs or is about to. */
 export const OPEN_WORK = `select item_id,status,revision,null as intake_id
  from public.items_projection where status not in ('failed','closed','cancelled')
-  or item_id in (${retained()})
+  or item_id in (${retained})
  union all select i.item_id,null,null,i.intake_id from public.intakes i
  where i.try_number is not null and i.record->>'disposition'<>'dismissed'
   and not exists(select from public.items_projection p where p.item_id=i.item_id)
@@ -44,7 +44,7 @@ export const questionsHeld = declare<[string], boolean>(
 export const openItemId = declare<[], string>(
   "private",
   `select item_id from (${OPEN_WORK}) work
- union all select target_ref from (${pendingDeliveries(true)}) d where kind=1 limit 1`,
+ union all select target_ref from (${deliveries}) d where kind=1 limit 1`,
   (row) => {
     if (!validateId(row.item_id)) throw new Error("Invalid open item");
     return row.item_id;
@@ -53,7 +53,7 @@ export const openItemId = declare<[], string>(
 // An undelivered workflow message still needs its receiver, even without an item row.
 export const hasOpenItem = declare<[], boolean>(
   "callback",
-  `select where exists(${OPEN_WORK}) or exists(select from (${pendingDeliveries(true)}) d where kind=1)`,
+  `select where exists(${OPEN_WORK}) or exists(select from (${deliveries}) d where kind=1)`,
   () => true,
 );
 

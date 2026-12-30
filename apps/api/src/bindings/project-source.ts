@@ -231,7 +231,7 @@ export async function projectSource(
       workTypes,
       refusedWorkTypes,
       ownWorkTypes,
-      shippedPacks: packs.shippedPacks,
+      profiles: values["user.model_profiles.{id}"],
       setupDigest: digest,
       project: {
         projectId: context.projectId,

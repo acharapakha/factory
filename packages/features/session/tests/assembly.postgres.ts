@@ -59,9 +59,6 @@ const withReview = checked(
   parse(read("packs/pack-ticket/work-types/ticket-with-review.yaml")),
   validateWorkTypePackEntry,
 );
-const loaded = (name: string) =>
-  aRelease().manifest.components.find((c) => c.kind === "work_type_pack" && c.family === name)?.digest ??
-  expect.unreachable();
 const researcher = checked(parse(read("packs/pack-core/roles/researcher.yaml")), validateRoleDefinition);
 const research = checked(parse(read("packs/pack-ticket/work-types/research.yaml")), validateWorkTypePackEntry);
 const retro = checked(parse(read("packs/pack-ticket/work-types/retro.yaml")), validateWorkTypePackEntry);
@@ -75,7 +72,6 @@ const packs = {
   common,
   roles: [lead, validator, researcher],
   workTypes: [ticket, withReview, research, retro, report, bug],
-  digests: { core: loaded("core"), ticket: loaded("ticket") },
 };
 const { tools }: { tools: unknown[] } = JSON.parse(read("contracts/documents/mcp-catalogue.v1.json"));
 const catalogue = tools.map((entry) => checked(entry, validateToolCatalogueEntry));
@@ -706,17 +702,16 @@ describe("assembly", () => {
     if (files.size !== 0) expect.unreachable();
   });
 
-  // The rules come from the loaded packs, so other packs would give a pinned item other instructions.
-  it("packs other than those of the pinned release are refused by name", async () => {
-    const { attempt, host } = await setup();
-    const other = digest("other");
-    const { run } = recordAssembly({ ...host, packs: { ...packs, digests: { ...packs.digests, core: other } } });
-    await expect(run(await attempt("session"))).rejects.toThrow(
-      expect.toSatisfy((error) => {
-        if (!(error instanceof Error && "type" in error && error.type === "invalid_request")) expect.unreachable();
-        if (!(error.message.includes(other) && error.message.includes(packs.digests.core))) expect.unreachable();
-        return true;
-      }),
+  it("assembles an open ticket with the installed work type when its start has no snapshot", async () => {
+    const { attempt, host, files } = await setup();
+    const installed = { ...ticket, description: "Instructions from the updated ticket pack." };
+    const { run } = recordAssembly({
+      ...host,
+      packs: { ...packs, workTypes: [installed, withReview, research, retro, report, bug] },
+    });
+    const receipt = assembled(await run(await attempt("session")));
+    expect(verifyLaunchContent(receipt, files.get(receipt.launchContentDigest))?.rules).toContain(
+      installed.description,
     );
   });
 

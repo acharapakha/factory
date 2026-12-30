@@ -171,7 +171,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
     report(error.message);
     throw error;
   };
-  const { catalogue, common, roles, workTypes, shippedPacks } = packs;
+  const { catalogue, common, roles, workTypes } = packs;
   const settings = { context, machineId, workTypes, defaults };
   const snapshot: AssemblyHost["snapshot"] = (identity, request) => takeSnapshot(settings, identity, request);
   const writes = writesIn(roles);
@@ -179,7 +179,6 @@ export function controlActivities(options: ControlOptions): readonly Implemented
     common,
     roles,
     workTypes,
-    digests: Object.fromEntries(shippedPacks.map((p) => [p.packId, p.digest])),
   };
   const resolver = shipping({ ...options, workTypes, writes });
   const broker = {

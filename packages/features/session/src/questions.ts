@@ -29,6 +29,15 @@ export function profileCheck(
   return digest([profileId, pins.provider, pins.adapterVersion, pins.configDigest, pins.cliVersion, pins.cliDigest]);
 }
 
+/** Admission checks the configured model and CLI against the runner's current isolation pass. */
+export function checkedProfile(
+  profileId: string,
+  profile: { provider: string; model: string; effort: string },
+  pins: Pick<SessionProbeRequest, "cliVersion" | "cliDigest">,
+) {
+  return digest([profileId, profile.provider, profile.model, profile.effort, pins.cliVersion, pins.cliDigest]);
+}
+
 interface ProfileChecks extends ProjectQuestion {
   readonly runnerStart: number;
   readonly sequence: number;

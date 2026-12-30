@@ -103,7 +103,7 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
   };
 }
 
-/** Bundles the feature workflows and registers the project's control worker, pinned to its build. */
+/** Bundles the feature workflows and registers the project's control worker with its deployment build ID. */
 export async function controlRegistrations(
   { projectId, buildId }: Pick<WorkerConfig, "projectId" | "buildId">,
   context: ProjectContext,

@@ -215,10 +215,13 @@ export function releaseChanges(
   const changes = needed.components.flatMap(({ kind, family, version, digest: bytes }) => {
     if (!named(kind)) return [];
     const missing = kind === "cli" && needed.profiles.some((p) => p.provider === family && !facts.pins[p.profileId]);
-    const now = installed.components.find((c) => c.kind === kind && c.family === family);
-    if (!missing && now && now.version === version && now.digest === bytes) return [];
     const image = kind === "sandbox_image";
     const session = kind === "adapter" ? needed.profiles.find((p) => p.adapter.family === family) : undefined;
+    const now = session
+      ? installed.profiles.find(({ profileId }) => profileId === session.profileId)?.adapter
+      : installed.components.find((c) => c.kind === kind && c.family === family);
+    if (now && kind === "adapter" && now.version !== version) return [];
+    if (!missing && now && now.version === version && now.digest === bytes) return [];
     const affectsTurn =
       image ||
       (kind === "cli" && active.some((p) => p.cli.family === family)) ||

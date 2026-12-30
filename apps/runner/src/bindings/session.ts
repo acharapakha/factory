@@ -15,10 +15,10 @@ import { canonicalJson, digestBytes, type JsonValue } from "@acharapakha/factory
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { contentReaders } from "@acharapakha/factory-features/messaging/activities/host";
 import {
+  checkedProfile,
   createSessionHost,
   liveAnswers,
   type Pins,
-  profileCheck,
   readAccountEmails,
   removeEndedMirrors,
   type SessionHostOptions,
@@ -440,23 +440,23 @@ export async function openSessionHost(
 
 /** A failed program check may neither advertise that profile nor disclose program output. */
 export async function checkPrograms(
-  profiles: Readonly<Record<string, { provider: string }>>,
+  profiles: Readonly<Record<string, { provider: string; model: string; effort: string }>>,
   passed: Map<string, Digest>,
   advice: readonly string[],
   report: (line: string) => void,
   check: (profileId: string) => Promise<{ pins: Pins; isolated: boolean }>,
 ) {
-  for (const [profileId, { provider }] of Object.entries(profiles)) {
+  for (const [profileId, profile] of Object.entries(profiles)) {
     try {
       const { pins, isolated } = await check(profileId);
       if (isolated) {
-        passed.set(profileId, profileCheck(profileId, pins));
+        passed.set(profileId, checkedProfile(profileId, profile, pins));
         continue;
       }
     } catch {
       // The host reports the fixed cause. Never copy program output into the log.
     }
-    report(`Profile ${profileId} (${provider}) is unavailable.`);
+    report(`Profile ${profileId} (${profile.provider}) is unavailable.`);
   }
   if (!passed.size)
     throw new ProgramCheckFailed(
