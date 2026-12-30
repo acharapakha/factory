@@ -240,6 +240,7 @@ export function statusCases(): readonly Case[] {
       (endReason): Case => ({ status: "failed", endReason, openApprovals: 0 }),
     ),
     { ...running, waitsFor: { kind: "checks", reason: "ci_failed:unit:lint" } },
+    { ...running, endReason: "returned:repair-2-check:unit", tasks: [task("running", "in_turn")] },
     { ...running, waitsFor: { kind: "checks", reason: "ci_failed:unit" }, waitUntil: OVER },
     { ...running, waitsFor: { kind: "checks" }, waitUntil: OVER },
     { ...running, waitsFor: { kind: "code_host" }, waitUntil: OVER, openApprovals: 1 },

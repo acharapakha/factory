@@ -31,17 +31,6 @@ export function takeoverTracker(
             const wall = now();
             const clock = steady();
             for (const id of answers.keys()) if (!wanted.has(id)) answers.delete(id);
-            if (result.value.complete === true) {
-              for (const ticket of result.value.tickets) {
-                if (
-                  ticket.sourceId &&
-                  wanted.has(ticket.sourceId) &&
-                  (ticket.category === "unstarted" || ticket.category === "started")
-                ) {
-                  answers.set(ticket.sourceId, { state: "open", wall, steady: clock, maxAge: QUEUE_FRESH_MS });
-                }
-              }
-            }
             const cycle = result.value.observationCycleReads ?? 1;
             const maxAge =
               Number.isSafeInteger(cycle) && cycle > 1 && cycle <= 2 * wanted.size

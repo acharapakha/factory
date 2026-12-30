@@ -4,6 +4,37 @@ import type { QueueObservation } from "@acharapakha/factory-ports/work-source";
 import { takeoverTracker } from "../src/bindings/takeover-tracker.ts";
 import { ticketQueues } from "../src/bindings/tickets.ts";
 
+it("reports unknown when a queue entry has no tracker observation", async () => {
+  const tracker = takeoverTracker(
+    {
+      async listQueue() {
+        return {
+          ok: true,
+          value: {
+            complete: true,
+            backlog: { count: 0, complete: true },
+            tickets: [
+              {
+                sourceId: "taken",
+                key: "T-1",
+                title: "Taken over",
+                url: "https://tracker.example/T-1",
+                category: "started",
+                priority: 1,
+                createdAtMs: 0,
+                dependsOn: [],
+              },
+            ],
+          },
+        };
+      },
+    },
+    async () => ["taken"],
+  );
+  await tracker.listQueue();
+  expect(tracker.read("taken")).toBeUndefined();
+});
+
 it("keeps a Linear observation across count-only reads at the normal queue interval", async () => {
   let now = Date.parse("2026-01-02T03:04:05.000Z");
   const clock = () => now;

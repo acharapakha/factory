@@ -1,4 +1,5 @@
 import type { WorkStatus } from "../../generated/types/work/WorkStatus.ts";
+import words from "./en.json" with { type: "json" };
 import { span } from "./usage-text.ts";
 
 export const AGENT_REPORTS_HEADER = "Factory-Agent-Reports";
@@ -59,8 +60,9 @@ export function agentNotes({ tasks }: WorkStatus, reports: readonly AgentReport[
     }
     const reportAge = span(Math.floor((clock - Date.parse(report.at)) / 60_000));
     const { activity: estimate, percent, minutes } = parsed;
+    const turnPercent = words.status.turnPercent.replace("{percent}", percent ?? "");
     notes.push(
-      `${activity} and reported ${estimate}, ${percent} % done, about ${minutes} more minute${minutes === 1 ? "" : "s"} (said ${reportAge} ago)`,
+      `${activity} and reported ${estimate}, ${turnPercent}, about ${minutes} more minute${minutes === 1 ? "" : "s"} (said ${reportAge} ago)`,
     );
   }
   if (notes.length) return { count: active.length, text: notes.join(". ") };

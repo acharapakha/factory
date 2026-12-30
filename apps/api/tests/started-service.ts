@@ -1790,7 +1790,7 @@ export function startedServiceTests(cli: {
       const chat = enableChat();
       for (const result of [await factory("status", itemId), await terminalOf(chat, "list", "--json")]) {
         expect(result.code, result.output).toBe(0);
-        expect(result.output).toMatch(/checking tests, 60 % done, about 15 more minutes/);
+        expect(result.output).toMatch(/checking tests, 60 % of this turn done, about 15 more minutes/);
         expect(result.output).not.toMatch(/Private details/);
       }
       const end: ActivityRow = {
@@ -1839,7 +1839,7 @@ export function startedServiceTests(cli: {
         await say(`Progress: ${protectedValue} | 30% | 7 min`, sequence + 2);
         const status = await factory("status", itemId);
         expect(status.code, status.output).toBe(0);
-        expect(status.output).not.toMatch(/synthetic-runner-key|synthetic-postgres-password|30 % done/);
+        expect(status.output).not.toMatch(/synthetic-runner-key|synthetic-postgres-password|30 % of this turn done/);
       }
     });
 
@@ -1939,7 +1939,7 @@ export function startedServiceTests(cli: {
       for (const [index, { activity, percent, minutes }] of agents.entries()) {
         expect(status.output).toMatch(
           new RegExp(
-            `Agent ${index + 1} was last active [^.]* and reported ${activity}, ${percent} % done, about ${minutes} more minutes`,
+            `Agent ${index + 1} was last active [^.]* and reported ${activity}, ${percent} % of this turn done, about ${minutes} more minutes`,
           ),
         );
       }

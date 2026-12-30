@@ -47,6 +47,8 @@ describe("review findings", () => {
       text: `${i} ${(i % 2 ? "\u0001" : "€").repeat(1900)}`,
     }));
     const summary = "\u0001".repeat(2000);
+    const full = reviewFinding({ ...answer, summary, reasons }, change, Infinity);
+    expect(JSON.parse(full ?? "null")).toStrictEqual({ summary, reasons, omittedReasons: 0 });
     const finding = reviewFinding({ ...answer, summary, reasons }, change);
     if (!finding) expect.unreachable();
     if (!(Buffer.byteLength(finding) <= MAX_REVIEW_FINDING_BYTES)) expect.unreachable();
