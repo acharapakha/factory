@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from "bun:test";
 import { once } from "node:events";
-import { Server } from "node:http";
+import type { Server } from "node:http";
 import { connect, createServer } from "node:net";
-import { Duplex, PassThrough } from "node:stream";
+import { PassThrough } from "node:stream";
 import { createRouteMatcher, startHttp } from "../src/bindings/http.ts";
 import { principal } from "./fixtures/client-sessions.ts";
-import { closeFixtures } from "./fixtures/folder.ts";
+import { closeFixtures, fixtureCleanups } from "./fixtures/folder.ts";
+import { exchange, inMemoryListener } from "./fixtures/http.ts";
 import { runMain } from "./fixtures/main.ts";
 import { waitForApi } from "./fixtures/programs.ts";
 
@@ -42,45 +43,6 @@ describe("main", () => {
     testCleanups.push(() => socket.destroy());
     await once(socket, "connect");
     return socket;
-  }
-
-  function inMemoryListener() {
-    const listen = spyOn(Server.prototype, "listen").mockImplementation(function (this: Server) {
-      // The runtime's listening hook starts its native timeout poller.
-      this.removeAllListeners("listening");
-      queueMicrotask(() => this.emit("listening"));
-      return this;
-    });
-    testCleanups.push(() => listen.mockRestore());
-    return startHttp({ host: "127.0.0.1", port: 8080, headersTimeout: 50 }, []);
-  }
-
-  function exchange(server: Server, input: string) {
-    let response = "";
-    const socket = Object.assign(
-      new Duplex({
-        read() {},
-        write(chunk, _encoding, done) {
-          response += chunk.toString();
-          done();
-        },
-      }),
-      {
-        localAddress: "127.0.0.1",
-        localPort: 8080,
-        setTimeout() {},
-        destroySoon(this: Duplex) {
-          this.once("finish", () => this.destroy());
-          this.end();
-        },
-      },
-    );
-    testCleanups.push(() => socket.destroy());
-    const closed = Promise.withResolvers<string>();
-    socket.once("close", () => closed.resolve(response));
-    server.emit("connection", socket);
-    socket.emit("data", Buffer.from(input));
-    return { socket, reply: closed.promise };
   }
 
   // The process must bind a real listener and release it on termination.
@@ -320,9 +282,9 @@ describe("main", () => {
   describe("", () => {
     let server: Server;
     beforeEach(async () => {
-      server = await inMemoryListener();
+      server = await inMemoryListener({ headersTimeout: 50 }, []);
     });
-    afterEach(() => closeFixtures(testCleanups));
+    afterEach(() => closeFixtures());
 
     it("rejects announced and streaming bodies without waiting for them", async () => {
       const host = "127.0.0.1:8080";
@@ -376,11 +338,12 @@ describe("main", () => {
       }
     });
 
-    it("times out an incomplete header", async () => {
+    // The runtime enforces the deadline. We set the limit and answer 408 when it reports the timeout.
+    it("sets the header deadline and answers 408 when the runtime reports a timeout", async () => {
       expect(server.headersTimeout).toBe(50);
       expect(server).toHaveProperty("connectionsCheckingInterval", 50);
       const dispatched = spyOn(server, "emit");
-      testCleanups.push(() => dispatched.mockRestore());
+      fixtureCleanups.push(() => dispatched.mockRestore());
       const { socket, reply } = exchange(server, "GET /versions HTTP/1.1\r\n");
       expect(dispatched).not.toHaveBeenCalledWith("request", expect.anything(), expect.anything());
       expect(socket.destroyed).toBe(false);

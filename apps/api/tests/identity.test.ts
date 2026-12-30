@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from "bun:test";
 import { decodeProblemCore } from "@acharapakha/factory-contracts";
-import { type Handler, OperationProblem } from "../src/bindings/http.ts";
+import { type Binding, type Handler, OperationProblem } from "../src/bindings/http.ts";
 import { principal, sessions } from "./fixtures/client-sessions.ts";
 import { closeFixtures, fixtureCleanups } from "./fixtures/folder.ts";
-import { service } from "./fixtures/http.ts";
+import { exchange, inMemoryListener, service } from "./fixtures/http.ts";
 
 const route = "/v1/projects/project-1/resources/resource-1/retire";
 const body = {
@@ -21,11 +21,13 @@ function open() {
     if (id === "down") throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
     if (id === "found") return {};
   };
-  const fetch = service({ loginTimeout, bodyTimeout, clientAuth }, [
+  const options = { loginTimeout, bodyTimeout, clientAuth };
+  const bindings: Binding[] = [
     ["RetireResource", retire],
     ["GetRunActivity", read],
     ["GetWorkTiming", read],
-  ]);
+  ];
+  const fetch = service(options, bindings);
   function post(input: string, token: string | null, headers: HeadersInit = {}): RequestInit {
     return {
       method: "POST",
@@ -36,7 +38,7 @@ function open() {
   function send(path = route, token: string | null = "synthetic-alice", input = JSON.stringify(body), headers = {}) {
     return fetch(path, post(input, token, headers));
   }
-  return { fetch, observed, post, send };
+  return { fetch, observed, post, send, start: () => inMemoryListener(options, bindings) };
 }
 
 async function expectProblem(response: Response, status: number, code: string, retryable = false) {
@@ -167,23 +169,38 @@ describe("identity", () => {
   });
 
   it("slow and oversized bodies are refused and the connection closes", async () => {
-    const { fetch, observed, post } = listener;
-    const slow = fetch.begin(route, post("{", "synthetic-alice", { expect: "100-continue", "content-length": "2" }));
-    slow.request.push(Buffer.from("{"));
+    const { start, observed } = listener;
+    const server = await start();
+    const send = (framing: string) =>
+      exchange(
+        server,
+        `POST ${route} HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nAuthorization: Bearer synthetic-alice\r\nContent-Type: application/json\r\n${framing}`,
+      );
+    const slow = send("Expect: 100-continue\r\nContent-Length: 2\r\n\r\n");
     await Promise.race([slow.continued, slow.reply.then(() => expect.unreachable("Body was refused before reading"))]);
+    slow.socket.emit("data", Buffer.from("{"));
     await jest.advanceTimersByTimeAsync(bodyTimeout - 1);
-    expect(slow.request.destroyed).toBe(false);
+    expect(slow.socket.destroyed).toBe(false);
     await jest.advanceTimersByTimeAsync(1);
 
-    const announced = fetch.begin(route, post("", "synthetic-alice", { "content-length": "1000000" }));
-    const streamed = fetch.begin(route, post("", "synthetic-alice", { "transfer-encoding": "chunked" }));
-    streamed.request.push(Buffer.alloc(0x10001, "x"));
+    const announced = send("Content-Length: 1000000\r\n\r\n");
+    const streamed = send(`Transfer-Encoding: chunked\r\n\r\n10001\r\n${"x".repeat(0x10001)}\r\n`);
 
-    for (const { reply, request } of [slow, announced, streamed]) {
-      const response = await reply;
-      await expectProblem(response, 400, "invalid_request");
-      expect(response.headers.get("connection")).toBe("close");
-      expect(request.destroyed).toBe(true);
+    for (const { reply } of [slow, announced, streamed]) {
+      const wire = (await reply).replace(/^HTTP\/1\.1 100 Continue\r\n\r\n/, "");
+      const framed = /^HTTP\/1\.1 400 [^\r]+\r\n([\s\S]*?)\r\n\r\n([\da-f]+)\r\n([^\r\n]+)\r\n0\r\n\r\n$/i.exec(wire);
+      if (!framed) expect.unreachable("The connection closed without a complete 400 response");
+      const [, fields = "", length = "", payload = ""] = framed;
+      expect(Buffer.byteLength(payload)).toBe(Number.parseInt(length, 16));
+      const headers = new Headers(
+        fields.split("\r\n").map((field) => {
+          const [name = "", value = ""] = field.split(/: (.*)/, 2);
+          return [name, value];
+        }),
+      );
+      expect(headers.get("connection")).toBe("close");
+      expect(headers.get("transfer-encoding")).toBe("chunked");
+      await expectProblem(new Response(payload, { status: 400, headers }), 400, "invalid_request");
     }
     expect((await observed()).calls).toStrictEqual([]);
   });
