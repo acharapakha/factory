@@ -916,6 +916,23 @@ describe("projects", () => {
     expect(state().ready).toContain(one.projectId);
   });
 
+  it("late control starts a stopped project after an owner edits only its network hosts", async () => {
+    const { one, calls, change, settings, state } = await runningFactory();
+    await change("suspend");
+    const callCount = calls.length;
+    const original = readFileSync(one.file, "utf8").trimEnd();
+    const hostEdit = `${original}\nallowedHosts: [registry.npmjs.org]\n`;
+    writeFileSync(one.file, hostEdit.replace("criticalPaths: []", 'criticalPaths: ["src/**"]'));
+    settings.suspended = false;
+    await change("resume");
+    expect(calls).toHaveLength(callCount);
+
+    writeFileSync(one.file, hostEdit);
+    await change("resume");
+    expect(calls.slice(callCount)).toEqual([`control-${one.projectId}`, one.projectId]);
+    expect(state().ready).toContain(one.projectId);
+  });
+
   // Failed publication must still stop the pair. A replacement checkout must never get the login.
   it("late control fails closed on a full disk or changed checkout", async () => {
     const { calls, one, change, settings, disk } = await runningFactory();

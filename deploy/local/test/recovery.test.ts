@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { standInFor } from "@acharapakha/factory-testkit-processes";
 import { detection } from "../../../apps/api/src/bindings/incident-case.ts";
+import { sandboxHosts } from "../../../apps/runner/src/bindings/network.ts";
 import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
 import { verifyRoute, WORKFLOW_TYPE } from "../../../packages/platform/temporal/src/routes.ts";
 import { installBoard } from "../board.ts";
@@ -1623,11 +1624,13 @@ describe("recovery", () => {
     expect(env.FACTORY_PROJECTS).toBe([PROJECT, id(3), id(4), id(6)].join(","));
     if (env.FACTORY_TOKEN !== undefined) expect.unreachable();
     const runner = read("runner");
-    expect<unknown>(parseRunnerConfig(runner).projectIds).toStrictEqual([id(4)]);
+    const [runnerProject] = parseRunnerConfig(runner).projectIds;
+    if (!runnerProject) expect.unreachable();
+    expect<string>(runnerProject).toBe(id(4));
     if (runner.FACTORY_TOKEN !== undefined) expect.unreachable();
     if (runner.PGHOST !== undefined) expect.unreachable();
     const other = parseHostSettings(runner);
-    expect(other.proxy?.hosts).toStrictEqual(["docs.example.org"]);
+    expect(await sandboxHosts(other.proxy, runnerProject)).toStrictEqual(["docs.example.org"]);
     if (other.profiles.other?.model !== "other-model") expect.unreachable();
     for (const n of [1, 4]) {
       const worker = read(`worker-${id(n)}`);

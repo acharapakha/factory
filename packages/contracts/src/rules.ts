@@ -3208,6 +3208,7 @@ const PROJECT_STATES: ReadonlySet<unknown> = new Set<InstanceProjectState>([
 export const PROJECT_PROBLEMS: ReadonlySet<unknown> = new Set<ProjectRequestProblemCode>([
   "repository_not_found",
   "repository_empty",
+  "package_hosts_missing",
   "no_push_access",
   "github_login",
   "linear_login",
@@ -3261,10 +3262,11 @@ const GROWING_ANSWERS = {
         effort: true,
         workType: true,
         allowedHosts: true,
+        packageHosts: true,
         skippedPaths: true,
         questionNotice: true,
       },
-      problem: { step: true, code: true, subject: true, ticket: true, matches: team },
+      problem: { step: true, code: true, subject: true, ticket: true, matches: team, missingHosts: true },
     },
   } satisfies Fields<InstanceProjects>,
   "urn:factory:projects:RequestProjectResult:1": {
@@ -3348,8 +3350,14 @@ function instanceProjectRules(
       if (state === "refused") fail(problemPath, "A refused request must include the problem");
       continue;
     }
-    const { code, step, subject, matches } = problem;
+    const { code, step, subject, matches, missingHosts } = problem;
     const known = PROJECT_PROBLEMS.has(code);
+    if (
+      known &&
+      missingHosts !== undefined &&
+      (code !== "package_hosts_missing" || !Array.isArray(missingHosts) || !missingHosts.length)
+    )
+      fail(`${problemPath}/missingHosts`, "Only a package host refusal can include the nonempty list of missing hosts");
     if (
       known &&
       PROJECT_STATES.has(state) &&

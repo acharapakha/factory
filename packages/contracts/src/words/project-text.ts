@@ -14,7 +14,7 @@ const UNKNOWN_PROBLEM =
 /** What came of a request, or why it was refused, as one or two sentences that say who has to act. */
 function problemText(
   { name, repository, linearTeam, changeOf, state }: Row,
-  { code, step, subject, ticket, matches = [] }: Problem,
+  { code, step, subject, ticket, matches = [], missingHosts = [] }: Problem,
 ): string {
   // A change names no team in its answer, because it can ask for several.
   const team = linearTeam === undefined ? "that was asked for" : JSON.stringify(linearTeam);
@@ -29,6 +29,10 @@ function problemText(
       return `GitHub shows no repository ${place} to the factory's login. Check the address. If it is right, the login has no access to it.`;
     case "repository_empty":
       return `The repository ${place} has no commit yet. Add a first commit, then ask again.`;
+    case "package_hosts_missing":
+      return missingHosts.length
+        ? `Package setup needs ${missingHosts.join(", ")}. The owner can add the project with ${missingHosts.map((host) => `--allowed-host ${host}`).join(" ")}.`
+        : "The factory could not confirm the package hosts. The owner should check the project list and the repository's package files before asking again.";
     case "no_push_access":
       return `The factory's GitHub login may not push to ${repository ?? "the repository of this project"}. The owner has to give it write access.`;
     case "github_login":

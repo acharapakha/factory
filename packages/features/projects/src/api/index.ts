@@ -415,6 +415,7 @@ export function draftProjectFile(
     allowedTeamIds: string[];
     configuration: ProjectConfiguration;
     providers?: readonly string[];
+    allowedHosts?: readonly string[];
   },
 ) {
   const { fileDigest, earlier } = fileIdentity(project);
@@ -464,7 +465,7 @@ export function draftProjectFile(
     workType: project.workType,
     approvalCode: launch.approvalCode,
     criticalPaths: launch.criticalPaths.filter(general),
-    allowedHosts: [],
+    allowedHosts: target.allowedHosts ?? [],
     passthrough: false,
     reviewApproval: launch.reviewApproval,
     settings,

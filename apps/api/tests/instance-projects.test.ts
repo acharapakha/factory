@@ -199,6 +199,31 @@ describe("instance projects", () => {
     ]);
   });
 
+  it("only the verified owner can approve project hosts", async () => {
+    const { ask, as, files, folder, progress } = await setup();
+    const allowedHosts = ["registry.npmjs.org"];
+    await expect(ask("chat", { allowedHosts })).rejects.toMatchObject({ problem: { code: "access_denied" } });
+    expect(files()).toStrictEqual([]);
+
+    await ask("chat");
+    progress("docs", {
+      state: "refused",
+      projectId: second,
+      problem: { code: "package_hosts_missing", step: "checking", missingHosts: allowedHosts },
+    });
+    const chat = row(await as("chat").listInstanceProjects(), "docs")[0];
+    const owner = row(await as("owner").listInstanceProjects(), "docs")[0];
+    expect(chat?.problem).toStrictEqual({ code: "package_hosts_missing", step: "checking" });
+    expect(owner?.problem).toMatchObject({ missingHosts: allowedHosts });
+
+    const approval = await ask("owner", { allowedHosts });
+    const stored = files().map((file) => JSON.parse(readFileSync(join(folder, file), "utf8")));
+    expect(stored.find(({ requestId }) => requestId === approval.requestId)?.allowedHosts).toStrictEqual(allowedHosts);
+    await expect(ask("owner", { requestId: approval.requestId, allowedHosts: [] })).rejects.toMatchObject({
+      problem: { code: "IDEMPOTENCY_CONFLICT" },
+    });
+  });
+
   // Retrying after a lost reply must not enqueue a second setup.
   it("the same request gives the same answer, also while the queue is closed, and other content is a conflict", async () => {
     const { ask, files, publish, endLauncher } = await setup();

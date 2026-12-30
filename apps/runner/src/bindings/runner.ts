@@ -16,6 +16,7 @@ import {
   runWorkers,
   type SupportedNamespaceMode,
 } from "@acharapakha/factory-platform/temporal";
+import { isHostName } from "./network.ts";
 import {
   type CheckReports,
   checkReports,
@@ -45,6 +46,7 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_OWN_ROOT",
   "FACTORY_PROFILES",
   "FACTORY_PROJECT_HOSTS",
+  "FACTORY_PROJECT_FILE",
   "FACTORY_PROJECTS",
   "FACTORY_PROXY_ID_FILE",
   "FACTORY_PROXY_SETTINGS",
@@ -104,12 +106,13 @@ export interface HostSettings {
   readonly live: { readonly url: string; readonly keyFile: string };
   readonly accountFile: string;
   /** With an empty list of hosts a sandbox reaches no network at all. A run of an earlier start may have had some. */
-  readonly proxy?: { readonly hosts: readonly string[]; readonly idFile: string; readonly settingsFile: string };
+  readonly proxy?: {
+    readonly hosts: readonly string[];
+    readonly idFile: string;
+    readonly settingsFile: string;
+    readonly projectFile?: string;
+  };
 }
-
-/** The proxy's rule, `isHostName` in `apps/proxy/src/bindings/settings.ts`. Change both together. */
-const isHostName = (name: string): boolean =>
-  name.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(name);
 
 /** The proxy refuses all its settings for one wrong name, so the start refuses it first, without showing it. */
 function allowedHosts(list: string): readonly string[] {
@@ -195,8 +198,13 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     toolsUrl: setting("FACTORY_MCP_URL"),
     live: { url: setting("FACTORY_RUNNER_URL"), keyFile: path("FACTORY_RUNNER_KEY_FILE") },
     accountFile: path("FACTORY_ACCOUNT_FILE"),
-    ...((hosts.length > 0 || env.FACTORY_PROXY_ID_FILE || env.FACTORY_PROXY_SETTINGS) && {
-      proxy: { hosts, idFile: path("FACTORY_PROXY_ID_FILE"), settingsFile: path("FACTORY_PROXY_SETTINGS") },
+    ...((hosts.length > 0 || env.FACTORY_PROXY_ID_FILE || env.FACTORY_PROXY_SETTINGS || env.FACTORY_PROJECT_FILE) && {
+      proxy: {
+        hosts,
+        idFile: path("FACTORY_PROXY_ID_FILE"),
+        settingsFile: path("FACTORY_PROXY_SETTINGS"),
+        ...(env.FACTORY_PROJECT_FILE && { projectFile: path("FACTORY_PROJECT_FILE") }),
+      },
     }),
   };
 }
@@ -209,6 +217,8 @@ const record = (value: unknown): value is Record<string, unknown> =>
 /** Project files can choose profiles and destinations, never a program, key or socket. */
 export function parseHosts(env: NodeJS.ProcessEnv, { projectIds }: RunnerShellConfig): Hosts {
   const raw = env.FACTORY_PROJECT_HOSTS;
+  if (env.FACTORY_PROJECT_FILE && (raw !== undefined || projectIds.length !== 1))
+    throw new Error("FACTORY_PROJECT_FILE is for one project.");
   if (raw === undefined) {
     if (projectIds.length > 1 && allowedHosts(env.FACTORY_ALLOWED_HOSTS ?? "").length > 0)
       throw new Error("FACTORY_ALLOWED_HOSTS is for one project. Give each project its hosts in FACTORY_PROJECT_HOSTS");

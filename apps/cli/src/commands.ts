@@ -167,10 +167,6 @@ function knownFailure(error: unknown, commandId?: string): Outcome | undefined {
   if (error instanceof IntentConflict) return { status: "refused", code: "IDEMPOTENCY_CONFLICT", ...id };
 }
 
-/** The factory writes an empty list of network hosts for every new project. */
-const NO_HOSTS_YET =
-  "Its agents reach no network host yet. If its checks install packages, the owner adds the hosts to allowedHosts in the project's file and starts the factory again before the first ticket.";
-
 /** Codes of a connection that was never made. A dropped one has others. */
 const NOT_CONNECTED: readonly unknown[] = ["ECONNREFUSED", "ENOTFOUND"];
 
@@ -529,13 +525,15 @@ export function createCommands(
             state: "pending",
             requestId,
             project,
-            message: `The factory has the request. ${now} ${NO_HOSTS_YET}`,
+            message: `The factory has the request. ${now}`,
           };
         const { found } = project;
         const team = found && "team" in found ? found.team : undefined;
         const summary = team ? `${now} Its tickets come from ${team.name}.` : now;
-        const data = { project: { ...project, now: summary }, settled: true, note: NO_HOSTS_YET };
-        return { status: "ok", data, text: `${project.name}: ${summary}\n${NO_HOSTS_YET}` };
+        const hosts = found && "packageHosts" in found ? found.packageHosts : undefined;
+        const note = hosts?.length ? `Package hosts approved by the owner: ${hosts.join(", ")}.` : undefined;
+        const data = { project: { ...project, now: summary }, settled: true, ...(note && { note }) };
+        return { status: "ok", data, text: `${project.name}: ${summary}${note ? `\n${note}` : ""}` };
       } catch (error) {
         // The client checks the form of a request before it sends it.
         if (checked && !sent && error instanceof TypeError)
@@ -543,7 +541,7 @@ export function createCommands(
             status: "refused",
             code: "invalid_request",
             sentence:
-              "Name the repository as owner/name or give its GitHub address, and check the ticket source, project name and provider IDs.",
+              "Name the repository as owner/name or give its GitHub address, and check the ticket source, project name, provider IDs and any allowed host names.",
           };
         const code = error instanceof ApiError ? error.problem.code : undefined;
         const unavailable = code === "POLICY_STORE_UNAVAILABLE" || code === "login_unavailable";

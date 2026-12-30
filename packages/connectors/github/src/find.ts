@@ -18,6 +18,16 @@ const lookup = `query($owner: String!, $name: String!) {
   }
 }`;
 
+// Blob expressions use the checked commit, so these reads cannot mix two revisions.
+const packageFiles = `query($owner: String!, $name: String!, $manifest: String!, $yarn: String!) {
+  viewer { login }
+  repository(owner: $owner, name: $name, followRenames: false) {
+    nameWithOwner
+    manifest: object(expression: $manifest) { __typename ... on Blob { text isTruncated } }
+    yarn: object(expression: $yarn) { __typename }
+  }
+}`;
+
 const affiliations = "[OWNER, COLLABORATOR, ORGANIZATION_MEMBER]";
 // Without `ownerAffiliations`, GitHub leaves out the repositories of organizations.
 const listing = `query($after: String) {
@@ -178,17 +188,74 @@ async function check(
     externalRepoId: `${repo.owner}:${repo.name}`,
     baseRef: baseBranch,
   };
-  return { result: { ok: true, hostname, account, repo, baseBranch, settings } as const, choice };
+  return {
+    result: { ok: true, hostname, account, repo, baseBranch, settings } as const,
+    choice,
+    commit: defaultBranchRef.target.oid,
+  };
+}
+
+function blob(value: unknown): string | undefined {
+  if (value === null) return undefined;
+  if (!record(value) || value.__typename !== "Blob" || value.isTruncated !== false || typeof value.text !== "string")
+    throw new Error("Unreadable package file");
+  return value.text;
+}
+
+async function packageHosts(
+  github: ReturnType<typeof session>,
+  repo: { owner: string; name: string },
+  commit: string,
+  account: string,
+) {
+  const reply = await github.graphql(packageFiles, {
+    ...repo,
+    manifest: `${commit}:package.json`,
+    yarn: `${commit}:yarn.lock`,
+  });
+  if (reply.exitedWithError || reply.status !== "200" || typeof reply.body !== "string") return;
+  const result: unknown = JSON.parse(reply.body);
+  if (!record(result) || result.errors !== undefined || !record(result.data) || !sameLogin(result.data.viewer, account))
+    return;
+  const body = result.data.repository;
+  if (
+    !record(body) ||
+    typeof body.nameWithOwner !== "string" ||
+    !matchesFullName(body.nameWithOwner, repo.owner, repo.name)
+  )
+    return;
+  const manifest = blob(body.manifest);
+  if (manifest === undefined) return [];
+  const pkg: unknown = JSON.parse(manifest);
+  if (!record(pkg)) return;
+  const yarn = body.yarn !== null;
+  if (yarn && (!record(body.yarn) || body.yarn.__typename !== "Blob")) return;
+
+  const manager = typeof pkg.packageManager === "string" ? pkg.packageManager : undefined;
+  const usesYarn = yarn && (manager === undefined || manager.startsWith("yarn@"));
+  return [usesYarn ? "registry.yarnpkg.com" : "registry.npmjs.org"];
 }
 
 export async function findGitHubRepository(repository: string, exec: GhExec = run) {
+  return findRepository(repository, exec, false);
+}
+
+/** Like repository lookup, also identifying the default registry host of a root Node package. */
+export function findGitHubProject(repository: string, exec: GhExec = run) {
+  return findRepository(repository, exec, true);
+}
+
+async function findRepository(repository: string, exec: GhExec, inspectPackages: boolean) {
   const address = repositoryAddress(repository);
   if (!address) return missing;
   const github = session(exec);
   try {
     const account = await github.login();
     if (!account) return failed;
-    return (await check(github, account, address)).result;
+    const { result, commit } = await check(github, account, address);
+    if (!inspectPackages || !result.ok) return result;
+    const hosts = commit && (await packageHosts(github, result.repo, commit, account).catch(() => undefined));
+    return hosts ? { ...result, packageHosts: hosts } : ({ ok: false, code: "package_hosts_missing" } as const);
   } catch {
     return failed;
   }

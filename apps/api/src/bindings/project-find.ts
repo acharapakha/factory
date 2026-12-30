@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { constants, open, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { findGitHubRepository } from "@acharapakha/factory-connectors/github";
+import { findGitHubProject } from "@acharapakha/factory-connectors/github";
 import { formats, validateContract, validateId } from "@acharapakha/factory-contracts";
 import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
 import {
@@ -29,7 +29,7 @@ import {
 } from "./project-requests.ts";
 import { loadTrackers, type TrackerEntry, type TrackerLookup, trackerNamed, trackers } from "./trackers.ts";
 
-type Lookup = ({ ok: true } & ProjectRequestFound) | TeamProblem;
+type Lookup = ({ ok: true } & ProjectRequestFound) | (TeamProblem & Pick<ProjectRequestProblem, "missingHosts">);
 export type TeamProblem = { ok: false; step?: "ticket_tracker" } & Pick<ProjectRequestProblem, "code" | "matches">;
 type TeamSearch = TrackerLookup & { step?: "ticket_tracker" };
 
@@ -37,7 +37,7 @@ type TeamSearch = TrackerLookup & { step?: "ticket_tracker" };
 const lookupLimit = stateLimit - 1024;
 
 export interface Discovery {
-  repository: typeof findGitHubRepository;
+  repository: typeof findGitHubProject;
   team: (query: string) => Promise<TrackerFindResult>;
   trackers: readonly TrackerEntry[];
 }
@@ -207,8 +207,12 @@ export async function findProject(
   if (!parsed.ok) return answer(invalid);
   const { project } = parsed.value;
 
-  const repository = await (outside.repository ?? findGitHubRepository)(request.repository);
+  const repository = await (outside.repository ?? findGitHubProject)(request.repository);
   if (!repository.ok) return answer(repository);
+  const packageHosts = "packageHosts" in repository ? repository.packageHosts : [];
+  const allowedHosts = request.allowedHosts ?? [];
+  const missingHosts = packageHosts.filter((host) => !allowedHosts.includes(host));
+  if (missingHosts.length) return answer({ ok: false, code: "package_hosts_missing", missingHosts });
   const list = outside.team ? [] : (outside.trackers ?? (await loadTrackers(env)));
   const team = outside.team ? await outside.team(request.linearTeam) : await findTrackerTeam(request.linearTeam, list);
   if (!team.ok) return answer(teamProblem(team));
@@ -230,6 +234,7 @@ export async function findProject(
     { digest: stored.digest, values: stored.snapshot.values },
     {
       projectId,
+      allowedHosts,
       ...(request.providers && { providers: request.providers }),
       ...connections(codeHost, tracker),
     },
@@ -246,6 +251,7 @@ export async function findProject(
     effort: (automatic ? undefined : project.model?.effort) ?? "automatic",
     workType: project.workType,
     allowedHosts: [],
+    ...(packageHosts.length && { packageHosts }),
     skippedPaths: result.skippedPaths,
     ...(result.questionNotice && { questionNotice: result.questionNotice }),
   };

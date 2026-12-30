@@ -229,7 +229,7 @@ describe("projects", () => {
     for (const option of [["--allowed-host", "example.org"], ["--passthrough"]]) {
       const { status, stderr } = await run("project", "change", "docs", "--effort", "low", ...option);
       if (status !== 1) expect.unreachable();
-      expect(stderr).toMatch(/owner edits them in the project's file/);
+      expect(stderr).toMatch(/owner changes allowedHosts or passthrough in the project's file/);
     }
     if ((await run("project", "change", "docs")).status !== 2) expect.unreachable();
     if (sent.length !== 0) expect.unreachable();
@@ -241,11 +241,7 @@ describe("projects", () => {
     const shell = await api(steps);
     const { status, stdout, stderr } = await shell.run(...add);
     expect(status, stderr).toBe(0);
-    if (
-      stdout !==
-      "docs: The project is ready. Its tickets can be started.\nIts agents reach no network host yet. If its checks install packages, the owner adds the hosts to allowedHosts in the project's file and starts the factory again before the first ticket.\n"
-    )
-      expect.unreachable();
+    if (stdout !== "docs: The project is ready. Its tickets can be started.\n") expect.unreachable();
 
     const chat = await api(steps);
     const { isError, json } = await chat.call("project_add", {

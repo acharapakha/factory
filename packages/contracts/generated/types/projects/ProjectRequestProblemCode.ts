@@ -4,6 +4,7 @@
 export type ProjectRequestProblemCode =
   | "repository_not_found"
   | "repository_empty"
+  | "package_hosts_missing"
   | "no_push_access"
   | "github_login"
   | "linear_login"

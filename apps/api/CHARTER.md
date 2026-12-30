@@ -407,6 +407,9 @@ Project addition asks the listed trackers that expose `find`, including Linear, 
 A tracker can require an explicit qualifier, as the folder of tickets does, and report an unreadable source before a draft is written.
 An exact match can supply settings even when another tracker needs a login or gives no answer.
 A request can name installed providers for the draft's automatic models.
+Discovery reads the root Node package registry requirements and refuses additions with missing hosts before setup.
+Only a verified owner channel can submit a request that specifies network hosts.
+The owner can see which required hosts were missing.
 The launcher checks those IDs against the installed model catalogue before discovery.
 For a live addition it asks project setup to initialize automatic admission at first activation.
 An ambiguous search reports qualified choices only when matches come from multiple trackers.

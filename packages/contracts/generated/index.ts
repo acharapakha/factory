@@ -257,6 +257,7 @@ export type { ProjectCapabilities } from "./types/projects/ProjectCapabilities.t
 export type { ProjectCreated } from "./types/projects/ProjectCreated.ts";
 export type { ProjectLifecycleCommand } from "./types/projects/ProjectLifecycleCommand.ts";
 export type { ProjectName } from "./types/projects/ProjectName.ts";
+export type { ProjectNetworkHosts } from "./types/projects/ProjectNetworkHosts.ts";
 export type { ProjectOperationId } from "./types/projects/ProjectOperationId.ts";
 export type { ProjectRepository } from "./types/projects/ProjectRepository.ts";
 export type { ProjectRequestProblemCode } from "./types/projects/ProjectRequestProblemCode.ts";
@@ -881,6 +882,7 @@ export {
   validateProjectCreated,
   validateProjectLifecycleCommand,
   validateProjectName,
+  validateProjectNetworkHosts,
   validateProjectOperationId,
   validateProjectRepository,
   validateProjectRequestProblemCode,

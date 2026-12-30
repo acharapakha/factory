@@ -12,6 +12,7 @@ properties:
   repository: { $ref: "urn:factory:projects:ProjectRepository:1" }
   linearTeam: { $ref: "urn:factory:projects:ProjectTeamName:1" }
   name: { $ref: "urn:factory:projects:ProjectName:1" }
+  allowedHosts: { $ref: "urn:factory:projects:ProjectNetworkHosts:1" }
   providers:
     description: Installed providers to use for all roles. Omit to use the project's default models.
     type: array

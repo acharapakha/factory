@@ -206,6 +206,21 @@ describe("projects that are asked for later", () => {
     await next.stop();
   });
 
+  it("a live host edit leaves the first project running and the addition queue open", async () => {
+    const { at, launch, ask, lines, readiness } = await factory();
+    const up = await launch();
+    try {
+      const file = join(at.home, "project.yaml");
+      await until(() => readiness().additions.open, up.text);
+      const before = lines("started");
+      writePrivate(file, `${readFileSync(file, "utf8")}\nallowedHosts: [registry.npmjs.org]\n`);
+      await (await ask()).to("ready", up.text);
+      running(before);
+    } finally {
+      await up.stop();
+    }
+  });
+
   // Why: this is what the queue is for. The owner asks once, and nobody edits a file or starts anything again.
   it("a request becomes a served project while the open one goes on, and a resume accepts both", async () => {
     const { at, put, putJson, snapshot, lines, readiness, launch, client, askInChat, ask, leave, files, read } =

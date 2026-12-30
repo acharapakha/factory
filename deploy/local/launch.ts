@@ -399,7 +399,7 @@ export function launch(
     },
     active: () => added.served().filter((p) => !idle.has(p.projectId) && !added.needsSetup(p.projectId)),
     checkResume(project: LocalProject) {
-      project.checkFile();
+      project.checkFile(true);
       compatible(added.served());
       check([project]);
     },

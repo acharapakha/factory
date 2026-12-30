@@ -3,6 +3,7 @@ import type { Instant } from "../common/Instant.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
 import type { InstanceProjectState } from "../projects/InstanceProjectState.ts";
 import type { ProjectName } from "../projects/ProjectName.ts";
+import type { ProjectNetworkHosts } from "../projects/ProjectNetworkHosts.ts";
 import type { ProjectRepository } from "../projects/ProjectRepository.ts";
 import type { ProjectRequestProblemCode } from "../projects/ProjectRequestProblemCode.ts";
 import type { ProjectTeamMatch } from "../projects/ProjectTeamMatch.ts";
@@ -47,6 +48,7 @@ export interface InstanceProjects {
        * @maxItems 0
        */
       allowedHosts: string[];
+      packageHosts?: ProjectNetworkHosts;
       /**
        * Why a draft left out the source project's denial of agent questions.
        */
@@ -79,6 +81,7 @@ export interface InstanceProjects {
        * The tracker's key of the open ticket, such as DOC-12. Never its title.
        */
       ticket?: string;
+      missingHosts?: ProjectNetworkHosts;
       matches?: ProjectTeamMatch[];
     };
   }[];
