@@ -169,7 +169,7 @@ describe("first home", () => {
   // A probe, restart or update cannot tell whether an absent installation is intentional.
   it("only a regular start creates the home", async () => {
     const { home, run } = machine();
-    for (const args of [["check"], ["resume"], ["resume", "--maintenance"], ["up", "--after-update"], ["recovery"]]) {
+    for (const args of [["check"], ["resume"], ["resume", "--maintenance"], ["update"], ["recovery"]]) {
       const result = await run(...args);
       expect(result.status, result.stderr).toBe(args.includes("--maintenance") ? 0 : 1);
       expect(!existsSync(home), args.join(" ")).toBeTruthy();

@@ -110,7 +110,7 @@ export type ProjectRequestState = {
   problem?: ProjectRequestProblem;
 };
 
-export type ProjectRequestHold = { kind: "update" | "backup"; since: string; projects?: readonly ProjectId[] };
+export type ProjectRequestHold = { kind: "backup"; since: string };
 
 export type ProjectAdditions =
   | { open: true }
@@ -294,18 +294,6 @@ export function stateFor(request: ProjectRequest, state: ProjectRequestState | u
   return state?.requestedAt === undefined || state.requestedAt === since ? state : undefined;
 }
 
-function isHold(value: unknown): value is ProjectRequestHold {
-  return (
-    fields(value, ["kind", "since"], ["projects"]) &&
-    (value.kind === "update" || value.kind === "backup") &&
-    validateInstant(value.since) &&
-    (!("projects" in value) ||
-      (Array.isArray(value.projects) &&
-        value.projects.every(uuid) &&
-        new Set(value.projects).size === value.projects.length))
-  );
-}
-
 function errorCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
@@ -409,11 +397,6 @@ export function encodeState(state: ProjectRequestState): string | undefined {
 export function readState(file: string): ProjectRequestState | undefined {
   if (!/^[0-9a-f]{64}\.state\.json$/.test(basename(file))) throw new Error("Invalid project request state file name.");
   return readRecord(file, isState, stateLimit);
-}
-
-export function readHold(file: string): ProjectRequestHold | undefined {
-  if (basename(file) !== "hold.json") throw new Error("Invalid project request hold file name.");
-  return readRecord(file, isHold);
 }
 
 /** Publish a complete request once and return the original on repeat or conflict. */

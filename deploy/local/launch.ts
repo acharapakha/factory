@@ -102,23 +102,22 @@ export function launch(
   write: (path: string, text: string) => void,
   say: (line: string) => void,
   check: (projects: readonly LocalProject[]) => void,
-  /** Holds additions until admission is open again, and names the projects of the update. */
-  updateSet: () => readonly string[],
   {
-    afterUpdate,
     managed,
     room,
     refresh,
     checkImage,
     installed,
+    onReport,
   }: {
-    readonly afterUpdate: boolean;
     readonly managed: boolean;
     readonly room: DockerRoom | undefined;
     /** Finds the models of this machine. The named projects have an open ticket and keep the ones they started with. */
     readonly refresh: (open: readonly string[]) => Promise<Models>;
     readonly checkImage?: (() => Promise<boolean>) | undefined;
     readonly installed?: boolean;
+    /** A runner said something about its program checks, so `closed` can have changed. */
+    readonly onReport?: () => void;
   },
   database: { inventory: typeof inventory; directory: typeof directory } = { inventory, directory },
 ) {
@@ -151,13 +150,8 @@ export function launch(
   const name = (job: string, p: LocalProject) => (several ? `${job} ${p.projectId}` : job);
   let selected = restored ?? projects;
   let archived: string[] = [];
-  /** Projects that should serve after this start. Admission stays closed unless every one of them can. */
-  let expected = selected.length;
-  /** Projects of the update without a project file. */
-  let lost: readonly string[] = [];
   let states = new Map<string, Stored>();
   let places: number | undefined;
-  let reopened = false;
   let models: Models | undefined;
   const findArchived = () => {
     archived = [...states].flatMap(([id, { lifecycle }]) => (lifecycle === "archived" ? [id] : []));
@@ -183,7 +177,6 @@ export function launch(
       places = plan.places;
       say(plan.message);
     }
-    expected = selected.length;
     // A stopped project is served too, and its owner may start it at any time.
     compatible(participants);
     check(selected);
@@ -241,7 +234,6 @@ export function launch(
       }
       findArchived();
       selected = selected.filter((p) => !archived.includes(p.projectId));
-      expected = selected.length;
     }
     for (const project of selected) project.checkFile();
     // A project stays readable even if its worker or runner subsequently stops.
@@ -256,12 +248,6 @@ export function launch(
     // Keep the shared ports and proxy for a later start, even if the last project was suspended.
     const api = jobs.api(readable, readsOnly);
     const start: Program[] = [];
-    if (afterUpdate && readable.length) {
-      lost = updateSet().filter(
-        (id) => !projects.some((p) => p.projectId === id) && !stopped(states.get(id)?.lifecycle),
-      );
-      start.push(rehearse(jobs.close(readable)));
-    }
     const history = archived.length ? { FACTORY_ARCHIVED_PROJECTS: archived.join(",") } : {};
     start.push(
       rehearse({ ...api, env: { ...api.env, ...history, FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file } }),
@@ -294,6 +280,7 @@ export function launch(
     if (report !== "waiting") waits.get(id)?.(report === "confirmed");
     reported.add(id);
     reportsChanged?.();
+    onReport?.();
   };
   const runnerFirst = restored && !several;
   function reviewNotice(p: LocalProject) {
@@ -351,13 +338,6 @@ export function launch(
     }
     return [];
   };
-  // One gate covers the installation. If a project cannot serve yet, the owner reopens admission after the repair.
-  const reopen: ProgramStage = () => {
-    if (lost.length) say(`Projects of the update without a project file: ${lost.join(", ")}.`);
-    if (!served.length || ready.length !== expected || lost.length) return [];
-    reopened = true;
-    return [rehearse(jobs.reopen(added.served()))];
-  };
   // A previous selection may have left a stopped container with the old mount.
   const mounted: ProgramStage = () => {
     binding.checkStack(true);
@@ -395,7 +375,6 @@ export function launch(
     // Single-project recovery checks the runner first. Otherwise start runners for projects whose workers are ready.
     ...(runnerFirst ? [runner, workers] : [workers, runner]),
     admit,
-    ...(afterUpdate ? [reopen] : []),
     async () => {
       await firstReports;
       return [];
@@ -525,8 +504,10 @@ export function launch(
     clear,
     onProjectFailure,
     status,
+    /** Projects that take no new ticket yet, except those that their owner stopped. */
+    closed: () =>
+      known.map((p) => p.projectId).filter((id) => !idle.has(id) && !(ready.includes(id) && confirmed.has(id))),
     apiOnly: () => !served.length || (!!restored && !selected.length),
-    reopened: () => reopened,
     hasDependencyHold: () => waitingForDependencies.size > 0,
     added,
   };

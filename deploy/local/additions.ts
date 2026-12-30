@@ -183,7 +183,7 @@ export function additions({
         return { open: true } as const;
       }
     } catch {
-      reportOnce(`Cannot read addition hold ${join(folder, "hold.json")}.`);
+      reportOnce(`Cannot read the hold on project additions.`);
     }
     return { open: false, because: "maintenance", busy } as const;
   }
