@@ -564,6 +564,8 @@ const TRANSPORT_RESET_HINT = /\b(econnreset|epipe|etimedout|timeout|timed out|re
 const SANDBOX_RUN_ENV_ALLOWLIST: ReadonlySet<string> = new Set([
   "HTTPS_PROXY",
   "HTTP_PROXY",
+  "https_proxy",
+  "http_proxy",
   "NO_PROXY",
   "no_proxy",
   "FACTORY_GATEWAY_URL",

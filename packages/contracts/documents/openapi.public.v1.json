@@ -13140,7 +13140,11 @@
           },
           "model": { "$ref": "#/components/schemas/Id_v1" },
           "effort": { "$ref": "#/components/schemas/Id_v1" },
-          "workType": { "$ref": "#/components/schemas/Id_v1" }
+          "workType": { "$ref": "#/components/schemas/Id_v1" },
+          "environment": {
+            "description": "Replace the project environment with a JSON mapping (image, dockerfile or devcontainer plus optional instructions and commands with install, build and test). Send the JSON text null to remove it. Applies after the project restarts.",
+            "type": "string"
+          }
         }
       },
       "NonProjectOperationId_v1": {
@@ -13700,6 +13704,12 @@
             "required": ["startedAt", "view", "end"],
             "properties": {
               "startedAt": { "$ref": "#/components/schemas/Instant_v1" },
+              "idleMs": {
+                "description": "Consecutive observed milliseconds with negligible CPU use and no writes or output. Zero means activity was seen. Absent when activity is unknown.",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
               "view": {
                 "type": "object",
                 "discriminator": { "propertyName": "variant" },
@@ -13758,6 +13768,7 @@
                       "exited",
                       "memory_limit",
                       "time_limit",
+                      "idle",
                       "output_limit",
                       "cancelled",
                       "container_lost",

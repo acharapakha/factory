@@ -52,7 +52,7 @@ const passLifetimeMs = 150_000;
 
 type Database = Pick<ReturnType<typeof openRepositories>, "resolveScope" | "listProjects">;
 
-// An update drains the listed projects. A grant elsewhere must never let a start bypass it.
+// This start serves only the listed projects. A grant elsewhere must never let a ticket start in another one.
 export function servedProjects(database: Database, served: () => readonly ProjectId[]): Database {
   return {
     async resolveScope(caller, ref, sponsor) {
@@ -214,6 +214,7 @@ export async function openItems(
     ...commandBindings(approving),
     ...ticketBindings(db, source),
     ...instanceProjects({
+      data,
       owner: logins.owner,
       readiness,
       folder: requests,

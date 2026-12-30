@@ -1,4 +1,4 @@
-import { projectText } from "@acharapakha/factory-contracts/words";
+import { PROGRAM, projectText } from "@acharapakha/factory-contracts/words";
 import type { InstanceProjects } from "./commands.ts";
 
 type Row = InstanceProjects["projects"][number];
@@ -17,9 +17,16 @@ export function shownProject(
     ...row,
     ...(problem && { problem: { ...reason, ...(named && { subject }) } as Problem }),
   };
+  const now = [projectText({ ...shown, ...(found && { found }) }, closedBecause)];
+  const { environment, proposedDevcontainer: path } = row;
+  if (environment === "null") {
+    now.push("Environment unset.");
+    if (path === ".devcontainer/devcontainer.json" || path === ".devcontainer.json")
+      now.push(`Found ${path}. To use it, run ${PROGRAM} project change ${row.name} --devcontainer ${path}`);
+  } else if (environment !== undefined) now.push(`Environment in the project file: ${environment}`);
   return {
     ...shown,
     ...(found && { found: facts }),
-    now: projectText({ ...shown, ...(found && { found }) }, closedBecause),
+    now: now.join("\n"),
   };
 }

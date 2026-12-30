@@ -210,7 +210,7 @@ describe("questions", () => {
     });
     expect(silent.end).toBeNull();
     f.stdout.write("first\nsecond");
-    expect(await f.next()).toMatchObject({ end: null, view: { lines: ["first"], partial: true } });
+    expect(await f.next()).toMatchObject({ idleMs: 0, end: null, view: { lines: ["first"], partial: true } });
     f.stdout.write(" line\n");
     expect(await f.next()).toMatchObject({ end: null, view: { lines: ["first", "second line"], partial: false } });
     f.stdout.end("last");

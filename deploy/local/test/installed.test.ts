@@ -83,7 +83,7 @@ function installation() {
 
 function assertInstalledHelp(text: string): void {
   expect(text).toMatch(/^Usage:\n/m);
-  expect(text).toContain("factory up [--after-update] [--newest-board]");
+  expect(text).toContain("factory up [--newest-board]");
   expect(text).toContain("factory [--project <id>] <command> [arguments] [--json]");
   expect(text).toContain("factory --version");
   for (const command of ["up", "resume", "recovery", "secrets", "board", "connector", "project", "own", "status"]) {
@@ -123,6 +123,17 @@ describe("installed", () => {
     expect(checkoutVersion.status).toBe(1);
     expect(checkoutVersion.stdout).toBe("");
     expect(checkoutVersion.stderr).toMatch(/not an unpacked release/);
+  });
+
+  it("routes project list and change to the terminal and keeps inventory local", async () => {
+    const { run } = installation();
+    for (const args of [
+      ["project", "list", "--json"],
+      ["project", "change", "docs", "--devcontainer", ".devcontainer.json"],
+    ]) {
+      expect((await run(...args)).response).toMatchObject({ program: "terminal", args });
+    }
+    expect((await run("project", "inventory")).response?.program).toBe("launcher");
   });
 
   it("bare invocation and help list launcher and ticket commands without checkout or developer tool references", async () => {

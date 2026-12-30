@@ -110,9 +110,14 @@ export async function watch(
     });
     let displayedTurn: Snapshot["turn"] | undefined;
     // A slow optional read must not hold up activity or grant renewal.
-    async function refreshCommand(turn: Snapshot["turn"]) {
+    async function refreshCommand({ turn, asOf }: Snapshot) {
       const command = await client.getRunCommand(runId, { timeoutMs: 800 }).then(
-        (answer) => (answer.turn === turn ? answer.snapshot : ("failed" as const)),
+        (answer) => {
+          if (answer.turn !== turn) return "failed" as const;
+          const { snapshot } = answer;
+          if (!snapshot || snapshot.end) return snapshot;
+          return { ...snapshot, elapsedMs: Math.max(0, Date.parse(asOf) - Date.parse(snapshot.startedAt)) };
+        },
         () => "failed" as const,
       );
       if (!signal.aborted && turn === displayedTurn && !view.append(handle, { command }).ok) finish("viewer_ended");
@@ -129,7 +134,7 @@ export async function watch(
               if (displayedTurn !== undefined && displayedTurn !== turn && !view.append(handle, { command: null }).ok)
                 return "viewer_ended";
               displayedTurn = turn;
-              void refreshCommand(turn);
+              void refreshCommand(event.snapshot);
             }
             const row = header(event.snapshot);
             const key = JSON.stringify(row);

@@ -1,0 +1,14 @@
+{
+  "initial": "reading",
+  "states": ["reading", "searching", "configured", "unset", "proposed", "unavailable"],
+  "events": ["configured", "absent", "found", "missing", "fail"],
+  "final": ["configured", "unset", "proposed", "unavailable"],
+  "transitions": [
+    { "from": "reading", "event": "configured", "to": "configured" },
+    { "from": "reading", "event": "absent", "to": "searching" },
+    { "from": "reading", "event": "fail", "to": "unavailable" },
+    { "from": "searching", "event": "found", "to": "proposed" },
+    { "from": "searching", "event": "missing", "to": "unset" },
+    { "from": "searching", "event": "fail", "to": "unavailable" }
+  ]
+}
