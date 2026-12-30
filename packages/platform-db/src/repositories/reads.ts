@@ -167,7 +167,7 @@ export function reads(tx: Tx, projectId: string) {
       tx.query(helperReports, known(itemId), known(traversalId), known(parentRunId)),
     stageFinal: async (itemId: string, traversalId: string) =>
       (await tx.query(stageFinal, known(itemId), known(traversalId)))[0] ?? null,
-    traversalRuns: (itemId: string, traversalId: string) =>
+    traversalRuns: (itemId: string, traversalId: string): Promise<readonly items.TraversalRun[]> =>
       tx.query(items.traversalRuns, [known(itemId)], [known(traversalId)]),
     /** The last other pass with a finished change. A null assignment searches the whole item. */
     earlierPass: async (itemId: string, assignmentId: string | null, traversalId: string) =>

@@ -2,7 +2,15 @@ import { describe, expect, it } from "bun:test";
 import instanceApi from "../documents/openapi.instance.v1.json" with { type: "json" };
 import sample from "../fixtures/valid/work/WorkStatus/waiting.json" with { type: "json" };
 import { validateProjectId, validateWorkStatus } from "../src/index.ts";
-import { changeText, deliveryLine, failureText, notMoving, projectLook, projectText } from "../src/words/index.ts";
+import {
+  changeText,
+  deliveryLine,
+  failureText,
+  notMoving,
+  projectLook,
+  projectText,
+  statusSentence,
+} from "../src/words/index.ts";
 import { checked } from "./values.ts";
 
 describe("words", () => {
@@ -37,6 +45,63 @@ describe("words", () => {
       since: work.lastTransitionAt,
       waitingFor: expect.stringContaining("The factory could not find a workflow"),
     });
+  });
+
+  it("uses the last activity independently of the age of an agent's report", () => {
+    const work: unknown = sample.value;
+    if (!validateWorkStatus(work) || work.tasks.variant !== "known") expect.unreachable();
+    const [task] = work.tasks.items;
+    if (!task?.run) expect.unreachable();
+    const { runId } = task.run;
+    const facts = {
+      work: {
+        ...work,
+        stage: { stageId: "validate", traversalSeq: 2, state: "running" },
+        tasks: { ...work.tasks, items: [{ ...task, run: { runId, phase: "in_turn" } }] },
+      },
+      progress: {},
+      reason: {},
+      openApprovals: 0,
+    };
+    const recent = { runId, at: "2026-01-02T03:04:05.000Z" };
+    const report = { runId, at: "2026-01-02T02:54:05.000Z", line: "Progress: running tests | 60% | 5 min" };
+    const now = Date.parse(recent.at) + 2_000;
+    expect(statusSentence({ ...facts, reports: [recent] }, now).now).toContain("last active 2 s ago");
+    expect(statusSentence({ ...facts, reports: [recent] }, now + 60_000).now).toContain("last active 1 min ago");
+    expect(statusSentence({ ...facts, reports: [report, recent] }, now).now).toContain(
+      "running tests, 60 % done, about 5 more minutes (said 10 min ago)",
+    );
+    expect(
+      statusSentence(
+        {
+          ...facts,
+          reports: [report, recent],
+          progress: {
+            waitsFor: { kind: "checks", reason: "in_merge_queue" },
+          },
+        },
+        now,
+      ).now,
+    ).toBe("Waiting in the merge queue.");
+  });
+
+  it("still names the active step when another agent has released its turn", () => {
+    const work: unknown = {
+      ...sample.value,
+      stage: { stageId: "validate", traversalSeq: 2, state: "running" },
+      tasks: {
+        variant: "known",
+        omitted: 0,
+        items: [
+          { assignmentId: "part-1", state: "running", run: { runId: "run-1", phase: "idle" } },
+          { assignmentId: "part-2", state: "running", run: { runId: "run-2", phase: "in_turn" } },
+        ],
+      },
+    };
+    if (!validateWorkStatus(work)) expect.unreachable();
+    expect(statusSentence({ work, progress: {}, reason: {}, openApprovals: 0 }, 0).now).toBe(
+      "An agent is checking the change.",
+    );
   });
 
   // Why: the reason comes from a tracker as open text, and names like these exist on every plain object.

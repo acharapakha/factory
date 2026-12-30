@@ -6,11 +6,13 @@ import { MAX_RUNS } from "../../questions.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { hash } from "./private.ts";
 
-export function workLocation(receipt: AssemblyReceipt, workspace: string, revision: string) {
+export function workLocation(receipt: AssemblyReceipt, workspace: string, legacyRevision?: string) {
   const { projectId, assignmentId, runId } = receipt;
   const run = dirname(workspace);
   if (!isAbsolute(workspace) || basename(workspace) !== "workspace" || basename(run) !== runId) return;
-  const key = hash(JSON.stringify([projectId, runId, assignmentId, revision])).slice(7);
+  const key = hash(JSON.stringify([projectId, runId, assignmentId, ...(legacyRevision ? [legacyRevision] : [])])).slice(
+    7,
+  );
   return join(dirname(run), "kept", key);
 }
 
@@ -41,18 +43,13 @@ export async function retireWork(path: string, report: (line: string) => void) {
   return true;
 }
 
-export async function parkWork(host: SessionHostOptions, workspace: string, slot: string, name: string) {
-  try {
-    // On a retry of cleanup the original path may already have been moved.
-    if (!(await lstat(workspace).catch((error) => (absent(error) ? undefined : Promise.reject(error))))) return true;
-    if (!(await retireWork(slot, () => {}))) throw new Error("kept workspace could not be replaced");
-    await mkdir(slot, { recursive: true, mode: 0o700 });
-    await rename(workspace, join(slot, name));
-    return true;
-  } catch {
-    reportWork(host, "unfinished_work_keep_failed", "The workspace could not be moved and will be emptied");
-    return false;
-  }
+export async function parkWork(workspace: string, slot: string, name: string) {
+  // A retry can find the move already done. If the handoff was interrupted before retirement, the original still wins.
+  if (!(await lstat(workspace).catch((error) => (absent(error) ? undefined : Promise.reject(error))))) return true;
+  if (await workMember(slot)) return false;
+  await mkdir(slot, { recursive: true, mode: 0o700 });
+  await rename(workspace, join(slot, name));
+  return true;
 }
 
 export const workMember = async (slot: string) => (await entries(slot)).find((name) => member.test(name));

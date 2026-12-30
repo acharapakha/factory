@@ -3010,6 +3010,9 @@ describe("approvals", () => {
     await record({ attempts: [attempt({ answer: { receiptState: "proposed", recoveryRef: "ci_never_started" } })] });
     expect(await status()).toMatch(/^Waiting for the checks on the pull request\. No check has appeared/);
 
+    await record({ attempts: [attempt({ answer: { receiptState: "proposed", recoveryRef: "in_merge_queue" } })] });
+    expect(await status()).toMatch(/^Waiting in the merge queue\./);
+
     // The failure has an earlier end than the item's own wait, and never a later one.
     const red = attempt({ answer: { receiptState: "proposed", recoveryRef: "ci_failed:unit_test" } });
     const end = async () => (await as("owner").getWorkReason(asked.itemId)).ciWaitUntil;
