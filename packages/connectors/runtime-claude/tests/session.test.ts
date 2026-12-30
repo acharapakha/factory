@@ -967,6 +967,19 @@ describe("session", () => {
   });
 
   describe("resume", () => {
+    for (const stream of ["result", "stderr"]) {
+      it(`privately recognizes a missing conversation from ${stream}`, async () => {
+        fake.set({ scenario: "completed" });
+        const ref = await startedRef(fake);
+        fake.set({ scenario: `missing-session-${stream}` });
+        const reopened = fake.open();
+        if (!reopened.restore) expect.unreachable();
+        expect(await read(await reopened.restore(ref, fake.spec))).toEqual([
+          { type: "error", errorClass: "transient", detail: "session_unknown" },
+        ]);
+      });
+    }
+
     // Why: the program would go on with the old rules, or another version would read a session it didn't write.
     it("is refused when the session, rules, project, program or settings differ", async () => {
       fake.set({ scenario: "completed" });
@@ -986,6 +999,19 @@ describe("session", () => {
       );
       await expect(fake.runtime.resume({ ...ref, nativeSessionId: "--continue" }, fake.spec)).rejects.toMatchObject(
         refusal("session_id_invalid"),
+      );
+    });
+
+    it("restores a runner checkpoint across connector instances", async () => {
+      fake.set({ scenario: "completed" });
+      const ref = await startedRef(fake);
+      const reopened = fake.open();
+      if (!reopened.restore) expect.unreachable();
+      const next = await read(await reopened.restore(structuredClone(ref), fake.spec));
+      expect(next[0]).toMatchObject({ type: "session.started", nativeSessionId: ref.nativeSessionId });
+      expect(next.at(-1)).toMatchObject({ type: "turn.completed" });
+      await expect(reopened.restore(ref, { ...fake.spec, prompt: "New rules" })).rejects.toMatchObject(
+        refusal("session_changed"),
       );
     });
 

@@ -38,6 +38,10 @@ export function outputBuffer() {
       reports.set(id, latest);
     }
     if (latest.failure) return;
+    if (update.state === "report") {
+      latest.report = { runId, at: update.at, line: update.line };
+      return;
+    }
     let turn = turns.get(id);
     if (turn?.execution !== execution)
       turn = {
