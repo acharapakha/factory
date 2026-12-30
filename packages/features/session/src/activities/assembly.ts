@@ -140,6 +140,7 @@ export function rulesWithRoundHistory(
   content: Pick<LaunchContent, "writer" | "rules" | "delegation">,
   canAsk: boolean,
   history?: RoundHistory,
+  designRound = true,
 ) {
   if (
     !content.writer ||
@@ -156,7 +157,9 @@ export function rulesWithRoundHistory(
     `This ticket has gone round ${history.count} times.`,
     ...ends,
     "Before editing, find out why it keeps going round and write that down in your answer. Do not repeat what failed.",
-    "Follow the separate design turn's choice if it is supported by the evidence and allowed by these rules. For a split, deliver the first part and report any unconfirmed follow-up tickets. Otherwise choose exactly one of these options.",
+    designRound
+      ? "Follow the separate design turn's choice if it is supported by the evidence and allowed by these rules. For a split, deliver the first part and report any unconfirmed follow-up tickets. Otherwise choose exactly one of these options."
+      : "Then choose exactly one of these options.",
     "- Try another approach.",
     "- Do only the first small part that can go in by itself and name what is left.",
     ...(canAsk ? ["- Ask the user one question through the question tool if only they can decide."] : []),
@@ -736,8 +739,9 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
       if (note) content.rules += `\n${note}`;
     }
   }
-  const roundRules = rulesWithRoundHistory(content, canAsk, stage.roundHistory);
-  if (stage.roundHistory && roundRules !== content.rules && workspace && !content.review) {
+  const designRound = !secondWriter;
+  const roundRules = rulesWithRoundHistory(content, canAsk, stage.roundHistory, designRound);
+  if (designRound && stage.roundHistory && roundRules !== content.rules && workspace && !content.review) {
     const history = stage.roundHistory;
     const evidence = await stored(
       readTogether(context, async (read) => {
