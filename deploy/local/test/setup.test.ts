@@ -6,14 +6,17 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ticketsFolderWorkSource } from "../../../packages/connectors/tickets-folder/src/index.ts";
 import { machineDefaults } from "../../../packages/features/projects/src/api/index.ts";
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
 import { CONNECTORS, type Connector, githubEntry } from "../connectors.ts";
@@ -148,6 +151,103 @@ describe("setup", () => {
       }),
     ).toBeUndefined();
     expect(called).toBe(true);
+  });
+
+  describe("the first ticket", () => {
+    async function firstStart(name = "TASK") {
+      const { user, at } = home();
+      const tickets = join(at.data, "tickets", name);
+      mkdirSync(tickets, { recursive: true });
+      const system = { run: async () => undefined, terminal: false, say: () => {} };
+      await firstProject(at, { HOME: user }, user, [worker("Codex"), code("octo/widget"), folder], system);
+      const asked: string[] = [];
+      const said: string[] = [];
+      const start = (answer?: () => string, run = async (): Promise<string | undefined> => "") =>
+        startTickets(
+          at,
+          { HOME: user },
+          user,
+          run,
+          answer &&
+            (async (question) => {
+              asked.push(question);
+              return answer();
+            }),
+          (line) => said.push(line),
+        );
+      return { tickets, asked, said, start };
+    }
+
+    it("an answer becomes one ready ticket, and a restart asks and adds nothing", async () => {
+      for (const name of ["TASK", "NOTES"]) {
+        const { tickets, asked, said, start } = await firstStart(name);
+        const answer = () => "  Add a short introduction to the project ";
+        expect(await start(answer)).toBeUndefined();
+        expect(await start(answer)).toBeUndefined();
+        expect(asked).toStrictEqual(["What should the first ticket do? Press Enter to skip."]);
+        expect(said).toStrictEqual([`Created ${name}-1. Follow its progress with factory status ${name}-1.`]);
+        expect(readdirSync(tickets)).toStrictEqual(["1.md"]);
+        const queue = await ticketsFolderWorkSource({ folder: tickets, name, report: expect.unreachable }).listQueue();
+        if (!queue.ok) expect.unreachable();
+        expect(queue.value.tickets).toMatchObject([
+          { key: `${name}-1`, title: "Add a short introduction to the project", category: "unstarted" },
+        ]);
+      }
+    });
+
+    it("a blank answer or nobody to ask creates nothing", async () => {
+      for (const answer of [() => "  ", undefined]) {
+        const { tickets, said, start } = await firstStart();
+        expect(await start(answer)).toBeUndefined();
+        expect(readdirSync(tickets)).toStrictEqual([]);
+        expect(said).toStrictEqual([]);
+      }
+    });
+
+    it("a folder with tickets is not asked about and stays as it is", async () => {
+      const { tickets, asked, start } = await firstStart();
+      writeFileSync(join(tickets, "7.md"), "# Mine\n");
+      expect(await start(() => "Other")).toBeUndefined();
+      expect(asked).toStrictEqual([]);
+      expect(readdirSync(tickets)).toStrictEqual(["7.md"]);
+      expect(readFileSync(join(tickets, "7.md"), "utf8")).toBe("# Mine\n");
+    });
+
+    it("a ticket that appears during the question stays, and the answer gets the next number", async () => {
+      const { tickets, said, start } = await firstStart();
+      await start(() => {
+        writeFileSync(join(tickets, "1.md"), "# Mine\n");
+        return "Other";
+      });
+      expect(readFileSync(join(tickets, "1.md"), "utf8")).toBe("# Mine\n");
+      expect(readFileSync(join(tickets, "2.md"), "utf8")).toBe("# Other\n");
+      expect(said).toStrictEqual(["Created TASK-2. Follow its progress with factory status TASK-2."]);
+    });
+
+    it("nothing is written through a link that took the folder's place during the question", async () => {
+      const { tickets, said, start } = await firstStart();
+      const elsewhere = `${tickets}-elsewhere`;
+      mkdirSync(elsewhere);
+      const problem = await start(() => {
+        rmSync(tickets, { recursive: true });
+        symlinkSync(elsewhere, tickets);
+        return "Lost";
+      });
+      expect(readdirSync(elsewhere)).toStrictEqual([]);
+      expect(said).toStrictEqual([]);
+      expect(problem).toBe(`The first ticket was not saved. ${tickets} is a link or not a folder.`);
+    });
+
+    it("it is asked for only once tickets start by themselves, and a failed save is said", async () => {
+      const { tickets, asked, start } = await firstStart();
+      const answer = () => {
+        rmSync(tickets, { recursive: true });
+        return "Lost";
+      };
+      expect(await start(answer, async () => undefined)).toMatch(/don't start by themselves yet/);
+      expect(asked).toStrictEqual([]);
+      expect(await start(answer)).toMatch(/^The first ticket was not saved\. ENOENT/);
+    });
   });
 
   it("only a real choice is asked, by name", async () => {
