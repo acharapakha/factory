@@ -21,6 +21,7 @@ import {
   type Pins,
   readAccountEmails,
   removeEndedMirrors,
+  removeEndedWork,
   type SessionHostOptions,
   type Values,
 } from "@acharapakha/factory-features/session/activities/host";
@@ -428,8 +429,16 @@ export async function openSessionHost(
       () => report("The Git mirrors of ended items could not be removed. The runner tries again in an hour"),
     );
   await tidy();
+  const tidyWork = () =>
+    removeEndedWork(
+      join(dataRoot, "projects", projectId, "runs"),
+      (runIds) => answers.ended({ projectId, runIds }),
+      report,
+    ).catch(() => report("Kept work of ended items could not be removed. The runner tries again in an hour"));
+  void tidyWork();
   const timer = setInterval(() => {
     void tidy();
+    void tidyWork();
     void host.retryUsage();
   }, 3_600_000).unref();
   const observer = opening.move();

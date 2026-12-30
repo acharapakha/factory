@@ -1,10 +1,14 @@
 import { addAbortListener } from "node:events";
+import { basename, join } from "node:path";
 import type { AssemblyReceipt, Digest, EarlierChangeResult } from "@acharapakha/factory-contracts";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import type { SessionHostOptions } from "./bindings.ts";
+import type { Resources } from "./cleanup.ts";
+import type { OutputHost } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
-import { requireHost } from "./private.ts";
+import { Refusal, requireHost } from "./private.ts";
 import { scan, withhold } from "./scan.ts";
+import { reportWork, retireWork, workMember } from "./unfinished.ts";
 import { type CommandEnd, commandRunner, type Sandbox } from "./workspace-tools/container.ts";
 
 const limitMs = 30_000;
@@ -47,8 +51,16 @@ dir=$(mktemp -d /tmp/index.XXXXXXXX)
 trap 'rm -rf "$dir"' EXIT
 export GIT_INDEX_FILE="$dir/index" GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1
 workspace_git() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
-workspace_git read-tree HEAD
-workspace_git add -A
+if [ "${"$"}{2:-}" = kept ]; then
+  mkdir "$dir/objects"
+  export GIT_DIR=/workspace/.git GIT_WORK_TREE=/kept GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
+  export GIT_OBJECT_DIRECTORY="$dir/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES=/workspace/.git/objects
+  workspace_git read-tree "$1"
+  workspace_git add -f -A
+else
+  workspace_git read-tree HEAD
+  workspace_git add -A
+fi
 # Even a text diff can contain NULs when a path has the diff attribute. Send its size first.
 workspace_git diff --cached --binary --no-color --no-ext-diff --no-textconv --no-renames "$1" -- |
   head -c ${maxBytes + 1} > "$dir/patch"
@@ -93,6 +105,11 @@ interface Earlier {
   patch?: Uint8Array;
 }
 
+type Capture = {
+  box: Sandbox;
+  output: Pick<OutputHost, "projectId" | "activeValues" | "store" | "quarantine" | "contain">;
+};
+
 export function freshStarts(host: SessionHostOptions) {
   const held = new Map<string, Earlier>();
 
@@ -104,10 +121,16 @@ export function freshStarts(host: SessionHostOptions) {
     }
   }
 
-  async function collect(p: Prepared, revision: string, signal: AbortSignal, found: (ends: Promise<unknown>) => void) {
+  async function collect(
+    p: Capture,
+    revision: string,
+    signal: AbortSignal,
+    found: (ends: Promise<unknown>) => void,
+    kept = false,
+  ) {
     const result = await commandRunner(p.box).run(
       {
-        argv: ["bash", "-eo", "pipefail", "-c", capture, "bash", revision],
+        argv: ["bash", "-eo", "pipefail", "-c", capture, "bash", revision, ...(kept ? ["kept"] : [])],
         workdir: "/workspace",
         limitMs,
         keep: { head: maxBytes, tail: 0 },
@@ -200,6 +223,59 @@ export function freshStarts(host: SessionHostOptions) {
     return reason;
   }
 
+  async function recoverWork(resources: Resources, revision: string, slot: string, p: Capture) {
+    const note = (line: string) => reportWork(host, "unfinished_work_unusable", line);
+    const name = await workMember(slot).catch(async () => {
+      note("The kept folder could not be opened");
+      await retireWork(slot, () => {});
+    });
+    if (!name) return;
+    const path = join(slot, name);
+    const { containers } = host;
+    const network = resources.network;
+    if (!network) return;
+    const { scope } = resources.workBox;
+    const signal = AbortSignal.timeout(limitMs);
+    const timedOut = Promise.withResolvers<undefined>();
+    using _timeout = addAbortListener(signal, () => timedOut.resolve(undefined));
+    const readPatch = async () => {
+      const made = await containers.createSandbox({
+        ...resources.base,
+        ...resources.workBox,
+        networkId: network.id,
+        workspace: "read_only_clone",
+        temporaryHome: true,
+        keptWork: `${basename(slot)}/${name}`,
+        env: {},
+      });
+      if (!made.ok) return;
+      const id = made.value.id;
+      try {
+        if (signal.aborted || !(await containers.start(id, scope)).ok) return;
+        const output = { ...p.output, quarantine: async () => {} };
+        return await collect(
+          { box: { runtime: containers, containerId: id, scope }, output },
+          revision,
+          signal,
+          (ends) => void ends.catch(() => {}),
+          true,
+        );
+      } finally {
+        void containers.remove(id, scope, { force: true }).catch(() => {});
+      }
+    };
+    const patch = await Promise.race([readPatch(), timedOut.promise]).catch(() => undefined);
+    if (!patch || signal.aborted) note("The kept workspace could not be read or its changes failed the checks");
+    else if (patch.length) {
+      const reason = await apply(p.box, revision, patch).catch(async () => {
+        await retireWork(path, note);
+        throw new Refusal("unfinished_work_reset_failed");
+      });
+      if (!reason) return { path, note: `The earlier attempt was interrupted. ${restored} ${goAhead}` };
+    }
+    return { path };
+  }
+
   /** Lays the last finished change over this round's target. */
   async function goOn(
     writer: Sandbox,
@@ -234,9 +310,11 @@ export function freshStarts(host: SessionHostOptions) {
     if (writer && revision) {
       if (!earlier.patch || (earlier.patch.length && (await apply(writer, revision, earlier.patch))))
         return `${note} The earlier changes could not be kept. Start from the clean workspace and take a different step.`;
-      if (earlier.patch.length) note += " Its work is in /workspace as uncommitted changes.";
+      if (earlier.patch.length) note += ` ${restored}`;
     }
-    return `${note} Check the work, go on from there and take a different step.`;
+    return `${note} ${goAhead}`;
   }
-  return { captureWork, keep, take, goOn };
+  const restored = "Its work is in /workspace as uncommitted changes.";
+  const goAhead = "Check the work, go on from there and take a different step.";
+  return { captureWork, keep, take, goOn, recoverWork };
 }

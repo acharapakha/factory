@@ -169,6 +169,7 @@ export function dockerProfile(options: DockerProfileOptions) {
         readOnly: spec.workspace === "read_only_clone",
       });
     if (spec.skills) paths.push({ path: `${run}/skills`, target: skillsTarget, readOnly: true });
+    if (spec.keptWork) paths.push({ path: `runs/kept/${spec.keptWork}`, target: "/kept", readOnly: true });
     // Reject invalid paths before transport, then recheck after all daemon I/O.
     const verifyMounts = async () => {
       const binds = await mounts(dataRoot, scope, paths, options.fs?.readAcl);
