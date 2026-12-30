@@ -282,6 +282,8 @@ export async function createSessionHost(options: SessionHostOptions) {
       } = await finish(host, p, request, record.journalId, first, text.objective, extra, again, signal);
       interrupted(signal);
       if (files.summaryDigest) await keepMirror(p.resources, record.journalId);
+      if (final && p.resources.plan.work)
+        await p.resources.saveWork({ ...p.resources.plan.work, finalJournal: record.journalId });
       await record.write(result.variant, { result, ...resumable(p) }, files);
       p.resources.trace(() => endTrace?.(false));
       endTrace = undefined;
@@ -316,8 +318,9 @@ export async function createSessionHost(options: SessionHostOptions) {
           recorded = true;
         });
       end.resolve();
-      if (recorded && earlier && loss.reason === earlier.reason && !stop.aborted)
-        fresh.keep(request.fence.runId, earlier);
+      const carried = recorded && earlier && loss.reason === earlier.reason && !stop.aborted ? earlier : undefined;
+      if (carried) fresh.keep(request.fence.runId, carried);
+      if (owned && p && (p.exposed.aborted || carried?.patch)) await p.resources.saveWork(undefined);
       // Cleanup already in progress leaves its pending resources for teardown.
       const errors = owned && run.active ? await cleanup(run, run.active.resources) : [];
       if (stopped) {

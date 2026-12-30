@@ -1,6 +1,11 @@
 import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { type AssemblyReceipt, type Fence, validateAssemblyReceipt } from "@acharapakha/factory-contracts";
+import {
+  type AssemblyReceipt,
+  type Fence,
+  validateAssemblyReceipt,
+  validateJournalRef,
+} from "@acharapakha/factory-contracts";
 import {
   type SessionPreparationEventType,
   type SessionPreparationTag,
@@ -11,6 +16,7 @@ import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
 import { hash, read, replace, requireHost, take } from "./private.ts";
 import { publish } from "./proxy.ts";
+import { parkWork, retireWork, workLocation } from "./unfinished.ts";
 import { EMPTY_FOLDERS } from "./workspace-tools/empty.ts";
 import { emptyRunFolders, type WorkspaceToolsServer } from "./workspace-tools/index.ts";
 
@@ -26,6 +32,13 @@ function parsed(data: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+async function finished(root: string, journal: string) {
+  const file = await read(join(root, `${journal}.json`)).catch(() => undefined);
+  const record: unknown = file && (parsed(file) as { record?: unknown } | undefined)?.record;
+  const result = validateJournalRef(record) && record.variant === "found" && record.result;
+  return result && result.variant === "completed" && result.turnOutcome === "result";
 }
 
 /** Reproductions and legacy markers have no independent run index. They still block the whole host. */
@@ -61,6 +74,7 @@ interface Plan {
   proxyHash?: string;
   /** `started`: some may exist and nothing of the agent is in them. `made`: a container may have used them. */
   folders?: "started" | "made";
+  work?: { workspace: string; revision: string; finalJournal?: string };
 }
 export function attemptPath(root: string, { runId, attemptId, generation }: Fence) {
   return join(root, `${hash(JSON.stringify([runId, attemptId, generation]))}.attempt`);
@@ -124,6 +138,18 @@ export class Resources {
       provider,
       profileClass: "sandbox-base",
     } as const;
+  }
+  get workBox() {
+    const operationId = `${this.operationId}-kept`;
+    return { operationId, scope: { ...this.scope, assignmentId: operationId } };
+  }
+  async saveWork(work: Plan["work"]) {
+    if (work) this.plan.work = work;
+    else if (this.plan.work) delete this.plan.work;
+    else return;
+    await this.save().catch(() =>
+      this.#report("unfinished_work_marker_failed", "The workspace's recovery record could not be saved"),
+    );
   }
   /** Only an attempt without a token can be prepared again. */
   issued() {
@@ -230,6 +256,8 @@ export class Resources {
                 i.labels["factory.assignment_id"] === scope.assignmentId)),
         );
         if (found) this.containerId = found.id;
+        const reader = items.containers.find((i) => i.operationId === this.workBox.operationId);
+        if (reader) await containers.remove(reader.id, this.workBox.scope, { force: true }).catch(() => {});
         const net = items.networks.find((i) => i.kind === "sandbox-network" && i.operationId === this.operationId);
         if (net)
           this.network = {
@@ -249,14 +277,31 @@ export class Resources {
     const { containerId, network } = this;
     if (containerId)
       await this.step("container_remove_failed", async () => {
-        take(await containers.remove(containerId, scope, { force: true }), "remove_failed");
+        const result = await containers.remove(containerId, scope, { force: true });
+        if (result.ok || result.error.kind === "not_found") return;
+        take(result, "remove_failed");
       });
     /** The agent may have used the folders. They stay "made" until they are empty. */
     const uncertain = this.errors.includes("inventory_failed") || this.errors.includes("container_remove_failed");
     const used = plan.folders === "made" && (containerId !== undefined || recovery || uncertain);
     if (network && used && !uncertain)
       await this.step("empty_folders_failed", async () => {
-        take(await emptyRunFolders(containers, { ...this.base, networkId: network.id }), "empty_failed");
+        const { work, receipt } = plan;
+        const slot = work && workLocation(receipt, work.workspace, work.revision);
+        let kept = false;
+        if (work && slot) {
+          if (work.finalJournal && (await finished(host.root, work.finalJournal)))
+            await retireWork(slot, (line) => this.#report("unfinished_work_remove_failed", line));
+          else kept = await parkWork(host, work.workspace, slot, `${receipt.runId}.${this.operationId}`);
+        }
+        take(
+          await emptyRunFolders(containers, {
+            ...this.base,
+            workspace: kept ? "none" : plan.workspace,
+            networkId: network.id,
+          }),
+          "empty_failed",
+        );
         // A next try has nothing left to empty, and may find the folders gone.
         await this.folders("started");
       });
@@ -309,6 +354,15 @@ function validPlan(p: unknown): p is Plan {
     "workspace" in p &&
     (p.workspace === "none" || p.workspace === "isolated_clone" || p.workspace === "read_only_clone") &&
     (!("folders" in p) || p.folders === "started" || p.folders === "made") &&
+    (!("work" in p) ||
+      (!!p.work &&
+        typeof p.work === "object" &&
+        "workspace" in p.work &&
+        typeof p.work.workspace === "string" &&
+        "revision" in p.work &&
+        typeof p.work.revision === "string" &&
+        (!("finalJournal" in p.work) ||
+          (typeof p.work.finalJournal === "string" && /^journal-[a-f0-9]{64}$/.test(p.work.finalJournal))))) &&
     "image" in p &&
     typeof p.image === "string" &&
     (!("proxyHash" in p) || (typeof p.proxyHash === "string" && /^[a-f0-9]{64}$/.test(p.proxyHash)))
@@ -339,22 +393,22 @@ export function retryCleanup(pending: Resources) {
 }
 
 export async function recover(host: SessionHostOptions) {
-  // Only startup can remove orphaned program folders. No session has been accepted yet.
   const names = await readdir(host.root);
   let failed = false;
-  for (const name of names) {
-    if (name !== "turns" && !/^turns-[a-f0-9]{64}$/.test(name)) continue;
-    try {
-      await rm(join(host.root, name), { force: true, recursive: true });
-    } catch {
-      failed = true;
-    }
-  }
   for (const name of names.filter(marker)) {
     try {
       await recoverOne(host, name);
     } catch {
       // One broken record must not prevent the cleanup of another run.
+      failed = true;
+    }
+  }
+  // Only startup can remove orphaned program folders. No session has been accepted yet.
+  for (const name of names) {
+    if (name !== "turns" && !/^turns-[a-f0-9]{64}$/.test(name)) continue;
+    try {
+      await rm(join(host.root, name), { force: true, recursive: true });
+    } catch {
       failed = true;
     }
   }

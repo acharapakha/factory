@@ -150,6 +150,8 @@ export interface SandboxCreateSpec {
   readonly temporaryHome?: true;
   /** Workspace mount policy; exact host paths are derived from the connector's data root and scope. */
   readonly workspace: "isolated_clone" | "read_only_clone" | "none";
+  /** One kept workspace of this project, mounted read-only at /kept during patch extraction. */
+  readonly keptWork?: string;
   /** Mounted read-only at one path. The connector refuses a missing, extra, changed or writable one. */
   readonly skills?: readonly SkillMount[];
   readonly networkId: NetworkId;
@@ -621,6 +623,7 @@ const SANDBOX_SPEC_KEYS: ReadonlySet<string> = new Set([
   "profileClass",
   "image",
   "workspace",
+  "keptWork",
   "temporaryHome",
   "skills",
   "networkId",
@@ -1884,6 +1887,14 @@ function checkSandboxSpec(spec: unknown, imagePolicy: unknown): ContainerRuntime
   if (spec.workspace !== "isolated_clone" && spec.workspace !== "read_only_clone" && spec.workspace !== "none") {
     return invalidSpec("workspace", "must be isolated_clone, read_only_clone or none");
   }
+  if (
+    spec.keptWork !== undefined &&
+    (typeof spec.keptWork !== "string" ||
+      !/^[a-f0-9]{64}\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\.[a-f0-9]{64}$/.test(spec.keptWork) ||
+      spec.workspace !== "read_only_clone" ||
+      spec.temporaryHome !== true)
+  )
+    return invalidSpec("keptWork", "expected a kept workspace name, read-only clone and temporary home");
   if (spec.skills !== undefined) {
     const skillsErr = checkSkills(spec.skills);
     if (skillsErr !== null) return skillsErr;
