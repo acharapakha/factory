@@ -32,12 +32,16 @@ export type TicketReader = IntakeSource["reader"] &
 /** The reader of a project's tickets, or undefined when nothing on this machine can read them. */
 export type OpenTracker = (tracker: Tracker) => TicketReader | undefined;
 
+export type TrackerLookup = TrackerFindResult | { readonly ok: false; readonly code: "tracker_unreadable" };
+
 export interface TrackerEntry {
   /** The name that stands as `connector` in a project's configuration. */
   readonly id: string;
   /** How its owner knows it. */
   readonly title: string;
-  find?(query: string): Promise<TrackerFindResult | undefined>;
+  /** A query for an unnamed tracker must never depend on this source. */
+  readonly qualifiedOnly?: true;
+  find?(query: string): Promise<TrackerLookup | undefined>;
   /** Prepares the readers of one project. What they share, such as a queue of calls, belongs in here. */
   connect(quota?: AgentQuota): OpenTracker;
   /** Checks local prerequisites and supplies settings for setup and the API. */

@@ -47,8 +47,15 @@ export function parseWorkerProfiles(text: string): WorkerProfiles | undefined {
 /** Whether the owner chose extra profiles or roles in the file. The reviewer that an earlier version added is no such choice. */
 export const choosesModels = (project: Parsed) => !project.legacy && generatedModel(project) === undefined;
 
+/** The same selection for setup's bindings and the launcher's program profiles. */
+export function profilesForProviders(profiles: WorkerProfiles, providers?: readonly string[]): WorkerProfiles {
+  if (!providers) return profiles;
+  return Object.fromEntries(Object.entries(profiles).filter(([, { provider }]) => providers.includes(provider)));
+}
+
 /** The project with machine model chains and any provider requirements from legacy bindings. */
-export function withModels(project: Parsed, profiles: WorkerProfiles): Parsed & { readonly file: Parsed } {
+export function withModels(project: Parsed, available: WorkerProfiles): Parsed & { readonly file: Parsed } {
+  const profiles = profilesForProviders(available, project.providers);
   const legacyBindings = project.legacy ? project.settings[bindingsKey] : undefined;
   const bindings = Object.fromEntries(
     Object.entries(ROLES).map(([role, modelClass]) => [

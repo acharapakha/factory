@@ -33,8 +33,8 @@ const GUIDE = [
   ...[
     ["project list", "The projects that your login opens, and what became of those you asked for."],
     [
-      "project add <owner>/<repository> --team <team>",
-      "Ask for one more project when the user wants it. Nothing has to be edited or restarted.",
+      "project add <owner>/<repository> --team <team> [--provider <id>]...",
+      'Add a running project and start its ready tickets. Use "Tracker: Team" or "The folder of tickets: Notes" for the ticket source.',
     ],
     ["queue", "The tickets to do. `ready` ones wait for no other ticket."],
     ["ticket <ticket>", "Read the ticket. The digest names exactly this text (`answer.revision` in JSON)."],

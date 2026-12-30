@@ -44,7 +44,12 @@ function problemText(
         return `${linearTeam === undefined ? "One of the names" : team} does not name exactly one team. Ask again with a tracker title and a team key or full name: ${qualified.join(", ")}.`;
       }
       return `${linearTeam === undefined ? "One of the names" : team} does not name exactly one Linear team. Ask again with the key of the right one: ${teams.join(", ")}.`;
+    case "tracker_unreadable":
+      return `The factory cannot read the ticket source ${team}.`;
+    case "provider_unavailable":
+      return "At least one requested provider has no usable models on this factory.";
     case "team_in_use":
+      if (linearTeam?.includes(": ")) return `The ticket source ${team} already belongs to ${other}.`;
       return `The Linear team ${team} already belongs to ${other}. A team can have one project only.`;
     case "repository_in_use":
       return `The repository ${place} already belongs to ${other}.`;
@@ -82,7 +87,7 @@ export function projectText(row: Row, closedBecause?: Closed): string {
   switch (row.state) {
     case "checking":
       if (change) return "The factory checks the change. The project takes no new ticket meanwhile.";
-      return "The factory checks the repository and the team.";
+      return "The factory checks the repository and ticket source.";
     case "setting_up":
       if (change && closedBecause !== "restart_needed")
         return "The factory sets the project up with the new settings. If that fails, it goes back to the earlier ones.";

@@ -208,7 +208,12 @@ describe("instance projects", () => {
     expect(await ask("chat", { requestId, name: "docs" })).toStrictEqual(answer);
     publish({ open: false, because: "maintenance", busy: false });
     expect(await ask("chat", { requestId })).toStrictEqual(answer);
-    for (const change of [{ repository: "octo/site" }, { linearTeam: "Site" }, { name: "site" }])
+    for (const change of [
+      { repository: "octo/site" },
+      { linearTeam: "Site" },
+      { name: "site" },
+      { providers: ["codex"] },
+    ])
       await expect(ask("chat", { requestId, ...change })).rejects.toMatchObject({
         problem: { code: "IDEMPOTENCY_CONFLICT" },
       });

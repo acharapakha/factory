@@ -1691,6 +1691,8 @@ const schema62 = {
     "linear_login",
     "team_not_found",
     "team_ambiguous",
+    "tracker_unreadable",
+    "provider_unavailable",
     "team_in_use",
     "repository_in_use",
     "name_in_use",
@@ -5560,7 +5562,7 @@ const schema83 = {
   $id: "urn:factory:projects:RequestProjectInput:1",
   title: "RequestProjectInput",
   description:
-    "Request a project from a GitHub repository and a Linear team. Reusing the client-generated requestId with the same content returns the same request. Reusing it with different content gives IDEMPOTENCY_CONFLICT.",
+    "Request a project from a GitHub repository and a ticket source. Reusing the client-generated requestId with the same content returns the same request. Reusing it with different content gives IDEMPOTENCY_CONFLICT.",
   type: "object",
   additionalProperties: false,
   required: ["requestId", "repository", "linearTeam"],
@@ -5569,6 +5571,14 @@ const schema83 = {
     repository: { $ref: "urn:factory:projects:ProjectRepository:1" },
     linearTeam: { $ref: "urn:factory:projects:ProjectTeamName:1" },
     name: { $ref: "urn:factory:projects:ProjectName:1" },
+    providers: {
+      description: "Installed providers to use for all roles. Omit to use the project's default models.",
+      type: "array",
+      minItems: 1,
+      maxItems: 20,
+      uniqueItems: true,
+      items: { $ref: "urn:factory:common:Id:1" },
+    },
   },
 };
 function validate37(
@@ -5632,7 +5642,15 @@ function validate37(
       errors++;
     }
     for (const key0 in data) {
-      if (!(key0 === "requestId" || key0 === "repository" || key0 === "linearTeam" || key0 === "name")) {
+      if (
+        !(
+          key0 === "requestId" ||
+          key0 === "repository" ||
+          key0 === "linearTeam" ||
+          key0 === "name" ||
+          key0 === "providers"
+        )
+      ) {
         const err3 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -5838,8 +5856,116 @@ function validate37(
         errors++;
       }
     }
+    if (data.providers !== undefined) {
+      let data4 = data.providers;
+      if (Array.isArray(data4)) {
+        if (data4.length > 20) {
+          const err15 = {
+            instancePath: instancePath + "/providers",
+            schemaPath: "#/properties/providers/maxItems",
+            keyword: "maxItems",
+            params: { limit: 20 },
+            message: "must NOT have more than 20 items",
+          };
+          if (vErrors === null) {
+            vErrors = [err15];
+          } else {
+            vErrors.push(err15);
+          }
+          errors++;
+        }
+        if (data4.length < 1) {
+          const err16 = {
+            instancePath: instancePath + "/providers",
+            schemaPath: "#/properties/providers/minItems",
+            keyword: "minItems",
+            params: { limit: 1 },
+            message: "must NOT have fewer than 1 items",
+          };
+          if (vErrors === null) {
+            vErrors = [err16];
+          } else {
+            vErrors.push(err16);
+          }
+          errors++;
+        }
+        const len0 = data4.length;
+        for (let i0 = 0; i0 < len0; i0++) {
+          let data5 = data4[i0];
+          if (typeof data5 === "string") {
+            if (!pattern5.test(data5)) {
+              const err17 = {
+                instancePath: instancePath + "/providers/" + i0,
+                schemaPath: "urn:factory:common:Id:1/pattern",
+                keyword: "pattern",
+                params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+                message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+              };
+              if (vErrors === null) {
+                vErrors = [err17];
+              } else {
+                vErrors.push(err17);
+              }
+              errors++;
+            }
+          } else {
+            const err18 = {
+              instancePath: instancePath + "/providers/" + i0,
+              schemaPath: "urn:factory:common:Id:1/type",
+              keyword: "type",
+              params: { type: "string" },
+              message: "must be string",
+            };
+            if (vErrors === null) {
+              vErrors = [err18];
+            } else {
+              vErrors.push(err18);
+            }
+            errors++;
+          }
+        }
+        let i1 = data4.length;
+        let j0;
+        if (i1 > 1) {
+          outer0: for (; i1--; ) {
+            for (j0 = i1; j0--; ) {
+              if (func0(data4[i1], data4[j0])) {
+                const err19 = {
+                  instancePath: instancePath + "/providers",
+                  schemaPath: "#/properties/providers/uniqueItems",
+                  keyword: "uniqueItems",
+                  params: { i: i1, j: j0 },
+                  message: "must NOT have duplicate items (items ## " + j0 + " and " + i1 + " are identical)",
+                };
+                if (vErrors === null) {
+                  vErrors = [err19];
+                } else {
+                  vErrors.push(err19);
+                }
+                errors++;
+                break outer0;
+              }
+            }
+          }
+        }
+      } else {
+        const err20 = {
+          instancePath: instancePath + "/providers",
+          schemaPath: "#/properties/providers/type",
+          keyword: "type",
+          params: { type: "array" },
+          message: "must be array",
+        };
+        if (vErrors === null) {
+          vErrors = [err20];
+        } else {
+          vErrors.push(err20);
+        }
+        errors++;
+      }
+    }
   } else {
-    const err15 = {
+    const err21 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -5847,9 +5973,9 @@ function validate37(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err15];
+      vErrors = [err21];
     } else {
-      vErrors.push(err15);
+      vErrors.push(err21);
     }
     errors++;
   }
@@ -5858,7 +5984,7 @@ function validate37(
 }
 validate37.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateRequestProjectResult = validate38;
-const schema87 = {
+const schema88 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:projects:RequestProjectResult:1",
   title: "RequestProjectResult",
