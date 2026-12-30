@@ -12,7 +12,7 @@ const stage = (itemId: string) => ({ itemId, traversalId: "publish" });
 const waiting = { variant: "waiting" };
 const refused = { variant: "refused", reason: "cannot_wait" };
 
-async function session() {
+async function session(paused = () => false) {
   const tickets = new Map<string, object>();
   const waits = new Map<string, Date | null>();
   let order = 0;
@@ -99,14 +99,17 @@ async function session() {
       return { rows: [{ unsafe: false }], command: q.toUpperCase() };
     },
   }));
-  const store = db.openRepositories({
-    host: "local",
-    port: 5432,
-    database: "factory",
-    password: { revealText: () => "test" },
-    ready: { open: true },
-    max: 1,
-  });
+  const store = db.openRepositories(
+    {
+      host: "local",
+      port: 5432,
+      database: "factory",
+      password: { revealText: () => "test" },
+      ready: { open: true },
+      max: 1,
+    },
+    paused,
+  );
   registerTestCleanup(() => store.close());
   const scope = await store.resolveScope(
     {
@@ -165,6 +168,25 @@ async function session() {
 }
 
 describe("waiting pull request", () => {
+  // Why: A pause blocks fresh starts even with a free place, leaving a running ticket and hand policy alone.
+  it("blocks only new tickets until the version choice is withdrawn", async () => {
+    let paused = false;
+    const { ctx, start, wait, places, resume } = await session(() => paused);
+    await wait();
+    expect(await places()).toBe(1);
+    paused = true;
+    expect(await places()).toBe(0);
+    expect((await start("two")).decline?.recovery).toMatchObject({ recoveryRef: "update_waiting" });
+    expect((await db.readAdmission(ctx)).draining).toBe(false);
+    expect(await db.readAfterStarts(ctx, async (read) => (await read.openIntakes()).map((row) => row.itemId))).toEqual([
+      "one",
+    ]);
+    await resume();
+    await wait();
+    paused = false;
+    expect((await start("two")).disposition).toBe("applied");
+  });
+
   afterEach(() => {
     mock.restore();
   });

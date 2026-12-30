@@ -9,11 +9,15 @@ type Commands = ReturnType<typeof createCommands>;
 
 type Conversation = Awaited<ReturnType<Client["getWriterConversation"]>>;
 const states = { pending: "Not yet received", received: "Received", cancelled: "Not received" };
+function received({ state, runId }: { state: "pending" | "received" | "cancelled"; runId: string }) {
+  if (state === "received") return `Received by ${runId}`;
+  return state === "pending" ? "Waiting for the next writer turn" : states[state];
+}
 
 function lines(entry: Conversation["entries"][number]): string[] {
   switch (entry.variant) {
     case "remark":
-      return [`You  ${quoted(entry.text)}  ${states[entry.state]}`];
+      return [`You  ${quoted(entry.text)}  ${received(entry)}`];
     case "answer":
       return [`You chose option ${entry.optionId.slice(1)} for question ${entry.askId}.  ${states[entry.state]}`];
     case "question":
@@ -45,7 +49,7 @@ export function talkVerb(commands: Commands): Verb {
         }
         if (!operations.includes("GetWriterTalk")) return { status: "refused", code: "operation_unavailable" };
         const data = await client.getWriterTalk(id, call);
-        const remarks = data.entries.map(({ text, state }) => `You  ${quoted(text)}  ${states[state]}`);
+        const remarks = data.entries.map((entry) => `You  ${quoted(entry.text)}  ${received(entry)}`);
         return { status: "ok", data, text: remarks.join("\n") || "No remarks yet." };
       });
     },
@@ -110,7 +114,10 @@ export function steerVerb(commands: Commands): Verb {
             ),
         });
         return result.status === "applied"
-          ? { ...result, note: "Recorded. The writer will see this on its next turn." }
+          ? {
+              ...result,
+              note: "Recorded. The writer will see this on its next turn. If its run ends before, the next writer gets it.",
+            }
           : result;
       });
     },

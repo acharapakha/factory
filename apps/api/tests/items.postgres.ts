@@ -58,6 +58,7 @@ import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/facto
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 import { intakeBindings } from "../src/bindings/intake.ts";
 import { spendBindings } from "../src/bindings/spend.ts";
+import { ticketsBeforeRestart } from "../src/bindings/work.ts";
 import { chatOf, principal } from "./fixtures/client-sessions.ts";
 import { closeFixtures, fixtureCleanups } from "./fixtures/folder.ts";
 import { callHandlers } from "./fixtures/handlers.ts";
@@ -833,7 +834,8 @@ describe("items", () => {
 
   // Only the assignee may read the stored guide. The terminal must give a way forward while no task exists.
   it("a private repository denial reaches the owner through steps and text status", async () => {
-    const { owner, member, projectId, asOwner, stepId, itemId, cli } = await waitingStep();
+    const { owner, member, projectId, asOwner, stepId, itemId, cli, context } = await waitingStep();
+    expect(await ticketsBeforeRestart(context)).toMatchObject({ waitingFor: [], staysOpen: [{ itemId }] });
     expect(await asOwner("select step_id from public.human_steps where setup ? 'ownerId'")).toStrictEqual([]);
     const view = await owner.getHumanStepDetails(stepId);
     expect(view.view).toStrictEqual(await owner.getHumanStep(stepId));
@@ -3166,7 +3168,7 @@ describe("items", () => {
     state = join(root, "fresh");
     expect(steer()).toMatch(/Already recorded/);
     const shown = cli("talk", itemId);
-    expect(shown).toMatch(/Keep the old spelling.*Not yet received/);
+    expect(shown).toMatch(/Keep the old spelling.*Waiting for the next writer turn/);
     if (shown.includes("\x1b")) expect.unreachable();
     if ((await owner.getWriterTalk(itemId)).entries.length !== 1) expect.unreachable();
     await expect(send("different")).rejects.toMatchObject(problem("IDEMPOTENCY_CONFLICT"));

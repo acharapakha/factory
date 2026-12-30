@@ -102,7 +102,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
   const closing: (() => Promise<unknown>)[] = [];
   let failed = true;
   try {
-    const { context, brokerContext, close } = await openDatabase(config.database, actor, projectId, () =>
+    const { context, brokerContext, close } = await openDatabase(config.database, actor, projectId, dataRoot, () =>
       gone.reject(new Error("The database did not come back within a minute")),
     );
     closing.push(close);

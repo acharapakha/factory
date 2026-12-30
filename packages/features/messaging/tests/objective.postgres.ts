@@ -197,10 +197,10 @@ async function writing() {
       deliveryIds: consumedDeliveryIds,
     }: Pick<TurnExecution, "logicalTurn" | "batchId" | "deliveryIds"> & Partial<Pick<TurnExecution, "fence">>,
     turnOutcome: "result" | "continue" | "waiting_for" = "result",
-    result: Pick<Parameters<typeof commitTurn>[2], "review" | "research"> = {},
+    result: Pick<Parameters<typeof commitTurn>[2], "review" | "research" | "report"> = {},
     stagedRequests: RequestIdentity[] = [],
   ) {
-    const checkpointId = `finish-${logicalTurn.logicalTurnSeq}`;
+    const checkpointId = `finish-${fence.runId}-${logicalTurn.logicalTurnSeq}`;
     const candidate = logicalTurn.logicalTurnSeq === 1 && turnOutcome === "result";
     const command = aTurnCommit({
       logicalTurn,
@@ -286,15 +286,23 @@ function firstMove(s: Setup, runId: RunId, toState: "stopped" | "provisioning") 
   );
 }
 
-/** The writer leaves its provider in the middle of a turn. */
-async function giveUp(s: Setup, { logicalTurn, fence }: Pick<TurnExecution, "logicalTurn" | "fence">) {
+/** The writer ends in the middle of a turn, by default because it leaves its provider. */
+async function giveUp(
+  s: Setup,
+  { logicalTurn, fence }: Pick<TurnExecution, "logicalTurn" | "fence">,
+  end: { tag: "superseded" } | { tag: "failed"; reason: "recovery_exhausted" } = { tag: "superseded" },
+) {
   const { runId } = fence;
   await abandonTurn(s.context, { logicalTurn, fence, event: "failover_fresh_session" }, testRunRules);
   await s.asOwner("update public.run_fences set run_state=$1 where run_id=$2", [
-    JSON.stringify({ runId, tag: "superseded" }),
+    JSON.stringify({ runId, ...end }),
     runId,
   ]);
-  await fenceAttempt(s.context, { variant: "stop", runId, projectId: s.projectId, requestId: "close" }, testRunRules);
+  await fenceAttempt(
+    s.context,
+    { variant: "stop", runId, projectId: s.projectId, requestId: `close-${runId}` },
+    testRunRules,
+  );
 }
 
 async function takeOver(s: Setup, assignment: string) {
@@ -338,7 +346,7 @@ async function mailbox() {
       proposalRef: id,
       originatingFence: fence,
       adoptedFences: [],
-      dispositionRef: "finish-1",
+      dispositionRef: `finish-${runId}-1`,
     };
     const message: Message = {
       projectId,
@@ -431,6 +439,15 @@ async function choose({ s, run, seed, post }: Awaited<ReturnType<typeof mailbox>
     values ($1,'ask',$2,$3,1,1,'{}','ask','owner','one',now(),now(),false,$4,'o2')`,
     [s.projectId, run.runId, run.assignmentId, id],
   );
+}
+
+/** The stored run and the state of each answer. */
+async function answers({ s, run }: Awaited<ReturnType<typeof mailbox>>) {
+  const rows = await s.asOwner("select citation_id,run_id from public.owner_remarks");
+  const input = await readTogether(s.context, (r) => r.ownerInput(run.itemId));
+  return input
+    .filter(({ kind }) => kind === "answer")
+    .map(({ id, state }) => [rows.find((row) => row.citation_id === id)?.run_id, state]);
 }
 
 describe("objective", () => {
@@ -1669,12 +1686,12 @@ describe("objective", () => {
     });
   });
 
-  // Talk, admission and the ship gate must agree about whether another turn can receive the remark.
-  it("only a writer that can still take a turn keeps a remark pending", async () => {
+  // A remark waits for the next writer as long as the ticket's try can still have one. Only a live writer takes new ones.
+  it("a remark is pending until the ticket's try ends, whatever its writer does", async () => {
     const { s, run, post, talk } = await writing();
     const { resultingRef } = await post();
     const { runId, itemId } = run;
-    for (const [status, tag, reason, interrupt, pending] of [
+    for (const [status, tag, reason, interrupt, writes] of [
       ["running", "idle", "new_attempt", null, true],
       ["paused", "stopped", "stop", null, true],
       ["running", "stopping", "stop", "stop", true],
@@ -1690,6 +1707,7 @@ describe("objective", () => {
       ["running", "failed", "new_attempt", null, false],
       ["running", "cancelled", "new_attempt", null, false],
       ["running", "superseded", "new_attempt", null, false],
+      ["parked_runtime", "stopped", "stop", null, false],
       ["delivered", "idle", "new_attempt", null, false],
       ["stopping", "idle", "new_attempt", null, false],
     ] as const) {
@@ -1700,16 +1718,16 @@ describe("objective", () => {
         [JSON.stringify({ runId, tag, ...(interrupt && { interrupt: { kind: interrupt } }) }), reason],
       );
       const view = await talk();
-      expect([view?.entries[0]?.state, view?.runId], [status, tag, reason, interrupt].join(" ")).toStrictEqual(
-        pending ? ["pending", runId] : ["cancelled", undefined],
-      );
+      const ended = status === "delivered" || status === "stopping";
+      expect([view?.entries[0]?.state, view?.runId], [status, tag, reason, interrupt].join(" ")).toStrictEqual([
+        ended ? "cancelled" : "pending",
+        writes ? runId : undefined,
+      ]);
       const input = await readTogether(s.context, (r) => r.ownerInput(itemId));
       expect<unknown>(input.map(({ kind, id, state }) => [kind, id, state])).toStrictEqual([
-        ["remark", resultingRef?.id, pending ? "pending" : "cancelled"],
+        ["remark", resultingRef?.id, view?.entries[0]?.state],
       ]);
     }
-    await s.asOwner("update public.items_projection set status='running',route='[]'");
-    if ((await talk())?.entries[0]?.state !== "cancelled") expect.unreachable();
   });
 
   // The checkpoint restarts the writer, but its next turn hits a limit before acknowledging the remark.
@@ -1728,7 +1746,126 @@ describe("objective", () => {
     if (!content.objective.includes(JSON.stringify(text))) expect.unreachable();
     if ((await talk())?.entries[0]?.state !== "pending") expect.unreachable();
     if ((await finish(execution)).turnOutcome !== "result") expect.unreachable();
-    if ((await talk())?.entries[0]?.state !== "received") expect.unreachable();
+    const received = [[replacement.runId, "received"]];
+    expect<unknown>((await talk())?.entries.map((e) => [e.runId, e.state])).toStrictEqual(received);
+    // A remark stored before remarks moved still has the run that it was given to.
+    await s.asOwner("update public.owner_remarks set run_id=$1", [run.runId]);
+    expect<unknown>((await talk())?.entries.map((e) => [e.runId, e.state])).toStrictEqual(received);
+  });
+
+  // The next writer can belong to another stage, so neither its assignment nor its pass is the one of the failed run.
+  it("a remark that a failed run never received goes once to the next writer of the ticket", async () => {
+    const { s, run, post, talk, text, next, finish } = await writing();
+    await firstMove(s, run.runId, "provisioning");
+    const { logicalTurn, fence } = run;
+    await abandonTurn(s.context, { logicalTurn, fence, event: "stop_or_cancel" }, testRunRules);
+    await post();
+    const shown = await next();
+    if (!shown.content.objective.includes(JSON.stringify(text))) expect.unreachable();
+    const failed = { tag: "failed", reason: "recovery_exhausted" } as const;
+    await giveUp(s, shown.execution, failed);
+    const state = async () => {
+      const view = await talk();
+      return [view?.runId, view?.entries.map((e) => [e.runId, e.state])];
+    };
+    expect<unknown>(await state()).toStrictEqual([undefined, [[run.runId, "pending"]]]);
+
+    const start = (name: string, options: Parameters<typeof startRun>[2]) =>
+      startRun(s, name, { item: "writing", ...options });
+    for (const [name, options] of [
+      ["review", { reviews: headRevision }],
+      ["test", { research: "test", writing: baseRevision }],
+    ] as const) {
+      const other = await start(name, options);
+      // A review only reads the remark as a decision.
+      const quoted = (await present(s, other)).content.objective.includes(JSON.stringify(text));
+      expect(quoted).toBe(name === "review");
+      await giveUp(s, other, failed);
+      expect<unknown>(await state()).toStrictEqual([undefined, [[run.runId, "pending"]]]);
+    }
+
+    const second = await start("second", { writing: baseRevision });
+    const { execution, content } = await present(s, second);
+    if (!content.objective.includes(JSON.stringify(text))) expect.unreachable();
+    if (execution.possiblySeen !== true) expect.unreachable();
+    if ((await finish(execution)).turnOutcome !== "result") expect.unreachable();
+    expect<unknown>(await state()).toStrictEqual([undefined, [[second.runId, "received"]]]);
+
+    const third = await start("third", { writing: baseRevision });
+    if ((await present(s, third)).content.objective.includes(JSON.stringify(text))) expect.unreachable();
+    expect<unknown>(await state()).toStrictEqual([third.runId, [[second.runId, "received"]]]);
+  });
+
+  // The run counts as failed, but its finished turn can still be stored. Both writers would then have received the remark.
+  it("a remark stays with a turn that can still commit", async () => {
+    const { s, run, post, talk, text, finish } = await writing();
+    await post();
+    const { execution } = await present(s, run);
+    await s.asOwner("update public.run_fences set run_state=$1 where run_id=$2", [
+      JSON.stringify({ runId: run.runId, tag: "failed", reason: "recovery_exhausted" }),
+      run.runId,
+    ]);
+    const second = await startRun(s, "second", { item: "writing", writing: baseRevision });
+    const other = await present(s, second);
+    if (other.content.objective.includes(JSON.stringify(text))) expect.unreachable();
+    expect((await talk())?.entries.map((e) => [e.runId, e.state])).toStrictEqual([[run.runId, "pending"]]);
+    await finish(execution, "continue");
+    if ((await finish(other.execution)).turnOutcome !== "result") expect.unreachable();
+    expect((await talk())?.entries.map((e) => [e.runId, e.state])).toStrictEqual([[run.runId, "received"]]);
+  });
+
+  // A helper can be the only writer that is live, but it works on one part and its report isn't the change.
+  it("a waiting remark passes a helper by and reaches the closing writer", async () => {
+    const { s, run: parent, post, talk, text, finish } = await writing();
+    const { context, projectId } = s;
+    const { logicalTurn, fence } = parent;
+    const state = async () => (await talk())?.entries.map((e) => [e.runId, e.state]);
+    const plan = { parts: [{ objective: "Check the change", paths: ["tests"] }] };
+    const { execution: planned } = await present(s, parent);
+    const { requestIdentity } = await stageDelegation(
+      context,
+      { logicalTurn, fence },
+      { plan, admissionRef: "admitted" },
+      testChannelRules,
+    );
+    const complete = (runId: RunId) =>
+      s.asOwner("update public.run_fences set run_state=$1,terminal=true where run_id=$2", [
+        JSON.stringify({ runId, tag: "completed" }),
+        runId,
+      ]);
+    await finish(planned, "result", {}, [requestIdentity]);
+    await complete(parent.runId);
+    const published = await readTogether(context, (r) => r.delegation(parent.runId));
+    if (!published) expect.unreachable();
+    const accepted = { reason: "accepted", provider: "claude", reviewer: null, timeLimitMs: 60_000 } as const;
+    await recordDelegationDecision(context, published, accepted);
+
+    const start = (name: string, options: Parameters<typeof startRun>[2] = {}) =>
+      startRun(s, name, { item: "writing", traversal: "writing", writing: baseRevision, ...options });
+    const lost = await start("lost");
+    if ((await post(lost.runId)).disposition !== "applied") expect.unreachable();
+    await giveUp(s, lost, { tag: "failed", reason: "recovery_exhausted" });
+
+    const helper = await start("helper", {
+      helper: { variant: "helper", parentRunId: parent.runId, partIndex: 0, allowedPaths: ["tests"] },
+    });
+    if ((await talk())?.runId !== undefined) expect.unreachable();
+    expect((await post(helper.runId, "to-helper", "1")).decline?.code).toBe("attempt_superseded");
+    const shown = await present(s, helper);
+    if (shown.content.objective.includes(JSON.stringify(text))) expect.unreachable();
+    const bytes = Buffer.from("Looks clean");
+    const report = { digest: digestBytes(bytes), size: bytes.length };
+    await s.store.put(projectId, bytes, report.digest);
+    if ((await finish(shown.execution, "result", { report })).turnOutcome !== "result") expect.unreachable();
+    expect(await state()).toStrictEqual([[lost.runId, "pending"]]);
+    await complete(helper.runId);
+    await recordDelegationEnd(context, published, 0, { outcome: "done", reportRef: report.digest });
+
+    const closing = await start("closing", { closing: { variant: "closing", parentRunId: parent.runId } });
+    const last = await present(s, closing);
+    if (!last.content.objective.includes(JSON.stringify(text))) expect.unreachable();
+    if ((await finish(last.execution)).turnOutcome !== "result") expect.unreachable();
+    expect(await state()).toStrictEqual([[closing.runId, "received"]]);
   });
 
   // A stopped run can receive more remarks until another run takes over the same work.
@@ -1756,7 +1893,7 @@ describe("objective", () => {
     await firstMove(s, replacement.runId, "provisioning");
     expect((await talk())?.runId).toBe(replacement.runId);
     if ((await post(replacement.runId, "another", "1")).disposition !== "applied") expect.unreachable();
-    expect((await talk())?.entries.map((e) => e.state)).toStrictEqual(["cancelled", "pending"]);
+    expect((await talk())?.entries.map((e) => e.state)).toStrictEqual(["pending", "pending"]);
   });
 
   // A lost activity reply must not collect later mail or hand the host a reordered list.
@@ -1857,9 +1994,24 @@ describe("objective", () => {
     if (execution.possiblySeen !== true) expect.unreachable();
     expect(await s.received(replacement.runId)).toStrictEqual(["ask", "tracker"]);
     if ((await finish(execution)).turnOutcome !== "result") expect.unreachable();
-    expect(
-      (await readTogether(s.context, (r) => r.ownerInput(run.itemId))).map(({ kind, state }) => [kind, state]),
-    ).toStrictEqual([["answer", "received"]]);
+    expect(await answers(box)).toStrictEqual([[run.runId, "received"]]);
+  });
+
+  // An answer belongs to the work of the run that asked. A direct remark given beside it goes on alone.
+  it("a writer on another assignment gets the direct remark, but not the answer", async () => {
+    const box = await mailbox();
+    const { s, run, input, post, talk, text, finish } = box;
+    await firstMove(s, run.runId, "provisioning");
+    await choose(box);
+    await post(run.runId, "remark", "2");
+    await giveUp(s, input, { tag: "failed", reason: "recovery_exhausted" });
+    const replacement = await takeOver(s, "another");
+    const { execution, content } = await present(s, replacement);
+    if (!content.objective.includes(JSON.stringify(text))) expect.unreachable();
+    expect(content.objective).not.toMatch(/Which spelling/);
+    if ((await finish(execution)).turnOutcome !== "result") expect.unreachable();
+    expect((await talk())?.entries.map((e) => [e.runId, e.state])).toStrictEqual([[replacement.runId, "received"]]);
+    expect(await answers(box)).toStrictEqual([[run.runId, "cancelled"]]);
   });
 
   // An item fact can quote a private citation even when the citation itself is hidden.

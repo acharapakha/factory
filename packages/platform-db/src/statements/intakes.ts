@@ -236,6 +236,11 @@ export const ruledOut = declare<[string], boolean>(
      where item_id=$1 and decision<>'allow' limit 1`,
   () => true,
 );
+export const waitingForStep = declare<[], string>(
+  "callback",
+  "select item_id from public.human_steps where waiter='waiting'",
+  ({ item_id }) => String(item_id),
+);
 /** Every try of the project that may still be at work. */
 export const openTries = declare<[], LatestTry>(
   "callback",

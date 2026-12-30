@@ -405,7 +405,19 @@ A final refusal is a `StorageRefusal`. Its `code` is `invalid_request`, `attempt
   A later attempt can adopt the same sealed result again.
   `abandonTurn(ctx, request, runs)` keeps the number and only changes the turn, also after several bumps.
 - `bindBatch(ctx, request, batch, channel, objectiveDigest?)` saves one immutable binding, including empty results. `readBinding(ctx, request)` reads it under the reservation. `readTurnOrigin(ctx, request)` tells a later attempt, under its own live fence, which batch and content digest the original attempt got. `undefined` means that nothing was bound. A wrong attempt is refused, and so is one that only took a sealed turn over. `readTurnSeal(ctx, request)` names the attempt that wrote the journal and the digest of an adopted completion. `readRunItem(ctx, runId)` names the item of a run, once its first session is assembled. `readEndedRuns(ctx, runIds)` names those of at most 100 runs whose item is delivered, failed, closed or cancelled. `stageMessage(ctx, request, proposal, channel)` reuses a tool and input digest within a turn.
-- `readConversation(ctx, itemId)` gives a verified owner the current writer and the posted thread on one snapshot. The pipeline ID is the item ID. The revision is the last sequence as a string, starting at `"0"`. Both `postRemark` and checkpoint publication take the project label lock before finding the next sequence across owner citations and writer messages. `writerTalk` keeps the remarks-only response. `answerAsk(ctx, command)` stores the owner's choice as a citation and queues one wake-up with the receipt. `resolveOwnerWait(ctx, request)` observes, expires or cancels a question. Both lock the question before reading the database clock, so only one of them ends it. In `readTogether`, `ownerInput(itemId)` gives the gate citation IDs and digests, delivery states and the question and option IDs of answers, without text.
+- `readConversation(ctx, itemId)` gives a verified owner the current writer and the posted thread on one snapshot.
+  The pipeline ID is the item ID.
+  The revision is the last sequence as a string, starting at `"0"`.
+  Both `postRemark` and checkpoint publication take the project label lock before finding the next sequence across owner citations and writer messages.
+  `writerTalk` keeps the remarks-only response.
+  A direct remark is pending until a turn that quotes it commits or the item ends.
+  Binding it to a turn moves it to that turn's run, and a received one names the run of the committed turn.
+  An answer keeps the run that asked, and only that run or its replacement after a provider switch receives it.
+  A delegated helper is never the current writer, so it gets neither.
+  `answerAsk(ctx, command)` stores the owner's choice as a citation and queues one wake-up with the receipt.
+  `resolveOwnerWait(ctx, request)` observes, expires or cancels a question.
+  Both lock the question before reading the database clock, so only one of them ends it.
+  In `readTogether`, `ownerInput(itemId)` gives the gate citation IDs and digests, delivery states and the question and option IDs of answers, without text.
 - `scanMailbox(ctx, request, channel)` returns the deliveries of abandoned turns to the mailbox and ends their staged rows. Scan at the start of each turn, before binding. It lists the staged rows abandoned since the last checkpoint, so a repeated scan gives the same answer. A dead-run scan needs an ended run. `readMailbox(ctx, { logicalTurn, fence })` returns the waiting mail, the bound mail in presentation order and the staged rows. Repair scans and `redirectDelivery` are refused.
 - `stageResult(itemId)` also reads sealed bug findings and tests. `recordReproduction` stores the first untrusted test report or refusal for a reproduction traversal. `bugInput` reads only outputs from the active route. A red report from untrusted code can only let the writer begin.
 - `retroReports` reads recent retro results and the answers for each report's digest in a consistent snapshot.

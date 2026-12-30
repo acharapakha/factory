@@ -267,6 +267,19 @@ If a login is refused or a plan runs out during a turn, the runner reports the c
 - **`API …` or `worker …` about the database** The database stopped. Look at it with `pnpm stack:logs`.
 - **`worker … Temporal isn't ready …`** Run `pnpm stack:down`, then start again. Your data stays.
 
+## Choose when to update a checkout
+
+Run `node apps/cli/src/main.ts new-version` for the running commit, the newest green main found with Git and `gh`, and up to five changes.
+The factory checks at startup and every five minutes. Installed releases cannot check yet.
+
+Only the installation owner can choose. Add `now` for immediate instructions, or `once-idle` to pause new starts across projects without touching the tracker.
+Open tickets continue. Tickets waiting for a person or in a stopped project stay open without delaying the update.
+Use `new-version cancel` to withdraw the choice or `new-version now` to skip the wait.
+
+When ready, `waiting` and `new-version` show the manual steps. Stop the factory with Ctrl-C, then run `git merge --ff-only <commit>` with the first 12 characters of the green commit shown, followed by `pnpm install --frozen-lockfile` and `pnpm factory:up`.
+The pause survives a restart on the old commit. Starting on the chosen commit or a newer one clears it and preserves any drain you set by hand.
+If the new version does not start, go back to the earlier one and take the choice back with `factory new-version cancel`.
+
 ## Check an update before stopping the factory
 
 Leave the installed build running. In a separate checkout with the proposed version, install its dependencies and use the same Compose settings as the running stack, including overrides from `.env`. Run `node deploy/local/check.ts`.

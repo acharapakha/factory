@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { validateId } from "@acharapakha/factory-contracts";
 import { matchesFullName } from "./facts.ts";
 import { type GhExec, ghBase, ghOptions, ghResponse, pushScope, run } from "./gh.ts";
@@ -310,4 +312,109 @@ export async function findGitHubRepositories(origin?: string, exec: GhExec = run
   } catch {
     return failed;
   }
+}
+
+const query = `query($owner:String!, $name:String!, $oid:GitObjectID!) {
+  repository(owner:$owner, name:$name) { object(oid:$oid) { ... on Commit {
+    checkSuites(first:100) { pageInfo { hasNextPage } nodes { branch { name } workflowRun { event } status conclusion } }
+  } } }
+}`;
+
+/** The launcher's own checkout. Never use a project's repository or credentials here. */
+export function checkoutVersions(
+  cwd: string,
+  execute: (program: string, args: string[]) => Promise<string> = async (program, args) => {
+    const { PATH, HOME, GH_CONFIG_DIR, XDG_CONFIG_HOME, SSH_AUTH_SOCK } = process.env;
+    return (
+      await promisify(execFile)(program, args, {
+        cwd,
+        timeout: 30000,
+        env: {
+          PATH,
+          HOME,
+          GH_CONFIG_DIR,
+          XDG_CONFIG_HOME,
+          SSH_AUTH_SOCK,
+          GIT_TERMINAL_PROMPT: "0",
+          GH_PROMPT_DISABLED: "1",
+        },
+      })
+    ).stdout;
+  },
+) {
+  const fetchMain = () => execute("git", ["fetch", "origin", "main"]);
+  const isAncestor = async (base: string, head: string) => {
+    if (!sha(base) || !sha(head)) throw new Error("Cannot identify the factory version.");
+    return (await execute("git", ["merge-base", base, head])).trim() === base;
+  };
+  async function includes(target: string, running: string) {
+    try {
+      return await isAncestor(target, running);
+    } catch {
+      await fetchMain();
+      return isAncestor(target, running);
+    }
+  }
+  async function newer(running: string, known: string) {
+    const origin = (await execute("git", ["remote", "get-url", "origin"])).trim();
+    const address = repositoryAddress(origin.replace(/^(?:ssh:\/\/)?git@github\.com[:/]/i, ""));
+    if (!address || !sha(running)) throw new Error("Cannot identify the factory checkout.");
+    await fetchMain();
+    const available = (await execute("git", ["rev-parse", "origin/main"])).trim();
+    if (!sha(available)) throw new Error("Missing main commit.");
+    if (available === known || !(await isAncestor(known, available))) return;
+    const response = await execute("gh", [
+      "api",
+      "graphql",
+      "-f",
+      `query=${query}`,
+      "-f",
+      `owner=${address.owner}`,
+      "-f",
+      `name=${address.name}`,
+      "-f",
+      `oid=${available}`,
+    ]);
+    const result: unknown = JSON.parse(response);
+    const repo = record(result) && !result.errors && record(result.data) && result.data.repository;
+    const suites = record(repo) && record(repo.object) && repo.object.checkSuites;
+    if (
+      !record(suites) ||
+      !record(suites.pageInfo) ||
+      suites.pageInfo.hasNextPage !== false ||
+      !Array.isArray(suites.nodes)
+    )
+      throw new Error("Incomplete push checks.");
+    let pushed = false;
+    for (const suite of suites.nodes) {
+      if (!record(suite)) throw new Error("Missing check suite.");
+      if (
+        !record(suite.branch) ||
+        suite.branch.name !== "main" ||
+        !record(suite.workflowRun) ||
+        suite.workflowRun.event !== "push"
+      )
+        continue;
+      if (suite.status !== "COMPLETED" || suite.conclusion !== "SUCCESS") return;
+      pushed = true;
+    }
+    if (!pushed) return;
+    const log = await execute("git", [
+      "log",
+      "--first-parent",
+      "-5",
+      "--format=%P%x00%s%x00%b%x00",
+      `${running}..${available}`,
+    ]);
+    const fields = log.split("\0");
+    const changes = [];
+    for (let i = 0; i + 2 < fields.length && changes.length < 5; i += 3) {
+      const body = fields[i + 2]?.trim().split("\n")[0];
+      const title = (fields[i]?.trim().includes(" ") && body) || fields[i + 1] || "";
+      changes.push([...title].slice(0, 160).join(""));
+    }
+    return { available, changes };
+  }
+
+  return { includes, newer };
 }

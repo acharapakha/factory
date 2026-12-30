@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import {
   type ClientPrincipal,
+  type NewVersion,
   type OwnerCommand,
   type RunId,
   validateCancelWork,
@@ -21,8 +22,10 @@ import {
   AGENT_REPORTS_HEADER,
   type AgentReport,
   notMoving,
+  readRoundRetry,
   returnReason,
   roundRetryReason,
+  statusSentence,
   WORK_FOLDER_HEADER,
 } from "@acharapakha/factory-contracts/words";
 import {
@@ -38,6 +41,7 @@ import {
   isOwner,
   type ProjectContext,
   type Reads,
+  readAfterStarts,
   readTogether,
   readWork,
   readWorkPath,
@@ -649,3 +653,48 @@ export function workBindings(
 }
 
 const revision = (expectedRevision: string | undefined) => (expectedRevision === undefined ? {} : { expectedRevision });
+
+export function personNeeded(facts: Parameters<typeof statusSentence>[0]) {
+  if (facts.openApprovals) return "Waits for approval.";
+  if (facts.openQuestion) return "Waits for an answer.";
+  if (facts.progress.waitsFor?.kind === "resume") return "The stopped run needs someone to resume or end it.";
+  const { action, now } = statusSentence(facts, Date.now());
+  // A scheduled retry offers resume too, but the factory can still make that retry itself.
+  if (facts.work.status.startsWith("parked_") || (action && !readRoundRetry(facts.reason))) return now;
+}
+
+export function ticketsBeforeRestart(context: ProjectContext) {
+  return readAfterStarts(context, async (read, active, pendingApproval) => {
+    const waitingFor: NewVersion["waitingFor"] = [];
+    const staysOpen: NewVersion["staysOpen"] = [];
+    const intakes = await read.openIntakes();
+    if (!intakes.length) return { waitingFor, staysOpen };
+    const waitingForStep = await read.waitingForStep();
+    const outside = await outsideOf(read, intakes.map((row) => row.itemId).filter(validateItemId));
+    for (const { itemId, ticket } of intakes) {
+      if (!validateItemId(itemId)) throw new Error("Cannot identify an open ticket.");
+      const row = { projectId: context.projectId, itemId, ticket: ticket.identifier };
+      if (!active) {
+        staysOpen.push({ ...row, why: "Stays open, its project is stopped." });
+        continue;
+      }
+      if (waitingForStep.has(itemId)) {
+        staysOpen.push({ ...row, why: "Waits for a person to finish a step." });
+        continue;
+      }
+      const work = await read.work(itemId);
+      const why =
+        work &&
+        personNeeded({
+          work: statusOf(context, itemId, work),
+          reason: reasonOf(context, itemId, work, outside(itemId)),
+          progress: progressOf(context, itemId, work, outside(itemId)),
+          openApprovals: (await pendingApproval(itemId)) ? 1 : 0,
+          openQuestion: (await read.openQuestions(itemId)).length > 0,
+        });
+      if (why) staysOpen.push({ ...row, why });
+      else waitingFor.push(row);
+    }
+    return { waitingFor, staysOpen };
+  });
+}

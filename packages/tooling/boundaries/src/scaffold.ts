@@ -48,11 +48,11 @@ const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const ROOT_ENTRY = { ".": "./src/index.ts" } as const;
 const TS_SCRIPTS = {
   typecheck: "tsc -p tsconfig.json",
-  test: "bun test --parallel .test.ts",
+  test: "bun test --timeout=30000 --parallel .test.ts",
 } as const;
 const GROUP_SCRIPTS = {
   ...TS_SCRIPTS,
-  test: "bun test --parallel .test.ts",
+  test: "bun test --timeout=30000 --parallel .test.ts",
 } as const;
 
 export interface NewUnit {

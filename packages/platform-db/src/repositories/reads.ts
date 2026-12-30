@@ -10,7 +10,7 @@ import {
 import { digest, sortSet } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
-import { read as approval, newestOfItem } from "../statements/approvals.ts";
+import { read as approval, newestOfItem, openOfItem } from "../statements/approvals.ts";
 import {
   direction,
   earlierLabels,
@@ -36,14 +36,17 @@ import { bodiesOfItems, read as effect, publications, publicationUpdates } from 
 import {
   acceptedOnRoute,
   lastTryStates,
+  lockStarts,
   originalStart,
   repairWaits,
   startedItems,
   triesOfItems,
+  waitingForStep,
 } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
 import { missingWorkflows } from "../statements/lost-items.ts";
 import { type ItemTiming, itemIntervals, itemTurnTimings } from "../statements/observations.ts";
+import { projectActive } from "../statements/project-active.ts";
 import { questionsHeld } from "../statements/releases.ts";
 import { continuation, openQuestions, remarks } from "../statements/remarks.ts";
 import {
@@ -109,7 +112,7 @@ function bothReviews(found: readonly [ReviewRow, ...ReviewRow[]], whole: boolean
  * The project's reads on an open transaction. Storage hands them to a callback that may open no transaction of its own.
  * Each gives null or an empty list on a miss.
  */
-export function reads(tx: Tx, projectId: string) {
+export function reads(tx: Tx, projectId: string, updateWaiting = () => false) {
   const known = (id: string) => {
     if (!validateId(id)) invalid("Invalid ID");
     return id;
@@ -493,8 +496,9 @@ export function reads(tx: Tx, projectId: string) {
     /** Why each of the open items last went back, until an approval after it was given. */
     lastReturns: async (itemIds: readonly string[]) =>
       new Map((await tx.query(ship.lastReturns, itemIds.map(known))).map((row) => [row.itemId, row])),
-    automaticPlaces: () => automaticPlaces(tx),
+    automaticPlaces: () => automaticPlaces(tx, updateWaiting),
     openIntakes: () => activeTries(tx.query),
+    waitingForStep: async () => new Set(await tx.query(waitingForStep)),
     /** The keys of the tracker's tickets whose item can still do something. */
     ticketsAtWork: (connectorInstanceId: string) => ticketsAtWork(tx, known(connectorInstanceId)),
     /** The state of the last try of each named source ID. One that was never tried is missing. */
@@ -535,7 +539,25 @@ export async function readPlanAnswer(
 
 /** Runs `work` on one read-only snapshot: all its reads see the same commit. */
 export function readTogether<T>(ctx: ProjectContext, work: (read: Reads) => Promise<T>): Promise<T> {
-  return repository(ctx).snapshot((tx) => work(reads(tx, ctx.projectId)));
+  const repo = repository(ctx);
+  return repo.snapshot((tx) => work(reads(tx, ctx.projectId, repo.updateWaiting)));
+}
+
+/** Read committed so the first read after the lock sees a start that was already past its admission check. */
+export function readAfterStarts<T>(
+  ctx: ProjectContext,
+  work: (read: Reads, active: boolean, pendingApproval: (itemId: string) => Promise<boolean>) => Promise<T>,
+) {
+  const repo = repository(ctx);
+  return repo.run(async (tx) => {
+    await tx.query(lockStarts, ctx.projectId);
+    const read = reads(tx, ctx.projectId, repo.updateWaiting);
+    return work(read, (await tx.query(projectActive))[0] === true, async (itemId) => {
+      for (const id of await tx.query(openOfItem, itemId))
+        if ((await read.approval(id))?.state.tag === "pending") return true;
+      return false;
+    });
+  });
 }
 export function readApproval(ctx: ProjectContext, approvalId: string) {
   return repository(ctx).run((tx) => reads(tx, ctx.projectId).approval(approvalId));
