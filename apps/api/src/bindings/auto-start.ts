@@ -7,7 +7,7 @@ import type { Repositories } from "./commands.ts";
 import { gateway } from "./database.ts";
 import { type AutomaticStorage, admitAuto, admitWithoutTracker, type IntakeSource } from "./intake.ts";
 import type { ProjectReady } from "./readiness.ts";
-import type { readSuggestions } from "./suggestions.ts";
+import type { readRetroOwn, readSuggestions } from "./suggestions.ts";
 import type { TicketReader } from "./trackers.ts";
 import { workNotMoving } from "./work.ts";
 
@@ -55,6 +55,7 @@ interface Options {
   readonly passed: Parameters<typeof admitAuto>[4];
   readonly researchAvailable?: boolean;
   readonly suggestions?: (context: ProjectContext) => ReturnType<typeof readSuggestions>;
+  readonly own?: (entries: Awaited<ReturnType<typeof readSuggestions>>) => ReturnType<typeof readRetroOwn>;
 }
 
 interface Known {
@@ -227,11 +228,13 @@ ${quoteRetroData({ title, change, expect })}`,
       const id = `retro-${new Date(now).toISOString().slice(0, 10)}`;
       if (known.retroDay !== id) {
         try {
+          const own = await options.own?.(entries);
           const objective = await readRetroObjective(
             context,
             id,
             now,
             entries.map(({ entry }) => entry),
+            own,
           );
           if (!stopped && objective) {
             known.retroDay = id;

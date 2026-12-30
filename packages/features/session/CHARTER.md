@@ -276,6 +276,7 @@ The API reads starts and attempts in one snapshot and returns the usage domain's
 
 `retroSuggestions` reads the suggestion block from a verified report, numbers the suggestions in order and reports their state from the stored answers.
 An accepted setting is shown as `done`.
+`readSuggestionWork` marks an accepted own-layer entry `done` when its commit time is supplied and measures it around that commit time once a week has passed, and `retroObjective` includes the quoted own instructions and other entry names.
 
 ### Retro numbers
 

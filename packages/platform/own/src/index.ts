@@ -9,9 +9,13 @@ export {
   addOwn,
   type ListedOwn,
   listOwn,
+  type OwnCommit,
   type OwnEntry,
   type OwnFile,
   type OwnKind,
+  type OwnSnapshot,
+  ownSnapshot,
+  ownSuggestionFile,
   undoOwn,
   withGit,
 } from "./store.ts";

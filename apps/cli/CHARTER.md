@@ -30,8 +30,8 @@ A token is never read from the command line. The registry escapes control codes 
 - Below, `factory` stands for the program. Its own texts name it as it runs from the repository's folder, `node apps/cli/src/main.ts`, so a printed command can be copied.
 - `factory admission status` (or `factory admission`) shows whether starts are closed, the mode, the limit and every open item. `--json` includes the revision. The owner closes new starts in one project with `factory --project <id> admission drain` and reopens them with `factory --project <id> admission abort`. Both commands accept `--command-id` for retries. Neither stops work or changes the mode or limit. The update script must drain each project in `FACTORY_PROJECTS` separately and reopen each with the owner's login after startup succeeds. An empty list alone cannot certify shutdown.
 - `factory suggestions` lists open retro suggestions, and `factory suggestions --all` includes answered ones.
-  It quotes the agent's text, including the full content of a proposed factory file.
-  `factory suggestions accept <id>` and `factory suggestions decline <id>` bind the answer to the listed report digest.
+  It quotes the agent's text, including the full content of a proposed factory file, and prints the `own undo <commit>` command next to measured own-layer outcomes.
+  `factory suggestions accept <id>` and `factory suggestions decline <id>` bind the answer to the listed report digest, print any own-layer refusal sentence, and state when an accepted factory entry takes effect or can be built by the user's own agent.
 - `factory result <item>` checks the brief or report against its digest before showing it to the owner with its source revision. It quotes each agent text on one line and numbers the directions in order. `factory direction <item> <number|decline>` binds the choice to the current visit, digest and item revision.
 - `FACTORY_HOME` names the factory's folder by absolute path and defaults to `~/.factory`.
 - `factory connector guide <kind>` shows how to build a `work-source`, `worker-runtime` or `code-host` connector with the skill `build-connector` and the interface types.

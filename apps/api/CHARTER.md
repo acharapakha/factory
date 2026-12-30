@@ -179,6 +179,8 @@ The whole input goes through the secret scan before anything is written.
 A refusal of the own layer is no HTTP problem: the answer holds its sentence unchanged.
 `ListOwn` calls instructions, skills and kinds of work `on`.
 A connector or tool is `on` only while its files are the ones that the owner accepted with `factory.ts own accept`, and `waiting` otherwise.
+Accepting a `factory` retro suggestion that carries `own` requires installation ownership, writes the proposed file through `addOwn` with `singleFile: true` and the suggestion's title and ID before storing the answer, and reports a refusal sentence while leaving the suggestion open.
+`ListSuggestions` and `ListSuggestionWork` mark an accepted own entry `done` only when its commit is present in the own layer, `ListSuggestionWork` measures it around that commit time and includes its commit ID in `Factory-Suggestion-Own-Commits`, and daily retros include scanned own instructions and other entry names.
 
 ### Projects of the installation
 

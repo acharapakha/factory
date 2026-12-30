@@ -3,7 +3,9 @@ import { readFileSync } from "node:fs";
 import { type ClientPrincipal, validateAnswerSuggestion } from "@acharapakha/factory-contracts";
 import { approvalScopeDigest, digest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { createClient } from "@acharapakha/factory-contracts/sdk";
+import { SUGGESTION_OWN_COMMITS_HEADER } from "@acharapakha/factory-contracts/words";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
+import { JsonWithHeaders, OperationProblem } from "../../src/bindings/http.ts";
 import { principal } from "./client-sessions.ts";
 
 type Client = ReturnType<typeof createClient>;
@@ -160,9 +162,9 @@ export function terminalFixture(scenario: string) {
   const terminalSuggestionList = () => ({
     projectId: "proj-1",
     suggestions:
-      scenario !== "suggestions"
+      scenario !== "suggestions" && scenario !== "suggestions-refused"
         ? []
-        : [1, 2].map((number) => ({
+        : [1, 2, 3].map((number) => ({
             id: `item-1.${number}`,
             resultDigest: digest("retro"),
             labels: { untrusted: true, sensitive: false, uSources: ["retro-checkpoint"], sSources: [] },
@@ -175,7 +177,12 @@ export function terminalFixture(scenario: string) {
               expect: "One run",
               number: "checks",
               kind: "factory",
-              own: { kind: "skill", name: "checks", text: "First line\nLast line" },
+              ...(number !== 3 && {
+                own:
+                  scenario === "suggestions-refused" && number === 1
+                    ? { kind: "instruction", name: "wrong", text: "Invalid target" }
+                    : { kind: "skill", name: "checks", text: "First line\nLast line" },
+              }),
             },
           })),
   });
@@ -693,21 +700,69 @@ export function terminalFixture(scenario: string) {
     ],
     write("SubmitIntake"),
     ["GetResult", () => undefined],
-    ...(scenario === "suggestions" || scenario === "no-suggestions" || scenario === "suggestion-work"
+    ...(scenario === "suggestions" ||
+    scenario === "suggestions-refused" ||
+    scenario === "no-suggestions" ||
+    scenario === "suggestion-work"
       ? ([
           ["ListSuggestions", terminalSuggestionList],
           [
             "ListSuggestionWork",
-            () =>
-              scenario === "suggestion-work"
-                ? (readFixture("work/SuggestionWorkList/examples") as { value: unknown }).value
-                : terminalSuggestionList(),
+            () => {
+              const body =
+                scenario !== "suggestion-work"
+                  ? terminalSuggestionList()
+                  : (() => {
+                      const base = (
+                        readFixture("work/SuggestionWorkList/examples") as {
+                          value: { projectId: string; suggestions: Record<string, unknown>[] };
+                        }
+                      ).value;
+                      return {
+                        ...base,
+                        suggestions: [
+                          ...base.suggestions,
+                          {
+                            id: "retro-6.1",
+                            resultDigest: digest("retro"),
+                            labels: { untrusted: true, sensitive: false, uSources: ["retro"], sSources: [] },
+                            state: "done",
+                            measurement: { before: 4, after: 1 },
+                            suggestion: {
+                              title: "Shorten checks",
+                              happened: ["EX-1"],
+                              cost: "Two runs",
+                              change: "Add instruction",
+                              expect: "One run",
+                              number: "checks",
+                              kind: "factory",
+                              own: { kind: "instruction", name: "all", text: "Run affected tests." },
+                            },
+                          },
+                        ],
+                      };
+                    })();
+              const commits = (body.suggestions as { id?: string; state?: string }[]).map((s) =>
+                s.state === "done" && (s.id === "item-1.1" || s.id === "retro-6.1") ? "c".repeat(40) : "",
+              );
+              return commits.some(Boolean)
+                ? new JsonWithHeaders(body, { [SUGGESTION_OWN_COMMITS_HEADER]: commits.join(",") })
+                : body;
+            },
           ],
           write("AnswerSuggestion", (_proof, payload) => {
             if (!validateAnswerSuggestion(payload) || payload.resultDigest !== digest("retro"))
               return "invalid_request";
+            if (scenario === "suggestions-refused")
+              throw new OperationProblem(
+                "invalid_request",
+                'Own instruction "wrong" must be one of all, lead, validator, researcher, implement, review, investigate.',
+              );
             if (suggestionAnswers.has(payload.number)) return "stale_revision";
-            suggestionAnswers.set(payload.number, payload.choice === "accept" ? "accepted" : "declined");
+            suggestionAnswers.set(
+              payload.number,
+              payload.choice === "accept" ? (payload.number === 3 ? "accepted" : "done") : "declined",
+            );
           }),
         ] satisfies Binding[])
       : []),

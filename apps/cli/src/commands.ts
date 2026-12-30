@@ -647,6 +647,14 @@ export function createCommands(
             if (title.startsWith('Own work type "'))
               return { status: "refused", code: error.problem.code, commandId, sentence: title };
           }
+          if (
+            operation === "AnswerSuggestion" &&
+            error instanceof ApiError &&
+            (error.problem.code === "invalid_request" || error.problem.code === "POLICY_STORE_UNAVAILABLE") &&
+            error.problem.title.endsWith(".")
+          ) {
+            return { status: "refused", code: error.problem.code, commandId, sentence: error.problem.title };
+          }
           const failure = knownFailure(error, commandId);
           if (failure) return failure;
           if (recorded) return unknownOutcome(intent);

@@ -16,7 +16,14 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { addOwn, listOwn, readOwnText, undoOwn } from "@acharapakha/factory-platform/own";
+import {
+  addOwn,
+  listOwn,
+  ownSnapshot,
+  ownSuggestionFile,
+  readOwnText,
+  undoOwn,
+} from "@acharapakha/factory-platform/own";
 import { type Answer, standInFor } from "@acharapakha/factory-testkit-processes";
 
 interface Tracked {
@@ -170,6 +177,13 @@ standInFor({
         return commit(input);
       case "log": {
         if (args.includes("--format=%s")) return target ? { stdout: target.message.split("\n")[0] ?? "" } : no;
+        if (!args.includes("-1")) {
+          const lines: string[] = [];
+          for (let entry = head; entry; entry = entry.parent) {
+            lines.push(`${entry.id}\0${1000}\0${entry.message}\0\n`);
+          }
+          return { stdout: lines.join("") };
+        }
         for (let entry = head; entry; entry = entry.parent) {
           if (changes(entry.parent?.tree, entry.tree).some(inScope)) {
             return { stdout: `${entry.id}\0${1000}\0${entry.message}\n` };
@@ -715,5 +729,76 @@ describe("store programs", () => {
     );
     rmSync(ownLock);
     if ((await listOwn(root)).length !== 2) expect.unreachable();
+  });
+
+  // Why: retro suggestions need the current instruction text, other entry names, and earlier commits even after edits.
+  it("ownSnapshot reads instruction contents, other entries, and full commit history", async () => {
+    const root = join(scratch, "snapshot-own");
+    expect(await ownSnapshot(root)).toStrictEqual({ entries: [], instructions: [], commits: [] });
+
+    const firstFile = ownSuggestionFile({ kind: "instruction", name: "all", text: "  First rule.  \n" });
+    const first = await addOwn(root, {
+      kind: "instruction",
+      name: "all",
+      files: [{ path: firstFile.path, bytes: firstFile.bytes }],
+      why: "First rule (retro-1.1)",
+    });
+    const skillFile = ownSuggestionFile({ kind: "skill", name: "checks", text: "# Checks\n" });
+    const second = await addOwn(root, {
+      kind: "skill",
+      name: "checks",
+      files: [{ path: skillFile.path, bytes: skillFile.bytes }],
+      why: "Add checks (retro-1.2)",
+    });
+    const updatedFile = ownSuggestionFile({ kind: "instruction", name: "all", text: "Updated rule.\n" });
+    const third = await addOwn(root, {
+      kind: "instruction",
+      name: "all",
+      files: [{ path: updatedFile.path, bytes: updatedFile.bytes }],
+      why: "Refine rule (retro-2.1)",
+    });
+    if (!first || !second || !third) expect.unreachable();
+
+    const snapshot = await ownSnapshot(root);
+    expect(snapshot.instructions).toStrictEqual([{ name: "all", text: "Updated rule." }]);
+    expect(snapshot.entries.map(({ kind, name, digest }) => [kind, name, digest])).toStrictEqual([
+      ["instruction", "all", updatedFile.digest],
+      ["skill", "checks", skillFile.digest],
+    ]);
+    expect(snapshot.commits.map(({ commit, why }) => [commit, why])).toStrictEqual([
+      [third, "Refine rule (retro-2.1)"],
+      [second, "Add checks (retro-1.2)"],
+      [first, "First rule (retro-1.1)"],
+    ]);
+
+    // singleFile updates a single-file skill, and refuses when the skill folder also holds scripts or references.
+    const updatedSkill = await addOwn(root, {
+      kind: "skill",
+      name: "checks",
+      files: [{ path: "SKILL.md", bytes: "# Updated checks\n" }],
+      why: "Update checks (retro-3.1)",
+      singleFile: true,
+    });
+    if (!updatedSkill) expect.unreachable();
+    await addOwn(root, {
+      kind: "skill",
+      name: "checks",
+      files: [
+        { path: "SKILL.md", bytes: "# Multi-file checks\n" },
+        { path: "scripts/run.sh", bytes: "#!/bin/sh\n", executable: true },
+      ],
+      why: "Add helper script",
+    });
+    await expect(
+      addOwn(root, {
+        kind: "skill",
+        name: "checks",
+        files: [{ path: "SKILL.md", bytes: "# Wipes helper\n" }],
+        why: "Replace checks (retro-4.1)",
+        singleFile: true,
+      }),
+    ).rejects.toMatchObject({ message: 'Own skill "checks" has other files besides SKILL.md.' });
+    expect(readFileSync(join(root, "skills", "checks", "SKILL.md"), "utf8")).toBe("# Multi-file checks\n");
+    expect(readFileSync(join(root, "skills", "checks", "scripts", "run.sh"), "utf8")).toBe("#!/bin/sh\n");
   });
 });

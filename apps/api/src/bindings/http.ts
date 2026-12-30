@@ -353,7 +353,7 @@ export function httpHandler(
       route.operationId === "ListSuggestionWork" ||
       route.operationId === "AnswerSuggestion";
     const result: unknown = scansResult
-      ? await route.handler(principal, input.value, params, undefined, check, cleanResult)
+      ? await route.handler(principal, input.value, params, undefined, check, cleanResult, checkLogin)
       : checks && (route.input?.kind === "command" || route.input?.kind === "json")
         ? await route.handler(principal, input.value, params, security.stepUp, check, undefined, checkLogin)
         : route.operationId === "SubmitIntake" || route.operationId === "RequestProject"
