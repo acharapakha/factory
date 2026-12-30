@@ -152,7 +152,7 @@ export function install(options: { act?: typeof import("./act.ts").act } = {}): 
         if (!ignoresStop) running.delete(pid);
       }
     },
-    launch: async ({ args, env, cwd, input }) => {
+    launch: async ({ args, env, cwd, input, complaint }) => {
       const pid = nextPid--;
       const folder = join(cwd, "..");
       const configured: unknown = JSON.parse(readFileSync(join(folder, "servers.json"), "utf8")).mcpServers;
@@ -199,7 +199,10 @@ export function install(options: { act?: typeof import("./act.ts").act } = {}): 
       return {
         output: scenario.scenario === "escapes" ? escapedOutput() : stdout,
         send: () => {},
-        complaint: async () => "",
+        complaint: async () =>
+          complaint && scenario.scenario === "missing-session-stderr"
+            ? "No conversation found with session ID: private-session-id"
+            : "",
         ended,
         stop: () => {
           stop ??= (async () => {

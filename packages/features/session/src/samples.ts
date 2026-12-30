@@ -8,6 +8,8 @@ import {
   validateLogicalTurn,
 } from "@acharapakha/factory-contracts";
 
+import { type ConversationReport, isConversationReport } from "@acharapakha/factory-contracts/words";
+
 export type Execution = Pick<TurnExecution, "logicalTurn" | "fence">;
 
 const roles = ["writer", "reviewer", "researcher"] as const;
@@ -101,11 +103,21 @@ export function isActivity(value: unknown): value is ActivityBatch {
 export const MESSAGE_BYTES = 16 * 1024;
 
 export type OutputUpdate =
-  { state: "text"; message: RunOutput["messages"][number] } | { state: "withheld" | "unavailable" | "omitted" };
+  | { state: "text"; message: RunOutput["messages"][number] }
+  | { state: "report"; line: ConversationReport; at: string }
+  | { state: "withheld" | "unavailable" | "omitted" };
 export type OutputSample = Execution & OutputUpdate;
 
 export function isOutput(value: unknown): value is OutputSample {
   if (!value || typeof value !== "object" || !("state" in value)) return false;
+  if (value.state === "report")
+    return (
+      sample(value, 5) &&
+      "line" in value &&
+      isConversationReport(value.line) &&
+      "at" in value &&
+      validateInstant(value.at)
+    );
   if (value.state !== "text")
     return (
       sample(value, 3) && (value.state === "withheld" || value.state === "unavailable" || value.state === "omitted")

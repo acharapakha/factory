@@ -166,7 +166,11 @@ lineage can authorize a sample. A late report can still describe a fenced attemp
 `./workflows` exports `RunTimingSinks` and `RunInterval`. `RunWorkflow` reports slot waits, provisioning and turn
 dispatches through the `timing.run` sink.
 
-`./workflows` exports `RunWorkflow` under the child contract name `session.RunWorkflow.v1`. It takes a `RunStart` and returns a final `RunOutcome`. The factory is updated only while no ticket is open, so a workflow never continues on another build. The `runState` query reports the current run state tag. The `slotHeldBy` query names the runs that hold the slot this one waits for.
+`./workflows` exports `RunWorkflow` under the child contract name `session.RunWorkflow.v1`.
+It takes a `RunStart` and returns a final `RunOutcome`.
+Open tickets keep their pinned launch settings when the factory is updated.
+The `runState` query reports the current run state tag.
+The `slotHeldBy` query names the runs that hold the slot this one waits for.
 
 An agent turn interrupted by worker shutdown follows the same journal and fence recovery as a timed-out turn.
 Other run activities that exhaust their retries with `WorkerShutdown` are scheduled again with the same input.
@@ -185,7 +189,50 @@ A run started by role gives up a turn interrupted by a plan limit or confirmed p
 
 On an exact profile, a turn that hits a plan limit waits for the reported reset or uses exponential backoff if the reset is unknown. The run allows three retries, then ends with `quota_retries_exhausted`.
 
-A run whose agent was shown a protected value isn't recovered or tried again, whether the turn or only its journal says so. It is stored as failed, gives up its turn, slot and sandbox, and then fails with the error type `protected_value_shown`, since `RunOutcome` has no such cause. A turn lost to a line of the program that the connector doesn't know (`unknown_frame`) ends the run the same way, with the error type `unknown_frame` and the line's name as its detail. So does every other loss of the class `adapter_incompatible`, with the error type `program_mismatch` and the lost turn's reason: another attempt would meet the same program. **The run returns its outcome only if work may go on without it:** its last fence is stored, so nothing of it can write any more, and the host gave the end of every turn it was handed, or a journal that tells of one, without a protected value. No journal, one that only says that the turn began, or one that can't be read within two minutes isn't enough. The journal is read before the turn or its fence is given up, at a stop, a cancel and every failure, because control doesn't answer for it later. Otherwise it fails with `run_end_unproven` and has the outcome in the details. Only a run that completed before anybody cancelled it needs less: it returns its result also without a stored fence, and also if a turn was lost with its host and recovered. **But a turn that was stopped must be known in every case.** After a stop the host reports only the stop, so a protected value stands in the journal alone. If that journal can't be read, or names no end, it is asked for once more before the next fence of the run, at the latest when the run ends. If it still says nothing, the run fails with `run_end_unproven`, also with a result. A run that goes on in a new history carries the list of the turns that no journal tells of (`unread`). Without that list, it counts as if a stopped turn had no journal. A run that ends with an error says nothing, except `safe` in the details of `unknown_frame`, `program_mismatch`, `progress_silent`, `progress_loop`, a resume that got no sandbox, spending refusals `spend_limit` and `spend_unknown`, and the quota failures `quota_retries_exhausted` and `quota_reset_too_far`. **Every end has limits:** a run that is cancelled, has failed or has to leave its provider stops waiting for whatever it hangs on after five minutes and fails with `end_overdue`. Only a completed run waits on, so that an outage doesn't cost its result. Then each run has three minutes for the journal and the fence, and two for its sandbox. Only after a proven cleanup does it give its slot back. It tries that until it succeeds or is cancelled, because a later run of the same item would wait for the slot, and an outage must not cost a ticket. A cancelled or superseded run has two minutes. A failed or superseded run that still holds the slot then cannot say that work may go on without it, so its item ends, and that frees the slot. The same holds for any run that the owner cancelled by itself, because its item could start another one in the same stage. The factory cancels a run only when its stage or item ends, which frees the slot anyway. **Known limit:** if control refuses the release for good, a completed run still returns its result. A later run of the item then waits for the slot until the item leaves the stage or is cancelled. The worker's log says `The slot could not be given back`, with the project, item and run. The run decides its end after teardown. It then has ten minutes for its gates and mail, with up to one minute for its summary in parallel. An end by an error leaves no summary. Failures in the gates, mail or summary are logged and leave the end unchanged. A stop tells a running turn to end at once. Then the run stays `stopping` until it has read the turn's journal, two minutes at most, also if a cancel or a fence comes meanwhile. A protected value in it ends the run with `protected_value_shown`, also if a resume is waiting. A stop, cancel or fence overrules every resume that came before it, and a cancel holds for good. A stopped run waits for a command or successor, without a limit. It has two minutes each to give its slot and its sandbox back. It retries a failed slot release before it goes on. A resume that comes while the run is still stopping counts once it is stopped. It keeps the run. If the agent had finished the step before the stop, its result is handed in and nothing is set up. Otherwise the run is `idle` again as soon as its provider is chosen, and gets a new attempt with a new session in a new sandbox: the step starts again from its base, and what was not shipped is lost. A resume that gets no sandbox ends the run with the error type `provision_failed` or `auth_isolation_unsupported`.
+A run whose agent was shown a protected value isn't recovered or tried again, whether the turn or only its journal says so.
+It is stored as failed, gives up its turn, slot and sandbox, and then fails with the error type `protected_value_shown`, since `RunOutcome` has no such cause.
+A turn lost to a line of the program that the connector doesn't know (`unknown_frame`) ends the run the same way, with the error type `unknown_frame` and the line's name as its detail.
+So does every other loss of the class `adapter_incompatible`, with the error type `program_mismatch` and the lost turn's reason: another attempt would meet the same program.
+**The run returns its outcome only if work may go on without it:** its last fence is stored, so nothing of it can write any more, and the host gave the end of every turn it was handed, or a journal that tells of one, without a protected value.
+No journal, one that only says that the turn began, or one that can't be read within two minutes isn't enough.
+The journal is read before the turn or its fence is given up, at a stop, a cancel and every failure, because control doesn't answer for it later.
+Otherwise it fails with `run_end_unproven` and has the outcome in the details.
+Only a run that completed before anybody cancelled it needs less: it returns its result also without a stored fence, and also if a turn was lost with its host and recovered.
+**But a turn that was stopped must be known in every case.** After a stop the host reports only the stop, so a protected value stands in the journal alone.
+If that journal can't be read, or names no end, it is asked for once more before the next fence of the run, at the latest when the run ends.
+If it still says nothing, the run fails with `run_end_unproven`, also with a result.
+A run that goes on in a new history carries the list of the turns that no journal tells of (`unread`).
+Without that list, it counts as if a stopped turn had no journal.
+A run that ends with an error says nothing, except `safe` in the details of `unknown_frame`, `program_mismatch`, `progress_silent`, `progress_loop`, a resume that got no sandbox, spending refusals `spend_limit` and `spend_unknown`, and the quota failures `quota_retries_exhausted` and `quota_reset_too_far`.
+**Every end has limits:** a run that is cancelled, has failed or has to leave its provider stops waiting for whatever it hangs on after five minutes and fails with `end_overdue`.
+Only a completed run waits on, so that an outage doesn't cost its result.
+Then each run has three minutes for the journal and the fence, and two for its sandbox.
+Only after a proven cleanup does it give its slot back.
+It tries that until it succeeds or is cancelled, because a later run of the same item would wait for the slot, and an outage must not cost a ticket.
+A cancelled or superseded run has two minutes.
+A failed or superseded run that still holds the slot then cannot say that work may go on without it, so its item ends, and that frees the slot.
+The same holds for any run that the owner cancelled by itself, because its item could start another one in the same stage.
+The factory cancels a run only when its stage or item ends, which frees the slot anyway.
+**Known limit:** if control refuses the release for good, a completed run still returns its result.
+A later run of the item then waits for the slot until the item leaves the stage or is cancelled.
+The worker's log says `The slot could not be given back`, with the project, item and run.
+The run decides its end after teardown.
+It then has ten minutes for its gates and mail, with up to one minute for its summary in parallel.
+An end by an error leaves no summary.
+Failures in the gates, mail or summary are logged and leave the end unchanged.
+A stop tells a running turn to end at once.
+Then the run stays `stopping` until it has read the turn's journal, two minutes at most, also if a cancel or a fence comes meanwhile.
+A protected value in it ends the run with `protected_value_shown`, also if a resume is waiting.
+A stop, cancel or fence overrules every resume that came before it, and a cancel holds for good.
+A stopped run waits for a command or successor, without a limit.
+It has two minutes each to give its slot and its sandbox back.
+It retries a failed slot release before it goes on.
+A resume that comes while the run is still stopping counts once it is stopped.
+It keeps the run.
+If the agent had finished the step before the stop, its result is handed in and nothing is set up.
+Otherwise the run is `idle` again as soon as its provider is chosen and gets a new attempt in a new sandbox.
+The host checks whether it can restore the conversation and the workspace.
+A resume that gets no sandbox ends the run with the error type `provision_failed` or `auth_isolation_unsupported`.
 
 A run already closing when the worker is updated may miss its summary.
 
@@ -391,7 +438,20 @@ The read-only researcher can also return a triage finding or a single test for t
   The proxy uses a separate random credential.
   Only the proxy hash, assigned network address and host list enter its settings file.
   The sandbox's proxy environment bypasses the proxy for local loopback addresses.
-- `readTurn(execution)` authenticates the current reservation and returns its execution and stored objective plus ordered deliveries with IDs, labels and bodies. For recovery, `original(request)` verifies that the fence is live and that the named attempt held the turn, and returns the stored batch ID and content digest, or `undefined` for a turn that was never presented. The host takes the rest of the execution from the sealed journal and refuses one of another run, turn, attempt, batch or content, or from a later fence. The host keeps the native sessions in memory, under their session ID. A new attempt on the same worker continues its session. After a restart, or when the connector no longer knows the session, a new one starts. When the connector refuses the resume, the host itself marks the messages as possibly seen. After a restart that mark comes from the caller.
+- `readTurn(execution)` authenticates the current reservation and returns its execution and stored objective plus ordered deliveries with IDs, labels and bodies.
+  For recovery, `original(request)` verifies that the fence is live and that the named attempt held the turn, and returns the stored batch ID and content digest, or `undefined` for a turn that was never presented.
+  The host takes the rest of the execution from the sealed journal and refuses one of another run, turn, attempt, batch or content, or from a later fence.
+  A live session keeps its native reference under its session ID.
+  For a connector that supports restoration, the host also checkpoints the reference under the run as soon as the program names it.
+  An interrupted run can restore its conversation under a new attempt after matching its launch, authority and current objective.
+  For conversation recovery the host verifies the parked directory identity at its new location after an atomic move, with a recovery record saved before the move.
+  A read-only workspace is rebuilt at the pinned revision.
+  A crash leaves the checkpoint available for recovery, even when the worker that noticed it is still running.
+  An unavailable conversation, a changed binding, missing files or a progress interruption starts a new conversation with the current preparation notes.
+  A conversation that reached its length limit is forgotten while its workspace is kept for the replacement agent.
+  Cleanup checks the saved directory identity before parking a workspace whose restoration was interrupted.
+  A refusal before a session opens is handled in the same activity, after the old program has closed and its tool calls have ended.
+  The runner log and live work status say which choice was made and why.
 - Supply private output sinks, the list of rotated secrets and a scanner. `facts` returns trusted failures, staged requests and outstanding waits. A normal end without a wait is a result. What a reviewer says after its last tool call is its answer, if it is exactly one valid `ReviewAnswer` of at most 64 KiB about this commit and diff. The host scans it, gives it to `keepArtifact` and seals its digest in the journal. Anything else is no answer: the host reports `review_unanswered`, and the run still completes.
 - Supply a stable `hostId` for the pending usage folder under `usage/pending` and a bounded `used` request.
   The host saves running snapshot counts durably and keeps the connector's opaque recovery checkpoint until the invocation ends.
@@ -402,6 +462,7 @@ The read-only researcher can also return a triage finding or a single test for t
   The host sends one total for the attempt to the store.
   The activity waits for the request afterward, up to cancellation or the host's deadline.
   On startup the host recovers its own checkpoints in the background, one at a time.
+  When a connector reports cumulative counts, its saved conversation includes the latest counters reported by that connector.
   Call `retryUsage()` during periodic cleanup to resume a pass stopped by an unavailable store.
   Permanently refused, unreadable and invalid records are reported with fixed codes and discarded.
 - When a writer ends with a commit, `runChangeChecks` from `./activities/host` reads the root scripts from the pinned base revision and runs `pnpm run check:changed` if the base defines it.
@@ -428,7 +489,7 @@ The read-only researcher can also return a triage finding or a single test for t
 - Optional `tracing` hooks register the proxy token, run token and digest for local redaction until attempt cleanup. Only a new execution starts a trace. Hooks receive turn identities, provider and model, and a success or failure indication. They must return immediately. The host never hands them the execution function.
 - To observe actual executions, supply an optional dedicated Node worker as `observer`. The caller starts and stops it. In that worker, call `observeTurns(callback)`. Each `TurnObservation` carries the logical turn, fence, role, UTC start in milliseconds and mapped rows. A separate update with `output` carries no rows. The first update has no rows. The last includes timing, even on a failed launch or interruption. A sealed replay produces no updates. The runner supplies `publishTurns({ url, key, projectId })` as the callback. The host never waits for the callback. A slow or failed observer can lose updates. At most 200 updates can await acknowledgement, with the last place reserved for a final sample.
 - `progress(line)` receives live warnings, recovery and the end of a warned invocation. The host checks for silence every 30 seconds. A `working` event resets silence without adding a step, releasing text or ending a warning about repeated failures. Provider retries can still look silent. An open tool suppresses silence warnings even if it hangs. After twelve silent minutes, or after the `quietMs` that the runtime names, the host interrupts the turn. It also interrupts after 20 matching failures in a row. For workspace tools the arguments and first line of the answer must match too. A call that throws counts with the fixed answer `the tool failed`.
-- The run starts afresh within its recovery limit. At the limit it fails with `progress_silent` or `progress_loop`. Before recording the loss, the host has 30 seconds to take a writer's patch and scan it and the unquoted names and whole changed blobs from the temporary index, including link targets. The patch and raw data together must fit in 8 MiB. A protected value ends the run as `protected_value_shown`. A stop or deadline can still interrupt capture.
+- A silent or looping agent starts afresh within its recovery limit. At the limit it fails with `progress_silent` or `progress_loop`. Before recording the loss, the host has 30 seconds to take a writer's patch and scan it and the unquoted names and whole changed blobs from the temporary index, including link targets. The patch and raw data together must fit in 8 MiB. A protected value ends the run as `protected_value_shown`. A stop or deadline can still interrupt capture.
 - Only a recorded stall leaves a note for the next attempt at the same starting revision. The host keeps at most eight entries in memory. A restart loses them. Incomplete or late capture reports `progress_capture_failed` and leaves only the reason and a warning that changes could not be kept.
 - A clean patch goes into the new workspace as uncommitted changes. A failed apply reports `progress_apply_failed` and the attempt starts without those changes. After an interrupted apply the host resets and checks the tree first. If it cannot confirm a clean start, preparation fails with the same code.
 - Interrupted writer work is parked by run and assignment, with its starting revision in the member name.
@@ -448,6 +509,7 @@ A cut last line, a replay or a malformed line cannot replace it.
 Withholding or losing the scan clears it.
 For a visible working run, `readAgentStatus` checks the current reservation and gives the launch or finish time, the timestamped progress line and the last observed agent event when available.
 Empty heartbeats keep the activity window connected without changing the last event time.
+The host can also publish a fixed conversation recovery report through this view.
 The report has no effect on the run or its result.
 
 Only complete `assistant.text` messages enter the live view.
@@ -514,9 +576,10 @@ Files matching `*.lock` and files named `pnpm-lock.yaml` or `package-lock.json` 
 If the attributes cannot be read or the list would fill the answer, the full patch is used.
 The stat includes all changed files, and a diff for a literal path can still show a generated file.
 If the diff is cut, the reviewer is told to ask file by file.
-For a new file whose diff is still cut, `read_file` can show the contents in parts.
-If an ordinary change remains unreadable, the reviewer is told to answer `ask_owner` with reason `unsure` and name the file.
-A generated file named by the tool is no reason for `unsure`, and reviewers still report any problems they see in it.
+When a file diff or `--stat` is cut, the reviewer repeats the command with the separate `start_byte` argument from the cut until the output ends.
+The host scans the whole decoded command output before showing each page.
+Reviewers may skip generated files named by the tool but still report any problems they see in them.
+A cut diff is never an objection or a reason for `unsure`.
 The agent's CLI on the host has no other way to act.
 
 - **Address and token.** MCP over HTTP at `http://127.0.0.1:<port>/mcp`. Every request needs `Authorization: Bearer <token>` with this run's token. A request with an origin or another host name is refused. The worker process that created the container must serve it.
