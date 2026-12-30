@@ -8,32 +8,7 @@ import {
   validateOperationState,
   validateStepScopeFacts,
 } from "@acharapakha/factory-contracts";
-import type { ChecksOnHeadFact } from "@acharapakha/factory-ports/code-host";
 import type { BrokerOperation } from "./activities/types.ts";
-
-/** A required check that was skipped or neutral also counts as red. A suite can fail without a job. */
-function plainFailure(fact: ChecksOnHeadFact | undefined, required: readonly string[]) {
-  if (fact?.status !== "known" || fact.checks?.overall !== "failed") return false;
-  const { entries, failedSuites = [] } = fact.checks;
-  if (!Array.isArray(entries) || !Array.isArray(failedSuites) || !Array.isArray(required)) return false;
-  if (failedSuites.some((suite) => suite?.conclusion !== "failure")) return false;
-  let failed = failedSuites.length > 0;
-  for (const entry of entries) {
-    if (entry?.status !== "completed") return false;
-    const { name, conclusion } = entry;
-    if (conclusion === "success") continue;
-    if ((conclusion === "skipped" || conclusion === "neutral") && !required.includes(name)) continue;
-    if (conclusion !== "failure") return false;
-    failed = true;
-  }
-  return failed;
-}
-
-/** The latest red reading sets the duration, but a new run never restarts the clock. */
-export function redUntil({ redSince, source }: BrokerOperation, fact: ChecksOnHeadFact | undefined) {
-  if (redSince === undefined) return undefined;
-  return Date.parse(redSince) + (plainFailure(fact, source.requiredChecks) ? 5 : 30) * 60_000;
-}
 
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -75,7 +50,7 @@ export function operationKind({ effectClass, steps, onPartial }: EffectProposal)
 export function isOperation(body: unknown): body is BrokerOperation {
   if (!record(body)) return false;
   const { operationId, proposal, plan, source, bindingDigest, steps, attempts, observations } = body;
-  const { verifiedPrNumber, redSince, failedChecks, pushAnswer } = body;
+  const { verifiedPrNumber, failedChecks, pushAnswer } = body;
   return (
     validateId(operationId) &&
     validateEffectProposal(proposal) &&
@@ -90,7 +65,6 @@ export function isOperation(body: unknown): body is BrokerOperation {
     optional(verifiedPrNumber, count) &&
     optional(body.viaQueue, (v) => typeof v === "boolean") &&
     optional(body.queued, (v) => v === true && body.viaQueue === true) &&
-    optional(redSince, validateInstant) &&
     optional(
       pushAnswer,
       (a) =>
@@ -101,6 +75,10 @@ export function isOperation(body: unknown): body is BrokerOperation {
         validateInstant(a.at) &&
         validateId(a.decisionRef) &&
         validateId(a.evidenceRef),
+    ) &&
+    optional(
+      body.rerun,
+      (r) => record(r) && (r.state === "due" || r.state === "sending" || r.state === "sent") && validateId(r.reason),
     ) &&
     optional(failedChecks, (checks) =>
       all(checks, ({ name, kind, appId, times }) => text(name) && text(kind) && optional(appId, count) && count(times)),

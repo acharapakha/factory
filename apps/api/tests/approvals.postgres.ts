@@ -3013,27 +3013,19 @@ describe("approvals", () => {
     await record({ attempts: [attempt({ answer: { receiptState: "proposed", recoveryRef: "in_merge_queue" } })] });
     expect(await status()).toMatch(/^Waiting in the merge queue\./);
 
-    // The failure has an earlier end than the item's own wait, and never a later one.
-    const red = attempt({ answer: { receiptState: "proposed", recoveryRef: "ci_failed:unit_test" } });
+    // The item keeps its own deadline while the failed merge goes back to the writer.
     const end = async () => (await as("owner").getWorkReason(asked.itemId)).ciWaitUntil;
     const ownEnd = await end();
-    const since = new Date(Date.now() - 10 * 60_000);
-    await record({ attempts: [red], redSince: since.toISOString() });
-    expect(await end()).toBe(new Date(since.getTime() + 30 * 60_000).toISOString());
+    await record({ attempts: [attempt({ answer: { receiptState: "proposed", recoveryRef: "ci_failed:unit_test" } })] });
+    expect(await end()).toBe(ownEnd);
     expect(await status()).toMatch(
-      /^A check on the pull request failed: unit_test\.\nNext: .* The factory waits until .* for a new run to begin\./,
+      /^A check on the pull request failed: unit_test\.\nNext: the factory tries to run the failed check once more and waits until .* UTC for the result\./,
     );
-    await record({ redSince: new Date(Date.now() + 45 * 60_000).toISOString() });
+    await record({ attempts: [attempt({ answer: { receiptState: "denied", recoveryRef: "ci_failed:unit_test" } })] });
     expect(await end()).toBe(ownEnd);
-    // The rerun window is over, but the worker can still be sending the change back.
-    await record({ redSince: new Date(Date.now() - 40 * 60_000).toISOString() });
-    expect(await end()).toBe(ownEnd);
-    if ((await as("owner").getWorkProgress(asked.itemId)).waitsFor !== undefined) expect.unreachable();
-    const late = await status();
-    expect(late).not.toMatch(/The time to wait .* was over at |A check on the pull request failed/);
-    // A new run is on, so the item's own end counts again.
-    await record({ attempts: [attempt({ answer: { receiptState: "proposed" } })] });
-    expect(await end()).toBe(ownEnd);
+    expect(await status()).toMatch(
+      /^A check on the pull request failed: unit_test\.\nNext: the factory checks whether it can send the failed check back to the writer\. A corrected commit needs your approval\./,
+    );
 
     // The step went out, so the deadline of the wait before it is no longer anybody's.
     const sent = { steps: [{ stepKey: "merge", receipt: { tag: "observed", applied: "unknown" } }] };

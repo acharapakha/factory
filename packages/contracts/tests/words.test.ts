@@ -27,6 +27,24 @@ describe("words", () => {
     expect(notMoving({ ...facts, work: { ...work, status: "closed" } }, threshold)).toBeUndefined();
   });
 
+  it("shows a failed check ahead of the agent step without calling the owner after 30 minutes", () => {
+    const work: unknown = sample.value;
+    if (!validateWorkStatus(work) || !work.lastTransitionAt) expect.unreachable();
+    const at = Date.parse(work.lastTransitionAt) + 30 * 60_000;
+    for (const [code, next] of [
+      ["ci_failed", "the factory tries to run the failed check once more and waits for the result."],
+      [
+        "ci_return",
+        "the factory checks whether it can send the failed check back to the writer. A corrected commit needs your approval.",
+      ],
+    ] as const) {
+      const progress = { waitsFor: { kind: "checks", reason: `${code}:unit_test` } };
+      const facts = { work, progress, reason: {}, openApprovals: 0 };
+      expect(statusSentence(facts, at)).toStrictEqual({ now: "A check on the pull request failed: unit_test.", next });
+      expect(notMoving(facts, at)).toBeUndefined();
+    }
+  });
+
   it("reports a missing workflow even with an orphaned working run and an open approval", () => {
     const work: unknown = sample.value;
     if (!validateWorkStatus(work) || !work.lastTransitionAt || work.tasks.variant !== "known") expect.unreachable();

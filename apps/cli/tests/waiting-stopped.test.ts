@@ -97,12 +97,11 @@ describe("waiting stopped", () => {
     ]);
   });
 
-  // Why: A failed check can require help even while the item is running.
-  it("a running item with a failed check is shown", async () => {
+  it("a check the factory runs again needs no owner", async () => {
     const waitsFor = { kind: "checks", reason: "ci_failed:test" };
     const { run } = await factory([{ itemId: "item-1", status: "running", waitsFor }]);
-    const { stdout, stderr } = await run("waiting");
-    expect(stdout, stderr).toMatch(/^Stopped EX-1 \(item-1\): A check on the pull request failed: test\.\n {2}Next: /);
+    expect(await run("waiting")).toStrictEqual({ status: 0, stdout: "Nothing waits for the owner.\n", stderr: "" });
+    expect(JSON.parse((await run("waiting", "--json")).stdout).stopped).toStrictEqual([]);
   });
 
   // Why: Finished work should not call the owner back.

@@ -48,6 +48,7 @@ export type BrokerHost = Pick<
   | "manifest"
   | "liveFacts"
   | "getChecks"
+  | "rerunFailed"
   | "render"
   | "pushBranch"
   | "openPr"
@@ -157,8 +158,6 @@ export type WriteReceipt = PushReceipt | PrReceipt | MergeReceipt;
 
 export interface Attempt {
   request: StepDispatchRequest;
-  /** Checks that still require a wait. */
-  waiting?: Pick<CodeHostLiveFacts, "checkedAtMs" | "checks_on_head">;
   authorization?: AuthorizationState;
   check?: FinalCheck;
   snapshot?: Snapshot;
@@ -227,10 +226,10 @@ export interface BrokerOperation {
   viaQueue?: boolean;
   /** It was seen in the queue, so a removal is an answer to this operation and not to an earlier one. */
   queued?: true;
-  /** When a check of the merge was first read as failed. It stays, so no later run starts the time again. */
-  redSince?: string;
   /** Every check of the merge that was ever read as failed. Each has to be seen as passed before the merge. */
   failedChecks?: FailedCheck[];
+  /** A lost reply while sending never permits a second write. */
+  rerun?: { state: "due" | "sending" | "sent"; reason: string };
   /** From a matching PR probe or the published change of a separate merge. */
   verifiedPrNumber?: number;
 }

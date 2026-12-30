@@ -24,7 +24,6 @@ import {
   hasSucceeded,
   missingCheck,
 } from "@acharapakha/factory-ports/code-host";
-import { redUntil } from "../stored-operation.ts";
 import { mergeDigest } from "./facts.ts";
 import { move, Refusal, receipt, required, step } from "./records.ts";
 import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, BrokerTransaction, Snapshot } from "./types.ts";
@@ -141,22 +140,21 @@ function sameTarget(op: BrokerOperation, planned: Snapshot, current: Snapshot, t
 const sameCheck = (a: Pick<CheckEntry, "name" | "kind" | "appId">) => (b: CheckEntry) =>
   a.name === b.name && a.kind === b.kind && a.appId === b.appId;
 
-/**
- * Keeps which checks of the merge failed, also while others still run, whatever else that look found. The time counts
- * only from when all are over, because before that nobody could tell the result.
- */
-export function noteFailure(op: BrokerOperation, { headSha, overall, entries }: ChecksSummary, at: string) {
+/** Remember failures even while other checks still run. */
+export function noteFailure(op: BrokerOperation, { headSha, entries }: ChecksSummary) {
   if (headSha !== op.source.headRevision) return;
-  if (overall === "failed") op.redSince ??= at;
   const checks = new Map(
     (op.failedChecks ?? []).map((check) => [JSON.stringify([check.name, check.kind, check.appId]), check]),
   );
-  for (const entry of entries.filter(hasFailed)) {
+  // A skipped or neutral project requirement also makes the head red.
+  const refused = (e: CheckEntry) =>
+    hasFailed(e) || (finished(e) && !hasSucceeded(e) && op.source.requiredChecks.includes(e.name));
+  for (const entry of entries.filter(refused)) {
     const { name, kind, appId } = entry;
     const key = JSON.stringify([name, kind, appId]);
-    // One that still runs may fail as well. Only a skipped or neutral one never has to pass.
+    // One that still runs may fail as well.
     const alike = entries.filter(
-      (each) => sameCheck(entry)(each) && (each.status !== "completed" || hasFailed(each) || hasSucceeded(each)),
+      (each) => sameCheck(entry)(each) && (each.status !== "completed" || refused(each) || hasSucceeded(each)),
     );
     const times = Math.max(alike.length, checks.get(key)?.times ?? 0);
     checks.set(key, { name, kind, ...(appId !== undefined && { appId }), times });
@@ -168,27 +166,21 @@ export function noteFailure(op: BrokerOperation, { headSha, overall, entries }: 
 const notPassedSince = ({ failedChecks = [] }: BrokerOperation, entries: readonly CheckEntry[]) =>
   failedChecks.find((check) => entries.filter((e) => sameCheck(check)(e) && hasSucceeded(e)).length < check.times);
 
-/**
- * What the checks of a merge still wait for, or null if they are green or failed for good. A failure waits for a while,
- * because a person may run the check again. A check that failed has to be seen as passed itself. A wait that needs more words than "a check runs" goes to the workflow as
- * `recoveryRef`, so its end can be explained.
- */
+/** A check that failed must itself pass before a merge. */
 export function awaitedChecks(op: BrokerOperation, { facts, live }: Snapshot): string | null {
   const fact = live?.checks_on_head;
   if (facts.action !== "merge" || !facts.checks || fact?.status !== "known") return null;
-  return waitingFor(op, fact.checks, facts.observedAt);
+  return waitingFor(op, fact.checks);
 }
 
-export function waitingFor(op: BrokerOperation, checks: ChecksSummary, at: string): string | null {
+export function waitingFor(op: BrokerOperation, checks: ChecksSummary): string | null {
   const { overall, awaited, entries } = checks;
   if (overall === "green") {
     const open = notPassedSince(op, entries);
     return open ? missingCheck(open.name) : null;
   }
-  if (overall === "failed") {
-    const until = redUntil(op, { status: "known", checks });
-    return until !== undefined && Date.parse(at) < until ? (awaited ?? CI_FAILED) : null;
-  }
+  // A failure can appear alongside a pending commit status.
+  if (overall === "failed") return entries.every(finished) ? null : CI_PENDING;
   return awaited ?? CI_PENDING;
 }
 
@@ -206,8 +198,7 @@ export function failedChecks({ facts, live }: Snapshot): string | undefined {
 }
 
 /**
- * What a merge that failed for good still waits for because of its target commit, or null if only the change can be at
- * fault. The approval names that commit, so a target that moves on ends the wait.
+ * What a failed merge still waits for on its target commit. The approval names that commit, so a target that moves on ends the wait.
  */
 export function awaitedTarget({ live }: Snapshot, target: CodeHostResult<ChecksSummary>): string | null {
   const fact = live?.checks_on_head;
@@ -228,7 +219,7 @@ function changes(op: BrokerOperation, planned: Snapshot, current: Snapshot, targ
   };
 }
 
-/** Whether the change can't be merged as approved, whoever approved it: it or its target changed, or its checks failed for good. */
+/** Whether the change can't be merged as approved, whoever approved it: it or its target changed, or its checks failed. */
 export function ruledOut(op: BrokerOperation, current: Snapshot) {
   const same = changes(op, step(op, current.facts.stepId), current);
   return Object.values(same).includes(false) || (!awaitedChecks(op, current) && failedChecks(current) !== undefined);
@@ -243,6 +234,7 @@ export function check(
   current: Snapshot,
   target: string | null = null,
   failedInQueue = false,
+  canRerun = false,
 ) {
   const { stepId, dispatchAttemptId } = attempt.request;
   const planned = step(op, stepId);
@@ -305,10 +297,11 @@ export function check(
   };
   attempt.check = final;
   const event = finalCheckEvent(auth, final);
-  // The workflow waits for running or failed checks before making another attempt.
+  // The workflow waits for the head or target checks before making another attempt.
   if (event.type === "final_check_condition_unmet") {
     const awaited = awaitedChecks(op, current) ?? target;
     if (awaited) return awaited;
+    if (canRerun) return CI_FAILED;
   }
   attempt.authorization = advance(auth, event);
   move(op, stepId, { type: event.type });
@@ -321,6 +314,18 @@ export function check(
   }
   if (event.type !== "final_check_allowed") return event.type;
   return null;
+}
+
+/** Complete the failed final check that was left open while asking for another run. */
+export function denyRerun(op: BrokerOperation, attempt: Attempt) {
+  const auth = required(attempt.authorization, "missing_authorization");
+  if (auth.tag !== "rechecking") throw new Refusal("invalid_stored_operation");
+  const event = finalCheckEvent(auth, required(attempt.check, "missing_check"));
+  if (event.type !== "final_check_condition_unmet") throw new Refusal("invalid_stored_operation");
+  attempt.authorization = advance(auth, event);
+  move(op, attempt.request.stepId, { type: event.type });
+  attempt.reason = event.type;
+  op.approvalId = required(attempt.request.approval, "missing_approval").approvalId;
 }
 
 export function reservation(grant: BrokerApproval, attempt: Attempt) {

@@ -34,7 +34,7 @@ The connector takes a case-insensitive snapshot of owner and repository names. C
 ## Access and failure handling
 
 - `checkAccess` reports only observed repository roles, with `pull` mapped to `read` and `push` to `write`. A repository role cannot prove every endpoint scope. Facts without sufficient evidence stay unknown.
-- The connector requires `pull` for reads and both `pull` and `push` for `push`, `pr_write` and `merge`. It checks the repository again before a REST write. Token permissions and branch rules can still prevent a write.
+- The connector requires `pull` for reads and both `pull` and `push` for `push`, `pr_write`, `merge` and `rerun`. Only `rerun` requests Actions write permission (`actions: write`) to run failed jobs once more on the approved commit. It checks the repository again before a REST write. Token permissions and branch rules can still prevent a write.
 - For `auth_failed`, install GitHub CLI if missing and sign in to the configured host and account. For `permission_denied`, check the allowlist and grant the account and token the required access. For `invalid_spec`, correct the named configuration field.
 - A definitive HTTP 401 triggers one fresh token lookup and repeats the access checks. Reconcile an ambiguous push or PR write with the corresponding probe before taking further action.
 
