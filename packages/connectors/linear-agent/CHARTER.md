@@ -49,7 +49,12 @@ Implements the `work-source` port without a Linear app or key. Each call starts 
 
 - It starts in a new empty folder, with a fixed environment and without settings files, skills, project instructions or other integrations. Its only built-in tool loads tool descriptions.
 - Each process may use exactly one Linear tool. Everything else is denied without a prompt. A write process is for one write tool and no read tool. The process that confirms the write is for one read tool.
-- **The gate** (`src/gate.ts`) checks every call before it runs. It is a Claude Code hook that is passed only to this process. It knows the tool's name and a digest of the exact arguments. The first exact call creates a file in the call's own folder and is allowed. A second call, another tool or a changed argument is refused.
+- **The gate** (`src/gate.ts`) checks every call before it runs.
+  It is a Claude Code hook that is passed only to this process.
+  It knows the tool's name and a digest of the exact arguments.
+  An exact call claims a file in the call's own folder and is allowed.
+  For ticket creation, a call with changed arguments claims the same file with a refusal, so a later exact call in that process is also blocked.
+  Other tools and any call that cannot claim the file are refused.
 - Only the gate allows a Linear call; no permission rule does. If the gate is skipped or fails, the call is denied. A read goes before every write, so where the gate does not work, no write is even tried. It needs Claude Code 2.1.295 or later.
 - The task is fixed text and one line of JSON on stdin.
 - The connector uses the tool's own result from the event stream, never the model's words. The stream must hold one start, one exact call, its result and one successful end, in that order. A result with a wrong, extra, missing or cut field, or a page that does not match its own counts, is a failure.

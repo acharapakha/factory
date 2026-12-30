@@ -1,6 +1,6 @@
 // Decides about each tool call before it runs. Claude Code starts this file as a hook, with the tool's name, the
-// digest of its arguments and a file that does not exist yet. The first exact call creates the file and is allowed.
-// Nothing else allows a call, so without this file's word, or when anything goes wrong here, it is refused.
+// digest of its arguments and a file that does not exist yet. An exact call takes the file and is allowed.
+// For ticket creation, changed arguments take the same file with a refusal and end that attempt.
 
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -9,6 +9,7 @@ import { text } from "node:stream/consumers";
 /** The built-in tool that fetches a tool's description. It changes nothing, so it is not counted. */
 export const LOADER = "ToolSearch";
 const REFUSED = 2;
+export const CREATE_REFUSED = "refused";
 
 /** JSON with sorted keys, so that the order in which the model writes them does not matter. */
 export function canonical(value: unknown): string {
@@ -28,7 +29,11 @@ const ALLOW = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDec
 export function admit(hookInput: string, tool: string, expected: string, onceFile: string): string {
   const call: { tool_name?: unknown; tool_input?: unknown } = JSON.parse(hookInput);
   if (call.tool_name === LOADER) return "";
-  if (call.tool_name !== tool || digest(call.tool_input) !== expected) throw new Error("this is not the given call");
+  if (call.tool_name !== tool || digest(call.tool_input) !== expected) {
+    if (call.tool_name === tool && tool.endsWith("__CreateIssue"))
+      writeFileSync(onceFile, CREATE_REFUSED, { flag: "wx" });
+    throw new Error("this is not the given call");
+  }
   writeFileSync(onceFile, "", { flag: "wx" });
   return JSON.stringify(ALLOW);
 }

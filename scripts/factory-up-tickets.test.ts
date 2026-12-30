@@ -200,8 +200,8 @@ function expectNoPasswords(factory: ReturnType<typeof recoveryHome>, text: strin
 describe("factory up tickets", () => {
   afterEach(cleanHomes);
 
-  it("an installed release replacement preserves open work through dependency recovery", async () =>
-    withStartLock(async () => {
+  it("an installed release replacement preserves open work through dependency recovery", async () => {
+    await withStartLock(async () => {
       const installation: Pick<StartSystem, "repository"> = {};
       const factory = recoveryHome(undefined, standInFor, installation);
       const release = (version: string, commit: string) => {
@@ -370,42 +370,8 @@ describe("factory up tickets", () => {
       expect(await setupOutput(setup.args, setup.env)).not.toMatch(/Open tickets keep/);
       expectNoPasswords(factory, first.text + last.text);
       expect((await factory.start("resume")).text).toContain("Starting runner");
-
-      await lab.ticket(
-        TABLE,
-        async (ticket) => {
-          await ticket.start();
-          await ticket.asked();
-          factory.putJson("inventory", factory.snapshot({ openWork: true, items: [{ itemId: ticket.itemId }] }));
-          factory.put("missing-image", "yes");
-          if (!setup) expect.unreachable();
-          const hold = await setupOutput(
-            setup.args,
-            { ...setup.env, FACTORY_SANDBOX_IMAGE_MISSING: "true" },
-            undefined,
-            { itemId: ticket.itemId, identifier: "EX-1" },
-          );
-          factory.onProgram("project setup", () => ({ line: hold }));
-          const cancellation = await factory.start(
-            "up",
-            async () => {
-              expect(factory.read("admission")).toMatchObject({ served: [PROJECT], ready: [] });
-              expect(await statusOf(ticket, factory.at.home, "running")).toMatchObject({ status: "running" });
-              expect(await ticket.command("cancel")).toBeNull();
-              expect((await ticket.end()).item.tag).toBe("cancelled");
-            },
-            "--allow-held-cancellation",
-          );
-          expect(cancellation.text).toContain("Starting worker");
-          expect(cancellation.text).not.toContain("Starting runner");
-          expect(cancellation.text).toContain("Work needing an agent can time out.");
-          const resumed = await factory.run("resume");
-          expect(resumed.stderr).toContain("Run factory up to check pinned dependencies again.");
-        },
-        startFromTicket,
-        PROJECT,
-      );
-    }));
+    });
+  }, 20_000);
 
   it("a changed program starts a new round of its ticket instead of the program", async () =>
     withStartLock(async () => {

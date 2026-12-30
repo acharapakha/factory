@@ -29,7 +29,7 @@ interface Sentence {
   readonly now: string;
   readonly next: string;
   /** A stopped run can also be ended. The client decides how to offer each action. */
-  readonly action?: "resume" | "end" | "cancel" | "talk" | "direction" | "workflow_missing";
+  readonly action?: "resume" | "end" | "cancel" | "talk" | "direction" | "workflow_missing" | "plan_publication";
 }
 
 const { now, next, stages, checks } = words.status;
@@ -263,6 +263,30 @@ export function statusSentence(facts: Facts, at: number): Sentence {
   if (status === "taken_over") return { now: now.takenOver, next: next.takenOver };
   if (progress.waitsFor?.kind === "workflow_missing")
     return { now: reasonText("workflow_missing"), next: next.workflowMissing, action: "workflow_missing" };
+  if (status === "running" && progress.waitsFor?.kind === "plan_publication") {
+    const match = progress.waitsFor.reason?.match(/^(\d+):(\d+):(retry|search|repair|confirm_absent):([a-z0-9-]*)$/);
+    if (match) {
+      const [, created, total, action, key] = match;
+      const atKey = key ? ` Stopped at ${key}.` : "";
+      const now = `Plan review passed. ${created} of ${total} tickets created.${atKey}`;
+      if (action === "confirm_absent")
+        return {
+          now,
+          next: `Check the tracker for ${key}. If it is absent, run on the factory host: node apps/api/src/bindings/confirm-plan-ticket-absent.ts <data-folder> ${facts.work.projectId} ${facts.work.itemId} ${key}`,
+          action: "plan_publication",
+        };
+      if (action === "repair")
+        return {
+          now,
+          next: "Check the plan publisher log and resolve the reported problem.",
+          action: "plan_publication",
+        };
+      return {
+        now,
+        next: action === "retry" ? "The factory will retry publication." : "The factory will check the tracker again.",
+      };
+    }
+  }
   if (status === "received" && endReason) return { now: reasonText(endReason), next: next.receivedLate };
   const retry = status === "running" && readRoundRetry(facts.reason);
   if (retry) {

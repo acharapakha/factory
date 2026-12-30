@@ -81,7 +81,7 @@ import { refreshModels, withMachineModels } from "./models.ts";
 import { ownCommand } from "./own.ts";
 import { checkConflicts, type Draft, ProjectConflict, readProjects } from "./projects.ts";
 import { installation, lastProjects, localReport, type recoveryReport, verifiedStorage } from "./recovery.ts";
-import { firstProject, hasProject, startTickets } from "./setup.ts";
+import { askLine, firstProject, hasProject, startTickets } from "./setup.ts";
 import { DEFAULT_STOP_WITHIN_MS, type Program, type Projects, type SupervisorSystem, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
@@ -1584,7 +1584,6 @@ export async function up(
   kind: "start" | "after-update" | "resume" | "maintenance" = "start",
   newestBoard = false,
   system: StartSystem = {},
-  allowHeldCancellation = false,
 ): Promise<void> {
   const say = (line: string) => (system.output ?? console).log(line);
   const installed = await checkInstalledStart(system, env);
@@ -1712,7 +1711,6 @@ export async function up(
       room,
       managed: !!choice.pair,
       installed: installed !== undefined,
-      allowHeldCancellation,
       refresh: (open) => (system.refreshModels ?? refreshModels)(at.home, open, { env, signal: stop.signal }, say),
       // The launcher already checks discovered images. An explicit image can have been removed from Docker.
       checkImage:
@@ -1875,8 +1873,13 @@ export async function up(
               closed +
               `${boardStatus(logins.board, own.board, off)}\n`,
           );
-          if (kind === "start")
-            void (system.tickets ?? startTickets)(at, env, REPOSITORY).then((problem) => problem && say(problem));
+          if (kind === "start") {
+            const canAsk = process.stdin.isTTY && process.stdout.isTTY && !boot.added.missing().length;
+            const answer = canAsk ? (question: string) => askLine(question, stop.signal) : undefined;
+            void (system.tickets ?? startTickets)(at, env, REPOSITORY, system.run, answer, say).then(
+              (problem) => problem && say(problem),
+            );
+          }
         },
       },
       system.supervisor,
@@ -2121,8 +2124,7 @@ export async function factoryCommand(
   const options =
     command === "up" &&
     new Set(rest).size === rest.length &&
-    rest.every((option) => ["--after-update", "--newest-board", "--allow-held-cancellation"].includes(option)) &&
-    !(rest.includes("--after-update") && rest.includes("--allow-held-cancellation"));
+    rest.every((option) => option === "--after-update" || option === "--newest-board");
   const afterUpdate = options && rest.includes("--after-update");
   const newestBoard = options && rest.includes("--newest-board");
   const resume = command === "resume";
@@ -2155,7 +2157,7 @@ export async function factoryCommand(
       !["up", "resume", "recovery", "secrets"].includes(command ?? "")
     )
       throw new Error(
-        "Usage: factory.ts up [--after-update | --allow-held-cancellation] [--newest-board]|resume|recovery|secrets|board [install [version]]|connector list [--json]|project",
+        "Usage: factory.ts up [--after-update] [--newest-board]|resume|recovery|secrets|board [install [version]]|connector list [--json]|project",
       );
     else if (command === "secrets") output.log(makeSecrets(places(undefined, env)));
     else if (command === "recovery") {
@@ -2181,7 +2183,6 @@ export async function factoryCommand(
         temporary ? "maintenance" : resume ? "resume" : afterUpdate ? "after-update" : "start",
         newestBoard,
         system,
-        options && rest.includes("--allow-held-cancellation"),
       );
   } catch (error) {
     if (command === "recovery") output.error("Recovery check: incomplete.");

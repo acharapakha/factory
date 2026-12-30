@@ -141,7 +141,7 @@ export interface WorkSourceEffectDeclaration {
 }
 
 /** Typed failure union for work-source operations. No variant ever carries secret material. */
-export type WorkSourceError =
+export type WorkSourceError = (
   | { readonly kind: "invalid_input"; readonly field: string; readonly reason: string }
   | { readonly kind: "invalid_signature"; readonly reason: string }
   | { readonly kind: "stale_timestamp"; readonly deltaMs: number; readonly toleranceMs: number }
@@ -156,7 +156,11 @@ export type WorkSourceError =
   | { readonly kind: "ambiguous_uncertain"; readonly operation: string; readonly reason: string }
   | { readonly kind: "timeout"; readonly operation: string; readonly timeoutMs: number }
   | { readonly kind: "unavailable"; readonly statusCode: number | null; readonly reason: string }
-  | { readonly kind: "unsupported"; readonly capability: string; readonly reason: string };
+  | { readonly kind: "unsupported"; readonly capability: string; readonly reason: string }
+) & {
+  /** Set only when the connector can prove this write was never dispatched. */
+  readonly notSent?: true;
+};
 
 /** Result shape matching kernel's `Result`, spelled out without runtime dependencies. */
 export type WorkSourceResult<T> =

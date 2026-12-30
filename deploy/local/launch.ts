@@ -111,7 +111,6 @@ export function launch(
     refresh,
     checkImage,
     installed,
-    allowHeldCancellation,
   }: {
     readonly afterUpdate: boolean;
     readonly managed: boolean;
@@ -120,7 +119,6 @@ export function launch(
     readonly refresh: (open: readonly string[]) => Promise<Models>;
     readonly checkImage?: (() => Promise<boolean>) | undefined;
     readonly installed?: boolean;
-    readonly allowHeldCancellation?: boolean;
   },
   database: { inventory: typeof inventory; directory: typeof directory } = { inventory, directory },
 ) {
@@ -233,8 +231,6 @@ export function launch(
       }
       if (models) saveModels(home, models);
       await binding.save(selected, waitingForDependencies.size > 0);
-      if (allowHeldCancellation && waitingForDependencies.size)
-        say("Workers for held projects will process commands without runners. Work needing an agent can time out.");
     } else {
       try {
         states = await database.directory(jobs.migration.env);
@@ -311,7 +307,7 @@ export function launch(
     (progress) => {
       if (progress.satOut.includes("recovery check")) return [];
       const hosts = (role === "runner" && !runnerFirst ? withWorker(progress) : selected).filter(
-        ({ projectId }) => !waitingForDependencies.has(projectId) || (role === "worker" && allowHeldCancellation),
+        ({ projectId }) => !waitingForDependencies.has(projectId),
       );
       if (role === "worker") hosts.forEach(reviewNotice);
       return hosts.map(

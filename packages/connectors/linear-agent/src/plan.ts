@@ -2,7 +2,7 @@
 // links them. It can be called again after a stop at any point. See PLAN.md.
 
 import type { WorkSource } from "@acharapakha/factory-ports/work-source";
-import { type CreatedTicket, createTickets } from "./create.ts";
+import { type CreatedTicket, type CreateTicketsInput, createTickets, type RecoveryWait } from "./create.ts";
 import { type OrderTicketsResult, orderTickets } from "./order.ts";
 import { inOrder, readTicketList } from "./ticket-list.ts";
 
@@ -25,6 +25,7 @@ export interface PublishPlanInput {
   readonly checkRevision?: boolean;
   /** Keys that the journal knows and no search finds, to be created again. */
   readonly retry?: readonly string[];
+  readonly recovery?: CreateTicketsInput["recovery"];
   /** Hears which tickets exist before they are linked, also when not all could be created. */
   readonly onCreated?: (created: readonly CreatedTicket[]) => void;
 }
@@ -37,6 +38,7 @@ export type PublishPlanResult =
       readonly step: "create";
       readonly reason: string;
       readonly key?: string;
+      readonly recovery?: RecoveryWait;
       readonly created: readonly CreatedTicket[];
     }
   | (Extract<OrderTicketsResult, { ok: false }> & {
@@ -57,6 +59,7 @@ export async function publishPlan(input: PublishPlanInput): Promise<PublishPlanR
     keepUnknown = false,
     checkRevision = false,
     retry = [],
+    recovery,
     onCreated,
   } = input;
   const list = readTicketList(text);
@@ -71,12 +74,20 @@ export async function publishPlan(input: PublishPlanInput): Promise<PublishPlanR
     tickets: inOrder(tickets),
     journalFile,
     retry,
+    ...(recovery && { recovery }),
   });
   const created = tickets.flatMap(({ key }) => result.created.find((ticket) => ticket.key === key) ?? []);
   onCreated?.(created);
   if (!result.ok) {
-    const { reason, key } = result;
-    return { ok: false, step: "create", reason, ...(key === undefined ? {} : { key }), created };
+    const { reason, key, recovery } = result;
+    return {
+      ok: false,
+      step: "create",
+      reason,
+      ...(key === undefined ? {} : { key }),
+      created,
+      ...(recovery && { recovery }),
+    };
   }
   const ordered = await orderTickets({
     source,

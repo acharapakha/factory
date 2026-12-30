@@ -60,6 +60,14 @@ Request bodies are limited to 64 KiB, that of `AddOwn` to 2 MiB and 64 KiB, and 
 
 ### Items
 
+An approved research plan shows the number of tickets created and the next publication action in work progress.
+After three complete empty searches at least a minute apart and spanning at least five minutes, publication checks the ticket marker again immediately before one automatic replay.
+A failed or incomplete search is unknown.
+Publication reuses the saved tracker ID where available and asks for operator confirmation when the replay is unresolved.
+When publication asks for confirmation, an operator on the factory host who has verified the ticket is absent can run `node apps/api/src/bindings/confirm-plan-ticket-absent.ts <data-folder> <project-uuid> <item-id> <ticket-key>` from the repository root.
+The data folder is the API's `FACTORY_DATA_ROOT`.
+The confirmation applies to the current creation attempt and the publisher searches again before using it.
+
 When a live round design splits an item, the runner requests follow-up tickets through the private live-turn endpoint.
 The API uses the parent ticket's configured tracker and team and creates the follow-ups in backlog with a reference to the parent.
 It keeps the round's plan digest and gives each follow-up a fixed marker.
@@ -438,7 +446,6 @@ While tickets are open, a project keeps the release they started with, also when
 The command then succeeds, writes nothing and says what is different and how to restore the dependency.
 When a change affects turns, setup reports that the project is waiting for pinned dependencies and lists its active ticket and item IDs.
 The local launcher uses that report to keep the project readable and hold its worker and runner until a full start checks the dependencies again.
-The owner can explicitly start the worker without the runner to deliver commands such as cancellation.
 
 The owner applies the project file. Its `workType` sets the project's rule, and a start cannot select a type below it. A changed file is taken while no ticket is open, for example with another `workType` or other settings. The project is closed until the setup has finished. While a ticket is open, the change is refused and the answer names that ticket. Once a ticket was started, `configuration` and `profileId` are fixed, and a file that loosens a protection, also by leaving out a stricter value, is refused. Another `projectId` makes a new project. Stop the services before the change: a worker and a runner read the setup only at their start.
 

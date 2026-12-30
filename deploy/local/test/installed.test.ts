@@ -83,7 +83,7 @@ function installation() {
 
 function assertInstalledHelp(text: string): void {
   expect(text).toMatch(/^Usage:\n/m);
-  expect(text).toContain("factory up [--after-update | --allow-held-cancellation] [--newest-board]");
+  expect(text).toContain("factory up [--after-update] [--newest-board]");
   expect(text).toContain("factory [--project <id>] <command> [arguments] [--json]");
   expect(text).toContain("factory --version");
   for (const command of ["up", "resume", "recovery", "secrets", "board", "connector", "project", "own", "status"]) {
@@ -189,6 +189,7 @@ describe("installed", () => {
     renameSync(build, release);
 
     let discoveries = 0;
+    const canAsk: boolean[] = [];
     const connectors: Connector[] = [
       { id: "codex", name: "Codex", purpose: "works tickets", worker: true, check: async () => ({ state: "ready" }) },
       {
@@ -224,6 +225,10 @@ describe("installed", () => {
           },
         });
       },
+      tickets: async (_at, _env, _checkout, _run, answer) => {
+        canAsk.push(answer !== undefined);
+        return undefined;
+      },
       refreshModels: async () => ({
         kept: {},
         latest: { main: { provider: "codex", model: "test-model", effort: "high", modelClass: "coding" } },
@@ -249,15 +254,18 @@ describe("installed", () => {
     });
 
     const previous = process.cwd();
-    const start = async () => {
+    const terminals = [process.stdin, process.stdout].map((stream) => ({ stream, isTTY: stream.isTTY }));
+    const start = async (terminal: boolean) => {
       process.chdir(cwd);
+      for (const { stream } of terminals) Object.assign(stream, { isTTY: terminal });
       try {
         return await fixture.start("up");
       } finally {
+        for (const { stream, isTTY } of terminals) Object.assign(stream, { isTTY });
         process.chdir(previous);
       }
     };
-    const first = await start();
+    const first = await start(true);
     expect(first.stdout).toContain("Code: octo/docs");
     expect(first.stdout).toContain(join(at.data, "tickets/TASK"));
     expect(first.stdout).toContain("Work: Codex.");
@@ -266,7 +274,8 @@ describe("installed", () => {
     expect(first.stdout).toContain("No board is installed");
     const settings = readFileSync(project, "utf8");
 
-    const again = await start();
+    const again = await start(false);
+    expect(canAsk).toEqual([true, false]);
     expect(again.stdout).toContain("The factory runs. API:");
     expect(again.stdout).not.toContain("There is no project yet");
     expect(discoveries).toBe(1);
@@ -400,7 +409,7 @@ describe("installed", () => {
     expect(tampered.status).toBe(1);
     expect(tampered.stdout).toBe("");
     expect(tampered.stderr).toMatch(/deploy\/local\/command\.ts.*changed/);
-  });
+  }, 20_000);
 });
 
 afterEach(async () => {

@@ -24,6 +24,7 @@ export interface CreateTicketsInput {
   readonly journalFile: string;
   /** Keys that the journal knows and no search finds, to be created again. */
   readonly retry?: readonly string[];
+  readonly recovery?: { readonly now: () => number; readonly confirmedAbsent?: string };
 }
 export interface CreatedTicket {
   readonly key: string;
@@ -46,7 +47,27 @@ export type CreateTicketsResult =
       /** For the key of each ticket. */
       readonly texts: ReadonlyMap<string, PlannedText>;
     }
-  | { readonly ok: false; readonly reason: string; readonly created: readonly CreatedTicket[]; readonly key?: string };
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      readonly created: readonly CreatedTicket[];
+      readonly key?: string;
+      readonly recovery?: RecoveryWait;
+    };
+
+export type RecoveryWait =
+  { readonly action: "retry" | "search" | "repair" } | { readonly action: "confirm_absent"; readonly attempt: string };
+
+interface Attempt {
+  readonly token: string;
+  readonly clientId?: string;
+  readonly replayed: boolean;
+  readonly refusals: number;
+  readonly notSent: boolean;
+  readonly firstSearch?: number;
+  readonly lastSearch?: number;
+  readonly searches: number;
+}
 
 interface Planned {
   readonly ticket: Ticket;
@@ -58,6 +79,36 @@ interface Journal {
   readonly tickets: Map<string, string>;
   /** For each key, the digest of the text right after the creation. Only for a ticket that a run saw being created. */
   readonly texts: Map<string, string>;
+  readonly attempts: Map<string, Attempt>;
+}
+
+const MINUTE = 60_000;
+const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const uuid = (value: unknown) => typeof value === "string" && UUID.test(value);
+const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+function isAttempt(value: unknown): value is Attempt {
+  return (
+    isObject(value) &&
+    uuid(value.token) &&
+    (value.clientId === undefined || uuid(value.clientId)) &&
+    typeof value.replayed === "boolean" &&
+    typeof value.notSent === "boolean" &&
+    count(value.refusals) &&
+    count(value.searches) &&
+    (value.firstSearch === undefined || count(value.firstSearch)) &&
+    (value.lastSearch === undefined || count(value.lastSearch))
+  );
+}
+
+function newAttempt(clientId?: string): Attempt {
+  return {
+    token: randomUUID(),
+    ...(clientId && { clientId }),
+    replayed: false,
+    refusals: 0,
+    notSent: false,
+    searches: 0,
+  };
 }
 
 const DIGEST = /^[0-9a-f]{64}$/;
@@ -113,7 +164,10 @@ async function listPlanned(
       ...(after === null ? {} : { after }),
     });
     if (!page.ok) return { problem: because(page.error) };
-    for (const issue of page.value.issues) issues.set(issue.id, issue);
+    for (const issue of page.value.issues) {
+      if (issue.teamId !== teamId) return { problem: "the ticket search returned a different team" };
+      issues.set(issue.id, issue);
+    }
     if (!page.value.hasNextPage) return { issues: [...issues.values()] };
     after = page.value.endCursor;
     if (after === null || cursors.has(after)) return { problem: "the list of tickets does not go on" };
@@ -135,15 +189,15 @@ async function readJournal(
     value = JSON.parse(await readFile(file, "utf8"));
   } catch (error) {
     const missing = error instanceof Error && "code" in error && error.code === "ENOENT";
-    return missing ? { journal: { tickets: new Map(), texts: new Map() } } : unreadable;
+    return missing ? { journal: { tickets: new Map(), texts: new Map(), attempts: new Map() } } : unreadable;
   }
   if (!isObject(value) || typeof value.planId !== "string" || !isObject(value.tickets)) return unreadable;
   if (value.planId !== planId)
     return { problem: "the journal is of another plan; give this plan its own journal file" };
   // A journal from before the texts were remembered has none.
-  const { tickets, texts = {} } = value;
-  if (!isObject(texts)) return unreadable;
-  const journal: Journal = { tickets: new Map(), texts: new Map() };
+  const { tickets, texts = {}, attempts = {} } = value;
+  if (!isObject(texts) || !isObject(attempts)) return unreadable;
+  const journal: Journal = { tickets: new Map(), texts: new Map(), attempts: new Map() };
   for (const [key, entry] of Object.entries(tickets)) {
     if (typeof entry !== "string" || entry === "") return unreadable;
     journal.tickets.set(key, entry);
@@ -151,6 +205,10 @@ async function readJournal(
   for (const [key, digest] of Object.entries(texts)) {
     if (typeof digest !== "string" || !DIGEST.test(digest)) return unreadable;
     journal.texts.set(key, digest);
+  }
+  for (const [key, attempt] of Object.entries(attempts)) {
+    if (journal.tickets.get(key) !== "intended" || !isAttempt(attempt)) return unreadable;
+    journal.attempts.set(key, attempt);
   }
   return { journal };
 }
@@ -167,6 +225,7 @@ async function writeJournal(file: string, planId: string, journal: Journal): Pro
           planId,
           tickets: Object.fromEntries(journal.tickets),
           texts: Object.fromEntries(journal.texts),
+          ...(journal.attempts.size > 0 && { attempts: Object.fromEntries(journal.attempts) }),
         };
         await handle.writeFile(`${JSON.stringify(content, null, 2)}\n`);
         await handle.sync();
@@ -185,14 +244,15 @@ async function writeJournal(file: string, planId: string, journal: Journal): Pro
 }
 
 export async function createTickets(input: CreateTicketsInput): Promise<CreateTicketsResult> {
-  const { source, teamId, projectId, planId, tickets, journalFile, retry = [] } = input;
+  const { source, teamId, projectId, planId, tickets, journalFile, retry = [], recovery } = input;
   const created = new Map<string, CreatedTicket>();
   const inListOrder = () => tickets.flatMap(({ key }) => created.get(key) ?? []);
-  const stop = (reason: string, key?: string): CreateTicketsResult => ({
+  const stop = (reason: string, key?: string, wait?: RecoveryWait): CreateTicketsResult => ({
     ok: false,
     reason,
     created: inListOrder(),
     ...(key === undefined ? {} : { key }),
+    ...(wait && { recovery: wait }),
   });
   const unwritten = "the journal can't be written; make its folder writable, then run again";
 
@@ -226,7 +286,8 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
   const misplaced = (found: readonly string[], key?: string) => stop(misplacedReason(projectId, found), key);
 
   const listed = await listPlanned(source, teamId, markerPrefix);
-  if ("problem" in listed) return stop(`run again once Linear's tickets can be read (${listed.problem})`);
+  if ("problem" in listed)
+    return stop(`read the team's tickets again (${listed.problem})`, undefined, recovery && { action: "search" });
   let twice: string | undefined;
   const wrong: string[] = [];
   for (const plan of planned) {
@@ -272,16 +333,49 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
     );
   }
   const missing = planned.filter(({ ticket }) => !created.has(ticket.key));
-  const unseen = missing.find(({ ticket }) => journal.tickets.has(ticket.key) && !retry.includes(ticket.key));
-  if (unseen !== undefined) {
-    const { key } = unseen.ticket;
-    return stop(`look for the ticket of ${key} in Linear; only if there is none, run again with ${key} in retry`, key);
+  const mayReplay = new Set<string>();
+  for (const {
+    ticket: { key },
+  } of missing) {
+    const known = journal.tickets.get(key);
+    if (known === undefined || retry.includes(key)) continue;
+    const advice = `look for the ticket of ${key} in the tracker`;
+    if (!recovery) return stop(`${advice}; only if there is none, run again with ${key} in retry`, key);
+    if (known !== "intended")
+      return stop(`${advice}; a created ticket is missing from search`, key, { action: "repair" });
+    const previous = journal.attempts.get(key) ?? newAttempt();
+    if (previous.token === recovery.confirmedAbsent) {
+      mayReplay.add(key);
+      continue;
+    }
+    if (previous.notSent && previous.refusals < 3) continue;
+    if (!previous.notSent && !previous.replayed) {
+      const now = recovery.now();
+      const observed =
+        previous.lastSearch === undefined || now - previous.lastSearch >= MINUTE
+          ? { ...previous, firstSearch: previous.firstSearch ?? now, lastSearch: now, searches: previous.searches + 1 }
+          : previous;
+      if (observed.searches < 3 || now - (observed.firstSearch ?? now) < 5 * MINUTE) {
+        journal.attempts.set(key, observed);
+        if (!(await writeJournal(journalFile, planId, journal))) return stop(unwritten, key);
+        return stop(`${advice}; waiting for repeated complete searches`, key, { action: "search" });
+      }
+      mayReplay.add(key);
+      continue;
+    }
+    const reason = previous.notSent ? "three attempts were refused before dispatch" : advice;
+    return stop(reason, key, { action: "confirm_absent", attempt: previous.token });
   }
 
   let stateId: string | undefined;
   if (missing.length > 0) {
     const states = await source.listWorkflowStates(teamId);
-    if (!states.ok) return stop(`run again once the team's states can be read (${because(states.error)})`);
+    if (!states.ok)
+      return stop(
+        `read the team's states again (${because(states.error)})`,
+        undefined,
+        recovery && { action: "search" },
+      );
     stateId = states.value.find(({ category }) => category === "backlog")?.id;
     if (stateId === undefined) return stop("add a backlog state to the team in Linear, then run again");
   }
@@ -291,6 +385,7 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
   for (const { key, issueId } of created.values()) {
     if (journal.tickets.get(key) === issueId) continue;
     journal.tickets.set(key, issueId);
+    journal.attempts.delete(key);
     changed = true;
   }
   if (changed && !(await writeJournal(journalFile, planId, journal))) return stop(unwritten);
@@ -300,9 +395,42 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
     const { key } = ticket;
     const rendered = render(ticket, stateId);
     if (!rendered.ok) return refused(key, rendered.error);
+    if (mayReplay.has(key)) {
+      const latest = await listPlanned(source, teamId, markerKey);
+      if ("problem" in latest)
+        return stop(`read the ticket of ${key} again (${latest.problem})`, key, { action: "search" });
+      const [issue, second] = latest.issues.filter(({ description }) => hasMarker(description, markerKey));
+      if (second !== undefined)
+        return stop(`two tickets have the key ${key}; remove the marker line from all but one, then run again`, key);
+      if (issue !== undefined) {
+        const { id: issueId, identifier } = issue;
+        if (conflictsWith(key, issueId))
+          return stop(
+            `another ticket (${identifier}) has the marker of ${key}; remove the marker line from it, then run again`,
+            key,
+          );
+        created.set(key, { key, issueId, identifier, differs: differences(issue, fieldsOf(plan)) });
+        const moved = elsewhere(projectId, key, issue);
+        if (moved.length > 0) return misplaced(moved, key);
+        journal.tickets.set(key, issueId);
+        journal.attempts.delete(key);
+        if (!(await writeJournal(journalFile, planId, journal))) return stop(unwritten, key);
+        continue;
+      }
+    }
+    const previous = journal.attempts.get(key);
+    const clientId =
+      previous?.clientId ??
+      (recovery && !journal.tickets.has(key) && source.capabilities().clientSuppliedIds ? randomUUID() : undefined);
+    const attempt = {
+      ...newAttempt(clientId),
+      refusals: previous && previous.token !== recovery?.confirmedAbsent ? previous.refusals : 0,
+      replayed: (previous?.replayed ?? false) || mayReplay.has(key) || retry.includes(key),
+    };
     journal.tickets.set(key, "intended");
+    if (recovery) journal.attempts.set(key, attempt);
     if (!(await writeJournal(journalFile, planId, journal))) return stop(unwritten, key);
-    const result = await source.createIssue({ rendered: rendered.value });
+    const result = await source.createIssue({ rendered: rendered.value, ...(clientId && { clientIssueId: clientId }) });
     let made: CreatedTicket;
     let first: string;
     let moved: readonly string[] = [];
@@ -313,16 +441,40 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
       const { title, description } = fieldsOf(plan);
       first = textDigest(title, description);
     } else {
-      // Linear may have rewritten the text, so that only the marker still shows that the ticket is there.
+      if (recovery && result.error.notSent) {
+        const refusals = attempt.refusals + 1;
+        journal.attempts.set(key, { ...attempt, notSent: true, refusals });
+        if (!(await writeJournal(journalFile, planId, journal))) return stop(unwritten, key);
+        return stop(
+          because(result.error),
+          key,
+          refusals < 3 ? { action: "retry" } : { action: "confirm_absent", attempt: attempt.token },
+        );
+      }
+      // The tracker may have rewritten the text, so that only the marker still shows that the ticket is there.
       const found =
-        result.error.kind === "ambiguous_uncertain" ? await listPlanned(source, teamId, markerPrefix) : undefined;
+        recovery || result.error.kind === "ambiguous_uncertain"
+          ? await listPlanned(source, teamId, markerPrefix)
+          : undefined;
       const [issue, second] =
         found === undefined || "problem" in found
           ? []
           : found.issues.filter(({ description }) => hasMarker(description, markerKey));
       if (issue === undefined || second !== undefined) {
-        const advice = `look for the ticket of ${key} in Linear and run again; if there is none, add ${key} to retry`;
-        return stop(`${advice} (${because(result.error)})`, key);
+        const advice = recovery
+          ? `could not confirm creation of ${key}`
+          : `look for the ticket of ${key} in Linear and run again; if there is none, add ${key} to retry`;
+        return stop(
+          `${advice} (${because(result.error)})` +
+            (recovery && found && "problem" in found ? `; search failed (${found.problem})` : ""),
+          key,
+          recovery &&
+            (second !== undefined
+              ? { action: "repair" }
+              : attempt.replayed
+                ? { action: "confirm_absent", attempt: attempt.token }
+                : { action: "search" }),
+        );
       }
       const { id: issueId, identifier } = issue;
       made = { key, issueId, identifier, differs: differences(issue, fieldsOf(plan)) };
@@ -346,6 +498,7 @@ export async function createTickets(input: CreateTicketsInput): Promise<CreateTi
     const { issueId } = made;
     journal.tickets.set(key, issueId);
     journal.texts.set(key, first);
+    journal.attempts.delete(key);
     if (!(await writeJournal(journalFile, planId, journal))) return stop(unwritten, key);
     if (moved.length > 0) return misplaced(moved, key);
   }

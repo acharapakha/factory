@@ -2,7 +2,7 @@
 // project file. It names no product: each connector says what it offers and gives its own part of the settings.
 
 import { randomUUID } from "node:crypto";
-import { existsSync, globSync, lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, globSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { trackerNamed, trackers } from "../../apps/api/src/bindings/trackers.ts";
@@ -133,6 +133,24 @@ async function askTerminal({ question, options }: Question) {
   }
 }
 
+/** Asks for one line while the factory runs. Ctrl-D or the factory's stop counts as no answer. */
+export async function askLine(question: string, stop: AbortSignal): Promise<string> {
+  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  const ended = new AbortController();
+  terminal.once("close", () => ended.abort());
+  // While it asks, the terminal gives Ctrl-C to this prompt only. The factory must still stop.
+  terminal.on("SIGINT", () => process.kill(process.pid, "SIGINT"));
+  const signal = AbortSignal.any([stop, ended.signal]);
+  try {
+    return await terminal.question(`${question} `, { signal });
+  } catch (error) {
+    if (signal.aborted) return "";
+    throw error;
+  } finally {
+    terminal.close();
+  }
+}
+
 /** Every tracker answers this through its own reader. */
 async function ticketsToDo(tracker: TrackerSettings, env: NodeJS.ProcessEnv) {
   const needs = trackerNamed(trackers(env), tracker.connector)?.requirements?.(env);
@@ -200,8 +218,49 @@ export async function firstProject(
   system.say([...found.lines, starts, `These settings are in ${file}.`, ""].join("\n"));
 }
 
-/** Once the factory runs. Only a project that the first setup made has the note, so every other one keeps its mode. */
-export async function startTickets(at: Places, env: NodeJS.ProcessEnv, checkout: string, run: typeof ask = ask) {
+/** Fills an empty folder of Markdown tickets with what the person answers, or says why it could not. */
+async function firstTicket(
+  at: Places,
+  name: string,
+  answer: (question: string) => Promise<string>,
+  say: (line: string) => void,
+) {
+  const folder = join(at.data, "tickets", name);
+  try {
+    if (readdirSync(folder).some((file) => file.endsWith(".md"))) return;
+    const title = (await answer("What should the first ticket do? Press Enter to skip.")).trim();
+    if (!title) return;
+    // The tracker refuses such a folder, and a write through a link would land elsewhere.
+    if (!lstatSync(folder).isDirectory()) throw new Error(`${folder} is a link or not a folder.`);
+    for (let number = 1; ; number++) {
+      try {
+        writeFileSync(join(folder, `${number}.md`), `# ${title}\n`, { mode: 0o600, flag: "wx" });
+      } catch (error) {
+        // Somebody saved this ticket during the question. It stays, and the answer gets the next number.
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
+        throw error;
+      }
+      const key = `${name.toUpperCase()}-${number}`;
+      say(`Created ${key}. Follow its progress with factory status ${key}.`);
+      return;
+    }
+  } catch (error) {
+    return `The first ticket was not saved. ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+/**
+ * Once the factory runs. Only a project that the first setup made has the note, so every other one keeps its mode.
+ * With `answer` somebody can be asked for the first ticket, once its start is certain.
+ */
+export async function startTickets(
+  at: Places,
+  env: NodeJS.ProcessEnv,
+  checkout: string,
+  run: typeof ask = ask,
+  answer?: (question: string) => Promise<string>,
+  say: (line: string) => void = console.log,
+) {
   if (!existsSync(startsLater(at))) return;
   const text = readFileSync(startsLater(at), "utf8");
   const projectId = /^projectId: (\S+)$/m.exec(text)?.[1];
@@ -220,4 +279,6 @@ export async function startTickets(at: Places, env: NodeJS.ProcessEnv, checkout:
   const done = await run(process.execPath, [join(checkout, "apps/cli/src/main.ts"), ...command], settings);
   if (done === undefined) return `Ready tickets don't start by themselves yet. Run: factory ${command.join(" ")}`;
   rmSync(startsLater(at), { force: true });
+  const folder = /^\s*connectorInstanceId: folder:(\S+)$/m.exec(text)?.[1];
+  if (answer && folder) return firstTicket(at, folder, answer, say);
 }

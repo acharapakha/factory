@@ -45,6 +45,7 @@ export {
   type CreateTicketsResult,
   createTickets,
   type PlannedText,
+  type RecoveryWait,
 } from "./create.ts";
 export { gateCommand } from "./gate.ts";
 export { type ChangedTicket, type OrderTicketsInput, type OrderTicketsResult, orderTickets } from "./order.ts";

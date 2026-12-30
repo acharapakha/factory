@@ -678,7 +678,6 @@ export async function projectCommand(
         `Project ${projectId} is waiting for pinned dependencies.`,
         ...awaiting.map((ticket) => `Open work: ${ticket}`),
         "Restore the required dependencies, then stop the factory and run factory up again.",
-        "If you need to cancel held work, see the local launcher instructions for factory up --allow-held-cancellation.",
       ]
     : [];
   return [...hold, `Project ${projectId} is active. ${state}`, ...notes].join("\n");

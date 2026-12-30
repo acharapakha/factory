@@ -2470,8 +2470,12 @@ exit 1
       projectId,
       `insert into public.items_projection values ('${projectId}','item','ticket_with_review','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
     );
-    expect(await run({ env: installCodex("1.1.0", ["test"]) })).toMatch(/next turn is refused/);
-    expect(await run({ env: installCodex("1.0.0", ["test"], "changed") })).toMatch(/next turn is refused/);
+    expect(await run({ env: installCodex("1.1.0", ["test"]) })).toContain(
+      `Project ${projectId} is waiting for pinned dependencies.`,
+    );
+    expect(await run({ env: installCodex("1.0.0", ["test"], "changed") })).toContain(
+      `Project ${projectId} is waiting for pinned dependencies.`,
+    );
   });
 
   // Without Claude, setup, the reader of the settings and research must all find the project's own provider switched on.
@@ -2601,7 +2605,7 @@ exit 1
     );
     const changed = await run({ env: installAgy("1.7.0") });
     expect(changed).toMatch(/Antigravity is version 1\.7\.0.*1\.6\.1/);
-    expect(changed).toMatch(/next turn is refused/);
+    expect(changed).toContain(`Project ${projectId} is waiting for pinned dependencies.`);
     expect(await run({ env: { FACTORY_AGY_PROGRAM: join(root, "missing") } })).toMatch(
       /Antigravity could not.*1\.6\.1/,
     );
@@ -2626,13 +2630,13 @@ exit 1
     const beforeAll = await rows(projectId);
     const missing = await run({ env: installCodex("1.1.0", ["first"]) });
     expect(missing).toMatch(/Codex could not confirm.*1\.0\.0/);
-    expect(missing).not.toMatch(/next turn is refused/);
+    expect(missing).not.toContain(`Project ${projectId} is waiting for pinned dependencies.`);
     const updated = await run({ env: installCodex("1.1.0", models) });
     expect(updated).toMatch(/Codex is version 1\.1\.0.*1\.0\.0/);
-    expect(updated).not.toMatch(/earlier model|next turn is refused/);
+    expect(updated).not.toMatch(/earlier model|waiting for pinned dependencies/);
     const catalogue = await run({ env: installCodex("1.0.0", models, "changed") });
     if (catalogue.match(/earlier model/g)?.length !== 1) expect.unreachable();
-    expect(catalogue).not.toMatch(/next turn is refused/);
+    expect(catalogue).not.toContain(`Project ${projectId} is waiting for pinned dependencies.`);
     expect(await rows(projectId)).toStrictEqual(beforeAll);
   });
 

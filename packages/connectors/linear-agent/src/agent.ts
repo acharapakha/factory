@@ -9,7 +9,7 @@ import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { installed, within } from "@acharapakha/factory-platform/host-program";
 import { Fault, malformed } from "./fault.ts";
-import { admit, digest, LOADER } from "./gate.ts";
+import { admit, CREATE_REFUSED, digest, LOADER } from "./gate.ts";
 import { type AgentProcess, agentEnv } from "./process.ts";
 import { answerOf, checkSurroundings, parseEvents, rejectedUntil, unavailable } from "./stream.ts";
 
@@ -186,11 +186,13 @@ export function linearAgent(
     tool: ReadTool | WriteTool,
     args: Arguments,
     signal: AbortSignal,
+    enteringProcess: () => void,
   ): Promise<unknown> {
     if (signal.aborted) throw unavailable("the connector is closed");
     const name = prefix + tool;
     const onceFile = join(cwd, "called");
     const hookArgs = [name, digest(args), onceFile] as const;
+    enteringProcess();
     const reply = await run({
       preToolUse: (input) => admit(input, ...hookArgs),
       file: settings.executable,
@@ -204,6 +206,12 @@ export function linearAgent(
       maxBytes: MAX_BYTES,
       signal,
     });
+    if (tool === "CreateIssue" && existsSync(onceFile) && readFileSync(onceFile, "utf8") === CREATE_REFUSED)
+      throw new Fault({
+        kind: "malformed_payload",
+        reason: "the create arguments changed before dispatch",
+        notSent: true,
+      });
     if (reply.stopped === "timeout") throw new Fault({ kind: "timeout", operation: tool, timeoutMs });
     if (reply.stopped === "output_limit") throw malformed("the agent's output is over the limit");
     if (reply.stopped === "aborted") throw unavailable("the connector is closed");
@@ -226,17 +234,26 @@ export function linearAgent(
 
   function call(tool: ReadTool | WriteTool, args: Arguments, mode?: "status" | "claimed"): Promise<unknown> {
     const signal = mode === "claimed" ? controller.signal : reads.signal;
+    let enteredProcess = false;
     const task = calls.schedule(
       now,
       signal,
       async () => {
         const cwd = await mkdtemp(join(tmpdir(), "linear-agent-"));
-        return callIn(cwd, tool, args, signal).finally(() => rm(cwd, { recursive: true, force: true }));
+        return callIn(cwd, tool, args, signal, () => {
+          enteredProcess = true;
+        }).finally(() => rm(cwd, { recursive: true, force: true }));
       },
       mode === "status",
     );
     pending.add(task);
-    return task.finally(() => pending.delete(task));
+    return task
+      .catch((error: unknown) => {
+        if (tool === "CreateIssue" && !enteredProcess && error instanceof Fault)
+          throw new Fault({ ...error.error, notSent: true });
+        throw error;
+      })
+      .finally(() => pending.delete(task));
   }
 
   return {

@@ -7,6 +7,7 @@ import {
   type CreatedTicket,
   describeTicket,
   publishPlan,
+  type RecoveryWait,
   readTicketList,
 } from "@acharapakha/factory-connectors/linear-agent";
 import {
@@ -77,7 +78,7 @@ interface ChangedPlanTicket {
 
 type PlanReview = { readonly state: "passed"; readonly digest: string };
 
-type PlanStatus =
+type PlanStatus = (
   | {
       readonly state: "published";
       readonly teamId: string;
@@ -105,7 +106,6 @@ type PlanStatus =
   | {
       readonly state: "pending";
       readonly created?: readonly CreatedTicket[];
-      readonly retry?: readonly string[];
     }
   | {
       readonly state: "stopped";
@@ -114,8 +114,15 @@ type PlanStatus =
       readonly key?: string;
       readonly created: readonly CreatedTicket[];
       readonly changed?: readonly ChangedPlanTicket[];
-      readonly retry?: readonly string[];
-    };
+    }
+) & {
+  readonly publication?: {
+    readonly total: number;
+    readonly review: PlanReview;
+    readonly wait: RecoveryWait;
+    readonly key?: string;
+  };
+};
 
 type Retry = { readonly at: number; readonly minutes: number };
 type Source = (context: ProjectContext) => Promise<
@@ -221,6 +228,45 @@ async function readPlanStatus(file: string): Promise<PlanStatus | undefined | "u
     return "unreadable";
   }
   return found.value as unknown as PlanStatus;
+}
+
+export async function planProgress(data: string, projectId: ProjectId, itemId: string) {
+  const status = await readPlanStatus(join(data, "plans", projectId, `${itemId}.json`));
+  if (!status || status === "unreadable") return undefined;
+  if (status.state === "published")
+    return status.review?.state === "passed" ? { reviewDigest: status.review.digest } : undefined;
+  if (!status.publication) return undefined;
+  const { total, key, wait, review } = status.publication;
+  const created = "created" in status && Array.isArray(status.created) ? status.created.length : 0;
+  if (
+    review?.state !== "passed" ||
+    !Number.isSafeInteger(total) ||
+    total < created ||
+    (key !== undefined && !validateId(key)) ||
+    !["retry", "search", "repair", "confirm_absent"].includes(wait?.action)
+  )
+    return undefined;
+  return {
+    reviewDigest: review.digest,
+    waitsFor: { kind: "plan_publication", reason: `${created}:${total}:${wait.action}:${key ?? ""}` },
+  };
+}
+
+/** A local operator records a confirmation for the current attempt only. */
+export async function confirmPlanTicketAbsent(data: string, projectId: string, itemId: string, key: string) {
+  if (!data || !formats.uuid(projectId) || !validateItemId(itemId) || !validateId(key))
+    throw new Error("Provide the data folder, project UUID, plan item ID and ticket key.");
+  const folder = join(data, "plans", projectId);
+  const status = await readPlanStatus(join(folder, `${itemId}.json`));
+  const publication = status && status !== "unreadable" && status.publication;
+  if (
+    !publication ||
+    publication.key !== key ||
+    publication.wait?.action !== "confirm_absent" ||
+    !formats.uuid(publication.wait.attempt)
+  )
+    throw new Error("This plan is not waiting for confirmation of that ticket key. Check its current status.");
+  await writePrivateJson(join(folder, `${itemId}.absent.json`), publication.wait.attempt);
 }
 
 function effectiveLabels(raw: unknown): {
@@ -406,12 +452,7 @@ export function planTickets(
 
       const itemKey = `item ${itemId}`;
       const teamKey = teamId && `team ${teamId}`;
-      const explicitRetry =
-        existing?.state === "stopped" &&
-        existing.key !== undefined &&
-        Array.isArray(existing.retry) &&
-        existing.retry.includes(existing.key);
-      if (!explicitRetry && (waiting(retries.get(itemKey)) || (teamKey && waiting(retries.get(teamKey))))) continue;
+      if (waiting(retries.get(itemKey)) || (teamKey && waiting(retries.get(teamKey)))) continue;
 
       const stored = await storage.report(context, itemId).catch(() => "unreadable" as const);
       if (signal.aborted) return;
@@ -553,6 +594,15 @@ export function planTickets(
         continue;
       }
 
+      const existingCreated =
+        existing && "created" in existing && Array.isArray(existing.created) ? existing.created : [];
+      if (!existing?.publication)
+        await writePrivateJson(statusFile, {
+          state: "publishing",
+          publication: { total: list.tickets.length, review, wait: { action: "retry" } },
+          teamId,
+          ...(existingCreated.length > 0 && { created: existingCreated }),
+        } satisfies PlanStatus);
       const publisher = setup.publisher(teamId);
       if (!publisher) continue;
 
@@ -585,13 +635,6 @@ export function planTickets(
         continue;
       }
 
-      const initialRetry =
-        existing && "retry" in existing && Array.isArray(existing.retry)
-          ? existing.retry.filter((key): key is string => typeof key === "string" && validateId(key))
-          : [];
-      const existingCreated =
-        existing && "created" in existing && Array.isArray(existing.created) ? existing.created : [];
-
       let facts = teamFacts.get(teamId);
       if (!facts) {
         facts = await publisher.liveFacts({ kind: "team", teamId });
@@ -619,7 +662,7 @@ export function planTickets(
           reason: !visibilityKnown ? "team_visibility_unknown" : "team_members_unknown",
           detail: `Tracker is not proven closed: ${reason}.`,
           created: existingCreated,
-          ...(initialRetry.length > 0 && { retry: initialRetry }),
+          publication: { total: list.tickets.length, review, wait: { action: "search" } },
         } satisfies PlanStatus);
         backOff(itemKey);
         logOnce(projectId, itemId, reason);
@@ -630,24 +673,9 @@ export function planTickets(
       if (active && (await approvedReview())?.answer.answer !== "approve") continue;
 
       const linearProjectId = planTicket.value.projectId;
-      // Consume retry permission on disk before dispatching so a crash mid-call cannot create a ticket twice.
-      await writePrivateJson(statusFile, {
-        state: "publishing",
-        teamId,
-        ...(linearProjectId !== undefined && { linearProjectId }),
-        ...(existingCreated.length > 0 && { created: existingCreated }),
-      } satisfies PlanStatus);
 
-      const attempted = new Set<string>();
-      const certainlyFailed = new Set<string>();
       const alreadyStarted = new Set<string>();
       let lastErrorKind: WorkSourceError["kind"] | undefined;
-
-      const keyFromMarker = (markerKey: string | undefined): string | undefined => {
-        if (!markerKey) return undefined;
-        const dot = markerKey.indexOf(".");
-        return dot >= 0 ? markerKey.slice(dot + 1) : undefined;
-      };
 
       const trackedSource: WorkSource = {
         ...publisher,
@@ -673,18 +701,18 @@ export function planTickets(
           return res;
         },
         async createIssue(input) {
-          const key =
-            input.rendered.renderedFields.kind === "create_issue"
-              ? keyFromMarker(input.rendered.renderedFields.markerKey)
-              : undefined;
-          if (key !== undefined) attempted.add(key);
+          if (signal.aborted || !(await current()))
+            return {
+              ok: false,
+              error: {
+                kind: "scope_violation",
+                rule: "allowed_teams",
+                reason: "Plan publishing is no longer active",
+                notSent: true,
+              },
+            };
           const res = await publisher.createIssue(input);
-          if (!res.ok) {
-            lastErrorKind = res.error.kind;
-            if (key !== undefined && res.error.kind !== "ambiguous_uncertain" && res.error.kind !== "conflict") {
-              certainlyFailed.add(key);
-            }
-          }
+          if (!res.ok) lastErrorKind = res.error.kind;
           return res;
         },
         async updateIssueStatus(input) {
@@ -708,6 +736,7 @@ export function planTickets(
         },
       };
 
+      const confirmation = await readPrivateJson(join(projectFolder, `${itemId}.absent.json`));
       const published = await publishPlan({
         source: trackedSource,
         text: report.body.findings,
@@ -718,7 +747,10 @@ export function planTickets(
         todo: true,
         checkRevision: true,
         keepUnknown: true,
-        retry: initialRetry,
+        recovery: {
+          now: Date.now,
+          ...(confirmation.ok && typeof confirmation.value === "string" && { confirmedAbsent: confirmation.value }),
+        },
       });
 
       if (published.ok) {
@@ -733,6 +765,7 @@ export function planTickets(
           await writePrivateJson(statusFile, {
             state: "stopped",
             reason: "tickets_not_ready",
+            publication: { total: list.tickets.length, review, wait: { action: "repair" } },
             created: published.created,
             ...(changed.length > 0 && { changed }),
           } satisfies PlanStatus);
@@ -756,33 +789,28 @@ export function planTickets(
         continue;
       }
 
-      const created = published.step === "list" ? [] : published.created;
-      const createdKeys = new Set(created.map((ticket) => ticket.key));
-      const markerConflictKey =
-        published.step === "create" &&
-        published.key !== undefined &&
-        !attempted.has(published.key) &&
-        /marker|two tickets/.test(published.reason)
-          ? published.key
-          : undefined;
-      const nextRetry = [
-        ...new Set([
-          ...initialRetry.filter((key) => {
-            if (createdKeys.has(key) || key === markerConflictKey) return false;
-            return attempted.has(key) ? certainlyFailed.has(key) : true;
-          }),
-          ...certainlyFailed,
-        ]),
-      ];
+      const found = published.step === "list" ? [] : published.created;
+      const created =
+        published.step === "create" && published.recovery?.action === "search"
+          ? [...new Map([...existingCreated, ...found].map((ticket) => [ticket.key, ticket])).values()]
+          : found;
+      const wait = published.step === "create" ? published.recovery : undefined;
+      const key = "key" in published ? published.key : undefined;
+      const stoppedKey = key ?? (wait?.action === "search" ? existing?.publication?.key : undefined);
+      const publication = {
+        total: list.tickets.length,
+        review,
+        wait: wait ?? { action: "repair" as const },
+        ...(stoppedKey !== undefined && { key: stoppedKey }),
+      };
 
-      if (signal.aborted || (lastErrorKind !== undefined && projectFailure(lastErrorKind))) {
+      if (signal.aborted) {
         await writePrivateJson(statusFile, {
           state: "pending",
+          publication,
           ...(created.length > 0 && { created }),
-          ...(nextRetry.length > 0 && { retry: nextRetry }),
         } satisfies PlanStatus);
-        if (signal.aborted) return;
-        throw new Error(lastErrorKind);
+        return;
       }
 
       const reasonText = published.step === "list" ? published.problems.join("; ") : published.reason;
@@ -790,8 +818,8 @@ export function planTickets(
       if (signal.aborted) {
         await writePrivateJson(statusFile, {
           state: "pending",
+          publication,
           ...(created.length > 0 && { created }),
-          ...(nextRetry.length > 0 && { retry: nextRetry }),
         } satisfies PlanStatus);
         return;
       }
@@ -799,12 +827,13 @@ export function planTickets(
       await writePrivateJson(statusFile, {
         state: "stopped",
         reason: safeReason,
+        publication,
         ...("key" in published && published.key !== undefined && { key: published.key }),
         created,
-        ...(nextRetry.length > 0 && { retry: nextRetry }),
       } satisfies PlanStatus);
       backOff(itemKey);
       logOnce(projectId, itemId, safeReason);
+      if (lastErrorKind !== undefined && projectFailure(lastErrorKind)) throw new Error(lastErrorKind);
     }
   }
 
@@ -826,7 +855,7 @@ export function planTickets(
 
   return {
     start() {
-      active = projects.map(run);
+      if (active.length === 0) active = projects.map(run);
     },
     async stop() {
       controller.abort();
