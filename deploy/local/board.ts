@@ -13,10 +13,12 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
+import { hasReleaseManifest } from "./build.ts";
 import type { Program } from "./supervisor.ts";
 
 const repository = join(import.meta.dirname, "../..");
-const install = "pnpm factory:board install";
+const command = hasReleaseManifest(repository) ? "factory board" : "pnpm factory:board";
+const install = `${command} install`;
 const clientContract = join(repository, "packages/contracts/client-release.json");
 const maxBytes = 128 * 1024 * 1024;
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
@@ -159,7 +161,7 @@ export async function boardLogin(
 export function boardStatus(board: Board, port: number, off: readonly string[]) {
   if ("problem" in board) return board.problem;
   if (off.includes("board")) return "The board is off, for the reason above.";
-  return `Board: http://factory.localhost:${port}. A new browser needs a code. Get one with: pnpm factory:board`;
+  return `Board: http://factory.localhost:${port}. A new browser needs a code. Get one with: ${command}`;
 }
 
 export function boardProgram(board: Board, env: Program["env"], port: number): Program[] {

@@ -60,7 +60,7 @@ import {
   installBoard,
   installNewestBoard,
 } from "./board.ts";
-import { readBuild, sameBuild } from "./build.ts";
+import { hasReleaseManifest, readBuild, sameBuild } from "./build.ts";
 import { writeClientFile } from "./client.ts";
 import { ask, type Env, PLAIN, pick } from "./command.ts";
 import { connectorCommand, machineConnectors } from "./connectors.ts";
@@ -623,8 +623,10 @@ export function fileProblem(path: string, info = lstatSync(path)): string | unde
 
 /** Said as long as there is no project. */
 const projectStep = (at: Places) =>
-  `There is no project file ${projectFile(at)} yet. pnpm factory:up finds what goes into it and writes it. ` +
-  "deploy/local/project.example.yaml shows how to write one yourself.";
+  hasReleaseManifest()
+    ? `There is no project file ${projectFile(at)}. Run factory up to set up a project.`
+    : `There is no project file ${projectFile(at)} yet. pnpm factory:up finds what goes into it and writes it. ` +
+      "deploy/local/project.example.yaml shows how to write one yourself.";
 
 /** Asked for as long as the project file wants a code and there is none. */
 const approvalCodeFile = ({ secrets }: Places) => join(secrets, "stepup/owner");
@@ -1172,9 +1174,10 @@ async function lookAtMachine(
   docker: boolean,
   noProject = projectStep(at),
   system: StartSystem = {},
+  verifiedBuild?: InstalledStart["build"],
 ): Promise<Found> {
   const { run = ask, repository = REPOSITORY } = system;
-  const checkout = await readBuild(env, repository, run);
+  const checkout = verifiedBuild ?? (await readBuild(env, repository, run));
   const missing: string[] = [];
   const diagnostics: string[] = [];
   const { projects, notices } = await configured(at, env, diagnostics, system.checkProject, system.packs);
@@ -1202,12 +1205,7 @@ async function lookAtMachine(
     missing.push("GitHub's program gh is not installed. Install it and run: gh auth login");
   const fetchScanner = join(repository, "packages/platform/scan/scripts/fetch-gitleaks.ts");
   const scannerEnv = { ...pick(env, PLAIN) };
-  // Match readBuild's release selection, including Git worktrees with a .git file.
-  const cache =
-    !lstatSync(join(repository, ".git"), { throwIfNoEntry: false }) &&
-    lstatSync(join(repository, "build.json"), { throwIfNoEntry: false })
-      ? join(at.home, "scan-cache")
-      : undefined;
+  const cache = hasReleaseManifest(repository) ? join(at.home, "scan-cache") : undefined;
   if (cache) {
     const problem = folderProblem(at.home);
     if (problem) throw new Error(problem);
@@ -1248,12 +1246,13 @@ async function problems(
   mode: StartMode,
   system: StartSystem,
   recover?: (line: string) => void,
+  composeChecked = false,
 ): Promise<string[]> {
   const found = testVariables(env);
   if (Number((system.nodeVersion ?? process.versions.node).split(".")[0]) < 26)
     found.push(`Node ${process.version} is too old. Use Node 26.`);
   if (!docker) found.push("Docker does not answer. Start it (on a Mac: OrbStack) and try again.");
-  else if ((await stackCommand(system.run ?? ask, env, "version")) === undefined)
+  else if (!composeChecked && (await stackCommand(system.run ?? ask, env, "version")) === undefined)
     found.push("Docker has no Compose plugin. Install it.");
   for (const path of [at.runner, at.data]) found.push(...listed(folderProblem(path)));
   for (const path of [at.secrets, at.logins]) found.push(...openEntries(path));
@@ -1458,6 +1457,27 @@ export function prerequisites(
   return checkPrerequisites(at, env, mode, homeProblem, "look", undefined, system);
 }
 
+const dockerInfo = (run: typeof ask, env: NodeJS.ProcessEnv) =>
+  run("docker", ["info", "--format", "{{.ServerVersion}} {{.MemTotal}} {{.NCPU}}"], forDocker(env));
+
+interface InstalledStart {
+  build: { commit: string; build: string };
+  dockerInfo: string;
+}
+
+async function checkInstalledStart(
+  { repository, run = ask }: StartSystem,
+  env: NodeJS.ProcessEnv,
+): Promise<InstalledStart | undefined> {
+  if (!hasReleaseManifest(repository)) return;
+  const build = await readBuild(env, repository, run);
+  if (!build) throw new Error("The release changed during startup. Check the installation and run factory up again.");
+  const info = await dockerInfo(run, env);
+  if (info === undefined || (await stackCommand(run, env, "version")) === undefined)
+    throw new Error("Docker with Compose is required. Install or start Docker, then run factory up again.");
+  return { build, dockerInfo: info };
+}
+
 async function checkPrerequisites(
   at: Places,
   env: NodeJS.ProcessEnv,
@@ -1467,6 +1487,7 @@ async function checkPrerequisites(
   noProject?: string,
   system: StartSystem = {},
   recover?: (line: string) => void,
+  installedStart?: InstalledStart,
 ) {
   const run = system.run ?? ask;
   const image = (mode: "look" | "get") =>
@@ -1477,11 +1498,11 @@ async function checkPrerequisites(
       undefined,
       system.output?.log,
     );
-  const info = await run("docker", ["info", "--format", "{{.ServerVersion}} {{.MemTotal}} {{.NCPU}}"], forDocker(env));
+  const info = installedStart?.dockerInfo ?? (await dockerInfo(run, env));
   const docker = info !== undefined;
   const [, memory = 0, processors = 0] = (info ?? "").split(/\s+/).map(Number);
   const room = [memory, processors].every((n) => Number.isSafeInteger(n) && n > 0) ? { memory, processors } : undefined;
-  const found = await lookAtMachine(at, env, docker, noProject, system);
+  const found = await lookAtMachine(at, env, docker, noProject, system, installedStart?.build);
   const looked = docker && imageMode === "look" ? await image("look") : undefined;
   const whole = !docker || mode === "update";
   let unsuitable = setProblems(at, found.projects, whole);
@@ -1502,7 +1523,15 @@ async function checkPrerequisites(
   }
   const missing = [
     ...listed(homeProblem),
-    ...(await problems(at, env, docker, mode, system, "machine" in found ? recover : undefined)),
+    ...(await problems(
+      at,
+      env,
+      docker,
+      mode,
+      system,
+      "machine" in found ? recover : undefined,
+      installedStart !== undefined,
+    )),
     ...unsuitable,
     ...("missing" in found ? found.missing : []),
     ...listed(looked?.problem),
@@ -1513,11 +1542,17 @@ async function checkPrerequisites(
   const resume = mode === "resume";
   const settings = () => stackCommand(run, env, "config", "--format", "json");
   const config = await settings();
+  if (config === undefined && installedStart)
+    throw new Error(
+      "Docker Compose could not read the local stack settings. Check the Docker configuration and run factory up again.",
+    );
   if (config === undefined)
     throw new Error(`The local stack's settings are not valid.${resume ? "" : " Run: pnpm stack:up"}`);
   const stackNow = async () => stackState(config, await stackCommand(run, env, "ps", "--format", "json"), resume);
   const state = await stackNow();
   if (mode === "update" && state !== "up") throw new Error("The running stack must be healthy to check an update.");
+  if (state === "unclear" && installedStart)
+    throw new Error(`Stop the incomplete factory stack in Docker, then run factory ${resume ? "resume" : "up"} again.`);
   if (state === "unclear")
     throw new Error(
       "The local stack runs only in part, or Docker doesn't say. Run: " +
@@ -1549,6 +1584,7 @@ export async function up(
   system: StartSystem = {},
 ): Promise<void> {
   const say = (line: string) => (system.output ?? console).log(line);
+  const installed = await checkInstalledStart(system, env);
   const own = addresses(env);
   const homeProblem = kind === "start" ? makeHome(at.home) : folderProblem(at.home);
   // Nothing below a file or a link can be checked. In a folder, everything that is wrong is said at once.
@@ -1594,6 +1630,7 @@ export async function up(
     noProject,
     system,
     kind === "start" && _held ? say : undefined,
+    installed,
   );
   if (choice.config && config !== choice.config) throw new Refused("The selected stack changed.");
   const unchanged = async () => {

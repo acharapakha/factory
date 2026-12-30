@@ -1,5 +1,15 @@
 # Start the factory on your machine
 
+## Start an installed release
+
+With the Homebrew installation on your PATH, start Docker with Compose and use an existing login in `gh` and `codex`. Run `factory up` from any folder. Homebrew supplies Node, and the release includes the factory's Node dependencies.
+
+On the first start, the factory selects the repository and ticket source when there is only one of each. With Markdown, save tickets under `~/.factory/data/tickets/TASK`, starting with `1.md` and a heading. Wait for the API to confirm the runner's program checks before adding work.
+
+Press Ctrl-C to stop. Run `factory up` again to use the same project and tickets. The project file, scanner downloads and work data live under `~/.factory` by default. To use the optional board, run `factory board install`.
+
+## Start from a development checkout
+
 `pnpm factory:up` starts everything and keeps it running until you press Ctrl-C: the local stack, the database migration, the project's setup, the API, the proxy, the worker and the runner. If something is missing, it starts nothing, lists everything at once and says how to fix it.
 
 Sign in to your programs, then run it. That is all: the first start finds your repository and your tickets and writes the project file for you.
