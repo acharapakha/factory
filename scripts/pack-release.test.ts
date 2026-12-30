@@ -16,7 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { readBuild, writeBuild } from "../deploy/local/build.ts";
+import { readBuild, readInstalledRelease, writeBuild } from "../deploy/local/build.ts";
 import { packRelease } from "./pack-release.ts";
 
 const commit = "a".repeat(40);
@@ -78,7 +78,8 @@ it("packs the verified release with its checksum and preserves a relocated works
     `ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  ${name}\n`,
   );
   expect((statSync(join(unpacked, "bin/factory")).mode & 0o111) > 0).toBe(true);
-  expect(await readBuild({}, unpacked)).toEqual({ commit, build: commit.slice(0, 12) });
+  expect(await readBuild({}, unpacked)).toEqual({ commit, build: commit.slice(0, 12), release: "1.2.3" });
+  expect(readInstalledRelease(unpacked)).toEqual({ version: "1.2.3", commit, build: commit.slice(0, 12) });
   expect((await import(pathToFileURL(join(unpacked, "consumer.mjs")).href)).default).toBe(42);
 });
 
@@ -112,7 +113,9 @@ it.each(["../../outside", "../../release/packages/lib", "relay/../outside"])(
     symlinkSync("..", join(release, "node_modules/relay"));
     symlinkSync(target, join(release, "node_modules/escape"));
     writeBuild(release, commit);
+    const before = readFileSync(join(release, "build.json"), "utf8");
     await expect(packRelease(release, "1.2.3", output, () => expect.unreachable())).rejects.toThrow(/link.*escape/i);
+    expect(readFileSync(join(release, "build.json"), "utf8")).toBe(before);
     expect(readdirSync(output)).toEqual([]);
   },
 );

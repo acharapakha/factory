@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
-import { releaseArchivePaths } from "../deploy/local/build.ts";
+import { RELEASE_VERSION, recordReleaseVersion, releaseArchivePaths } from "../deploy/local/build.ts";
 
 function within(root: string, path: string): boolean {
   const name = relative(root, path);
@@ -50,7 +50,7 @@ function tar(root: string, paths: string[], archive: string): void {
 
 /** Pack a staged release into an existing output directory. */
 export async function packRelease(destination: string, version: string, output: string, create = tar): Promise<void> {
-  if (!/^[0-9A-Za-z][0-9A-Za-z.+-]*$/.test(version)) throw new Error("Invalid release version.");
+  if (!RELEASE_VERSION.test(version)) throw new Error("Invalid release version.");
   const root = realpathSync.native(destination);
   const folder = realpathSync.native(output);
   if (!statSync(folder).isDirectory()) throw new Error("The release output must be a directory.");
@@ -58,6 +58,7 @@ export async function packRelease(destination: string, version: string, output: 
 
   const paths = releaseArchivePaths(root);
   checkLinks(root, paths);
+  recordReleaseVersion(root, version);
   const name = `factory-${version}-${process.platform}-${process.arch}.tar.gz`;
   const temporary = mkdtempSync(join(folder, ".pack-release-"));
   try {
