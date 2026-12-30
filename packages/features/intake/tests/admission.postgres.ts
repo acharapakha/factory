@@ -80,7 +80,7 @@ describe("admission", () => {
     await expect(
       admission({ files: { put: async () => ({ ok: false, error: { kind: "io", message: "full" } }) } })(),
     ).rejects.toThrow(/file store/);
-    if ((await readItemIntake(context, "item-1"))?.record.disposition !== "observed") expect.unreachable();
+    if ((await readItemIntake(context, "item-1"))?.record.disposition !== "held") expect.unreachable();
 
     expect(await admission({})()).toStrictEqual({ variant: "admit" });
     // A retry must not move the base: another fetch could name a newer revision.
@@ -122,14 +122,16 @@ describe("admission", () => {
     await expect(dismiss()).rejects.toMatchObject({ type: "not_found", nonRetryable: true });
   });
 
-  // Why: a store that can never keep the text would otherwise be asked again without an end, and the project stays taken.
-  it("a ticket text that can't be stored refuses the start and keeps the reason", async () => {
+  it("holds the same start until the store can keep its text", async () => {
     const { context, admission } = await setup();
     const put = async () => ({ ok: false, error: { kind: "unsupported", message: "no atomic rename" } }) as const;
-    const refused = { variant: "dismissed", reasonRef: "ticket_not_stored" };
-    expect<unknown>(await admission({ files: { put } })()).toStrictEqual(refused);
-    expect<unknown>(await admission({})()).toStrictEqual(refused);
-    if ((await readItemIntake(context, "item-1"))?.record.rejectionRef !== "ticket_not_stored") expect.unreachable();
+    await expect(admission({ files: { put } })()).rejects.toThrow(/file store/);
+    expect((await readItemIntake(context, "item-1"))?.record).toMatchObject({
+      disposition: "held",
+      rejectionRef: "ticket_not_stored",
+    });
+    expect(await admission({})()).toEqual({ variant: "admit" });
+    expect((await readItemIntake(context, "item-1"))?.record.rejectionRef).toBeUndefined();
   });
 
   // Why: work on an old state of the repository would conflict or undo others' work, and nobody would know why.

@@ -97,6 +97,7 @@ export type { ApprovalRef } from "./types/human-desk/ApprovalRef.ts";
 export type { ApprovalReturns } from "./types/human-desk/ApprovalReturns.ts";
 export type { ApprovalView } from "./types/human-desk/ApprovalView.ts";
 export type { AskDesk } from "./types/human-desk/AskDesk.ts";
+export type { AskTicket } from "./types/human-desk/AskTicket.ts";
 export type { BindingFacts } from "./types/human-desk/BindingFacts.ts";
 export type { CheckInQuestionReceipt } from "./types/human-desk/CheckInQuestionReceipt.ts";
 export type { CheckInQuestionRequest } from "./types/human-desk/CheckInQuestionRequest.ts";
@@ -155,6 +156,7 @@ export type { StepObservationRef } from "./types/human-desk/StepObservationRef.t
 export type { StepProgress } from "./types/human-desk/StepProgress.ts";
 export type { StepReportPageInput } from "./types/human-desk/StepReportPageInput.ts";
 export type { StepReportRef } from "./types/human-desk/StepReportRef.ts";
+export type { TicketChat } from "./types/human-desk/TicketChat.ts";
 export type { VerifiedHumanOutcome } from "./types/human-desk/VerifiedHumanOutcome.ts";
 export type { WithdrawApproval } from "./types/human-desk/WithdrawApproval.ts";
 export type { WithdrawWaiterResult } from "./types/human-desk/WithdrawWaiterResult.ts";
@@ -390,12 +392,15 @@ export type { JournalRef } from "./types/session/JournalRef.ts";
 export type { JournalRequest } from "./types/session/JournalRequest.ts";
 export type { LaunchContent } from "./types/session/LaunchContent.ts";
 export type { MailboxWakeup } from "./types/session/MailboxWakeup.ts";
+export type { OpenRunFolderInput } from "./types/session/OpenRunFolderInput.ts";
+export type { OpenRunFolderResult } from "./types/session/OpenRunFolderResult.ts";
 export type { PrepareCommitRequest } from "./types/session/PrepareCommitRequest.ts";
 export type { ProvisionDisposition } from "./types/session/ProvisionDisposition.ts";
 export type { QuotaPollRequest } from "./types/session/QuotaPollRequest.ts";
 export type { ReadTurnRequest } from "./types/session/ReadTurnRequest.ts";
 export type { ReproductionRequest } from "./types/session/ReproductionRequest.ts";
 export type { ReviewAnswer } from "./types/session/ReviewAnswer.ts";
+export type { RunActions } from "./types/session/RunActions.ts";
 export type { RunActivity } from "./types/session/RunActivity.ts";
 export type { RunCommandSignal } from "./types/session/RunCommandSignal.ts";
 export type { RunFence } from "./types/session/RunFence.ts";
@@ -704,6 +709,7 @@ export {
   validateApprovalReturns,
   validateApprovalView,
   validateAskDesk,
+  validateAskTicket,
   validateBindingFacts,
   validateCheckInQuestionReceipt,
   validateCheckInQuestionRequest,
@@ -762,6 +768,7 @@ export {
   validateStepProgress,
   validateStepReportPageInput,
   validateStepReportRef,
+  validateTicketChat,
   validateVerifiedHumanOutcome,
   validateWithdrawApproval,
   validateWithdrawWaiterResult,
@@ -1025,12 +1032,15 @@ export {
   validateJournalRequest,
   validateLaunchContent,
   validateMailboxWakeup,
+  validateOpenRunFolderInput,
+  validateOpenRunFolderResult,
   validatePrepareCommitRequest,
   validateProvisionDisposition,
   validateQuotaPollRequest,
   validateReadTurnRequest,
   validateReproductionRequest,
   validateReviewAnswer,
+  validateRunActions,
   validateRunActivity,
   validateRunCommandSignal,
   validateRunFence,

@@ -61,12 +61,21 @@ A token is never read from the command line. The registry escapes control codes 
   Use `"The folder of tickets: Notes"` for a folder named `Notes` in the factory’s tickets directory.
   Repeat `--provider` to restrict the new project to the named installed providers.
   In `project change`, `--team` accepts a key or full name on the project's current tracker.
+- `factory ask <ticket> "<question>"` asks the owner’s question and shows the answer, verified sources and cost.
+  Claude and Codex support ticket chat.
+  The ticket’s spend report lists chat separately.
 - `factory ticket <ticket>` shows a ticket as a start would use it, with the digest for `start --seen`.
 - `factory list`, `factory status` and `factory waiting` mark open tickets with no active agent and no stored move for 30 minutes, with the time and the visible wait.
 - `factory list`, `factory status` and `factory waiting` show the next try time and reason as soon as a round retry is scheduled.
   `factory resume <item>` can start that try immediately.
   A scheduled retry also ends the polling of `status --wait` and `waiting --wait`.
 - `factory waiting` shows what waits for the owner: approvals with the commands that decide them, open questions of an agent, and steps for a person. It names each of the three that the login can't read. It decides nothing. The option `--wait <seconds>` (1 to 86400) repeats the look at 10-second intervals until an entry is pending, a part is unreadable or the time runs out. Once a look was answered, a dropped connection is tried again.
+- `factory open <item|ticket> [<run>] [--editor <name>]` opens the working agent's own folder on the local Mac.
+  A ticket selects its newest item.
+  When several agents are working, name one of the listed runs.
+  Without a run ID and with no agent working, the command tries only the newest run that has not ended.
+  A folder can open only after preparation and before the run ends.
+  The agent can see and overwrite edits, so keep the editor in restricted mode.
 - `factory attach <run>` opens the checkout’s local read-only tmux viewer on the terminal connected to standard input. Leave with Ctrl-B d. It takes no `--json`. The CLI sends the client binding over private IPC. Only the viewer draws the activity, and the registry prints the outcome.
 - `factory take-over <item>` records that the owner took over a cancelled or failed item.
   Status and list show when the owner took over.
@@ -80,10 +89,14 @@ A token is never read from the command line. The registry escapes control codes 
   It marks missing counts and uses the server’s ticket total, rounded after adding the reports.
   The month option applies to the project report alone.
 - `status <item>` says in its first line what happens now, or how the item ended and why, and in its second what comes next and whether somebody has to act. Below stand an open approval with the commands that decide it, the time of the last change, the agents' time, the tokens (new and cached input apart, and how many turns are not counted), the pull request and the merge commit. What a reviewing agent said about the change is shown in quotes, with unseen characters written out. It names the commit that was read and says that later work, if any, was not reviewed. If the ticket reaches shipping without its reviewer starting, status says so. An open approval names its own commit, so the two can be compared. The text calls a value unknown only when it should be there and can't be read. What the factory doesn't record is no line of its own. If the server offers `GetWorkTiming`, the lines below the agents' time and tokens say how the item's elapsed time divides, and `--json` has the answer as `timing`, or null when there is none. A time that wasn't measured is named, never shown as none. If the server offers `GetDeliveryOrder`, one line names the project's delivery turn and what follows, and `--json` has it as `deliveryOrder`, or null. Stages, tasks, runs, steers and spend are in `--json`. The cost is recorded nowhere. `stop <item> [<run>]` stops a run. For a paused item, `status` offers `resume <item>`. This resumes the item even if a run was stopped separately. Otherwise it resumes the one stopped or stopping run. `resume <item> <run>` targets only that run, including the predecessor of a replacement held by a pause. Both forms send the revision just read and refuse when there is no matching target. `cancel <item> ["<reason>"] [--revision <id>]` ends the item. The cancel command in `status` names the revision shown. If it changed, the terminal shows the new status and sends nothing more. Without the option, `cancel` reads the latest revision before sending. Until its runs and what it sent are over, its status is `stopping`, and no other ticket starts. An unknown reason code is shown as it is. The option `--wait <seconds>` (1 to 86400) repeats the look at 10-second intervals and prints the same answer once the item is no longer received, running or stopping, an approval or a question waits, a step for a person is shown, the approvals or the question can't be read, or the time runs out. The exit code is 0 then. Once a look was answered, a dropped connection is tried again.
-- When `cancel` returns `workflow_missing`, check the original server and namespace. Missing history can hide work that is still running. The refusal and the status at that revision give a complete command naming the project, item and revision. Run it only if you accept that risk. It still waits for known open workflows.
+- A missing workflow or history warns that work may still be running and that the factory checks again automatically.
+  When `cancel` returns `workflow_missing`, the refusal gives a complete command naming the project, item and revision.
+  Check the original server and namespace before accepting that risk.
+  The command still waits for known open workflows.
 - `factory steps list` shows the open step for this project. `factory steps show <step>` shows the latest check and, while waiting, the GitHub guide. Text `status <item>` includes that guide. The factory checks again without a reply. `factory steps report <step> done|failed|unsure` records an outcome. Only the access check can confirm success. Use `steps show <step> --after <cursor>` for older reports.
 - The first line of `list` and `status` for a working item includes the agents’ own estimates and how long ago they spoke, when available.
   After ten minutes it gives only the time without a report for that agent.
+  A recent conversation recovery report gives the decision and its reason.
   The same notes appear in `now` in the list JSON and the MCP answers.
   They change no action or wait.
 - `factory list [--after <cursor>]` tells each open item in the words of `status`, without its time, its tokens and the approvals already given (`--json` adds `now` and `next` to each), under the key and the quoted title of its ticket. Ended ones follow in a line each. When there are older items, the last line names the command that shows them.

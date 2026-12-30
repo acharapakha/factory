@@ -237,23 +237,16 @@ describe("WorkItemWorkflow", () => {
             },
           },
           async (item) => {
-            if (failure === "review unavailable" || failure === "invalid list") {
-              const pending = await item.until("plan publication", (s) => s.awaitedEvidence === "pending-tickets");
-              await item.sleep("1 minute");
-              await item.until("continued publication wait", (s) => s.continuedRuns > pending.continuedRuns);
-              ready = true;
-              await item.sleep("1 minute");
-              expect((await item.result()).item.tag).toBe("closed");
-            } else {
-              expect((await item.result()).item).toMatchObject({
-                tag: "failed",
-                reasonRef: failure === "missing reviewer" ? "plan_reviewer_missing" : "plan_publication_disabled",
-              });
-            }
+            const pending = await item.until("plan publication", (s) => s.awaitedEvidence === "pending-tickets");
+            await item.sleep("1 minute");
+            await item.until("continued publication wait", (s) => s.continuedRuns > pending.continuedRuns);
+            ready = true;
+            await item.sleep("1 minute");
+            expect((await item.result()).item.tag).toBe("closed");
             expect(records(item).flatMap(({ enteredStage }) => enteredStage?.stageId ?? [])).toEqual([
               "brief",
               "investigate",
-              ...(failure === "missing reviewer" ? [] : ["review"]),
+              ...(failure === "missing reviewer" ? ["brief", "investigate"] : ["review"]),
               ...(failure === "review unavailable" ? ["review"] : []),
               ...(failure === "invalid list" ? ["investigate", "review"] : []),
             ]);

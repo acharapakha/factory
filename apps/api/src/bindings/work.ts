@@ -47,17 +47,21 @@ type Task = Tasks["items"][number];
 /** The owner ended the work. What the owner wrote about it is kept with the command. */
 const OWNER_CANCELLED = "owner_cancelled";
 /** The run machine's states in which the run is over. */
-const ENDED = ["stopped", "cancelled", "failed", "superseded", "completed"];
+export const terminal: readonly string[] = ["cancelled", "failed", "superseded", "completed"];
+const ENDED = ["stopped", ...terminal];
 const MAX_TASKS = 200;
 /** Leaves room for the other HTTP response headers within a client's 16 KiB header limit. */
 const MAX_REPORTS_BYTES = 14_336;
 
-/** Why the item never began, when it has no transition: its start was refused or could not be delivered. */
+/** Only old dead starts can be undelivered. Pending delivery leaves the item received. */
 function neverBegan({ item, intake }: Work): string | undefined {
   if (item || !intake) return undefined;
   if (intake.record.disposition === "dismissed") return intake.record.rejectionRef;
   return intake.undelivered ? START_NOT_DELIVERED : undefined;
 }
+
+export const isWorking = (phase: string) =>
+  ["provisioning", "admitting", "in_turn", "idle", "recovering"].includes(phase);
 
 function taskRow(assignmentId: Task["assignmentId"], runs: Work["runs"]): Task {
   // Runs of one assignment follow each other: the open one is the present one. The last one began last.
@@ -66,7 +70,7 @@ function taskRow(assignmentId: Task["assignmentId"], runs: Work["runs"]): Task {
   const { runId } = run;
   // A turn can release its reservation before its workflow records the next run phase.
   const phase = run.phase === "in_turn" && !run.reserved ? "idle" : run.phase;
-  const working = ["provisioning", "admitting", "in_turn", "idle", "recovering"].includes(phase);
+  const working = isWorking(phase);
   return {
     assignmentId,
     state: phase === "completed" ? "done" : working ? "running" : "unknown",
@@ -81,7 +85,7 @@ function tasksOf({ runs }: Work): WorkStatus["tasks"] {
   return { variant: "known", items: rows.slice(0, MAX_TASKS), omitted: Math.max(0, rows.length - MAX_TASKS) };
 }
 
-function statusOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): WorkStatus {
+export function statusOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): WorkStatus {
   const { item, movedAt, intake, traversal } = work;
   // Before its first transition the item is where its start put it, so the start's time counts.
   const begins = !item && neverBegan(work) === undefined ? intake?.record.sourceEvent.observedAt : undefined;
@@ -114,7 +118,7 @@ interface Outside {
   readonly workflowMissing: boolean;
   readonly repair: string | undefined;
 }
-async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(itemId: ItemId) => Outside> {
+export async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(itemId: ItemId) => Outside> {
   const [effects, waiting] = [await read.itemEffects(itemIds), await read.waitingForSlot(itemIds)];
   const missing = await read.missingWorkflows(itemIds);
   const repairs = await read.repairWaits(itemIds);
@@ -126,10 +130,14 @@ async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(item
   });
 }
 
-function reasonOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): WorkReason {
+export function reasonOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): WorkReason {
   if (work.item?.takenOverAt) return { projectId, itemId };
   const retry = work.item?.status === "running" ? work.traversal?.roundRetry : undefined;
-  const endReason = retry ? roundRetryReason(retry) : (work.item?.endReason ?? neverBegan(work));
+  let endReason = retry ? roundRetryReason(retry) : (work.item?.endReason ?? neverBegan(work));
+  if (!work.item && !endReason && work.intake) {
+    const { record, delayed } = work.intake;
+    endReason = record.rejectionRef ?? (delayed ? START_NOT_DELIVERED : undefined);
+  }
   const ciWaitUntil = work.item?.ciWaitUntil;
   return {
     projectId,
@@ -142,7 +150,7 @@ function reasonOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): Wo
 /** The states of an item in which it waits for nothing any more. */
 const OVER = ["delivered", "failed", "closed", "cancelled"];
 
-function progressOf(
+export function progressOf(
   { projectId }: ProjectContext,
   itemId: ItemId,
   { item, runs }: Work,

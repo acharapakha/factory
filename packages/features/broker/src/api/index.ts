@@ -82,3 +82,24 @@ export function readChange(body: unknown): { readonly pullRequest: StoredPullReq
   const wait = waitOf(body);
   return { pullRequest: pullRequestOf(body), ...(wait && { wait }) };
 }
+
+export function readChecks(body: unknown) {
+  if (!isOperation(body)) return;
+  const attempt = body.attempts.findLast((a) => a.request.stepId === "merge");
+  const live = (attempt?.refusal ?? attempt)?.snapshot?.live;
+  const head = body.source.headRevision;
+  if (live?.pr_state?.status !== "known" || live.pr_state.pr.headSha !== head) return;
+  const fact = live.checks_on_head;
+  const checks = body.queued ? attempt?.refusal?.tested : fact?.status === "known" ? fact.checks : undefined;
+  if (!checks || (body.queued ? checks.headSha === head : checks.headSha !== head)) return;
+  const { overall, headSha, entries, awaited } = checks;
+  if (overall === "failed" && !body.queued && body.rerun) return;
+  if (overall !== "green" && !(overall === "failed" && attempt?.reason === "final_check_condition_unmet")) return;
+  return {
+    at: new Date(live.checkedAtMs).toISOString(),
+    overall,
+    headSha,
+    awaited,
+    entries: entries.map(({ name, status, conclusion }) => ({ name, status, conclusion })),
+  };
+}

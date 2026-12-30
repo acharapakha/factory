@@ -595,6 +595,12 @@
       "major": 1,
       "digest": "sha256:2236f9b489469911892b234042098b5fbc2fa7579f6ac836cce94f965fcffa08"
     },
+    "urn:factory:human-desk:AskTicket:1": {
+      "family": "human-desk",
+      "name": "AskTicket",
+      "major": 1,
+      "digest": "sha256:12f2a4e6ab9c81777a0dcc01f27e03c567a5da66101c1fa5f1edfde7e27166c0"
+    },
     "urn:factory:human-desk:BindingFacts:1": {
       "family": "human-desk",
       "name": "BindingFacts",
@@ -942,6 +948,12 @@
       "name": "StepReportRef",
       "major": 1,
       "digest": "sha256:7347f4932b8a4c9a39be1d032ee401d38140032d84aed914f65e1dab3715a3cb"
+    },
+    "urn:factory:human-desk:TicketChat:1": {
+      "family": "human-desk",
+      "name": "TicketChat",
+      "major": 1,
+      "digest": "sha256:1fce0a671010493f0e0dea0c21c72bb4290b3412f9c9005e0d79e09bf102f720"
     },
     "urn:factory:human-desk:VerifiedHumanOutcome:1": {
       "family": "human-desk",
@@ -1403,7 +1415,7 @@
       "family": "pipeline",
       "name": "RoundHistory",
       "major": 1,
-      "digest": "sha256:d1fde32c1c469f6ac292816d0f0c7ebf46d584cf072a61687b1d0c1df418995e"
+      "digest": "sha256:0a148f45733b15e039d880f884e96c1b7acff5185267af35659b72021a8d95ed"
     },
     "urn:factory:pipeline:RoundState:1": {
       "family": "pipeline",
@@ -1547,7 +1559,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:f3cc99c5f4dd10c021c5661506654ebcddc37b40bc6ee9b99ffa1f8bf28d5807"
+      "digest": "sha256:9f41d490d3aa09b577985bc5a27d6910556c9fd4e9acbf7e7fe49902b1df83b3"
     },
     "urn:factory:projects:ProjectRepository:1": {
       "family": "projects",
@@ -2345,13 +2357,25 @@
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:a5ed37d81c8ce3c93a75a2dd4320ce52842f1957194ae3eff0967720b9fde123"
+      "digest": "sha256:a61bb4d34a72715f10e10a7939a0fa78f3fa5c0f1bb75bd5f0c201368d03ff4b"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",
       "name": "MailboxWakeup",
       "major": 1,
       "digest": "sha256:34bdae243f077546a153c7154beca6a7061f8a424053f26c701f4955c21ecf11"
+    },
+    "urn:factory:session:OpenRunFolderInput:1": {
+      "family": "session",
+      "name": "OpenRunFolderInput",
+      "major": 1,
+      "digest": "sha256:1ec957f203e8d1b14db667cb913ee430dc3b56e15d2a70c0d8a0566568042080"
+    },
+    "urn:factory:session:OpenRunFolderResult:1": {
+      "family": "session",
+      "name": "OpenRunFolderResult",
+      "major": 1,
+      "digest": "sha256:7fcd0313af87f5bf7b7b7d94e8c7485d7243af21e96f7b5ff6b5732e4e1b8e4a"
     },
     "urn:factory:session:PrepareCommitRequest:1": {
       "family": "session",
@@ -2388,6 +2412,12 @@
       "name": "ReviewAnswer",
       "major": 1,
       "digest": "sha256:4677f881678c09f186512ca2fb532629464acd4f7126b01d73c7111a188c9e09"
+    },
+    "urn:factory:session:RunActions:1": {
+      "family": "session",
+      "name": "RunActions",
+      "major": 1,
+      "digest": "sha256:b608caf9d84f0480a61f357da0d295d6544b1a4fe684786db402631e0ebe41a5"
     },
     "urn:factory:session:RunActivity:1": {
       "family": "session",
@@ -6879,6 +6909,33 @@
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
+      "operationId": "AskTicket",
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/work/{id}/chat",
+      "noStore": true,
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "POLICY_STORE_UNAVAILABLE",
+        "project_required",
+        "quarantined",
+        "scan_timeout",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:human-desk:AskTicket:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "inputDigest": "sha256:12f2a4e6ab9c81777a0dcc01f27e03c567a5da66101c1fa5f1edfde7e27166c0",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
       "operationId": "CancelWork",
       "method": "POST",
       "path": "/v1/projects/{projectId}/work/{id}/commands/cancel",
@@ -7703,6 +7760,29 @@
       "outputDigest": "sha256:b199193f9ec498ad3ba48a6c57967c7da124dd418e14ffa65862625be0cf790e"
     },
     {
+      "operationId": "GetRunActions",
+      "draft": true,
+      "description": "Call directly as the local owner. Copy the command only while it is present.",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/runs/{id}/actions",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:session:RunActions:1",
+      "noStore": true,
+      "outputDigest": "sha256:b608caf9d84f0480a61f357da0d295d6544b1a4fe684786db402631e0ebe41a5"
+    },
+    {
       "operationId": "GetRunActivity",
       "description": "Check that GetProjectCapabilities lists GetRunActivity before requesting it.",
       "method": "GET",
@@ -7808,6 +7888,28 @@
       "outputSchemaId": "urn:factory:intake:TicketText:1",
       "noStore": true,
       "outputDigest": "sha256:b943d57a987eeae55ce24823defea61ec388756acc96964873436f31b7eb26a6"
+    },
+    {
+      "operationId": "GetTicketChat",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work/{id}/chat",
+      "noStore": true,
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "project_required",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:human-desk:TicketChat:1",
+      "outputDigest": "sha256:1fce0a671010493f0e0dea0c21c72bb4290b3412f9c9005e0d79e09bf102f720"
     },
     {
       "operationId": "GetTicketQueue",
@@ -8317,6 +8419,32 @@
       "outputSchemaId": "urn:factory:work:WorkList:1",
       "inputDigest": "sha256:816c38904eef36e45a3f07efad1d8fce413b852d43d4207423ef834172995b75",
       "outputDigest": "sha256:2c20c5baebaa89b8ee12d85d32456019e4b8332327d168b866a73e3138878bd9"
+    },
+    {
+      "operationId": "OpenRunFolder",
+      "draft": true,
+      "plainJson": true,
+      "method": "POST",
+      "path": "/v1/instance/open-run-folder",
+      "actors": ["human_owner"],
+      "scope": "instance",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "quarantined",
+        "scan_timeout",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:session:OpenRunFolderInput:1",
+      "outputSchemaId": "urn:factory:session:OpenRunFolderResult:1",
+      "inputDigest": "sha256:1ec957f203e8d1b14db667cb913ee430dc3b56e15d2a70c0d8a0566568042080",
+      "outputDigest": "sha256:7fcd0313af87f5bf7b7b7d94e8c7485d7243af21e96f7b5ff6b5732e4e1b8e4a"
     },
     {
       "operationId": "PauseWork",

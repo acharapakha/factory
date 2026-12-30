@@ -267,6 +267,36 @@ const commandOption = { "command-id": { type: "string" } } as const;
 
 const OVER: readonly string[] = ["stopped", "cancelled", "failed", "superseded", "completed"];
 
+function openVerb(commands: Commands): Verb {
+  const usage = "<item|ticket> [<run>] [--editor <name>]";
+  return {
+    name: "open",
+    usage,
+    summary: "Open the agent's own workspace folder in a local editor.",
+    options: { editor: { type: "string" } },
+    async run({ args, project, options: { editor } }) {
+      const [id, runId] = args;
+      if (
+        !id ||
+        args.length > 2 ||
+        !args.every((value) => ID.test(value)) ||
+        (editor !== undefined && (typeof editor !== "string" || !editor))
+      )
+        return { status: "usage", message: `use ${PROGRAM} open ${usage}` };
+      const ticket = TICKET_KEY.test(id);
+      return commands.read(project, ticket ? ["ListWork"] : [], async (scope, call) => {
+        const itemId = ticket ? await itemOfTicket(scope.client, id, call) : id;
+        if (!itemId)
+          return { status: "refused", code: "ticket_not_started", sentence: "This ticket has no workspace folder." };
+        const input = { requestId: randomUUID(), targetProjectId: scope.project, itemId, runId, editor };
+        const { answer } = await scope.client.openRunFolder(input as Parameters<Client["openRunFolder"]>[0], call);
+        if (answer.variant === "refused") return { status: "refused", code: "open_refused", sentence: answer.reason };
+        return { status: "ok", data: answer, text: `Opened in ${answer.editor}.\n${answer.warning}` };
+      });
+    },
+  };
+}
+
 function stopVerb(commands: Commands): Verb {
   return {
     name: "stop",
@@ -668,6 +698,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     talkVerb(commands),
     steerVerb(commands),
     answerVerb(commands),
+    openVerb(commands),
     stopVerb(commands),
     resumeVerb(commands),
     cancelVerb(commands),

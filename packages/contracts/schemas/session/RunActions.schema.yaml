@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:RunActions:1
+title: RunActions
+$comment: "lifecycle: draft."
+description: Local actions for the verified owner. Copy attachCommand as plain text only while present.
+type: object
+additionalProperties: false
+required: [projectId, runId, canOpen]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  canOpen: { type: boolean }
+  attachCommand: { type: string, minLength: 1 }

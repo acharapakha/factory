@@ -32,13 +32,28 @@ function workPage(rows: readonly Row[], next: string | undefined) {
 /** The server holds the pages of the list of work, newest start first. Each item is delivered but item-1. */
 async function factory(pages: readonly (readonly Row[])[], withRuns = false) {
   const requests: string[] = [];
-  const baseUrl = fakeApi((request, response) => {
+  const baseUrl = fakeApi(async (request, response) => {
     const { pathname, searchParams } = new URL(request.url ?? "", "http://localhost");
     requests.push(pathname);
     const send = (body: unknown) =>
       response
         .writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })
         .end(JSON.stringify(body));
+    if (pathname === "/v1/instance/open-run-folder") {
+      let text = "";
+      for await (const chunk of request) text += chunk;
+      const body = JSON.parse(text);
+      expect(body).toMatchObject({ targetProjectId: "proj-1", itemId: "item-2", runId: "current", editor: "chosen" });
+      const answer = {
+        variant: "opened",
+        runId: body.runId,
+        editor: "Chosen",
+        warning: "Keep the editor in restricted mode.",
+      };
+      return response
+        .writeHead(202, { "content-type": "application/json" })
+        .end(JSON.stringify({ requestId: body.requestId, answer }));
+    }
     if (pathname === "/versions") return send(VERSIONS);
     if (pathname === "/v1/capabilities")
       return send({ versions: VERSIONS, authorizedChoices: ["proj-1"], operations: [] });
@@ -67,6 +82,7 @@ async function factory(pages: readonly (readonly Row[])[], withRuns = false) {
 
   const env = await factoryEnvironment(baseUrl);
   return {
+    open: (...args: string[]) => cli(env, ["open", ...args]),
     run: (...args: string[]) => cli(env, ["status", ...args]),
     lists: () => requests.filter((path) => path === `${PROJECT}/work`).length,
     statuses: () => requests.filter((path) => path.startsWith(`${PROJECT}/work/`)).length,
@@ -75,6 +91,19 @@ async function factory(pages: readonly (readonly Row[])[], withRuns = false) {
 
 describe("status ticket", () => {
   afterEach(closeCliFixtures);
+
+  it("open sends the newest item, the selected run and the editor and shows the warning", async () => {
+    const key = fixture("work/WorkList/two-items").items[0].ticket.key;
+    const { open } = await factory([
+      [
+        [key, "item-2"],
+        [key, "item-1"],
+      ],
+    ]);
+    const result = await open(key, "current", "--editor", "chosen");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("Opened in Chosen.\nKeep the editor in restricted mode.\n");
+  });
 
   // Why: An owner following a key should see the same state as one following its item.
   it("status of a ticket's key is the status of its item", async () => {

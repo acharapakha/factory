@@ -55,6 +55,24 @@ export function failedChangeCheck(checks: ChangeSummary["checks"]) {
   );
 }
 
+/** Only the initial second writer can keep its start. The host records dirty files and failed checks on its result. */
+export async function keptStageRun(read: Reads, itemId: string, traversalId: string, runs: Runs) {
+  const run = runs.at(-1);
+  if (run?.phase !== "completed" || run.headRevision !== null) return;
+  if (runs.some((other) => other.assignmentId !== run.assignmentId || (other !== run && other.phase === "completed")))
+    return;
+  if ((await read.stageFinal(itemId, traversalId)) || (await read.delegation(run.runId))) return;
+  const start = await read.runStart(run.runId);
+  if (!start?.adoptable) return;
+  const journal = await read.runResult(run.runId);
+  if (!journal) return;
+  const turn = await read.committedTurn(run.runId, journal);
+  if (turn?.turnOutcome !== "result" || turn.resultRef !== journal) return;
+  const failed = turn.failureObservations.some(({ failureClass }) => failureClass === "change_checks_failed");
+  if (turn.failureObservations.length && !failed) return;
+  return { run, start, failed };
+}
+
 export async function assessChangeCheck(
   read: Pick<Reads, "changeSummary">,
   itemId: string,

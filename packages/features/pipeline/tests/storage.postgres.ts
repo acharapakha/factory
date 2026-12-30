@@ -540,6 +540,7 @@ describe("storage", () => {
     expect([await why(one), await why(one, early)]).toStrictEqual(["run_cancelled", undefined]);
 
     const targets: RelayTargets = {
+      decideItemEnd: () => "cancelled",
       inspect: async () => ({ state: "open" }),
       publishWake: async () => {},
       check: async () => "absent",

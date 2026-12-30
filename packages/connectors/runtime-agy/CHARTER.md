@@ -26,6 +26,7 @@ Runs the Antigravity program (`agy`) that is installed and logged in on this mac
 - `start` refuses another profile or a tool that isn't in the list. The program is looked at again directly before it starts, and another one than at the beginning is refused with `program_changed`.
 - `pollQuota(account)` asks the installed program.
 - `resume` continues a conversation opened by the same runtime for the same project, assignment, rules and installed program.
+  `restore(ref, spec)` checks the same binding against the current spec and program when the runner supplies a checkpoint from before a restart.
   It starts in the new turn's private folder with that turn's tools and token.
   A different conversation reported by the program fails the turn with `session_changed`.
 - `agyProvider.prices` supplies the published prices for its models.

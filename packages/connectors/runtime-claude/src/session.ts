@@ -24,7 +24,7 @@ import type {
   SessionProfile,
   UsageReport,
 } from "@acharapakha/factory-ports/worker-runtime";
-import { type Frame, readFrames } from "./frames.ts";
+import { type Frame, missingConversation, readFrames } from "./frames.ts";
 import type { ClaudeValues } from "./index.ts";
 import { confirmProgram, type Program } from "./program.ts";
 import {
@@ -150,9 +150,10 @@ async function* readTurn(
   let worked = false;
   let refusals = 0;
   for await (const line of readLines(reading.running.output)) {
-    const frames = readFrames(line, plan.native.id);
+    const frames = readFrames(line, plan.native.id, reading.state === "opening" && plan.native.mode === "resume");
     if (frames.length === 0) worked = true;
     for (const frame of frames) {
+      if (frame.kind === "session_unknown") return failure("transient", "session_unknown");
       if (frame.kind === "counts") {
         if (reading.state === "streaming" || reading.state === "stopping") {
           worked = true;
@@ -236,7 +237,15 @@ async function* readTurn(
       }
     }
   }
-  if (result === undefined) return failure("transient", "output_ended_early");
+  if (result === undefined) {
+    if (
+      reading.state === "opening" &&
+      plan.native.mode === "resume" &&
+      missingConversation.test(await reading.running.complaint())
+    )
+      return failure("transient", "session_unknown");
+    return failure("transient", "output_ended_early");
+  }
   const observed = new Date();
   const hasCurrentReset = (resetsAt: string | undefined): resetsAt is string => {
     if (resetsAt === undefined) return false;
@@ -303,6 +312,7 @@ export function openSession(plan: SessionPlan, start?: typeof launch): SessionHa
           args: programArguments(profile, folder, native),
           env: closed,
           cwd: folder.cwd,
+          complaint: true,
         },
       };
     },

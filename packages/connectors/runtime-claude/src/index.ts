@@ -2,6 +2,7 @@
 // so that it acts only through the factory's tool servers.
 
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   type AssignmentId,
   type Fence,
@@ -43,7 +44,7 @@ import {
 import { readModels } from "./models.ts";
 import { claudePriceList } from "./prices.ts";
 import { type Program, programReader } from "./program.ts";
-import { askClaude } from "./question.ts";
+import { askClaude, chatClaude } from "./question.ts";
 import { readQuota } from "./quota.ts";
 import { openSession } from "./session.ts";
 import { ADAPTER_VERSION, fixSettings, isSessionId, type NativeSession } from "./settings.ts";
@@ -194,6 +195,14 @@ export function claudeRuntime(options: ClaudeRuntimeOptions, host?: ClaudeHost):
       ),
     readUsage: readClaudeUsage,
     start: (spec) => faults.outward(() => prepare({ mode: "start", id: randomUUID() }, spec)),
+    restore: (ref, spec) =>
+      faults.outward(async () => {
+        if (!isSessionId(ref.nativeSessionId)) throw new HostProblem("fatal", "session_id_invalid");
+        const program = await readProgram();
+        const wanted = refOf(ref.nativeSessionId, spec, program);
+        if (!isDeepStrictEqual(ref, wanted)) throw new HostProblem("fatal", "session_changed");
+        return prepare({ mode: "resume", id: ref.nativeSessionId }, spec, program);
+      }),
     resume: (ref, spec) =>
       faults.outward(async () => {
         if (!isSessionId(ref.nativeSessionId)) throw new HostProblem("fatal", "session_id_invalid");
@@ -230,6 +239,7 @@ export function createClaudeProvider(
     signIn: "Run claude and enter /login.",
     find: (env) => findProgram("claude", env),
     models: (path, signal) => readModels(path, signal, host),
+    chat: chatClaude(host),
     ask: (path, question, timeout, signal) => askClaude(path, question, timeout, signal, host?.runBounded),
     quota: (path, signal) =>
       faults.outward(() => readQuota(path, "claude", QUOTA_TIMEOUT_MS, signal, host?.runBriefly)),

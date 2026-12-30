@@ -245,6 +245,8 @@ export interface Resume<Project = string, Assignment = string> {
   readonly cliVersion: Pins["cliVersion"];
   readonly cliDigest: Pins["cliDigest"];
   readonly configDigest: Pins["configDigest"];
+  /** Cumulative token counters, if the program measures the whole conversation. */
+  readonly usage?: Readonly<Record<string, number>>;
 }
 
 export interface HostCapabilities<CanResume extends boolean = boolean> {
@@ -265,6 +267,8 @@ export interface HostRuntime<V extends HostRuntimeValues = HostRuntimeValues> ex
   pins(signal?: AbortSignal): Promise<Pins>;
   /** Required when capabilities().resume is true. */
   sessionRef?(id: string): V["sessionRef"];
+  /** Reopens a reference checkpointed by the trusted runner under the current spec. */
+  restore?(ref: V["sessionRef"], spec: SessionSpec<V>): Promise<SessionHandle<V>>;
 }
 
 /** The runner waits for the binding, then the returned function checks and releases the token. */
@@ -362,6 +366,13 @@ export interface ProviderConnector<
     timeoutMs: number,
     signal: AbortSignal,
   ): Promise<string | undefined>;
+  /** A closed turn. Only pass a continuation saved for this ticket. A refusal may still report usage. */
+  chat?(
+    program: string,
+    question: { readonly rules: string; readonly text: string; readonly model: string; readonly continuation?: string },
+    timeoutMs: number,
+    signal: AbortSignal,
+  ): Promise<{ text?: string; continuation?: string; model: string; usage: TokenCounts } | undefined>;
   readonly open: Open;
 }
 

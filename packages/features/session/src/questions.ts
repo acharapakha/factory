@@ -72,6 +72,41 @@ export interface TurnUsed {
   readonly outputTokens: number;
 }
 export const MAX_RUNS = 100;
+export interface SplitPart {
+  readonly title: string;
+  readonly text: string;
+}
+
+export function areSplitParts(value: unknown): value is SplitPart[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every(
+      (part: unknown) =>
+        isObject(part) &&
+        Object.keys(part).length === 2 &&
+        "title" in part &&
+        typeof part.title === "string" &&
+        part.title.trim().length > 0 &&
+        part.title.length <= 200 &&
+        part.title.isWellFormed() &&
+        !/\p{Cc}/u.test(part.title) &&
+        "text" in part &&
+        typeof part.text === "string" &&
+        part.text.trim().length > 0 &&
+        part.text.length <= 1500 &&
+        part.text.isWellFormed() &&
+        !part.text.includes("\0"),
+    )
+  );
+}
+
+interface RoundSplit {
+  readonly execution: TurnExecution;
+  readonly round: number;
+  readonly parts: readonly SplitPart[];
+}
+
 /** What the session host may ask. */
 export interface HostQuestions {
   binding(request: BindRunTokenRequest): Promise<"bound" | "unbound" | "attempt_superseded">;
@@ -85,6 +120,7 @@ export interface HostQuestions {
   turn(execution: TurnExecution): Promise<TurnExecution>;
   /** The messages the turn has staged. */
   staged(execution: TurnExecution): Promise<RequestIdentity[] | { question: RequestIdentity }>;
+  split?(question: RoundSplit): Promise<boolean[]>;
   output?(question: OutputSample): Promise<true>;
   activity?(question: ActivityBatch): Promise<true>;
   timing?(question: TimingSample): Promise<true>;
@@ -103,6 +139,7 @@ export const HOST_PATH = "/host/v1/";
 export const hostProjectPath = (projectId: string) => `${HOST_PATH}projects/${projectId}/`;
 /** For a question and for an answer. A turn's execution lists its deliveries, which is the largest part of one. */
 export const MAX_BYTES = 256 * 1024;
+export const SPLIT_ANSWER_MS = 110_000;
 
 /** The JSON of a body, or `undefined` when it is too long, no UTF-8 or no JSON. */
 export async function readJson(body: AsyncIterable<unknown>): Promise<unknown> {
@@ -198,6 +235,7 @@ export const answers = {
     (isObject(value) && "question" in value && isIdentity(value.question)),
   ended: areRuns,
   open: (value: unknown): value is boolean => typeof value === "boolean",
+  split: (value: unknown): value is boolean[] => isList(value) && value.every((part) => typeof part === "boolean"),
   accepted: (value: unknown): value is true => value === true,
 };
 
@@ -227,6 +265,20 @@ export function ask(
     return isActivity(question) && matches(question.logicalTurn.projectId) ? host.activity?.(question) : undefined;
   if (name === "timing")
     return isTiming(question) && matches(question.logicalTurn.projectId) ? host.timing?.(question) : undefined;
+  if (name === "split")
+    return isObject(question) &&
+      Object.keys(question).length === 3 &&
+      "execution" in question &&
+      validateTurnExecution(question.execution) &&
+      matches(question.execution.logicalTurn.projectId) &&
+      "round" in question &&
+      typeof question.round === "number" &&
+      positiveInteger(question.round) &&
+      question.round % 3 === 0 &&
+      "parts" in question &&
+      areSplitParts(question.parts)
+      ? host.split?.({ execution: question.execution, round: question.round, parts: question.parts })
+      : undefined;
   if (name === "used") return isUsage(question) ? host.used(question) : undefined;
   if (!validateTurnExecution(question) || !matches(question.logicalTurn.projectId)) return undefined;
   if (name === "policy") return host.policy(question);

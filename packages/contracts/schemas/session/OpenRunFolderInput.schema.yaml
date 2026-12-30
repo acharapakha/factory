@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:OpenRunFolderInput:1
+title: OpenRunFolderInput
+$comment: "lifecycle: draft."
+description: Open one run of the item on this machine. Omit runId to select the working agent or latest remaining folder.
+type: object
+additionalProperties: false
+required: [requestId, targetProjectId, itemId]
+properties:
+  requestId: { type: string, format: uuid }
+  targetProjectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  editor: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$" }

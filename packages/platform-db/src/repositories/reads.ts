@@ -14,6 +14,7 @@ import { read as approval, newestOfItem } from "../statements/approvals.ts";
 import {
   direction,
   earlierLabels,
+  itemChangeLabels,
   itemReviews,
   lastReviews,
   type ReviewRow,
@@ -38,7 +39,15 @@ import { missingWorkflows } from "../statements/lost-items.ts";
 import { type ItemTiming, itemIntervals, itemTurnTimings } from "../statements/observations.ts";
 import { questionsHeld } from "../statements/releases.ts";
 import { continuation, openQuestions, remarks } from "../statements/remarks.ts";
-import { itemAttemptUsage, itemTurns, itemUsage, reviewLabels, runReport, runResult } from "../statements/runs.ts";
+import {
+  committedTurn,
+  itemAttemptUsage,
+  itemTurns,
+  itemUsage,
+  reviewLabels,
+  runReport,
+  runResult,
+} from "../statements/runs.ts";
 import { lastSnapshot, snapshotByRef } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
 import { itemSpendAttempts, runSpendAttempts, spendAttempts, spendRuns, spendStarts } from "../statements/spend.ts";
@@ -144,6 +153,18 @@ export function reads(tx: Tx, projectId: string) {
     }
     return rows.map((row) => ({ ...row, judgement: plan.kind }));
   }
+  const ticketStarts = async (itemId: string) => {
+    const all = await tx.query(spendStarts);
+    const target = all.find((start) => start.itemId === itemId);
+    if (!target) return null;
+    const { ticket } = target;
+    return ticket
+      ? all.filter(
+          (start) =>
+            start.ticket?.connectorId === ticket.connectorId && start.ticket.sourceObjectId === ticket.sourceObjectId,
+        )
+      : [target];
+  };
   const stageResult = async (itemId: string) => (await tx.query(researchResult, known(itemId), null))[0] ?? null;
   return Object.freeze({
     item: async (itemId: string) => (await tx.query(items.item, known(itemId)))[0] ?? null,
@@ -209,6 +230,7 @@ export function reads(tx: Tx, projectId: string) {
     },
     /** What `readWork` gives. */
     work: async (itemId: string) => (await workOf(tx, known(itemId))) ?? null,
+    itemRuns: (itemId: string) => tx.query(spendRuns, [known(itemId)]),
     workRuns: (itemId: string) => tx.query(workRuns, known(itemId)),
     /** The items that tickets started, each with its work, the newest start first, from the one that follows `after`. */
     async startedWork(after: string | null, limit: number) {
@@ -233,6 +255,9 @@ export function reads(tx: Tx, projectId: string) {
       null,
     /** The journal of the turn that gave the run's result. */
     runResult: async (runId: string) => (await tx.query(runResult, known(runId)))[0] ?? null,
+    /** The committed turn of the run that a checkpoint or result reference names. */
+    committedTurn: async (runId: string, reference: string) =>
+      (await tx.query(committedTurn, known(runId), known(reference)))[0] ?? null,
     /** The digest of a completed helper run's scanned report. */
     runReport: async (runId: string) => (await tx.query(runReport, known(runId)))[0] ?? null,
     /** The earlier-pass start commit pinned on a run's launch, if any. */
@@ -268,6 +293,7 @@ export function reads(tx: Tx, projectId: string) {
       return snapshot;
     },
     ledger: (after: number, limit: number) => page(tx, after, limit),
+    itemChangeLabels: (itemId: string) => tx.query(itemChangeLabels, known(itemId)),
     async changeSummary(itemId: string, headRevision: string) {
       if (!validateItemId(itemId)) invalid("Invalid ID");
       return (await tx.query(summary, itemId, known(headRevision)))[0] ?? null;
@@ -382,7 +408,9 @@ export function reads(tx: Tx, projectId: string) {
     },
     /** Every completed review of the item with a valid answer, the oldest first. */
     reviews: async (itemId: string) =>
-      (await tx.query(itemReviews, known(itemId))).flatMap(({ runId, answer }) => (answer ? [{ runId, answer }] : [])),
+      (await tx.query(itemReviews, known(itemId))).flatMap(({ runId, traversalId, answer }) =>
+        answer ? [{ runId, traversalId, answer }] : [],
+      ),
     /** The effective labels of the review run's committed turns, or null if none can be verified. */
     async reviewLabels(runId: string): Promise<Labels | null> {
       const rows = await tx.query(reviewLabels, known(runId));
@@ -437,17 +465,10 @@ export function reads(tx: Tx, projectId: string) {
     async projectSpendRows() {
       return { projectId, starts: await tx.query(spendStarts), attempts: await tx.query(spendAttempts) };
     },
+    ticketStarts,
     async itemRunSpendRows(itemId: string) {
-      const all = await tx.query(spendStarts);
-      const target = all.find((start) => start.itemId === itemId);
-      if (!target) return null;
-      const { ticket } = target;
-      const starts = ticket
-        ? all.filter(
-            (start) =>
-              start.ticket?.connectorId === ticket.connectorId && start.ticket.sourceObjectId === ticket.sourceObjectId,
-          )
-        : [target];
+      const starts = await ticketStarts(itemId);
+      if (!starts) return null;
       const ids = starts.map((start) => start.itemId);
       return { starts, runs: await tx.query(spendRuns, ids), attempts: await tx.query(runSpendAttempts, ids) };
     },

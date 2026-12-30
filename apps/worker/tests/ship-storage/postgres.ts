@@ -908,7 +908,7 @@ describe("ship storage", () => {
     await recoverStageTurns(f.service, {
       signal: new AbortController().signal,
       inspect: async (w) =>
-        w.kind === "work_item" && w.itemId === next ? { state: "open" } : { state: "closed", runs: [] },
+        w.kind === "work_item" && w.itemId === item ? { state: "closed", runs: [] } : { state: "open" },
       report: (line) => expect.unreachable(line),
       clean: async () => expect.unreachable("delivery does not occupy a host"),
       probe: async (id) => {
@@ -1424,7 +1424,7 @@ describe("ship storage", () => {
         recoverStageTurns(f.service, {
           signal: new AbortController().signal,
           inspect: async (w) =>
-            w.kind === "work_item" && w.itemId === "waiting-merge" ? { state: "open" } : { state: "closed", runs: [] },
+            w.kind === "work_item" && w.itemId === item ? { state: "closed", runs: [] } : { state: "open" },
           report: (line) => expect.unreachable(line),
           clean: async () => expect.unreachable("delivery does not occupy a host"),
           probe: async (id) => {

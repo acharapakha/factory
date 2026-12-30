@@ -68,7 +68,7 @@ export async function serve(
     let tools: Awaited<ReturnType<typeof startMcp>>;
     try {
       tools = await startMcp(env, items?.checks);
-      const answers = await startRunnerAnswers(env, readiness, items?.checked, items?.runner);
+      const answers = await startRunnerAnswers(env, readiness, items?.checked, items?.runner, items?.split);
       return { tools, answers };
     } catch (error) {
       items?.stopReads();

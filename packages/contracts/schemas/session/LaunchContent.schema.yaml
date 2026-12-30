@@ -20,6 +20,9 @@ properties:
     properties:
       repository: { $ref: "urn:factory:common:Id:1" }
       baseRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+      nextWriter:
+        type: boolean
+        description: Another writing stage follows before review, so a failed check in this stage does not prompt a retry.
       start:
         type: object
         additionalProperties: false
@@ -27,6 +30,9 @@ properties:
         properties:
           headRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
           journalId: { type: string, pattern: "^journal-[0-9a-f]{64}$" }
+          adoptable:
+            type: boolean
+            description: The second writer may leave this starting commit unchanged when nothing remains to do.
       earlier:
         description: >-
           The stored diff of the last finished change. The host applies it to the round's clone and gives the first turn
@@ -155,3 +161,5 @@ properties:
     properties:
       text: { type: string, minLength: 1 }
       labels: { $ref: "urn:factory:common:Labels:1" }
+  roundHistory: { $ref: "urn:factory:pipeline:RoundHistory:1" }
+  designStartDiff: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }

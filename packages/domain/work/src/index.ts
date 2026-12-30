@@ -35,7 +35,7 @@ export type {
 } from "./effects.ts";
 export { type FollowUpEvent, type FollowUpState, followUpTransition, type SpawnRefusal } from "./follow-up.ts";
 export { type IntakeEvaluation, type IntakeEvent, type IntakeState, intakeTransition } from "./intake-record.ts";
-export { type ItemEvent, type ItemState, itemTransition, type WorkTypeRef } from "./item.ts";
+export { decideItemEnd, type ItemEvent, type ItemState, itemTransition, type WorkTypeRef } from "./item.ts";
 export { kindOfWork } from "./kind.ts";
 export {
   addWaitForEdge,

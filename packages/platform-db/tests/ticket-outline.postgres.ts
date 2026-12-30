@@ -348,7 +348,7 @@ describe("ticket outline", () => {
     });
     expect(await outlinesFor("item-cancel")).toStrictEqual(["Cancelled. Stage: review. Reason: owner_cancelled."]);
 
-    // Lost workflow: an active item fails with workflow_gone and its outline; a delivered item closes keeping its one outline.
+    // Lost workflow: an active item is cancelled with workflow_gone and its outline; a delivered item closes keeping its one outline.
     await move("item-lost", 1, {
       fromState: "received",
       toState: "running",
@@ -400,6 +400,7 @@ describe("ticket outline", () => {
       const relayed = await relayOnce(ctx, {
         check: async () => "absent",
         dispatch: async () => "target_not_found",
+        decideItemEnd: () => "cancelled",
         inspect: async () => ({ state: "closed", runs: [] }),
         publishWake: async () => {},
       });
@@ -407,10 +408,10 @@ describe("ticket outline", () => {
     }
 
     expect([(await readItem(ctx, "item-lost"))?.status, (await readItem(ctx, "item-lost"))?.endReason]).toStrictEqual([
-      "failed",
+      "cancelled",
       "workflow_gone",
     ]);
-    expect(await outlinesFor("item-lost")).toStrictEqual(["Failed. Stage: ship. Reason: workflow_gone."]);
+    expect(await outlinesFor("item-lost")).toStrictEqual(["Cancelled. Stage: ship. Reason: workflow_gone."]);
     if ((await readItem(ctx, "item-lost-ok"))?.status !== "closed") expect.unreachable();
     expect(await outlinesFor("item-lost-ok")).toStrictEqual(["Delivered. Stage: ship."]);
 

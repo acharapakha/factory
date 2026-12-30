@@ -30,6 +30,7 @@ The database counts the held slots of a capacity pool under a lock and remembers
 
 `schedulingActivities({ context, hostId, packs, writers })` returns the activities of one project.
 
+- `allowance` also tells the API whether the stored account readings block a question.
 - `scheduling.admit.v1` grants a slot on `hostId`, or answers `unavailable` while the pool is full. The run polls with the same request. `heldBy` names the runs in the way. An attempt that was taken over is refused with `attempt_superseded`. A run whose stored state is final loses its slot to the next one, and so does a run whose item has ended or gone on to another stage: an item does that only once its runs have closed.
 - A second helper can take a spare place only when no other item is waiting for its first place and able to use it. A run returning to its own sandbox keeps its place.
 - `scheduling.release.v1` frees the slot. A generation older than the grant's is answered with `stale_generation` and changes nothing.
@@ -42,12 +43,13 @@ The database counts the held slots of a capacity pool under a lock and remembers
   Of the first two that can write, the one with more quota left does the writing.
   When comparing quota, an unknown remaining quota ranks last and equal quota keeps the drawn order.
   A correction goes to the provider that last wrote for that assignment so another provider can still review it.
+  When fewer than two independent providers can review, the second writer chooses among providers that have already written for the item, including interrupted attempts.
   The worker identifies the providers that wrote the change, including earlier passes of both writers when two stages write.
   A review role request prefers providers that did no writing and waits if they are eligible but out of quota.
   Each review role request ranks candidates within that preference by remaining quota.
   A permissive review can use a writer's provider if no eligible alternative exists.
-  Exact and role requests enforce explicit separation and the review requirement for delegated work.
-  A delegated change can share its writers' provider only if it is the sole enabled provider in the pinned release and the role and binding permit it.
+  Exact and role requests enforce explicit separation and the independent review requirement for two-stage writing, plan reviews, and delegated work.
+  Delegated work and changes written in two stages can share its writers' provider when it is the sole enabled provider in the pinned release and the role and binding permit it.
   An unknown writer precludes review.
 - A blocked binding returns the first time a candidate can try again. Admission checks the release and quota again. After a refusal, an outage or a used-up window, the account can hold only one trial across its pools until a success or a newer reading. An old or missing reading alone limits nothing.
 

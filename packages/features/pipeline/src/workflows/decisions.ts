@@ -330,12 +330,24 @@ export type GateExit =
 /** How long a merge waits for CI under one approval, and how often it is asked for meanwhile. */
 export const CI_WAIT = { pollMs: 60_000, maxMs: 2 * 60 * 60_000 } as const;
 
+export function mainDecision(answer: MainVerification | null, elapsedMs: number, repairFailed = false) {
+  if (answer?.variant === "passed" || (answer?.variant === "none" && elapsedMs >= 600_000))
+    return { next: "verified", note: undefined } as const;
+  if (answer?.variant !== "failed")
+    return elapsedMs >= CI_WAIT.maxMs
+      ? ({ next: "retry", reason: "main_unverified" } as const)
+      : ({ next: "wait", ms: Math.min(CI_WAIT.pollMs, CI_WAIT.maxMs - elapsedMs), failedOnce: undefined } as const);
+  if (answer.cause === "caused_here" && !repairFailed) return { next: "repair", check: answer.check } as const;
+  const prefix = answer.cause === "broken_before" ? "main_red_before:" : "main_red:";
+  const label = answer.cause === "maybe_chance" ? "main_red_once:" : prefix;
+  return { next: "retry", reason: `${label}${answer.check.slice(0, 128 - label.length)}` } as const;
+}
+
 function mainRed(prefix: "main_red:" | "main_red_before:" | "main_red_once:", check: string) {
   return { next: "verified", note: `${prefix}${check.slice(0, 128 - prefix.length)}` } as const;
 }
 
-/** Only a failure that this change caused concerns its ticket. Any other is a note on the delivery. */
-export function mainDecision(answer: MainVerification | null, elapsedMs: number, failedOnce?: string) {
+export function legacyMainDecision(answer: MainVerification | null, elapsedMs: number, failedOnce?: string) {
   if (answer?.variant === "passed") return { next: "verified", note: undefined } as const;
   if (answer?.variant === "failed") {
     if (answer.cause === "caused_here") return { next: "repair", check: answer.check } as const;
@@ -618,7 +630,7 @@ export type NextStage =
   | { readonly to: "plan_publication"; readonly counters: EdgeCounters }
   | {
       readonly to: "stopped";
-      readonly terminal?: true;
+      readonly replayFailure?: boolean;
       readonly afterMerge?: true;
       readonly reason: EndReason;
       readonly counters: EdgeCounters;

@@ -596,9 +596,9 @@ export async function readIntake(ctx: ProjectContext, intakeId: string): Promise
 
 export type AdmissionOutcome =
   | { readonly variant: "admitted"; readonly repository: string; readonly baseRevision: string }
-  | { readonly variant: "dismissed"; readonly reason: string };
+  | { readonly variant: "dismissed" | "held"; readonly reason: string };
 
-/** Ends an observed intake. The first outcome stays, and every later call gets the stored intake. */
+/** Only admission and dismissal are final. */
 export async function recordAdmission(
   ctx: ProjectContext,
   intakeId: string,
@@ -610,13 +610,14 @@ export async function recordAdmission(
     await tx.query(sql.lockStarts, ctx.projectId);
     const [intake] = await tx.query(sql.byIntake, intakeId);
     if (!intake) throw new Error("Unknown intake");
-    if (intake.record.disposition !== "observed") return intake;
+    if (intake.record.disposition !== "observed" && intake.record.disposition !== "held") return intake;
     const { itemId } = intake;
     if (!validateItemId(itemId)) throw new Error("Invalid stored intake");
+    const { rejectionRef: _, ...original } = intake.record;
     const record: IntakeRecord =
       outcome.variant === "admitted"
-        ? { ...intake.record, disposition: "admitted", admittedItemId: itemId }
-        : { ...intake.record, disposition: "dismissed", rejectionRef: outcome.reason };
+        ? { ...original, disposition: "admitted", admittedItemId: itemId }
+        : { ...original, disposition: outcome.variant, rejectionRef: outcome.reason };
     if (!validateContract("urn:factory:intake:IntakeRecord:1", record, { projectId: ctx.projectId }).ok)
       throw new Error("Invalid intake");
     const source =

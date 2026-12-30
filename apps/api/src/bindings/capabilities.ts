@@ -16,6 +16,7 @@ export function capabilityBindings(
   versions: () => VersionsResponse,
   registered: readonly HttpOperation[],
 ): readonly Binding[] {
+  // Clients call the draft run operations directly to preserve both published capability lists.
   return [
     [
       "GetCapabilities",
@@ -23,7 +24,10 @@ export function capabilityBindings(
         versions: versions(),
         authorizedChoices: [...new Set((await visibleProjects(caller)).map(({ projectId }) => projectId))].sort(),
         operations: registered
-          .filter(({ scope, operationId }) => scope !== "project" && mayCall(caller, operationId))
+          .filter(
+            ({ scope, operationId }) =>
+              scope !== "project" && operationId !== "OpenRunFolder" && mayCall(caller, operationId),
+          )
           .map(({ operationId }) => operationId)
           .sort(),
       }),
@@ -37,12 +41,12 @@ export function capabilityBindings(
             projectId: project.projectId,
             name: project.name,
             versions: versions(),
-            // Keep the published v1 capability list unchanged. Call the run report directly.
             operations: registered
               .filter(
                 ({ scope, method, operationId }) =>
                   scope === "project" &&
                   operationId !== "GetItemRunSpend" &&
+                  operationId !== "GetRunActions" &&
                   (!project.archived || method === "GET") &&
                   mayCall(caller, operationId),
               )

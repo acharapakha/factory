@@ -1,9 +1,16 @@
 import { isAbsolute, join } from "node:path";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
+import { workspaceEditor } from "@acharapakha/factory-connectors/workspace-clone";
 import type { ActorRef, ClientPrincipal, Digest, ProjectId } from "@acharapakha/factory-contracts";
 import { scanJson } from "@acharapakha/factory-features/gateway/api";
 import type { HostQuestions } from "@acharapakha/factory-features/session/api";
-import { isOwner, type openRepositories, type ProjectContext } from "@acharapakha/factory-platform-db";
+import {
+  isOwner,
+  isProjectActive,
+  type openRepositories,
+  type ProjectContext,
+  readItemIntake,
+} from "@acharapakha/factory-platform-db";
 import { admissionBindings } from "./admission.ts";
 import { approvalBindings } from "./approvals.ts";
 import { autoStarts } from "./auto-start.ts";
@@ -20,6 +27,8 @@ import { programReach } from "./program-reach.ts";
 import { projectSource } from "./project-source.ts";
 import { type ProjectReadiness, parseRunnerProjects } from "./readiness.ts";
 import { resultBindings } from "./result.ts";
+import { publishRoundSplit } from "./round-split.ts";
+import { runActionBindings } from "./run-actions.ts";
 import { runnerSettings } from "./runner.ts";
 import { openChecks } from "./scan.ts";
 import { settingsBinding } from "./settings.ts";
@@ -28,6 +37,7 @@ import { readApprovalCode } from "./step-up.ts";
 import { stepBindings } from "./steps.ts";
 import { readRetroOwn, readSuggestions, suggestionBindings } from "./suggestions.ts";
 import { talkBindings } from "./talk.ts";
+import { chatChoices, ticketChatBindings } from "./ticket-chat.ts";
 import { ticketBindings } from "./tickets.ts";
 import { timingBindings } from "./timing.ts";
 import { trackerDelivery } from "./tracker-updates.ts";
@@ -172,7 +182,11 @@ export async function openItems(
     ...intakeBindings({ db, servingBuild, source, ready, passed, researchAvailable }),
     ...workBindings(db, servingBuild, runner),
     ...talkBindings(db, servingBuild),
+    ...ticketChatBindings(db, servingBuild, chatChoices(env), files, runner, (id) =>
+      id === passthrough && !approvalCode && ready(id) ? criticalPaths : undefined,
+    ),
     ...(runner ? watchBindings(db, runner.activity, runner.output) : []),
+    ...(data ? runActionBindings(db, ownsInstance, workspaceEditor(data), !!runner) : []),
     ...spendBindings(db),
     ...timingBindings(db),
     ...stepBindings(db, servingBuild),
@@ -218,6 +232,37 @@ export async function openItems(
     bindings,
     checks,
     checked,
+    split:
+      data === undefined
+        ? undefined
+        : async (
+            context: ProjectContext,
+            itemId: string,
+            { round, parts }: Parameters<NonNullable<HostQuestions["split"]>>[0],
+          ) => {
+            const unavailable = () => parts.map(() => false);
+            if (!(await isProjectActive(context))) return unavailable();
+            const intake = await readItemIntake(context, itemId);
+            const teamId = intake?.ticket.tracker?.teamId;
+            if (!intake || !teamId || intake.ticket.objective.labels.sensitive) return unavailable();
+            const { connectorInstanceId, sourceObjectId } = intake.record.sourceObject;
+            const setup = await source(context);
+            if (setup?.project.connectorInstanceId !== connectorInstanceId) return unavailable();
+            const publisher = setup.publisher(teamId);
+            if (!publisher || !(await cleanJson(parts))) return unavailable();
+            const parent = await publisher.getIssue({ kind: "id", id: sourceObjectId });
+            if (!parent.ok || parent.value.id !== sourceObjectId || parent.value.teamId !== teamId)
+              return unavailable();
+            return publishRoundSplit(
+              publisher,
+              join(data, "round-splits", context.projectId),
+              itemId,
+              round,
+              connectorInstanceId,
+              parent.value,
+              parts,
+            );
+          },
     runner,
     visibleProjects,
     archived,

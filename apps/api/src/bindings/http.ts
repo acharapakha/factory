@@ -296,6 +296,10 @@ export function httpHandler(
     if (!segments) return problem(request, response, "invalid_request");
     const route = match(request.method ?? "", segments);
     if (!route || !mayCall(principal, route.operationId)) return problem(request, response, "access_denied");
+    if (route.operationId === "GetRunActions" || route.operationId === "OpenRunFolder") {
+      const peer = request.socket.remoteAddress?.replace(/^::ffff:/, "");
+      if (peer !== "127.0.0.1" && peer !== "::1") return problem(request, response, "access_denied");
+    }
     if ("noStore" in route && route.noStore) response.setHeader("Cache-Control", "no-store");
     const params = Object.fromEntries(route.parameters.map(({ name, index }) => [name, segments[index] ?? ""]));
     if (!Object.values(params).every(validateId)) return problem(request, response, "invalid_request");
@@ -313,10 +317,11 @@ export function httpHandler(
     const input = await readInput(route, params, query, request, response, bodyTimeout, security.stepUp);
     if (response.destroyed) return;
     if (!input) return problem(request, response, "invalid_request");
-    const scan = async (value: unknown) => {
-      if (!checks || response.destroyed) return "scan_timeout";
+    const scan = async (value: unknown, background = false) => {
+      if (!checks || (response.destroyed && !background)) return "scan_timeout";
       const token = request.headers.authorization?.slice("Bearer ".length);
       if (!token) throw new OperationProblem("unauthenticated");
+      if (background) return scanJson(value, checks, { token });
       const controller = new AbortController();
       const abort = () => controller.abort();
       response.once("close", abort);
@@ -327,12 +332,12 @@ export function httpHandler(
       }
     };
     const check: CheckCommand = async () => {
-      if (!checks) return;
+      if (!checks && route.operationId !== "AskTicket") return;
       const result = await scan({ params, command: input.value });
       if (result !== "clean") throw new OperationProblem(result);
     };
     const cleanResult = async (value: unknown) => {
-      const result = await scan(value);
+      const result = await scan(value, route.operationId === "AskTicket");
       if (route.operationId === "SubmitDirection" && result !== "clean" && result !== "quarantined")
         throw new OperationProblem(result);
       return result === "clean";
@@ -344,6 +349,7 @@ export function httpHandler(
     };
     const researchRead = route.operationId === "GetResult" || route.operationId === "GetResearchResult";
     const scansResult =
+      route.operationId === "AskTicket" ||
       researchRead ||
       route.operationId === "GetWorkStatus" ||
       route.operationId === "GetWorkReview" ||
@@ -363,6 +369,7 @@ export function httpHandler(
             : await route.handler(principal, input.value, params);
     if (result === undefined) return problem(request, response, "access_denied");
     const privateText =
+      route.operationId === "GetTicketChat" ||
       route.operationId === "GetWriterTalk" ||
       route.operationId === "GetWriterConversation" ||
       route.operationId === "GetRunOutput" ||

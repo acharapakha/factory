@@ -72,11 +72,17 @@ async function readSelection(host: SchedulingHost, request: ProfileChoiceRequest
   if (!release) refuse("Unknown runtime release");
   if (release.revoked) refuse("The runtime release is revoked", "runtime_revoked");
   const { manifest } = release;
-  const { item, snapshot, work } = await stored(
+  const { item, snapshot, work, attempts } = await stored(
     readTogether(context, async (read) => {
       const item = await read.item(itemId);
+      const [first, second] = item?.route ?? [];
+      const attempts =
+        request.role === "lead" && first?.stageId === "implement" && second?.traversalId === traversalId
+          ? await read.itemAttemptUsage(itemId)
+          : undefined;
       return {
         item,
+        attempts,
         work: item && (await read.itemWorkType(itemId, item.workType, packs.workTypes)).entry,
         snapshot: await read.settingsSnapshotByRef(selected.settingsSnapshotRef),
       };
@@ -96,7 +102,7 @@ async function readSelection(host: SchedulingHost, request: ProfileChoiceRequest
   const role = packs.roles.find((r) => r.roleId === binding?.primaryRole);
   if (!role || (request.role !== undefined && role.roleId !== request.role)) refuse("Wrong role for this stage");
 
-  return { values: snapshot.values, manifest, role };
+  return { values: snapshot.values, manifest, role, attempts };
 }
 
 function checked(status: WorkerStatus, pin: RuntimeProfile, account: string) {
@@ -115,11 +121,8 @@ function checked(status: WorkerStatus, pin: RuntimeProfile, account: string) {
 async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest): Promise<ProfileChoice> {
   const { context, hostId } = host;
   const { itemId, traversalId, assignmentId } = request;
-  const { values, manifest, role } = await readSelection(host, request);
   return selectProfile(request, {
-    values,
-    manifest,
-    role,
+    ...(await readSelection(host, request)),
     pools: (id) => readCapacityPools(context, id, hostId),
     earlier: () =>
       readTogether(context, async (read) => {
@@ -136,6 +139,7 @@ type Pool = Pick<
   "provider" | "providerAccountRef" | "totalSlots"
 >;
 interface Selection {
+  attempts?: readonly { provider: string; review: boolean }[] | undefined;
   values: Pick<
     import("@acharapakha/factory-contracts").SettingsValues,
     "user.model_profiles.{id}" | "project.bindings.{role}"
@@ -148,28 +152,48 @@ interface Selection {
   quota(query: Parameters<typeof readQuotaAccount>[1]): ReturnType<typeof readQuotaAccount>;
 }
 export async function selectProfile(request: ProfileChoiceRequest, selection: Selection): Promise<ProfileChoice> {
-  const { values, manifest, role } = selection;
+  const { values, manifest, role, attempts } = selection;
   const { itemId, workerStatus } = request;
   const profiles = values["user.model_profiles.{id}"];
   const configured = values["project.bindings.{role}"][role.roleId];
   const exact = request.role === undefined;
   const pins = new Map(manifest.profiles.map((p) => [p.profileId, p]));
+  const switches: Readonly<Record<string, unknown>> = values;
+  const enabled = (provider: string) =>
+    (switches[`machine.providers.${provider}`] as { adapter?: string } | undefined)?.adapter !== "disabled";
+  const writingProviders = attempts && new Set(attempts.filter((a) => !a.review).map((a) => a.provider));
+  const reviewChain = writingProviders && values["project.bindings.{role}"].validator?.chain;
+  const reviewers = new Set<string>();
   // Older callers without a selector require one unambiguous pool. Exact recovery never walks the chain.
   const pools = new Map<string, Pool>();
-  for (const { profileId, provider } of manifest.profiles) {
+  for (const pin of manifest.profiles) {
+    const { profileId, provider } = pin;
     if (exact && request.profileId && (request.profileId !== profileId || request.provider !== provider)) continue;
-    if (!exact && !configured?.chain.includes(profileId)) continue;
+    const reviewer = reviewChain?.includes(profileId) && !writingProviders?.has(provider);
+    if (!exact && !configured?.chain.includes(profileId) && !reviewer) continue;
     const matches = await stored(selection.pools(profileId));
     const [pool] = matches;
     if (exact && matches.length > 1) refuse("Ambiguous profile pool");
-    if (pool && matches.length === 1 && pool.provider === provider) pools.set(profileId, pool);
+    if (!pool || matches.length !== 1 || pool.provider !== provider) continue;
+    pools.set(profileId, pool);
+    if (
+      reviewer &&
+      enabled(provider) &&
+      profiles[profileId]?.provider === provider &&
+      pool.totalSlots > 0 &&
+      workerStatus &&
+      checked(workerStatus, pin, pool.providerAccountRef)
+    )
+      reviewers.add(provider);
   }
   if (exact && pools.size !== 1) refuse("Expected one matching profile and pool on this host");
   let chain = exact ? [...pools.keys()] : [...(configured?.chain ?? [])];
   if (role.roleId === "lead" && chain.length > 1) {
+    // A correction waits for its writer. Keep the only other reviewer free on the second stage too.
     const wrote = await stored(selection.earlier());
-    // A correction waits for its writer, so the other provider can still review it.
     if (wrote) chain = chain.filter((id) => profiles[id]?.provider === wrote);
+    else if (writingProviders && reviewers.size < 2)
+      chain = chain.filter((id) => writingProviders.has(profiles[id]?.provider ?? ""));
   }
   // The draw is the same at every step of an item. The order of one provider's own models stays in the draw.
   const drawn = (id: string) => digest([itemId, profiles[id]?.provider ?? ""]);
@@ -184,7 +208,7 @@ export async function selectProfile(request: ProfileChoiceRequest, selection: Se
     exclusions.some((id) => id !== "lead" || !writers);
   const sole = writers && soleProviderForReview(manifest, values, providers);
   const independent =
-    (writers?.delegated && !sole) ||
+    ((writers?.delegated || writers?.twoStages) && !sole) ||
     writers?.requireIndependent ||
     exclusions.includes("lead") ||
     configured?.distinct_provider_from === "lead";
@@ -194,7 +218,6 @@ export async function selectProfile(request: ProfileChoiceRequest, selection: Se
   if (instant === null) refuse("Invalid clock");
   const candidates: Record<string, ProfileCandidateFacts> = Object.create(null);
   const remaining: Record<string, number> = Object.create(null);
-  const switches: Readonly<Record<string, unknown>> = { ...values };
   const accounts = new Map<string, ReturnType<typeof allowance>>();
   for (const profileId of chain) {
     const profile = profiles[profileId];
@@ -214,8 +237,7 @@ export async function selectProfile(request: ProfileChoiceRequest, selection: Se
     candidates[profileId] = {
       providerAccountRef: pool?.providerAccountRef ?? profileId,
       // A provider without a switch in the settings is on.
-      policyAllowed:
-        (switches[`machine.providers.${provider}`] as { adapter?: string } | undefined)?.adapter !== "disabled",
+      policyAllowed: enabled(provider),
       maxConcurrency: pool?.totalSlots ?? 0,
       evidenceEligible:
         provider === pin.provider &&
@@ -269,3 +291,4 @@ export function schedulingActivities(host: SchedulingHost) {
     implementActivity("scheduling.chooseProfile.v1", (request) => chooseProfile(host, request)),
   ]);
 }
+export { allowance };

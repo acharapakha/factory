@@ -71,7 +71,7 @@ export function service(...args: Parameters<typeof httpHandler>) {
     const request = Object.assign(new Readable({ read() {} }), {
       method: init.method ?? "GET",
       url: url.pathname + url.search,
-      socket: { localAddress: "127.0.0.1", localPort: 8080 },
+      socket: { localAddress: "127.0.0.1", remoteAddress: "127.0.0.1", localPort: 8080 },
       headers: Object.fromEntries(headers),
       headersDistinct: { ...Object.fromEntries(Array.from(headers, ([key, value]) => [key, [value]])), ...duplicate },
       trailers: {},

@@ -66,6 +66,8 @@ It asks the host to point out the ref when the carried summary has fewer files t
 When the diff cannot be carried, the writer starts from the refreshed base and its objective says that the earlier change and objection were left out.
 Shipping checks the pinned base of this round and retains the item's branch and pull request.
 A return or a second writer starts from the finished work of the current round.
+A second writer on its initial pass may leave the first writer's commit unchanged.
+The reviewer must be independent of both writers unless the project permits review by its sole provider.
 A later reviewer gets the previous objections that pass the label and secret checks, quoted as untrusted data.
 It compares with the previous head only when the complete review still stands and every objection can be shown.
 A proved join supplies the comparison on a new base.
@@ -107,7 +109,9 @@ Sandbox results identify the writer's commit, and the repository checks run on t
   At startup `loadCodeHosts` appends the accepted `code-host` connectors in `FACTORY_OWN_ROOT`, reports waiting or refused ones, binds each to a scoped `secret(name)` callback under `FACTORY_OWN_SECRETS_ROOT`, and supplies local mirror ancestry checks with `mirrorIncludes`.
   A repository without one, a name that the list doesn't have, a waiting or broken connector, or repository IDs that the entry can't read stop the worker.
 - `src/bindings/service.ts` puts everything together. `serve(config, report, outside)` takes another code host for a test on this machine.
-- While serving the project, the worker inspects stage turns once a minute independently of the relay. It uses workflow history, checks the host marker and asks the broker to probe outstanding operations. It reports lost items for owner cancellation and retries failed inspections.
+- While serving the project, the worker inspects stage turns once a minute independently of the relay.
+  It uses workflow history, checks the host marker and asks the broker to probe outstanding operations.
+  It retries failed inspections and queues recovery after confirmed closure and cleanup.
 - `src/bindings/activities.ts` lists the control activities, and every activity the workflows call on this queue. **While a called activity has no entry, the worker refuses to start** and names it, because its caller would wait for ever. `tests/activities.test.ts` compares the list with the features' charters. The worker serves the GitHub read step. It judges local reports. Migrations get a final refusal.
 - The worker reads private plan publication receipts for the current report digest and exposes only readiness or a fixed refusal reason to the workflow.
 - For each new session the worker reads the skills in `skills/` of the user's own folder.
