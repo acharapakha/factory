@@ -192,11 +192,12 @@ describe("projects", () => {
     expect((await first.run(...change, "--tools", tools)).status).toBe(0);
     expect((await first.run(...change, "--approve-setup", "0000000000000000")).status).toBe(1);
     expect(first.sent).toMatchObject([{ payload: { environment: JSON.stringify({ tools }) } }]);
-    const proposedInstructions = "RUN mvn -v";
+    const note = "# Found mvn. Versions and completeness were not checked. Read the lines before approving.";
+    const proposedInstructions = `${note}\nUSER 10001:10001\nRUN command -v mvn`;
     const environment = JSON.stringify({ tools, proposedInstructions });
     const owner = await api([ready], { listed: [{ ...ready, environment }] });
     const listed = (await owner.run("project", "list")).stdout;
-    expect(listed).toContain(proposedInstructions);
+    expect(listed).toContain(`"${note}"\n  "USER 10001:10001"\n  "RUN command -v mvn"`);
     const digest = listed.match(/project change docs --approve-setup ([a-f0-9]{16})/)?.[1];
     if (!digest) expect.unreachable();
     expect((await owner.run(...change, "--approve-setup", digest)).status).toBe(0);

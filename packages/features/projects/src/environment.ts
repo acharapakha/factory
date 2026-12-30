@@ -52,7 +52,7 @@ export function manualInstructions(instructions: string | undefined) {
 export function setupHeader({ tools, image, dockerfile, devcontainer, commands, instructions }: ProjectEnvironment) {
   const manual = manualInstructions(instructions);
   const inputs = [
-    "programs",
+    "programs-v2",
     image,
     dockerfile,
     devcontainer,

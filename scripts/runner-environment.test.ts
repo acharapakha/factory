@@ -208,7 +208,7 @@ it("keeps only checked build output for the refused item", async () => {
 });
 
 // Why: the trial image must never admit a ticket, even on a repeated start. Only approved lines can.
-it("repairs from the build tail, offers checked instructions once and uses the owner's edits", async () => {
+it("repairs from the build tail, offers the proposal once and uses the owner's edits", async () => {
   await using cleanup = new AsyncDisposableStack();
   const questions: string[] = [];
   const tools = "Java 25 and Maven";
@@ -228,6 +228,9 @@ it("repairs from the build tail, offers checked instructions once and uses the o
   if (!report) expect.unreachable();
   const proposal = report.slice(report.indexOf("\n") + 1);
   expect(proposal).toMatch(/^ENV OWNER=yes\n# factory setup /);
+  expect(proposal.split("\n")).toContain(
+    "# Found java, mvn, npm, make. Versions and completeness were not checked. Read the lines before approving.",
+  );
   expect(report).toContain(`factory project change p-1 --approve-setup ${hash(proposal).slice(7, 23)}`);
   const checked =
     "RUN install\nUSER 10001:10001\nRUN command -v java\nRUN command -v mvn\nRUN command -v npm\nRUN command -v make";
@@ -265,14 +268,17 @@ it("rejects model checks and shell expressions before building independent progr
   expect(files.join("\n")).toContain("RUN command -v java\nRUN command -v mvn");
 });
 
-it("checks requested tools and project programs as the sandbox user", async () => {
+it("looks up model names and absolute project commands as the sandbox user", async () => {
   await using cleanup = new AsyncDisposableStack();
   const { start, files } = await buildFixture(cleanup, "build", {
     tools: "Rust",
+    test: "/opt/rust/bin/cargo test",
     answer: () => JSON.stringify({ instructions: ["RUN install-rust"], programs: ["cargo"] }),
   });
   await start();
-  expect(files.join("\n")).toContain("USER 10001:10001\nRUN command -v cargo\nRUN command -v npm");
+  expect(files.join("\n")).toContain(
+    "USER 10001:10001\nRUN command -v cargo\nRUN command -v npm\nRUN command -v make\nRUN command -v /opt/rust/bin/cargo",
+  );
 });
 
 it("leaves a checkout-relative test command for the mounted repository", async () => {

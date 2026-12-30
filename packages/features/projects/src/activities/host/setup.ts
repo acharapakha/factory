@@ -34,6 +34,7 @@ function preview(text: string) {
 }
 
 const programName = /^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$/;
+const absoluteProgram = /^\/[a-zA-Z0-9_./+-]+$/;
 
 function dockerfile(answer: string, environment: ProjectEnvironment, commands: string[]) {
   let value: unknown;
@@ -52,8 +53,10 @@ function dockerfile(answer: string, environment: ProjectEnvironment, commands: s
     !programs.every((name) => programName.test(name) && name !== "true")
   )
     return;
-  const checks = Array.from(new Set([...programs, ...commands]), (name) => `RUN command -v ${name}`);
-  const text = setupHeader(environment) + [...instructions, "USER 10001:10001", ...checks].join("\n");
+  const names = [...new Set([...programs, ...commands])];
+  const checks = names.map((name) => `RUN command -v ${name}`);
+  const note = `# Found ${names.join(", ")}. Versions and completeness were not checked. Read the lines before approving.`;
+  const text = setupHeader(environment) + [note, ...instructions, "USER 10001:10001", ...checks].join("\n");
   if (text.isWellFormed() && Buffer.byteLength(preview(text)) <= 10000) return text;
 }
 
@@ -84,7 +87,7 @@ export function setupProposal(
       : "Factory sandbox, Debian trixie slim with Node 26, pnpm, bash, git and CA certificates";
   const programs = Object.values(commands ?? {})
     .map((command) => command.trim().split(/\s+/, 1)[0] ?? "")
-    .filter((name) => !name.includes("/"));
+    .filter((name) => name.startsWith("/") || !name.includes("/"));
   const withheld = "Sandbox setup stopped by the secret check. Check the environment and build output.";
   let pending: Promise<Refused> | undefined;
   async function propose({ signal, safe, build }: Attempt, input: ProjectEnvironment): Promise<Refused> {
@@ -96,8 +99,8 @@ export function setupProposal(
     while (state === "asking" || state === "building") {
       signal.throwIfAborted();
       if (state === "asking") {
-        if (programs.some((name) => !programName.test(name))) {
-          failure = "Start each install, build and test command with a literal program name.";
+        if (programs.some((name) => !programName.test(name) && !absoluteProgram.test(name))) {
+          failure = "Start each install, build and test command with a literal program name or path.";
           state = transition(state, "stop");
           break;
         }
