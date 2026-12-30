@@ -99,7 +99,7 @@ async function* readTurn(
         if (begun && !result && (frame.kind === "completed" || frame.kind === "failed")) {
           result = frame;
           const usage = added(frame.usage, thread.used);
-          if (Object.values(usage).some(Boolean)) {
+          if (Object.values(usage).every((n) => n >= 0) && Object.values(usage).some(Boolean)) {
             thread.used = { ...thread.used, ...frame.usage };
             await report?.(usage);
           }

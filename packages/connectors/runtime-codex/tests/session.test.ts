@@ -393,6 +393,38 @@ describe("session", () => {
       });
     });
 
+    it("ignores a zero failure while stopping and keeps the baseline for the next turn", async () => {
+      fake.set({ scenario: "completed" });
+      const ref = await startedRef(fake);
+      const handle = await fake.runtime.resume(ref, fake.spec);
+      const reports: unknown[] = [];
+      await handle.measureUsage?.(async (counts) => {
+        reports.push(counts);
+      });
+      const usage = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
+      fake.set({
+        scenario: "frames",
+        list: [
+          { type: "item.completed", item: { id: "item_1", type: "agent_message", text: "Work" } },
+          { type: "turn.failed", error: { message: "Quota exceeded." }, usage },
+        ],
+      });
+      for await (const event of handle.turn(input)) {
+        if (event.type === "assistant.text") {
+          await until(() => !alive(lastLaunch().pid), "buffered result");
+          await handle.interrupt("stop");
+        }
+      }
+      expect(reports).toEqual([]);
+      fake.set({ scenario: "completed" });
+      const next = await read(await fake.runtime.resume(ref, fake.spec));
+      expect(next.find((event) => event.type === "usage")).toMatchObject({
+        inputTokens: 5,
+        cachedTokens: 2,
+        outputTokens: 3,
+      });
+    });
+
     it("fails when the program answers with another thread", async () => {
       fake.set({ scenario: "completed" });
       const ref = await startedRef(fake);

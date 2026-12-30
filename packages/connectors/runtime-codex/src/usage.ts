@@ -24,9 +24,13 @@ async function find(id: string | undefined, cwd: string, since: number) {
     if (id) return path;
     const info = await lstat(path).catch(() => undefined);
     if (!info?.isFile() || info.mtimeMs < since) continue;
-    for await (const row of readRecord(path)) {
-      if (row.type === "session_meta" && isFields(row.payload) && row.payload.cwd === cwd) return path;
-      break;
+    try {
+      for await (const row of readRecord(path)) {
+        if (row.type === "session_meta" && isFields(row.payload) && row.payload.cwd === cwd) return path;
+        break;
+      }
+    } catch {
+      // Another session's rollout can disappear or be unreadable.
     }
   }
 }

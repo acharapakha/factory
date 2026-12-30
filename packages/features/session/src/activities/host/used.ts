@@ -118,7 +118,8 @@ async function recoverRecord(host: UsageHost, file: string, reread: Reread): Pro
     "total" in used &&
     (used.total === null || isUsage(used.total))
   ) {
-    const previous = used.total ?? undefined;
+    // Older checkpoints could still hold just the preceding invocation's total.
+    const previous = isDeepStrictEqual(used.total, used.source.before) ? undefined : (used.total ?? undefined);
     const final = newer(previous, await fromSource(host, used.source, reread)) ?? previous;
     if (final) {
       // Retrying delivery should resend the same total without reading the session again.
@@ -205,6 +206,11 @@ export function attemptUsage(
   let checkpointed = false;
   let published: Promise<boolean> | undefined;
 
+  async function discard() {
+    if (checkpointed) await remove(host, file, "usage_checkpoint_remove_failed");
+    checkpointed = false;
+  }
+
   async function save(source?: Source) {
     try {
       await replace(file, JSON.stringify(source ? { source, total: reported ? total : null } : total));
@@ -220,11 +226,20 @@ export function attemptUsage(
     /** Each invocation replaces its own snapshot. A writer's second go adds only its own counts. */
     invocation(profileId: string) {
       const before = total;
+      const previouslyReported = reported;
+      // Only a measurement of this invocation can make the combined total publishable.
+      reported = false;
       let source: Source | undefined;
       async function snapshot(counts: TokenCounts, final = false) {
-        const measured = before && add(before, counts);
-        if (!measured || (!final && reported && isDeepStrictEqual(measured, total))) return;
+        if (!before || !total) return;
+        const measured = add(before, counts);
         if (final) source = undefined;
+        if (!measured) {
+          if (!final) return;
+          total = undefined;
+          return discard();
+        }
+        if (!final && reported && (!newer(total, measured) || isDeepStrictEqual(measured, total))) return;
         reported = true;
         total = measured;
         await save(source);
@@ -235,23 +250,32 @@ export function attemptUsage(
             const checkpoint = await handle.measureUsage?.(snapshot);
             if (checkpoint !== undefined && before) {
               source = { profileId, checkpoint, before };
-              await save(source);
+              return save(source);
             }
           } catch {
             report(host, "usage_read_failed");
           }
+          // Without a native checkpoint, a crash must not expose the earlier total.
+          await discard();
         },
         final: (counts: TokenCounts) => snapshot(counts, true),
-        async finish(runtime: WorkerRuntime<Values>) {
-          if (!source) return;
-          const measured = await fromSource(host, source, async (_, checkpoint) => runtime.readUsage?.(checkpoint));
-          const latest = newer(reported ? total : undefined, measured);
-          if (latest) {
-            total = latest;
-            reported = true;
+        async finish(runtime: WorkerRuntime<Values>, unsent: boolean) {
+          if (!total) return;
+          if (unsent) {
+            total = before;
+            reported = previouslyReported;
+          } else if (source) {
+            const measured = await fromSource(host, source, async (_, checkpoint) => runtime.readUsage?.(checkpoint));
+            const latest = newer(reported ? total : undefined, measured);
+            if (latest) {
+              total = latest;
+              reported = true;
+            }
           }
-          if (reported) await save();
-          else if (checkpointed) await remove(host, file);
+          if (!reported) {
+            if (!unsent) total = undefined;
+            await discard();
+          } else if (source || unsent) await save();
         },
       };
     },
@@ -259,7 +283,7 @@ export function attemptUsage(
       if (!total) return;
       total = add(total, event);
       if (total) await save();
-      else if (reported) await remove(host, file, "usage_checkpoint_remove_failed");
+      else await discard();
       reported = true;
     },
     publish() {

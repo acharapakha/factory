@@ -157,7 +157,10 @@ function meter(report?: UsageReport) {
       } else if (frame.kind === "completed" || frame.kind === "failed") {
         result = frame;
         // The process may still be draining when its host goes away.
-        if (opened && Object.values(frame.usage).some(Boolean)) await report?.(frame.usage);
+        if (opened && report && Object.values(frame.usage).some(Boolean)) {
+          const sum = this.total(false);
+          if (sum) await report(sum);
+        }
       }
     },
     running() {
@@ -176,10 +179,24 @@ function meter(report?: UsageReport) {
     total(readable: boolean): Usage | undefined {
       if (result === undefined) return undefined;
       const { usage: sum } = result;
-      if (Object.values(sum).some(Boolean)) return sum;
       const running = this.running();
-      // With a snapshot listener the host already has the steps. Leave it free to read later native counts.
-      if (running) return report ? undefined : running;
+      if (running) {
+        const { inputTokens, cachedTokens, outputTokens } = sum;
+        // Leave the host free to read later native counts when the sum is unusable.
+        if (
+          inputTokens === undefined ||
+          cachedTokens === undefined ||
+          outputTokens === undefined ||
+          !(inputTokens || outputTokens)
+        )
+          return report ? undefined : running;
+        return {
+          inputTokens: Math.max(inputTokens, running.inputTokens),
+          cachedTokens: Math.max(cachedTokens, running.cachedTokens),
+          outputTokens: Math.max(outputTokens, running.outputTokens),
+        };
+      }
+      if (Object.values(sum).some(Boolean)) return sum;
       const refused = result.kind === "failed" && ["quota", "rate", "login"].includes(result.cause);
       if (result.kind === "completed" || (refused && readable && !begun)) return sum;
     },

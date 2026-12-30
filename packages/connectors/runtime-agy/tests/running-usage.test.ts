@@ -72,25 +72,50 @@ for (const stop of [false, true]) {
         Buffer.concat([Buffer.from([58, ...length]), workspace]),
       );
       // Generator metadata, chat model, then usage with model, fresh input, output and cached input.
-      const native = Buffer.from([10, 10, 34, 8, 8, 1, 16, 7, 24, 5, 40, 3]);
+      const native = Buffer.from([10, 12, 34, 10, 8, 1, 16, 7, 24, 5, 32, 9, 40, 3]);
       const insert = db.prepare("insert into gen_metadata values (?, ?)");
       insert.run(0, native);
       const resumed = openSession(fake.plan({ conversation: id }), fake.host);
       const next = await resumed.measureUsage?.(async () => {});
       if (!next) expect.unreachable();
       const runtime = fake.runtime();
-      // A row naming the model and input alone supplies no output or cached count.
+      // Field 4 has no verified cache-write meaning.
+      expect(await runtime.readUsage?.(checkpoint)).toEqual({ inputTokens: 10, cachedTokens: 3, outputTokens: 5 });
+      // Proto3 omits zero output and cache reads.
       insert.run(1, Buffer.from([10, 6, 34, 4, 8, 1, 16, 7]));
-      expect(await runtime.readUsage?.(next)).toBeUndefined();
+      expect(await runtime.readUsage?.(next)).toEqual({ inputTokens: 7, cachedTokens: 0, outputTokens: 0 });
       insert.run(2, native);
       expect(await runtime.readUsage?.(checkpoint)).toMatchObject({
-        inputTokens: 20,
+        inputTokens: 27,
         cachedTokens: 6,
         outputTokens: 10,
       });
-      expect(await runtime.readUsage?.(next)).toMatchObject({ inputTokens: 10, cachedTokens: 3, outputTokens: 5 });
+      expect(await runtime.readUsage?.(next)).toMatchObject({ inputTokens: 17, cachedTokens: 3, outputTokens: 5 });
     } finally {
       fake.dispose();
     }
   });
 }
+
+it("skips absent usage but rejects the entire reading when a usage message lacks a model", async () => {
+  const fake = install();
+  try {
+    const id = "5f1c0000-0000-4000-8000-00000000000a";
+    const dir = join(fake.home, ".gemini", "antigravity-cli", "conversations");
+    await mkdir(dir, { recursive: true });
+    using db = new DatabaseSync(join(dir, `${id}.db`));
+    db.exec("create table gen_metadata (idx integer, data blob)");
+    const handle = openSession(fake.plan({ conversation: id }), fake.host);
+    const checkpoint = await handle.measureUsage?.(async () => {});
+    if (!checkpoint) expect.unreachable();
+    const runtime = fake.runtime();
+    const insert = db.prepare("insert into gen_metadata values (?, ?)");
+    insert.run(0, Buffer.from([10, 0]));
+    insert.run(1, Buffer.from([10, 10, 34, 8, 8, 1, 16, 7, 24, 5, 40, 3]));
+    expect(await runtime.readUsage?.(checkpoint)).toEqual({ inputTokens: 10, cachedTokens: 3, outputTokens: 5 });
+    insert.run(2, Buffer.from([10, 4, 34, 2, 16, 7]));
+    expect(await runtime.readUsage?.(checkpoint)).toBeUndefined();
+  } finally {
+    fake.dispose();
+  }
+});

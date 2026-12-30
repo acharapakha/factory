@@ -163,7 +163,7 @@ async function* readTurn(
       if (reading.state === "stopping") {
         if (frame.kind === "result" && !result && Object.values(frame.usage).some(Boolean)) {
           result = frame;
-          await report?.(frame.usage);
+          if (meter.covers(frame.usage)) await report?.(frame.usage);
         }
         continue;
       }
@@ -226,7 +226,10 @@ async function* readTurn(
           result = frame;
           reading.finished();
           // After a failure zeros are no measurement, unless the provider refused before the model did anything.
-          if (!frame.failed || Object.values(frame.usage).some(Boolean) || (turnedDown(frame) && !worked))
+          if (
+            meter.covers(frame.usage) &&
+            (!frame.failed || Object.values(frame.usage).some(Boolean) || (turnedDown(frame) && !worked))
+          )
             yield { type: "usage", ...frame.usage, quality: "exact" };
           break;
       }

@@ -31,27 +31,37 @@ function* fields(data: Uint8Array) {
       if (end > data.length) throw new Error("invalid_usage_record");
       yield { number, value: data.subarray(at, end) };
       at = end;
-    } else if (wire === 1 || wire === 5) at += wire === 1 ? 8 : 4;
-    else throw new Error("invalid_usage_record");
+    } else if (wire === 1 || wire === 5) {
+      at += wire === 1 ? 8 : 4;
+      if (at > data.length) throw new Error("invalid_usage_record");
+      yield { number, value: undefined };
+    } else throw new Error("invalid_usage_record");
   }
 }
 
 function blob(data: unknown, field: number): Uint8Array | undefined {
   if (!(data instanceof Uint8Array)) return;
-  for (const { number, value } of fields(data)) if (number === field && value instanceof Uint8Array) return value;
+  for (const { number, value } of fields(data)) {
+    if (number !== field) continue;
+    if (!(value instanceof Uint8Array)) throw new Error("invalid_usage_record");
+    return value;
+  }
 }
 
 /** CortexStepGeneratorMetadata.chat_model.usage (ModelUsageStats). */
 function counts(data: unknown) {
+  if (!(data instanceof Uint8Array)) throw new Error("invalid_usage_record");
   const usage = blob(blob(data, 1), 4);
   if (!usage) return;
   const stats = new Map<number, number>();
-  for (const { number, value } of fields(usage)) if (typeof value === "number") stats.set(number, value);
-  const input = stats.get(2);
-  const output = stats.get(3);
-  const cached = stats.get(5);
-  if (!stats.get(1) || input === undefined || output === undefined || cached === undefined) return;
-  return { input, output, cached, writes: stats.get(4) };
+  for (const { number, value } of fields(usage)) {
+    if (![1, 2, 3, 5].includes(number)) continue;
+    if (typeof value !== "number" || !Number.isSafeInteger(value)) throw new Error("invalid_usage_record");
+    stats.set(number, value);
+  }
+  if (!stats.get(1)) throw new Error("invalid_usage_record");
+  // Proto3 leaves zero counters off the wire.
+  return { input: stats.get(2) ?? 0, output: stats.get(3) ?? 0, cached: stats.get(5) ?? 0 };
 }
 
 function read<T>(path: string, query: (db: DatabaseSync) => T): T | undefined {
@@ -116,21 +126,18 @@ export async function readAgyUsage(home: string, checkpoint: string): Promise<Us
   if (!path) return;
   const index = cursor.index;
   return read(path, (db) => {
-    let writesKnown = true;
+    let measured = false;
     let inputTokens = 0,
       outputTokens = 0,
-      cacheWriteTokens = 0,
       cachedTokens = 0;
     for (const { data } of db.prepare("select data from gen_metadata where idx > ? order by idx").iterate(index)) {
       const usage = counts(data);
       if (!usage) continue;
+      measured = true;
       inputTokens += usage.input + usage.cached;
       outputTokens += usage.output;
-      if (usage.writes === undefined) writesKnown = false;
-      else cacheWriteTokens += usage.writes;
       cachedTokens += usage.cached;
     }
-    if (inputTokens || outputTokens)
-      return { inputTokens, outputTokens, ...(writesKnown && { cacheWriteTokens }), cachedTokens };
+    if (measured) return { inputTokens, outputTokens, cachedTokens };
   });
 }

@@ -14,6 +14,19 @@ export function claudeMeter() {
   let cachedTokens = 0;
   let cacheWriteTokens = 0;
   return {
+    covers(usage: Usage) {
+      return (
+        !counts.size ||
+        (usage.inputTokens !== undefined &&
+          usage.cachedTokens !== undefined &&
+          usage.inputTokens - usage.cachedTokens >= inputTokens - cachedTokens &&
+          usage.cachedTokens >= cachedTokens &&
+          usage.outputTokens !== undefined &&
+          usage.outputTokens >= outputTokens &&
+          usage.cacheWriteTokens !== undefined &&
+          usage.cacheWriteTokens >= cacheWriteTokens)
+      );
+    },
     observe({ id, usage }: Extract<Frame, { kind: "counts" }>): Usage {
       const before = counts.get(id);
       counts.set(id, usage);

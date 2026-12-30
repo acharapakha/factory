@@ -126,8 +126,24 @@ describe("host journal", () => {
     expect(sent).toEqual([{ ...running, outputTokens: 7 }]);
   });
 
-  for (const ending of ["completed", "stopped", "lost", "unmeasured"] as const) {
-    it(`saves running counts before the next frame and sends one total when ${ending}`, async () => {
+  it("never recovers the first invocation alone from an unreadable correction", async () => {
+    const f = fixtureHost();
+    const sent: unknown[] = [];
+    f.options.used = async (used) => {
+      sent.push(used);
+      return true;
+    };
+    await fs.mkdir(spool(f), { recursive: true, mode: 0o700 });
+    const source = { profileId: "profile", checkpoint: "native-record", before: counts };
+    await fs.writeFile(join(spool(f), name("e")), JSON.stringify({ source, total: counts }));
+    await (await f.open(false)).retryUsage();
+    expect(sent).toEqual([]);
+    expect(await fs.readdir(spool(f))).toEqual([]);
+  });
+
+  for (const ending of ["completed", "stopped", "lost", "unmeasured", "invalid final"] as const) {
+    it(`saves running counts before the next frame and sends only usable totals when ${ending}`, async () => {
+      const completed = ending === "completed" || ending === "invalid final";
       const f = fixtureHost();
       const sent: unknown[] = [];
       let report: UsageReport | undefined;
@@ -148,7 +164,7 @@ describe("host journal", () => {
           },
           async readUsage(checkpoint) {
             expect(checkpoint).toBe("native-record");
-            return ending === "lost" ? measurement : undefined;
+            return ending === "lost" || ending === "invalid final" ? measurement : undefined;
           },
         };
       };
@@ -161,7 +177,7 @@ describe("host journal", () => {
       f.state.interrupted = stopped.resolve;
       f.state.turn = async function* () {
         yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
-        if (ending === "completed" || ending === "stopped") {
+        if (completed || ending === "stopped") {
           await report?.({ ...measurement, outputTokens: 1 });
           await report?.(measurement);
         }
@@ -173,8 +189,8 @@ describe("host journal", () => {
           await stopped.promise;
           return;
         }
-        if (ending === "completed") {
-          yield { ...measurement, outputTokens: 5 };
+        if (completed) {
+          yield ending === "invalid final" ? { ...measurement, cachedTokens: 11 } : { ...measurement, outputTokens: 5 };
           yield terminal;
         } else yield { type: "error", errorClass: "transient", detail: "output_ended_early" };
       };
@@ -187,7 +203,7 @@ describe("host journal", () => {
         await host.end();
         await failure;
       } else {
-        if (ending === "completed") {
+        if (completed) {
           const result = await turn;
           expect(await host.run(execution)).toEqual(result);
           expect(f.inputs).toHaveLength(1);
@@ -195,7 +211,9 @@ describe("host journal", () => {
         await host.end();
       }
       expect(sent).toEqual(
-        ending === "unmeasured" ? [] : [ending === "completed" ? { ...counts, outputTokens: 5 } : counts],
+        ending === "unmeasured" || ending === "invalid final"
+          ? []
+          : [completed ? { ...counts, outputTokens: 5 } : counts],
       );
       expect(await fs.readdir(spool(f))).toEqual([]);
       // Restart from just the file the host had before it saw any end, without recovering the turn journal.

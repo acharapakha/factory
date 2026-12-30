@@ -371,6 +371,20 @@ describe("repository change checks", () => {
     expect(w.f.inputs[1]?.objective.text ?? "").toMatch(/pnpm run check:changed` ended with exit code 1/);
   });
 
+  it.each([1, 2])("keeps the attempt missing when invocation %i has no exact counts", async (missing) => {
+    const w = writer(objective("Keep the API compatible."));
+    let goes = 0;
+    w.f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
+      const quality = ++goes === missing ? "estimated" : "exact";
+      yield { type: "usage", inputTokens: 1, cachedTokens: 0, outputTokens: 5, quality };
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    await w.finish();
+    expect(goes).toBe(2);
+    expect(w.used).toEqual([]);
+  });
+
   // Why: the factory must ask about staged and unstaged carried work before its check can reset either.
   it.each([false, true])(
     "gives a partial writer a correction before accepting its commit (finished %s)",

@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { appendFile, mkdir, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { input, install } from "./fake.ts";
 
@@ -36,6 +36,28 @@ it("recovers a cut-off rollout, counting only new tokens on resume", async () =>
     expect((await Array.fromAsync(next.turn(input))).at(-1)?.type).toBe("error");
     await appendFile(path, `${usage(8, 3, 5)}${usage(12, 4, 7)}{`);
     expect(await fake.open().readUsage?.(resumed)).toEqual({ inputTokens: 7, cachedTokens: 2, outputTokens: 4 });
+  } finally {
+    fake.dispose();
+  }
+});
+
+it("continues discovery past an unreadable rollout from another session", async () => {
+  const fake = install();
+  try {
+    const { runtime, spec, home } = fake;
+    const handle = await runtime.start(spec);
+    const checkpoint = await handle.measureUsage?.(async () => {});
+    if (!checkpoint) expect.unreachable();
+    const dir = join(home, ".codex", "sessions");
+    await mkdir(dir);
+    for (const name of ["rollout-a.jsonl", "rollout-b.jsonl"]) await writeFile(join(dir, name), Buffer.from([255, 10]));
+    const last = (await readdir(dir, { recursive: true, withFileTypes: true })).at(-1);
+    if (!last) expect.unreachable();
+    const meta = { type: "session_meta", payload: { cwd: join(spec.runDir, "work") } };
+    const thread_token_usage = { input_tokens: 5, cached_input_tokens: 2, output_tokens: 3 };
+    const row = { type: "token_usage_record", payload: { thread_token_usage } };
+    await writeFile(join(dir, last.name), `${JSON.stringify(meta)}\n${JSON.stringify(row)}\n`);
+    expect(await runtime.readUsage?.(checkpoint)).toEqual({ inputTokens: 5, cachedTokens: 2, outputTokens: 3 });
   } finally {
     fake.dispose();
   }

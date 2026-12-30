@@ -65,3 +65,33 @@ it("keeps measured assistant calls when a failed result gives zeros and reads on
     fake.dispose();
   }
 });
+
+it("keeps assistant counts when a smaller result drains after a stop", async () => {
+  const fake = install();
+  try {
+    const handle = await fake.runtime.start(fake.spec);
+    const usage = { input_tokens: 5, cache_creation_input_tokens: 2, cache_read_input_tokens: 3, output_tokens: 2 };
+    fake.set({
+      scenario: "result_override",
+      frames: [
+        {
+          type: "assistant",
+          parent_tool_use_id: null,
+          session_id: "{{session}}",
+          message: { id: "first", usage, content: [{ type: "text", text: "Work" }] },
+        },
+      ],
+      result: { is_error: true, usage: { ...usage, output_tokens: 1 } },
+    });
+    let latest: unknown;
+    await handle.measureUsage?.(async (counts) => {
+      latest = counts;
+    });
+    for await (const event of handle.turn(input)) {
+      if (event.type === "assistant.text") await handle.interrupt("stop");
+    }
+    expect(latest).toEqual({ inputTokens: 10, cachedTokens: 3, cacheWriteTokens: 2, outputTokens: 2 });
+  } finally {
+    fake.dispose();
+  }
+});

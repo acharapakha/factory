@@ -213,7 +213,7 @@ export async function execute(
     }
   }
   try {
-    if (handle.measureUsage) await meter.start(handle);
+    await meter.start(handle);
     interrupted(signal);
     const gate = await handleOutput(output, { kind: "transcript", events: events() });
     const { end, quota } = observed;
@@ -236,10 +236,11 @@ export async function execute(
     signal.removeEventListener("abort", stop);
     await stopping;
     // Only now: until a stop has ended, a preparation could still go on to the start.
-    if (!stalled && handle.unsent?.()) unsent();
+    const notSent = handle.unsent?.() === true;
+    if (!stalled && notSent) unsent();
     resources.local.closeProgram = () => handle.close();
     await resources.closeProgram();
-    await meter.finish(runtime);
+    await meter.finish(runtime, notSent);
     await resources.step("run_folder_failed", () => rm(runDir, { force: true, recursive: true }));
   }
 }

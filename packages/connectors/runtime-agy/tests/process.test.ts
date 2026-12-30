@@ -327,6 +327,17 @@ describe("process", () => {
       expect<unknown>((await play({ lines: [...lines, end()] })).at(-2)).toStrictEqual(usage(1));
     });
 
+    it("keeps the answer counts when the result is smaller or incomplete", async () => {
+      const told = step(9, "agent_response", "DONE", {
+        text_delta: "Done.",
+        usage: { input_tokens: 40, output_tokens: 15, cache_read_tokens: 60 },
+      });
+      for (const sum of [{ input_tokens: 1, output_tokens: 2, cache_read_tokens: 0 }, { input_tokens: 1 }]) {
+        const events = await play({ lines: [init, told, end({ usage: sum })] });
+        expect<unknown>(events.at(-2)).toStrictEqual(usage(1));
+      }
+    });
+
     // Why: a spending limit takes a report as the whole. The answer that was cut off may have used the rest of it.
     it("a program that ends without its sum reports no counts", async () => {
       const counts = { usage: { input_tokens: 40, output_tokens: 15, cache_read_tokens: 60 } };
