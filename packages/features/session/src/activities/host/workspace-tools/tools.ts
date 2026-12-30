@@ -193,7 +193,7 @@ export interface ToolOptions extends Sandbox {
   /** What the container's network allows, for the agent to know. The proxy decides. */
   readonly hosts?: readonly string[];
   readonly research?: boolean;
-  /** The pinned review range and, for a possible rewrite, the base of the whole change. */
+  /** The pinned review range and original base for generated file attributes. */
   readonly review?: {
     readonly baseRevision: string;
     readonly headRevision: string;
@@ -277,24 +277,18 @@ const writerShell = `exec 2>&1; mkdir -p "$HOME/tmp" 2>/dev/null && export TMPDI
 
 export function workspaceTools({ scan, review, research, hosts, ...sandbox }: ToolOptions) {
   const runner = commandRunner(sandbox);
-  const primary = review && reviewDiff(review);
-  const whole = review?.fullBaseRevision
-    ? reviewDiff({ baseRevision: review.fullBaseRevision, headRevision: review.headRevision })
-    : undefined;
+  const diff = review && reviewDiff(review);
   const readers = definitions.filter(({ name }) => name === "read_file" || name === "search");
   const allowed = research
     ? readers
-    : primary
+    : diff
       ? [
           ...readers,
           define(
             "run",
-            "Show the change as text, even for binary files. For a cut file diff or --stat, follow each start_byte until the output ends.",
+            "Show the change as text, even for binary files. For a cut file diff or --stat, follow each start_byte until the output ends. If a non-generated change remains unreadable, use ask_owner with reason unsure and name the file.",
             {
-              command: {
-                type: "string",
-                description: [primary.description, whole?.description].filter(Boolean).join(" "),
-              },
+              command: { type: "string", description: diff.description },
               start_byte: {
                 type: "integer",
                 minimum: 0,
@@ -422,10 +416,7 @@ export function workspaceTools({ scan, review, research, hosts, ...sandbox }: To
     if (command.includes("\0")) return refusal("command must not contain a zero byte");
     const limitMs = Number(values.timeout_seconds ?? defaultRunSeconds) * 1000;
     // A review never passes model text to a shell. For a writer, one pipe keeps the streams in order.
-    const full = whole?.parse(command);
-    const diff = full ? whole : primary;
-    const request =
-      full ?? (primary ? primary.parse(command) : { argv: ["bash", "-c", writerShell, "bash", command], onCut: "" });
+    const request = diff ? diff.parse(command) : { argv: ["bash", "-c", writerShell, "bash", command], onCut: "" };
     if (!request) return refusal("only the git diff commands in the review instructions are allowed");
     let { argv, onCut } = request;
     const keep = { head: shownHead + scanMargin, tail: shownBytes - shownHead + scanMargin };

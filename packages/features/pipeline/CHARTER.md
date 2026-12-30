@@ -328,7 +328,11 @@ with fixed kinds and carry no turn content or decision evidence.
   This also holds for a run that the owner cancelled alone.
 - **A stage whose failure leads to another stage doesn't end the round.**
   A review that failed, cannot switch providers or met an unknown program leads on to shipping, if its run showed that.
-- **A big change has two reviewers at once.** When the selected runtime says `bigChange`, the review stage gets a second assignment, `secondReviewer`, for security and design beside the first one for correctness. If one of them ends without an answer, the stage fails like any review, and the owner decides. An objection of either uses one return.
+- When the selected runtime says `bigChange`, the review stage gets a second assignment, `secondReviewer`, for security and design beside the first one for correctness.
+  If one of them ends without an answer, the stage fails like any review, and the owner decides.
+  An objection of either uses one return.
+  The `review-judgement` patch lets the stage run only the objecting assignment or finish without a run for a proved identical change.
+  The gate still verifies the review before approval.
 - A review judges one commit.
   The gate requests another review when a join lacks proof that Git alone updated the reviewed change.
   Without a usable edge the round ends.

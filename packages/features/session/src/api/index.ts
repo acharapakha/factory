@@ -26,7 +26,7 @@ import type { outputBuffer } from "./output.ts";
 
 export { checkedProfile, type HostQuestions, profileCheck, type StoredPolicy } from "../questions.ts";
 export { activityBuffer, readRunActivity } from "./activity.ts";
-export { outputBuffer, readAgentReport, readRunOutput } from "./output.ts";
+export { outputBuffer, readAgentStatus, readRunOutput } from "./output.ts";
 export {
   quoteRetroData,
   type RetroItem,

@@ -191,7 +191,7 @@ async function observe(
   };
 }
 
-/** Only a proved join may use the original review and its original diff. */
+/** Storage proves identical patches. A later join also needs its own proof. */
 function reviewOf(
   { traversalId, run, original }: NonNullable<ShipSnapshot["reviewer"]>,
   summary: ChangeSummary,
@@ -203,7 +203,7 @@ function reviewOf(
   const reviewedChange = { traversalId, runId: current?.runId ?? null, headRevision, diffDigest };
   if (!current) return { reviewedChange, review: "not_started" };
   const { answer, phase, refusal, runId } = current;
-  if (current.headRevision !== headRevision) {
+  if ((current.coveredHead ?? current.headRevision) !== headRevision) {
     // An unproved join keeps the warning about the earlier commit.
     const objected =
       phase === "completed" && answer?.answer === "ask_owner" && answer.headRevision === current.headRevision;
@@ -213,7 +213,8 @@ function reviewOf(
   if (
     phase === "completed" &&
     validateReviewAnswer(answer) &&
-    answer.headRevision === headRevision &&
+    answer.headRevision === current.headRevision &&
+    (!refusal || answer.answer === "ask_owner") &&
     answer.diffDigest === diffDigest &&
     (answer.answer === "approve") === (answer.reasons.length === 0)
   ) {

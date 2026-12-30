@@ -260,6 +260,7 @@ The session host can check both without a token.
 A tool outside `servedTools`, a skill the release lacks, a revoked release and an unknown model profile give a stored refusal.
 A stage of the validator reviews the finished change that `reviewed(itemId, traversalId)` names, and fails when there is none.
 For a `big` one each of the two reviewers gets a `focus` and its own task.
+A reviewer returning alone to an objection keeps that assignment and checks both concerns on the entire correction.
 Its launch content has `review`, its workspace is the commit under review, its rules ask for one JSON object as the last message, and it gets no tool of the factory.
 Through one it could read what the writer said about its own work.
 With `ownText`, the user's text for the role and stage stands at the end of all these rules, under a sentence that says it can't lift any rule.
@@ -317,7 +318,7 @@ Each try of a ticket that ended in the period counts, with all its facts, also t
 A session host has no database. `./api` exports `hostStore({ db, principal, projectId })`, which reads the answers from PostgreSQL, and `serveHostQuestions(stores, key, port)`, which takes a map from project ID to store or a function returning the current map once per question. It serves the stores at `http://127.0.0.1:<port>/host/v1/projects/<projectId>/<question>`. `liveAnswers({ url, key, projectId })` of `./activities/host` asks there. The older address `/host/v1/<question>` works only with one project or a single store supplied directly.
 
 - `binding` says whether a token is bound to the live attempt. `original` gives the batch ID and content digest that a lost attempt of the same run was given, and an explicit `null` when it was given none. An attempt that never held the turn is refused, so a finished turn can't pass for one that never began. `policy` gives the protected paths, the run's labels and the name of the branch. `turn` gives the execution that is stored for the attempt's turn, so the host refuses a request with another batch or content. `staged` lists the messages the turn has staged. Each of these checks the live attempt first. `ended` takes up to 100 runs and names those whose item has ended. `used` is the one that writes: it stores what an attempt at a turn used. It takes the run's ID, the numbers of the attempt and the turn, and counts of new input, cached input and output tokens. An optional `cacheWriteTokens` counts the part of new input written to the cache. The first report and its receipt time stay together, even when a later report has more detail. It doesn't check the live attempt, since a replaced one has used its tokens, too.
-- `activity` accepts up to 32 mapped rows or an empty heartbeat for the live, reserved turn. Give each project's store the same `activityBuffer()` as `activity`. Its `read({ logicalTurn, fence })` returns the latest 200 rows and their freshness for that execution, or nothing. It grants no access. Check the reservation and the caller before reading. The buffer keeps ten executions. Six seconds of silence expires the rows. A newer batch can resume a stale turn. A finished turn stays finished.
+- `activity` accepts up to 32 mapped rows or an empty heartbeat for the live, reserved turn. Give each project's store the same `activityBuffer()` as `activity`. Its `read({ logicalTurn, fence })` returns the latest 200 rows and their freshness for that execution, or nothing. It grants no access. Check the reservation and the caller before reading. The buffer keeps ten executions. Six seconds of silence expires the rows. A newer batch can resume a stale turn. Only a newer launch under the same reservation can supersede a finished launch.
 - `output` carries a scanned assistant message or a notice that messages were dropped, withheld or unavailable.
   Give the stores the same `outputBuffer()`.
   It keeps message windows for up to ten executions in memory, and the latest report of every live execution until the turn ends.
@@ -335,6 +336,9 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
 - A turn with bound messages gives `invalid_request` for `original`, because messages can't be delivered yet.
 
 ### Host activities
+
+`reviewChanges` compares sealed Git objects in a temporary bare repository and returns changed files and line counts (from the conflicted tree when there is one) or proof that the new target preserved the change.
+It grants no approval.
 
 `turnObservation(tools, startedAtMs, now)` maps one execution's runtime events to activity rows. Give it the full tool names enabled for that launch, the UTC start in milliseconds and a monotonic reading. Pass each event and a new reading to `observe`, and call `interrupt(now)` if the stream stops early. Activity rows carry no conversation text, commands, arguments, file contents or tool results. Only known, enabled tools get a name. Calls are numbered within the turn. The final update measures the interval from session start, counting overlapping tools once. Missing starts, unmatched calls and interruptions leave the measurement incomplete.
 
@@ -360,6 +364,7 @@ The read-only researcher can also return a triage finding or a single test for t
   The host uses only the named profile and requires its current pins to match the release.
   With `review` in it, the host clones its own sealed copy of the change, or the checked copy of its join that `joinedMirror` names, read-only, without a network, and starts the session with the workspace tools alone.
   A review can import the previous reviewed commit from a sealed mirror before the read-only mount.
+  With `mergeHead` it reproduces the conflicted tree and verifies its ID before offering the resolution diff.
   The checkout and answer stay on the new head.
   The content pins the optional local repository identity and base commit, model, effort, sandbox image digest, skill IDs and digests, and rules.
   A writer's prompt asks for a commit body of one short paragraph, or `## ` sections when the user's instructions name pull request sections, omitting any section that does not apply.
@@ -424,6 +429,12 @@ The read-only researcher can also return a triage finding or a single test for t
 - The run starts afresh within its recovery limit. At the limit it fails with `progress_silent` or `progress_loop`. Before recording the loss, the host has 30 seconds to take a writer's patch and scan it and the unquoted names and whole changed blobs from the temporary index, including link targets. The patch and raw data together must fit in 8 MiB. A protected value ends the run as `protected_value_shown`. A stop or deadline can still interrupt capture.
 - Only a recorded stall leaves a note for the next attempt at the same starting revision. The host keeps at most eight entries in memory. A restart loses them. Incomplete or late capture reports `progress_capture_failed` and leaves only the reason and a warning that changes could not be kept.
 - A clean patch goes into the new workspace as uncommitted changes. A failed apply reports `progress_apply_failed` and the attempt starts without those changes. After an interrupted apply the host resets and checks the tree first. If it cannot confirm a clean start, preparation fails with the same code.
+- Interrupted writer work is parked by run and assignment, with its starting revision in the member name.
+  The host reads only files with Git metadata from the fresh clone and scans the patch, literal paths and changed blobs before restoration.
+  The host verifies the applied patch against the captured tree, or restores from the tree and leaves overlaps with a moved target as unmerged index entries.
+  If recovery cannot be verified, preparation fails and the kept workspace stays for a later attempt.
+  The host records the verified replacement before retiring the kept workspace.
+  The runner can still remove kept work from ended runs.
 - `report(code, next)` gives the owner fixed advice for an unreadable program, a failed probe, a missing or refused login, or a plan limit during a turn. It never includes program output.
 - `report` also receives fixed cleanup and missing-commit codes. A cleanup step that takes more than two minutes reports `cleanup_pending` and keeps the host occupied. The host retries failed program and view closes with their original handles while the worker lives. It empties the folders only after the agent’s container is known to be gone. The network and folders stay for a retry if inventory, removal or emptying failed. If a restarted worker finds the network gone, it makes it again to empty the folders. A completed turn keeps its result when its cleanup fails: the next provision or teardown tries again. Startup retries interrupted cleanup by operation ID. An attempt whose worker was killed before its token existed can be provisioned again, after a new check. Once a token was issued or teardown confirmed absence, even a delayed provision needs a new fence. `turn_lost` names every loss of a turn, `attempt_superseded` as its reason included. A run keeps its slot on the host until its teardown, also while it waits. When all slots are taken, another run gets `host_busy`, and its teardown answers `absent`. A sealed turn can be read again without dispatch.
 
@@ -433,7 +444,8 @@ Every session prompt asks for a progress line about every three minutes and at t
 The live output window keeps the latest valid line of scanned text for each execution, even when the message leaves the window.
 A cut last line, a replay or a malformed line cannot replace it.
 Withholding or losing the scan clears it.
-For a visible working run, `readAgentReport` checks the current reservation and gives only the line and its time, or the start of a turn silent for at least ten minutes.
+For a visible working run, `readAgentStatus` checks the current reservation and gives the launch or finish time, the timestamped progress line and the last observed agent event when available.
+Empty heartbeats keep the activity window connected without changing the last event time.
 The report has no effect on the run or its result.
 
 Only complete `assistant.text` messages enter the live view.
@@ -491,8 +503,7 @@ By default it serves `read_file`, `write_file`, `edit_file`, `search` and `run`.
 The description of `run` names the optional `hosts` that the container's network allows, or says that there is no network.
 With `review: { baseRevision, headRevision }` it lists and accepts only `read_file`, `search` and `run`.
 Then `run` calls Git directly with the pinned revisions and accepts only `git diff BASE HEAD`, `git diff --stat BASE HEAD` and `git diff BASE HEAD -- PATH`.
-For a later review, BASE can also be the pinned `fullBaseRevision` if a rewrite requires a full review.
-Both comparisons use the original base for generated file attributes.
+A later review uses `fullBaseRevision` only for generated file attributes.
 Everything after `-- ` is one literal path.
 A path with no changes is refused.
 Git shows the diff as text even for files marked binary.

@@ -92,25 +92,22 @@ describe("terminal", () => {
     ],
     [
       "agent-at-work",
-      "An agent is working on the change.\nNext: the factory checks the change and asks for an approval. Nobody has to do anything now.",
+      "An agent is writing the change.\nNext: the factory checks the change and asks for an approval. Nobody has to do anything now.",
     ],
     ["agent-not-there", "No agent is recorded at work on the change yet.\nNext: an agent starts on it."],
     [
       "shipping",
-      "The factory is preparing or shipping the change.\nNext: an approval is asked for if there is none yet. Once approved, the change is merged when the checks are green. Nobody has to do anything now.",
+      "The factory is preparing the pull request.\nNext: an approval is asked for if there is none yet. Once approved, the change is merged when the checks are green. Nobody has to do anything now.",
     ],
     // The server names no wait, so the end of an earlier one is no reason to speak of checks.
-    [
-      "step-under-way",
-      "The factory is preparing or shipping the change.\nNext: an approval is asked for if there is none yet.",
-    ],
+    ["step-under-way", "The factory is shipping the change.\nNext: an approval is asked for if there is none yet."],
     [
       "other-item",
       `The agent has a question.\nNext: it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.\n${stalled()}\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n`,
     ],
     [
       "reviewing",
-      "An agent is working on the review of the change.\nNext: an approval is asked for, whatever the review says. Nobody has to do anything now.\n",
+      "An agent is reviewing the change.\nNext: an approval is asked for, whatever the review says. Nobody has to do anything now.\n",
     ],
     ["slot-wait", "Waiting for a free run slot.\nNext: an agent starts as soon as another run ends."],
     [
@@ -384,7 +381,7 @@ describe("terminal", () => {
   // Why: "an agent works on the review" next to "no valid answer" would tell the owner two things at once.
   it("status and review describe the same state of an item that goes on in between", async () => {
     const { stdout } = await (await setup("review-ends-meanwhile")).run("status", "item-1");
-    if (!stdout.startsWith("The factory is preparing or shipping the change.\n")) expect.unreachable(stdout);
+    if (!stdout.startsWith("The factory is preparing the pull request.\n")) expect.unreachable(stdout);
     expect(stdout).toMatch(/^Review by a second agent: No valid answer for the present change /m);
   });
 
@@ -430,7 +427,7 @@ describe("terminal", () => {
     expect(result.status, result.stderr).toBe(1);
     expect(result.stderr).toMatch(/stale_revision/);
     expect(result.stderr).toMatch(/The item has changed since you saw it. Nothing was cancelled./);
-    expect(result.stderr).toMatch(/^An agent is working on the change\./m);
+    expect(result.stderr).toMatch(/^An agent is writing the change\./m);
     expect(result.stderr).toMatch(/--project proj-1 cancel item-1 --revision 3$/m);
     expect<unknown>((await observed()).writes).toStrictEqual([
       { operationName: "CancelWork", expectedRevision: "2", payload: { target: { variant: "item" } } },

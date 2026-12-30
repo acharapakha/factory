@@ -260,19 +260,24 @@ describe("workspace tools", () => {
   it("a reviewer can read, search and run only the diff of the assigned commits", async () => {
     const base = "a".repeat(40);
     const head = "b".repeat(40);
+    const fullBaseRevision = "c".repeat(40);
     const diff = `git diff ${base} ${head}`;
     const { post, call, log } = await serve(cleanups, {
-      review: { baseRevision: base, headRevision: head },
+      review: { baseRevision: base, headRevision: head, fullBaseRevision },
       output: (command) => (command === "file" ? '{"ok":true,"text":"found"}' : "+added"),
     });
     const reply = await post({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     const { tools } = JSON.parse(await reply.text()).result;
     expect(tools.map(({ name }: { name: string }) => name)).toStrictEqual(["read_file", "search", "run"]);
-    expect(tools[2].description).toMatch(/binary.*start_byte/);
+    expect(JSON.stringify(tools)).not.toContain(fullBaseRevision);
+    expect(tools[2].description).toMatch(/binary.*start_byte.*unreadable.*ask_owner.*unsure/);
     expect(await call("write_file", { path: "a", content: "x" })).toMatch(/^-32602/);
     expect(await call("edit_file", { path: "a", old_text: "x", new_text: "y" })).toMatch(/^-32602/);
     for (const command of [
       "id",
+      `git diff ${fullBaseRevision} ${head}`,
+      `git diff --stat ${fullBaseRevision} ${head}`,
+      `git diff ${fullBaseRevision} ${head} -- a`,
       `git diff ${head} ${base}`,
       `git diff --stat ${head} ${base}`,
       `git diff --stat ${base} ${head} -- a`,
@@ -301,21 +306,7 @@ describe("workspace tools", () => {
       `git -c core.quotePath=false --literal-pathspecs diff --no-ext-diff --no-textconv --text ${base} ${head} --`,
       "sweep",
     ]);
-  });
-
-  it("a rewrite can be read from the pinned original base as well as the previous head", async () => {
-    const baseRevision = "a".repeat(40);
-    const headRevision = "b".repeat(40);
-    const fullBaseRevision = "c".repeat(40);
-    const { call, log } = await serve(cleanups, {
-      review: { baseRevision, headRevision, fullBaseRevision },
-      output: () => "+added",
-    });
-    for (const base of [baseRevision, fullBaseRevision]) {
-      expect(await call("run", { command: `git diff ${base} ${headRevision}` })).toMatch(/\+added/);
-      expect(log.at(-2)).toEndWith(`${base} ${headRevision} --`);
-    }
-    expect(await call("run", { command: `git diff ${fullBaseRevision} ${baseRevision}` })).toMatch(/^Error: /);
+    expect(await call("run", { command: `${diff} -- a`, start_byte: 1 })).toMatch(/added/);
   });
 
   // The checkout can't show removed lines, including those beyond both ends kept by the host.

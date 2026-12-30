@@ -17,7 +17,7 @@ import type { HostAgent } from "./agent-comparison.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { hash, read, replace, requireHost, take } from "./private.ts";
 import { publish } from "./proxy.ts";
-import { parkWork, retireWork, workLocation } from "./unfinished.ts";
+import { parkWork, workLocation } from "./unfinished.ts";
 import { EMPTY_FOLDERS } from "./workspace-tools/empty.ts";
 import { emptyRunFolders, type WorkspaceToolsServer } from "./workspace-tools/index.ts";
 
@@ -289,13 +289,12 @@ export class Resources {
     if (network && used && !uncertain)
       await this.step("empty_folders_failed", async () => {
         const { work, receipt } = plan;
-        const slot = work && workLocation(receipt, work.workspace, work.revision);
-        let kept = false;
-        if (work && slot) {
-          if (work.finalJournal && (await finished(host.root, work.finalJournal)))
-            await retireWork(slot, (line) => this.#report("unfinished_work_remove_failed", line));
-          else kept = await parkWork(host, work.workspace, slot, `${receipt.runId}.${this.operationId}`);
-        }
+        const slot = work && workLocation(receipt, work.workspace);
+        const kept =
+          !!work &&
+          !!slot &&
+          !(work.finalJournal && (await finished(host.root, work.finalJournal))) &&
+          (await parkWork(work.workspace, slot, `${receipt.runId}.${work.revision.padStart(64, "0")}`));
         take(
           await emptyRunFolders(containers, {
             ...this.base,
@@ -363,6 +362,7 @@ function validPlan(p: unknown): p is Plan {
         typeof p.work.workspace === "string" &&
         "revision" in p.work &&
         typeof p.work.revision === "string" &&
+        /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(p.work.revision) &&
         (!("finalJournal" in p.work) ||
           (typeof p.work.finalJournal === "string" && /^journal-[a-f0-9]{64}$/.test(p.work.finalJournal))))) &&
     "image" in p &&
