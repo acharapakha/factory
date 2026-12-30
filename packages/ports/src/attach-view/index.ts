@@ -73,6 +73,9 @@ export type ViewCommand =
   | "failed"
   | "unsupported"
   | {
+      readonly elapsedMs?: number;
+      /** Zero means active. Absent when activity is unknown. */
+      readonly idleMs?: number;
       readonly view:
         | { readonly variant: "withheld" | "unavailable" }
         | {
@@ -87,6 +90,7 @@ export type ViewCommand =
           | "exited"
           | "memory_limit"
           | "time_limit"
+          | "idle"
           | "output_limit"
           | "cancelled"
           | "container_lost"

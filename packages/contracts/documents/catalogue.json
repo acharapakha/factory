@@ -2453,7 +2453,7 @@
       "family": "session",
       "name": "RunCommand",
       "major": 1,
-      "digest": "sha256:eb9d4aab4d0f314a9323af8d5187214076e126cd2491e71e20365d2561c151da"
+      "digest": "sha256:ca12cd2b4756c224e785a5e22316790b8d08362ab68fea1ec1fdff335b3ee356"
     },
     "urn:factory:session:RunCommandSignal:1": {
       "family": "session",
@@ -7914,7 +7914,7 @@
       "status": 200,
       "outputSchemaId": "urn:factory:session:RunCommand:1",
       "noStore": true,
-      "outputDigest": "sha256:eb9d4aab4d0f314a9323af8d5187214076e126cd2491e71e20365d2561c151da"
+      "outputDigest": "sha256:ca12cd2b4756c224e785a5e22316790b8d08362ab68fea1ec1fdff335b3ee356"
     },
     {
       "operationId": "GetRunOutput",
