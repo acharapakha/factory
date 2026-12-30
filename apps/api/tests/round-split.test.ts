@@ -70,13 +70,17 @@ it("creates linked backlog tickets and identifies an unconfirmed follow-up", asy
   }
 });
 
-it("does not resend confirmed or uncertain creates after reopening the split", async () => {
+it("asks the publisher only for the unconfirmed ticket again, with the same marker", async () => {
   const root = await mkdtemp(join(tmpdir(), "round-split-"));
   try {
-    expect(await fixture(root).publish()).toEqual([true, false]);
+    const first = fixture(root);
+    expect(await first.publish()).toEqual([true, false]);
     const repeated = fixture(root);
     expect(await repeated.publish()).toEqual([true, false]);
-    expect(repeated.dispatched).toEqual([]);
+    // The publisher looks for the marker in this text before it creates a ticket.
+    expect(repeated.dispatched).toEqual(
+      first.dispatched.filter((sent) => "title" in sent && sent.title === parts[1]?.title),
+    );
   } finally {
     await rm(root, { force: true, recursive: true });
   }

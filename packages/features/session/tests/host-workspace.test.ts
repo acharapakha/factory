@@ -154,14 +154,17 @@ describe("host workspace", () => {
     const previousBase = "1".repeat(40);
     const patch = "diff --git a/outside/writer.txt b/outside/writer.txt\n-base-out\n+writer-change\n";
     const mainPatch = "diff --git a/config b/config\n-old-target\n+new-target\n";
+    const current = `${patch}+new-in-workspace\n`;
     const originalExec = f.options.containers.exec;
     f.options.containers.exec = async (...args) => {
       const result = await originalExec(...args);
-      if (result.ok && args[2].argv.includes(previousBase) && args[2].argv.includes(baseRevision)) {
+      const { argv } = args[2];
+      const main = argv.includes(previousBase) && argv.includes(baseRevision);
+      if (result.ok && (main || (argv[0] === "sh" && argv.at(-1) === baseRevision))) {
         return ok({
           ...result.value,
           stdout: (async function* () {
-            yield Buffer.from(mainPatch);
+            yield Buffer.from(main ? mainPatch : current);
           })(),
         });
       }
@@ -193,12 +196,46 @@ describe("host workspace", () => {
       expect.objectContaining({
         baseRevision,
         headRevision: parentHead,
-        diff: patch,
+        diff: current,
         roundHistory: f.launch.roundHistory,
         writerPatches: { [end.writerDiff]: patch },
         mainChanges: [{ from: previousBase, to: baseRevision, patch: mainPatch }],
       }),
     ]);
+  });
+
+  it("takes up the split of an interrupted round, and designs a later round anew", async () => {
+    const parts = [{ title: "Document setup", text: "Explain the configuration." }];
+    let asked = 0;
+    const splits: number[] = [];
+    let root: string | undefined;
+    for (const count of [3, 3, 6]) {
+      const f = fixtureHost();
+      // The next attempt finds the saved design in the same folder.
+      for (const file of root ? readdirSync(root).filter((name) => name.startsWith("round-design-")) : [])
+        cpSync(join(root ?? "", file), join(f.root, file));
+      root = f.root;
+      f.launch.writer = true;
+      f.launch.workspace = { repository: "repo", baseRevision: "a".repeat(40) };
+      f.state.head = f.launch.workspace.baseRevision;
+      f.launch.roundHistory = { count, ends: [{ reason: "sent_back" }] };
+      f.options.split = async ({ round }) => {
+        splits.push(round);
+        return [true];
+      };
+      f.options.ask = async ({ rules }) => {
+        if (!rules.includes("why the work keeps returning")) return '{"extra":false}';
+        asked += 1;
+        return JSON.stringify({ advice: "Deliver the first part.", parts });
+      };
+      const a = await f.open();
+      await a.ready();
+      await a.run(execution);
+      await a.end();
+      expect(f.inputs[0]?.objective.text).toContain('"title":"Document setup","created":true');
+    }
+    expect(splits).toEqual([3, 3, 6]);
+    expect(asked).toBe(2);
   });
 
   it("withholds protected design advice before starting the writer", async () => {

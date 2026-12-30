@@ -751,8 +751,17 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
           );
         }
         const ends = await Promise.all(
-          history.ends.map(async (end) => {
-            const change = await summary(end.headRevision);
+          history.ends.map(async (end, index) => {
+            const { headRevision, writerRevision = headRevision } = end;
+            // A round that finished no commit carries an earlier head, which says nothing about its own target.
+            const carried = history.ends
+              .slice(0, index)
+              .some(
+                (past) =>
+                  past.headRevision === headRevision || (past.writerRevision ?? past.headRevision) === writerRevision,
+              );
+            if (carried) return end;
+            const change = await summary(headRevision);
             const writer = end.writerRevision ? await summary(end.writerRevision) : change;
             const safeWriter = writer && (await visibleChange(writer));
             return {
@@ -766,7 +775,8 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
         const designStartDiff = start && (await visibleChange(start)) ? start.diffDigest : undefined;
         return { ends, designStartDiff };
       }),
-    );
+      // The designer is told which evidence is missing. The writer starts in any case.
+    ).catch(() => ({ ends: history.ends, designStartDiff: undefined }));
     content.roundHistory = { count: history.count, ends: evidence.ends };
     if (evidence.designStartDiff) content.designStartDiff = evidence.designStartDiff;
   }

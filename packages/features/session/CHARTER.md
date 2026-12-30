@@ -390,7 +390,7 @@ The read-only researcher can also return a triage finding or a single test for t
   The host keeps the scanned split privately before asking the API to publish the follow-ups for the live turn.
   The writer receives the decision and the titles of any follow-ups whose creation could not be confirmed.
   The model gets the ticket, the retained round ends with their elapsed time and the recorded writer patches when the launch carries their digests and their labels allow it.
-  The host also compares consecutive recorded target bases through the incoming base and includes the resulting diffs and the available starting patch.
+  The host also compares consecutive recorded target bases through the incoming base and includes the resulting diffs and the current changes in the workspace.
   The host scans these patches before sharing them with the model.
   Missing evidence is named together in the prompt.
   The host scans the advice before adding it to the writer's objective and reports `round_design_failed` if the writer must diagnose the round on its own.
