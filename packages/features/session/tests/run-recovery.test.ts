@@ -962,6 +962,35 @@ describe("run recovery", () => {
     expect(f.commits).toHaveLength(1);
   });
 
+  it("rethrows WorkerShutdown after five reschedules of one call", async () => {
+    const f = fixture();
+    let attempts = 0;
+    f.fakes["session.reserveTurn.v1"] = async () => {
+      if (++attempts > 6) throw ApplicationFailure.nonRetryable("too many attempts", "limit");
+      throw ApplicationFailure.nonRetryable("shutdown", "WorkerShutdown");
+    };
+    await expect(lab.run(f)).rejects.toSatisfy(endedWith("WorkerShutdown", /shutdown/));
+    expect(attempts).toBe(6);
+  });
+
+  it("waits and reads the journal again after WorkerShutdown exhausts the reschedules", async () => {
+    const f = fixture();
+    loseTurn(f, true);
+    const read = f.fakes["session.readJournal.v1"];
+    if (!read) expect.unreachable();
+    let reads = 0;
+    f.fakes["session.readJournal.v1"] = async (input) => {
+      if (++reads <= 6) throw ApplicationFailure.nonRetryable("shutdown", "WorkerShutdown");
+      return read(input);
+    };
+    const { result, histories } = await lab.run(f);
+    expect(result.variant).toBe("completed");
+    expect(reads).toBe(7);
+    expect(
+      histories[0]?.events?.some((e) => Number(e.timerStartedEventAttributes?.startToFireTimeout?.seconds) === 5),
+    ).toBe(true);
+  });
+
   it("gives back the slot after sixty waits for a reserved turn", async () => {
     const f = fixture();
     let attempts = 0;

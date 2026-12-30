@@ -549,16 +549,15 @@ export async function createSessionHost(options: SessionHostOptions) {
     const agents = [...runs].flatMap(([runId, run]): HostAgent[] => {
       const resource = run.active?.resources ?? run.pending;
       if (!resource) return [];
-      const { containerId, activityAt } = resource;
+      const { containerId } = resource;
       const program = resource.program?.();
       return [
         {
           runId,
           assignmentId: resource.plan.receipt.assignmentId,
           generation: resource.plan.receipt.generation,
-          working: !!run.executing,
+          working: !!run.active && !!run.executing,
           ...(containerId !== undefined && { containerId }),
-          ...(activityAt !== undefined && { activityAt }),
           ...(program && { process: program }),
         },
       ];
@@ -568,45 +567,49 @@ export async function createSessionHost(options: SessionHostOptions) {
     if (orders?.epoch !== epoch || Date.now() - orders.observedAt > 35_000) return;
     for (const action of orders.corrections) {
       if (signal.aborted) return;
-      if (action.kind === "remove") {
-        const { id, runId, assignmentId } = action.container;
-        if (reproducing || runs.has(runId) || !containers.some((box) => box.id === id)) continue;
-        await inRun(runId, async (run) => {
-          if (run.active || run.pending || reproducing) return;
-          const scope = { kind: "sandbox", projectId: host.projectId, runId, assignmentId } as const;
-          const removed = await host.containers.remove(id, scope, { force: true });
-          if (removed.ok) report(`Ticket assignment ${assignmentId} had an orphan container ${id}. Removed it.`);
-        });
-      } else if (action.kind !== "release") {
-        const { agent } = action;
-        const { runId } = agent;
-        const run = runs.get(runId);
-        const resource = run?.active?.resources ?? run?.pending;
-        if (!run || resource?.plan.receipt.generation !== agent.generation) continue;
-        if (action.kind === "cleanup") {
-          run.executing?.abort(new Refusal("turn_lost"));
-          await inRun(runId, async (current) => {
-            if (current.active?.resources === resource) {
-              if ((await cleanup(current, resource)).length) return;
-            } else if (current.pending === resource) await finishCleanup(current);
-            else return;
-            report(
-              `Ticket ${action.itemId ?? `assignment ${agent.assignmentId}`} had an unneeded session ${runId}. Cleaned it up.`,
-            );
+      try {
+        if (action.kind === "remove") {
+          const { id, runId, assignmentId } = action.container;
+          if (reproducing || runs.has(runId) || !containers.some((box) => box.id === id)) continue;
+          await inRun(runId, async (run) => {
+            if (run.active || run.pending || reproducing) return;
+            const scope = { kind: "sandbox", projectId: host.projectId, runId, assignmentId } as const;
+            const removed = await host.containers.remove(id, scope, { force: true });
+            if (removed.ok) report(`Ticket assignment ${assignmentId} had an orphan container ${id}. Removed it.`);
           });
-        } else if (run.executing && !run.executing.signal.aborted) {
-          const program = resource.program?.();
-          const { reason } = action;
-          const gone =
-            reason === "container gone"
-              ? resource.containerId === agent.containerId && !containers.some((box) => box.id === agent.containerId)
-              : program?.alive === false &&
-                program.pid === agent.process?.pid &&
-                program.startedAt === agent.process?.startedAt;
-          if (!gone) continue;
-          run.executing.abort(new Refusal("turn_lost"));
-          report(`Ticket ${action.run.itemId} run ${runId} lost its ${reason.split(" ")[0]}. Started turn recovery.`);
+        } else if (action.kind !== "release") {
+          const { agent } = action;
+          const { runId } = agent;
+          const run = runs.get(runId);
+          const resource = run?.active?.resources ?? run?.pending;
+          if (!run || resource?.plan.receipt.generation !== agent.generation) continue;
+          if (action.kind === "cleanup") {
+            run.executing?.abort(new Refusal("turn_lost"));
+            await inRun(runId, async (current) => {
+              if (current.active?.resources === resource) {
+                if ((await cleanup(current, resource)).length) return;
+              } else if (current.pending === resource) await finishCleanup(current);
+              else return;
+              report(
+                `Ticket ${action.itemId ?? `assignment ${agent.assignmentId}`} had an unneeded session ${runId}. Cleaned it up.`,
+              );
+            });
+          } else if (run.active?.resources === resource && run.executing && !run.executing.signal.aborted) {
+            const program = resource.program?.();
+            const { reason } = action;
+            const gone =
+              reason === "container gone"
+                ? resource.containerId === agent.containerId && !containers.some((box) => box.id === agent.containerId)
+                : program?.alive === false &&
+                  program.pid === agent.process?.pid &&
+                  program.startedAt === agent.process?.startedAt;
+            if (!gone) continue;
+            run.executing.abort(new Refusal("turn_lost"));
+            report(`Ticket ${action.run.itemId} run ${runId} lost its ${reason.split(" ")[0]}. Started turn recovery.`);
+          }
         }
+      } catch {
+        // The next inventory can confirm this order again.
       }
     }
   }

@@ -236,7 +236,51 @@ describe("host", () => {
     }
   });
 
-  it("starts no further removals when the runner stops during an order", async () => {
+  it("omits a finished program while releasing its transcript", async () => {
+    const f = fixtureHost();
+    f.state.processInfo = () => ({ pid: 7, startedAt: 1, alive: false });
+    const { output } = f.options;
+    f.options.output = (receipt) => ({
+      ...output(receipt),
+      release: async (kind) => {
+        if (kind === "transcript") await host.observeAgents(() => {}, new AbortController().signal);
+      },
+    });
+    const host = await f.open();
+    await host.ready();
+    await host.run(execution);
+    const agent = (await agentFiles(f.root).inventory.read())?.agents[0];
+    expect(agent?.working).toBe(true);
+    expect(agent?.process).toBeUndefined();
+  });
+
+  it("reports cleanup as idle and ignores a stale loss order", async () => {
+    const f = fixtureHost();
+    const files = agentFiles(f.root);
+    const reports: string[] = [];
+    const host = await f.open();
+    const observe = () => host.observeAgents((line) => reports.push(line), new AbortController().signal);
+    await host.ready();
+    await observe();
+    const { epoch, observedAt, agents } = (await files.inventory.read()) ?? expect.unreachable();
+    const agent = agents[0] ?? expect.unreachable();
+    const run = { ...agent, itemId: "item", revision: 1, ended: false, working: true, held: true };
+    await files.orders.write({
+      epoch,
+      observedAt,
+      corrections: [{ kind: "lose", agent, run, reason: "container gone" }],
+    });
+    let working: boolean | undefined;
+    f.options.containers.removeNetwork = async () => {
+      await observe();
+      working = (await files.inventory.read())?.agents[0]?.working;
+      return ok(undefined);
+    };
+    await host.run(execution);
+    expect([working, reports]).toEqual([false, []]);
+  });
+
+  it("continues after a failed removal and stops when the runner stops during an order", async () => {
     const f = fixtureHost();
     const host = await createSessionHost(f.options);
     const stop = new AbortController();
@@ -246,7 +290,7 @@ describe("host", () => {
     f.options.containers.listManaged = async () =>
       ok({
         networks: [],
-        containers: ["first", "second"].map((id) => ({
+        containers: ["broken", "first", "second"].map((id) => ({
           id,
           name: id,
           projectId: scope.projectId,
@@ -256,6 +300,7 @@ describe("host", () => {
           labels,
         })),
       });
+    spyOn(f.options.containers, "remove").mockRejectedValueOnce(new Error("unavailable"));
     await observe();
     const { epoch, observedAt, containers } = (await files.inventory.read()) ?? expect.unreachable();
     await files.orders.write({

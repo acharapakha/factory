@@ -17,7 +17,6 @@ describe("factory agent comparison", () => {
       working: true,
       process: { pid: 7, startedAt: 1, alive: true },
       containerId: "box",
-      activityAt: 1,
     };
     const box: HostContainer = { id: "box", runId: run.runId, assignmentId: "assignment" };
     const other = { ...box, id: "foreign" };

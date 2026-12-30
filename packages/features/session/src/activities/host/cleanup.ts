@@ -93,7 +93,6 @@ export class Resources {
   readonly scope: SandboxCreateSpec["scope"];
   readonly operationId: string;
   program?(): HostAgent["process"];
-  activityAt?: number;
   network?: NetworkHandle;
   containerId?: string;
   tools?: WorkspaceToolsServer;

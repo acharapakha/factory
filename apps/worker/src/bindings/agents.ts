@@ -34,7 +34,7 @@ export async function reconcileAgents(
           if (
             outcome.state === "missing" &&
             itemId !== runId &&
-            (await inspect({ kind: "work_item", itemId }, limit())).state === "open"
+            ["open", "closed"].includes((await inspect({ kind: "work_item", itemId }, limit())).state)
           )
             return "missing";
         } catch {

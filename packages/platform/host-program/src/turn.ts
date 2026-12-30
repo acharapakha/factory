@@ -139,6 +139,7 @@ class Turn<P, E> {
   #state: HostSessionTag = HOST_SESSION_INITIAL;
   #running: Running | undefined;
   processInfo() {
+    if (this.#state !== "opening" && this.#state !== "streaming") return undefined;
     return this.#running?.processInfo?.();
   }
   /** Set before the start: one that fails may still have sent the input. */

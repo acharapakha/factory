@@ -20,7 +20,6 @@ export interface HostAgent {
   working: boolean;
   process?: { pid: number; startedAt: number; alive: boolean };
   containerId?: string;
-  activityAt?: number;
 }
 
 export interface HostContainer {

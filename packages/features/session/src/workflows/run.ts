@@ -19,7 +19,7 @@ import {
 } from "@temporalio/workflow";
 import { boundary, handlers, initial, type LegacyPending, type Pending } from "./boundary.ts";
 import { continueAsNew, signalExternal } from "./generated/calls.ts";
-import { closed, declaredCalls, failure, id, requireValid } from "./io.ts";
+import { closed, declaredCalls, failure, id, requireValid, workerShutdown } from "./io.ts";
 import { accountOf, quotaActivities, sameAccount } from "./quota.ts";
 import { type Completion, Turn } from "./turn.ts";
 
@@ -1076,6 +1076,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         const cause = failure(error);
         const unavailable =
           cause instanceof TimeoutFailure ||
+          (workerShutdown(error) && patched("retry-journal-on-worker-shutdown")) ||
           (cause instanceof ApplicationFailure &&
             (cause.type === "journal_unavailable" || cause.type === "host_unreachable"));
         if (!unavailable) {
