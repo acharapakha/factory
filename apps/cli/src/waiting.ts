@@ -9,6 +9,7 @@ import {
   statusSentence,
 } from "@acharapakha/factory-contracts/words";
 import type { Client, createCommands } from "./commands.ts";
+import { versionLine } from "./commands.ts";
 import { criticalOf } from "./critical.ts";
 import type { Outcome, Verb } from "./index.ts";
 import { summary } from "./status-text.ts";
@@ -110,6 +111,7 @@ async function openSteps({ client }: Scope, call: CallOptions) {
 }
 
 function nothingWaits(data: object): boolean {
+  if ("newVersion" in data) return false;
   const { approvals, questions, steps, stopped, retries, stalled, unknown } = data as Record<
     "approvals" | "questions" | "steps" | "stopped" | "retries" | "stalled" | "unknown",
     readonly unknown[]
@@ -206,6 +208,9 @@ export function waitingVerb(commands: ReturnType<typeof createCommands>): Verb {
           `  See what to do: ${commandLine(project, "status", itemId)}`,
         ]),
       ];
+      const notice = await scope.version();
+      const due = notice?.state === "due" ? notice : undefined;
+      if (due) lines.push(versionLine(due));
       const end = [
         ...(unknown.length ? [`Unknown, because it can't be read: ${unknown.sort().join(", ")}.`] : []),
         ...(more ? ["There may be more than is shown."] : []),
@@ -213,6 +218,7 @@ export function waitingVerb(commands: ReturnType<typeof createCommands>): Verb {
       return {
         status: "ok",
         data: {
+          ...(due && { newVersion: due }),
           approvals: approvals.found,
           questions: questions.found,
           steps: steps.found,

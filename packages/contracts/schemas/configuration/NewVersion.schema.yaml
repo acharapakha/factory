@@ -1,0 +1,35 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:configuration:NewVersion:1
+title: NewVersion
+$comment: "lifecycle: draft."
+type: object
+additionalProperties: false
+required: [state, running, waitingFor, staysOpen, sentence]
+properties:
+  state: { type: string, enum: [current, available, waiting, due, updating, updated, failed] }
+  running: { type: string }
+  available: { type: string, pattern: "^[0-9a-f]{40,64}$" }
+  changes: { type: array, maxItems: 5, items: { type: string, maxLength: 160 } }
+  choice: { type: string, enum: [now, once-idle] }
+  waitingFor:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [projectId, itemId, ticket]
+      properties:
+        projectId: { $ref: "urn:factory:common:ProjectId:1" }
+        itemId: { $ref: "urn:factory:common:ItemId:1" }
+        ticket: { type: string }
+  staysOpen:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [projectId, itemId, ticket, why]
+      properties:
+        projectId: { $ref: "urn:factory:common:ProjectId:1" }
+        itemId: { $ref: "urn:factory:common:ItemId:1" }
+        ticket: { type: string }
+        why: { type: string }
+  sentence: { type: string }

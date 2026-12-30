@@ -41,11 +41,15 @@ export async function databaseLogin(env: NodeJS.ProcessEnv) {
 }
 
 /** Opens the database for one address of the service. It refuses while the schema is old or nobody answers. */
-export async function openDatabase(login: Awaited<ReturnType<typeof databaseLogin>>, max: number) {
+export async function openDatabase(
+  login: Awaited<ReturnType<typeof databaseLogin>>,
+  max: number,
+  updateWaiting?: () => boolean,
+) {
   const ready = readiness("factory_app");
   if (!(await ready.selfCheck(login)))
     throw new StartError("The database at PGHOST, PGPORT and PGDATABASE is not ready");
-  const db = openRepositories({ ...login, max, ready });
+  const db = openRepositories({ ...login, max, ready }, updateWaiting);
   const stop = keepReady(ready, login, () => {
     process.stderr.write("API stopped. The database did not come back\n");
     process.exit(1);
