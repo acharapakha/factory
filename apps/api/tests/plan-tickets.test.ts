@@ -1209,7 +1209,7 @@ describe("plan tickets", () => {
     expect(status).toMatchObject({ state: "published", ready: true });
     expect(status.review.digest).not.toBe(refusal.reportDigest);
     expect(approved.dump?.mutations).toBeGreaterThan(0);
-  }, 30_000);
+  });
 
   it("records disabled publication for the current approved report", async () => {
     const { dump, statusOf } = await runScenario("passed", { publishingDisabled: true });
@@ -1358,7 +1358,7 @@ describe("plan tickets", () => {
     if (recovered.statusOf("item-half")?.state !== "published") expect.unreachable();
     if (recovered.statusOf("item-half")?.links !== 1) expect.unreachable();
     if (recovered.dump?.relations.length !== 2) expect.unreachable();
-  }, 30_000);
+  });
 
   it("ignores a passed review when both labels are set, refuses unknown labels, and publishes when only one label is set", async () => {
     const { events, stderr, dump, statusOf } = await runScenario("labels", { passes: 2, checkHttp: true });
@@ -1401,7 +1401,7 @@ describe("plan tickets", () => {
       expect(dump.relations).toStrictEqual([]);
       expect(statusOf("item-link-guard")?.state).not.toBe("published");
     }
-  }, 30_000);
+  });
 
   it("scans decoded ticket texts for secrets and never logs unchecked problem text", async () => {
     const { stderr, dump, statusOf } = await runScenario("secrets", { passes: 1 });
@@ -1457,7 +1457,7 @@ describe("plan tickets", () => {
     // Search lags (`listIssues` returns empty), and retry was already consumed before the crashed call, so zero new creations!
     if (restarted.dump?.mutations !== 0) expect.unreachable();
     if (restarted.dump?.issues.filter((i) => i.title === "Ticket write").length !== 1) expect.unreachable();
-  }, 30_000);
+  });
 
   it("records tickets whose text changed or whose first text is unknown in the plan status when resuming", async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "plan-changed-")));
@@ -1542,7 +1542,7 @@ describe("plan tickets", () => {
     expect(conflicted.dump?.relations).toStrictEqual([]);
     if (conflicted.statusOf("item-retry")?.state !== "stopped") expect.unreachable();
     if (conflicted.statusOf("item-retry")?.key !== "read") expect.unreachable();
-  }, 30_000);
+  });
 
   it("hides a plan's decided-direction artifact from result reads and declines direction commands while exposing real forks", async () => {
     mock.module("@acharapakha/factory-platform-db", () => realDatabase);
