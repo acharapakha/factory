@@ -6888,6 +6888,106 @@
         ]
       }
     },
+    "/v1/projects/{projectId}/runs/{id}/actions": {
+      "get": {
+        "operationId": "GetRunActions",
+        "description": "Call directly as the local owner. Copy the command only while it is present.",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RunActions_v1" } } },
+            "headers": { "Cache-Control": { "required": true, "schema": { "type": "string", "const": "no-store" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ],
+        "x-factory-lifecycle": "draft"
+      }
+    },
     "/v1/projects/{projectId}/runs/{id}/output": {
       "get": {
         "operationId": "GetRunOutput",
@@ -12973,6 +13073,20 @@
             }
           }
         ]
+      },
+      "RunActions_v1": {
+        "title": "RunActions",
+        "$comment": "lifecycle: draft.",
+        "description": "Local actions for the verified owner. Copy attachCommand as plain text only while present.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "runId", "canOpen"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "runId": { "$ref": "#/components/schemas/RunId_v1" },
+          "canOpen": { "type": "boolean" },
+          "attachCommand": { "type": "string", "minLength": 1 }
+        }
       },
       "RunActivity_v1": {
         "title": "RunActivity",

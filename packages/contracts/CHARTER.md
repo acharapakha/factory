@@ -79,6 +79,7 @@ A transition can name a verified refusal as the cause of cancellation or a compl
 The draft launch can name a previous mirror and a reviewed head for recreating a conflicted comparison tree without changing the review answer.
 The draft runtime resolution can name the earlier answers and the review required on a return.
 It can also name the sealed local copy of the last push for a continuing writer.
+A draft launch workspace can also mark when another writing stage follows or when the starting commit may be left unchanged.
 
 - `.` exports `buildAttachCommand`, which builds read-only attach arguments from a grant and structured target.
 - `.` exports `foldPath`, `foldPlainPath`, `foldLiteralRoot` and `unsupportedGlobSyntax` so policy and delegation compare repository paths with the same Unicode and syntax rules. These functions inspect spellings only.
@@ -102,7 +103,8 @@ It can also name the sealed local copy of the last push for a continuing writer.
   It passes an empty list when the header is missing or unreadable.
   An entry with a line carries the estimate and its time.
   An entry without a line carries the last observed agent event.
-  The shared status sentence uses both only in `now`.
+  A report line can also carry a fixed conversation recovery message.
+  The shared status sentence uses these reports and activity times only in `now`.
 - `./words` provides the shared status sentences, reasons, state labels, tracker failures, approval warnings, change and usage text, and command lines. Clients validate command arguments before formatting them. After changing the words, run `node scripts/apple-generate.ts <folder>` for the checkout of the Mac and iPhone apps.
 - The shared status sentence reads a scheduled retry from the open work reason code and names its reason and time.
 - On an applied takeover, `onKeptFolder` receives the decoded local path or null for an explicit `none` in `Factory-Kept-Folder`.

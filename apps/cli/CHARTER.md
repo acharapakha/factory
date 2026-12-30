@@ -67,6 +67,12 @@ A token is never read from the command line. The registry escapes control codes 
   `factory resume <item>` can start that try immediately.
   A scheduled retry also ends the polling of `status --wait` and `waiting --wait`.
 - `factory waiting` shows what waits for the owner: approvals with the commands that decide them, open questions of an agent, and steps for a person. It names each of the three that the login can't read. It decides nothing. The option `--wait <seconds>` (1 to 86400) repeats the look at 10-second intervals until an entry is pending, a part is unreadable or the time runs out. Once a look was answered, a dropped connection is tried again.
+- `factory open <item|ticket> [<run>] [--editor <name>]` opens the working agent's own folder on the local Mac.
+  A ticket selects its newest item.
+  When several agents are working, name one of the listed runs.
+  Without a run ID and with no agent working, the command tries only the newest run that has not ended.
+  A folder can open only after preparation and before the run ends.
+  The agent can see and overwrite edits, so keep the editor in restricted mode.
 - `factory attach <run>` opens the checkout’s local read-only tmux viewer on the terminal connected to standard input. Leave with Ctrl-B d. It takes no `--json`. The CLI sends the client binding over private IPC. Only the viewer draws the activity, and the registry prints the outcome.
 - `factory take-over <item>` records the takeover of a failed or cancelled item and lets the installation owner stop and take over open work.
   It names the kept folder for that owner or says when none was found.
@@ -86,6 +92,7 @@ A token is never read from the command line. The registry escapes control codes 
 - `factory steps list` shows the open step for this project. `factory steps show <step>` shows the latest check and, while waiting, the GitHub guide. Text `status <item>` includes that guide. The factory checks again without a reply. `factory steps report <step> done|failed|unsure` records an outcome. Only the access check can confirm success. Use `steps show <step> --after <cursor>` for older reports.
 - The first line of `list` and `status` for a working item includes the agents’ own estimates and how long ago they spoke, when available.
   After ten minutes it gives only the time without a report for that agent.
+  A recent conversation recovery report gives the decision and its reason.
   The same notes appear in `now` in the list JSON and the MCP answers.
   They change no action or wait.
 - `factory list [--after <cursor>]` tells each open item in the words of `status`, without its time, its tokens and the approvals already given (`--json` adds `now` and `next` to each), under the key and the quoted title of its ticket. Ended ones follow in a line each. When there are older items, the last line names the command that shows them.

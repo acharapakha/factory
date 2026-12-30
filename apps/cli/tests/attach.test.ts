@@ -44,6 +44,6 @@ describe("attach", () => {
     expect(output).not.toMatch(/synthetic-viewer|pipeline_ask|future_role/);
     expect(status, output).toBe(0);
     expect(reads).toBe(1);
-    expect(output).toMatch(/View closed/);
+    expect(output).toMatch(/This run has already ended/);
   });
 });

@@ -544,6 +544,128 @@
         }
       }
     },
+    "/v1/instance/open-run-folder": {
+      "post": {
+        "operationId": "OpenRunFolder",
+        "parameters": [],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OpenRunFolderResult_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["human_owner"],
+        "x-factory-scope": "instance",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "quarantined",
+          "scan_timeout",
+          "login_unavailable"
+        ],
+        "x-factory-lifecycle": "draft",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OpenRunFolderInput_v1" } } }
+        }
+      }
+    },
     "/v1/instance/own/undo": {
       "post": {
         "operationId": "UndoOwn",
@@ -1695,6 +1817,13 @@
         "format": "date-time",
         "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
       },
+      "ItemId_v1": {
+        "title": "ItemId",
+        "description": "A work item (kernel ItemId).",
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+        "x-factory-brand": "ItemId"
+      },
       "Labels_v1": {
         "title": "Labels",
         "description": "Integrity and confidentiality labels with their sources. A set label names at least one source, and a cleared label names none (rules sensitive-sources and untrusted-sources in src/rules.ts). No operation clears a label.",
@@ -1814,6 +1943,13 @@
         "type": "string",
         "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
         "x-factory-brand": "ProjectId"
+      },
+      "RunId_v1": {
+        "title": "RunId",
+        "description": "One run of an assignment (kernel RunId).",
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+        "x-factory-brand": "RunId"
       },
       "ScheduleDuration_v1": {
         "title": "ScheduleDuration",
@@ -2203,6 +2339,55 @@
             "x-extensible-enum": ["checking", "setting_up", "starting", "ready", "down", "refused"]
           },
           "since": { "$ref": "#/components/schemas/Instant_v1" }
+        }
+      },
+      "OpenRunFolderInput_v1": {
+        "title": "OpenRunFolderInput",
+        "$comment": "lifecycle: draft.",
+        "description": "Open one run of the item on this machine. Omit runId to select the working agent or latest remaining folder.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requestId", "targetProjectId", "itemId"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" },
+          "targetProjectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "runId": { "$ref": "#/components/schemas/RunId_v1" },
+          "editor": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$" }
+        }
+      },
+      "OpenRunFolderResult_v1": {
+        "title": "OpenRunFolderResult",
+        "$comment": "lifecycle: draft.",
+        "description": "Show the editor and warning on success or the reason on refusal.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requestId", "answer"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" },
+          "answer": {
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "runId", "editor", "warning"],
+                "properties": {
+                  "variant": { "const": "opened" },
+                  "runId": { "$ref": "#/components/schemas/RunId_v1" },
+                  "editor": { "type": "string" },
+                  "warning": { "type": "string" }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "reason"],
+                "properties": { "variant": { "const": "refused" }, "reason": { "type": "string" } }
+              }
+            ]
+          }
         }
       },
       "InstanceSettingsChallenge_v1": {

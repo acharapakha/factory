@@ -523,6 +523,15 @@ export const operations = [
     input: null,
   },
   {
+    operationId: "GetRunActions",
+    method: "GET",
+    path: "/v1/projects/{projectId}/runs/{id}/actions",
+    scope: "project",
+    status: 200,
+    noStore: true,
+    input: null,
+  },
+  {
     operationId: "GetRunActivity",
     method: "GET",
     path: "/v1/projects/{projectId}/runs/{id}/activity",
@@ -814,6 +823,14 @@ export const operations = [
         { name: "cursor", in: "query", integer: false },
       ],
     },
+  },
+  {
+    operationId: "OpenRunFolder",
+    method: "POST",
+    path: "/v1/instance/open-run-folder",
+    scope: "instance",
+    status: 202,
+    input: { kind: "json", schemaId: "urn:factory:session:OpenRunFolderInput:1" },
   },
   {
     operationId: "PauseWork",

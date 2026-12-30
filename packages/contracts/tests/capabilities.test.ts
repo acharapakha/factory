@@ -74,9 +74,13 @@ function assertPublishedOperations() {
     }
   }
   for (const [name, item, ids] of [
-    // This read is called directly and adds no value to the published capabilities answer.
-    ["ProjectCapabilities", "ProjectOperationId_v1", project.filter((id) => id !== "GetItemRunSpend")],
-    ["Capabilities", "NonProjectOperationId_v1", instance],
+    // Clients call these operations directly to preserve the published capability lists.
+    [
+      "ProjectCapabilities",
+      "ProjectOperationId_v1",
+      project.filter((id) => id !== "GetItemRunSpend" && id !== "GetRunActions"),
+    ],
+    ["Capabilities", "NonProjectOperationId_v1", instance.filter((id) => id !== "OpenRunFolder")],
   ] as const) {
     expect(get(api, "components", "schemas", `${name}_v1`, "properties", "operations", "items", "$ref")).toBe(
       `#/components/schemas/${item}`,

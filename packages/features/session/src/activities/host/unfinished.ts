@@ -1,10 +1,121 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
+import fs, { lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { type AssemblyReceipt, type RunId, validateRunId } from "@acharapakha/factory-contracts";
 import { MAX_RUNS } from "../../questions.ts";
-import type { SessionHostOptions } from "./bindings.ts";
-import { hash } from "./private.ts";
+import type { LaunchBinding, Resume, SessionHostOptions } from "./bindings.ts";
+import { hash, read, replace, requireHost } from "./private.ts";
+
+type Usage = NonNullable<Resume["usage"]>;
+
+function isCounters(value: unknown): value is Usage {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.entries(value).every(
+      ([key, count]) =>
+        ["inputTokens", "outputTokens", "cachedTokens", "cacheWriteTokens"].includes(key) &&
+        Number.isSafeInteger(count) &&
+        count >= 0,
+    )
+  );
+}
+
+interface Conversation {
+  generation: number;
+  binding: string;
+  objective: string;
+  ref: Resume;
+  directory?: string;
+}
+
+function conversationFile(host: Pick<SessionHostOptions, "root">, runId: RunId) {
+  return join(host.root, `conversation-${hash(runId).slice(7)}.json`);
+}
+
+export function conversationBinding(host: SessionHostOptions, binding: LaunchBinding, account: string) {
+  const { projectId, assignmentId, runId, provider, launchContentDigest, authorityCeilingRef } = binding.receipt;
+  return hash(
+    JSON.stringify([
+      host.hostId,
+      projectId,
+      assignmentId,
+      runId,
+      provider,
+      binding.profileId,
+      account,
+      launchContentDigest,
+      authorityCeilingRef,
+      binding.factoryTools,
+      binding.adapterVersion,
+      binding.cliVersion,
+      binding.cliDigest,
+      binding.configDigest,
+    ]),
+  );
+}
+
+export async function readConversation(host: SessionHostOptions, receipt: AssemblyReceipt) {
+  try {
+    const raw = await read(conversationFile(host, receipt.runId));
+    if (!raw) return;
+    const saved: Conversation | null = JSON.parse(raw);
+    const ref = saved?.ref;
+    if (
+      saved &&
+      Number.isSafeInteger(saved.generation) &&
+      saved.generation < receipt.generation &&
+      typeof saved.binding === "string" &&
+      typeof saved.objective === "string" &&
+      (saved.directory === undefined || /^\d+:\d+$/.test(saved.directory)) &&
+      ref &&
+      typeof ref.nativeSessionId === "string" &&
+      /^[A-Za-z0-9._:-]{1,128}$/.test(ref.nativeSessionId) &&
+      ref.project === receipt.projectId &&
+      ref.assignment === receipt.assignmentId &&
+      [ref.promptDigest, ref.cliDigest, ref.configDigest].every((digest) => /^sha256:[a-f0-9]{64}$/.test(digest)) &&
+      typeof ref.cliVersion === "string" &&
+      (ref.usage === undefined || isCounters(ref.usage))
+    )
+      return saved;
+    if (saved !== null)
+      reportWork(host, "conversation_checkpoint_invalid", "The saved conversation could not be verified");
+  } catch {
+    reportWork(host, "conversation_checkpoint_invalid", "The saved conversation could not be read");
+  }
+}
+
+export function saveConversation(host: Pick<SessionHostOptions, "root">, runId: RunId, saved: Conversation) {
+  return replace(conversationFile(host, runId), JSON.stringify(saved));
+}
+
+export async function forgetConversation(host: SessionHostOptions, runId: RunId) {
+  const file = conversationFile(host, runId);
+  if ((await read(file)) === undefined) return;
+  await replace(file, "null");
+  await rm(file, { force: true });
+}
+
+export async function directoryIdentity(path: string) {
+  const info = await fs
+    .lstat(path, { bigint: true })
+    .catch((error) => (absent(error) ? undefined : Promise.reject(error)));
+  if (info?.isDirectory()) return `${info.dev}:${info.ino}`;
+}
+
+export async function restoreWorkspace(workspace: string, slot: string, directory: string) {
+  const name = await workMember(slot);
+  if (!name) return false;
+  const kept = join(slot, name);
+  if ((await directoryIdentity(kept)) !== directory) return false;
+  // The replacement is still a fresh clone and has never been mounted.
+  await rm(workspace, { recursive: true });
+  await rename(kept, workspace);
+  // This is now the only copy. Going on as if it were a fresh clone could overwrite it.
+  requireHost((await directoryIdentity(workspace)) === directory, "unfinished_work_reset_failed");
+  return true;
+}
 
 export function workLocation(
   receipt: Pick<AssemblyReceipt, "projectId" | "runId" | "assignmentId">,

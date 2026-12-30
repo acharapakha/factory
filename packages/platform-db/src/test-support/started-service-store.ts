@@ -208,6 +208,10 @@ function transaction(project: Project): ProjectTx {
         return [...intakes.values()];
       case intakesSql.triesOfItems:
         return [...intakes.values()].filter(({ item_id }) => Array.isArray(first) && first.includes(item_id));
+      case runSql.itemOfRun:
+        return project.spendRuns.filter(({ run_id }) => run_id === first);
+      case runSql.itemAttemptUsage:
+        return project.spendAttempts.filter(({ item_id }) => item_id === first);
       case runSql.readRun: {
         const row = runs.get(String(first));
         if (!row) return [];

@@ -17,7 +17,7 @@ import type { HostAgent } from "./agent-comparison.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { hash, read, replace, requireHost, take } from "./private.ts";
 import { publish } from "./proxy.ts";
-import { parkWork, workLocation } from "./unfinished.ts";
+import { directoryIdentity, parkWork, workLocation } from "./unfinished.ts";
 import { EMPTY_FOLDERS } from "./workspace-tools/empty.ts";
 import { emptyRunFolders, type WorkspaceToolsServer } from "./workspace-tools/index.ts";
 
@@ -86,7 +86,7 @@ interface Plan {
   proxyHash?: string;
   /** `started`: some may exist and nothing of the agent is in them. `made`: a container may have used them. */
   folders?: "started" | "made";
-  work?: { workspace: string; revision: string; finalJournal?: string };
+  work?: { workspace: string; revision: string; finalJournal?: string; restoringDirectory?: string };
 }
 export function attemptPath(root: string, { runId, attemptId, generation }: Fence) {
   return join(root, `${hash(JSON.stringify([runId, attemptId, generation]))}.attempt`);
@@ -294,22 +294,37 @@ export class Resources {
         if (result.ok || result.error.kind === "not_found") return;
         take(result, "remove_failed");
       });
+    // Before the swap the clone and the parked work have different identities.
+    const work = plan.work;
+    const restoring = work?.restoringDirectory;
+    let directory: string | undefined;
+    if (work && restoring)
+      await this.step("workspace_check_failed", async () => {
+        directory = await directoryIdentity(work.workspace);
+      });
     /** The agent may have used the folders. They stay "made" until they are empty. */
-    const uncertain = this.errors.includes("inventory_failed") || this.errors.includes("container_remove_failed");
-    const used = plan.folders === "made" && (containerId !== undefined || recovery || uncertain);
+    const uncertain = ["inventory_failed", "container_remove_failed", "workspace_check_failed"].some((code) =>
+      this.errors.includes(code),
+    );
+    const restored = directory !== undefined && directory === restoring;
+    const used = plan.folders === "made" && (containerId !== undefined || recovery || uncertain || restored);
     if (network && used && !uncertain)
       await this.step("empty_folders_failed", async () => {
-        const { work, receipt } = plan;
-        const slot = work && workLocation(receipt, work.workspace);
-        const kept =
-          !!work &&
-          !!slot &&
-          !(work.finalJournal && (await finished(host.root, work.finalJournal))) &&
-          (await parkWork(work.workspace, slot, `${receipt.runId}.${work.revision.padStart(64, "0")}`));
+        const slot = work && workLocation(plan.receipt, work.workspace);
+        let kept = false;
+        if (
+          work &&
+          slot &&
+          (!restoring || restored) &&
+          !(work.finalJournal && (await finished(host.root, work.finalJournal)))
+        ) {
+          kept = await parkWork(work.workspace, slot, `${plan.receipt.runId}.${work.revision.padStart(64, "0")}`);
+          if (restored) requireHost(kept, "unfinished_work_keep_failed");
+        }
         take(
           await emptyRunFolders(containers, {
             ...this.base,
-            workspace: kept ? "none" : plan.workspace,
+            workspace: kept || (restoring && directory === undefined) ? "none" : plan.workspace,
             networkId: network.id,
           }),
           "empty_failed",
@@ -374,6 +389,8 @@ function validPlan(p: unknown): p is Plan {
         "revision" in p.work &&
         typeof p.work.revision === "string" &&
         /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(p.work.revision) &&
+        (!("restoringDirectory" in p.work) ||
+          (typeof p.work.restoringDirectory === "string" && /^\d+:\d+$/.test(p.work.restoringDirectory))) &&
         (!("finalJournal" in p.work) ||
           (typeof p.work.finalJournal === "string" && /^journal-[a-f0-9]{64}$/.test(p.work.finalJournal))))) &&
     "image" in p &&

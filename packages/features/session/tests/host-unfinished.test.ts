@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from "bun:test";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import { Server } from "node:http";
 import { dirname, join } from "node:path";
 import { validateFence, validateLogicalTurn } from "@acharapakha/factory-contracts";
+import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import type { SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
+import type { TurnObservation } from "../src/activities/host/index.ts";
+import { outputBuffer } from "../src/api/index.ts";
 import { closeHostFixtures, execution, fixtureHost, hash, lookup, text, turn } from "./host-fixture.ts";
 
 const revision = "1".repeat(40);
@@ -174,6 +179,178 @@ describe("unfinished writer work", () => {
       jest.useRealTimers();
     }
   });
+
+  for (const scenario of [
+    "takeover before restore",
+    "takeover before retirement",
+    "crash",
+    "stop",
+    "program exit",
+    "conversation too long",
+    "refused",
+    "changed",
+    "changed objective",
+    "missing files",
+    "failed preparation",
+    "unreadable workspace",
+  ] as const) {
+    it(`recovers a checkpointed conversation after ${scenario}`, async () => {
+      const first = writer();
+      const objections = {
+        text: '{"finding":"Check the startup path."}',
+        labels: { untrusted: true, sensitive: false, sSources: [], uSources: ["review"] },
+      };
+      first.launch.objections = objections;
+      const earlier = {
+        diffDigest: hash("prior diff"),
+        labels: objections.labels,
+        objection: '{"finding":"Check the prior change."}',
+      };
+      if (first.launch.workspace) first.launch.workspace.earlier = earlier;
+      const entered = Promise.withResolvers<void>();
+      const interrupted = Promise.withResolvers<void>();
+      first.state.interrupted = interrupted.resolve;
+      first.state.turn = async function* () {
+        yield { type: "session.started", nativeSessionId: "native", cliVersion: first.pins.cliVersion };
+        first.edit();
+        writeFileSync(join(first.workspace, ".git", "config"), "agent's checkout");
+        entered.resolve();
+        if (scenario === "program exit") yield { type: "error", errorClass: "transient", detail: "output_ended_early" };
+        else if (scenario === "conversation too long")
+          yield { type: "error", errorClass: "transient", detail: "conversation_too_long" };
+        else await interrupted.promise;
+      };
+      const supportRestore = (f: ReturnType<typeof writer>) => {
+        const { createRuntime } = f.options;
+        f.options.createRuntime = (options) => {
+          const runtime = createRuntime(options);
+          return {
+            ...runtime,
+            start: async (spec) => {
+              f.steps.push("start fresh");
+              return runtime.start(spec);
+            },
+            restore: async (ref, spec) => {
+              expect(ref.nativeSessionId).toBe("native");
+              f.steps.push("restore");
+              if (scenario === "refused")
+                return {
+                  turn: async function* () {
+                    yield { type: "error", errorClass: "transient", detail: "session_unknown" };
+                  },
+                  close: async () => {
+                    f.steps.push("close refusal");
+                  },
+                  interrupt: async () => {},
+                };
+              return runtime.start(spec);
+            },
+          };
+        };
+      };
+      supportRestore(first);
+      const host = await first.open();
+      const original = await host.ready();
+      const running = host.run(execution);
+      await entered.promise;
+      if (scenario === "program exit") await expect(running).rejects.toMatchObject({ type: "turn_lost" });
+      else if (scenario === "conversation too long") await expect(running).rejects.toMatchObject({ type: "turn_lost" });
+      else if (scenario !== "crash") {
+        const stopped = host.end();
+        await expect(running).rejects.toMatchObject({ message: "stopped" });
+        await stopped;
+      }
+      if (scenario === "missing files") rmSync(first.kept()[0] ?? "", { recursive: true });
+      const next = writer(first.root, retry);
+      supportRestore(next);
+      next.launch.objections = objections;
+      if (next.launch.workspace) next.launch.workspace.earlier = earlier;
+      const status = outputBuffer();
+      next.options.observer = Object.assign(new EventEmitter(), {
+        unref() {},
+        postMessage({ logicalTurn, fence, output }: TurnObservation) {
+          if (output?.state === "report") status.publish({ logicalTurn, fence, ...output });
+        },
+      });
+      if (scenario === "changed") next.launch.rules = "New rules for the task.";
+      const objective = scenario === "changed objective" ? { ...text, objective: "A different task." } : text;
+      next.options.readTurn = async (input) => ({ execution: input, content: objective });
+      if (scenario === "takeover before restore" || scenario === "takeover before retirement") {
+        const folder = next.kept()[0] ?? expect.unreachable();
+        if (scenario === "takeover before retirement") next.launch.rules = "New rules for the task.";
+        next.options.binding = async () => (existsSync(next.workspace) ? "attempt_superseded" : "unbound");
+        const second = await next.open();
+        await expect(second.calls["session.provision.v1"](next.receipt)).resolves.toMatchObject({
+          variant: "provision_failed",
+          failingCheck: "attempt_superseded",
+        });
+        expect(next.kept()).toEqual([folder]);
+        expect(readFileSync(join(folder, "new"), "utf8")).toBe("uncommitted");
+        expect(readFileSync(join(folder, ".git", "config"), "utf8")).toBe("agent's checkout");
+        return;
+      }
+      const second = await next.open();
+      if (scenario === "failed preparation") {
+        const { createSandbox } = next.options.containers;
+        next.options.containers.createSandbox = async (spec) =>
+          spec.oneshotCommand
+            ? createSandbox(spec)
+            : err({ kind: "invalid_spec", field: "image", reason: "engine unavailable" });
+        await expect(second.calls["session.provision.v1"](next.receipt)).resolves.toMatchObject({
+          variant: "provision_failed",
+          failingCheck: "sandbox_failed",
+        });
+        expect(readFileSync(join(next.kept()[0] ?? "", "new"), "utf8")).toBe("uncommitted");
+        next.options.containers.createSandbox = createSandbox;
+      }
+      // Why: once moved back, the workspace is the only copy. A failed check must not pass for a missing workspace.
+      if (scenario === "unreadable workspace") {
+        const { lstat } = fs;
+        const check = spyOn(fs, "lstat").mockImplementation((async (...args: Parameters<typeof lstat>) => {
+          if (args[0] === next.workspace && !next.kept().length)
+            throw Object.assign(new Error("read failed"), { code: "EIO" });
+          return lstat(...args);
+        }) as typeof lstat);
+        await expect(second.calls["session.provision.v1"](next.receipt)).resolves.toMatchObject({
+          variant: "provision_failed",
+          failingCheck: "unfinished_work_reset_failed",
+        });
+        expect(readFileSync(next.extra, "utf8")).toBe("uncommitted");
+        check.mockRestore();
+      }
+      expect((await second.ready()).tokenHash).not.toBe(original.tokenHash);
+      const continued = ["crash", "stop", "program exit", "failed preparation", "unreadable workspace"].includes(
+        scenario,
+      );
+      if (scenario !== "missing files") {
+        expect(readFileSync(next.file, "utf8")).toBe("committed");
+        expect(readFileSync(next.extra, "utf8")).toBe("uncommitted");
+      }
+      if (continued) expect(readFileSync(join(next.workspace, ".git", "config"), "utf8")).toBe("agent's checkout");
+      expect(
+        await second.run({
+          ...retry,
+          turnContentDigest: hash(canonicalJson(objective)),
+          possiblySeen: true,
+        }),
+      ).toMatchObject({ variant: "completed" });
+      expect(next.steps.includes("restore")).toBe(continued || scenario === "refused");
+      expect(next.errors).toContain(continued ? "conversation_resumed" : "conversation_replaced");
+      expect(next.inputs).toHaveLength(1);
+      expect(next.inputs[0]?.objective.text).toContain(
+        continued ? "Continue the same task from your saved conversation" : "A new agent took over because",
+      );
+      expect(next.inputs[0]?.objective.text.includes(objections.text)).toBe(!continued);
+      expect(next.inputs[0]?.objective.text.includes(earlier.objection)).toBe(
+        !continued && scenario !== "missing files",
+      );
+      expect(status.report(retry)?.line).toContain(continued ? "continued its conversation" : "A new agent took over");
+      if (scenario === "refused") {
+        expect(next.steps.indexOf("close refusal")).toBeGreaterThan(next.steps.indexOf("restore"));
+        expect(next.steps.indexOf("close refusal")).toBeLessThan(next.steps.indexOf("start fresh"));
+      }
+    });
+  }
 
   it("takes the workspace left by a crashed host", async () => {
     const first = writer();

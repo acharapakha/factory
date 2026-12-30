@@ -1,5 +1,6 @@
 import { isAbsolute, join } from "node:path";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
+import { workspaceEditor } from "@acharapakha/factory-connectors/workspace-clone";
 import type { ActorRef, ClientPrincipal, Digest, ProjectId } from "@acharapakha/factory-contracts";
 import { scanJson } from "@acharapakha/factory-features/gateway/api";
 import type { HostQuestions } from "@acharapakha/factory-features/session/api";
@@ -20,6 +21,7 @@ import { programReach } from "./program-reach.ts";
 import { projectSource } from "./project-source.ts";
 import { type ProjectReadiness, parseRunnerProjects } from "./readiness.ts";
 import { resultBindings } from "./result.ts";
+import { runActionBindings } from "./run-actions.ts";
 import { runnerSettings } from "./runner.ts";
 import { openChecks } from "./scan.ts";
 import { settingsBinding } from "./settings.ts";
@@ -173,6 +175,7 @@ export async function openItems(
     ...workBindings(db, servingBuild, runner, data ? { data, ownsInstance } : undefined),
     ...talkBindings(db, servingBuild),
     ...(runner ? watchBindings(db, runner.activity, runner.output) : []),
+    ...(data ? runActionBindings(db, ownsInstance, workspaceEditor(data), !!runner) : []),
     ...spendBindings(db),
     ...timingBindings(db),
     ...stepBindings(db, servingBuild),

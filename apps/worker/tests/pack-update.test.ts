@@ -13,6 +13,8 @@ import { loadPacks } from "@acharapakha/factory-platform/packs";
 import * as db from "@acharapakha/factory-platform-db";
 import { aFence, aLogicalTurn, aRelease } from "@acharapakha/factory-testkit";
 
+import { twoWriterKind } from "./shipping-fixture.ts";
+
 describe("an open ticket after a pack update", () => {
   afterEach(() => mock.restore());
 
@@ -73,10 +75,14 @@ describe("an open ticket after a pack update", () => {
       ],
     };
     let saved = true;
+    let routeStage = "implement";
+    let startWorkspace: { headRevision: string; journalId: string; adoptable?: true } | undefined;
+    const twoWriter = twoWriterKind(workTypes, workType);
+    let activeEntry = original;
     const reads: Partial<db.Reads> = {
       item: async () => ({
         workType,
-        route: [{ stageId: "implement", traversalId: stage.traversalId }],
+        route: [{ stageId: routeStage, traversalId: stage.traversalId }],
         status: "running",
         manifestId: stage.itemManifestRef,
         depth: 0,
@@ -89,7 +95,7 @@ describe("an open ticket after a pack update", () => {
         ciWaitUntil: null,
       }),
       itemWorkType: async (_, name, fallback) => ({
-        entry: saved ? original : fallback?.find(({ definition }) => definition.typeId === name),
+        entry: saved ? activeEntry : fallback?.find(({ definition }) => definition.typeId === name),
         own: saved,
       }),
       settingsSnapshotByRef: async () => ({ ...snapshot, projectId, machineId: "host", values }),
@@ -137,7 +143,11 @@ describe("an open ticket after a pack update", () => {
         values,
         provenance: snapshot.provenance,
       }),
-      workspace: async () => undefined,
+      workspace: async () => ({
+        repository: "repo",
+        baseRevision: "0".repeat(40),
+        ...(startWorkspace && { start: startWorkspace }),
+      }),
       reviewed: async () => undefined,
       artifacts: {
         async put(projectId, bytes, expected) {
@@ -159,7 +169,7 @@ describe("an open ticket after a pack update", () => {
       workTypes: [installed],
       digests: { ...originalPacks.digests, ticket: updatedDigest },
     };
-    async function rules(packs: AssemblyHost["packs"], sessionId: string) {
+    async function assembled(packs: AssemblyHost["packs"], sessionId: string) {
       const request: AssemblyRequest = {
         projectId,
         itemId,
@@ -178,12 +188,33 @@ describe("an open ticket after a pack update", () => {
       if ("refused" in receipt) expect.unreachable(JSON.stringify(receipt));
       const content = files.get(receipt.launchContentDigest);
       if (!validateLaunchContent(content)) expect.unreachable();
-      return content.rules;
+      return content;
     }
-    const before = await rules(originalPacks, "earlier-session");
-    expect(before).toContain(original.description);
-    expect(await rules(updatedPacks, "next-session")).toBe(before);
+    const before = await assembled(originalPacks, "earlier-session");
+    expect(before.rules).toContain(original.description);
+    expect(before.workspace?.nextWriter).toBeUndefined();
+    expect((await assembled(updatedPacks, "next-session")).rules).toBe(before.rules);
+
+    const twoWriterPacks = { ...originalPacks, workTypes: [twoWriter] };
+    const preUpdateStillSingle = await assembled(twoWriterPacks, "pre-update-pinned");
+    expect(preUpdateStillSingle.workspace?.nextWriter).toBeUndefined();
+    expect(preUpdateStillSingle.rules).toContain("Commit the finished change with Git before you end your turn.");
+
+    activeEntry = twoWriter;
+    const firstStage = await assembled(twoWriterPacks, "two-writer-first");
+    expect(firstStage.workspace?.nextWriter).toBe(true);
+
+    routeStage = "complete";
+    startWorkspace = { headRevision: "a".repeat(40), journalId: `journal-${"1".repeat(64)}`, adoptable: true };
+    const secondStage = await assembled(twoWriterPacks, "two-writer-second");
+    expect(secondStage.workspace?.nextWriter).toBeUndefined();
+    expect(secondStage.workspace?.start?.adoptable).toBe(true);
+    expect(secondStage.rules).toContain("leave HEAD unchanged when no further edit is needed");
+    expect(secondStage.rules).toContain("Commit any code changes with Git before you end your turn.");
+
+    routeStage = "implement";
+    startWorkspace = undefined;
     saved = false;
-    expect(await rules(updatedPacks, "legacy-session")).toContain(installed.description);
+    expect((await assembled(updatedPacks, "legacy-session")).rules).toContain(installed.description);
   });
 });

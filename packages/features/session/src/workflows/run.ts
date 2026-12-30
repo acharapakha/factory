@@ -728,8 +728,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     return "sandbox_ready";
   }
   /**
-   * Recovery retains its grant. All other paths acquire and release their own on retry. A resume always begins a new
-   * session: the sandbox of the stopped one is gone, so its agent would count on files that are no longer there.
+   * Recovery retains its grant. All other paths acquire and release their own on retry. The host can restore a
+   * conversation once it checks the new launch and verifies that the agent's workspace was recovered.
    */
   async function setup(options: { resume?: Cause; current?: wire.Fence } = {}) {
     const { resume } = options;
@@ -1180,7 +1180,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         return limit(journal.result);
       }
     }
-    // A lost turn never continues in its old session. It starts again under a new number.
+    // Reserve a fresh turn with current authority. The host decides whether to restore the conversation.
     session.native = false;
     const row = { tag: "reserved", turn: logicalTurn, fence: priorFence } as const;
     const plan = runs.recoveryPlan(
@@ -1482,7 +1482,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       if (state.tag === "stopped") {
         leavingProvider = false;
         wait = undefined;
-        // A resume must start with a fresh session, even when it arrived during the stop.
+        // A resume must bind a fresh attempt, even when it arrived during the stop.
         await clearAndRelease("interrupted");
         if (told) throw told;
         if (cancel) {

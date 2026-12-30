@@ -51,7 +51,8 @@ type Task = Tasks["items"][number];
 /** The owner ended the work. What the owner wrote about it is kept with the command. */
 const OWNER_CANCELLED = "owner_cancelled";
 /** The run machine's states in which the run is over. */
-const ENDED = ["stopped", "cancelled", "failed", "superseded", "completed"];
+export const terminal: readonly string[] = ["cancelled", "failed", "superseded", "completed"];
+const ENDED = ["stopped", ...terminal];
 const MAX_TASKS = 200;
 /** Leaves room for the other HTTP response headers within a client's 16 KiB header limit. */
 const MAX_REPORTS_BYTES = 14_336;
@@ -63,6 +64,9 @@ function neverBegan({ item, intake }: Work): string | undefined {
   return intake.undelivered ? START_NOT_DELIVERED : undefined;
 }
 
+export const isWorking = (phase: string) =>
+  ["provisioning", "admitting", "in_turn", "idle", "recovering"].includes(phase);
+
 function taskRow(assignmentId: Task["assignmentId"], runs: Work["runs"]): Task {
   // Runs of one assignment follow each other: the open one is the present one. The last one began last.
   const run = runs.find(({ phase }) => !ENDED.includes(phase)) ?? runs.at(-1);
@@ -70,7 +74,7 @@ function taskRow(assignmentId: Task["assignmentId"], runs: Work["runs"]): Task {
   const { runId } = run;
   // A turn can release its reservation before its workflow records the next run phase.
   const phase = run.phase === "in_turn" && !run.reserved ? "idle" : run.phase;
-  const working = ["provisioning", "admitting", "in_turn", "idle", "recovering"].includes(phase);
+  const working = isWorking(phase);
   return {
     assignmentId,
     state: phase === "completed" ? "done" : working ? "running" : "unknown",

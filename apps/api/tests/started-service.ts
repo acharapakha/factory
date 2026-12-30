@@ -906,7 +906,7 @@ export function startedServiceTests(cli: {
     });
 
     it("the terminal lets only the project owner take over ended work without dispatching anything", async () => {
-      const { grant, seedItem, factory, owner, items, outbox, enableChat, terminalOf } = await setup();
+      const { grant, seedItem, factory, owner, items, traversalRuns, outbox, enableChat, terminalOf } = await setup();
       grant(1);
       const id = "item-1";
       await seedItem(id);
@@ -938,7 +938,9 @@ export function startedServiceTests(cli: {
       const status = await owner.getWorkStatus(id);
       expect(status.status).toBe("taken_over");
       expect(status.lastTransitionAt).toBeDefined();
+      traversalRuns.push({ item_id: id, changed_at: new Date(Date.now() + 60_000) });
       expect((await take()).code).toBe(0);
+      expect(await owner.getWorkStatus(id)).toEqual(status);
       expect((await owner.listWork({})).items[0]?.status).toEqual(status);
       for (const shown of [await factory("status", id), await factory("list")]) {
         expect(shown.output).toContain("Taken over");

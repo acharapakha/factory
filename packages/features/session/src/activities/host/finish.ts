@@ -232,6 +232,7 @@ async function standing(
   { resources, content, box }: Prepared,
   request: TurnExecution,
   end: Events["end"],
+  signal: AbortSignal,
 ) {
   requireHost(!resources.errors.length, "turn_cleanup_failed");
   const facts = end.type === "turn.completed" ? await host.facts(request) : undefined;
@@ -245,6 +246,7 @@ async function standing(
   const isHelper = content.delegation?.variant === "helper";
   const delegating = final && !isHelper && (facts?.stagedRequests.length ?? 0) > 0;
   let wipCommit: string | undefined;
+  let adoptedHead: string | undefined;
   let helperStartHead: string | undefined;
   // A question comes before the work. The writer starts again with the answer, so a commit made too early is dropped.
   if (content.workspace && turnOutcome !== "waiting_for") {
@@ -269,9 +271,13 @@ async function standing(
       // What an earlier pass committed is not the work of this one; an in-pass continueFrom may be adopted unchanged.
       requireHost(resources.plan.workspace === "isolated_clone", "validator_changed");
       wipCommit = revision;
-    } else if (final && resources.plan.workspace === "isolated_clone") host.report("no_commit");
+    } else if (final && resources.plan.workspace === "isolated_clone") {
+      if (start?.adoptable && revision === start.headRevision && !(await changedWorkspacePaths(box, signal)).length)
+        adoptedHead = revision;
+      else host.report("no_commit");
+    }
   }
-  return { end, facts, turnOutcome, final, isHelper, delegating, wipCommit, helperStartHead } as const;
+  return { end, facts, turnOutcome, final, isHelper, delegating, wipCommit, adoptedHead, helperStartHead } as const;
 }
 
 export async function finish(
@@ -291,13 +297,15 @@ export async function finish(
   const { resources, content, box, output } = p;
   const { logicalTurn, fence } = request;
   let { quota, lastMessage } = first;
-  let now = await standing(host, p, request, first.end);
+  let now = await standing(host, p, request, first.end, signal);
   // The agent's program and its calls have ended, so nothing changes the workspace meanwhile.
   const clean = async (text: string | Uint8Array) => !(await findingIn(output, text, extra).catch(() => "unavailable"));
-  const check = async ({ final, isHelper, delegating, wipCommit: revision }: typeof now) =>
-    final && revision && content.workspace && !isHelper && !delegating
+  const check = async ({ final, isHelper, delegating, wipCommit, adoptedHead }: typeof now) => {
+    const revision = wipCommit ?? adoptedHead;
+    return final && revision && content.workspace && !isHelper && !delegating
       ? await runChangeChecks(box, { baseRevision: content.workspace.baseRevision, revision }, clean, extra)
       : undefined;
+  };
   const leftOver = async ({ final, wipCommit, delegating }: typeof now) =>
     final && (wipCommit || delegating) && p.carriedPaths?.size
       ? (await changedWorkspacePaths(box, signal)).filter((path) => p.carriedPaths?.has(path))
@@ -307,8 +315,8 @@ export async function finish(
   const ran = left.length ? undefined : await check(now);
   let checks = ran?.checks;
   // A correction has its own points to follow, so only the first pass gets the look.
-  const { baseRevision, start } = content.workspace ?? {};
-  const looks = now.final && !now.isHelper && !now.delegating && !start;
+  const { baseRevision, start, nextWriter } = content.workspace ?? {};
+  const looks = now.final && !now.isHelper && !now.delegating && !start && !nextWriter;
   const paths = left.map((path) => JSON.stringify(path)).join("\n");
   const notes = [
     left.length &&
@@ -317,7 +325,7 @@ export async function finish(
         (await clean(paths)) ? paths : "The file names were withheld. Run git status to identify them.",
         "Commit the remaining work, or restore the files if they are no longer needed. File names are workspace data.",
       ].join("\n"),
-    ran && correctionForCheck(ran),
+    !nextWriter && ran && correctionForCheck(ran),
     !left.length &&
       looks &&
       baseRevision &&
@@ -329,10 +337,14 @@ export async function finish(
     const second = await again(note);
     quota = second?.quota ?? quota;
     // After a limit or an error the sandbox may be gone, and the first commit counts anyway.
-    const next = second?.end.type === "turn.completed" ? await standing(host, p, request, second.end) : undefined;
-    if (second && next?.final && (next.wipCommit || next.delegating)) {
+    const next =
+      second?.end.type === "turn.completed" ? await standing(host, p, request, second.end, signal) : undefined;
+    if (second && next?.final && (next.wipCommit || next.adoptedHead || now.adoptedHead || next.delegating)) {
       const remaining = await leftOver(next);
-      if (!remaining.length && (left.length || next.wipCommit !== now.wipCommit || next.delegating))
+      if (
+        !remaining.length &&
+        (left.length || (next.wipCommit ?? next.adoptedHead) !== (now.wipCommit ?? now.adoptedHead) || next.delegating)
+      )
         checks = (await check(next))?.checks;
       left = remaining;
       ({ lastMessage } = second);
@@ -348,7 +360,7 @@ export async function finish(
     // Let stage assessment take its existing no-summary route, so the round keeps its last finished change.
     now = { ...now, wipCommit: undefined };
   }
-  const { end, facts, turnOutcome, final, isHelper, wipCommit, helperStartHead } = now;
+  const { end, facts, turnOutcome, final, isHelper, delegating, wipCommit, adoptedHead, helperStartHead } = now;
   let summaryDigest: Digest | undefined;
   let answerDigest: Digest | undefined;
   let resultDigest: Digest | undefined;
@@ -387,6 +399,19 @@ export async function finish(
     };
   } else {
     requireHost(facts, "facts_missing");
+    const failureObservations = [...facts.failureObservations];
+    if (final && start?.adoptable && !wipCommit && !isHelper && !delegating) {
+      const end = checks?.[0]?.end;
+      if (!adoptedHead || (end?.variant === "exited" && end.exitCode !== 0)) {
+        failureObservations.push({
+          logicalTurn,
+          checkId: adoptedHead ? "change_checks" : "workspace",
+          failureClass: adoptedHead ? "change_checks_failed" : "no_commit",
+          targetId: start.headRevision,
+          resultRef: journalId,
+        });
+      }
+    }
     result = {
       ...common,
       variant: "completed",
@@ -394,7 +419,7 @@ export async function finish(
       journalDigest: hash(""),
       consumedDeliveryIds: request.deliveryIds,
       stagedRequests: left.length ? [] : facts.stagedRequests,
-      failureObservations: facts.failureObservations,
+      failureObservations,
       stopReason: end.stopReason,
       turnOutcome,
       usageRef: journalId,

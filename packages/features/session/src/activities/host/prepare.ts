@@ -7,8 +7,8 @@ import { isCurrent } from "@acharapakha/factory-domain/runs";
 import type { ContainerRuntimeResult } from "@acharapakha/factory-ports/container-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
 import { attemptPath, Resources } from "./cleanup.ts";
-import { interrupted, RuntimeLoss } from "./execute.ts";
-import { changedWorkspacePaths, type freshStarts } from "./fresh-start.ts";
+import { interrupted, type Replacement, RuntimeLoss } from "./execute.ts";
+import { changedWorkspacePaths, earlierObjection, type freshStarts } from "./fresh-start.ts";
 import { mirror } from "./git.ts";
 import { author, keepPushed, localSource, stageSkills } from "./materialize.ts";
 import { mirrorPath } from "./mirrors.ts";
@@ -16,7 +16,16 @@ import { hash, privateParent, Refusal, read, requireHost, take } from "./private
 import type { checks } from "./probe.ts";
 import { attach } from "./proxy.ts";
 import { scan, withhold } from "./scan.ts";
-import { reportWork, retireWork, workLocation, workMember } from "./unfinished.ts";
+import {
+  conversationBinding,
+  directoryIdentity,
+  readConversation,
+  reportWork,
+  restoreWorkspace,
+  retireWork,
+  workLocation,
+  workMember,
+} from "./unfinished.ts";
 import { serveWorkspaceTools } from "./workspace-tools/index.ts";
 
 export type Checks = ReturnType<typeof checks>;
@@ -85,7 +94,9 @@ export async function prepare(
     const tokenHash = hash(token);
     resources.protect(token, tokenHash.slice("sha256:".length));
     const bindingStatus = () => host.binding({ projectId, fence: { ...fence }, assemblyDigest, tokenHash });
-    requireHost((await bindingStatus()) !== "attempt_superseded", "attempt_superseded");
+    const checkAttempt = async () =>
+      requireHost((await bindingStatus()) !== "attempt_superseded", "attempt_superseded");
+    await checkAttempt();
     await privateParent(resources.scratch);
     const network = made(
       host,
@@ -107,6 +118,16 @@ export async function prepare(
       throw new Refusal(prepared.error.kind);
     }
     const folders = prepared.value;
+    const revision = source.repository?.baseRevision;
+    const writable = resources.plan.workspace === "isolated_clone";
+    const writer = content.writer && writable;
+    const slot = writer && revision && folders.workspace && workLocation(receipt, folders.workspace);
+    const conversationKey = conversationBinding(host, binding, check.providerAccountRef);
+    const saved = await readConversation(host, receipt);
+    let restart =
+      saved && saved.binding === conversationKey && check.sessions && check.runtime.restore ? saved : undefined;
+    let replacementReason: Replacement | undefined =
+      saved && !restart ? (!check.runtime.restore || !check.sessions ? "unsupported" : "binding_changed") : undefined;
     await resources.folders("made");
     requireHost(!!folders.workspace === !!workspace, "mount_mismatch");
     const sink = host.output(structuredClone(receipt));
@@ -131,6 +152,22 @@ export async function prepare(
         requireHost("clashes" in merged && merged.tree === review.baseRevision, "launch_content_mismatch");
       }
     }
+    if (writable && restart) {
+      if (slot && revision && folders.workspace && restart.directory) {
+        // Takeover can reserve the parked directory while the clone is being prepared.
+        await checkAttempt();
+        try {
+          // Record where to park the workspace if interrupted immediately after restoring it.
+          const work = { workspace: folders.workspace, revision, restoringDirectory: restart.directory };
+          await resources.save({ ...resources.plan, work });
+          resources.plan.work = work;
+          if (!(await restoreWorkspace(folders.workspace, slot, restart.directory))) restart = undefined;
+        } catch {
+          throw new Refusal("unfinished_work_reset_failed");
+        }
+      } else restart = undefined;
+      if (!restart) replacementReason = "workspace_missing";
+    }
     await stageSkills(host, folders.skills, skills);
     const env = proxyToken ? await attach(host, network, source.hosts, proxyToken) : {};
     const container = made(
@@ -148,8 +185,6 @@ export async function prepare(
     made(host, await containers.start(container.id, scope), "start_failed");
     const box = { runtime: containers, containerId: container.id, scope };
     if (resources.plan.workspace === "isolated_clone") await author(box);
-    const revision = source.repository?.baseRevision;
-    const writer = content.writer && resources.plan.workspace === "isolated_clone";
     const earlier = writer && revision && workspace?.earlier;
     /** Aborted once an output held a protected value. The agent has it, so the turn ends as failed for good. */
     const exposed = new AbortController();
@@ -185,10 +220,9 @@ export async function prepare(
     };
     let keptNote: string | undefined;
     let keptPath: string | undefined;
-    if (writer && revision && folders.workspace) {
-      const slot = workLocation(receipt, folders.workspace);
+    if (!restart && slot && revision && folders.workspace) {
       const legacy = workLocation(receipt, folders.workspace, revision);
-      if (slot && legacy) {
+      if (legacy) {
         const name = await workMember(slot);
         const old = !name && (await workMember(legacy));
         keptPath = name ? join(slot, name) : old ? join(legacy, old) : undefined;
@@ -200,25 +234,38 @@ export async function prepare(
         const work = { workspace: folders.workspace, revision };
         await resources.save({ ...resources.plan, work });
         resources.plan.work = work;
-        if (keptPath)
+        if (keptPath) {
+          await checkAttempt();
           requireHost(
             await retireWork(keptPath, (line) =>
               reportWork(host, "unfinished_work_remove_failed", `Assignment ${receipt.assignmentId}: ${line}`),
             ),
             "unfinished_work_remove_failed",
           );
+        }
       }
     }
     const carried = await fresh.take(receipt, revision, writer && !keptPath ? box : undefined, keptNote);
     const recoveryNote = carried?.note ?? keptNote;
+    if (carried && !restart) replacementReason ??= "stalled";
     const continued =
-      !recoveryNote && earlier ? await fresh.goOn(box, revision, earlier.diffDigest, earlier.objection) : undefined;
+      !restart && !recoveryNote && earlier
+        ? await fresh.goOn(box, revision, earlier.diffDigest, earlier.objection)
+        : undefined;
     const carriedPaths =
-      earlier && (recoveryNote || continued?.result.variant === "applied")
+      earlier && (restart || recoveryNote || continued?.result.variant === "applied")
         ? new Set(await changedWorkspacePaths(box, AbortSignal.timeout(30_000)))
         : undefined;
     const note =
-      [recoveryNote ?? continued?.note, pushedNote, content.objections?.text].filter(Boolean).join("\n\n") || undefined;
+      [
+        recoveryNote ?? continued?.note,
+        (restart || recoveryNote) && earlier && earlier.objection && earlierObjection(earlier.objection),
+        pushedNote,
+        content.objections?.text,
+      ]
+        .filter(Boolean)
+        .join("\n\n") || undefined;
+    const directory = writer && folders.workspace ? await directoryIdentity(folders.workspace) : undefined;
     resources.move("materialize");
     await resources.issued();
     resources.move("issue");
@@ -279,6 +326,10 @@ export async function prepare(
       revision,
       carriedPaths,
       note,
+      restart,
+      replacementReason,
+      conversationKey,
+      directory,
       content,
       factoryTools: binding.factoryTools,
       folders,

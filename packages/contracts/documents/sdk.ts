@@ -28,6 +28,7 @@ import type {
   LeaseListInput,
   LeaseReleaseInput,
   LeaseRenewInput,
+  OpenRunFolderInput,
   PauseWork,
   ProjectLifecycleCommand,
   ProjectSettingsQuery,
@@ -120,7 +121,13 @@ import {
   validateRequestProjectResult,
 } from "../generated/validators/projects.js";
 import { validateSubmitApprovalDecision } from "../generated/validators/security.js";
-import { validateRunActivity, validateRunOutput } from "../generated/validators/session.js";
+import {
+  validateOpenRunFolderInput,
+  validateOpenRunFolderResult,
+  validateRunActions,
+  validateRunActivity,
+  validateRunOutput,
+} from "../generated/validators/session.js";
 import {
   validateEnrollmentControl,
   validateInstanceSettingsChallenge,
@@ -1277,6 +1284,18 @@ export function createClient(options: ClientOptions) {
         { schemaId: "urn:factory:session:RunActivity:1", noStore: true },
       );
     },
+    async getRunActions(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/runs/${segment(id)}/actions`,
+        "GET",
+        200,
+        validateRunActions,
+        call,
+        (result) => result.runId === id,
+        undefined,
+        { schemaId: "urn:factory:session:RunActions:1", noStore: true },
+      );
+    },
     async getRunOutput(id: string, call?: CallOptions) {
       return request(
         `/v1/projects/${segment(projectId)}/runs/${segment(id)}/output`,
@@ -2003,6 +2022,24 @@ export function createClient(options: ClientOptions) {
       return request("/v1/instance/own", "GET", 200, validateOwnList, call, undefined, undefined, {
         schemaId: "urn:factory:configuration:OwnList:1",
       });
+    },
+    async openRunFolder(body: OpenRunFolderInput, call?: CallOptions) {
+      if (
+        !validateOpenRunFolderInput(body) ||
+        checkRules(body, { schemaId: "urn:factory:session:OpenRunFolderInput:1" }).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        "/v1/instance/open-run-folder",
+        "POST",
+        202,
+        validateOpenRunFolderResult,
+        call,
+        (result) => result.requestId === body.requestId,
+        body,
+        { schemaId: "urn:factory:session:OpenRunFolderResult:1" },
+      );
     },
     async addOwn(body: AddOwnInput, call?: CallOptions) {
       if (

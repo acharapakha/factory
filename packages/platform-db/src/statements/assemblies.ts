@@ -113,7 +113,7 @@ export const earlierChange = declare<[string], C.EarlierChangeResult | null>(
   },
 );
 /** The earlier-pass start commit pinned on a run's launch, if any. */
-export const runStart = declare<[string], { headRevision: string; journalId: string } | null>(
+export const runStart = declare<[string], { headRevision: string; journalId: string; adoptable?: true } | null>(
   "callback",
   `select v.launch_content->'workspace'->'start' as start from public.session_assemblies a
  join public.visible_launch_content v using(project_id,session_id)
@@ -126,10 +126,15 @@ export const runStart = declare<[string], { headRevision: string; journalId: str
       !("headRevision" in start) ||
       !("journalId" in start) ||
       !C.validateId(start.headRevision) ||
-      !C.validateId(start.journalId)
+      !C.validateId(start.journalId) ||
+      ("adoptable" in start && typeof start.adoptable !== "boolean")
     )
       throw new Error("Invalid launch start");
-    return { headRevision: start.headRevision, journalId: start.journalId };
+    return {
+      headRevision: start.headRevision,
+      journalId: start.journalId,
+      ...("adoptable" in start && start.adoptable === true && { adoptable: true as const }),
+    };
   },
 );
 const researchResultSql = `select t.checkpoint_id, r.run_id, r.traversal_id, t.checkpoint->>'resultDigest' as digest,
