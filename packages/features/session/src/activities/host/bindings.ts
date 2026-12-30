@@ -107,7 +107,7 @@ export interface SessionHostOptions {
       model: string,
     ): (failed: boolean) => void;
   };
-  proxy?: { containerId: string; settingsFile: string };
+  proxy?: { settingsFile: string } & ({ containerId: string } | { port: number });
   repository(id: string): Promise<{ path: string; hosts: SandboxHosts }>;
   skill(id: string, digest: string): Promise<readonly { path: string; bytes: Uint8Array; executable: boolean }[]>;
   readLaunch(receipt: AssemblyReceipt): Promise<LaunchBinding>;
