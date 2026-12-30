@@ -446,18 +446,24 @@ export function createCommands(
       name: string,
       selected: string | undefined,
       payload: ProjectChange,
-      approveSetup = false,
+      approveSetup?: string,
     ): Promise<Outcome> {
       try {
         const { client, project, revision, closed, proposal, ...named } = await ownProject(name, selected);
         if (closed) return closed;
-        if (approveSetup) {
+        if (approveSetup !== undefined) {
           if (!proposal)
             return {
               status: "refused",
               code: "no_setup",
               sentence:
                 "No current setup proposal. Start a ticket with --tools configured, then run factory project list.",
+            };
+          if (approveSetup !== proposal.digest)
+            return {
+              status: "refused",
+              code: "stale_setup",
+              sentence: "The setup proposal changed. Review it again with factory project list.",
             };
           payload = { ...payload, environment: JSON.stringify({ approveSetup: proposal.proposedInstructions }) };
         }

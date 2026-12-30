@@ -40,15 +40,32 @@ export function projectEnvironment(value: unknown): ProjectEnvironment | string 
   return { run, ...choice, ...(commands && { commands }) };
 }
 
+// The setup comment separates the owner's instructions from the replaceable lines.
+const setupMarker = /(?:^|\n)# factory setup ([a-f0-9]{64}) [a-f0-9]{64}\n/;
+
+export function manualInstructions(instructions: string | undefined) {
+  return instructions?.split(setupMarker, 1)[0] || undefined;
+}
+
 // Keep approval in the editable instructions. A pending proposal also has to match
 // the exact inputs it was built with, even if a file edit races the change queue.
 export function setupHeader({ tools, image, dockerfile, devcontainer, commands, instructions }: ProjectEnvironment) {
-  const inputs = [image, dockerfile, devcontainer, commands?.install, commands?.build, commands?.test, instructions];
-  return `# factory setup ${hash("sha256", tools ?? "")} ${hash("sha256", JSON.stringify(inputs))}\n`;
+  const manual = manualInstructions(instructions);
+  const inputs = [
+    "programs",
+    image,
+    dockerfile,
+    devcontainer,
+    commands?.install,
+    commands?.build,
+    commands?.test,
+    manual,
+  ];
+  return `${manual ? `${manual}\n` : ""}# factory setup ${hash("sha256", tools ?? "")} ${hash("sha256", JSON.stringify(inputs))}\n`;
 }
 
 export function setupApproved({ tools, instructions }: ProjectEnvironment) {
-  return !!tools && !!instructions?.startsWith(`# factory setup ${hash("sha256", tools)} `);
+  return !!tools && instructions?.match(setupMarker)?.[1] === hash("sha256", tools);
 }
 
 export function currentProposal(environment: ProjectEnvironment, text: string | undefined) {

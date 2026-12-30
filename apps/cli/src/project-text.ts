@@ -1,3 +1,4 @@
+import { hash } from "node:crypto";
 import { PROGRAM, projectText } from "@acharapakha/factory-contracts/words";
 import type { InstanceProjects } from "./commands.ts";
 
@@ -15,7 +16,8 @@ export function setupProposal(text: string | undefined) {
       typeof value.proposedInstructions === "string"
     ) {
       const { proposedInstructions, ...environment } = value;
-      return { proposedInstructions, environment: JSON.stringify(environment) };
+      const digest = hash("sha256", proposedInstructions).slice(0, 16);
+      return { proposedInstructions, digest, environment: JSON.stringify(environment) };
     }
   } catch {
     // Older servers can supply plain text. It cannot authorize setup.
@@ -49,7 +51,7 @@ export function shownProject(
       now.push(
         "Proposed setup (untrusted)",
         ...setup.proposedInstructions.split("\n").map((line) => `  ${JSON.stringify(line)}`),
-        `To approve, run ${PROGRAM} project change ${row.name} --approve-setup`,
+        `To approve, run ${PROGRAM} project change ${row.name} --approve-setup ${setup.digest}`,
       );
   }
   return {

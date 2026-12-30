@@ -307,3 +307,13 @@ it("keeps the image and commands when asking for tools and binds approval to the
   expect(changeProjectFile(ask("Rust"), { approveSetup }, [], defaults).ok).toBe(false);
   expect(changeProjectFile(approved, { approveSetup }, [], defaults).ok).toBe(false);
 });
+
+it("keeps the owner's lines when a new tools request replaces an approved setup", () => {
+  const instructions = "ENV LANG=C.UTF-8\nRUN install-local\n";
+  const environment = { run: "container", tools: "Maven", instructions } as const;
+  const pending = changed(file, { environment }).text;
+  const approveSetup = `${setupHeader(environment)}RUN install-maven\nUSER 10001:10001\nRUN command -v mvn`;
+  const approved = changed(pending, { approveSetup }).text;
+  const next = changed(approved, { environment: { run: "container", tools: "Rust" } }).text;
+  expect(read(next).launch.environment).toEqual({ ...environment, tools: "Rust" });
+});

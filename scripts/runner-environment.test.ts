@@ -83,7 +83,7 @@ it("uses the factory base only for an absent pin and reports it once per item", 
 async function buildFixture(
   cleanup: AsyncDisposableStack,
   action: "build" | "pull" = "build",
-  setup?: { tools: string; instructions?: string; answer: (text: string) => string },
+  setup?: { tools: string; instructions?: string; test?: string; answer: (text: string) => string },
 ) {
   const { root, options, workspace } = fixtureHost(undefined, undefined, undefined, cleanup);
   const target = { itemId: "work", repository: "repo", baseRevision: "a".repeat(40) };
@@ -104,7 +104,7 @@ async function buildFixture(
         image: "debian",
         ...(setup && {
           tools: setup.tools,
-          commands: { install: "npm ci", build: "make all", test: "mvn test" },
+          commands: { install: "npm ci", build: "make all", test: setup.test ?? "mvn test" },
           ...(setup.instructions && { instructions: setup.instructions }),
         }),
       },
@@ -214,19 +214,23 @@ it("repairs from the build tail, offers checked instructions once and uses the o
   const tools = "Java 25 and Maven";
   const fixture = await buildFixture(cleanup, "build", {
     tools,
+    instructions: "ENV OWNER=yes",
     answer(text) {
       questions.push(text);
       return JSON.stringify({
         instructions: [questions.length === 1 ? "RUN broken" : "RUN install"],
-        checks: ["java -version", "mvn -v"],
+        programs: ["java", "mvn"],
       });
     },
   });
   expect(await fixture.start("Step 3/5 : RUN broken\nmissing package")).toBe(false);
   const report = await environmentFailure(fixture.root, fixture.target.itemId);
-  expect(report).toContain("factory project change p-1 --approve-setup");
+  if (!report) expect.unreachable();
+  const proposal = report.slice(report.indexOf("\n") + 1);
+  expect(proposal).toMatch(/^ENV OWNER=yes\n# factory setup /);
+  expect(report).toContain(`factory project change p-1 --approve-setup ${hash(proposal).slice(7, 23)}`);
   const checked =
-    "RUN install\nRUN java -version\nRUN mvn -v\nRUN command -v npm\nRUN command -v make\nRUN command -v mvn";
+    "RUN install\nUSER 10001:10001\nRUN command -v java\nRUN command -v mvn\nRUN command -v npm\nRUN command -v make";
   expect(report).toContain(checked);
   expect(fixture.files.some((file) => file.includes(checked))).toBe(true);
   expect(await fixture.start()).toBe(false);
@@ -235,18 +239,52 @@ it("repairs from the build tail, offers checked instructions once and uses the o
   expect(questions[0]).toContain("debian");
   expect(questions[0]).toContain("mvn test");
   expect(questions[1]).toContain("missing package");
-  const instructions = report?.slice(report.indexOf("# factory setup ")).replace("RUN install", "RUN edited");
-  if (!instructions) expect.unreachable();
+  const instructions = proposal.replace("RUN install", "RUN edited");
   const approved = await buildFixture(cleanup, "build", { tools, instructions, answer: () => expect.unreachable() });
   expect(await approved.start()).toBe(true);
   expect(approved.files.some((file) => file.includes("RUN edited"))).toBe(true);
   const stale = await buildFixture(cleanup, "build", {
     tools: "gh",
     instructions,
-    answer: () => JSON.stringify({ instructions: [], checks: ["gh --version"] }),
+    answer: () => JSON.stringify({ instructions: [], programs: ["gh"] }),
   });
   expect(await stale.start()).toBe(false);
+  expect(stale.files.join(" ")).toContain("ENV OWNER=yes");
   expect(stale.files.join(" ")).not.toContain("RUN edited");
+});
+
+it("rejects model checks and shell expressions before building independent program checks", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const answers = [{ checks: ["true"] }, { programs: ["java || true"] }, { programs: ["java", "mvn"] }];
+  const { start, files } = await buildFixture(cleanup, "build", {
+    tools: "Java 25, Maven",
+    answer: () => JSON.stringify({ instructions: [], ...answers.shift() }),
+  });
+  await start();
+  expect(answers).toHaveLength(0);
+  expect(files.join("\n")).toContain("RUN command -v java\nRUN command -v mvn");
+});
+
+it("checks requested tools and project programs as the sandbox user", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { start, files } = await buildFixture(cleanup, "build", {
+    tools: "Rust",
+    answer: () => JSON.stringify({ instructions: ["RUN install-rust"], programs: ["cargo"] }),
+  });
+  await start();
+  expect(files.join("\n")).toContain("USER 10001:10001\nRUN command -v cargo\nRUN command -v npm");
+});
+
+it("leaves a checkout-relative test command for the mounted repository", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { start, files } = await buildFixture(cleanup, "build", {
+    tools: "Java",
+    test: "./gradlew test",
+    answer: () => JSON.stringify({ instructions: [], programs: ["java"] }),
+  });
+  await start();
+  expect(files.join("\n")).toContain("RUN command -v make");
+  expect(files.join("\n")).not.toContain("gradlew");
 });
 
 // Why: a blocked package host must be actionable after bounded repairs, without widening the network.
@@ -257,9 +295,7 @@ it("ends setup after three attempts with the blocked address and the last build 
     tools: "gh",
     answer(text) {
       questions.push(text);
-      return questions.length === 1
-        ? "bad answer"
-        : JSON.stringify({ instructions: ["RUN broken"], checks: ["gh --version"] });
+      return questions.length === 1 ? "bad answer" : JSON.stringify({ instructions: ["RUN broken"], programs: ["gh"] });
     },
   });
   expect(await start("Step 3/7 : RUN broken\nhttps://blocked.example/package\ndownload failed")).toBe(false);
@@ -279,8 +315,8 @@ it("keeps unsafe diagnostics out of repairs and unsafe model text out of builds"
     answer(text) {
       questions.push(text);
       return questions.length === 1
-        ? JSON.stringify({ instructions: ["RUN broken"], checks: ["gh --version"] })
-        : '{"instructions":["RUN echo runner\\u002dkey"],"checks":["gh --version"]}';
+        ? JSON.stringify({ instructions: ["RUN broken"], programs: ["gh"] })
+        : '{"instructions":["RUN echo runner\\u002dkey"],"programs":["gh"]}';
     },
   });
   expect(await start("Step 3/7 : RUN broken\nprivate pattern")).toBe(false);

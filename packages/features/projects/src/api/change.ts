@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
-import { currentProposal, type ProjectEnvironment } from "../environment.ts";
+import { currentProposal, manualInstructions, type ProjectEnvironment } from "../environment.ts";
 import { readProjectYaml } from "../project-yaml.ts";
 import type { parseProjectFileWithLaunch } from "./index.ts";
 
@@ -106,12 +106,9 @@ export function changeFile(
     environment = { ...previous, instructions: approveSetup };
   } else if (environment?.tools && Object.keys(environment).length === 2 && previous) {
     // A description alone keeps the owner's base and commands, even on a fresh request.
-    const { instructions, ...rest } = previous;
-    environment = {
-      ...rest,
-      ...environment,
-      ...(instructions && !instructions.startsWith("# factory setup ") && { instructions }),
-    };
+    const { instructions: previousLines, ...rest } = previous;
+    const instructions = manualInstructions(previousLines);
+    environment = { ...rest, ...environment, ...(instructions && { instructions }) };
   }
 
   if (environment === null) doc.delete("environment");
