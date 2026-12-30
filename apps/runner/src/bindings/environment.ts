@@ -10,15 +10,20 @@ import { type Scanner, scanExact } from "@acharapakha/factory-platform/scan";
 import type { HostSettings } from "./runner.ts";
 
 export function projectImages(
-  settings: HostSettings,
+  settings: Pick<HostSettings, "image" | "environment" | "dockerSocket">,
   root: string,
-  readers: ReturnType<typeof contentReaders>,
+  readers: Pick<ReturnType<typeof contentReaders>, "readLaunch">,
   runtime: (image: string) => ReturnType<typeof dockerRuntime>,
+  report: (line: string) => void,
 ) {
+  const reported = new Set<string>();
   async function selected(itemId: string) {
     const pin = await ticketEnvironment(root, itemId);
-    if (!pin && settings.environment)
-      throw new Error("Missing ticket environment. Check the runner's private storage.");
+    // Admission requires a pin for new work. Items already open when the project opted in have none.
+    if (!pin && settings.environment && !reported.has(itemId)) {
+      reported.add(itemId);
+      report(`Item ${itemId} has no environment pin. Using the factory base image ${settings.image}.`);
+    }
     return pin;
   }
   const readLaunch: SessionHostOptions["readLaunch"] = async (receipt) => {

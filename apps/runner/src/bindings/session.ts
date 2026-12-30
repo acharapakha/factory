@@ -234,7 +234,7 @@ export async function openSessionHost(
   };
   const runtime = (approved: string) =>
     dockerRuntime({ ...docker, imagePolicy: { mode: "manifest", approvedDigests: { "sandbox-base": [approved] } } });
-  const images = projectImages(settings, root, readers, runtime);
+  const images = projectImages(settings, root, readers, runtime, report);
   const containers = runtime(image);
   if (!containers.ok) throw new Error(`The container settings are not valid: ${containers.error.kind}`);
 
