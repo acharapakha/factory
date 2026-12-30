@@ -1746,6 +1746,12 @@ export async function up(
       unpublished = true;
     }
   };
+  const poll =
+    system.poll ??
+    ((look: () => void) => {
+      const timer = setInterval(look, 250);
+      return () => clearInterval(timer);
+    });
   /** Without a queue nothing is ever busy, but maintenance goes on only once its own hold is acknowledged. */
   const refuseAdditions = () => {
     const look = () => {
@@ -1760,12 +1766,7 @@ export async function up(
         show({ open: false, because: "maintenance" });
       }
     };
-    const end = system.poll
-      ? system.poll(look)
-      : (() => {
-          const timer = setInterval(look, 250);
-          return () => clearInterval(timer);
-        })();
+    const end = poll(look);
     stop.signal.addEventListener("abort", end, { once: true });
     look();
   };
@@ -1816,8 +1817,18 @@ export async function up(
   // Under the start lock, after the previous API has ended and before the next one starts.
   const version = join(at.data, "new-version.json");
   rmSync(`${version}.writing`, { force: true });
+  let pending: (() => boolean) | undefined;
+  let retry: (() => void) | undefined;
+  const saveResult = () => {
+    // A changed choice also ends the retry. Only a write error leaves the result pending.
+    pending?.();
+    pending = undefined;
+    retry?.();
+    retry = undefined;
+  };
   const checkVersion = async () => {
     if (update || stop.signal.aborted) return;
+    if (pending) saveResult();
     const due = readVersion(version);
     if (due?.state !== "due") return;
     const updating = transition(due, { type: "began" });
@@ -1835,12 +1846,15 @@ export async function up(
     update = undefined;
     const reason = result.said || `The update ended with exit code ${result.code}.`;
     const next = transition(updating, result.code ? { type: "refused", reason } : { type: "included" });
-    replaceVersion(version, updating, next);
+    pending = () => replaceVersion(version, updating, next);
+    saveResult();
   };
   const look = () =>
-    void checkVersion().catch((error: unknown) =>
-      say(`Could not save the factory version choice. Check the data folder. ${String(error)}`),
-    );
+    void checkVersion().catch((error: unknown) => {
+      if (retry || stop.signal.aborted) return;
+      if (pending) retry = poll(() => look());
+      say(`Could not save the factory version choice. Check the data folder. ${String(error)}`);
+    });
   const endWatch = watchIncident(at, ownerStop, system.watch);
   try {
     publish();
@@ -1877,9 +1891,10 @@ export async function up(
               if (!stop.signal.aborted) refuseAdditions();
             });
           tellClosed();
-          if (machine.checkout && kind === "start") {
+          if (machine.checkout && env.FACTORY_HAND_BACK_TRIAL !== "1") {
             const end = (system.watch ?? watchPath)(version, look);
             stop.signal.addEventListener("abort", end, { once: true });
+            stop.signal.addEventListener("abort", () => retry?.(), { once: true });
             look();
           }
           if (boot.apiOnly()) {

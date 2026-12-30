@@ -175,6 +175,42 @@ describe("factory up", () => {
     };
   }
 
+  it("a hand-back trial leaves a new choice for the returning launcher", async () =>
+    withStartLock(async () => {
+      const { fixture, file, read, due, calls, finish } = chosen();
+      fixture.env.FACTORY_HAND_BACK_TRIAL = "1";
+      await fixture.start("up", async () => {
+        writeFileSync(file, JSON.stringify(due));
+        fixture.notify();
+        finish(0);
+        await setImmediate();
+        expect(calls).toHaveLength(0);
+        expect(read()).toEqual(due);
+      });
+    }));
+
+  it("retries saving a refusal while the same choice is still updating", async () =>
+    withStartLock(async () => {
+      const { fixture, file, read, due, calls, finish } = chosen();
+      await fixture.start("up", async () => {
+        for (const changed of [false, true]) {
+          writeFileSync(file, JSON.stringify(due));
+          fixture.notify();
+          writeFileSync(`${file}.writing`, "");
+          finish(1, "Checks failed.");
+          await setImmediate();
+          fixture.notify();
+          expect(read().state).toBe("updating");
+          rmSync(`${file}.writing`);
+          const other = { ...due, state: "waiting", available: "c".repeat(40) };
+          if (changed) writeFileSync(file, JSON.stringify(other));
+          fixture.notify();
+          expect(read()).toEqual(changed ? other : { state: "failed", reason: "Checks failed." });
+        }
+        expect(calls).toHaveLength(2);
+      });
+    }));
+
   it("starts the chosen update once and releases the pause with the refusal or an already included version", async () =>
     withStartLock(async () => {
       const { fixture, file, read, due, calls, finish } = chosen();

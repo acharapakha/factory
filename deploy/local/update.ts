@@ -394,6 +394,15 @@ export async function updateCommand(
   const ask = (file: string, args: readonly string[], given: NodeJS.ProcessEnv) =>
     run(file, args, join(root, "deploy/local"), given);
   const startEnv = (await restartEnvironment("up", env, ask)) ?? env;
+  const version = handBack
+    ? join(selected(home, env, join(root, "deploy/local"), system.docker).at.data, "new-version.json")
+    : undefined;
+  const recordFailure = (reason: string) => {
+    if (!version) return;
+    const state = readVersion(version);
+    if (state && state.state !== "current" && state.state !== "waiting" && state.state !== "due")
+      replaceVersion(version, state, transition(state, { type: "rolled_back", reason }));
+  };
   // No project is added from here on.
   await waitForAdditions(home, now() + 5_000, system);
   noAddition();
@@ -424,7 +433,7 @@ export async function updateCommand(
   let interrupted = false;
   const bring = async () => {
     if (interrupted) throw new Refused("The update was interrupted.");
-    const started = start(root, startEnv);
+    const started = start(root, handBack ? { ...startEnv, FACTORY_HAND_BACK_TRIAL: "1" } : startEnv);
     factory = started;
     const end = await Promise.race([started.ended, started.running]);
     if (end) throw new Refused(end.said || `It ended with exit code ${end.code} before everything ran.`);
@@ -481,6 +490,8 @@ export async function updateCommand(
             `The factory is stopped, and no ticket was cancelled.${saved} ` +
             "Put the reason above right. Then start the new version with: pnpm factory:up",
         );
+      // The trial API may have reported success. Rollback itself can be interrupted.
+      recordFailure(failed);
       say(`Going back to ${from.slice(0, 12)}.`);
       try {
         held = await untilStopped();
@@ -508,15 +519,7 @@ export async function updateCommand(
     if (handBack) {
       running.kill("SIGTERM");
       const { code } = await running.ended;
-      if (failed) {
-        // A trial API can already have reported success before a worker failed. Keep the
-        // actual reason across the second restart, even if the old API found main again.
-        const file = join(home.data, "new-version.json");
-        const state = readVersion(file);
-        const reason = `${failed} The previous version started again.`;
-        if (state && state.state !== "current" && state.state !== "waiting" && state.state !== "due")
-          replaceVersion(file, state, transition(state, { type: "rolled_back", reason }));
-      }
+      if (failed) recordFailure(`${failed} The previous version started again.`);
       return interrupted ? 1 : code;
     }
     let lost: string[] = [];
