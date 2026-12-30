@@ -348,7 +348,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         const { itemId } = now.waiter;
         if (state.tag !== "pending") refuse("late_answer", "return");
         if (state.scope.scopeDigest !== expectedDigest) refuse("digest_mismatch", "return");
-        // Two requests of one item could otherwise both see its last return as free.
+        // Serialize the return number across all approvals of this item.
         if ((await lockItem(itemId)).ended) refuse("stale_revision", "the item is over or stopping");
         const { via } = repo.actor;
         if (
@@ -373,7 +373,6 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
       async reviewReturn(
         request: C.ReviewReturnRequest,
         recordId: string,
-        limit: number,
         finding: {
           assignmentId: C.AssignmentId;
           headRevision: string;
@@ -425,7 +424,6 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         const runId = await verify(read);
         if (!runId) return { result: "stale_revision" };
         const number = (await read.returns(itemId)).length + 1;
-        if (number > limit) return { result: "exhausted" };
         rejectNul(finding);
         const { assignmentId, provenance, digest, size } = finding;
         const { labels, provenanceId } = provenance;
@@ -474,7 +472,6 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
       async automaticReturn(
         request: C.StageRequest & { approvalId: string; operationId: string; dispatchAttemptId: string },
         recordId: string,
-        limit: number,
         finding: { digest: C.Digest; size: number; provenance: C.Provenance },
         verify: (
           read: Reads,
@@ -520,7 +517,6 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         if (proof === "ci_joined_head_unsupported") return { result: proof };
         if (!proof) return changed;
         const number = (await read.returns(itemId)).length + 1;
-        if (number > limit) return { result: "exhausted" };
         const [now] = await tx.query(clock);
         if (!now || !item?.ciWaitUntil || now >= Date.parse(item.ciWaitUntil)) return { result: "ci_wait_exhausted" };
         rejectNul(finding);

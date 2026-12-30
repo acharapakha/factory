@@ -122,8 +122,14 @@ observation can prove completion. An owner decline or the final withdrawal cance
 - `reviewMay` in `src/api/who-approves.ts` requires a completed yes on this pass, commit and diff. All attempts of the review run must share one provider different from every writer, including helpers and earlier passes. The same holds for the other review run of a big change. The same mark and history checks as for programs reserve the owner's decisions. The review may approve any remaining checks. The desk verifies this under lock and records the review run and the rules that made the change critical. Both take the paths that the project calls critical now. At dispatch, `reviewApprovalHolds` repeats the test. A review whose runtime was withdrawn after the approval still counts there.
 - `voidApproval(context, approvalId, cause)` from `./activities` withdraws an approval that no step has used up. The waiting item gets the signal.
 - The same function implements `approval.readAnswer.v1`: the stored answer to an approval of the item, in the words of its signal, or `none`.
-- `readAutomaticReturn(context, request)` from `./activities` finds the first answer for that traversal before any log read. When no finding qualifies, `declineAutomaticReturn(context, request, reason)` commits the refusal under that same identity so a late delivery gets the same answer. After storing the scanned finding, call `recordAutomaticReturn(context, request, finding, verify)`. The verifier checks the denied merge on the locked operation. Success voids the approval with `digest_changed` and spends one of the same two returns as the owner.
-- Before asking for approval, `readReviewReturn(context, request)` looks up the answer for this traversal and `recordReviewReturn(context, request, finding, verify)` registers a reviewer’s finding against the assessed change. `verify` runs under the item lock and names the review run, or null if the finding no longer fits. It spends the same allowance as an owner or check return.
+- `readAutomaticReturn(context, request)` from `./activities` finds the first answer for that traversal before any log read.
+  When no finding qualifies, `declineAutomaticReturn(context, request, reason)` commits the refusal under that same identity so a late delivery gets the same answer.
+  After storing the scanned finding, call `recordAutomaticReturn(context, request, finding, verify)`.
+  The verifier checks the denied merge on the locked operation.
+  Success voids the approval with `digest_changed` and records a numbered return.
+- Before asking for approval, `readReviewReturn(context, request)` looks up the answer for this traversal and `recordReviewReturn(context, request, finding, verify)` registers a reviewer’s finding against the assessed change.
+  `verify` runs under the item lock and names the review run, or null if the finding no longer fits.
+  It shares the return numbering with owner and check returns.
 - `closeItemApprovals(context, itemId)` from `./activities` voids what an item left open that ended or was cancelled, with `item_cancelled`. The app passes it to the pipeline's activities, which call it after they store an end or that the item is stopping. An approval request that arrives later is refused.
 - `approvalApi({ resolve, owner, approvalCode, passthrough, criticalPaths, stepUp, files, servingBuild })` from `./api` gives `get`, `readChange`, `inbox`, `issueChallenge`, `readQuestion`, `readChallenge`, `readMark`, `decide`, `withdraw`, `readReturns` and `sendBack`. Each returns a value or a problem code. Unknown, foreign and forbidden approvals all give `access_denied`.
   - `readChange` gives the exact change the approval is bound to, before and after the decision, to whoever may read the card. Its bytes come from `files` by the digest in the evidence. When they are missing or damaged, the answer is `POLICY_STORE_UNAVAILABLE`, never a part of the change. Other evidence is not served.
@@ -148,7 +154,14 @@ observation can prove completion. An owner decline or the final withdrawal cance
     The owner can withdraw any such approval, and a program can withdraw its own.
     A completed update paid for by the publication rule leaves the separate merge approval withdrawable until the merge is reserved.
     The gate then calls the next approval of the change critical, so only the owner can give it.
-  - `sendBack` closes a pending request as denied and has the agent work on its change again. One transaction holds the closed request, the numbered return, the note as a citation and the signal to the item. The owner’s words stay off the card. Later cards quote a program’s words as untrusted text. Neither note goes into a signal or ledger entry. Returns share the limit of `MAX_RETURNS` per ticket and require the gate’s `mayReturn`. The owner, and a program while no rule calls the change critical, can use `readReturns` to see whether it can go back and how often it did.
+  - `sendBack` closes a pending request as denied and has the agent work on its change again.
+    One transaction holds the closed request, the numbered return, the note as a citation and the signal to the item.
+    The owner’s words stay off the card.
+    Later cards quote a program’s words as untrusted text.
+    Neither note goes into a signal or ledger entry.
+    Returns require the gate’s `mayReturn`.
+    The owner, and a program while no rule calls the change critical, can use `readReturns` to see whether it can go back and how often it did.
+    The published `limit` field carries the maximum safe integer for compatibility.
   - A repeated command ID gets the first receipt, also a program's whose right to give that answer ended since. The caller still has to be able to open the approval, and only finds commands of its own. A receipt is always read from storage after the write, because a write that lost to another one is made again. The inbox pages are read live: a snapshot ID or a damaged cursor gives `cursor_expired`.
 
 ### Desk conversations

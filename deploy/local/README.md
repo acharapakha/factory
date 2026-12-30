@@ -144,7 +144,7 @@ The reviewer must use a different provider from every writer, including helpers 
 
 If the target branch moves after the review, the factory joins it with the change and has the joined commit reviewed again, up to three times per ticket. After that the change waits for another approval.
 
-If the agent can correct everything that the reviewer objects to and the objection holds nothing private, the factory first sends the change back to it, as long as the ticket has a return left. Otherwise a doubt, a failed or missing review, or a reviewer sharing a provider with any writer leaves the change waiting for another approval. After such a return only a new passed review of the corrected version lets a review or a program approve it. Only you can decide about private text, an earlier refusal or withdrawal, instructions you sent back or an open question.
+If the agent can correct everything that the reviewer objects to and the objection holds nothing private, the factory first sends the change back to it. Otherwise a doubt, a failed or missing review, or a reviewer sharing a provider with any writer leaves the change waiting for another approval. After such a return only a new passed review of the corrected version lets a review or a program approve it. Only you can decide about private text, an earlier refusal or withdrawal, instructions you sent back or an open question.
 
 To turn this off, write `reviewApproval: false` in the project file. Changes count from the next start. After you switch it off, a review approval no longer counts. If nothing was pushed yet, the factory asks again. After the push the merge is held until you switch it on again and restart, and `status` says so. A project that requires a code always has review approval off.
 

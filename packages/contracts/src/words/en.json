@@ -38,7 +38,7 @@
     "conversation_full": "The conversation is full.",
     "outside_review_wait_exhausted": "The pull request was still blocked after 30 days of waiting for outside review.",
     "ci_wait_exhausted": "Time ran out before the checks and merge finished. Check the pull request before starting the ticket again.",
-    "ci_returns_exhausted": "Checks failed after the ticket used both returns. Review the open pull request and fix the remaining failure there.",
+    "ci_returns_exhausted": "Checks failed after an earlier return limit was reached. Review the open pull request and fix the remaining failure there.",
     "ci_return_unconfirmed": "The factory could not confirm whether it saved the failed check for the agent. Check the pull request and the worker before starting again.",
     "ci_evidence_changed": "The factory could not match the failed check to the approved change. Check the latest commit and runs on the pull request.",
     "ci_evidence_unsupported": "The factory could not identify a supported GitHub Actions failure. Review the failed checks on the pull request.",

@@ -913,9 +913,7 @@ export function shipping(
         reviewer &&
         !reviewer.traversalId.startsWith(SECOND_LOOK) &&
         answer?.answer === "ask_owner" &&
-        (!reviewFinding(answer, current.summary) ||
-          back?.to.variant !== "stage" ||
-          (back.cap !== undefined && (await read.returns(current.itemId)).length >= back.cap)) &&
+        (!reviewFinding(answer, current.summary) || back?.to.variant !== "stage") &&
         !!(await objections(current, reviewer.traversalId, read));
       return {
         ...(canReviewAgain && { canReviewAgain }),

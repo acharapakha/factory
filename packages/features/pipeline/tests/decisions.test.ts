@@ -20,6 +20,7 @@ import {
 import { type Approval, decisions, type ShipPhase, type StagePlan } from "../src/workflows/index.ts";
 import {
   approvalScope,
+  cappedTicket,
   DIGEST,
   OTHER_DIGEST,
   PROJECT,
@@ -463,7 +464,7 @@ describe("decisions", () => {
     });
 
     it("neither a spent edge nor a missing route allows the call", () => {
-      expect(decisions.reviewReturn(def, "ship", { ship_sent_back: 2 })).toBe(null);
+      expect(decisions.reviewReturn(valid(cappedTicket(definition)), "ship", { ship_sent_back: 2 })).toBe(null);
       expect(decisions.reviewReturn(def, "review", {})).toBe(null);
       const terminal = valid({
         ...definition,

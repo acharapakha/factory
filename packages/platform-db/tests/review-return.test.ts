@@ -126,7 +126,7 @@ async function session(history: string[]) {
     if (sql.includes("from public.items_projection")) return [item];
     if (sql.includes("select r.kind")) {
       expect(sql).toMatch(/'review_return'/);
-      expect(sql).toMatch(/order by .*number.*::int/);
+      expect(sql).toMatch(/order by .*number.*::bigint/);
       return history.map((kind, i) => ({
         kind,
         record_id: `record-${i}`,
@@ -192,7 +192,7 @@ async function session(history: string[]) {
       ctx,
       { workflowId: "return", effectSeq: 0, operation: "approval.reviewReturn", input },
       approvalPolicy,
-      ({ area }) => area.reviewReturn(input, "finding", 2, evidence, verify, testRunRules.joinLabels),
+      ({ area }) => area.reviewReturn(input, "finding", evidence, verify, testRunRules.joinLabels),
     );
   return {
     ctx,
@@ -219,11 +219,11 @@ describe("review return", () => {
     ]);
   });
 
-  it("a review after two returns saves only the exhausted answer", async () => {
+  it("a review after two returns saves a third finding under the item lock", async () => {
     const { save, writes, locks } = await session(["automatic_return", "review_return"]);
-    expect(await save()).toBe("exhausted");
-    expect(locks).toStrictEqual(["labels", "item"]);
-    expect(writes).toStrictEqual([]);
+    expect(await save()).toBe(3);
+    expect(locks).toStrictEqual(["labels", "item", "labels"]);
+    expect(writes[0]).toEqual(["review_return", expect.objectContaining({ number: 3 })]);
   });
 
   it("a review cannot send back another pass or a paused item", async () => {

@@ -15,7 +15,7 @@ properties:
   traversalId: { $ref: "urn:factory:common:Id:1" }
   stageId: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
   requestId: { $ref: "urn:factory:common:Id:1" }
-  number: { type: integer, minimum: 1, maximum: 1000 }
+  number: { type: integer, minimum: 1, maximum: 9007199254740991 }
   pushed:
     type: object
     additionalProperties: false
