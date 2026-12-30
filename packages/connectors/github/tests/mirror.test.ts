@@ -39,6 +39,11 @@ function setup(format = "sha1") {
   const hooks: { config?: GitExec; fetched?: (() => Promise<unknown>) | undefined } = {};
   const gitExec: GitExec = async (command) => {
     const { args } = command;
+    if (args.includes("clone") || args.includes("fetch")) {
+      expect(readFileSync(command.env.GIT_CONFIG_GLOBAL ?? "", "utf8")).toBe(
+        `[http "https://github.com/"]\nextraHeader = Authorization: Basic ${secrets[1]}\n`,
+      );
+    }
     seen.push(command);
     const repoPath = args.find((arg) => arg.startsWith("--git-dir="))?.slice("--git-dir=".length);
     const at = (ref: string) => join(repoPath ?? "", ref);
@@ -214,8 +219,7 @@ describe("mirror", () => {
       expect(seen.length).toBe(0);
     });
 
-    // Why: other processes can list arguments, and the copy stays on disk. Only the remote calls may hold the login.
-    it("the login reaches neither an argument, nor the copy, nor a local step", async () => {
+    it("keeps the login out of arguments, environments, the copy and local steps", async () => {
       const { commit, host, mirror, path, seen } = fixture;
       commit("one");
       expect((await host.mirrorRepository(mirror)).ok).toBeTruthy();
@@ -223,15 +227,12 @@ describe("mirror", () => {
       for (const file of files(path))
         for (const secret of secrets) expect(!readFileSync(file).includes(secret), file).toBeTruthy();
       for (const { args, env: given } of seen) {
-        for (const secret of secrets) expect(!args.join(" ").includes(secret)).toBeTruthy();
+        for (const secret of secrets) expect(JSON.stringify({ args, given })).not.toContain(secret);
         const remote = args.includes("clone") || args.includes("fetch");
-        expect(
-          Object.values(given)
-            .join(" ")
-            .includes(secrets[1] ?? ""),
-          args.join(" "),
-        ).toBe(remote);
-        if (remote) expect(given.GIT_ALLOW_PROTOCOL).toBe("https");
+        if (remote) {
+          expect(given.GIT_ALLOW_PROTOCOL).toBe("https");
+          expect(existsSync(dirname(given.GIT_CONFIG_GLOBAL ?? ""))).toBe(false);
+        } else expect(given.GIT_CONFIG_GLOBAL).toBe("/dev/null");
       }
     });
 

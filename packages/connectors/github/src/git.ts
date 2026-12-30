@@ -1,5 +1,6 @@
 import { lstatSync } from "node:fs";
-import { opendir } from "node:fs/promises";
+import { mkdtemp, opendir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import {
   type CodeHost,
@@ -96,14 +97,23 @@ function probeError(error: CodeHostError) {
   }
 }
 
-/** The credential reaches Git only through its environment, never through an argument or a stored file. */
-export function authorization(hostname: string, token: { reveal(): string }) {
-  const basic = Buffer.from(`x-access-token:${token.reveal()}`).toString("base64");
-  return {
-    GIT_CONFIG_COUNT: "1",
-    GIT_CONFIG_KEY_0: `http.https://${hostname}/.extraHeader`,
-    GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
-  };
+/** Git and its helpers inherit only the path to the host-scoped header. */
+export async function withAuthorization<T>(
+  hostname: string,
+  token: { reveal(): string },
+  run: (env: typeof environment) => Promise<T>,
+): Promise<T> {
+  const dir = await mkdtemp(resolve(tmpdir(), "github-auth-"));
+  try {
+    const path = join(dir, "config");
+    const basic = Buffer.from(`x-access-token:${token.reveal()}`).toString("base64");
+    const config = `[http "https://${hostname}/"]\nextraHeader = Authorization: Basic ${basic}\n`;
+    await writeFile(path, config, { flag: "wx", mode: 0o600 });
+    return await run({ ...environment, GIT_CONFIG_GLOBAL: path });
+  } finally {
+    // Cleanup cannot change a completed push receipt.
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 export type Access = (
@@ -236,24 +246,14 @@ export function gitOperations(
       }
       const result = await access({ owner, name }, objects ? "push" : "read");
       if (!result.ok) return result;
-      // Too late to push: by then an absence may already count as proof.
-      if (now() > until) return ambiguous();
-      return ok(
-        await execute(
-          [
-            ...flags,
-            ...(objects ? ["-c", "core.multiPackIndex=false"] : []),
-            ...args,
-            url,
-            objects ? `${objectId}:${ref}` : ref,
-          ],
-          {
-            ...environment,
-            ...(objects && { GIT_OBJECT_DIRECTORY: objects }),
-            ...authorization(hostname, result.value.token),
-          },
-        ),
-      );
+      const options = objects ? ["-c", "core.multiPackIndex=false"] : [];
+      const target = objects ? `${objectId}:${ref}` : ref;
+      const command = [...flags, ...options, ...args, url, target];
+      return withAuthorization(hostname, result.value.token, async (env) => {
+        // Too late to push: by then an absence may already count as proof.
+        if (now() > until) return ambiguous();
+        return ok(await execute(command, { ...env, ...(objects && { GIT_OBJECT_DIRECTORY: objects }) }));
+      });
     });
   }
 

@@ -71,13 +71,13 @@ function installGit(format: string, parent?: string) {
     expect(args.at(-2)).toBe(remote);
     expect(args).toContain("core.hooksPath=/dev/null");
     expect(args).toContain("credential.helper=");
-    expect(env.GIT_CONFIG_GLOBAL).toBe("/dev/null");
+    expect(args).toContain("http.followRedirects=false");
     expect(env.GIT_CONFIG_NOSYSTEM).toBe("1");
-    expect(env.GIT_CONFIG_KEY_0).toBe("http.https://github.com/.extraHeader");
-    expect(env.GIT_CONFIG_VALUE_0).toBe(
-      `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
+    const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+    expect(readFileSync(env.GIT_CONFIG_GLOBAL ?? "", "utf8")).toBe(
+      `[http "https://github.com/"]\nextraHeader = Authorization: Basic ${basic}\n`,
     );
-    expect(args.join(" ")).not.toContain(token);
+    for (const secret of [token, basic]) expect(JSON.stringify({ args, env })).not.toContain(secret);
     expect(cwd).toBeDefined();
     if (parent) expect(dirname(cwd ?? "")).toBe(parent);
     expect(existsSync(join(cwd ?? "", "config"))).toBe(false);
@@ -123,7 +123,7 @@ function installGit(format: string, parent?: string) {
       expect(args).toContain("core.hooksPath=/dev/null");
       expect(args).toContain("core.commitGraph=false");
       expect(args).toContain("core.multiPackIndex=false");
-      expect(env.GIT_CONFIG_COUNT).toBeUndefined();
+      expect(env.GIT_CONFIG_GLOBAL).toBe("/dev/null");
       if (args.includes("cat-file")) {
         return objects.has(args.at(-1) ?? "") ? { stdout: "commit\n" } : { status: 128 };
       }
