@@ -260,7 +260,16 @@ A later attempt that resumes the session gets the first assembly, with the own s
 Assembly uses the work type captured at intake when present, or the installed definition for an older start without a snapshot.
 Role definitions and common defaults come from the installed packs.
 
-A researcher in either research stage runs in code mode on the original revision. The host gives it a read-only clone, `read_file` and `search`, without a proxy. The only factory tool it can get is `checkpoint`. It discards the raw transcript and accepts only a valid brief or report after the last tool call. Both the message and the bound artifact must fit in 64 KiB. The host checks cited lines in regular files at the pinned revision. Withholding ends the run immediately with `brief_withheld` or `report_withheld`. After clean exact and pattern scans the host calls `keepArtifact` and seals `resultDigest` separately from a review. Control checks the bytes from `files.readResult(digest)` before commit. A missing file follows the same retry limit as a review and ends with `result_not_found`.
+A researcher in either research stage runs in code mode on the original revision.
+The host gives it a read-only clone, `read_file` and `search`, without a proxy.
+The only factory tool it can get is `checkpoint`.
+It discards the raw transcript and accepts only a valid brief, a plan's decided direction or a report after the last tool call.
+Both the message and the bound artifact must fit in 64 KiB.
+The host checks cited lines in regular files at the pinned revision.
+Withholding ends the run immediately with `brief_withheld` or `report_withheld`.
+After clean exact and pattern scans the host calls `keepArtifact` and seals `resultDigest` separately from a review.
+Control checks the bytes from `files.readResult(digest)` before commit.
+A missing file follows the same retry limit as a review and ends with `result_not_found`.
 
 ### Turn admission
 

@@ -564,6 +564,7 @@ export type { LineageGrant } from "./types/work/LineageGrant.ts";
 export type { LinkedOutcome } from "./types/work/LinkedOutcome.ts";
 export type { OutcomeInputs } from "./types/work/OutcomeInputs.ts";
 export type { PauseWork } from "./types/work/PauseWork.ts";
+export type { PlanDirection } from "./types/work/PlanDirection.ts";
 export type { ResearchBrief } from "./types/work/ResearchBrief.ts";
 export type { ResearchReport } from "./types/work/ResearchReport.ts";
 export type { ResearchResult } from "./types/work/ResearchResult.ts";
@@ -1212,6 +1213,7 @@ export {
   validateLinkedOutcome,
   validateOutcomeInputs,
   validatePauseWork,
+  validatePlanDirection,
   validateResearchBrief,
   validateResearchReport,
   validateResearchResult,

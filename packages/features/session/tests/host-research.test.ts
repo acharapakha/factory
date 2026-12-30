@@ -2,10 +2,16 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { validateItemId } from "@acharapakha/factory-contracts";
+import { readResearchResult, readStageResult } from "@acharapakha/factory-contracts/digest";
 import { err } from "@acharapakha/factory-contracts/kernel";
 import { closeHostFixtures, execution, fixtureHost, hash, lookup, secondEmail, teardown } from "./host-fixture.ts";
 
 const body = { summary: "One reader", questions: ["Which source?"], directions: ["Trace calls", "Read logs"] };
+const decidedBody = {
+  summary: "The ticket fixes the duration syntax.",
+  direction: "Extend the existing CLI duration parser to accept seconds and minutes.",
+  reason: "The ticket specifies both the units and the invalid-input error text.",
+};
 
 function researcher(last: string) {
   const f = fixtureHost();
@@ -35,6 +41,46 @@ describe("host research", () => {
       "mcp__sandbox__search",
     ]);
     await host.end();
+  });
+
+  it("a plan brief seals a decided direction or a real fork, while ordinary research requires a brief", async () => {
+    const decidedPlan = researcher(JSON.stringify(decidedBody));
+    if (!decidedPlan.launch.research) expect.unreachable();
+    decidedPlan.launch.research = { ...decidedPlan.launch.research, plan: true };
+    const decidedHost = await decidedPlan.open();
+    await decidedHost.ready();
+    if ((await decidedHost.run(execution)).variant !== "completed") expect.unreachable();
+    const decidedText = decidedPlan.kept[0] ?? "";
+    const decidedBytes = Buffer.from(decidedText);
+    const decided = readStageResult(decidedBytes, hash(decidedText));
+    expect(decided).toMatchObject({ kind: "direction", body: decidedBody });
+    expect(readResearchResult(decidedBytes, hash(decidedText))).toBeUndefined();
+    await decidedHost.end();
+
+    const forkPlan = researcher(JSON.stringify(body));
+    if (!forkPlan.launch.research) expect.unreachable();
+    forkPlan.launch.research = { ...forkPlan.launch.research, plan: true };
+    const forkHost = await forkPlan.open();
+    await forkHost.ready();
+    if ((await forkHost.run(execution)).variant !== "completed") expect.unreachable();
+    const forkText = forkPlan.kept[0] ?? "";
+    expect(readResearchResult(Buffer.from(forkText), hash(forkText))).toMatchObject({ kind: "brief", body });
+    await forkHost.end();
+
+    for (const [plan, reply] of [
+      [false, JSON.stringify(decidedBody)],
+      [true, JSON.stringify({ ...body, directions: ["Only step one"] })],
+      [true, JSON.stringify({ ...decidedBody, directions: body.directions })],
+    ] as const) {
+      const f = researcher(reply);
+      if (plan && f.launch.research) f.launch.research = { ...f.launch.research, plan: true };
+      const host = await f.open();
+      await host.ready();
+      await expect(host.run(execution)).rejects.toMatchObject({ type: "turn_lost" });
+      const found = await host.read();
+      if (found.variant !== "found" || found.loss?.reason !== "invalid_brief") expect.unreachable();
+      expect(f.kept).toStrictEqual([]);
+    }
   });
 
   // Why: an altered pointer in a recovered journal could substitute another valid brief.
