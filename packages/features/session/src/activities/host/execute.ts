@@ -66,7 +66,7 @@ export async function execute(
   /** Told once it is certain that the turn ended without sending anything. */
   unsent: () => void,
 ) {
-  const { receipt, content, tools, resources, output } = p;
+  const { receipt, content, skillPrompt, tools, resources, output } = p;
   const { runtime, sessions, profile, providerAccountRef } = p.check;
   const readsOnly = content.review || content.research;
   const factoryTools = p.factoryTools.filter((name) =>
@@ -90,6 +90,7 @@ export async function execute(
     tools: [...factoryTools.map((name) => `mcp__factory__${name}`), ...tools.names.map(sandboxTool)],
     prompt: [
       content.rules,
+      ...skillPrompt.rules,
       ...(p.projectBrief && (content.writer || content.review) ? [p.projectBrief] : []),
       "About every 3 minutes and when you begin another part, write one line in a normal message before your next tool call, exactly like “Progress: writing tests | 60% | 15 min”. Use a short activity (up to 60 English letters, spaces or hyphens) and honest whole estimates of percent done (0-100) and minutes left (0-1440). Both may go up or down.",
       ...(factoryTools.includes("checkpoint")
@@ -117,10 +118,8 @@ export async function execute(
         : [
             "Never put the ticket's code, a link to it or any of its text into a commit message, a branch name or a file.",
           ]),
-      ...(content.skills.length > 0
-        ? [
-            `Read the SKILL.md in each of these folders before you start: ${content.skills.map((s) => `/etc/factory/skills/${s.skillId}`).join(", ")}.`,
-          ]
+      ...(skillPrompt.folders.length > 0
+        ? [`Read the SKILL.md in each of these folders before you start: ${skillPrompt.folders.join(", ")}.`]
         : []),
     ].join("\n"),
   };

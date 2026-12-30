@@ -56,7 +56,21 @@ export async function keepPushed(
     return `The carried change has fewer files than the last commit pushed to this ticket's open pull request. Inspect \`git show ${LAST_PUSHED_REF}\` for missing work and recover only the changes the ticket still needs.`;
 }
 
-export async function stageSkills(host: SessionHostOptions, root: string, skills: LaunchContent["skills"]) {
+function fourQuestions(bytes: Uint8Array) {
+  const heading = "## Four questions";
+  const text = Buffer.from(bytes)
+    .toString("utf8")
+    .replaceAll("\r\n", "\n")
+    .split(/(?=^## )/m)
+    .find((part) => part.startsWith(`${heading}\n`))
+    ?.trimEnd();
+  requireHost(text && text !== heading, "least_change_missing_four_questions");
+  return text;
+}
+
+export async function stageSkills(host: SessionHostOptions, root: string, { skills, review }: LaunchContent) {
+  const rules: string[] = [];
+  const folders: string[] = [];
   for (const { skillId, digest } of skills) {
     requireHost(SAFE_ID.test(skillId), "invalid_skill");
     const folder = join(root, skillId);
@@ -76,7 +90,15 @@ export async function stageSkills(host: SessionHostOptions, root: string, skills
       await chmod(target, mode);
     }
     requireHost(skillDigest(files) === digest, "skill_mismatch");
+    if (review && skillId === "least-change") {
+      const file = files.find(({ path }) => path === "SKILL.md");
+      requireHost(file, "least_change_missing_skill_md");
+      rules.push(fourQuestions(file.bytes));
+    } else {
+      folders.push(`/etc/factory/skills/${skillId}`);
+    }
   }
+  return { rules, folders };
 }
 
 async function git(box: Sandbox, argv: string[]) {
