@@ -24,6 +24,14 @@ it("keeps the owner's ticket in progress even after ordinary cancellation", () =
     expect(desired({ status, takenOver: true, accepted: false, unsettledMerge: false })).toBe("started");
 });
 
+it("completes a delivered report unless a person took it over", () => {
+  const report = { accepted: false, deliveredReport: true, unsettledMerge: false };
+  for (const status of ["delivered", "closed"] as const) {
+    expect(desired({ status, ...report })).toBe("completed");
+    expect(desired({ status, takenOver: true, ...report })).toBe("started");
+  }
+});
+
 describe("status", () => {
   for (const status of [null, ...(Object.keys(states) as ItemState[])]) {
     it(`tracker status for ${status ?? "an admission"} with and without a merge`, () => {

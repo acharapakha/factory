@@ -232,7 +232,11 @@ The machine definitions live in `machines/` and their generated tables live in `
 
 - Take `readTrackerVersion(context)` before reading the ticket and pass it to `submitIntake` as `source.trackerVersion`. A later confirmation for that issue declines a new try with `ticket_changed`. Without a version every confirmation counts as later.
 - `settleTrackerUpdates(context, switchedOff)` takes the same start lock and checks outstanding updates, including paused ones. The decision can leave a row alone, supersede it or refer it to the owner. The switch-off reason prevents requeuing that status. A late answer on the same sending claim adds its outcome to the reason without confirming or retrying the write.
-- `reconcileTrackerUpdates(context, decide, include?)` scans the latest admitted tries with a recorded team and initial state. The optional predicate excludes sources before queuing work. The intake rule selects the desired status from the item and its ship records. The scan persists each change once and returns pending, sending and verifying updates. It takes the project start lock.
+- `reconcileTrackerUpdates(context, decide, include?)` scans the latest admitted tries with a recorded team and initial state.
+  The optional predicate excludes sources before queuing work.
+  The intake rule selects the desired status from the item, its ship records and whether its stored start has a stage that ships.
+  The scan persists each change once and returns pending, sending and verifying updates.
+  It takes the project start lock.
 - `advanceTrackerUpdate(context, seen, decide, observe)` checks that the try, desired status, phase and claim count still match after the caller's read.
   An explicit miss on the same ticket or team can also settle a replacement pending update or a paused update.
   Only a new claim returns the issue and state IDs.

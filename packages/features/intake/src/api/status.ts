@@ -13,16 +13,18 @@ export function desired({
   takenOver,
   status,
   accepted,
+  deliveredReport,
   unsettledMerge,
 }: {
   takenOver?: boolean;
   status: ItemState | null;
   accepted: boolean;
+  deliveredReport?: boolean;
   unsettledMerge: boolean;
 }): TrackerStatus | "pause" | null {
   if (takenOver) return "started";
   if (status === "stopping") return "pause";
-  if (status === "delivered" || status === "closed") return accepted ? "completed" : null;
+  if (status === "delivered" || status === "closed") return accepted || deliveredReport ? "completed" : null;
   if (status === "cancelled" || status === "failed") return accepted || unsettledMerge ? null : "unstarted";
   return "started";
 }
