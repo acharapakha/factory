@@ -305,6 +305,8 @@ Assembly checks `question_holds` for the item before selecting tools, including 
 
 The session host can check both without a token.
 A tool outside `servedTools`, a skill the release lacks, a revoked release and an unknown model profile give a stored refusal.
+With `shippedSkillDigests`, new assemblies pin the build's digest for each skill selected from the release.
+A selected skill missing from that build gives a stored refusal and a message naming it.
 A stage of the validator reviews the finished change that `reviewed(itemId, traversalId)` names, and fails when there is none.
 For a `big` one each of the two reviewers gets a `focus` and its own task.
 A reviewer returning alone to an objection keeps that assignment and checks both concerns on the entire correction.

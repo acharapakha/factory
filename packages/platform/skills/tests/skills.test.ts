@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
-import { listOwnSkills, listSkills, readSkill } from "@acharapakha/factory-platform/skills";
+import { listOwnSkills, listSkills, readSkill, shippedSkillDigests } from "@acharapakha/factory-platform/skills";
 
 const testCleanups: (() => unknown)[] = [];
 function registerTestCleanup(cleanup: () => unknown): void {
@@ -35,12 +35,10 @@ async function refused(own: URL, reason: RegExp) {
 }
 
 describe("skills", () => {
-  // An open ticket reads a shipped skill only at its starting digest, so a file change stops its runs. Change a digest here only when those tickets can continue.
-  it("the shipped skills keep their digests", async () => {
-    expect((await listSkills()).map((s) => [s.name, s.digest])).toStrictEqual([
-      ["least-change", "sha256:b0a0eeda9b0bb75fece9e589f5a328093c674dadf3eedfcbe613f0f502062798"],
-      ["tdd", "sha256:83bc4e045789f42dbd6fa8bff94d4ddbc16eaec87186b34949af89728f76be1c"],
-    ]);
+  it("the build pins the shipped skill files", async () => {
+    expect(new Map((await listSkills()).map(({ name, digest }) => [name, digest]))).toStrictEqual(
+      new Map(shippedSkillDigests),
+    );
   });
 
   // A session host refuses files whose digest differs from the pinned one.
