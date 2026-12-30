@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { OpenWorkSource } from "@acharapakha/factory-ports/work-source/conformance";
+import { open as openExample } from "../guide/work-source/conformance.ts";
 import { checkConnector } from "../scripts/check-connector.ts";
 import { check } from "./fixtures/check-connector.ts";
 import * as faultySuite from "./fixtures/connector-faulty/conformance.ts";
@@ -53,6 +54,208 @@ describe("check connector", () => {
     );
     expect(run.status, run.output).toBe(1);
     expect(run.output).toMatch(/listQueue gives .*expected .*cancelled.*got .*closed/);
+  });
+
+  describe("admission for a tracker with open and done", () => {
+    const gaps = "Declared tracker gaps: audience, queueLabelNames, revisionAuthor, teamVisibility, workflowStates.";
+
+    // Why: a real two-state tracker can be admitted and the result tells the author which gaps were checked.
+    it("passes with all five honest gaps", async () => {
+      const run = await checkWorkSourceCases(openExample);
+      expect(run.status, run.output).toBe(0);
+      expect(run.output.trim()).toBe(gaps);
+    });
+
+    type Source = Awaited<ReturnType<OpenWorkSource>>["source"];
+    const mutations: readonly [string, string, (source: Source) => Partial<Source>][] = [
+      [
+        "workflowStates",
+        "native workflow states",
+        (source) => ({
+          listWorkflowStates: async (teamId) => {
+            const result = await source.listWorkflowStates(teamId);
+            return result.ok
+              ? {
+                  ok: true,
+                  value: [...result.value, { teamId, id: "invented", name: "Invented", category: "backlog" }],
+                }
+              : result;
+          },
+        }),
+      ],
+      [
+        "revisionAuthor",
+        "unattributed author",
+        (source) => ({
+          getIssue: async (ref) => {
+            const result = await source.getIssue(ref);
+            return result.ok
+              ? {
+                  ok: true,
+                  value: {
+                    ...result.value,
+                    authorship: {
+                      ...result.value.authorship,
+                      author: { authorAccountId: "invented", actorKind: "human" },
+                    },
+                  },
+                }
+              : result;
+          },
+        }),
+      ],
+      [
+        "teamVisibility",
+        "initial.teamVisibility",
+        (source) => ({
+          liveFacts: async (target) => {
+            const result = await source.liveFacts(target);
+            return result.ok ? { ok: true, value: { ...result.value, teamVisibility: "private" } } : result;
+          },
+        }),
+      ],
+      [
+        "audience",
+        "initial.audience",
+        (source) => ({
+          liveFacts: async (target) => {
+            const result = await source.liveFacts(target);
+            return result.ok
+              ? { ok: true, value: { ...result.value, audience: { memberAccountIds: [], hasGuests: false } } }
+              : result;
+          },
+        }),
+      ],
+      [
+        "queueLabelNames",
+        "labels with two seeded labels",
+        (source) => ({
+          listQueue: async () => {
+            const result = await source.listQueue();
+            return result.ok
+              ? {
+                  ok: true,
+                  value: {
+                    ...result.value,
+                    tickets: result.value.tickets.map((ticket) =>
+                      ticket.title === "Labelled" ? { ...ticket, labels: ["invented"] } : ticket,
+                    ),
+                  },
+                }
+              : result;
+          },
+        }),
+      ],
+    ];
+
+    for (const [gap, expected, mutate] of mutations) {
+      // Why: a stand-in gap requires the exact honest answer and a fabricated value must fail admission.
+      it(`rejects a fabricated answer for ${gap}`, async () => {
+        const run = await checkWorkSourceCases(async (canaries) => {
+          const harness = await openExample(canaries);
+          return { ...harness, source: { ...harness.source, ...mutate(harness.source) } };
+        });
+        expect(run.status).toBe(1);
+        expect(run.output).toContain(expected);
+        expect(run.output).toContain(gaps);
+      });
+    }
+
+    // Why: auto-start cannot choose a ticket safely without a scoped batch read.
+    it("explains why getIssueFacts is required", async () => {
+      const run = await checkWorkSourceCases(async (canaries) => {
+        const harness = await openExample(canaries);
+        const { getIssueFacts: _, ...source } = harness.source;
+        return { ...harness, source };
+      });
+      expect(run.status).toBe(1);
+      expect(run.output).toContain(
+        "No ticket from this tracker can start by itself without instanceId and getIssueFacts.",
+      );
+    });
+
+    // Why: the same tool has the same gaps across fresh fixtures, including when a later case uses a different read.
+    it("rejects a changing gap declaration", async () => {
+      let first = true;
+      const run = await checkWorkSourceCases(async (canaries) => {
+        const harness = await openExample(canaries);
+        if (!first) return { ...harness, gaps: {} };
+        first = false;
+        return harness;
+      });
+      expect(run.status).toBe(1);
+      expect(run.output).toContain("stand-in gap declaration across cases");
+    });
+
+    // Why: an archived project is excluded from selection, but an archived ticket remains readable.
+    it("distinguishes an archived project ticket from a missing ticket", async () => {
+      const run = await checkWorkSourceCases(async (canaries) => {
+        const harness = await openExample(canaries);
+        const getIssue = harness.source.getIssue;
+        return {
+          ...harness,
+          source: {
+            ...harness.source,
+            getIssue: async (ref) => {
+              const result = await getIssue(ref);
+              return result.ok && result.value.projectId === "archived-project"
+                ? { ok: false, error: { kind: "not_found", resource: "issue", id: result.value.id } }
+                : result;
+            },
+          },
+        };
+      });
+      expect(run.status).toBe(1);
+      expect(run.output).toContain("listQueue gives the open tickets");
+      expect(run.output).toContain("not_found");
+    });
+
+    // Why: a dependency without readable state cannot be treated as proven complete.
+    it("rejects completion invented for an unknown blocker", async () => {
+      const run = await checkWorkSourceCases(async (canaries) => {
+        const harness = await openExample(canaries);
+        const listQueue = harness.source.listQueue;
+        return {
+          ...harness,
+          source: {
+            ...harness.source,
+            listQueue: async () => {
+              const result = await listQueue();
+              return result.ok
+                ? {
+                    ok: true,
+                    value: {
+                      ...result.value,
+                      tickets: result.value.tickets.map((ticket) => ({
+                        ...ticket,
+                        dependsOn: ticket.dependsOn.map((blocker) =>
+                          blocker.state === "unknown" ? { ...blocker, state: "closed" } : blocker,
+                        ),
+                      })),
+                    },
+                  }
+                : result;
+            },
+          },
+        };
+      });
+      expect(run.status).toBe(1);
+      expect(run.output).toMatch(/listQueue gives the open tickets.*unknown.*closed/);
+    });
+
+    const rejected = [
+      ["create_issue_leaks_access_token_on_post_commit_error", "leaked a secret canary"],
+      ["sends_issue_again_after_lost_reply", "post-commit response loss must dispatch"],
+      ["queue_shows_foreign_tickets", "listQueue gives the open tickets"],
+    ] as const;
+    for (const [fault, expected] of rejected) {
+      // Why: smaller tracker admission still catches secret leaks, write redispatch and foreign queue entries.
+      it(`still rejects ${fault}`, async () => {
+        const run = await checkWorkSourceCases((canaries) => open(canaries, { faults: [fault] }));
+        expect(run.status).toBe(1);
+        expect(run.output).toContain(expected);
+      });
+    }
   });
 
   // Why: formatting a large value with shared branches must finish within the ordinary test budget.

@@ -100,7 +100,10 @@ async function check(
   if (late) return refused("check_timeout", `The check of ${id} took more than 2 minutes and was stopped.`);
   if (passed) {
     const skipped = kind === "worker-runtime" ? output.match(/^Not checked: [^\r\n]+\.$/gm)?.at(-1) : undefined;
-    const text = skipped ? `Checked cases passed: ${id} (${kind}). ${skipped}` : `All cases passed: ${id} (${kind}).`;
+    const gaps = kind === "work-source" ? output.match(/^Declared tracker gaps: [a-zA-Z, ]+\.$/gm)?.at(-1) : undefined;
+    const text = skipped
+      ? `Checked cases passed: ${id} (${kind}). ${skipped}`
+      : `All cases passed: ${id} (${kind}).${gaps ? ` ${gaps}` : ""}`;
     return { status: "ok", data: { passed, message: text }, text };
   }
   // The report ends with the failed cases. A folder that can't be checked gets one sentence instead.

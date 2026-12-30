@@ -17,19 +17,36 @@ A connector is the code between the factory and one tool. Its kind is `work-sour
      `open` constructs a host runtime for one profile. Project setup calls it with only `ProviderProgramOptions` and reads `pins()`, so construction and pins must work with those inputs alone.
      Have `pins()` read the executable and effective start settings afresh. Return the connector ID and exact configured tool list with their versions and SHA-256 digests. For resume support, return the original `Resume` from `sessionRef(id)` and compare every field on resume.
      Call `const release = await runToken(spec.fence, signal)` and then `await release()` at turn launch. Give the token only to the program for the two loopback tool URLs in the session spec.
-   - `conformance.ts`, which exports `open` for the suite, with a stand-in for the tool made from its description. The stand-in keeps everything in memory and fails the way the tool does. It never reaches the real tool. If a tracker gives out the IDs of labels, accounts and webhooks itself, add `idFor(name)`: the tool's ID for a name that the suite uses, the same one each time. If one change of a ticket takes several requests, `setFault("post_commit_ambiguous", writes)` says after how many of them the reply is lost.
+   - `conformance.ts`, which exports `open` for the suite, with a stand-in for the tool made from its description. The stand-in keeps everything in memory and fails the way the tool does. It never reaches the real tool. If a tracker gives out the IDs of labels and accounts itself, add `idFor(name)`: the tool's ID for a name that the suite uses, the same one each time. If one change of a ticket takes several requests, `setFault("post_commit_ambiguous", writes)` says after how many of them the reply is lost.
      For a worker runtime, export an async, zero-argument `open` of type `OpenRuntime<YourValues>` and a synchronous `provider(): ConformanceProvider`.
      Use a fresh instance of the same connector code for each, with in-memory program I/O. For `open`, supply a valid spec and turn input and, with resume support, a reference the runtime already knows without a launch, and have `play` arm the next launch with the program frames for that scenario, including the exact `DECEPTIVE_TEXT` where called for. Set `resumes: false` for a runtime that refuses resume.
      Set `distinguishesDenied: false` if the program reports only success or failure for tool calls. For `mixed_tools`, the stand-in then emits the same failure for both unsuccessful calls, and the runtime reports both as `error`.
      For `provider`, supply the connector and an explicit fixture environment where `find` finds the absolute program path. Supply `signOut` and, if you implement `ask`, `failQuestion`. The stand-in's short question answers `"answer"` before that failure.
-4. **Check it**: `connector check <id>`, in MCP `factory_connector_check`. The check verifies the named export and its ID before running the suite. For worker runtimes it reports models, signed out and quota as unchecked.
-5. **Correct it until it passes.** A failed case is work still to do, so fix the connector without adding stand-in-only options or bring the stand-in into line with the tool, and check again until every case passes. Stop only if the tool itself makes a case impossible to pass, and tell the user which case and why.
+4. **Check it**: `connector check <id>`, in MCP `factory_connector_check`. The check verifies the named export and its ID before running the suite. For trackers it reports all declared gaps, even on a pass. For worker runtimes it reports models, signed out and quota as unchecked.
+5. **Correct it until it passes.** A connector has no option or switch used only by its stand-in. Fix the connector or bring the stand-in into line with the tool, then check again until every case passes. Stop only if the tool itself makes a case impossible to pass, and tell the user which case and why.
 6. **Tell the user** that it passed, what the tool can't do, and that their yes is needed before the factory uses it.
    For a worker runtime, ask the user to install the program, sign in with it, say yes with `node deploy/local/factory.ts own accept <id>`, and start the factory again. The connector's eligible models join the pool automatically.
 
 ## Names
 
 Use the same name for the folder, the exported `connector.id` and the `id` in `connector.yaml`. Use lowercase letters, digits and hyphens, beginning with a letter for worker runtimes.
+
+## Tracker admission
+
+Use the same gap declaration for every fixture opened by the stand-in. Declare a gap only when the tool lacks that information. The check requires the corresponding answer.
+
+| In `gaps`               | Required answer                                                                                                                                                                                                                                     |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workflowStates`        | Supply the exact native state IDs and categories the tool has, such as `open → unstarted` and `done → completed`. Return exactly that inventory.                                                                                                    |
+| `revisionAuthor: true`  | Declare `perRevisionAuthor: false`. For tickets and comments, return `verdict: "unattributed"` with no `author` and bind the evidence to the connector instance, object and revision. Use `edited_unverified` when no narrower reason is evidenced. |
+| `teamVisibility: true`  | Return `teamVisibility: "unknown"` on successful in-scope reads.                                                                                                                                                                                    |
+| `audience: true`        | Return `audience: "unknown"`, independently of visibility.                                                                                                                                                                                          |
+| `queueLabelNames: true` | Leave out `labels` on every queue ticket, including labelled tickets. When names are available, return the whole list, including `[]` for no labels, and omit it when the tool cuts it.                                                             |
+
+For tickets to start by themselves, expose the bound `instanceId`, include each queue ticket's native `sourceId` and current `sourceRevision`, and include the native IDs of its dependencies.
+Implement `getIssueFacts(ids)` to read current identity, state, revision, archive status and relations together, without ticket text or comments.
+Refuse the entire batch if any ID is missing or outside the allowed teams.
+An unknown blocker stays unknown, and a queue or backlog count fetched only in part must say it is incomplete.
 
 ## Find a tracker team or project
 

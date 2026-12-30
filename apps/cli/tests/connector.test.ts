@@ -24,12 +24,13 @@ const runSuite: NonNullable<Parameters<typeof toolClient>[1]> = async (kind, fol
     collect("broken at the end\n");
     return { late: false, passed: false };
   }
-  if (source.includes("polling: false,")) {
+  if (source.includes("missingIssueFacts: (ids)")) {
     collect(
-      "✖ failing tests:\n✖ capabilities and health failed (0.1ms)\n  connector must support webhooks or polling\n",
+      "✖ failing tests:\n✖ automatic start failed (0.1ms)\n  No ticket from this tracker can start by itself without instanceId and getIssueFacts.\n",
     );
     return { late: false, passed: false };
   }
+  collect("Declared tracker gaps: audience, queueLabelNames, revisionAuthor, teamVisibility, workflowStates.\n");
   return { late: false, passed: true };
 };
 
@@ -84,11 +85,16 @@ describe("connector", () => {
     expect(json.untrustedText).toContain(`import { RuntimeFault } from ${JSON.stringify(modulePath)};`);
   });
 
+  // Why: the CLI and MCP show the tracker gaps even when all shared cases pass.
   it("a check that passes says so", async () => {
     connector("connector-example");
     const { isError, json } = await agent.call("connector_check", { id: "connector-example" });
     expect(isError, JSON.stringify(json)).toBe(false);
-    expect(json).toStrictEqual({ passed: true, message: "All cases passed: connector-example (work-source)." });
+    expect(json).toStrictEqual({
+      passed: true,
+      message:
+        "All cases passed: connector-example (work-source). Declared tracker gaps: audience, queueLabelNames, revisionAuthor, teamVisibility, workflowStates.",
+    });
   });
 
   // Why: a successful local check must still tell the user which provider cases it leaves unchecked.
@@ -103,13 +109,16 @@ describe("connector", () => {
     });
   });
 
+  // Why: the report shows the case that failed and explains why its batch read is required.
   it("a failed check gives the failed cases with their messages", async () => {
     const file = join(connector("connector-faulty"), "index.ts");
-    writeFileSync(file, readFileSync(file, "utf8").replace("polling: true,", "polling: false,"));
+    writeFileSync(file, readFileSync(file, "utf8").replace("getIssueFacts: (ids)", "missingIssueFacts: (ids)"));
     const { isError, json, text } = await whole("connector_check", { id: "connector-faulty" });
     expect(isError).toBe(true);
     expect(json.code).toBe("check_failed");
-    expect(text).toMatch(/✖ capabilities and health .*\n.*connector must support webhooks or polling/);
+    expect(text).toMatch(
+      /✖ automatic start .*\n.*No ticket from this tracker can start by itself without instanceId and getIssueFacts\./,
+    );
   });
 
   it("every page of a long report comes from one run, and endless output is cut", async () => {

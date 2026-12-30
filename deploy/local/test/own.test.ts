@@ -242,8 +242,12 @@ describe("own", () => {
     expect(await state()).toStrictEqual(WAITS);
   });
 
+  // The connector says that its login works although the tracker refused it.
+  const HONEST = '{ status: "unavailable", reason: failure(cause).kind }';
+  const WRONG = '{ status: "ok", workspaceId: "w", actorId: "a", actorKind: "human" }';
+
   it("a connector whose suite fails is not asked about, and the case is named", async () => {
-    const { at, stored } = await example((source) => source.replace("polling: true,", "polling: false,"));
+    const { at, stored } = await example((source) => source.replace(HONEST, WRONG));
     const shown = await typing(at, "yes\r", ACCEPT);
     expect(shown).toMatch(/^The check of tracker failed, so it can't be accepted:\n {2}capabilities and health /);
     expect(shown).not.toMatch(/Type yes/);
@@ -251,13 +255,13 @@ describe("own", () => {
   });
 
   it("swapping in a passing version for the suite can't approve the failing version", async () => {
-    const { at, folder, stored } = await example((source) => source.replace("polling: true,", "polling: false,"));
+    const { at, folder, stored } = await example((source) => source.replace(HONEST, WRONG));
     const entry = join(folder, "index.ts");
     const failing = readFileSync(entry, "utf8");
     let checked: string | undefined;
     const swap: typeof check = async (kind, copy) => {
       checked = copy;
-      writeFileSync(entry, failing.replace("polling: false,", "polling: true,"));
+      writeFileSync(entry, failing.replace(WRONG, HONEST));
       try {
         return await check(kind, copy);
       } finally {

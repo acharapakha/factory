@@ -112,7 +112,9 @@ The typed contracts the factory uses for any product a user might swap: trackers
     Its `title` names the tracker and `open({ connectorInstanceId, allowedTeamIds, secret })` returns the work source.
     The optional `find(query, { secret })` returns the team and its settings, suggested matches or a lookup refusal before a project has an allowlist.
     The async `secret(name)` reads a login stored for that connector.
-  - `capabilities()` declares webhook, polling, client-supplied ID, per-revision authorship, blocking-relation and milestone support; `effectDeclarations()` declares the five write effect classes (`work_source_create_issue`, `work_source_update_issue`, `work_source_update_status`, `work_source_comment`, `work_source_create_relation`); `health()` reports workspace readiness without secret values.
+  - `capabilities()` declares webhook, polling, client-supplied ID, per-revision authorship, blocking-relation and milestone support.
+    The optional `effectDeclarations()` declares the five write effect classes.
+    `health()` reports workspace readiness without secret values.
   - `render(destination, payload, labels)` deterministically renders and canonicalizes the complete dispatched fields (including `title`) under monotonic provenance labels, sanitizes or rejects unsafe constructs for untrusted-and-sensitive content, and embeds canonical markers; `liveFacts(target)` reads uncached `teamVisibility`, `audience` and `integrations`, failing closed to `"unknown"`.
   - Reads (`getIssue`, `listIssues`, `listWorkflowStates`) enforce allowed-team scope (`not_found` across teams), map the seven `WorkflowStateCategory` values (failing closed on unknown categories), and emit per-revision `ObjectAuthorshipEvidence`.
   - `listQueue()` gives the open tickets of the allowed teams that are to do or in progress, each with its link, priority, age and the state of every ticket it waits for (`open`, `closed`, `cancelled` or `unknown`, never a guess), and the number of those in triage and backlog.
@@ -122,9 +124,14 @@ The typed contracts the factory uses for any product a user might swap: trackers
     `labels` holds the names of all the ticket's labels as untrusted text.
     It is absent if the tracker doesn't give them or cut the list.
   - For automatic choice, `QueueReader` names its instance, includes each ticket's source revision in the queue and supplies `getIssueFacts(ids)` in one tracker answer without ticket text or comments. A missing or out-of-scope issue refuses the batch.
-  - Inbound synchronization separates raw-byte HMAC webhook authentication (`authenticateWebhook`, deduplicated by signed bytes) from async team-scope resolution (`resolveWebhookScope`), alongside bounded-window Relay polling (`pollChanges`).
-  - Writes (`createIssue`, `updateIssue`, `updateIssueStatus`, `createComment`, `createBlockingRelation`) validate lowercase `UUID_V4` client IDs and rendered bytes, restrict relation mutations to `blocks` with bidirectional conflict checks, and reconcile through `probe()` without mapping errors to `absent`.
-- `./work-source/conformance`: `workSourceConformance(label, open)` registers the black-box suite every work-source connector must pass, covering capabilities, health, effect declarations, deterministic rendering and sanitization, uncached live facts, workflow states, the queue, team-scope isolation, authorship evidence, mutations, blocking-relation conflicts, probes, two-stage webhooks, multi-page polling, and secret-canary non-leakage.
+  - Optional inbound synchronization separates raw-byte HMAC webhook authentication (`authenticateWebhook`, deduplicated by signed bytes) from async team-scope resolution (`resolveWebhookScope`), alongside bounded-window Relay polling (`pollChanges`).
+  - Writes validate rendered bytes and any supported client IDs against lowercase `UUID_V4`.
+    Relation mutations are restricted to `blocks` with bidirectional conflict checks.
+    Generic updates and comment creation are optional, as is reconciliation through `probe()`, which never maps errors to `absent`.
+- `./work-source/conformance`: `workSourceCases(open)` checks the tracker contract used by the product, including scoped reads, queue and batch facts for automatic start, workflow states, revision binding, disclosure facts, safe rendering, supported plan and status writes, and secret-canary non-leakage.
+  The stand-in can declare a limited native state inventory, unavailable revision authorship, unknown visibility, unknown audience and unavailable queue label names, with required answers for each.
+  `workSourceConformance(label, open)` registers the shared cases in Bun.
+  `workSourceFullCases(open)` and `workSourceFullConformance(label, open)` retain complete protocol coverage for the existing connector fixtures, including effect declarations, integrations, exact comment edit times, generic updates, comment creation, UUIDs, milestones, probes, webhooks and polling.
 - `./code-host`: the `CodeHost` effect port.
   - `manifest()` declares `git_push`, `open_pr`, `update_pr` and `merge` with outside reach, no live facts for reach and a settle time or `never` for each class.
     Only `merge` declares shipping.
