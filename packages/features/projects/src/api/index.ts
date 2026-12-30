@@ -19,6 +19,7 @@ import {
 } from "@acharapakha/factory-domain/settings";
 import { kindOfWork } from "@acharapakha/factory-domain/work";
 import { isMap, isNode, isScalar, stringify } from "yaml";
+import { projectEnvironment } from "../environment.ts";
 import { mergeWayOf } from "../merge-way.ts";
 import { namesNoModel, profilesKey, readProfiles } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
@@ -91,6 +92,7 @@ const fields = [
   "passthrough",
   "reviewApproval",
   "helpers",
+  "environment",
   "linearProjectId",
   "merge",
 ];
@@ -187,6 +189,9 @@ export function parseProjectFileWithLaunch(
   const reviewApproval = reviewApprovalOf(input);
   if (reviewApproval === undefined || (reviewApproval && input.approvalCode !== false))
     return fail("invalid_review_approval", "reviewApproval");
+  const environment = projectEnvironment(input.environment);
+  if (typeof environment === "string")
+    return err({ code: "invalid_environment", line: line("environment"), message: environment });
   const helpers = helpersOf(input);
   if (helpers === undefined) return fail("invalid_helpers", "helpers");
   const mergeWay = mergeWayOf(input);
@@ -333,6 +338,7 @@ export function parseProjectFileWithLaunch(
       passthrough,
       reviewApproval,
       helpers,
+      ...(environment && { environment }),
       criticalPaths,
       allowedHosts,
       ...(linearProjectId !== undefined && { linearProjectId }),

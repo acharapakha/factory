@@ -45,6 +45,7 @@ export interface WorkerConfig {
   readonly reviewApproval: boolean;
   /** Whether the agent that writes a change may split it among helpers. */
   readonly helpers: boolean;
+  readonly environment?: boolean;
   /** The user's own folder, whose instructions are added to the rules of a run. */
   readonly ownRoot?: string;
   /** The folder with logins stored for the user's own connectors. */
@@ -94,6 +95,7 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
     criticalPaths: criticalPathsIn(env.FACTORY_CRITICAL_PATHS),
     passthrough: programsMayApprove(env, projectId),
     reviewApproval: reviewMayApprove(env, projectId),
+    ...(env.FACTORY_ENVIRONMENT === "on" && { environment: true }),
     helpers: env.FACTORY_HELPERS === "on",
     ...(env.FACTORY_OWN_ROOT?.trim() && { ownRoot: folder("FACTORY_OWN_ROOT") }),
     ...(env.FACTORY_OWN_SECRETS_ROOT?.trim() && { ownSecretsRoot: folder("FACTORY_OWN_SECRETS_ROOT") }),

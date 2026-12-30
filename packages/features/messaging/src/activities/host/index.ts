@@ -10,6 +10,7 @@ import { verifyLaunchContent, verifyTurnContent } from "@acharapakha/factory-con
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 
 export interface LaunchBinding {
+  readonly itemId: string;
   readonly receipt: AssemblyReceipt;
   readonly content: LaunchContent;
   readonly profileId: string;
@@ -63,6 +64,7 @@ export function contentReaders(files: Pick<ArtifactStore, "get">) {
         return matches[0].version;
       };
       return {
+        itemId: assembly.itemId,
         receipt,
         content,
         profileId,

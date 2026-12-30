@@ -4,7 +4,8 @@ name: projects
 purpose: Validate project setup input, report settings requiring owner proof, and set up a project.
 owner: core
 imports: []
-entries: ["./api"]
+entries: ["./api", "./activities/host"]
+host_activities: { imports: [] }
 tables:
   owns: [project_setups, project_changes, question_holds, project_deny_sources]
 external:
@@ -32,6 +33,10 @@ The project ID is a UUID in lower case.
 The configuration ID binds the resolved settings.
 Success includes ownerProof requirements with source lines.
 Failure gives a code and line without echoing file values.
+
+The optional `environment` launch switch selects a container image source, extra instructions and project commands.
+The runner shares the validator through `./activities/host`, which imports no setup or storage code.
+The switch stays out of stored setup.
 
 Both parsers validate the optional `allowedHosts` list against the runner's hostname grammar. `parseProjectFileWithLaunch(text, defaults)` returns the same setup result alongside the launch switches, including `allowedHosts` when specified. The caller decides whether to supply the legacy host list when this field is absent.
 

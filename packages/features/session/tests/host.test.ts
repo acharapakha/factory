@@ -12,7 +12,16 @@ import { aRelease } from "@acharapakha/factory-testkit";
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { MockActivityEnvironment } from "@temporalio/testing";
-import { agentFiles, canAbandonTurn, createSessionHost, hostClean, Refusal } from "../src/activities/host/index.ts";
+import {
+  agentFiles,
+  canAbandonTurn,
+  createSessionHost,
+  hostClean,
+  Refusal,
+  requestEnvironment,
+  serveEnvironments,
+  ticketEnvironment,
+} from "../src/activities/host/index.ts";
 import {
   callTool,
   closeHostFixtures,
@@ -234,6 +243,85 @@ describe("host", () => {
       mock.restore();
       jest.useRealTimers();
     }
+  });
+
+  // Why: admission alone may choose the image, even for later sessions with a different checkout.
+  it("keeps the target image and project commands across a runner restart", async () => {
+    const f = fixtureHost();
+    const settingsFile = join(f.root, "settings.json");
+    f.options.proxy = { containerId: "proxy", settingsFile };
+    const baseRevision = "a".repeat(40);
+    const target = { repository: "repo", baseRevision, itemId: "work" };
+    const image = `project@${hash("built")}`;
+    const exported: string[] = [];
+    const clone = f.options.workspace.prepare;
+    f.options.workspace.prepare = async (input) => {
+      if (input.repository) exported.push(input.repository.baseRevision);
+      const result = await clone(input);
+      await fs.mkdir(join(f.workspace, ".git"), { recursive: true });
+      return result;
+    };
+    f.options.repository = async () => ({ path: f.workspace, hosts: ["packages.example.org"] });
+    const grants = () => JSON.parse(readFileSync(settingsFile, "utf8")).runs;
+    {
+      await using _service = await serveEnvironments(f.options, "test: cargo test", async ({ repository, network }) => {
+        await setImmediate();
+        expect(existsSync(repository)).toBe(true);
+        expect(existsSync(join(repository, ".git"))).toBe(false);
+        expect(network.env.HTTPS_PROXY).toContain("@172.19.0.2");
+        expect(grants()).toMatchObject([{ hosts: ["packages.example.org"] }]);
+        return image;
+      });
+      expect(await requestEnvironment(f.root, target)).toBe(true);
+      expect(await requestEnvironment(f.root, target)).toBe(true);
+      expect(await requestEnvironment(f.root, { ...target, baseRevision: "b".repeat(40) })).toBe(false);
+    }
+    expect(exported).toEqual([baseRevision]);
+    expect(grants()).toEqual([]);
+    expect(f.steps).toContain("network");
+    const read = f.options.readLaunch;
+    f.options.readLaunch = async (receipt) => {
+      const pin = await ticketEnvironment(f.root, target.itemId);
+      if (!pin) expect.unreachable();
+      return {
+        ...(await read(receipt)),
+        environment: {
+          ...pin,
+          containers: {
+            ...f.options.containers,
+            inspectImage: async () =>
+              ok({ id: hash("built"), repoDigests: [image], os: "linux", architecture: "arm64" }),
+            createSandbox: async (spec) => {
+              const made = await f.options.containers.createSandbox(spec);
+              return made.ok ? ok({ ...made.value, imageId: hash("built") }) : made;
+            },
+          },
+        },
+      };
+    };
+    f.launch.workspace = { repository: "repo", baseRevision: "c".repeat(40) };
+    f.launch.writer = true;
+    f.state.head = f.launch.workspace.baseRevision;
+    const host = await f.open();
+    await host.ready();
+    expect(f.sandboxes[0]?.image).toBe(image);
+    await host.run(execution);
+    expect(f.specs[0]?.prompt).toContain("test: cargo test");
+    await host.end();
+  });
+
+  // Why: a refused build must leave no access or ticket pin that would prevent a corrected start.
+  it("retires the build grant even when the builder refuses", async () => {
+    const f = fixtureHost();
+    const settingsFile = join(f.root, "settings.json");
+    f.options.proxy = { containerId: "proxy", settingsFile };
+    await using _service = await serveEnvironments(f.options, "", async () => undefined);
+    expect(await requestEnvironment(f.root, { itemId: "work", repository: "repo", baseRevision: "a".repeat(40) })).toBe(
+      false,
+    );
+    expect(JSON.parse(readFileSync(settingsFile, "utf8")).runs).toEqual([]);
+    expect(f.steps).toContain("network");
+    expect(await ticketEnvironment(f.root, "work")).toBeUndefined();
   });
 
   it("omits a finished program while releasing its transcript", async () => {
