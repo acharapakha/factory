@@ -9252,7 +9252,10 @@ describe("platform-db", () => {
   it("project spend reads numbered starts and isolated usage without ticket or launch text", async () => {
     const project = await openProject();
     const { projectId, context, asOwner } = project;
-    const { itemId, runId, logicalTurn, fence } = await startRun(project, "first", { model: "pinned" });
+    const { itemId, runId, logicalTurn, fence } = await startRun(project, "first", {
+      model: "pinned",
+      writing: "a".repeat(40),
+    });
     await startRun(await openProject(), "first", { model: "other" });
     const unlinked = await startRun(project, "unlinked");
     const ticket = { identifier: "key", title: "private title", objective: { text: "private objective" } };
@@ -9293,6 +9296,29 @@ describe("platform-db", () => {
       pending: false,
     });
     expect(JSON.stringify(rows)).not.toMatch(/private|rules|objective|effort|provenance/);
+
+    // A run that failed before assembly has a runtime pin and transitions, but no attempt to charge.
+    const owner = await login("factory_migrator");
+    deferLiveCleanup(() => owner.end());
+    await pinRun(owner, projectId, itemId, "early");
+    await asOwner(
+      `insert into public.run_fences values
+      ($1,'early',0,null,'none','new_attempt',true,'{"tag":"failed","runId":"early"}',2)`,
+      [projectId],
+    );
+    await asOwner(
+      `insert into public.activity_results values
+      ($1,'run/early',2,'session.recordTransition.v1',sha256('a'),'{"revision":1,"recordedAt":"2026-02-01T10:00:00.000Z"}',null),
+      ($1,'run/early',3,'session.recordTransition.v1',sha256('b'),'{"revision":2,"recordedAt":"2026-02-01T10:01:00.000Z"}',null)`,
+      [projectId],
+    );
+    const client = await openOwner(project);
+    const spend = await session.readTogether(client.context, (read) => read.itemRunSpendRows(itemId));
+    expect(spend?.runs.map((r) => [r.itemId, r.runId, r.part, r.startedAt, r.endedAt])).toStrictEqual([
+      [itemId, "early", null, "2026-02-01T10:00:00.000Z", "2026-02-01T10:01:00.000Z"],
+      [itemId, runId, "wrote", null, null],
+    ]);
+    expect(spend?.attempts).toStrictEqual(rows.attempts.slice(0, 1));
   });
 
   it("project spend rejects a snapshot with only one spend setting", async () => {
