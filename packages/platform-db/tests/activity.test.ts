@@ -891,6 +891,28 @@ describe("activity", () => {
     expect(stored).toMatchObject({ factType: "item.outline", statement: "Failed. Reason: journal_unread." });
   });
 
+  it("sends nothing when the claim returns at the delivery deadline", async () => {
+    jest.useFakeTimers();
+    const ctx = await session((sql) => {
+      if (sql.includes("with due")) jest.advanceTimersByTime(20);
+      return answer(sql, dispatch);
+    });
+    let sends = 0;
+    const result = await relayOnce(
+      ctx,
+      {
+        ...targets,
+        async dispatch() {
+          sends++;
+          return "delivered";
+        },
+      },
+      25,
+    );
+    expect(sends).toBe(0);
+    expect(result).toMatchObject({ state: "pending", code: "uncertain" });
+  });
+
   // A hung target must see cancellation before the row can be claimed again.
   it("relay timeout aborts wake, check and dispatch and prevents a late resend", async () => {
     let row = wake;

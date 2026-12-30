@@ -99,6 +99,7 @@ async function deliver(
     const [allowed] = await repository(ctx).run((tx) => tx.query(sql.canSendStart, row.id, row.nonce));
     if (!allowed || limit.signal.aborted) return "uncertain";
   }
+  if (prior === "absent" && Date.now() >= limit.deadline) return "uncertain";
   // The timeout can win while dispatch is still in flight. Drop the proof before calling it.
   if (prior === "absent") row.neverSent = false;
   const result = prior === "absent" ? await targets.dispatch(intent, limit) : prior;
@@ -223,6 +224,7 @@ export async function relayOnce(
 ) {
   if (!Number.isSafeInteger(leaseMs) || leaseMs < 1 || leaseMs > 300_000) throw new Error("Invalid relay lease");
   const { run } = repository(ctx);
+  const started = Date.now();
   const [row] = await run((tx) =>
     tx.query(sql.claim, ctx.projectId, leaseMs, kind === "dispatch" ? 1 : kind === "wake" ? 2 : null),
   );
@@ -230,13 +232,16 @@ export async function relayOnce(
   const { id, attempt, nonce, receiptKey, intent, age, neverSent: noEarlierSend } = row;
   const controller = new AbortController();
   const duration = Math.ceil(leaseMs * 0.8);
-  const limit = { signal: controller.signal, deadline: Date.now() + duration };
+  const limit = { signal: controller.signal, deadline: started + duration };
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<"uncertain">((resolve) => {
-    timer = setTimeout(() => {
-      controller.abort();
-      resolve("uncertain");
-    }, duration);
+    timer = setTimeout(
+      () => {
+        controller.abort();
+        resolve("uncertain");
+      },
+      Math.max(0, limit.deadline - Date.now()),
+    );
   });
   const answer = await Promise.race([deliver(ctx, row, targets, limit), timeout])
     .catch((error: unknown) => {
