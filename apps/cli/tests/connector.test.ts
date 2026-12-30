@@ -30,6 +30,7 @@ const runSuite: NonNullable<Parameters<typeof toolClient>[1]> = async (kind, fol
     );
     return { late: false, passed: false };
   }
+  collect("Not checked: an unknown kind of status.\n");
   collect("Declared tracker gaps: audience, queueLabelNames, revisionAuthor, teamVisibility, workflowStates.\n");
   return { late: false, passed: true };
 };
@@ -85,7 +86,7 @@ describe("connector", () => {
     expect(json.untrustedText).toContain(`import { RuntimeFault } from ${JSON.stringify(modulePath)};`);
   });
 
-  // Why: the CLI and MCP show the tracker gaps even when all shared cases pass.
+  // Why: a passing tracker check reports both declared gaps and unchecked status kinds.
   it("a check that passes says so", async () => {
     connector("connector-example");
     const { isError, json } = await agent.call("connector_check", { id: "connector-example" });
@@ -93,7 +94,7 @@ describe("connector", () => {
     expect(json).toStrictEqual({
       passed: true,
       message:
-        "All cases passed: connector-example (work-source). Declared tracker gaps: audience, queueLabelNames, revisionAuthor, teamVisibility, workflowStates.",
+        "Checked cases passed: connector-example (work-source). Declared tracker gaps: audience, queueLabelNames, revisionAuthor, teamVisibility, workflowStates. Not checked: an unknown kind of status.",
     });
   });
 

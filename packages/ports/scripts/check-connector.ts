@@ -17,7 +17,7 @@ const SUITES = new Map<
   (
     open: unknown,
     reportGaps: (names: readonly string[]) => void,
-  ) => readonly { name: string; run: () => Promise<void> }[]
+  ) => readonly { name: string; run: () => Promise<void> | Promise<string | undefined> }[]
 >([
   ["work-source", (open, reportGaps) => workSourceCases(open as OpenWorkSource, reportGaps)],
   ["worker-runtime", (open) => workerRuntimeCases(open as OpenRuntime<RuntimeValues>, 15_000)],
@@ -88,7 +88,8 @@ export async function checkConnector(
     let status = 0;
     for (const { name, run: runCase } of cases) {
       try {
-        await runCase();
+        const unchecked = await runCase();
+        if (unchecked) skipped.push(unchecked);
       } catch (error) {
         status = fail(caseFailure(name, error));
       }

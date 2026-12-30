@@ -59,11 +59,11 @@ describe("check connector", () => {
   describe("admission for a tracker with open and done", () => {
     const gaps = "Declared tracker gaps: audience, queueLabelNames, revisionAuthor, teamVisibility, workflowStates.";
 
-    // Why: a real two-state tracker can be admitted and the result tells the author which gaps were checked.
+    // Why: a real two-state tracker can be admitted and the result names its gaps and the unknown status kind it leaves unchecked.
     it("passes with all five honest gaps", async () => {
       const run = await checkWorkSourceCases(openExample);
       expect(run.status, run.output).toBe(0);
-      expect(run.output.trim()).toBe(gaps);
+      expect(run.output.trim()).toBe(`Not checked: an unknown kind of status.\n${gaps}`);
     });
 
     type Source = Awaited<ReturnType<OpenWorkSource>>["source"];
@@ -160,6 +160,81 @@ describe("check connector", () => {
         expect(run.output).toContain(gaps);
       });
     }
+
+    // Why: every ticket and comment needs an honest reason when revision authorship is unavailable.
+    it("rejects missing, invented and too-specific authorship reasons", async () => {
+      for (const [target, reason] of [
+        ["ticket", undefined],
+        ["listed ticket", "invented"],
+        ["second comment", undefined],
+        ["second comment", "missing_actor"],
+      ] as const) {
+        const run = await checkWorkSourceCases(async (canaries) => {
+          const harness = await openExample(canaries);
+          const { source } = harness;
+          const changeReason = <T extends { authorship: { unattributedReason?: string } }>(item: T): T => ({
+            ...item,
+            authorship: { ...item.authorship, unattributedReason: reason },
+          });
+          return {
+            ...harness,
+            source: {
+              ...source,
+              async getIssue(ref) {
+                const result = await source.getIssue(ref);
+                if (!result.ok || target === "listed ticket" || result.value.title !== "Owner authored ticket")
+                  return result;
+                const issue = result.value;
+                const comments = issue.comments.map((comment) =>
+                  comment.body === "Unedited collaborator comment" ? changeReason(comment) : comment,
+                );
+                return {
+                  ok: true,
+                  value: target === "ticket" ? changeReason(issue) : { ...issue, comments },
+                };
+              },
+              async listIssues(query) {
+                const result = await source.listIssues(query);
+                if (!result.ok || target !== "listed ticket") return result;
+                return { ok: true, value: { ...result.value, issues: result.value.issues.map(changeReason) } };
+              },
+            },
+          };
+        });
+        expect(run.status, target).toBe(1);
+        expect(run.output).toContain("unattributedReason");
+        const received = reason === "invented" ? "invalid" : reason;
+        expect(run.output).toContain(`got ${received === undefined ? "undefined" : `'${received}'`}`);
+      }
+    });
+
+    // Why: readiness needs a recognized actor kind, including human for tools that use a person's login.
+    it("requires a recognized actor kind in shared health checks", async () => {
+      for (const [actorKind, status] of [
+        ["app", 0],
+        ["service", 0],
+        ["human", 0],
+        ["invented", 1],
+        [undefined, 1],
+      ] as const) {
+        const run = await checkWorkSourceCases(async (canaries) => {
+          const harness = await openExample(canaries);
+          const { source } = harness;
+          return {
+            ...harness,
+            source: {
+              ...source,
+              async health() {
+                const health = await source.health();
+                return health.status === "ok" ? { ...health, actorKind: actorKind as "human" } : health;
+              },
+            },
+          };
+        });
+        expect(run.status, run.output).toBe(status);
+        if (status === 1) expect(run.output).toContain("healthy.actorKind");
+      }
+    });
 
     // Why: auto-start cannot choose a ticket safely without a scoped batch read.
     it("explains why getIssueFacts is required", async () => {
