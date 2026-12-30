@@ -1,5 +1,9 @@
 # Client contract changes
 
+## 1.6.0
+
+- Installation owners can read the draft `getNewVersion()` and choose `now`, `once-idle` or `cancel` with `chooseNewVersion({ requestId, choice })`. Show the returned sentence when the update is due. New starts paused for an update give `update_waiting`.
+
 ## 1.4.0
 
 - Owners can ask about a ticket with `askTicket(id, body)` and follow the question with `getTicketChat(id)`. All starts of the ticket share the same history, sources and costs. Poll while the state is `answering`.

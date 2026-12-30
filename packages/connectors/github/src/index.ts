@@ -64,7 +64,7 @@ export { judgeChecks } from "@acharapakha/factory-ports/code-host";
 export { type ChangedFile, changedFiles } from "./changed-files.ts";
 export type { CheckLogs, ObserveAttempts } from "./check-evidence.ts";
 export type { MergeRule } from "./facts.ts";
-export { findGitHubProject, findGitHubRepositories, findGitHubRepository } from "./find.ts";
+export { checkoutVersions, findGitHubProject, findGitHubRepositories, findGitHubRepository } from "./find.ts";
 export { type GhExec, type GhLogin, ghExecutor } from "./gh.ts";
 export { mirrorIncludes, NON_FAST_FORWARD } from "./git.ts";
 export { type GitExec, gitExecutor } from "./git-runner.ts";

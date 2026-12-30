@@ -12778,7 +12778,7 @@ const schema151 = {
       required: ["variant", "reason"],
       properties: {
         variant: { const: "refused" },
-        reason: { type: "string", enum: ["ineligible", "draining", "evidence_changed", "unproved"] },
+        reason: { type: "string", enum: ["ineligible", "draining", "update_waiting", "evidence_changed", "unproved"] },
       },
     },
   ],
@@ -13000,7 +13000,13 @@ function validate63(
               errors++;
             }
             if (
-              !(data3 === "ineligible" || data3 === "draining" || data3 === "evidence_changed" || data3 === "unproved")
+              !(
+                data3 === "ineligible" ||
+                data3 === "draining" ||
+                data3 === "update_waiting" ||
+                data3 === "evidence_changed" ||
+                data3 === "unproved"
+              )
             ) {
               const err12 = {
                 instancePath: instancePath + "/reason",

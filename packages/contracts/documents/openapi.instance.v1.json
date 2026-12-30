@@ -334,6 +334,218 @@
         }
       }
     },
+    "/v1/instance/new-version": {
+      "get": {
+        "operationId": "GetNewVersion",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NewVersion_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["human_owner"],
+        "x-factory-scope": "instance",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ],
+        "x-factory-lifecycle": "draft"
+      },
+      "post": {
+        "operationId": "ChooseNewVersion",
+        "parameters": [],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ChooseNewVersionResult_v1" } }
+            }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["human_owner"],
+        "x-factory-scope": "instance",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "quarantined",
+          "scan_timeout",
+          "login_unavailable"
+        ],
+        "x-factory-lifecycle": "draft",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ChooseNewVersionInput_v1" } } }
+        }
+      }
+    },
     "/v1/instance/own": {
       "get": {
         "operationId": "ListOwn",
@@ -1987,6 +2199,73 @@
             }
           },
           "why": { "type": "string", "maxLength": 2000 }
+        }
+      },
+      "ChooseNewVersionInput_v1": {
+        "title": "ChooseNewVersionInput",
+        "$comment": "lifecycle: draft.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requestId", "choice"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" },
+          "choice": { "type": "string", "enum": ["now", "once-idle", "cancel"] }
+        }
+      },
+      "ChooseNewVersionResult_v1": {
+        "title": "ChooseNewVersionResult",
+        "$comment": "lifecycle: draft.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requestId", "answer"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" },
+          "answer": { "$ref": "#/components/schemas/NewVersion_v1" }
+        }
+      },
+      "NewVersion_v1": {
+        "title": "NewVersion",
+        "$comment": "lifecycle: draft.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["state", "running", "waitingFor", "staysOpen", "sentence"],
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": ["current", "available", "waiting", "due", "updating", "updated", "failed"]
+          },
+          "running": { "type": "string" },
+          "available": { "type": "string", "pattern": "^[0-9a-f]{40,64}$" },
+          "changes": { "type": "array", "maxItems": 5, "items": { "type": "string", "maxLength": 160 } },
+          "choice": { "type": "string", "enum": ["now", "once-idle"] },
+          "waitingFor": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["projectId", "itemId", "ticket"],
+              "properties": {
+                "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+                "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+                "ticket": { "type": "string" }
+              }
+            }
+          },
+          "staysOpen": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["projectId", "itemId", "ticket", "why"],
+              "properties": {
+                "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+                "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+                "ticket": { "type": "string" },
+                "why": { "type": "string" }
+              }
+            }
+          },
+          "sentence": { "type": "string" }
         }
       },
       "OwnChange_v1": {

@@ -71,6 +71,7 @@ const REFUSED = [
   // Control over work, projects and access.
   "CancelWork",
   "ChangeProject",
+  "ChooseNewVersion",
   "ControlEnrollment",
   "ControlProjectLifecycle",
   "CreateProject",
@@ -104,6 +105,7 @@ const REFUSED = [
   "GetInstanceEffectiveSettings",
   "GetLeaseQueuePosition",
   "GetMachineCommand",
+  "GetNewVersion",
   "GetWorkContext",
   "ListLeases",
   "RegisterResource",

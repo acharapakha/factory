@@ -30,6 +30,7 @@ import { enqueueIntent, type Intent } from "./outbox.ts";
 import { conflict, invalid } from "./refusal.ts";
 
 interface Repository {
+  updateWaiting: () => boolean;
   client: ClientPrincipal | undefined;
   ownerChannel: string | undefined;
   actor: ActorRef;
@@ -65,13 +66,15 @@ const actsFor = ({ actor, origin }: ClientPrincipal, sponsor: ActorRef): boolean
   actor.onBehalfOf === sponsor.actorId &&
   actor.instanceId === sponsor.instanceId;
 
-export const openRepositories = (options: Options) => openRepositoriesFor(openStore(options));
+export const openRepositories = (options: Options, updateWaiting?: () => boolean) =>
+  openRepositoriesFor(openStore(options), updateWaiting);
 
 export function openRepositoriesFor(
   store: Pick<
     ReturnType<typeof openStore>,
     "close" | "isOwner" | "listProjects" | "resolveScope" | "withMachineTx" | "withProjectTx"
   >,
+  updateWaiting = () => false,
 ) {
   return {
     close: store.close,
@@ -105,6 +108,7 @@ export function openRepositoriesFor(
       if (scope.ok) {
         const context = scope.value;
         issued.set(context, {
+          updateWaiting,
           client,
           ownerChannel: client?.verifiedOwnerChannel ? client.channel : undefined,
           actor,
