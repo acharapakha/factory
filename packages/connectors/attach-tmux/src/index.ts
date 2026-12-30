@@ -22,6 +22,8 @@ import {
 import { allowed, privateSocketMode, settings, viewerArguments } from "./access.ts";
 import { format } from "./format.ts";
 
+export { pane } from "./format.ts";
+
 const run = promisify(execFile);
 type RunTmux = (
   file: string,
@@ -127,22 +129,28 @@ function writer(feed: Socket) {
   const pending: string[] = [];
   let gap = false;
   let busy = false;
+  let command = "";
   function flush() {
     if (feed.destroyed) return;
+    if (command) pending.push(command);
+    command = "";
     const batch = `${gap ? "\n" : ""}${pending.join("\n")}\n`;
     pending.length = 0;
     gap = false;
     feed.write(batch, () => {
-      if (pending.length) flush();
+      if (pending.length || command) flush();
       else busy = false;
     });
   }
   return (line: string) => {
-    if (pending.length === VIEW_ROW_LIMIT) {
-      pending.shift();
-      gap = true;
+    if (line.startsWith("{")) command = line;
+    else {
+      if (pending.length === VIEW_ROW_LIMIT) {
+        pending.shift();
+        gap = true;
+      }
+      pending.push(line);
     }
-    pending.push(line);
     if (!busy) {
       busy = true;
       setImmediate(flush);

@@ -29,7 +29,12 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
   Delivery uses that identity or an installation grant scoped to the repository.
   GitHub enforces access on each request.
   Explicit access checks still verify the repository role or installation permissions.
-- May import contracts, platform-scan, its own port and Node built-ins. Pushes and probes use the host's Git executable in a fresh bare repository. Both bindings pass the token through an isolated Git environment with helpers and user configuration disabled.
+- May import contracts, platform-scan, its own port and Node built-ins.
+  Pushes and probes use the host's Git executable in a fresh bare repository.
+  For each authenticated Git command, both bindings put the host-scoped authorization header in a temporary config file (0600) in its own private directory (0700).
+  Git and its helpers receive only the path in their environment and no credential in their arguments.
+  Git ignores user configuration and credential helpers and follows no redirects.
+  The connector removes the directory after the command, including on failure.
 
 ## Interface
 
@@ -46,7 +51,14 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 - `checkAccess(repo, permissionSet)` returns the installation grants or the verified repository roles for that login, or a typed refusal.
 - `pushBranch` atomically updates a SHA-1 or SHA-256 branch with a lease. With a non-null `expectedOldSha`, `headSha` must be a strict descendant in the mirror. An unchanged, amended or rewritten commit is refused with reason `non_fast_forward` once the ancestry is known. Missing or unreadable history is `host_unreadable`. These local refusals are marked `notSent` and precede the request for write access. It rejects linked or alternate object stores before requesting write access. For both `pushBranch` and `headIncludesBase`, the host owns the mirror, fills it by fetch and keeps it stable during a call.
 - `probeRef` compares the remote branch with an expected commit using read access. Callers can reconcile an uncertain push without retrying it.
-- `mirrorRepository({ repo, branch, path })` makes or updates a bare copy of one branch and returns the commit that this call fetched. The port's suite covers a first copy, an update and a missing branch. The credential goes to Git through its environment alone. The copy names its repository. A folder that names another one, two addresses, or any setting Git doesn't write for a new copy is refused. Two calls at the same time each return the commit they fetched themselves. A failed fetch is an error, so an old commit is never returned as the current one. The first copy appears under its name only when it is complete. Each Git step has `mirrorTimeoutMs`, 10 minutes by default.
+- `mirrorRepository({ repo, branch, path })` makes or updates a bare copy of one branch and returns the commit that this call fetched.
+  The port's suite covers a first copy, an update and a missing branch.
+  The copy names its repository.
+  A folder that names another one, two addresses, or any setting Git doesn't write for a new copy is refused.
+  Two calls at the same time each return the commit they fetched themselves.
+  A failed fetch is an error, so an old commit is never returned as the current one.
+  The first copy appears under its name only when it is complete.
+  Each Git step has `mirrorTimeoutMs`, 10 minutes by default.
 - `publishedTexts({ mirrorPath, baseSha, headSha }, executeGit?)` reads what a push of these commits would make public: every commit's message as it is stored and as its declared encoding gives it, the names of the files that any of them added, changed or removed, and every added line.
   What is removed can have any size.
   It also finds what a later commit removed, needs no login and asks nobody.
