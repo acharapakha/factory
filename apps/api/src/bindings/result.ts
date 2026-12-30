@@ -63,7 +63,9 @@ export function resultBindings(
       if (!item) return (await read.intake(id)) ? null : undefined;
       // A stage that writes or reviews stores a result too, so the route decides.
       const stageId = item.route.at(-1)?.stageId;
-      if (stageId !== "investigate" && !(stageId === "brief" && item.workType === "research")) return null;
+      const reviewingReport = stageId === "review" && item.route.at(-2)?.stageId === "investigate";
+      if (stageId !== "investigate" && !(item.workType === "research" && (stageId === "brief" || reviewingReport)))
+        return null;
       const stored = await read.researchBrief(id);
       if (!stored) return null;
       const active =

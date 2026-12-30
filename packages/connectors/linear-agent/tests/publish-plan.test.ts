@@ -319,11 +319,31 @@ describe("publish plan", () => {
       if (changed) issue.description = issue.description.replace("Nothing.", "Everything.");
 
       // Also for a caller that keeps what it doesn't know: this text is known.
-      const result = await publish({ todo: true, keepUnknown: true });
+      const result = await publish({ todo: true, keepUnknown: true, checkRevision: true });
       if (!result.ok) expect.unreachable(JSON.stringify(result));
       expect(result.moved).toStrictEqual(changed ? ["show", "read"] : ["show", "write", "read"]);
       expect(result.changed).toStrictEqual(changed ? [{ key: "write", differs: ["description"] }] : undefined);
     }
+  });
+
+  it("refuses an edit between the text comparison and the move", async () => {
+    const { fake, source, publish, states } = open();
+    const changing: WorkSource = {
+      ...source,
+      async updateIssueStatus(input) {
+        const issue = shown(fake, "show");
+        if (input.issueId === issue.id) Object.assign(issue, { title: "Another title", updatedAt: fake.tick() });
+        return source.updateIssueStatus(input);
+      },
+    };
+    const stopped = await publish({ source: changing, todo: true, checkRevision: true });
+    if (stopped.ok || stopped.step !== "order") expect.unreachable(JSON.stringify(stopped));
+    expect([stopped.key, stopped.moved]).toEqual(["show", []]);
+    expect(states()).toEqual(Array(3).fill(state("backlog")));
+
+    const next = await publish({ todo: true, checkRevision: true });
+    if (!next.ok) expect.unreachable(JSON.stringify(next));
+    expect([next.moved, next.changed]).toEqual([["write", "read"], [{ key: "show", differs: ["title"] }]]);
   });
 
   // Why: the links take a while, and a list from before them would hide what somebody changes meanwhile.

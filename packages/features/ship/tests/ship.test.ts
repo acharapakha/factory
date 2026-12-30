@@ -505,6 +505,20 @@ describe("ship", () => {
     expect(findings?.find((f) => f.code === "protected_path")?.subjects).toStrictEqual(["private/original"]);
   });
 
+  // Why: the owner must see a protected file that the join names for previously pushed history.
+  it("names a restored protected path on the approval", async () => {
+    const { snapshot, assess, store } = await fixture();
+    if (!(snapshot.summary && snapshot.policy && snapshot.critical)) expect.unreachable();
+    const path = "src/CHARTER.md";
+    snapshot.policy.protectedPaths = ["**/CHARTER.md"];
+    snapshot.summary.files.push({ path, status: "modified", additions: 0, deletions: 0, binary: false });
+    snapshot.critical.files = [...snapshot.critical.files, { path, change: "changed" }];
+    const result = await assess();
+    expect(result.variant).toBe("owner_required");
+    const findings = store.records.get(result.assessmentRef)?.assessment.findings;
+    expect(findings?.find((f) => f.code === "protected_path")?.subjects).toStrictEqual([path]);
+  });
+
   // Why: an already pushed branch after denial needs a CI finding and must never receive new authority.
   it("a denied merge can report red CI on the pushed head only", async () => {
     const { store, snapshot, assess } = await fixture({ requiredChecks: ["ci-ok"] });
@@ -1290,6 +1304,28 @@ describe("ship", () => {
     expect(many).toMatch(/^base_clash:packages_some_folder_file-0\.ts:.*:and_\d+_more$/);
     for (const reason of [many, clashReason(["\u00e4", "x".repeat(300)]), clashReason(["../\n:evil"])])
       if (!validateId(reason)) expect.unreachable(reason);
+  });
+
+  it("watches only confirmed conflicts of the published head, without an approval or a new assessment", async () => {
+    const { store, input, mergeStepId } = await fixture({ openPr: 17, expectedOldRevision: head });
+    const check = () =>
+      store.run["gate.outsideReview.v1"]({
+        scope: input.scope,
+        operationKey: input.operationKey,
+        approvalId: "pending",
+        mergeStepId,
+      });
+    for (const [headSha, mergeability, expected] of [
+      [head, "calculating", "go_on"],
+      [head, "behind", "go_on"],
+      [base, "conflict", "go_on"],
+      [head, "conflict", "conflict"],
+    ] as const) {
+      store.pr = { ok: true, value: { state: "open", headSha, mergeability } };
+      expect(await check()).toBe(expected);
+    }
+    expect(store.records.size).toBe(0);
+    expect(store.targets).toStrictEqual([]);
   });
 
   it("a strict queue keeps the critical review attached to the published head after the target advances", async () => {

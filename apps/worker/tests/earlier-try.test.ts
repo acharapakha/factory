@@ -82,7 +82,7 @@ describe("earlier try", () => {
       [joined, joinedDiff, [join]],
     ] as const) {
       const db = reads({}, { joins: [...joins] });
-      expect(await lastChange(first, db)).toBe(revision);
+      expect(await lastChange(first, db)).toEqual({ headRevision: revision, finishedRevision: headRevision });
       const next = await carry(first, revision, db);
       expect(next?.diffDigest).toBe(digest);
       expect(next?.objection).toBeUndefined();
@@ -99,7 +99,29 @@ describe("earlier try", () => {
 
   it("a round ignores a join based on a foreign branch head", async () => {
     const foreign = { ...join, joined: { ...join.joined, from: "4".repeat(40) } };
-    expect(await lastChange(first, reads({}, { joins: [foreign] }))).toBe(headRevision);
+    expect(await lastChange(first, reads({}, { joins: [foreign] }))).toEqual({
+      headRevision,
+      finishedRevision: headRevision,
+    });
+  });
+
+  // Why: a partial attempt with no sealed summary must leave the complete earlier diff available to the next round.
+  it("carries the same complete diff after a writer finishes without a sealed change", async () => {
+    const round = { traversalId: "writer", baseRevision: moved, headRevision: joined, reason: "no_change_summary" };
+    const db = {
+      ...reads({}, { joins: [join] }),
+      item: async () => ({ ...item, route: [{ stageId: "writer", traversalId: "writer", round }] }),
+      traversalRuns: async () => [{ ...run, headRevision: null }],
+      continuation: async () => null,
+    };
+    const { itemId } = run;
+    if (!validateItemId(itemId)) expect.unreachable();
+    expect(await lastChange(itemId, db)).toEqual({ headRevision: joined });
+    const next = await ship.workspace(
+      { itemId, assignmentId: run.assignmentId, traversalId: "writer", runId: run.runId },
+      db,
+    );
+    expect(next?.earlier?.diffDigest).toBe(joinedDiff);
   });
 
   const unusable: Partial<ChangeSummary>[] = [

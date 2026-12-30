@@ -4,15 +4,15 @@ import type { LaunchContent } from "@acharapakha/factory-contracts";
 import { skillDigest } from "@acharapakha/factory-contracts/digest";
 import { SAFE_ID } from "@acharapakha/factory-ports/container-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
-import { objectId } from "./git.ts";
+import { mirror, objectId } from "./git.ts";
 import { mirrorPath } from "./mirrors.ts";
 import { requireHost } from "./private.ts";
 import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
 
 export async function localSource(host: SessionHostOptions, { workspace, review, research }: LaunchContent) {
   if (!workspace) return { hosts: [] };
-  // A review reads the host's sealed copy of the finished change, or the checked copy of its join. It needs no network, so it gets none.
-  if (review) {
+  // Change reviews use the sealed mirror or a checked join. Plan reviews use the original revision.
+  if (review && (review.baseRevision !== workspace.baseRevision || review.joinedMirror || review.previousMirror)) {
     const path = review.joinedMirror
       ? join(dirname(host.root), "joined", review.joinedMirror)
       : mirrorPath(host.root, review.journalId);
@@ -21,12 +21,33 @@ export async function localSource(host: SessionHostOptions, { workspace, review,
   const { path, hosts } = await host.repository(workspace.repository);
   requireHost(isAbsolute(path) && !path.startsWith("//"), "local_repository_required");
   const { baseRevision } = workspace;
+  if (review) return { repository: { path, baseRevision }, hosts: [] };
   const start = workspace.continueFrom ?? workspace.start;
   // The repository never had the earlier commit. The mirror of the turn that made it has it with all before it.
   const repository = start
     ? { path: mirrorPath(host.root, start.journalId), baseRevision: start.headRevision }
     : { path, baseRevision };
   return { repository, hosts: research ? [] : hosts };
+}
+
+export const LAST_PUSHED_REF = "refs/factory/last-pushed";
+
+/** Import a trusted copy without running Git in the source or moving the writer's HEAD. */
+export async function keepPushed(
+  root: string,
+  workspace: string,
+  { headRevision, mirror: name, suggest }: NonNullable<NonNullable<LaunchContent["workspace"]>["pushed"]>,
+  runGit: ReturnType<SessionHostOptions["output"]>["runGit"],
+) {
+  const path =
+    name.startsWith("journal-") && /^journal-[0-9a-f]{64}$/.test(name)
+      ? mirrorPath(root, name)
+      : join(dirname(root), "joined", name);
+  const git = mirror(join(workspace, ".git"), headRevision.length, runGit);
+  await git.take(path, headRevision, 4 * 1024 ** 3);
+  await git.updateRef(LAST_PUSHED_REF, headRevision);
+  if (suggest)
+    return `The carried change has fewer files than the last commit pushed to this ticket's open pull request. Inspect \`git show ${LAST_PUSHED_REF}\` for missing work and recover only the changes the ticket still needs.`;
 }
 
 export async function stageSkills(host: SessionHostOptions, root: string, skills: LaunchContent["skills"]) {

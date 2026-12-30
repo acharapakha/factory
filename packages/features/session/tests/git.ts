@@ -258,6 +258,9 @@ export function gitCommand(cwd: string, argv: readonly string[], input: Buffer =
     case "config":
       r.badDiff = args.includes("diff.orderFile");
       return "";
+    case "update-ref":
+      r.refs.set(first, last);
+      return "";
     case "mv":
       renameSync(join(cwd, must(args.at(-2))), join(cwd, last));
       return "";
@@ -520,6 +523,18 @@ export function workspaceCommand(cwd: string, program: string, args: string[], i
     stderr: Buffer.from(stderr),
   });
   if (program === "git" && args[0] === "rev-parse") return reply(r.head);
+  if (program === "git" && args.includes("--porcelain=v1") && args.includes("-z")) {
+    const head = treeOf(r.head);
+    const current = files(cwd, r.length);
+    return reply(
+      changed(head, current)
+        .map((path) => {
+          const state = r.conflict === `UU ${path}` ? "UU" : head.has(path) ? " M" : "??";
+          return `${state} ${path}\0`;
+        })
+        .join(""),
+    );
+  }
   if (program === "sh" && !input) {
     git(cwd, "reset", "--hard", r.head);
     return reply();

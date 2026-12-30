@@ -236,18 +236,19 @@ describe("approvals", () => {
     if ((await lost.observed()).writes.length !== 1) expect.unreachable();
   });
 
-  // Why: "send back" stops this change for good and pays for another run. The owner must know which of the two remain, and
-  // a way that ends in a refusal must not be offered.
+  // An offered return can be sent with the owner's words, and status counts earlier returns.
   it("send-back is offered, sent once with the owner's words, and refused where there is no way back", async () => {
-    for (const [returns, offered, left] of [
-      ["possible:0", /^ {2}Send it back to the agent: .*send-back appr-1 "<.*>"$/m, /send it back once more\./],
-      ["possible:1", /^ {2}Sent back so far: 1 of 2 times$/m, /send it back no more: approve it or reject it\./],
+    for (const [returns, offered] of [
+      ["possible:0", /^ {2}Send it back to the agent: .*send-back appr-1 "<.*>"$/m],
+      ["possible:1", /^ {2}Sent back so far: 1 time$/m],
+      ["possible:3", /^ {2}Sent back so far: 3 times$/m],
     ] as const) {
       const { run, observed } = await setup(`returns:${returns}`);
       expect((await run("status", "item-1")).stdout).toMatch(offered);
       const { status, stdout, stderr } = await run("send-back", "appr-1", "Keep the old name");
       expect(status, stderr).toBe(0);
-      expect(stdout).toMatch(left);
+      expect(stdout).toMatch(/Sent back\..*the factory asks you again\./);
+      expect(stdout).not.toMatch(/once more|no more|[0-9]+ more times/);
       const { writes } = await observed();
       if (writes.length !== 1) expect.unreachable();
       expect(writes[0]).toMatchObject({
@@ -272,7 +273,7 @@ describe("approvals", () => {
     const lost = await setup("returns:sent_back:1");
     const again = await lost.run("send-back", "appr-1", "Keep the old name", "--command-id", "return-1");
     expect(again.status, again.stderr).toBe(0);
-    expect(again.stdout).toMatch(/send it back once more\./);
+    expect(again.stdout).toMatch(/Sent back\..*the factory asks you again\./);
 
     const { run, observed } = await setup("returns:possible:0");
     for (const args of [["appr-1"], ["appr-1", " "], ["appr-1", "two", "notes"]])

@@ -72,10 +72,12 @@ What crosses every boundary of the factory: JSON Schema 2020-12 shapes, the Open
 
 ## Interface
 
-The draft round read carries the stored position, decision and latest finished head.
+The draft round read carries the stored position, decision, head and the finished writer commit before any join.
 A draft stage entry can carry the recent round ends and their total.
+A draft transition can carry the reason and time of a scheduled round retry.
 A transition can name a verified refusal as the cause of cancellation or a completed merge as proof of delivery with a note.
 The draft launch can name a previous mirror for comparison without changing the review answer.
+It can also name the sealed local copy of the last push for a continuing writer.
 
 - `.` exports `buildAttachCommand`, which builds read-only attach arguments from a grant and structured target.
 - `.` exports `foldPath`, `foldPlainPath`, `foldLiteralRoot` and `unsupportedGlobSyntax` so policy and delegation compare repository paths with the same Unicode and syntax rules. These functions inspect spellings only.
@@ -99,6 +101,7 @@ The draft launch can name a previous mirror for comparison without changing the 
   It passes an empty list when the header is missing or unreadable.
   The shared status sentence uses the estimates only in `now`.
 - `./words` provides the shared status sentences, reasons, state labels, tracker failures, approval warnings, change and usage text, and command lines. Clients validate command arguments before formatting them. After changing the words, run `node scripts/apple-generate.ts <folder>` for the checkout of the Mac and iPhone apps.
+- The shared status sentence reads a scheduled retry from the open work reason code and names its reason and time.
 - `./sdk` exports `createClient(options: ClientOptions)`, `ApiError` and `canonicalJson` for verifying result digests. Pass `baseUrl` and a bearer `token` for authenticated calls. A `projectId` selects project calls and project receipt polling. Without one, `awaitDisposition(commandId)` polls the instance receipt. Pass an optional `signal` to cancel and `onDeprecation` to handle the first notice per client. The client checks responses against their generated validators and cross-field rules. `ApiError.problem` holds the bootstrap core and `ApiError.versions` the discovery result when available.
 - `client-release.json` holds the version of the client package for other repositories, which `scripts/client-package.ts` builds. `client-package check` compares the package with the last released one. A change needs a higher version, a change to the HTTP document (except its explanations) or a new word a higher minor, and a lost word or placeholder a new major. Breaks of the HTTP contract are found by `compat`. Nobody checks the exported functions and types: a reviewer has to see a removed one.
 - An optional SDK `beforeSend` callback runs after request validation and serialization, immediately before dispatch. If it rejects or outlives the call's deadline or signal, the SDK does not send the request. Discovery of versions skips it.

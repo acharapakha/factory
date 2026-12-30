@@ -114,7 +114,7 @@ const branchOf = (itemId: string) => `factory/${itemId}`;
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
 interface ForRuns {
-  lastChange(itemId: string, read: Reads): Promise<string | undefined>;
+  lastChange(itemId: string, read: Reads): Promise<{ headRevision: string; finishedRevision?: string } | undefined>;
   /** The writer whose sealed change was pushed on this pass, before a possible join. */
   writer(
     scope: { itemId: string; traversalId: string },
@@ -614,7 +614,10 @@ export function shipping(
           const finished = await changeIn(itemId, item, [step.traversalId], read, entry);
           if (finished) {
             const joined = await lastJoin(read, { itemId, traversalId: step.traversalId });
-            return joined?.from === finished.headRevision ? joined.headRevision : finished.headRevision;
+            return {
+              headRevision: joined?.from === finished.headRevision ? joined.headRevision : finished.headRevision,
+              finishedRevision: finished.headRevision,
+            };
           }
         }
         if (step.round) break;
@@ -628,10 +631,10 @@ export function shipping(
           const joined = (await joinsOf(read, itemId))
             .filter((j) => j.from === change.headRevision)
             .sort((a, b) => b.number - a.number)[0];
-          return joined?.headRevision ?? change.headRevision;
+          return { headRevision: joined?.headRevision ?? change.headRevision, finishedRevision: change.headRevision };
         }
       }
-      return round?.headRevision;
+      if (round?.headRevision) return { headRevision: round.headRevision };
     },
     async writer({ itemId, traversalId }, read) {
       const change = await finishedChange(itemId, traversalId, read);
@@ -654,12 +657,31 @@ export function shipping(
       const continueFrom = await read.continuation(scope.runId);
       const head = fresh && round.headRevision;
       const earlier = head && !continueFrom ? await this.carry(scope.itemId, head, read) : undefined;
+      const pushed = !scope.delegation && (fresh || start || continueFrom) && (await lastPush(scope.itemId, read));
+      const journal = pushed && !pushed.mirror && (await read.changeJournal(scope.itemId, pushed.headRevision));
+      const mirror = pushed && (pushed.mirror || journal);
+      const carriedHead = (earlier && head) || continueFrom?.headRevision || start?.headRevision;
+      let suggest = false;
+      if (pushed && mirror && carriedHead && carriedHead !== pushed.headRevision) {
+        const [carried, published] = await Promise.all([
+          read.changeSummary(scope.itemId, carriedHead),
+          read.changeSummary(scope.itemId, pushed.headRevision),
+        ]);
+        suggest = !!(
+          carried &&
+          !carried.truncated &&
+          published &&
+          !published.truncated &&
+          carried.files.length < published.files.length
+        );
+      }
       return {
         repository,
         baseRevision: round?.baseRevision ?? baseRevision,
         ...(start && { start }),
         ...(continueFrom && { continueFrom }),
         ...(earlier && { earlier }),
+        ...(pushed && mirror && { pushed: { headRevision: pushed.headRevision, mirror, ...(suggest && { suggest }) } }),
       };
     },
     async earlier({ itemId, assignmentId, traversalId }, read) {
@@ -821,6 +843,39 @@ export function shipping(
       };
     },
     async reviewed(itemId, traversalId, read) {
+      const item = await read.item(itemId);
+      if (item?.workType === "research") {
+        const last = item.route.at(-1);
+        if (
+          last?.stageId !== "review" ||
+          last.traversalId !== traversalId ||
+          item.route.at(-2)?.stageId !== "investigate"
+        )
+          return undefined;
+        const intake = await read.intake(itemId);
+        if (!intake?.ticket.title?.startsWith("Plan:") || intake.repository !== repoId || !intake.baseRevision)
+          return undefined;
+        const report = await read.researchReport(itemId);
+        if (!report?.resultDigest || !report.labels || (report.labels.untrusted && report.labels.sensitive))
+          return undefined;
+        const runs = await read.traversalRuns(itemId, report.traversalId);
+        const author = runs.find(({ runId }) => runId === report.runId);
+        if (!author) return undefined;
+        const journalId = await read.runResult(report.runId);
+        if (!journalId || !/^journal-[0-9a-f]{64}$/.test(journalId)) return undefined;
+        const baseRevision = intake.baseRevision;
+        return {
+          plan: true,
+          writers: { providers: [author.provider], delegated: false, requireIndependent: true },
+          workspace: { repository: repoId, baseRevision },
+          // Reuse the review envelope. Its digest covers the exact report containing the proposed list.
+          review: {
+            baseRevision,
+            diffDigest: report.resultDigest,
+            journalId,
+          },
+        };
+      }
       const change = await changeOf(itemId, traversalId, read);
       if (!change) return undefined;
       const { headRevision, baseRevision, journalId, summary, joinedMirror } = change;
@@ -913,9 +968,7 @@ export function shipping(
         reviewer &&
         !reviewer.traversalId.startsWith(SECOND_LOOK) &&
         answer?.answer === "ask_owner" &&
-        (!reviewFinding(answer, current.summary) ||
-          back?.to.variant !== "stage" ||
-          (back.cap !== undefined && (await read.returns(current.itemId)).length >= back.cap)) &&
+        (!reviewFinding(answer, current.summary) || back?.to.variant !== "stage") &&
         !!(await objections(current, reviewer.traversalId, read));
       return {
         ...(canReviewAgain && { canReviewAgain }),

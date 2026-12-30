@@ -69,7 +69,7 @@ export function planProblem(def: ValidWorkType, plans: Readonly<Record<string, S
   } else if (research) {
     if (
       def.definition.permittedEffectClasses.length ||
-      stages.length !== 2 ||
+      (stages.length !== 2 && !(stages.length === 3 && stages.some(({ stageId }) => stageId === "review"))) ||
       !["brief", "investigate"].every((id) => stages.some(({ stageId }) => stageId === id)) ||
       requiredOutputs.length !== 2 ||
       !requiredOutputs.some((o) => o.stageId === "brief" && o.outputId === "brief") ||
@@ -85,8 +85,14 @@ export function planProblem(def: ValidWorkType, plans: Readonly<Record<string, S
   for (const { stageId } of stages) {
     const plan = Object.hasOwn(plans, stageId) ? plans[stageId] : undefined;
     if (plan === undefined) return `stage ${stageId} has no plan`;
+    const planReview = research && stageId === "review";
     if (
-      (research || (bug && stageId !== "implement")) &&
+      planReview &&
+      (plan.gates.length || plan.tasks.length > 1 || plan.tasks.some(({ roleMode }) => roleMode !== "default"))
+    )
+      return "plan review requires a single read-only validator";
+    if (
+      ((research && !planReview) || (bug && stageId !== "implement")) &&
       (plan.gates.length || plan.tasks.length !== 1 || plan.tasks[0]?.roleMode !== "code")
     )
       return "research requires a single read-only code researcher";
@@ -94,7 +100,7 @@ export function planProblem(def: ValidWorkType, plans: Readonly<Record<string, S
     const unsupported = plan.gates.filter((gate) => gate !== "ship_gate");
     if (unsupported.length > 0)
       return `stage ${stageId} needs gates this workflow does not carry: ${unsupported.join(", ")}`;
-    if (!ships(plan) && plan.tasks.length === 0) return `stage ${stageId} has nothing to do`;
+    if (!planReview && !ships(plan) && plan.tasks.length === 0) return `stage ${stageId} has nothing to do`;
     // Such a stage is given up after a failure or when its time is over, which must leave nobody at a step for it.
     const failsOver = failureLeadsOn(def.definition, stageId);
     if (failsOver === stageId) return `stage ${stageId} would be repeated after its own failure`;
@@ -175,6 +181,7 @@ export function commandRefusal(
     readonly tasks?: Readonly<Record<AssignmentId, TaskState>>;
     readonly runsStopped: boolean;
     readonly stoppedRuns: readonly RunId[];
+    readonly roundRetry?: WorkItemState["roundRetry"];
   },
 ): CommandRefusal | null {
   const refuse = (message: string, code: ProblemCode = "invalid_request"): CommandRefusal => ({ code, message });
@@ -200,7 +207,7 @@ export function commandRefusal(
     case "stop":
       return tag === "running" ? null : notNow;
     case "resume":
-      return tag === "paused" ? null : notNow;
+      return tag === "paused" || (tag === "running" && now.roundRetry) ? null : notNow;
     case "cancel":
     case "request_migration":
       return isOver(now.item) ? notNow : null;
@@ -402,6 +409,7 @@ const SHIP_STEPS = {
     runtime_revoked: "planning",
   },
   awaiting_approval: {
+    target_moved: { allowed: "joining", otherwise: "finding" },
     approved: "dispatching",
     rejected: "finding",
     sent_back: "finding",
@@ -635,6 +643,14 @@ export function nextStage(
   const { edge, counters: counted } = routed.value;
   switch (edge.to.variant) {
     case "stage":
+      if (
+        def.definition.typeId === "research" &&
+        edge.to.stageId === "review" &&
+        plans.review?.tasks.length === 0 &&
+        "evidence" in exit &&
+        exit.evidence
+      )
+        return { to: "delivered", evidence: exit.evidence, note: undefined, counters: counted };
       return {
         to: "stage",
         stageId: edge.to.stageId,
@@ -645,8 +661,10 @@ export function nextStage(
       const { outcomeId } = edge.to;
       const successful = def.definition.terminationOutcomes.some((o) => o.outcomeId === outcomeId && o.successful);
       if (!successful) return { to: "stopped", reason, counters: counted };
-      // Only a stage that passed its assessment delivers, and a ship stage passes only as `shipped`.
-      return outcome === "passed" && "evidence" in exit && exit.evidence !== undefined
+      // Delivery needs assessed evidence. For an optional plan review, that evidence is the report.
+      const optionalPlanReview =
+        def.definition.typeId === "research" && exited.traversal.stageId === "review" && outcome === "escalated";
+      return (outcome === "passed" || optionalPlanReview) && "evidence" in exit && exit.evidence !== undefined
         ? { to: "delivered", evidence: exit.evidence, note: "note" in exit ? exit.note : undefined, counters: counted }
         : stop("successful_end_without_a_pass");
     }
@@ -655,7 +673,16 @@ export function nextStage(
   }
 }
 
-export function nextRound(previous: WorkItemState["round"], reason: EndReason, headRevision?: string) {
+export function nextRound(previous: WorkItemState["round"], reason: EndReason, finishedRevision?: string) {
+  const headRevision = finishedRevision ?? previous?.headRevision;
+  const progressed = finishedRevision !== undefined && finishedRevision !== previous?.headRevision;
+  const delayMs = !progressed && previous?.noProgress ? retryDelay(previous.delayMs) : 0;
+  return { reason, delayMs, ...(headRevision && { headRevision }), ...(!progressed && { noProgress: true as const }) };
+}
+
+export const retryDelay = (previous: number) => Math.min(600_000, Math.max(60_000, previous * 2));
+
+export function legacyNextRound(previous: WorkItemState["round"], reason: EndReason, headRevision?: string) {
   const repeated = previous && previous.headRevision === headRevision;
   const delayMs = repeated ? Math.min(3_600_000, Math.max(60_000, previous.delayMs * 2)) : 0;
   return { reason, delayMs, ...(headRevision && { headRevision }) };

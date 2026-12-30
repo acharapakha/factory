@@ -28,6 +28,7 @@ import { startChild } from "./generated/calls.ts";
 import { failureOf, orNull, RUNTIME_REVOKED } from "./io.ts";
 import { ItemEnded, type ItemRun, newCommandId, RuntimeRevoked } from "./item-run.ts";
 import { reported } from "./reasons.ts";
+import { unlimitedReturnsEnabled } from "./round-patch.ts";
 import { type DeliveryPlace, finishPublication, recordedNo, ship } from "./ship-stage.ts";
 import type { Approval, StagePlan, TaskPlan } from "./types.ts";
 
@@ -196,11 +197,22 @@ async function routeStage(run: ItemRun, def: ValidWorkType, traversalId: Id, exi
   if (exited.tag !== "exited") throw ApplicationFailure.nonRetryable("the stage did not exit", "invalid_transition");
   state.stage = exited;
   state.closedTraversalId = traversalId;
-  const next = nextStage(def, exited, exit, state.edgeCounters, state.stagePlans);
+  const next = nextStage(run.correctionRoutes(def), exited, exit, state.edgeCounters, state.stagePlans);
+  const plan = state.stagePlans[exited.traversal.stageId];
+  if (
+    state.secondLookAt &&
+    plan &&
+    ships(plan) &&
+    (exit.result !== "finding" || exit.kind !== "second_look") &&
+    unlimitedReturnsEnabled()
+  )
+    delete state.secondLookAt;
   if (next.to === "stage" && "evidence" in exit && exit.evidence?.outputs.length) {
     await run.running();
     await run.recordOutputs(exit.evidence);
-    state.committedOutputs = exit.evidence.outputs.map((o) => o.outputId);
+    state.committedOutputs = [
+      ...new Set([...(state.committedOutputs ?? []), ...exit.evidence.outputs.map((o) => o.outputId)]),
+    ];
   }
   return next;
 }
@@ -244,7 +256,12 @@ async function passThrough(
   limit: Limit,
   place: DeliveryPlace,
 ): Promise<GateExit> {
-  if (!(await runTasksInTime(run, plan, runtime, limit))) return { result: "clean" };
+  if (!(await runTasksInTime(run, plan, runtime, limit))) {
+    // The failed review leaves the verified investigation eligible for delivery.
+    if (def.definition.typeId === "research" && run.state.nextStageId === "review")
+      return assess(run, scope, { result: "clean" });
+    return { result: "clean" };
+  }
   const exit: GateExit = ships(plan) ? await ship(run, def, scope, place) : { result: "clean" };
   return exit.result === "clean" || exit.result === "shipped" ? assess(run, scope, exit) : exit;
 }

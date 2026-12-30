@@ -11,6 +11,7 @@ import {
 import { digest, effectiveWorkDefinitionDigest } from "@acharapakha/factory-contracts/digest";
 import {
   type ProjectContext,
+  readItemManifest,
   readRuntimeRelease,
   readStageRuntime,
   readTogether,
@@ -49,6 +50,10 @@ async function stored<T>(work: Promise<T>) {
 
 async function resolveItemManifest({ context, workTypes }: PromotionHost, scope: AdmissionScope) {
   const { projectId, itemId, workType } = scope;
+  const manifestId = `manifest-${digest({ ...scope }).slice(7)}`;
+  // The write may have succeeded before an update or a lost activity reply.
+  const prior = await stored(readItemManifest(context, itemId));
+  if (prior?.manifestId === manifestId) return prior;
   const [found, ...others] = workTypes.filter(({ entry }) => entry.definition.typeId === workType);
   const { entry, own } = await stored(
     readTogether(context, (read) => read.itemWorkType(itemId, workType, found ? [found.entry] : [])),
@@ -66,7 +71,7 @@ async function resolveItemManifest({ context, workTypes }: PromotionHost, scope:
   };
   const pack = component("work_type_pack", packId);
   const item: ItemManifest = {
-    manifestId: `manifest-${digest({ ...scope }).slice(7)}`,
+    manifestId,
     projectId,
     itemId,
     admittedReleaseRef: releaseId,

@@ -3,7 +3,7 @@ import type { ReviewReturn, ReviewReturnRequest } from "@acharapakha/factory-con
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approve, codeHost } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { ANOTHER_RUNTIME, AT, DIGEST, Lab, PROJECT, resolved, shippedType } from "./harness.ts";
+import { ANOTHER_RUNTIME, AT, cappedTicket, DIGEST, healthy, Lab, PROJECT, resolved, shippedType } from "./harness.ts";
 
 describe("a review before approval", () => {
   let lab: Lab;
@@ -15,6 +15,13 @@ describe("a review before approval", () => {
   const { entry, stagePlans } = shippedType("ticket-with-review");
   const ticket = { stagePlans, workDefinition: entry.definition };
   const returned = { variant: "returned", ref: "finding-1", number: 1 } as const;
+  const finishedCommit = (head: () => number): Fakes => {
+    const read = healthy()["pipeline.readRound.v1"];
+    if (!read) expect.unreachable();
+    return {
+      "pipeline.readRound.v1": async (request) => ({ ...(await read(request)), finishedRevision: `head-${head()}` }),
+    };
+  };
 
   for (const outcome of ["approve", "object", "old definition"] as const) {
     it(`an unsure review before approval, second look: ${outcome}`, async () => {
@@ -79,11 +86,51 @@ describe("a review before approval", () => {
     });
   }
 
-  // Why: two reviewers can object at once, and the writer still has only so many returns.
+  it("a review after an owner return can get its own second look before approval", async () => {
+    const { host, fakes } = codeHost(["green"]);
+    const assess = fakes["gate.assess.v1"];
+    if (!assess) expect.unreachable();
+    const gate: Fakes = {
+      ...fakes,
+      ...finishedCommit(() => host.head - 1),
+      "gate.assess.v1": async (request) => {
+        const verdict = await assess(request);
+        if (verdict.variant !== "owner_required") expect.unreachable();
+        return { ...verdict, reasons: ["unfavourable"], secondLook: true };
+      },
+    };
+    await lab.item({ ...ticket, workDefinition: cappedTicket(entry.definition) }, gate, async (item) => {
+      await item.called("approval.request.v1");
+      const { approval } = await item.state();
+      if (!approval) expect.unreachable();
+      host.head++;
+      await item.resolveApproval("denied", {
+        approvalId: approval.approvalId,
+        scopeDigest: approval.scopeDigest,
+        sentBack: true,
+      });
+      await approve(item, "appr-1-next");
+      const end = await item.result();
+      expect(end.item.tag).toBe("closed");
+      expect(end.edgeCounters).toMatchObject({
+        impl_passed: 2,
+        review_passed: 4,
+        ship_second_look: 2,
+        ship_sent_back: 1,
+      });
+      expect(
+        (await item.runStarts()).filter(({ traversalId }) => traversalId.startsWith("trv_second_look_")),
+      ).toHaveLength(2);
+      expect(item.inputs("gate.returnReview.v1")).toHaveLength(2);
+    });
+  });
+
+  // Why: the writer must receive both objections together.
   it("two reviewers look at a big change at once, and their objection uses one return", async () => {
     const { host, fakes } = codeHost(["green"]);
     const gate: Fakes = {
       ...fakes,
+      ...finishedCommit(() => host.head - 1),
       "releases.resolveRuntime.v1": async () => ({ ...resolved("rt-1"), ...(host.head === 1 && { bigChange: true }) }),
       "gate.returnReview.v1": async () => {
         if (host.head === 2) return { variant: "not_needed" };
@@ -101,21 +148,27 @@ describe("a review before approval", () => {
     });
   });
 
-  for (const corrections of [1, 2]) {
+  for (const corrections of [1, 4]) {
     it(
-      corrections === 1 ? "the correction is reviewed and approved" : "a third objection goes straight to approval",
+      corrections === 1
+        ? "the correction is reviewed and approved"
+        : "third and fourth objections go to the writer before approval",
       async () => {
         const { host, fakes } = codeHost(["green"]);
         const gate: Fakes = {
           ...fakes,
+          ...finishedCommit(() => host.head - 1),
           "gate.returnReview.v1": async () => {
-            if (corrections === 1 && host.head === 2) return { variant: "not_needed" };
+            if (host.head > corrections) return { variant: "not_needed" };
             const number = host.head++;
             return { variant: "returned", ref: `finding-${number}`, number };
           },
         };
         await lab.item(ticket, gate, async (item) => {
+          const startedAt = await lab.env.currentTimeMs();
+          await item.called("gate.returnReview.v1", corrections);
           await item.called("approval.request.v1");
+          expect(await lab.env.currentTimeMs()).toBe(startedAt);
           const state = await item.state();
           const head = corrections + 1;
           if (state.usedApprovals.length !== 1) expect.unreachable();
@@ -131,7 +184,9 @@ describe("a review before approval", () => {
             ship_passed: 1,
           });
           const calls = item.inputs("gate.returnReview.v1") as ReviewReturnRequest[];
-          expect(calls.map(({ approvalId }) => approvalId)).toStrictEqual(["appr-1", "appr-2"]);
+          expect(calls.map(({ approvalId }) => approvalId)).toStrictEqual(
+            Array.from({ length: head }, (_, i) => `appr-${i + 1}`),
+          );
           expect(calls[0]?.traversalId).not.toBe(calls[1]?.traversalId);
           if (item.inputs("approval.request.v1").length !== 1) expect.unreachable();
           expect(item.inputs("gate.joinBase.v1")).toStrictEqual([]);
@@ -141,16 +196,73 @@ describe("a review before approval", () => {
     );
   }
 
-  it("a review after a failed check spends the last return and keeps the push proof", async () => {
+  it("an open ticket with the old stored cap goes back to the writer on its third and fourth returns", async () => {
+    const { host, fakes } = codeHost(["green"]);
+    const unreviewed = shippedType("ticket-first");
+    const workDefinition = cappedTicket(unreviewed.entry.definition);
+    await lab.item(
+      { stagePlans: unreviewed.stagePlans, workDefinition },
+      {
+        ...fakes,
+        ...finishedCommit(() => host.head - 1),
+      },
+      async (item) => {
+        const startedAt = await lab.env.currentTimeMs();
+        for (let count = 1; count <= 4; count++) {
+          await item.called("approval.request.v1", count);
+          const { approval, workDefinition: stored } = await item.state();
+          expect(stored).toEqual(workDefinition);
+          if (!approval) expect.unreachable();
+          const { approvalId, scopeDigest } = approval;
+          host.head++;
+          await item.resolveApproval("denied", { approvalId, scopeDigest, sentBack: true });
+          await item.called("approval.request.v1", count + 1);
+          expect(await lab.env.currentTimeMs()).toBe(startedAt);
+        }
+        await approve(item, "appr-1-next-next-next-next");
+        const end = await item.result();
+        expect(end.item.tag).toBe("closed");
+        expect(end.edgeCounters).toMatchObject({ impl_passed: 5, ship_sent_back: 4 });
+        const starts = await item.runStarts();
+        expect(starts.filter(({ assignmentId }) => assignmentId === "implement-1")).toHaveLength(5);
+      },
+    );
+  });
+
+  it("waits after consecutive review returns of the same finished writer commit", async () => {
+    const { host, fakes } = codeHost(["green"]);
+    const gate: Fakes = {
+      ...fakes,
+      ...finishedCommit(() => 1),
+      "gate.returnReview.v1": async () => {
+        host.base++;
+        return { ...returned, ref: `finding-${host.base}` };
+      },
+    };
+    await lab.item(ticket, gate, async (item) => {
+      const { roundRetry } = await item.until("repeated review return", (state) => !!state.roundRetry);
+      expect(roundRetry).toEqual({
+        at: new Date((await lab.env.currentTimeMs()) + 60_000).toISOString(),
+        reason: "sent_back",
+      });
+      expect(item.inputs("gate.returnReview.v1")).toHaveLength(3);
+      expect(item.inputs("approval.request.v1")).toHaveLength(0);
+      await item.command({ variant: "cancel" });
+      expect((await item.result()).item.tag).toBe("cancelled");
+    });
+  });
+
+  it("a review after a failed check records another return and keeps the push proof", async () => {
     const { host, fakes } = codeHost(["red", "green"]);
     const gate: Fakes = {
       ...fakes,
+      ...finishedCommit(() => host.head - 1),
       "gate.returnCi.v1": async () => {
         host.head++;
         return returned;
       },
       "gate.returnReview.v1": async () => {
-        if (host.head === 1) return { variant: "not_needed" };
+        if (host.head !== 2) return { variant: "not_needed" };
         host.head++;
         return { variant: "returned", ref: "finding-2", number: 2 };
       },
@@ -163,7 +275,7 @@ describe("a review before approval", () => {
       const result = await item.result();
       if (result.item.tag !== "closed") expect.unreachable();
       if (result.edgeCounters.ship_sent_back !== 2) expect.unreachable();
-      if (item.inputs("gate.returnReview.v1").length !== 2) expect.unreachable();
+      expect(item.inputs("gate.returnReview.v1")).toHaveLength(3);
       if (item.inputs("gate.joinBase.v1").length !== 2) expect.unreachable();
       expect(host.sent).toStrictEqual([
         "op-key-1 push",
@@ -200,6 +312,7 @@ describe("a review before approval", () => {
       const slow: Fakes = {
         ...fakes,
         ...ANOTHER_RUNTIME,
+        ...finishedCommit(() => host.head - 1),
         "gate.returnReview.v1": async ({ approvalId }) =>
           approvalId === "appr-1" ? gate.promise : { variant: "not_needed" },
       };
@@ -239,6 +352,7 @@ describe("a review before approval", () => {
     const { host, fakes } = codeHost(["green"]);
     const gate: Fakes = {
       ...fakes,
+      ...finishedCommit(() => host.head - 1),
       "gate.returnReview.v1": async () => {
         if (host.head === 2) return { variant: "not_needed" };
         host.head++;

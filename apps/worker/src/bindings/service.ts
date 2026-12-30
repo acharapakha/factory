@@ -38,9 +38,6 @@ export interface Outside {
   codeHost(place: Place): WorkerHost & { dispose?(): Promise<void> };
 }
 
-/** The open tickets need another build. The rest of the factory goes on without this worker. */
-export class OtherBuild extends Error {}
-
 export function stepReader(
   guide: ReturnType<ReturnType<typeof chooseCodeHost>["readGuide"]>,
   repoId: string,
@@ -58,7 +55,7 @@ export function stepReader(
 }
 
 /** The project as it was set up, or why this worker can't serve it. */
-async function readSetup(context: ProjectContext, { projectId, hostId, buildId }: WorkerConfig) {
+async function readSetup(context: ProjectContext, { projectId, hostId }: WorkerConfig) {
   // An archived project still opens for reading, but nothing may work on it or publish a build.
   if (!(await isProjectActive(context))) throw new Error(`Project ${projectId} is not active`);
   const [stored, release] = await Promise.all([readProjectSetup(context), readRuntimeRelease(context)]);
@@ -70,9 +67,6 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
         `Project ${projectId} profile ${profileId} has no run slot on ${hostId}. Runs would wait for ever`,
       );
   }
-  const build = release.manifest.components.find(({ kind }) => kind === "workflow_build")?.version;
-  if (build !== buildId)
-    throw new OtherBuild(`Project ${projectId} needs a worker of build ${build}, and this one is ${buildId}`);
   const [repo, ...others] = configuration.repos;
   if (!repo || others.length > 0) throw new Error(`Project ${projectId} must name one repository`);
   const codeHost = chooseCodeHost(configuration, repo);

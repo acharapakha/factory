@@ -87,6 +87,25 @@ describe("host review", () => {
     await expect(a.read()).rejects.toMatchObject({ type: "journal_invalid" });
   });
 
+  it("reviews a plan at its original revision and seals an answer bound to the report", async () => {
+    const diffDigest = hash("plan report");
+    const answer = { ...approve, diffDigest };
+    const f = reviewing(JSON.stringify(answer));
+    f.launch.review = { baseRevision: head, diffDigest, journalId: review.journalId };
+    const path = join(f.root, "original");
+    f.options.repository = async () => ({ path, hosts: ["example.com"] });
+    const { prepare } = f.options.workspace;
+    f.options.workspace.prepare = (request) => {
+      expect(request.repository).toStrictEqual({ path, baseRevision: head });
+      return prepare(request);
+    };
+    const opened = await f.open();
+    await opened.ready();
+    expect((await opened.run(execution)).variant).toBe("completed");
+    expect([f.sandboxes[0]?.workspace, f.sandboxes[0]?.env]).toStrictEqual(["read_only_clone", {}]);
+    expect(f.kept.map((bytes) => JSON.parse(bytes))).toStrictEqual([answer]);
+  });
+
   // A joined commit never entered the writer's mirror. The review still runs without a network.
   it("a review of a join reads its checked copy and seals the answer", async () => {
     const f = reviewing(JSON.stringify(approve));

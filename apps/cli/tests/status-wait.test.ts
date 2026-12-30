@@ -49,6 +49,28 @@ async function factory(looks: readonly Look[], operations: readonly string[] = O
       return send({ versions: VERSIONS, authorizedChoices: ["proj-1"], operations: [] });
     if (pathname === `${PROJECT}/capabilities`)
       return send({ versions: VERSIONS, projectId: "proj-1", name: "one", operations, channels: [] });
+    if (pathname === `${PROJECT}/work`) {
+      const row = fixture("work/WorkList/two-items").items[1];
+      return send({
+        projectId: "proj-1",
+        items: [
+          {
+            ...row,
+            status: {
+              ...fixture("work/WorkStatus/waiting"),
+              ...(now !== "running" && { status: "running" }),
+              ...(now === "running" && {
+                tasks: {
+                  variant: "known",
+                  omitted: 0,
+                  items: [{ assignmentId: "task-1", state: "running", run: { runId: "run-1", phase: "in_turn" } }],
+                },
+              }),
+            },
+          },
+        ],
+      });
+    }
     if (pathname === `${PROJECT}/work/item-1`) {
       now = looks[Math.min(reads++, looks.length - 1)] ?? now;
       if (now === "lost") return response.destroy();
@@ -80,6 +102,7 @@ async function factory(looks: readonly Look[], operations: readonly string[] = O
   return {
     elapsed: timer.now,
     run: (...args: string[]) => cli(env, ["status", ...args], undefined, timer),
+    read: (...args: string[]) => cli(env, args, undefined, timer),
     reads: () => reads,
     costReads: () => costReads,
     requests: () => requests,
@@ -90,6 +113,28 @@ const firstLine = (text: string) => text.split("\n")[0];
 
 describe("status wait", () => {
   afterEach(closeCliFixtures);
+
+  it("list, status and waiting name the same unattended approval and stored time", async () => {
+    const { read } = await factory(["approval"], [...OPERATIONS, "ListWork"]);
+    for (const args of [["status", "item-1"], ["list"], ["waiting"]]) {
+      const { status, stdout, stderr } = await read(...args);
+      expect(status, stderr).toBe(0);
+      const notice = stdout.split("\n").find((line) => line.includes("Not moving since"));
+      const time = String.raw`Not moving since 2026-01-02 03:04 UTC \(\d+ days\)\.`;
+      const reason = args[0] === "status" ? "" : String.raw` The change is ready and waits for an approval\.`;
+      expect(notice).toMatch(new RegExp(`${time}${reason}$`));
+      const json = await read(...args, "--json");
+      expect(json.status, json.stderr).toBe(0);
+      expect(json.stdout).toContain('"waitingFor":"The change is ready and waits for an approval."');
+    }
+  });
+
+  it("waiting leaves tickets with an active agent off the stalled list", async () => {
+    const { read } = await factory(["running"], [...OPERATIONS, "ListWork"]);
+    const { status, stdout, stderr } = await read("waiting");
+    expect(status, stderr).toBe(0);
+    expect(stdout).not.toContain("Not moving");
+  });
 
   // Why: Once work ends the final state must reach the caller immediately.
   for (const [end, told] of [

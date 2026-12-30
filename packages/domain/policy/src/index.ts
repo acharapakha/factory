@@ -134,7 +134,6 @@ export {
   rememberRuleBounds,
   rememberRuleTransition,
 } from "./remember-rule.ts";
-export { MAX_RETURNS } from "./returns.ts";
 export {
   checkSettingsWrite,
   isProtectedPathAddition,

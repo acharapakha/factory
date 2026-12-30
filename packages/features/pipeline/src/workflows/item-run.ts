@@ -36,6 +36,8 @@ import {
   type TaskEvent,
   type TaskState,
   taskTransition,
+  type ValidWorkType,
+  validateWorkType,
   type WorkEffect,
 } from "@acharapakha/factory-domain/work";
 import { ApplicationFailure, condition, ParentClosePolicy, uuid4, WorkflowIdReusePolicy } from "@temporalio/workflow";
@@ -43,7 +45,7 @@ import { commandRefusal, failureLeadsOn, isOver, leaseRelease, runEnded } from "
 import { signalExternal, startChild } from "./generated/calls.ts";
 import { declaredCalls } from "./io.ts";
 import type { EndReason } from "./reasons.ts";
-import { roundsEnabled } from "./round-patch.ts";
+import { roundsEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
 import type { WorkItemState } from "./types.ts";
 
 /** Thrown at a wait once the item has ended or is being cancelled, to leave whatever was going on. */
@@ -130,6 +132,31 @@ export class ItemRun {
       this.state.effectSeq += 1;
       return this.state.effectSeq;
     });
+  }
+
+  /** Old tickets keep their stored definition. Use the current correction routes when deciding where to go. */
+  correctionRoutes(def: ValidWorkType): ValidWorkType {
+    const { typeId, limits, edges } = this.state.workDefinition;
+    if (
+      (typeId !== "ticket_with_review" && typeId !== "ticket_without_validation") ||
+      !unlimitedReturnsEnabled() ||
+      (limits.maxTransitions === Number.MAX_SAFE_INTEGER &&
+        !edges.some(
+          ({ onOutcome, cap }) => cap !== undefined && (onOutcome === "sent_back" || onOutcome === "second_look"),
+        ))
+    )
+      return def;
+    const updated = validateWorkType({
+      ...this.state.workDefinition,
+      limits: { maxTransitions: Number.MAX_SAFE_INTEGER },
+      edges: edges.map((edge) => {
+        if (edge.onOutcome !== "sent_back" && edge.onOutcome !== "second_look") return edge;
+        const { cap: _cap, onCap: _onCap, ...route } = edge;
+        return route;
+      }),
+    });
+    if (!updated.ok) throw ApplicationFailure.nonRetryable("invalid correction routes", "invalid_work_definition");
+    return updated.value;
   }
 
   takeIntakeSignal(): Id {
@@ -288,7 +315,7 @@ export class ItemRun {
     what: Pick<TransitionRecordRequest, "commandKey" | "causation" | "stageEvidence" | "reasonRef" | "enteredStage">,
   ): Promise<void> {
     const { state } = this;
-    const { projectId, itemId, item, ciWaitUntil } = state;
+    const { projectId, itemId, item, ciWaitUntil, roundRetry } = state;
     this.pendingMove = to;
     const receipt = await this.call.recordTransition({
       projectId,
@@ -298,6 +325,7 @@ export class ItemRun {
       expectedRevision: state.revision ?? 0,
       ...what,
       ...(ciWaitUntil === null || isOver(to) ? {} : { ciWaitUntil: new Date(ciWaitUntil).toISOString() }),
+      ...(roundRetry && item.tag === "running" && to.tag === "running" && { roundRetry }),
     });
     delete this.pendingMove;
     state.revision = receipt.revision;
@@ -333,6 +361,20 @@ export class ItemRun {
     state.ciWaitUntil = until;
     if (state.item.tag === "running")
       await this.#record(state.item, { causation: { variant: "root", correlationId: state.correlationId } });
+  }
+
+  /** Store the scheduled retry while the item is between rounds. */
+  async waitsForRound(retry: WorkItemState["roundRetry"], commandKey?: string): Promise<void> {
+    const { state } = this;
+    if (retry) state.roundRetry = retry;
+    else delete state.roundRetry;
+    if (state.item.tag === "running")
+      await this.#record(
+        state.item,
+        commandKey === undefined
+          ? { causation: { variant: "root", correlationId: state.correlationId } }
+          : { commandKey },
+      );
   }
 
   /** Ends the cancelled item under the command that cancelled it. `left` says what stayed behind in its repository. */
@@ -641,7 +683,11 @@ export class ItemRun {
   /** The work type goes on to another stage when this one fails, so no run's failure ends the item. */
   #mayFail(): boolean {
     const stageId = this.state.stage?.traversal.stageId;
-    return stageId !== undefined && failureLeadsOn(this.state.workDefinition, stageId) !== undefined;
+    return (
+      stageId !== undefined &&
+      ((this.state.workDefinition.typeId === "research" && stageId === "review") ||
+        failureLeadsOn(this.state.workDefinition, stageId) !== undefined)
+    );
   }
 
   /** Tells the open runs to end, and waits until they have. One that had completed before still hands its result in. */
@@ -951,6 +997,7 @@ export class ItemRun {
         for (const [runId] of this.openRuns()) await this.commandRun(runId, "stop", cause);
         return this.item({ type: "human_pause" }, cause);
       case "resume":
+        if (state.item.tag === "running" && state.roundRetry) return this.waitsForRound(undefined, command.commandKey);
         if (state.runsStopped) for (const [runId] of this.openRuns()) await this.commandRun(runId, "resume", cause);
         state.runsStopped = false;
         this.#pausedForReplacement = false;

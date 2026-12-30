@@ -393,6 +393,9 @@ async function runWriter(
       reason.code = "weaker_test";
       assert.equal(await again(), undefined);
       history.push({ kind: "review_return" });
+      assert.equal(await again(), undefined);
+      assert.match(await describe(), /A second agent raised an objection/);
+      reason.code = "unsure";
       assert.equal(await again(), true);
       answer.diffDigest = digest("old");
       assert.equal(await again(), undefined);

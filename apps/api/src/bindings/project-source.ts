@@ -12,7 +12,14 @@ import { loadTrackers, type OpenTracker, type TicketReader, type TrackerEntry, t
 type PlanCapable = TicketReader &
   Pick<
     WorkSource,
-    "render" | "liveFacts" | "getIssue" | "listIssues" | "listWorkflowStates" | "createIssue" | "createBlockingRelation"
+    | "render"
+    | "liveFacts"
+    | "getIssue"
+    | "listIssues"
+    | "listWorkflowStates"
+    | "createIssue"
+    | "createBlockingRelation"
+    | "updateIssueStatus"
   >;
 
 function isPlanCapable(reader: TicketReader): reader is PlanCapable {
@@ -24,6 +31,7 @@ function isPlanCapable(reader: TicketReader): reader is PlanCapable {
     typeof candidate.listIssues === "function" &&
     typeof candidate.listWorkflowStates === "function" &&
     typeof candidate.createIssue === "function" &&
+    typeof candidate.updateIssueStatus === "function" &&
     typeof candidate.createBlockingRelation === "function"
   );
 }
@@ -101,7 +109,12 @@ export function teamPublisher(raw: PlanCapable, teamId: string): WorkSource {
       return raw.createIssue(input);
     },
     updateIssue: async () => teamDenied(),
-    updateIssueStatus: async () => teamDenied(),
+    async updateIssueStatus(input) {
+      const issue = await raw.getIssue({ kind: "id", id: input.issueId });
+      if (!issue.ok) return issue;
+      if (issue.value.teamId !== teamId || issue.value.id !== input.issueId) return teamDenied();
+      return raw.updateIssueStatus(input);
+    },
     createComment: async () => teamDenied(),
     async createBlockingRelation({ issueId, relatedIssueId, clientRelationId }) {
       if (issueId === relatedIssueId) {
@@ -231,7 +244,7 @@ export async function projectSource(
       workTypes,
       refusedWorkTypes,
       ownWorkTypes,
-      shippedPacks: packs.shippedPacks,
+      profiles: values["user.model_profiles.{id}"],
       setupDigest: digest,
       project: {
         projectId: context.projectId,

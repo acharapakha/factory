@@ -3227,7 +3227,8 @@ describe("items", () => {
       "select preconditions->'start'->'stagePlans' as plans from public.outbox where project_id=$1 and target_ref=$2",
       [projectId, itemId],
     );
-    expect(Object.keys(dispatched?.plans ?? {}).sort()).toStrictEqual(["brief", "investigate"]);
+    expect(Object.keys(dispatched?.plans ?? {}).sort()).toStrictEqual(["brief", "investigate", "review"]);
+    expect(dispatched?.plans).toMatchObject({ review: { tasks: [], gates: [] } });
     const plans = JSON.stringify(dispatched?.plans);
     if (plans.match(/"roleMode":"code"/g)?.length !== 2) expect.unreachable();
     if (plans.match(/"provider":"claude"/g)?.length !== 2) expect.unreachable();

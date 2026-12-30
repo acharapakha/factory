@@ -21,6 +21,8 @@ export interface PublishPlanInput {
    * Without it, such a ticket is moved.
    */
   readonly keepUnknown?: boolean;
+  /** Whether to verify the ticket revision again before writing its state. */
+  readonly checkRevision?: boolean;
   /** Keys that the journal knows and no search finds, to be created again. */
   readonly retry?: readonly string[];
   /** Hears which tickets exist before they are linked, also when not all could be created. */
@@ -53,6 +55,7 @@ export async function publishPlan(input: PublishPlanInput): Promise<PublishPlanR
     journalFile,
     todo = false,
     keepUnknown = false,
+    checkRevision = false,
     retry = [],
     onCreated,
   } = input;
@@ -82,7 +85,7 @@ export async function publishPlan(input: PublishPlanInput): Promise<PublishPlanR
     tickets,
     created,
     todo,
-    texts: { planned: result.texts, keepUnknown },
+    texts: { planned: result.texts, keepUnknown, checkRevision },
   });
   return ordered.ok ? { ...ordered, created } : { ...ordered, step: "order", created };
 }

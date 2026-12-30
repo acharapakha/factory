@@ -530,25 +530,16 @@ const goBack: Record<ReleaseChange["part"], (change: ReleaseChange, image: strin
   sandbox_image: ({ needed }, image) =>
     "The sandbox image is another one. To let their agents go on, set " +
     `FACTORY_SANDBOX_IMAGE=${image.slice(0, image.indexOf("@"))}@${needed}, if Docker still has it.`,
-  // The adapter version comes with the build. It says nothing about the model.
-  session: ({ provider, needed, installed }) =>
+  session: ({ installed }) =>
     installed === null
       ? "A required session configuration is missing. Restore the earlier profiles."
-      : needed === installed
-        ? "The model, its effort or the tools are different. Check the earlier model and effort and the program's model list."
-        : `This factory starts ${titleOf(provider)} in another way (${installed}) than they began with (${needed}). ` +
-          "Go back to the earlier build of the factory to restore those settings.",
-  factory: ({ needed, installed }) =>
-    `The factory is build ${installed}, and only build ${needed} can go on with them. The worker doesn't start. To let ` +
-    `them go on, run: git checkout ${needed.split("-")[0]}${needed.includes("-") ? " (it also had changes of its own)" : ""}`,
+      : "The model, its effort or the tools are different. Check the earlier model and effort and the program's model list.",
 };
 /** Nothing is changed under an open ticket, so this says what works, what doesn't, and how to go on. */
 function keptMessage(kept: readonly ReleaseChange[], image: string): string {
-  const warning = kept.some(({ part }) => part === "factory")
-    ? "Until then status shows them, and cancel, approve and reject are stored and take effect when that build runs."
-    : kept.some(({ affectsTurn }) => affectsTurn)
-      ? "Until then status, approve, reject and cancel work, but an agent's next turn is refused and ends its ticket."
-      : undefined;
+  const warning = kept.some(({ affectsTurn }) => affectsTurn)
+    ? "Until then status, approve, reject and cancel work, but an agent's next turn is refused and ends its ticket."
+    : undefined;
   return [
     "Open tickets keep what they started with, and this machine has changed since:",
     ...new Set(kept.map((change) => `- ${goBack[change.part](change, image)}`)),
@@ -646,7 +637,7 @@ export async function projectCommand(
     skills: listSkills,
     ...outside,
   });
-  const state = kept
+  const state = kept?.length
     ? keptMessage(kept, image)
     : "A worker and a runner that already run must be started again: they read it only at their start.";
   return [`Project ${projectId} is active. ${state}`, ...notes].join("\n");

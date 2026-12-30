@@ -19,15 +19,16 @@ export function isPlanTitle(title: string | undefined): boolean {
   return title?.startsWith("Plan:") === true;
 }
 
-/** A read-only kind gives every stage a code researcher and grants no effects or gates. */
+/** Read-only kinds grant no effects or gates. Research can include a validator for its plan. */
 export function isReadOnlyWorkType({ definition, mergePolicy, stageBindings }: WorkTypePackEntry): boolean {
   return (
     mergePolicy === "forbidden" &&
     definition.permittedEffectClasses.length === 0 &&
     stageBindings.length > 0 &&
     stageBindings.every(
-      ({ primaryRole, allowedDetourRoles, gates, permittedEffectClasses }) =>
-        primaryRole === "researcher" &&
+      ({ stageId, primaryRole, allowedDetourRoles, gates, permittedEffectClasses }) =>
+        (primaryRole === "researcher" ||
+          (definition.typeId === "research" && stageId === "review" && primaryRole === "validator")) &&
         allowedDetourRoles.length === 0 &&
         gates.length === 0 &&
         permittedEffectClasses.length === 0,

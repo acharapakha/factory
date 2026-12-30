@@ -238,7 +238,8 @@ function checkRunnableWorkType(workType: WorkTypePackEntry) {
     const binding = stageBindings.find((b) => b.stageId === stageId);
     if (!binding) return err("invalid_bindings");
     const { gates, parallelism } = binding;
-    if (research && (binding.primaryRole !== "researcher" || gates.length || binding.permittedEffectClasses.length))
+    const researchRole = stageId === "review" ? "validator" : "researcher";
+    if (research && (binding.primaryRole !== researchRole || gates.length || binding.permittedEffectClasses.length))
       return cannotRun("research must be read only");
     if (parallelism !== "single") return cannotRun(`stage ${stageId} runs more than one agent`);
     bindings.push(binding);
@@ -276,7 +277,7 @@ export function chooseWorkType(
 export function buildWorkItemStart(
   project: Project,
   workType: WorkTypePackEntry,
-  ticket: Pick<Ticket, "projectId" | "connectorInstanceId" | "teamId" | "id">,
+  ticket: Pick<Ticket, "projectId" | "connectorInstanceId" | "teamId" | "id"> & Partial<Pick<Ticket, "title">>,
   tryNumber = 1,
   own = false,
 ) {
@@ -327,7 +328,10 @@ export function buildWorkItemStart(
     const taskId: string = `task-${digest}-${plans.length}`;
     if (!validateAssignmentId(taskId)) return err("invalid_assignment");
     const tasks = [];
-    if (!gates.includes("ship_gate")) {
+    const planReview = definition.typeId === "research" && stageId === "review";
+    if (planReview && isPlanTitle(ticket.title) && project.choices?.bindings.validator?.chain.length) {
+      tasks.push({ taskId, role: primaryRole, roleMode: "default" as const });
+    } else if (!planReview && !gates.includes("ship_gate")) {
       const { choices } = project;
       const researching = primaryRole === "researcher";
       const chosen = choices?.bindings[primaryRole]?.chain;

@@ -128,11 +128,13 @@ describe("build", () => {
       await expect(read).rejects.toThrow(/build\.json/);
     }
     renameSync(join(HOME, "outside"), file("src"));
-    for (const change of [{ version: 2 }, { commit: clean.build }, { files: [] }]) {
+    for (const change of [{ version: 3 }, { commit: clean.build }, { files: [] }]) {
       put("build.json", JSON.stringify({ ...JSON.parse(build), ...change }));
       await expect(read).rejects.toThrow(/build\.json/);
     }
-    put("build.json", build);
+    const { archive: _, ...legacy } = JSON.parse(build);
+    put("build.json", JSON.stringify({ ...legacy, version: 1 }));
+    expect(await read()).toStrictEqual(clean);
     renameSync(file("build.json"), join(HOME, "manifest"));
     symlinkSync("../manifest", file("build.json"));
     await expect(read).rejects.toThrow(/build\.json/);

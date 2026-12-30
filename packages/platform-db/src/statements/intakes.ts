@@ -202,7 +202,7 @@ export const ruledOut = declare<[string], boolean>(
 export const openTries = declare<[], LatestTry>(
   "callback",
   `${latest} (coalesce(p.status,'received') not in ('closed','failed','cancelled')
-     or p.item_id in (${retained()}))
+     or p.item_id in (${retained}))
    and not (p.status is null and i.record->>'disposition'='dismissed') order by i.received_at,i.intake_id`,
   decodeTry,
 );

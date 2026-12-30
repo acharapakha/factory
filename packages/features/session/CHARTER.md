@@ -257,8 +257,8 @@ Their names and digests are read and stored once for each session, too.
 If one that no deny names can't be used, the assembly is refused in the same way.
 So it is when two skills of the run have the same files, because an assembly takes each digest once: `report` names both.
 A later attempt that resumes the session gets the first assembly, with the own skills of that time.
-`packs.digests` holds the archive digest of every loaded pack.
-Another digest than the pinned release has fails and names both.
+Assembly uses the work type captured at intake when present, or the installed definition for an older start without a snapshot.
+Role definitions and common defaults come from the installed packs.
 
 A researcher in either research stage runs in code mode on the original revision. The host gives it a read-only clone, `read_file` and `search`, without a proxy. The only factory tool it can get is `checkpoint`. It discards the raw transcript and accepts only a valid brief or report after the last tool call. Both the message and the bound artifact must fit in 64 KiB. The host checks cited lines in regular files at the pinned revision. Withholding ends the run immediately with `brief_withheld` or `report_withheld`. After clean exact and pattern scans the host calls `keepArtifact` and seals `resultDigest` separately from a review. Control checks the bytes from `files.readResult(digest)` before commit. A missing file follows the same retry limit as a review and ends with `result_not_found`.
 
@@ -308,7 +308,18 @@ The read-only researcher can also return a triage finding or a single test for t
 `await createSessionHost(options)` opens as many worker slots as `maxSessions` says, one if it is absent, shared by all profiles of a project. A run cannot take a slot until the session in it ends. Pass its `activities` to `registerActivities`. Use a dedicated private root on persistent local storage, outside every container mount. One host owns each root. Hosts in one runner can share a proxy settings file. Only that process may write it. Each successful update also removes credentials whose revocation failed. After ten seconds without a result the runner reports `proxy_writer_stopped` and refuses all further updates to that file. Each refused update repeats the advice. Check the disk, then stop the factory and start it again with the same projects so the runner can recover their cleanup plans. Supply the same data root to the workspace and container connectors.
 
 - Supply `accountEmails` from `readAccountEmails(file)`. It gives the usable addresses of a private file with one `provider: address` line each, or none if there is no such file. Every run protects every listed address, and an unknown address stops nothing.
-- Supply `profiles` keyed by ID with provider, model, effort and account reference. Supply `createRuntime` for the named provider and bare gateway tool names. The host adds the five sandbox tools. Each profile has its own runtime and native session references where supported. The host compares the installed program and settings with the release before launch. Without a `probe` the assembly names the start options as `<provider>-<adapterVersion>`. For a runtime with a `probe`, use `await host.pins(profileId)` to build its request. A higher generation, a change to the checked program or settings, or a call to `onHostTool` withdraws its pass and calls `onInvalidated(profileId)` if supplied. The request ID identifies that evidence. Quota polling requires an available runtime for the configured provider and account.
+- Supply `profiles` keyed by ID with provider, model, effort and account reference.
+  Supply `createRuntime` for the named provider and bare gateway tool names.
+  The host adds the five sandbox tools.
+  Each profile has its own runtime and native session references where supported.
+  The host checks the CLI pins and the model and effort before launch.
+  The same adapter version must match the release configuration digest.
+  A different shipped adapter version uses its current checked configuration.
+  Without a `probe` the assembly names the start options as `<provider>-<adapterVersion>`.
+  For a runtime with a `probe`, use `await host.pins(profileId)` to build its request.
+  A higher generation, a change to the checked program or settings, or a call to `onHostTool` withdraws its pass and calls `onInvalidated(profileId)` if supplied.
+  The request ID identifies that evidence.
+  Quota polling requires an available runtime for the configured provider and account.
 - `session.workerStatus.v1` answers on the snapshot machine before profile selection. It reads the installed program, verifies the isolation pass where required and gives scheduling its versions, digests, account reference and polling capability or a fixed refusal. Before choice the workflow refreshes stale or missing readings once per pollable account in the binding. An exact start checks only its named profile for polling and still asks scheduling for that exact pair. A refusal prompts a new poll of the affected account when possible. A run keeps its chosen profile through recovery and resume.
 - `readLaunch(receipt)` returns the authenticated receipt, profile ID, program and adapter versions and digests, and stored launch content.
   The host uses only the named profile and requires its current pins to match the release.
@@ -326,18 +337,32 @@ The read-only researcher can also return a triage finding or a single test for t
   With `workspace.earlier` the host lays the stored diff of the preceding round over a writer's fresh clone as uncommitted changes, with conflict markers where it clashes, and the first turn is told so, with any quoted reviewer objection.
   A diff that is gone or can't be laid down leaves the clean clone and omits the objection.
   The run takes over `earlier.labels` when its assembly is stored.
+  With `workspace.pushed` the host takes the last pushed commit from a sealed local copy into `refs/factory/last-pushed` without moving the checkout.
+  The first turn points to the ref when the worker found fewer files in the carried change.
+  A refused join is explained in the new round's rules with a step the writer can take.
   Resolve repository IDs to local paths and approved hosts.
   Supply skill files as relative names, executable bits and bytes.
   Use the private content store for launch, since the run has no bound bearer yet.
-- Provision returns the token hash. Control binds it to the project, fence and assembly. `binding(request)` must verify that complete binding against the live fence on every call. The proxy uses a separate random credential. Only the proxy hash, assigned network address and host list enter its settings file.
+- Provision returns the token hash.
+  Control binds it to the project, fence and assembly.
+  `binding(request)` must verify that complete binding against the live fence on every call.
+  The proxy uses a separate random credential.
+  Only the proxy hash, assigned network address and host list enter its settings file.
+  The sandbox's proxy environment bypasses the proxy for local loopback addresses.
 - `readTurn(execution)` authenticates the current reservation and returns its execution and stored objective plus ordered deliveries with IDs, labels and bodies. For recovery, `original(request)` verifies that the fence is live and that the named attempt held the turn, and returns the stored batch ID and content digest, or `undefined` for a turn that was never presented. The host takes the rest of the execution from the sealed journal and refuses one of another run, turn, attempt, batch or content, or from a later fence. The host keeps the native sessions in memory, under their session ID. A new attempt on the same worker continues its session. After a restart, or when the connector no longer knows the session, a new one starts. When the connector refuses the resume, the host itself marks the messages as possibly seen. After a restart that mark comes from the caller.
 - Supply private output sinks, the list of rotated secrets and a scanner. `facts` returns trusted failures, staged requests and outstanding waits. A normal end without a wait is a result. What a reviewer says after its last tool call is its answer, if it is exactly one valid `ReviewAnswer` of at most 64 KiB about this commit and diff. The host scans it, gives it to `keepArtifact` and seals its digest in the journal. Anything else is no answer: the host reports `review_unanswered`, and the run still completes.
 - Supply a stable `hostId` for the pending usage folder under `usage/pending` and a bounded `used` request. The host checkpoints measured counts for each attempt before reading the next event and removes its checkpoint if a later measurement is invalid or the write fails. When the stream ends, it sends the valid totals it has in memory. An omitted cache-write count in any measurement leaves the total cache-write count unknown. The host seals and cleans up the turn while the request runs. The activity waits for the request afterward, up to cancellation or the host's deadline. On startup it lists its own old checkpoints and recovers them in the background, one at a time. Call `retryUsage()` during periodic cleanup to resume a pass stopped by an unavailable store. Permanently refused, unreadable and invalid records are reported with fixed codes and discarded.
 - When a writer ends with a commit, `runChangeChecks` from `./activities/host` reads the root scripts from the pinned base revision and runs `pnpm run check:changed` if the base defines it.
+  Before that check can reset the workspace, or when the writer ends with a delegation request, the host looks for applied carried paths that are still staged, edited or untracked.
+  It gives the writer the usual correction in the same session and lists the paths after scanning them.
+  The writer can commit the remaining work or restore it.
+  If the carried paths are still dirty, the host reports the incomplete work and seals a normal completion without a change summary or delegation request, so the existing round restart carries the last finished diff again.
   The command runs for up to ten minutes in a fresh home in the writer's sandbox, on the finished commit with ignored files kept and `BASE` set to the pinned revision.
+  It applies the same loopback proxy bypass to checks in existing sandboxes.
   The root scripts used during the check come from the base, including scripts called by `check:changed`.
   The summary's `checks` records how the command ended.
   For a nonzero exit it also carries up to 20 lines and 2,000 bytes of output after the exact and pattern scans pass on both the raw and cleaned bytes.
+  The retained output prefers lines naming failed tests and check steps.
   The result is evidence of mistakes in a workspace the writer also controlled.
   A nonzero exit gives the writer one correction turn in the same session, with up to 4 KB of scanned output framed as untrusted data.
   Without a clean scan the note says that the output is withheld.
@@ -400,7 +425,10 @@ A clash still returns the conflicting files.
 - Supply the pinned scanner, the compiled policy's protected paths, masked directory roots, contract test paths, exact paths amended for this item and head, and all prior PoC records for the repository.
   The host checks the combined diff and individual changes, including commit metadata and raw changed blobs.
   A protected file in the combined diff goes on, because the ship gate names it to whoever approves.
-  One that only an earlier commit touched, or that a link leads to, is refused.
+  A join also names a protected path touched only in the history going out with the push as a modified file with zero added or deleted lines.
+  The staged diff still describes the net tree change.
+  A direct push check still refuses an intermediate protected path missing from its combined diff.
+  Unsafe links and links to protected paths are still refused.
   The host scans whole parts in portions of at most 8 MiB and refuses a single part above 8 MiB or a total above 64 MiB.
   Every portion must pass, the scan digest covers all parts, and private quarantine holds at most the portion that failed.
   A scan failure or finding withholds the push and requests containment.

@@ -11,7 +11,7 @@ import { projectCommand, setupMessage } from "../apps/api/src/bindings/projects.
 import { serve as serveApi } from "../apps/api/src/bindings/serve.ts";
 import type { TrackerEntry } from "../apps/api/src/bindings/trackers.ts";
 import { fileTicketSource } from "../apps/api/tests/stand-ins/ticket-source.ts";
-import { OtherBuild, serve as serveWork } from "../apps/worker/src/bindings/service.ts";
+import { serve as serveWork } from "../apps/worker/src/bindings/service.ts";
 import { parseWorkerConfig } from "../apps/worker/src/bindings/worker.ts";
 import { diskCodeHost } from "../apps/worker/tests/stand-ins/real-code-host.ts";
 import { places, up } from "../deploy/local/factory.ts";
@@ -229,5 +229,5 @@ try {
   } else throw new Error("Unknown program");
 } catch (error) {
   console.error(name === "setup" ? setupMessage(error) : error);
-  process.exit(error instanceof OtherBuild ? 75 : 1);
+  process.exit(1);
 }

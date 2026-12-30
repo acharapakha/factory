@@ -95,6 +95,7 @@ const ROWS: Readonly<Record<string, Row>> = {
     to: { tag: "expired", scope: actionScope },
     effects: notify("approval_expired"),
   },
+  "pending.target_changed.voided": { from: STATES.pending, event: EVENTS.target_changed, ...voided("target_changed") },
   "pending.digest_changed.voided": { from: STATES.pending, event: EVENTS.digest_changed, ...voided("digest_changed") },
   "pending.policy_tightened.voided": {
     from: STATES.pending,

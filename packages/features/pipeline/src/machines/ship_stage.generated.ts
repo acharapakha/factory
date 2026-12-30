@@ -84,6 +84,8 @@ export type ShipStageTransitionId =
   | "joining.join_failed.escalated"
   | "joining.rejected.finding"
   | "joining.sent_back.finding"
+  | "awaiting_approval.target_moved.joining"
+  | "awaiting_approval.target_moved.finding"
   | "awaiting_approval.approved.dispatching"
   | "awaiting_approval.rejected.finding"
   | "awaiting_approval.sent_back.finding"
@@ -218,6 +220,10 @@ export function shipStageStep(
       }
       return null;
     case "awaiting_approval":
+      if (type === "target_moved") {
+        if (guard("may_join")) return { id: "awaiting_approval.target_moved.joining", to: "joining" };
+        return { id: "awaiting_approval.target_moved.finding", to: "finding" };
+      }
       if (type === "approved") {
         return { id: "awaiting_approval.approved.dispatching", to: "dispatching" };
       }

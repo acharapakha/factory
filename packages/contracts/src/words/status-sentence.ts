@@ -7,6 +7,7 @@ import type {
 import { type AgentReport, agentNotes } from "./agent-report.ts";
 import words from "./en.json" with { type: "json" };
 import { reasonText } from "./reason-text.ts";
+import { span } from "./usage-text.ts";
 
 export type { Progress, Reason, Work };
 
@@ -36,6 +37,17 @@ export const stoppedNext = next.stopped;
 export const minute = (instant: string) => `${new Date(instant).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 export const isMerged = ({ pullRequest }: Partial<Progress>) =>
   pullRequest?.variant === "known" && pullRequest.mergeRevision !== undefined;
+
+/** The last round's reason and retry time travel in the existing open reason code. */
+export function roundRetryReason({ at, reason }: { at: string; reason: string }): string {
+  return `round_retry:${Date.parse(at)}:${reason}`.slice(0, 128);
+}
+
+export function readRoundRetry({ endReason }: Partial<Reason>) {
+  const match = endReason?.match(/^round_retry:(\d{1,15}):(.+)$/);
+  if (!match?.[1] || !match[2]) return undefined;
+  return { at: new Date(Number(match[1])).toISOString(), reason: match[2] };
+}
 
 // Substitute only once. A value from a newer server can itself look like a placeholder.
 function fill(template: string, values: Readonly<Record<string, string>>): string {
@@ -187,6 +199,38 @@ export const lateStart = ({ lastTransitionAt }: Work, at: number) =>
 
 const ENDED = ["delivered", "closed", "failed", "cancelled"];
 
+const WORKING = ["admitting", "provisioning", "attached", "idle", "in_turn", "recovering", "stopping"];
+
+/** A ticket's last stored move and the wait visible from its current facts. */
+export function notMoving(facts: Facts, at: number) {
+  const { status, lastTransitionAt, tasks } = facts.work;
+  if (
+    !lastTransitionAt ||
+    !(at - Date.parse(lastTransitionAt) >= 30 * 60_000) ||
+    ENDED.includes(status) ||
+    status === "unknown"
+  )
+    return;
+  const missing = facts.progress.waitsFor?.kind === "workflow_missing";
+  if (
+    !missing &&
+    tasks.variant === "known" &&
+    (tasks.omitted > 0 ||
+      tasks.items.some(({ state, run }) => state === "running" || (run && WORKING.includes(run.phase))))
+  )
+    return;
+  const { now, next } = statusSentence(facts, at);
+  return {
+    since: lastTransitionAt,
+    waitingFor: !missing && facts.openApprovals ? words.status.now.approval : `${now} Next: ${next}`,
+  };
+}
+
+export function notMovingLine({ since, waitingFor }: { since: string; waitingFor?: string }, at: number) {
+  const duration = span(Math.floor((at - Date.parse(since)) / 60_000));
+  return `Not moving since ${minute(since)} (${duration}).${waitingFor ? ` ${waitingFor}` : ""}`;
+}
+
 /** What happens now, and what comes next or who has to act, at the given time in milliseconds. */
 export function statusSentence(facts: Facts, at: number): Sentence {
   const {
@@ -196,6 +240,20 @@ export function statusSentence(facts: Facts, at: number): Sentence {
   } = facts;
   if (progress.waitsFor?.kind === "workflow_missing")
     return { now: reasonText("workflow_missing"), next: next.workflowMissing, action: "workflow_missing" };
+  const retry = status === "running" && readRoundRetry(facts.reason);
+  if (retry) {
+    const reason =
+      retry.reason === "review_objected"
+        ? now.roundReview
+        : retry.reason === "sent_back"
+          ? now.roundReturned
+          : reasonText(retry.reason);
+    return {
+      now: fill(now.roundRetry, { reason }),
+      next: fill(next.roundRetry, { time: minute(retry.at) }),
+      action: "resume",
+    };
+  }
   const nobody = facts.openApprovals === 0 && facts.openQuestion !== null ? words.status.nobody : "";
   if (facts.openQuestion && !ENDED.includes(status)) {
     const { run, work } = words.status.pauses;

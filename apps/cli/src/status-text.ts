@@ -4,6 +4,8 @@ import {
   isMerged,
   minute,
   missingWorkflowCommand,
+  notMoving,
+  notMovingLine,
   type Progress,
   type Reason,
   span,
@@ -77,18 +79,13 @@ function pullRequestLines({ pullRequest }: Partial<Progress>, over: boolean): st
 }
 
 function returnLines(approvalId: string, returns: Returns | undefined, project: string | undefined): string[] {
-  const times = returns && `${returns.used} of ${returns.limit} times`;
-  switch (returns?.state) {
-    case "possible":
-      return [
-        `  Send it back to the agent: ${commandLine(project, "send-back", approvalId)} "<what should be different>"`,
-        ...(returns.used > 0 ? [`  Sent back so far: ${times}`] : []),
-      ];
-    case "used_up":
-      return [`  Sent back so far: ${times}. It can't go back again.`];
-    default:
-      return [];
-  }
+  if (!returns) return [];
+  return [
+    ...(returns.state === "possible"
+      ? [`  Send it back to the agent: ${commandLine(project, "send-back", approvalId)} "<what should be different>"`]
+      : []),
+    ...(returns.used > 0 ? [`  Sent back so far: ${returns.used} ${returns.used === 1 ? "time" : "times"}`] : []),
+  ];
 }
 
 /** The approvals with the commands that decide them. */
@@ -138,18 +135,17 @@ export function summary(facts: Parameters<typeof statusSentence>[0], clock: numb
 export function workText(facts: Facts, clock = Date.now()): string {
   const { work, progress, review } = facts;
   const describe = facts.summaryOnly ? summary : statusSentence;
-  const { now, next, action } = describe(
-    {
-      work,
-      progress,
-      reason: facts.reason,
-      reports: facts.reports,
-      openApprovals: facts.approvals?.length ?? null,
-      openQuestion: facts.openQuestion,
-      step: facts.step,
-    },
-    clock,
-  );
+  const sentenceFacts = {
+    work,
+    progress,
+    reason: facts.reason,
+    reports: facts.reports,
+    openApprovals: facts.approvals?.length ?? null,
+    openQuestion: facts.openQuestion,
+    step: facts.step,
+  };
+  const { now, next, action } = describe(sentenceFacts, clock);
+  const stalled = notMoving(sentenceFacts, clock);
   const missing = action === "workflow_missing";
   const end = !missing && endWord(work) !== undefined;
   const offer =
@@ -167,6 +163,7 @@ export function workText(facts: Facts, clock = Date.now()): string {
   return [
     now,
     `Next: ${next}`,
+    ...(stalled ? [notMovingLine(facts.summaryOnly ? stalled : { since: stalled.since }, clock)] : []),
     ...(missing && work.revision !== undefined
       ? [missingWorkflowCommand(work.projectId, work.itemId, work.revision)]
       : []),

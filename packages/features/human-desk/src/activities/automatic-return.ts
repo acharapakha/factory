@@ -8,7 +8,6 @@ import {
   validateAutomaticReturnRequest,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { MAX_RETURNS } from "@acharapakha/factory-domain/policy";
 import {
   type ProjectContext,
   type Reads,
@@ -129,7 +128,7 @@ export async function recordAutomaticReturn(
       !(classification === "single_failure" || classification === "repeated_failure")
     )
       throw new StorageRefusal("invalid_request", "automatic finding");
-    return area.automaticReturn(activity.input, ref, MAX_RETURNS, { provenance, size, digest }, async (read, body) => {
+    return area.automaticReturn(activity.input, ref, { provenance, size, digest }, async (read, body) => {
       const [assessment] = await read.shipRecords("assessment", activity.input.approvalId);
       if (
         !assessment ||

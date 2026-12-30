@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { canonicalJson, type createClient } from "@acharapakha/factory-contracts/sdk";
+import { roundRetryReason } from "@acharapakha/factory-contracts/words";
 import { api, cli, factoryEnvironment } from "./cli-fixture.ts";
 
 type Client = ReturnType<typeof createClient>;
@@ -13,6 +14,7 @@ const digestOf = (bytes: Uint8Array): `sha256:${string}` =>
   `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 const digest = (value: Parameters<typeof canonicalJson>[0]) => digestOf(Buffer.from(canonicalJson(value)));
 const text = (...lines: string[]) => Buffer.from(lines.join("\n"));
+const roundRetry = roundRetryReason({ at: "2099-01-02T05:04:05.000Z", reason: "review_objected" });
 /** Changes as Git writes them, with what a hostile one may hold. */
 const CHANGES: Readonly<Record<string, Uint8Array>> = {
   "diff-hostile": Buffer.concat([
@@ -371,6 +373,7 @@ function replies(scenario: string) {
           "review-not-started": { ...stage("ship"), workTypeId: "ticket_with_review", tasks: none },
           reviewing: { ...stage("review"), tasks: tasks({ runId: "run-2", phase: "in_turn" }) },
           shipping: { ...stage("ship"), tasks: none },
+          "round-retry": { ...stage("ship"), tasks: none, lastTransitionAt: ago(0) },
           "step-under-way": { ...stage("ship"), tasks: none },
           unknown: { stage: undefined, tasks: none, spend: none },
         };
@@ -396,6 +399,7 @@ function replies(scenario: string) {
           ciWaitUntil: "2026-01-02T05:04:05.000Z",
         }),
         ...(scenario === "new-reason" && { endReason: "from_a_newer_server" }),
+        ...(scenario === "round-retry" && { endReason: roundRetry }),
         ...(scenario === "merged-on-red" && { endReason: "main_red_before:unit" }),
       }),
     ],
@@ -568,6 +572,18 @@ function replies(scenario: string) {
         const { projectId, items } = page.value;
         const [open, failed] = items;
         if (!open || !failed) throw new Error("The list fixture has too few items");
+        if (scenario === "round-retry") {
+          return {
+            projectId,
+            items: [
+              {
+                ...open,
+                status: { ...open.status, status: "running", lastTransitionAt: new Date().toISOString() },
+                reason: { ...open.reason, endReason: roundRetry },
+              },
+            ],
+          };
+        }
         if (scenario === "asks") {
           const next = Buffer.from(failed.status.itemId).toString("base64url");
           if (input.cursor !== next) return { projectId, items: [failed], next };
@@ -632,7 +648,8 @@ function replies(scenario: string) {
       () => {
         const [, state = "possible", used = "0"] = scenario.split(":");
         const { approvalId, scopeDigest } = pending.scope;
-        return { projectId: "proj-1", approvalId, scopeDigest, state, used: Number(used), limit: 2 };
+        const limit = state === "used_up" ? 2 : Number.MAX_SAFE_INTEGER;
+        return { projectId: "proj-1", approvalId, scopeDigest, state, used: Number(used), limit };
       },
     ],
     write("CancelWork"),

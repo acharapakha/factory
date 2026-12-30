@@ -1,6 +1,5 @@
 // Whether the change behind an approval can go back to its agent, and how often that already happened to its ticket.
 import type { ApprovalReturns } from "@acharapakha/factory-contracts";
-import { MAX_RETURNS } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import type { StoredApproval } from "./card.ts";
 
@@ -21,10 +20,9 @@ export async function returnsOf(read: Reads, { state, waiter }: StoredApproval):
       ? "closed"
       : !supported
         ? "unsupported"
-        : used >= MAX_RETURNS
-          ? "used_up"
-          : "possible";
-  return { state: now, used, limit: MAX_RETURNS };
+        : "possible";
+  // Keep the published integer for clients that still expect a limit.
+  return { state: now, used, limit: Number.MAX_SAFE_INTEGER };
 }
 
 /** The same for the approval as `read` finds it. Sending back asks this again inside its own transaction. */

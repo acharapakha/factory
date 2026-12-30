@@ -108,14 +108,13 @@ async function login(
 
   const controller = new AbortController();
   const expired = Promise.withResolvers<"login_unavailable">();
-  const deadline = performance.now() + timeout;
   const timer = setTimeout(() => {
     expired.resolve("login_unavailable");
     controller.abort();
   }, timeout);
   try {
     const result = await Promise.race([bind(credential, controller.signal).authenticate(), expired.promise]);
-    if (result === "login_unavailable" || performance.now() >= deadline) return "login_unavailable";
+    if (result === "login_unavailable") return result;
     // Only the store's own "unauthenticated" says the login is bad; any other failure says nothing about it.
     if (result.ok !== true) return result.error === "unauthenticated" ? "unauthenticated" : "login_unavailable";
     if (!validateClientPrincipal(result.value)) return "unauthenticated";
@@ -347,6 +346,7 @@ export function httpHandler(
     const scansResult =
       researchRead ||
       route.operationId === "GetWorkStatus" ||
+      route.operationId === "GetWorkReview" ||
       route.operationId === "ListWork" ||
       route.operationId === "SubmitDirection" ||
       route.operationId === "ListSuggestions" ||

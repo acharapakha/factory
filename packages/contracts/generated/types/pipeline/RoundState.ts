@@ -4,7 +4,7 @@ import type { ItemState } from "../pipeline/ItemState.ts";
 import type { RecordAcceptedInput } from "../ship/RecordAcceptedInput.ts";
 
 /**
- * Stored item position, owner decision, last finished change and delivery facts before a new round.
+ * Stored item position, owner decision, last finished change and delivery facts before a new round. finishedRevision names the writer commit before any join and is absent when only the pinned head is known.
  */
 export interface RoundState {
   status: ItemState;
@@ -15,6 +15,7 @@ export interface RoundState {
    */
   implemented?: boolean;
   headRevision?: Id;
+  finishedRevision?: Id;
   mergedOperationId?: Id;
   mergedAcceptance?: RecordAcceptedInput;
   completedPublication?: {

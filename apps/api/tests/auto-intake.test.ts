@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import { chooseLabeledWorkType } from "@acharapakha/factory-features/intake/api";
+import { checkedProfile } from "@acharapakha/factory-features/session/api";
 import { admitAuto } from "../src/bindings/intake.ts";
 import { admission } from "./fixtures/admission.ts";
 
@@ -78,7 +80,7 @@ const other = { provider: "codex", providerAccountRef: "other-login" };
 const [CODEX, CLAUDE, OTHER] = ["codex:shared-login", "claude:host-login", "codex:other-login"];
 const start = (chain: string[], refusals = {}, failed: string[] = []) =>
   admit(true, chain, undefined, undefined, refusals, failed);
-const refused = (reason: string) => ({ variant: "refused", reason });
+const refused = (reason: string) => ({ variant: "refused" as const, reason });
 
 const research = (refusals: Record<string, string>) =>
   admit(true, ["profile-1"], "research", true, refusals, [], [], ["writer", "other"]);
@@ -88,6 +90,47 @@ describe("auto intake", () => {
   // after that, so without the version no second try would ever start.
   it("an automatic start says which of the factory's own changes it saw before it read the ticket", async () => {
     expect((await admit(true)).result).toStrictEqual(claude);
+  });
+
+  it("starts a ticket with a changed pack and a freshly checked adapter", async () => {
+    const { source, release, storage } = await admission();
+    const { projectId, connectorInstanceId, workType, profileId, provider } = source.project;
+    const pack = release.manifest.components.find(
+      ({ kind, family }) => kind === "work_type_pack" && family === "ticket",
+    );
+    const pin = release.manifest.profiles.find((profile) => profile.profileId === profileId);
+    if (!pin || !pack) expect.unreachable();
+    pack.digest = digest("earlier-pack");
+    const profile = { provider, model: "model", effort: "high", modelClass: "coding" };
+    const current = {
+      adapterVersion: "updated-adapter",
+      configDigest: digest("updated-settings"),
+      cliVersion: pin.cli.version,
+      cliDigest: pin.cli.digest,
+    };
+    const passed = new Set([checkedProfile(profileId, profile, current)]);
+    const start = (effort: string) =>
+      admitAuto(
+        { projectId },
+        { ...source, setupDigest: "setup", profiles: { [profileId]: { ...profile, effort } } },
+        {
+          projectId,
+          connectorInstanceId,
+          workType,
+          teamId: "team-1",
+          identifier: "EX-1",
+          id: "id-EX-1",
+          sourceRevision: "rev-1",
+          blockerIds: [],
+        },
+        () => true,
+        () => passed,
+        true,
+        undefined,
+        storage,
+      );
+    expect(await start("low")).toStrictEqual(refused(`profile_not_checked:${profileId}`));
+    expect(await start("high")).toMatchObject({ variant: "applied" });
   });
 
   it("a suspended project still marked ready never asks the tracker for a start", async () => {

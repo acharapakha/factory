@@ -85,13 +85,12 @@ export function sendBackVerb(commands: ReturnType<typeof createCommands>): Verb 
         });
         if (outcome.status !== "applied") return outcome;
         const item = await itemOfApproval(scope.client, id, call);
-        const left = returns.limit - returns.used - (returns.state === "possible" ? 1 : 0);
         const closed = mergeOnly(view.scope.steps)
           ? "This request is closed. The pull request stays open and is not merged."
           : "This request is closed, and nothing of the change is pushed.";
         return {
           ...outcome,
-          note: `Sent back. ${closed} The agent goes on from it with your words, and then the factory asks you again. After that you can send it back ${left === 0 ? "no more: approve it or reject it" : left === 1 ? "once more" : `${left} more times`}. See how far it is with: ${commandLine(project, "status", item ?? "<item>")}`,
+          note: `Sent back. ${closed} The agent goes on from it with your words, and then the factory asks you again. See how far it is with: ${commandLine(project, "status", item ?? "<item>")}`,
         };
       });
     },

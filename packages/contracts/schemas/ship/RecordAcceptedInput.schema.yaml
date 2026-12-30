@@ -13,4 +13,7 @@ properties:
   scope: { $ref: "urn:factory:common:Scope:1" }
   operationKey: { $ref: "urn:factory:common:Id:1" }
   approvalId: { $ref: "urn:factory:common:Id:1" }
+  closePending:
+    description: When set by gate.outsideReview.v1 after observing a conflict, close the pending merge approval.
+    const: true
   mergeStepId: { $ref: "urn:factory:common:Id:1" }

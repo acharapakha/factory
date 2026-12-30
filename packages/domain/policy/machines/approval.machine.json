@@ -46,6 +46,11 @@
     },
     {
       "from": "pending",
+      "event": "target_changed",
+      "to": "voided"
+    },
+    {
+      "from": "pending",
       "event": "policy_tightened",
       "to": "voided"
     },

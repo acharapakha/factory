@@ -81,7 +81,7 @@ export const returns = declare<
      and a.decision->>'citationRef'=r.body->>'citationRef'
    left join public.visible_citations c on c.project_id=a.project_id and c.item_id=a.item_id
      and c.citation_id=r.body->>'citationRef' and c.body->'actor'=a.approver
-   where r.kind in ('sent_back','automatic_return','review_return') and r.subject_id=$1 order by (r.body->>'number')::int`,
+   where r.kind in ('sent_back','automatic_return','review_return') and r.subject_id=$1 order by (r.body->>'number')::bigint`,
   ({ kind, record_id: recordId, body, citation }) => {
     if ((kind !== "sent_back" && kind !== "automatic_return" && kind !== "review_return") || !validateId(recordId))
       throw new Error("Invalid stored return");
@@ -123,7 +123,7 @@ export const turnReturns = declare<
    left join public.approvals a on (a.project_id,a.item_id,a.approval_id)=
      (h.project_id,h.subject_id,h.record_id) and h.kind='sent_back'
    where h.kind in ('sent_back','automatic_return','review_return') and h.subject_id=$1
-   order by (h.body->>'number')::int`,
+   order by (h.body->>'number')::bigint`,
   (row) => {
     const { kind, number, body } = returns.decode(row);
     return { kind, number, body, prior: row.prior === true };
@@ -133,6 +133,6 @@ export const turnReturns = declare<
 /** The oldest first. */
 export const sentBack = declare<[string], SentBack>(
   "callback",
-  `select body from public.ship_records where kind='sent_back' and subject_id=$1 order by (body->>'number')::int`,
+  `select body from public.ship_records where kind='sent_back' and subject_id=$1 order by (body->>'number')::bigint`,
   ({ body }) => returnNote(body),
 );

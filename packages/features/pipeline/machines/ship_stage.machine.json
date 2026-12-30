@@ -161,6 +161,17 @@
     },
     {
       "from": "awaiting_approval",
+      "event": "target_moved",
+      "to": "joining",
+      "guard": "may_join"
+    },
+    {
+      "from": "awaiting_approval",
+      "event": "target_moved",
+      "to": "finding"
+    },
+    {
+      "from": "awaiting_approval",
       "event": "approved",
       "to": "dispatching"
     },

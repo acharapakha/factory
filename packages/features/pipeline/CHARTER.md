@@ -182,6 +182,7 @@ with fixed kinds and carry no turn content or decision evidence.
 - Update `pipeline.ownerCommand.v1` accepts pause, resume, stop, cancel and request_migration.
   Stop, cancel and resume may name one run.
   A resume of a run that the owner has not stopped is refused, and so is one for an item that is being cancelled.
+  An item resume during a scheduled round retry records the command and releases the timer.
   A stop or resume of one run raises the item's revision before the run hears of it, so a resume decided before the stop and a cancel decided before the resume are stale.
   The run records its own phase separately, usually after it chooses a runtime.
   Until then a read can still show a stopped run with the new revision, and a cancel with that revision can succeed.
@@ -219,6 +220,7 @@ with fixed kinds and carry no turn content or decision evidence.
   Before every push the broker checks the target again and a move returns `base_moved` for the same join as a move found at the gate.
   After the push a required merge queue can test the approved head against a newer target, so advancement alone does not require a join.
   A confirmed conflict on an open pull request takes the moved-target route without waiting for checks.
+  While a published change waits for approval, the item checks for this conflict every 30 minutes and takes the same route if one appears.
   An incomplete publication or a refused merge can end the round.
 - **What ships is planned when it ships.**
   Each new head has its own operation key, assessment and step digests.
@@ -259,13 +261,13 @@ with fixed kinds and carry no turn content or decision evidence.
 - **A review can send a change back before approval.**
   When the preceding stage was `review` and the return edge still leads to a stage, the first assessment that would ask for approval calls `gate.returnReview.v1` once per traversal.
   A recorded finding takes the same edge as an owner or check return, even if the runtime was revoked during the call.
-  Before merge approval, the gate can ask for one `second_look` per item when the writer cannot correct the objection or has no return left.
+  Before merge approval, the gate can ask for one `second_look` per review when the writer cannot correct the objection.
   One reviewer checks the earlier reasons on the same change, even for a big change.
   Its answer goes straight to the ordinary approval process without another automatic return to the writer.
-- **A merge refused for a failed check** can go back on the same limited route as an owner's return.
+- **A merge refused for a failed check** can go back on the same route as an owner's return.
   Only the broker's denial identifies the attempt.
   Only a stored answer from `gate.returnCi.v1` starts another pass.
-  A refusal ends the round with its reason, a spent allowance with `ci_returns_exhausted`, and a missing answer with `ci_return_unconfirmed`.
+  A refusal ends the round with its reason, and a missing answer with `ci_return_unconfirmed`.
   The return is possible for a joined commit too.
 - **A correction of a pushed change is joined before it is planned**, because the agent's own commit lacks what a join added to the pushed one.
   The answer `unmoved` lets the pass go on.
@@ -302,7 +304,7 @@ with fixed kinds and carry no turn content or decision evidence.
   That is one more of the 25 joins.
   The join number stays unique across rounds.
 - **A round asks for at most 20 approvals**, so approvals that are revoked again and again cannot grow its history without end.
-  Each return adds one, so the last one can be sent back too.
+  Each return adds an approval for the next correction.
   An approval whose commit a join in the same pass replaced adds one as well, unless it was withdrawn or denied.
   So does one that only published.
 - **A run gets an answer to what it waits for.**
@@ -351,14 +353,19 @@ with fixed kinds and carry no turn content or decision evidence.
   The workflow closes outstanding work, reads storage and continues as new on the same item.
   The next stage is `implement` once reached and the initial stage otherwise.
   Entry refreshes the target and pins the last finished change, base and reason together.
-  Without a new head the wait grows from one minute to an hour by doubling, even when the reason changes.
-  The owner can cancel during the wait.
+  The first round without a new finished writer commit starts immediately.
+  Further consecutive rounds without a new finished writer commit wait one, two, four, eight, then ten minutes, regardless of their reasons.
+  A new finished writer commit starts the next round immediately and resets the wait sequence.
+  The workflow records the reason and next try time, and the transition activity closes open approvals before the timer starts.
+  The retry appears in status once the item has entered its first stage.
+  The owner can resume or cancel during the wait.
   A restart after a pass and a routed return to a writing stage both count, and the workflow carries the total and latest ten ends into its next run.
   Every third return supplies the history to the incoming writer.
-  From the third return, a round that ended before shipping waits at least one minute, doubling to an hour.
-  A round that ended in shipping has no such wait, because its approval could still be open. That includes an objection of the review, which shipping sends back.
+  Routed returns to a writer use the same comparison.
+  The `round-progress-backoff` patch preserves the timers already scheduled under the earlier backoff rules.
+  The `unlimited-ticket-returns` patch applies the current return and second-look routes even when a ticket's stored definition has caps on those edges or a smaller transition budget.
   A workflow exception takes the same path.
-  An error reading the item or carrying out the restart gets the same growing wait before another read.
+  Storage and shipment reconciliation retry with their own backoff of up to ten minutes.
   Only a successful read showing that a stored record was lost or damaged permits failure.
   Before the first transition the item has no stored revision yet.
   Histories before `same-item-rounds` replay the old terminal path.

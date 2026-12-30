@@ -572,6 +572,8 @@ export interface IssueStatus {
 export interface UpdateIssueStatusInput {
   readonly issueId: string;
   readonly stateId: string;
+  /** When supplied, verify this revision at the last read before dispatch. */
+  readonly sourceRevision?: string;
 }
 
 export interface CreateCommentInput {

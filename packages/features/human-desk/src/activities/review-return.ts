@@ -9,7 +9,7 @@ import {
   validateReviewReturnRequest,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { joinLabels, MAX_RETURNS } from "@acharapakha/factory-domain/policy";
+import { joinLabels } from "@acharapakha/factory-domain/policy";
 import {
   type ProjectContext,
   type Reads,
@@ -79,7 +79,7 @@ export async function recordReviewReturn(
   if (!validateId(saved.headRevision) || !validateDigest(saved.diffDigest))
     throw new StorageRefusal("invalid_request", "review finding");
   const result = await recordApproval(ctx, activity, approvalPolicy, ({ area }) =>
-    area.reviewReturn(activity.input, ref, MAX_RETURNS, saved, (read) => verify(read, activity.input), joinLabels),
+    area.reviewReturn(activity.input, ref, saved, (read) => verify(read, activity.input), joinLabels),
   );
   return answer(ref, result);
 }

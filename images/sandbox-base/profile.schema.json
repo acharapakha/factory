@@ -92,7 +92,8 @@
           "const": {
             "HTTPS_PROXY": "http://{runToken}@{proxyIp}:8080",
             "HTTP_PROXY": "http://{runToken}@{proxyIp}:8080",
-            "NO_PROXY": "",
+            "NO_PROXY": "localhost,127.0.0.1,::1,[::1]",
+            "no_proxy": "localhost,127.0.0.1,::1,[::1]",
             "FACTORY_GATEWAY_URL": "{gatewayUrl}",
             "FACTORY_RUN_TOKEN": "{runToken}"
           }
