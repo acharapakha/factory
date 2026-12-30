@@ -78,9 +78,9 @@ describe("status text", () => {
       [returnReason("unknown"), "The change went back, and the reason is unknown."],
       ["returned:from_a_newer_server", "The change went back, and the reason is unknown."],
     ] as const)
-      expect(first(code)).toBe(`${plain} ${said}`);
+      expect(first(code)).toBe(`Stage: implement. ${said} ${plain}`);
     expect(first(returnReason("round", ["base_clash:a.ts"]))).toMatch(
-      /The work went back and began again for this reason: .*target branch.*\(base_clash:a\.ts\)\.$/,
+      /The work went back and began again for this reason: .*target branch.*\(base_clash:a\.ts\)\./,
     );
     const names = Array.from({ length: 30 }, (_, index) => `check-${index}`);
     const retry = roundRetryReason({ at: "2030-01-02T13:00:00.000Z", reason: returnReason("queue_check", names) });
