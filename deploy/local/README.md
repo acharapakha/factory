@@ -22,7 +22,7 @@ In the instructions and commands below, replace `~/.factory` and `$HOME/.factory
 
 `pnpm stack:*` commands inherit your whole shell environment. If `deploy/local/.env` uses exported variables to name the Compose project, use the same values for every command, especially `pnpm stack:reset`. The launcher resolves the project name before filtering the environment for `up` and `resume`.
 
-Shell settings from `deploy/local/.env.example` still override the stack defaults. Put extra variables for a custom Compose overlay in `deploy/local/.env`. To keep stack passwords out of the launcher's environment, set them in that file and leave them unset in your shell.
+Shell settings from `deploy/local/.env.example` still override the stack defaults. If `.env` references a shell variable as in `POSTGRES_PORT=${DB_PORT}`, define `DB_PORT` in `.env` or export `POSTGRES_PORT` directly. Put extra variables for a custom Compose overlay in `deploy/local/.env`. To keep stack passwords out of the launcher's environment, set them in that file and leave them unset in your shell.
 
 For board downloads, the launcher keeps `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and their lowercase forms, plus `NODE_USE_ENV_PROXY`, `NODE_EXTRA_CA_CERTS` and `NODE_USE_SYSTEM_CA`. The worker and runner receive none of these variables.
 

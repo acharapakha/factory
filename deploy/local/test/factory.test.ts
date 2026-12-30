@@ -1265,6 +1265,9 @@ describe("factory", () => {
     const settings = {
       ...stack,
       ...download,
+      GH_CONFIG_DIR: "/gh",
+      XDG_CONFIG_HOME: "/config",
+      SSH_AUTH_SOCK: "/agent.sock",
       FACTORY_HOME: "/factory",
       FACTORY_PORT: "18090",
       FACTORY_ALLOWED_HOSTS: "example.org",
