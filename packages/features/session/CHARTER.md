@@ -317,8 +317,14 @@ Each try of a ticket that ended in the period counts, with all its facts, also t
 A session host has no database. `./api` exports `hostStore({ db, principal, projectId })`, which reads the answers from PostgreSQL, and `serveHostQuestions(stores, key, port)`, which takes a map from project ID to store or a function returning the current map once per question. It serves the stores at `http://127.0.0.1:<port>/host/v1/projects/<projectId>/<question>`. `liveAnswers({ url, key, projectId })` of `./activities/host` asks there. The older address `/host/v1/<question>` works only with one project or a single store supplied directly.
 
 - `binding` says whether a token is bound to the live attempt. `original` gives the batch ID and content digest that a lost attempt of the same run was given, and an explicit `null` when it was given none. An attempt that never held the turn is refused, so a finished turn can't pass for one that never began. `policy` gives the protected paths, the run's labels and the name of the branch. `turn` gives the execution that is stored for the attempt's turn, so the host refuses a request with another batch or content. `staged` lists the messages the turn has staged. Each of these checks the live attempt first. `ended` takes up to 100 runs and names those whose item has ended. `used` is the one that writes: it stores what an attempt at a turn used. It takes the run's ID, the numbers of the attempt and the turn, and counts of new input, cached input and output tokens. An optional `cacheWriteTokens` counts the part of new input written to the cache. The first report and its receipt time stay together, even when a later report has more detail. It doesn't check the live attempt, since a replaced one has used its tokens, too.
-- `activity` accepts up to 32 mapped rows or an empty heartbeat for the live, reserved turn. Give each project's store the same `activityBuffer()` as `activity`. Its `read({ logicalTurn, fence })` returns the latest 200 rows and their freshness for that execution, or nothing. It grants no access. Check the reservation and the caller before reading. The buffer keeps ten executions. Six seconds of silence expires the rows. A newer batch can resume a stale launch. A finished launch stays finished. A newer launch of the same turn starts a fresh window.
-- `output` carries a scanned assistant message or a notice that messages were dropped, withheld or unavailable. Give the stores the same `outputBuffer()`. It keeps up to ten executions in memory. Each window holds the latest 100 messages within 64 KiB, up to 16 KiB per message. Silence leaves the window intact. Final timing clears it. A restart loses it.
+- `activity` accepts up to 32 mapped rows or an empty heartbeat for the live, reserved turn. Give each project's store the same `activityBuffer()` as `activity`. Its `read({ logicalTurn, fence })` returns the latest 200 rows and their freshness for that execution, or nothing. It grants no access. Check the reservation and the caller before reading. The buffer keeps ten executions. Six seconds of silence expires the rows. A newer batch can resume a stale turn. Only a newer launch under the same reservation can supersede a finished launch.
+- `output` carries a scanned assistant message or a notice that messages were dropped, withheld or unavailable.
+  Give the stores the same `outputBuffer()`.
+  It keeps message windows for up to ten executions in memory, and the latest report of every live execution until the turn ends.
+  Each window holds the latest 100 messages within 64 KiB, up to 16 KiB per message.
+  Silence leaves the window intact.
+  Final timing clears it.
+  A restart loses it.
 - `readRunOutput(context, runId, output)` requires the verified owner's context. Both publication and reading check the live reservation and fence. An ended or replaced turn has no readable text. Show these untrusted statements as plain text with controls escaped. They prove nothing.
 - `readRunActivity(context, runId, activity)` takes a freshly authorized owner context and that same buffer. It reads the stored phase and fence on every call. Only a matching live reservation in `in_turn` can show observations. Without observations the answer has `absent` freshness and no rows.
 - `timing` stores the final counts and times against the executed turn's lineage, even after replacement. The app can pass separate repositories as `observations` to isolate these questions from the other calls.
@@ -380,7 +386,17 @@ The read-only researcher can also return a triage finding or a single test for t
   The sandbox's proxy environment bypasses the proxy for local loopback addresses.
 - `readTurn(execution)` authenticates the current reservation and returns its execution and stored objective plus ordered deliveries with IDs, labels and bodies. For recovery, `original(request)` verifies that the fence is live and that the named attempt held the turn, and returns the stored batch ID and content digest, or `undefined` for a turn that was never presented. The host takes the rest of the execution from the sealed journal and refuses one of another run, turn, attempt, batch or content, or from a later fence. The host keeps the native sessions in memory, under their session ID. A new attempt on the same worker continues its session. After a restart, or when the connector no longer knows the session, a new one starts. When the connector refuses the resume, the host itself marks the messages as possibly seen. After a restart that mark comes from the caller.
 - Supply private output sinks, the list of rotated secrets and a scanner. `facts` returns trusted failures, staged requests and outstanding waits. A normal end without a wait is a result. What a reviewer says after its last tool call is its answer, if it is exactly one valid `ReviewAnswer` of at most 64 KiB about this commit and diff. The host scans it, gives it to `keepArtifact` and seals its digest in the journal. Anything else is no answer: the host reports `review_unanswered`, and the run still completes.
-- Supply a stable `hostId` for the pending usage folder under `usage/pending` and a bounded `used` request. The host checkpoints measured counts for each attempt before reading the next event and removes its checkpoint if a later measurement is invalid or the write fails. When the stream ends, it sends the valid totals it has in memory. An omitted cache-write count in any measurement leaves the total cache-write count unknown. The host seals and cleans up the turn while the request runs. The activity waits for the request afterward, up to cancellation or the host's deadline. On startup it lists its own old checkpoints and recovers them in the background, one at a time. Call `retryUsage()` during periodic cleanup to resume a pass stopped by an unavailable store. Permanently refused, unreadable and invalid records are reported with fixed codes and discarded.
+- Supply a stable `hostId` for the pending usage folder under `usage/pending` and a bounded `used` request.
+  The host saves running snapshot counts durably and keeps the connector's opaque recovery checkpoint until the invocation ends.
+  The host reads the native record when the invocation ends without usable counts or when recovering its checkpoint on startup.
+  Without a measurement the counts stay missing.
+  A final measurement replaces that invocation's snapshot, and a second invocation adds its own total to the attempt.
+  An omitted cache-write count in any invocation leaves the total cache-write count unknown.
+  The host sends one total for the attempt to the store.
+  The activity waits for the request afterward, up to cancellation or the host's deadline.
+  On startup the host recovers its own checkpoints in the background, one at a time.
+  Call `retryUsage()` during periodic cleanup to resume a pass stopped by an unavailable store.
+  Permanently refused, unreadable and invalid records are reported with fixed codes and discarded.
 - When a writer ends with a commit, `runChangeChecks` from `./activities/host` reads the root scripts from the pinned base revision and runs `pnpm run check:changed` if the base defines it.
   Before that check can reset the workspace, or when the writer ends with a delegation request, the host looks for applied carried paths that are still staged, edited or untracked.
   It gives the writer the usual correction in the same session and lists the paths after scanning them.
@@ -417,10 +433,8 @@ Every session prompt asks for a progress line about every three minutes and at t
 The live output window keeps the latest valid line of scanned text for each execution, even when the message leaves the window.
 A cut last line, a replay or a malformed line cannot replace it.
 Withholding or losing the scan clears it.
-For a visible run, `readAgentStatus` checks the current reservation and gives the start or end of the latest launch.
-While the agent is working, it also gives the latest activity time and any scanned progress line with its own time.
-Only accepted activity rows and scanned messages update the activity time.
-Empty runner heartbeats keep the activity window fresh.
+For a visible working run, `readAgentStatus` checks the current reservation and gives the launch or finish time, the timestamped progress line and the last observed agent event when available.
+Empty heartbeats keep the activity window connected without changing the last event time.
 The report has no effect on the run or its result.
 
 Only complete `assistant.text` messages enter the live view.
@@ -478,6 +492,8 @@ By default it serves `read_file`, `write_file`, `edit_file`, `search` and `run`.
 The description of `run` names the optional `hosts` that the container's network allows, or says that there is no network.
 With `review: { baseRevision, headRevision }` it lists and accepts only `read_file`, `search` and `run`.
 Then `run` calls Git directly with the pinned revisions and accepts only `git diff BASE HEAD`, `git diff --stat BASE HEAD` and `git diff BASE HEAD -- PATH`.
+For a later review, BASE can also be the pinned `fullBaseRevision` if a rewrite requires a full review.
+Both comparisons use the original base for generated file attributes.
 Everything after `-- ` is one literal path.
 A path with no changes is refused.
 Git shows the diff as text even for files marked binary.

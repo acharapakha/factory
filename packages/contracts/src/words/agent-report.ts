@@ -3,12 +3,11 @@ import { span } from "./usage-text.ts";
 
 export const AGENT_REPORTS_HEADER = "Factory-Agent-Reports";
 
-/** A scanned report and the latest observed activity of the same turn. */
+/** With a line, at is its report time. Without a line, it is the last observed agent event. */
 export interface AgentReport {
   readonly runId: string;
   readonly at: string;
   readonly line?: string;
-  readonly activeAt?: string;
 }
 
 export function progressLine(line: string) {
@@ -22,21 +21,25 @@ export function agentNotes({ tasks }: WorkStatus, reports: readonly AgentReport[
   if (tasks.variant !== "known") return;
   const active = tasks.items.filter(({ run }) => run?.phase === "in_turn");
   const notes: string[] = [];
-  const age = (instant: string) => span(Math.floor((clock - Date.parse(instant)) / 60_000));
   for (const [index, { run }] of active.entries()) {
-    const report = reports.find(({ runId }) => runId === run?.runId);
-    const label = active.length > 1 ? `Agent ${index + 1}: ` : "";
-    const activeAt = report?.activeAt ?? (report?.line ? report.at : undefined);
-    const activityNote = activeAt ? `last active ${age(activeAt)} ago` : "last activity unknown";
+    const report = reports.find(({ runId, line }) => runId === run?.runId && line !== undefined);
+    const event = reports.find(({ runId, line }) => runId === run?.runId && line === undefined);
+    if (!report && !event) continue;
+    const latest = Math.max(report ? Date.parse(report.at) : 0, event ? Date.parse(event.at) : 0);
+    const seconds = Math.max(0, Math.floor((clock - latest) / 1_000));
+    const age = seconds < 60 ? `${seconds} s` : span(Math.floor(seconds / 60));
+    const agent = active.length > 1 ? `Agent ${index + 1}` : "The agent";
+    const activity = `${agent} was last active ${age} ago`;
     const parsed = report?.line && progressLine(report.line);
-    if (report && parsed) {
-      const { activity, percent, minutes } = parsed;
-      notes.push(
-        `${label}${activityNote}. Report: ${activity}, ${percent} % done, about ${minutes} more minute${minutes === 1 ? "" : "s"} (said ${age(report.at)} ago)`,
-      );
-    } else {
-      notes.push(`${label}${activityNote}`);
+    if (!report || !parsed) {
+      notes.push(`${activity} and has yet to report`);
+      continue;
     }
+    const reportAge = span(Math.floor((clock - Date.parse(report.at)) / 60_000));
+    const { activity: estimate, percent, minutes } = parsed;
+    notes.push(
+      `${activity} and reported ${estimate}, ${percent} % done, about ${minutes} more minute${minutes === 1 ? "" : "s"} (said ${reportAge} ago)`,
+    );
   }
-  if (notes.length) return notes.join(". ");
+  if (notes.length) return { count: active.length, text: notes.join(". ") };
 }

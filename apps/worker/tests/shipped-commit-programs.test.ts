@@ -387,6 +387,8 @@ async function runWriter(
         ).canReviewAgain;
       assert.equal(await again(), undefined);
       Object.assign(options.repository, { multipleProviders: true });
+      assert.equal(await again(), undefined);
+      reason.code = "hard_to_undo";
       assert.equal(await again(), true);
       reason.code = "instructions_in_data";
       assert.equal(await again(), undefined);
@@ -395,7 +397,7 @@ async function runWriter(
       history.push({ kind: "review_return" });
       assert.equal(await again(), undefined);
       assert.match(await describe(), /A second agent raised an objection/);
-      reason.code = "unsure";
+      reason.code = "hard_to_undo";
       assert.equal(await again(), true);
       answer.diffDigest = digest("old");
       assert.equal(await again(), undefined);

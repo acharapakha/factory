@@ -26,7 +26,7 @@ export interface ClientOptions {
 }
 
 function readReports(header: string | null): AgentReport[] {
-  if (!header || header.length > 4096) return [];
+  if (!header || header.length > 65_536) return [];
   try {
     const rows: unknown = JSON.parse(header);
     if (!Array.isArray(rows)) return [];
@@ -35,7 +35,6 @@ function readReports(header: string | null): AgentReport[] {
         row &&
         validateRunId(row.runId) &&
         validateInstant(row.at) &&
-        (row.activeAt === undefined || validateInstant(row.activeAt)) &&
         (row.line === undefined || (typeof row.line === "string" && progressLine(row.line))),
     );
   } catch {
@@ -44,7 +43,7 @@ function readReports(header: string | null): AgentReport[] {
 }
 
 export interface CallOptions {
-  /** Live estimates for this list or status only. Empty also on an older server. */
+  /** Live activity and estimates for this list or status only. Empty also on an older server. */
   readonly onAgentReports?: (reports: readonly AgentReport[]) => void;
   readonly signal?: AbortSignal;
   /** For listSuggestionWork, receives each suggestion's own-layer commit in list order when the server gives them. */

@@ -3,7 +3,7 @@ const http: { fetch(url: string, init: RequestInit): Promise<Response> } = globa
 import { afterEach, describe, expect, it, jest, mock, spyOn } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
-import type { ActivityRow } from "@acharapakha/factory-contracts";
+import { type ActivityRow, validateLogicalTurn } from "@acharapakha/factory-contracts";
 import { aFence } from "@acharapakha/factory-testkit";
 import { liveAnswers, publishTurns } from "../src/activities/host/index.ts";
 import { activityBuffer, outputBuffer } from "../src/api/index.ts";
@@ -43,6 +43,7 @@ describe("activity", () => {
       buffer.publish(update);
     if (buffer.read(target)?.freshness !== "running") expect.unreachable();
     expect(buffer.read(target)?.rows).toStrictEqual([row(3)]);
+    expect(buffer.agentActivity(target)?.lastEventAt).toBe(new Date(103).toISOString());
     now++;
     buffer.publish({ ...target, batch: 3, rows: [row(4)] }, 0);
     if (buffer.read(target)?.freshness !== "stale") expect.unreachable();
@@ -50,6 +51,7 @@ describe("activity", () => {
     buffer.publish({ ...target, batch: 3, rows: [] });
     if (buffer.read(target)?.freshness !== "running") expect.unreachable();
     expect(buffer.read(target)?.rows).toStrictEqual([]);
+    expect(buffer.agentActivity(target)?.lastEventAt).toBe(new Date(103).toISOString());
     const end = { ...row(5), phase: "turn", status: "finished", call: null, tool: null } as const;
     buffer.publish({ ...target, batch: 4, rows: [end] });
     buffer.publish({ ...target, batch: 5, rows: [row(6)] });
@@ -59,44 +61,6 @@ describe("activity", () => {
       freshness: "finished",
       rows: [end],
     });
-  });
-
-  it("a correction starts a new activity window for the same reservation", () => {
-    let now = 0;
-    const start = Date.parse("2030-01-02T11:10:00Z");
-    spyOn(performance, "now").mockImplementation(() => now);
-    spyOn(Date, "now").mockImplementation(() => start + now);
-    const buffer = activityBuffer();
-    const first = { ...target, startedAtMs: start };
-    const end = { ...row(2), phase: "turn", status: "finished", call: null, tool: null } as const;
-    buffer.publish({ ...first, batch: 2, rows: [end] });
-    now = 50 * 60_000;
-    const correction = { ...first, startedAtMs: start + now };
-    buffer.publish({ ...correction, batch: 1, rows: [] });
-    buffer.publish({ ...first, batch: 3, rows: [end] });
-    buffer.publish({ ...correction, batch: 2, rows: [row(1)] });
-    expect(buffer.read(target)).toMatchObject({ freshness: "running", rows: [row(1)] });
-    expect(buffer.agentActivity(target)?.activeAt).toBe(new Date(start + now).toISOString());
-  });
-
-  it("runner heartbeats keep the window fresh without advancing agent activity", () => {
-    let now = 0;
-    const start = Date.parse("2030-01-02T11:10:00Z");
-    spyOn(performance, "now").mockImplementation(() => now);
-    spyOn(Date, "now").mockImplementation(() => start + now);
-    const buffer = activityBuffer();
-    buffer.publish({ ...target, batch: 1, rows: [] });
-    expect(buffer.agentActivity(target)?.activeAt).toBeUndefined();
-    buffer.publish({ ...target, batch: 2, rows: [row(1)] });
-    const first = new Date(start).toISOString();
-    expect(buffer.agentActivity(target)?.activeAt).toBe(first);
-    now = 50 * 60_000;
-    buffer.publish({ ...target, batch: 3, rows: [] });
-    expect(buffer.read(target)?.freshness).toBe("running");
-    expect(buffer.read(target)?.rows).toStrictEqual([]);
-    expect(buffer.agentActivity(target)?.activeAt).toBe(first);
-    buffer.publish({ ...target, batch: 4, rows: [row(2)] });
-    expect(buffer.agentActivity(target)?.activeAt).toBe(new Date(start + now).toISOString());
   });
 
   it("an early timer still expires unread rows at six seconds", () => {
@@ -214,25 +178,82 @@ describe("activity", () => {
 
   it("a report survives a cut line and a replay, but never a failed scan or a new turn", () => {
     const buffer = outputBuffer();
-    const at = "2030-01-02T11:10:00.000Z";
-    const later = "2030-01-02T11:59:00.000Z";
+    const at = new Date().toISOString();
     const line = "Progress: coding | 0% | 1440 min";
-    const send = (sequence: number, text: string, time: string, cut = false) =>
-      buffer.publish({ logicalTurn, fence, state: "text", message: { sequence, text, cut, at: time } });
-    send(1, "A message without a report.", at);
-    expect(buffer.lastActiveAt(target)).toBe(at);
-    expect(buffer.report(target)).toBeUndefined();
-    send(2, line, at);
-    send(3, "Progress: finished | 100% | 0 min", later, true);
-    send(2, "Progress: replay | 1% | 9 min", at);
-    expect(buffer.lastActiveAt(target)).toBe(later);
+    const send = (sequence: number, text: string, cut = false) =>
+      buffer.publish({ logicalTurn, fence, state: "text", message: { sequence, text, cut, at } });
+    send(1, line);
+    send(2, "Progress: finished | 100% | 0 min", true);
+    send(1, "Progress: replay | 1% | 9 min");
     expect(buffer.report(target)).toStrictEqual({ runId: fence.runId, at, line });
-    const next = { logicalTurn: turn(logicalTurn.logicalTurnSeq + 1), fence };
-    expect(buffer.lastActiveAt(next)).toBeUndefined();
-    expect(buffer.report(next)).toBeUndefined();
+    expect(buffer.report({ logicalTurn: turn(logicalTurn.logicalTurnSeq + 1), fence })).toBeUndefined();
     buffer.publish({ logicalTurn, fence, state: "withheld" });
-    expect(buffer.lastActiveAt(target)).toBeUndefined();
     expect(buffer.report(target)).toBeUndefined();
+  });
+
+  it("twenty working executions keep their latest reports while only ten message windows stay, until each ends", () => {
+    const buffer = outputBuffer();
+    const at = new Date().toISOString();
+    const agents = Array.from({ length: 20 }, (_, index) => {
+      const n = index + 1;
+      const runFence = aFence({ runId: `agent-${n}` });
+      const agentTurn = { ...logicalTurn, assignmentId: `part-${n}` };
+      if (!validateLogicalTurn(agentTurn)) expect.unreachable();
+      const line = `Progress: step | ${n}% | ${21 - n} min`;
+      return {
+        execution: { logicalTurn: agentTurn, fence: runFence },
+        line,
+      };
+    });
+    for (const { execution: current, line } of agents) {
+      buffer.publish({
+        ...current,
+        state: "text",
+        message: { sequence: 1, at, text: `Working.\n${line}`, cut: false },
+      });
+    }
+    for (const [index, { execution: current, line }] of agents.entries()) {
+      expect(buffer.report(current)).toStrictEqual({ runId: current.fence.runId, at, line });
+      const snapshot = buffer.read(logicalTurn.projectId, current.fence.runId, current);
+      expect(snapshot.messages.length).toBe(index < 10 ? 0 : 1);
+    }
+    const first = agents[0] ?? expect.unreachable();
+    // A replay after the message window left memory still cannot overwrite the kept report.
+    buffer.publish({
+      ...first.execution,
+      state: "text",
+      message: { sequence: 1, at, text: "Progress: replay | 99% | 1 min", cut: false },
+    });
+    expect(buffer.report(first.execution)?.line).toBe(first.line);
+    // A later message without a progress line marks the evicted gap and preserves the earlier report.
+    buffer.publish({
+      ...first.execution,
+      state: "text",
+      message: { sequence: 2, at, text: "Checking edge cases.", cut: false },
+    });
+    expect(buffer.report(first.execution)?.line).toBe(first.line);
+    expect(buffer.read(logicalTurn.projectId, first.execution.fence.runId, first.execution)).toMatchObject({
+      state: "text",
+      omitted: true,
+    });
+    const second = agents[1] ?? expect.unreachable();
+    buffer.publish({ ...second.execution, state: "withheld" });
+    for (const { execution: current } of agents.slice(5)) {
+      buffer.publish({
+        ...current,
+        state: "text",
+        message: { sequence: 2, at, text: "More details.", cut: false },
+      });
+    }
+    expect(buffer.report(second.execution)).toBeUndefined();
+    expect(buffer.read(logicalTurn.projectId, second.execution.fence.runId, second.execution).state).toBe("withheld");
+    for (const [index, { execution: current }] of agents.entries()) {
+      if (index % 2 === 0) buffer.end(current);
+      else buffer.keep(logicalTurn.projectId, current.fence.runId, null);
+      expect(buffer.report(current)).toBeUndefined();
+      expect(buffer.read(logicalTurn.projectId, current.fence.runId, current).state).toBe("none");
+    }
+    expect(buffer.nextRun(logicalTurn.projectId)).toBeUndefined();
   });
 
   it("live text survives silence, respects both window limits and leaves with the execution", () => {

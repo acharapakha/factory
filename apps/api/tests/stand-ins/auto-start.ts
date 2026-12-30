@@ -267,7 +267,6 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
         openIntakes: async () =>
           mode === "not-moving" ? [{ itemId: "waiting", ticket: { identifier: "TICKET" } }] : [],
         itemEffects: async () => new Map(),
-        lastRunChanges: async () => new Map(),
         waitingForSlot: async () => new Set(),
         missingWorkflows: async () => new Set(),
         repairWaits: async () => new Map(),

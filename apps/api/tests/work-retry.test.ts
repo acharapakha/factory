@@ -35,7 +35,6 @@ describe("work retry reads", () => {
         },
       ],
       itemEffects: async () => new Map(),
-      lastRunChanges: async () => new Map(),
       waitingForSlot: async () => new Set(),
       missingWorkflows: async () => new Set(),
       repairWaits: async () => new Map(),

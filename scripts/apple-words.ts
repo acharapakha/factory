@@ -49,6 +49,7 @@ interface Case {
   readonly waitUntil?: string;
   readonly waitsFor?: { readonly kind: string; readonly reason?: string };
   readonly merged?: boolean;
+  readonly hasPullRequest?: boolean;
   /** Null when the inbox can't be read in full. */
   readonly openApprovals: number | null;
 }
@@ -88,9 +89,15 @@ export function statusFacts(known: Case): Facts {
     },
     progress: {
       ...ids,
-      pullRequest: known.merged
-        ? { variant: "known", repository: "owner/repository", number: 1, mergeRevision: "revision" }
-        : { variant: "none" },
+      pullRequest:
+        known.merged || known.hasPullRequest
+          ? {
+              variant: "known",
+              repository: "owner/repository",
+              number: 1,
+              ...(known.merged && { mergeRevision: "revision" }),
+            }
+          : { variant: "none" },
       ...(known.waitsFor && { waitsFor: known.waitsFor }),
     },
     review: {},
@@ -131,8 +138,8 @@ const STAGES = { implement: "implement", validate: "validate", review: "review",
 const PHASES = {
   preparing: "requested",
   working: "in_turn",
-  collecting: "finishing",
   betweenTurns: "idle",
+  collectingResult: "finishing",
   interrupted: "recovering",
   question: "awaiting_input",
   permission: "awaiting_approval",
@@ -175,7 +182,8 @@ function situations(): Map<string, Case> {
   all.set("merged", { ...running, merged: true });
   all.set("approval", { ...running, openApprovals: 1 });
   all.set("noStage", { status: "running", openApprovals: 0 });
-  all.set("ship", running);
+  all.set("ship", { ...running, hasPullRequest: true });
+  all.set("preparePullRequest", running);
   for (const [stage, stageId] of Object.entries(STAGES)) {
     all.set(`agent.${stage}.none`, { ...running, stage: stageId });
     for (const [name, phase] of Object.entries(PHASES))
@@ -215,7 +223,7 @@ export function statusCases(): readonly Case[] {
   );
   const unsure = filled.map((known): Case => ({ ...known, openApprovals: null }));
   const running = { status: "running", stage: "implement", openApprovals: 0 } as const;
-  const phases = ["admitting", "provisioning", "attached", "cancelled", "superseded", "suspended", "unknown"];
+  const phases = ["admitting", "provisioning", "attached", "idle", "cancelled", "superseded", "suspended", "unknown"];
   const task = (state: string, phase?: string) => ({ state, ...(phase && { phase }) });
   return [
     ...filled,

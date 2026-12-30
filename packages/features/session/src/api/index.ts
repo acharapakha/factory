@@ -78,6 +78,7 @@ export function hostStore({
     const scope = await scopeOf(update.logicalTurn.projectId, observations);
     if (!isCurrent(await readRunState(scope, update.fence.runId), update))
       throw new StorageRefusal("attempt_superseded");
+    return scope;
   }
   return {
     binding: async (request) => checkRunTokenBinding(await scopeOf(request.projectId), request),
@@ -115,7 +116,11 @@ export function hostStore({
         return checked(question);
       },
     }),
-    ended: async ({ projectId, runIds }) => readEndedRuns(await scopeOf(projectId), runIds),
+    ended: async ({ projectId, runIds }) => {
+      const ended = await readEndedRuns(await scopeOf(projectId), runIds);
+      for (const runId of ended) output?.keep(projectId, runId, null);
+      return ended;
+    },
     open: async ({ projectId }) => hasOpenItems(await scopeOf(projectId)),
     ...(activity && {
       async activity(update) {
@@ -127,14 +132,25 @@ export function hostStore({
     }),
     ...(output && {
       async output(update) {
-        await requireCurrent(update);
+        const scope = await requireCurrent(update);
         output.publish(update);
+        const check = output.nextRun(scope.projectId);
+        if (check && check !== update.fence.runId) {
+          await readRunState(scope, check).then(
+            (run) => output.keep(scope.projectId, check, run?.turn && isCurrent(run, run.turn) ? run.turn : null),
+            () => {},
+          );
+        }
         return true;
       },
     }),
     async timing(sample) {
-      await recordTurnTiming(await scopeOf(sample.logicalTurn.projectId, observations), sample);
-      output?.end(sample);
+      const scope = await scopeOf(sample.logicalTurn.projectId, observations);
+      try {
+        await recordTurnTiming(scope, sample);
+      } finally {
+        output?.end(sample);
+      }
       return true;
     },
     async used(usage) {

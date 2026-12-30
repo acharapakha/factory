@@ -64,7 +64,6 @@ export function database(rows: Partial<Reads>): Reads {
     effect: unexpected,
     publications: unexpected,
     itemEffects: unexpected,
-    lastRunChanges: unexpected,
     missingWorkflows: unexpected,
     waitingForSlot: unexpected,
     itemUsage: unexpected,

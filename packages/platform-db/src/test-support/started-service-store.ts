@@ -203,14 +203,28 @@ function transaction(project: Project): ProjectTx {
         return item ? [item] : [];
       }
       case itemsSql.itemsOf:
-        return [...project.items.values()].filter(({ item_id }) => Array.isArray(first) && first.includes(item_id));
+        return [...project.items.values()]
+          .filter(({ item_id }) => Array.isArray(first) && first.includes(item_id))
+          .map((row) => ({
+            ...row,
+            last_run_change_at: project.traversalRuns
+              .filter(({ item_id }) => item_id === row.item_id)
+              .map(({ changed_at }) => changed_at)
+              .filter((at): at is Date => at instanceof Date)
+              .reduce<Date | null>((latest, at) => (!latest || at > latest ? at : latest), null),
+          }));
       case itemsSql.traversalRuns:
-        return project.traversalRuns.filter(
-          ({ item_id, traversal_id }) =>
-            Array.isArray(first) &&
-            Array.isArray(second) &&
-            first.some((id, i) => id === item_id && second[i] === traversal_id),
-        );
+        return project.traversalRuns
+          .filter(
+            ({ item_id, traversal_id }) =>
+              Array.isArray(first) &&
+              Array.isArray(second) &&
+              first.some((id, i) => id === item_id && second[i] === traversal_id),
+          )
+          .map((row) => ({
+            ...row,
+            reserved: runs.get(String(row.run_id))?.reservation !== undefined,
+          }));
       case spendSql.spendStarts:
         return project.spendStarts;
       case spendSql.spendAttempts:
@@ -223,21 +237,6 @@ function transaction(project: Project): ProjectTx {
         return project.reviews.filter(({ item_id }) => item_id === first);
       case channelSql.sequence:
         return [{ last: "0" }];
-      case itemsSql.lastRunChanges: {
-        const times = new Map<string, Date>();
-        for (const { item_id, recorded_at } of project.traversalRuns) {
-          if (
-            typeof item_id !== "string" ||
-            !(recorded_at instanceof Date) ||
-            !Array.isArray(first) ||
-            !first.includes(item_id)
-          )
-            continue;
-          const previous = times.get(item_id);
-          if (!previous || recorded_at > previous) times.set(item_id, recorded_at);
-        }
-        return [...times].map(([item_id, recorded_at]) => ({ item_id, recorded_at }));
-      }
       case remarksSql.writer:
       case remarksSql.remarks:
       case talkSql.questions:

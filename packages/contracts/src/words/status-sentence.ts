@@ -100,7 +100,7 @@ function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobod
     case "checks": {
       if (over) break;
       const [code, ...failed] = reason?.split(":") ?? [];
-      if (code === "in_merge_queue") return { now: now.mergeQueue, next: fill(next.mergeQueue, { nobody }) };
+      if (code === "in_merge_queue") return { now: now.mergeQueue, next: fill(next.mergeQueue, { nobody, inTime }) };
       if (code === "ci_failed")
         return {
           now: fill(now.checkFailed, { names: failed.length ? `: ${failed.join(", ")}` : "" }),
@@ -158,11 +158,14 @@ function agent({ work: item, reports }: Facts, stage: string, nobody: string, at
     case "idle":
       return { now: fill(now.betweenTurns, { work }), next: then };
     case "finishing":
-      return { now: fill(now.collecting, { work }), next: then };
+      return { now: fill(now.collectingResult, { work }), next: then };
     case "in_turn": {
-      const current = "working" in step ? step.working : fill(now.working, { work });
-      const notes = agentNotes(item, reports ?? [], at);
-      return { now: notes ? `${current}: ${notes}.` : `${current}.`, next: then };
+      const notes = reports && agentNotes(item, reports, at);
+      const working = fill(notes && notes.count > 1 ? step.workingMany : step.working, {
+        count: String(notes?.count ?? 1),
+        work,
+      });
+      return { now: notes ? `${working} ${notes.text}.` : working, next: then };
     }
     case "recovering":
       return { now: fill(now.interrupted, { work }), next: fill(next.interrupted, { nobody }) };
@@ -193,7 +196,11 @@ function running(facts: Facts, at: number, nobody: string): Sentence {
   if (facts.openApprovals) return { now: now.approval, next: next.approval };
   const stage = facts.work.stage?.stageId;
   if (stage === undefined) return { now: now.noStage, next: next.noStage };
-  if (stage === "ship") return { now: now.ship, next: fill(next.ship, { nobody }) };
+  if (stage === "ship")
+    return {
+      now: facts.progress.pullRequest?.variant === "known" ? now.ship : now.preparePullRequest,
+      next: fill(next.ship, { nobody }),
+    };
   return agent(facts, stage, nobody, at);
 }
 

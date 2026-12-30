@@ -97,7 +97,9 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   Until something supplies a project's setup, each start is declined with `project_not_set_up`.
 - `GetWorkPath` gives a verified owner the item's stage visits, their queue and release times and the untrusted steps reported by its agents. Chat logins cannot read them.
 - `GetWorkStatus` answers what is stored and says `unknown` for the rest.
-  `lastTransitionAt` is the latest time of an item transition, a recorded run event or an observed agent start or end, or of the item start while there is none.
+  `lastTransitionAt` gives the latest recorded change of the item or any of its runs, or the start while there is none.
+  A run whose turn reservation has ended is shown as idle until the next phase is recorded.
+  A finished launch under a current reservation is shown as collecting the result until the turn advances or a correction launches.
   `GetWorkReason` has why the item ended and until when it waits for CI.
   `GetWorkProgress` has the pull request, its merge commit and whether the item waits for a run slot, the checks, the code host or an approval that no longer counts (`approval`), or (`resume`) for a person who lets its stopped run go on.
   A cancel declined for missing history at this revision takes precedence in `waitsFor` as `workflow_missing`.
@@ -108,8 +110,9 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   At shipping, a pass without a reviewer turn or a recorded spending refusal reports `none`.
 - `GetWorkReason` and each `ListWork` row report a scheduled round retry in the existing open reason code, with the time and the reason the last round ended.
 - For the verified owner and the owner's chats, `ListWork` and `GetWorkStatus` can include a `Factory-Agent-Reports` response header.
-  It holds a JSON array with the run ID, last activity time and optional progress line with its own time for visible working runs.
-  A run is shown as `finishing` while the workflow is still in the turn and the agent's latest execution has ended or the reservation has been sealed or released.
+  It holds a JSON array with entries for visible working runs.
+  An entry carries the run ID and the time of a progress line or observed agent event.
+  Progress entries also carry the line.
   The API scans each note again before release and forbids caching a response carrying notes.
   Missing or withheld notes leave the answer intact.
   Chats still have no access to the messages in `GetRunOutput`.
@@ -382,7 +385,11 @@ The launcher's `project find <request> <first file> <project ID>` runs only whil
 `project edit <request> [profile...]` writes the next version of a project's file for a change request. It reads `<key>.earlier.yaml`, the launcher's exact copy of the file, looks up the teams that the request names, and writes `<key>.draft.yaml` and `<key>.found.json` as `project find` does. The other arguments are the profile names of all other projects. If the project has one of them too, a new model or effort usually gets profiles of its own. With an automatic Codex reviewer the command refuses a change that would need a separate primary profile. It opens no database and changes no project.
 
 Project addition asks the listed trackers that expose `find`, including Linear, unless a tracker title qualifies the search as `Tracker: Team`.
+A tracker can require an explicit qualifier, as the folder of tickets does, and report an unreadable source before a draft is written.
 An exact match can supply settings even when another tracker needs a login or gives no answer.
+A request can name installed providers for the draft's automatic models.
+The launcher checks those IDs against the installed model catalogue before discovery.
+For a live addition it asks project setup to initialize automatic admission at first activation.
 An ambiguous search reports qualified choices only when matches come from multiple trackers.
 Each qualified choice uses a full name or key that resolves to its team on that tracker.
 An own tracker's team is displayed with its tracker title and its full name, or with its key when the full name is too long.

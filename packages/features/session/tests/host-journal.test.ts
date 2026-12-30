@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, jest, mock, spyOn } from "bun:test";
 import fs from "node:fs/promises";
 import { join } from "node:path";
 import { Refusal } from "@acharapakha/factory-features/session/activities/host";
+import type { UsageReport } from "@acharapakha/factory-ports/worker-runtime";
 import { Context } from "@temporalio/activity";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import { closeHostFixtures, email, execution, fixtureHost } from "./host-fixture.ts";
@@ -92,6 +93,143 @@ describe("host journal", () => {
     expect(await fs.readdir(dir)).toStrictEqual([name("c")]);
     expect(f.errors).toStrictEqual(["usage_store_failed", "usage_store_failed"]);
   }, 5_000);
+
+  it("rereads an interrupted invocation once and adds only its own counts to the earlier invocation", async () => {
+    const f = fixtureHost();
+    const sent: unknown[] = [];
+    const read: string[] = [];
+    const createRuntime = f.options.createRuntime;
+    f.options.createRuntime = (options) => ({
+      ...createRuntime(options),
+      async readUsage(checkpoint) {
+        read.push(checkpoint);
+        return { inputTokens: 10, cachedTokens: 7, cacheWriteTokens: 2, outputTokens: 5 };
+      },
+    });
+    f.options.used = async (used) => {
+      sent.push(used);
+      return true;
+    };
+    await fs.mkdir(spool(f), { recursive: true, mode: 0o700 });
+    const running = { ...counts, newInputTokens: 6, cachedInputTokens: 14, cacheWriteTokens: 4, outputTokens: 4 };
+    await fs.writeFile(
+      join(spool(f), name("e")),
+      JSON.stringify({
+        source: { profileId: "profile", checkpoint: "native-record", before: counts },
+        total: running,
+      }),
+    );
+    const host = await f.open(false);
+    await host.retryUsage();
+    await host.retryUsage();
+    expect(read).toEqual(["native-record"]);
+    expect(sent).toEqual([{ ...running, outputTokens: 7 }]);
+  });
+
+  it("never recovers the first invocation alone from an unreadable correction", async () => {
+    const f = fixtureHost();
+    const sent: unknown[] = [];
+    f.options.used = async (used) => {
+      sent.push(used);
+      return true;
+    };
+    await fs.mkdir(spool(f), { recursive: true, mode: 0o700 });
+    const source = { profileId: "profile", checkpoint: "native-record", before: counts };
+    await fs.writeFile(join(spool(f), name("e")), JSON.stringify({ source, total: counts }));
+    await (await f.open(false)).retryUsage();
+    expect(sent).toEqual([]);
+    expect(await fs.readdir(spool(f))).toEqual([]);
+  });
+
+  for (const ending of ["completed", "stopped", "lost", "unmeasured", "invalid final", "incomplete final"] as const) {
+    it(`saves running counts before the next frame and sends only usable totals when ${ending}`, async () => {
+      const completed = ending === "completed" || ending === "invalid final" || ending === "incomplete final";
+      const f = fixtureHost();
+      const sent: unknown[] = [];
+      let report: UsageReport | undefined;
+      let recovered = false;
+      let saved: Buffer | undefined;
+      const open = f.options.createRuntime;
+      f.options.createRuntime = (options) => {
+        const runtime = open(options);
+        return {
+          ...runtime,
+          async start(spec) {
+            return {
+              ...(await runtime.start(spec)),
+              async measureUsage(observe) {
+                report = observe;
+                return "native-record";
+              },
+            };
+          },
+          async readUsage(checkpoint) {
+            expect(checkpoint).toBe("native-record");
+            recovered = true;
+            return ending === "lost" || ending === "invalid final" ? measurement : undefined;
+          },
+        };
+      };
+      f.options.used = async (used) => {
+        sent.push(used);
+        return true;
+      };
+      const reached = Promise.withResolvers<void>();
+      const stopped = Promise.withResolvers<void>();
+      f.state.interrupted = stopped.resolve;
+      f.state.turn = async function* () {
+        yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+        if (completed || ending === "stopped") {
+          await report?.({ ...measurement, outputTokens: 1 });
+          await report?.(measurement);
+        }
+        if (ending === "unmeasured") yield { ...measurement, quality: "estimated" };
+        const [file] = await fs.readdir(spool(f));
+        if (file) saved = await fs.readFile(join(spool(f), file));
+        reached.resolve();
+        if (ending === "stopped") {
+          await stopped.promise;
+          return;
+        }
+        if (completed) {
+          if (ending === "incomplete final") yield { ...event, outputTokens: 5 };
+          else if (ending === "invalid final") yield { ...measurement, cachedTokens: 11 };
+          else yield { ...measurement, outputTokens: 5 };
+          yield terminal;
+        } else yield { type: "error", errorClass: "transient", detail: "output_ended_early" };
+      };
+      const host = await f.open();
+      await host.ready();
+      const turn = host.run(execution);
+      if (ending === "stopped") {
+        const failure = expect(turn).rejects.toMatchObject({ message: "stopped" });
+        await reached.promise;
+        await host.end();
+        await failure;
+      } else {
+        if (completed) {
+          const result = await turn;
+          expect(await host.run(execution)).toEqual(result);
+          expect(f.inputs).toHaveLength(1);
+        } else await expect(turn).rejects.toMatchObject({ type: "turn_lost" });
+        await host.end();
+      }
+      if (ending === "incomplete final" || ending === "invalid final") expect(recovered).toBe(true);
+      expect(sent).toEqual(
+        ending === "unmeasured" || ending === "incomplete final"
+          ? []
+          : [ending === "completed" ? { ...counts, outputTokens: 5 } : counts],
+      );
+      expect(await fs.readdir(spool(f))).toEqual([]);
+      // Restart from just the file the host had before it saw any end, without recovering the turn journal.
+      if (!saved) expect.unreachable("no running usage checkpoint");
+      sent.length = 0;
+      await fs.writeFile(join(spool(f), name("e")), saved);
+      const restarted = await f.open(false);
+      await restarted.retryUsage();
+      expect(sent).toEqual(ending === "unmeasured" ? [] : [counts]);
+    });
+  }
 
   it("usage recovery discards unusable records and reports fixed codes once", async () => {
     const f = fixtureHost();

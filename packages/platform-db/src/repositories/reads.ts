@@ -166,7 +166,7 @@ export function reads(tx: Tx, projectId: string) {
       tx.query(helperReports, known(itemId), known(traversalId), known(parentRunId)),
     stageFinal: async (itemId: string, traversalId: string) =>
       (await tx.query(stageFinal, known(itemId), known(traversalId)))[0] ?? null,
-    traversalRuns: (itemId: string, traversalId: string) =>
+    traversalRuns: (itemId: string, traversalId: string): Promise<readonly items.TraversalRun[]> =>
       tx.query(items.traversalRuns, [known(itemId)], [known(traversalId)]),
     /** The last other pass with a finished change. A null assignment searches the whole item. */
     earlierPass: async (itemId: string, assignmentId: string | null, traversalId: string) =>
@@ -240,14 +240,19 @@ export function reads(tx: Tx, projectId: string) {
     direction: async (itemId: string) => (await tx.query(direction, known(itemId)))[0] ?? null,
     chosenBrief: (itemId: string) => chosenBrief(tx, known(itemId)),
     /** The individual answers before combining or shortening the reasons of a big change. */
-    reviewRuns: (itemId: string, traversalId: string) => tx.query(lastReviews, known(itemId), known(traversalId)),
+    async reviewRuns(itemId: string, traversalId: string, previous = false) {
+      if (!previous) return tx.query(lastReviews, known(itemId), known(traversalId), null);
+      // The other reviewer may already have started this traversal under the same assignment as last time.
+      const rows = await tx.query(lastReviews, known(itemId), null, known(traversalId));
+      return rows.filter((row) => row.traversalId === rows[0]?.traversalId);
+    },
     /**
      * The last review of the item's finished change, if one has started. None when its runtime was withdrawn, unless
      * `evenRevoked`: for what was decided by it before. The two reviews of a big change count as one: an objection of
      * either is the answer, and without both there is no approval.
      */
     async review(itemId: string, evenRevoked = false) {
-      const rows = await tx.query(lastReviews, known(itemId), null);
+      const rows = await tx.query(lastReviews, known(itemId), null, null);
       const [first, ...others] = rows
         .filter(({ traversalId }) => traversalId === rows[0]?.traversalId)
         .toSorted((a, b) => (a.focus ?? "").localeCompare(b.focus ?? ""));
@@ -293,9 +298,6 @@ export function reads(tx: Tx, projectId: string) {
     /** The broker's records of the operations that the items last asked their owner about. Only the broker can read them. */
     itemEffects: async (itemIds: readonly string[]) =>
       new Map((await tx.query(bodiesOfItems, itemIds.map(known))).map(({ itemId, body }) => [itemId, body])),
-    /** The last recorded activity of each item's runs, including those from previous traversals. */
-    lastRunChanges: async (itemIds: readonly string[]) =>
-      new Map((await tx.query(items.lastRunChanges, itemIds.map(known))).map(({ itemId, at }) => [itemId, at])),
     missingWorkflows: async (itemIds: readonly string[]) =>
       new Set(await tx.query(missingWorkflows, itemIds.map(known))),
     /** Those of the items whose next run waits for a slot. */

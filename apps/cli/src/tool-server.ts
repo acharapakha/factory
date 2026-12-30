@@ -13,7 +13,7 @@ import { type Progress, type Reason, summary, type Work } from "./status-text.ts
 import { factoryRegistry } from "./verbs.ts";
 import type { Clock } from "./wait.ts";
 
-type Input = Readonly<Record<string, string | number | readonly object[] | undefined>>;
+type Input = Readonly<Record<string, string | number | readonly (string | object)[] | undefined>>;
 type Json = Readonly<Record<string, unknown>>;
 
 /** What fits an agent's context well. A page of text says where the next one starts. */
@@ -262,15 +262,23 @@ export function toolServer(env: NodeJS.ProcessEnv = process.env, suite?: RunSuit
   }));
   tool(
     "project_add",
-    "Ask for one more project, only when the user wants it and named the repository and the team. The factory sets it up while it runs. Then look with factory_projects until the project is ready.",
+    "Ask for one more project, only when the user wants it and named the repository and ticket source. The factory sets it up and starts ready tickets while it runs. Then look with factory_projects until the project is ready.",
     {
       repository: { type: "string", maxLength: 200, description: "GitHub repository: owner/name or its address." },
       team: {
         type: "string",
         maxLength: 200,
-        description: 'The team key or full name, optionally as "Tracker: Team".',
+        description: 'A team key or full name, optionally as "Tracker: Team", or "The folder of tickets: Notes".',
       },
       name: { type: "string", maxLength: 64, description: "Default: the repository's name." },
+      providers: {
+        type: "array",
+        minItems: 1,
+        maxItems: 20,
+        uniqueItems: true,
+        description: "Installed provider IDs to use for every role. Omit for the default models.",
+        items: id("An installed provider ID."),
+      },
       requestId: {
         type: "string",
         pattern: REQUEST_ID.source,
@@ -280,7 +288,12 @@ export function toolServer(env: NodeJS.ProcessEnv = process.env, suite?: RunSuit
     },
     ["repository", "team"],
     (input) => ({
-      options: [...named("team", input.team), ...named("name", input.name), ...named("request-id", input.requestId)],
+      options: [
+        ...named("team", input.team),
+        ...named("name", input.name),
+        ...named("request-id", input.requestId),
+        ...(Array.isArray(input.providers) ? input.providers.flatMap((provider) => named("provider", provider)) : []),
+      ],
       words: ["project", "add", word(input.repository)],
     }),
     true,

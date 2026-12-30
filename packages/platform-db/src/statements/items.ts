@@ -87,13 +87,12 @@ export const factTimes = declare<[readonly string[]], { factRef: string; at: Dat
     return { factRef, at };
   },
 );
-const anItem = `
-select status,depth,work_type,cohort,manifest_id,route,revision,fact_ref,end_reason,ci_wait_until,item_id,
+const itemColumns = `status,depth,work_type,cohort,manifest_id,route,revision,fact_ref,end_reason,ci_wait_until,item_id,
  array(select jsonb_build_object('edgeId',edge_id,'count',taken,'cap',cap,'revision',e.revision)
  from public.edge_counter_projection e where e.project_id=i.project_id and e.item_id=i.item_id order by edge_id) edges,
  array(select jsonb_build_object('projectId',project_id,'sourceItemId',from_item,'targetItemId',to_item,'kind',kind,'evidenceRef',cause)
- from public.item_links l where l.project_id=i.project_id and l.to_item=i.item_id order by from_item,kind) links
- from public.items_projection i where`;
+ from public.item_links l where l.project_id=i.project_id and l.to_item=i.item_id order by from_item,kind) links`;
+const anItem = `select ${itemColumns} from public.items_projection i where`;
 function decodeItem(row: Readonly<Record<string, unknown>>): Item {
   const {
     status,
@@ -147,13 +146,17 @@ function decodeItem(row: Readonly<Record<string, unknown>>): Item {
   };
 }
 export const item = declare<[string], Item>("callback", `${anItem} item_id=$1`, decodeItem);
-export const itemsOf = declare<[readonly string[]], { itemId: string; item: Item }>(
+export const itemsOf = declare<[readonly string[]], { itemId: string; item: Item; lastRunChangeAt: Date | null }>(
   "callback",
-  `${anItem} item_id=any($1)`,
+  `select ${itemColumns},
+   (select max(public.last_recorded_at('run',r.run_id)) from public.runs r
+    where (r.project_id,r.item_id)=(i.project_id,i.item_id)) as last_run_change_at
+   from public.items_projection i where item_id=any($1)`,
   (row) => {
-    const { item_id: itemId } = row;
-    if (!validateId(itemId)) throw new Error("Invalid item");
-    return { itemId, item: decodeItem(row) };
+    const { item_id: itemId, last_run_change_at: lastRunChangeAt } = row;
+    if (!validateId(itemId) || (lastRunChangeAt !== null && !(lastRunChangeAt instanceof Date)))
+      throw new Error("Invalid item");
+    return { itemId, item: decodeItem(row), lastRunChangeAt };
   },
 );
 export const saveItem = declare<
@@ -591,8 +594,6 @@ export interface TraversalRun {
   readonly provider: string;
   /** The state of the run machine. */
   readonly phase: string;
-  /** Whether the current attempt still holds a turn it can execute. */
-  readonly turnHeld?: boolean;
   /** The commit that the run's stored change summary is of. Null for a run that committed no change. */
   readonly headRevision: string | null;
 }
@@ -600,14 +601,17 @@ export interface TraversalRun {
  * The runs of one traversal of each named item: the two lists go together. The last run of each assignment is the one
  * that began last, whether it took a turn or not.
  */
-export const traversalRuns = declare<[items: readonly string[], traversals: readonly string[]], TraversalRun>(
+export const traversalRuns = declare<
+  [items: readonly string[], traversals: readonly string[]],
+  TraversalRun & { readonly reserved: boolean }
+>(
   "callback",
   `select r.item_id,r.run_id,r.assignment_id,r.provider,f.run_state->>'tag' as phase,s.head_revision,
    exists(select from public.turns t
-     where (t.project_id,t.assignment_id,t.run_id,t.generation,t.attempt_id)=
-       (f.project_id,r.assignment_id,f.run_id,f.generation,f.attempt_id)
-     and t.logical_turn_seq::text=(f.run_state#>>'{turn,logicalTurnSeq}')
-     and t.reserved and t.sealed_digest is null) as turn_held
+     where (t.project_id,t.run_id,t.assignment_id,t.generation,t.attempt_id)=
+       (r.project_id,r.run_id,r.assignment_id,f.generation,f.attempt_id)
+     and t.reserved and t.sealed_digest is null
+     and to_jsonb(t.logical_turn_seq)=(f.run_state#>'{turn,logicalTurnSeq}')) as reserved
  from public.runs r join public.run_fences f on (f.project_id,f.run_id)=(r.project_id,r.run_id)
  left join public.visible_change_summaries s on (s.project_id,s.item_id,s.head_revision)=(r.project_id,r.item_id,r.head_revision)
  where (r.item_id,r.traversal_id) in (select * from unnest($1::varchar[],$2::varchar[]))
@@ -618,7 +622,7 @@ export const traversalRuns = declare<[items: readonly string[], traversals: read
     assignment_id: assignmentId,
     provider,
     phase,
-    turn_held: turnHeld,
+    reserved,
     head_revision: headRevision,
   }) => {
     if (
@@ -627,22 +631,11 @@ export const traversalRuns = declare<[items: readonly string[], traversals: read
       !validateAssignmentId(assignmentId) ||
       !validateId(provider) ||
       typeof phase !== "string" ||
-      typeof turnHeld !== "boolean" ||
+      typeof reserved !== "boolean" ||
       (headRevision !== null && !validateId(headRevision))
     )
       throw new Error("Invalid stored run");
-    return { itemId, runId, assignmentId, provider, phase, turnHeld, headRevision };
-  },
-);
-
-/** Include earlier traversals, since their runs may finish after the item moves on. */
-export const lastRunChanges = declare<[readonly string[]], { itemId: ItemId; at: Date | null }>(
-  "callback",
-  `select item_id,max(public.last_recorded_at('run',run_id)) as recorded_at
- from public.runs where item_id=any($1) group by item_id`,
-  ({ item_id: itemId, recorded_at: at }) => {
-    if (!validateItemId(itemId) || (at !== null && !(at instanceof Date))) throw new Error("Invalid stored run time");
-    return { itemId, at };
+    return { itemId, runId, assignmentId, provider, phase, reserved, headRevision };
   },
 );
 export const changeJournal = declare<[string, string], string>(

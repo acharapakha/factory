@@ -9,6 +9,7 @@ discretionaryEgress: forbidden
 modes:
   - default
 skills:
+  - least-change
   - code-review
   - test-audit
   - security-review

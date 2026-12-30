@@ -47,6 +47,8 @@ const OWNER_CANCELLED = "owner_cancelled";
 /** The run machine's states in which the run is over. */
 const ENDED = ["stopped", "cancelled", "failed", "superseded", "completed"];
 const MAX_TASKS = 200;
+/** Leaves room for the other HTTP response headers within a client's 16 KiB header limit. */
+const MAX_REPORTS_BYTES = 14_336;
 
 /** Why the item never began, when it has no transition: its start was refused or could not be delivered. */
 function neverBegan({ item, intake }: Work): string | undefined {
@@ -60,8 +62,9 @@ function taskRow(assignmentId: Task["assignmentId"], runs: Work["runs"]): Task {
   const run = runs.find(({ phase }) => !ENDED.includes(phase)) ?? runs.at(-1);
   if (!run) return { assignmentId, state: "unknown" };
   const { runId } = run;
-  const phase = run.phase === "in_turn" && run.turnHeld === false ? "finishing" : run.phase;
-  const working = ["provisioning", "admitting", "in_turn", "finishing", "idle", "recovering"].includes(phase);
+  // A turn can release its reservation before its workflow records the next run phase.
+  const phase = run.phase === "in_turn" && !run.reserved ? "idle" : run.phase;
+  const working = ["provisioning", "admitting", "in_turn", "idle", "recovering"].includes(phase);
   return {
     assignmentId,
     state: phase === "completed" ? "done" : working ? "running" : "unknown",
@@ -76,12 +79,13 @@ function tasksOf({ runs }: Work): WorkStatus["tasks"] {
   return { variant: "known", items: rows.slice(0, MAX_TASKS), omitted: Math.max(0, rows.length - MAX_TASKS) };
 }
 
-function statusOf({ projectId }: ProjectContext, itemId: ItemId, work: Work, { lastRunChangeAt }: Outside): WorkStatus {
+function statusOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): WorkStatus {
   const { item, movedAt, intake, traversal } = work;
   // Before its first transition the item is where its start put it, so the start's time counts.
   const begins = !item && neverBegan(work) === undefined ? intake?.record.sourceEvent.observedAt : undefined;
-  const changedAt = lastRunChangeAt && (!movedAt || lastRunChangeAt > movedAt) ? lastRunChangeAt : movedAt;
-  const lastTransitionAt = changedAt?.toISOString() ?? begins;
+  const { lastRunChangeAt } = work;
+  const latest = lastRunChangeAt && (!movedAt || lastRunChangeAt > movedAt) ? lastRunChangeAt : movedAt;
+  const lastTransitionAt = latest?.toISOString() ?? begins;
   const workTypeId = item?.workType ?? intake?.workType;
   return {
     projectId,
@@ -111,15 +115,12 @@ interface Outside {
   readonly waitsForSlot: boolean;
   readonly workflowMissing: boolean;
   readonly repair: string | undefined;
-  readonly lastRunChangeAt: Date | null | undefined;
 }
 async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(itemId: ItemId) => Outside> {
   const [effects, waiting] = [await read.itemEffects(itemIds), await read.waitingForSlot(itemIds)];
   const missing = await read.missingWorkflows(itemIds);
   const repairs = await read.repairWaits(itemIds);
-  const runChanges = await read.lastRunChanges(itemIds);
   return (itemId) => ({
-    lastRunChangeAt: runChanges.get(itemId),
     workflowMissing: missing.has(itemId),
     repair: repairs.get(itemId),
     change: effects.has(itemId) ? readChange(effects.get(itemId)) : undefined,
@@ -190,8 +191,8 @@ export function workNotMoving(context: ProjectContext, now: number) {
     for (const { itemId, ticket } of intakes) {
       const work = await read.work(itemId);
       if (!work) continue;
+      const status = statusOf(context, itemId, work);
       const change = outside(itemId);
-      const status = statusOf(context, itemId, work, change);
       const facts = {
         work: status,
         reason: reasonOf(context, itemId, work, change),
@@ -226,13 +227,12 @@ const listOf = (context: ProjectContext, cursor: string | undefined, limit: numb
     );
     const items: WorkList["items"] = rows.map(({ itemId, ticket, startedAt, work }) => {
       const { identifier: key, title, objective } = ticket;
-      const change = outside(itemId);
       return {
         ticket: { key, ...(title && { title }), labels: objective.labels },
         startedAt: startedAt.toISOString(),
-        status: statusOf(context, itemId, work, change),
-        reason: reasonOf(context, itemId, work, change),
-        progress: progressOf(context, itemId, work, change),
+        status: statusOf(context, itemId, work),
+        reason: reasonOf(context, itemId, work, outside(itemId)),
+        progress: progressOf(context, itemId, work, outside(itemId)),
       };
     });
     const last = items.at(-1)?.status.itemId;
@@ -318,7 +318,7 @@ export function workBindings(
   servingBuild: string,
   live?: Parameters<typeof readAgentStatus>[2],
 ): readonly Binding[] {
-  async function withActivity(
+  async function withReports(
     caller: ClientPrincipal,
     context: ProjectContext,
     body: WorkStatus | WorkList,
@@ -328,16 +328,21 @@ export function workBindings(
     const buffers = live;
     const scan = isChat(caller) || (caller.verifiedOwnerChannel && isOwner(context)) ? clean : undefined;
     const reports: AgentReport[] = [];
+    let bytes = 2;
     let changed = false;
 
     async function observe(status: WorkStatus): Promise<WorkStatus> {
       const { tasks } = status;
-      if (status.status !== "running" || tasks.variant !== "known") return status;
-      let { lastTransitionAt } = status;
+      if (tasks.variant !== "known") return status;
       const items = [...tasks.items];
+      let { lastTransitionAt } = status;
       for (const [index, task] of tasks.items.entries()) {
         const { run } = task;
-        if (run?.phase !== "in_turn") continue;
+        if (!run) continue;
+        if (status.status !== "running" || run.phase !== "in_turn") {
+          buffers.output.keep(context.projectId, run.runId, null);
+          continue;
+        }
         const observed = await readAgentStatus(context, run.runId, buffers).catch(() => undefined);
         if (!observed) continue;
         if (
@@ -351,12 +356,12 @@ export function workBindings(
           items[index] = { ...task, run: { ...run, phase: "finishing" } };
           changed = true;
         }
-        const { report } = observed;
-        if (!scan || !report) continue;
-        if (await scan(report)) reports.push(report);
-        else if (report.activeAt) {
-          const activity = { runId: report.runId, at: report.activeAt, activeAt: report.activeAt };
-          if (await scan(activity)) reports.push(activity);
+        if (!scan) continue;
+        for (const report of observed.reports) {
+          const size = Buffer.byteLength(JSON.stringify(report)) + (reports.length ? 1 : 0);
+          if (bytes + size > MAX_REPORTS_BYTES || !(await scan(report))) continue;
+          bytes += size;
+          reports.push(report);
         }
       }
       return { ...status, ...(lastTransitionAt && { lastTransitionAt }), tasks: { ...tasks, items } };
@@ -387,7 +392,7 @@ export function workBindings(
         const work = await reads.work(id);
         return work ? answer(context, id, work, (await outsideOf(reads, [id]))(id)) : undefined;
       });
-      return body && "tasks" in body ? withActivity(caller, context, body, clean) : body;
+      return body && "tasks" in body ? withReports(caller, context, body, clean) : body;
     };
 
   /** Stores the command with its delivery to the item's workflow, which decides. */
@@ -454,7 +459,7 @@ export function workBindings(
         if (!validateWorkListInput(input)) throw new OperationProblem("invalid_request");
         const context = await open(db, caller, projectId);
         return (
-          context && withActivity(caller, context, await listOf(context, input.cursor, input.limit ?? PAGE_SIZE), clean)
+          context && withReports(caller, context, await listOf(context, input.cursor, input.limit ?? PAGE_SIZE), clean)
         );
       },
     ],

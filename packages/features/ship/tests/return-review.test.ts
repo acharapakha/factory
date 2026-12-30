@@ -68,7 +68,7 @@ describe("return review", () => {
       { ...answer, headRevision: "b".repeat(40) },
       { ...answer, diffDigest: digest("other") },
       { ...answer, answer: "approve", reasons: [] },
-      { ...answer, reasons: [{ ...answer.reasons[0], code: "unsure" }] },
+      { ...answer, reasons: [{ ...answer.reasons[0], code: "hard_to_undo" }] },
     ]) {
       let saved: ReviewReturn | null = null;
       const run = gate({
