@@ -87,6 +87,7 @@ export async function rerunJobs(
   { headSha, overall, entries, failedSuites = [] }: ChecksSummary,
   observeOnly: boolean | "reconcile",
   branch: string,
+  prNumber: number,
   send: (id: number) => ReturnType<Writer>,
 ): Promise<"running" | "not"> {
   if (overall !== "failed" || !GIT_OBJECT_ID.test(headSha)) return "not";
@@ -98,10 +99,14 @@ export async function rerunJobs(
   if (!suites.size) return "not";
   const head = await runs(session, headSha);
   if (!head) return "not";
+  const matches = (run: Row) => {
+    const pr = Array.isArray(run.pull_requests) && unique(run.pull_requests);
+    return run.event === "pull_request" && run.head_branch === branch && record(pr) && pr.number === prNumber;
+  };
   const start: number[] = [];
   for (const suite of suites) {
     const run = unique(head.filter((r) => r.check_suite_id === suite));
-    if (run?.event !== "pull_request" || run.head_branch !== branch) return "not";
+    if (!run || !matches(run)) return "not";
     if (waitingForChecks(run)) continue;
     if (
       observeOnly === "reconcile" ||
@@ -122,7 +127,7 @@ export async function rerunJobs(
     if (result.error.kind !== "unavailable" || !result.error.retryable) return "not";
     // A lost response may hide a queued rerun still numbered 1. Never repeat the write to find out.
     const run = (await runs(session, headSha))?.find((r) => r.id === id);
-    if (!run || !waitingForChecks(run)) return "not";
+    if (!run || !matches(run) || !waitingForChecks(run)) return "not";
   }
   return "running";
 }

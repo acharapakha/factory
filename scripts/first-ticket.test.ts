@@ -193,6 +193,7 @@ describe(title, () => {
         repository: { url: root },
         head_sha: head,
         head_branch: f.store.source.branch,
+        pull_requests: [{ number: 7 }],
         workflow_id: 1,
         event: "pull_request",
         check_suite_id: 8,
@@ -286,7 +287,7 @@ describe(title, () => {
           expect(status.action).toBeUndefined();
           expect(status.now).toBe("A check on the pull request failed: test.");
           expect(status.next).toBe(
-            `the factory runs the failed check once more and waits until ${minute(ciWaitUntil)} for it.`,
+            `the factory tries to run the failed check once more and waits until ${minute(ciWaitUntil)} for the result.`,
           );
           await item.sleep("1 minute");
           expect(item.inputs("gate.returnCi.v1")).toHaveLength(0);

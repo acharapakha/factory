@@ -3016,12 +3016,12 @@ describe("approvals", () => {
     await record({ attempts: [attempt({ answer: { receiptState: "proposed", recoveryRef: "ci_failed:unit_test" } })] });
     expect(await end()).toBe(ownEnd);
     expect(await status()).toMatch(
-      /^A check on the pull request failed: unit_test\.\nNext: the factory runs the failed check once more and waits until .* UTC for it\./,
+      /^A check on the pull request failed: unit_test\.\nNext: the factory tries to run the failed check once more and waits until .* UTC for the result\./,
     );
     await record({ attempts: [attempt({ answer: { receiptState: "denied", recoveryRef: "ci_failed:unit_test" } })] });
     expect(await end()).toBe(ownEnd);
     expect(await status()).toMatch(
-      /^A check on the pull request failed: unit_test\.\nNext: the factory is sending the failed check to the writer\. A corrected commit needs your approval\./,
+      /^A check on the pull request failed: unit_test\.\nNext: the factory checks whether it can send the failed check back to the writer\. A corrected commit needs your approval\./,
     );
 
     // The step went out, so the deadline of the wait before it is no longer anybody's.

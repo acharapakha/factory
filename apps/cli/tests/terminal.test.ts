@@ -119,7 +119,7 @@ describe("terminal", () => {
     ],
     [
       "red-wait",
-      "A check on the pull request failed: unit_test, ci-ok.\nNext: the factory runs the failed check once more and waits until 2099-01-02 05:04 UTC for it.\n",
+      "A check on the pull request failed: unit_test, ci-ok.\nNext: the factory tries to run the failed check once more and waits until 2099-01-02 05:04 UTC for the result.\n",
     ],
     [
       "host-wait",

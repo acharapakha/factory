@@ -403,13 +403,14 @@ async function reserve(
     }
     const until = await tx.waitsUntil(request.scope);
     if (until !== null && deps.clock.now() >= Date.parse(until)) return wait(attempt, rerun.reason);
+    const prNumber = required(op.verifiedPrNumber, "missing_pr_proof");
     if (op.rerun.state === "due") {
       op.rerun = { state: "sending", reason: rerun.reason };
       attempt.reason = "rerun_sending";
-      return { rerun: () => rerun.run(repo, rerun.checks, false, branch) };
+      return { rerun: () => rerun.run(repo, rerun.checks, false, branch, prNumber) };
     }
     const observeOnly = op.rerun.state === "sent" ? true : "reconcile";
-    if ((await rerun.run(repo, rerun.checks, observeOnly, branch).catch(() => "not")) === "running") {
+    if ((await rerun.run(repo, rerun.checks, observeOnly, branch, prNumber).catch(() => "not")) === "running") {
       op.rerun.state = "sent";
       return wait(attempt, rerun.reason);
     }

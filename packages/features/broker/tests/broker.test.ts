@@ -570,8 +570,8 @@ describe("broker", () => {
     const f = await atMerge([]);
     const ask = mergeAsker(f);
     const calls: unknown[] = [];
-    f.host.rerunFailed = async (repo, checks, observeOnly) => {
-      calls.push([repo, checks.headSha, observeOnly]);
+    f.host.rerunFailed = async (repo, checks, observeOnly, branch, prNumber) => {
+      calls.push([repo, checks.headSha, observeOnly, branch, prNumber]);
       return "running";
     };
     f.remote.baseChecks = redTarget;
@@ -588,8 +588,8 @@ describe("broker", () => {
     expect(await ask(4, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
     expect(await ask(5, "pending")).toStrictEqual(["proposed", "ci_failed:test"]);
     expect(calls).toStrictEqual([
-      [f.store.source.repo, head, false],
-      [f.store.source.repo, head, true],
+      [f.store.source.repo, head, false, f.store.source.branch, 7],
+      [f.store.source.repo, head, true, f.store.source.branch, 7],
     ]);
     const other = passedCheck("other");
     for (const entries of [[other], [other, { ...passedCheck("test"), conclusion: "skipped" }]] as const) {

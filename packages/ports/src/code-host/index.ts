@@ -678,6 +678,7 @@ export interface CodeHost {
     checks: ChecksSummary,
     observeOnly: boolean | "reconcile",
     branch: string,
+    prNumber: number,
   ): Promise<"running" | "not">;
 }
 

@@ -515,11 +515,11 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
   }
   return {
     getChecks: checkReader(deliveryRead),
-    async rerunFailed(repo, checks, observeOnly, branch) {
+    async rerunFailed(repo, checks, observeOnly, branch, prNumber) {
       const target = { ...repo };
       const session = await deliveryRead(target);
       if (!session.ok) return "not";
-      return rerunJobs(session.value, checks, observeOnly, branch, async (id) => {
+      return rerunJobs(session.value, checks, observeOnly, branch, prNumber, async (id) => {
         const writer = await access(target, "rerun", false);
         if (!writer.ok) return writer;
         return writer.value.send(`${session.value.repoUrl}/actions/runs/${id}/rerun-failed-jobs`, "POST");
