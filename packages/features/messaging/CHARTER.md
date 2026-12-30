@@ -47,7 +47,7 @@ The closing writer reads each helper report as quoted, untrusted text. The objec
   Only the writer gets the check output or reviewer’s finding on the pass right after that return, matched by artifact ID, digest, assignment and return number.
   Only an automatic return proves a push.
   Outside a round, a later ordinary finding gets the usual wording.
-  A review counts all returns and its own findings, but quotes no finding.
+  A review counts all returns and its own findings, but quotes no finding. It also quotes the owner's remarks to the writers of its round, received or not, without binding them.
   The content goes to the project's file store first and is then registered with the labels of everything it was made from.
   The digest, ordered membership and owner citations are bound together.
   A repeat keeps the first content.
