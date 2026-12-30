@@ -21,7 +21,7 @@ const INTERVALS = new Map<string, Kind>([
   ["ci_pending", "ci"],
 ]);
 /** The states of an item in which it is over. */
-export const OVER: readonly string[] = ["delivered", "failed", "closed", "cancelled"];
+export const OVER: readonly string[] = ["delivered", "failed", "closed", "cancelled", "taken_over"];
 
 /** What the item's own record says about it, apart from its times. */
 export interface TimedItem {
@@ -146,7 +146,7 @@ export async function workTiming(context: ProjectContext, itemId: string): Promi
   // Without a transition the item failed if its start was refused or could not be delivered. No time says when.
   const refused =
     intake.record.disposition === "dismissed" ? intake.record.rejectionRef : intake.undelivered && START_NOT_DELIVERED;
-  const status = item?.status ?? (refused ? "failed" : "received");
+  const status = item?.takenOverAt ? "taken_over" : (item?.status ?? (refused ? "failed" : "received"));
   return divideTiming(
     rows,
     {

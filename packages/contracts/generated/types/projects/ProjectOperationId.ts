@@ -76,6 +76,7 @@ export type ProjectOperationId =
   | "AnswerSuggestion"
   | "SubmitIntake"
   | "SubmitSteer"
+  | "TakeOverWork"
   | "UpdateProjectSettings"
   | "UploadEnrollmentSecret"
   | "VerifySettingsChallenge"

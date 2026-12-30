@@ -210,7 +210,7 @@ function running(facts: Facts, at: number, nobody: string): Sentence {
 export const lateStart = ({ lastTransitionAt }: Work, at: number) =>
   lastTransitionAt !== undefined && at - Date.parse(lastTransitionAt) >= 5 * 60_000;
 
-const ENDED = ["delivered", "closed", "failed", "cancelled"];
+const ENDED = ["delivered", "closed", "failed", "cancelled", "taken_over"];
 
 const WORKING = ["admitting", "provisioning", "attached", "idle", "in_turn", "recovering", "stopping"];
 
@@ -260,6 +260,7 @@ export function statusSentence(facts: Facts, at: number): Sentence {
     progress,
     reason: { endReason },
   } = facts;
+  if (status === "taken_over") return { now: now.takenOver, next: next.takenOver };
   if (progress.waitsFor?.kind === "workflow_missing")
     return { now: reasonText("workflow_missing"), next: next.workflowMissing, action: "workflow_missing" };
   const retry = status === "running" && readRoundRetry(facts.reason);

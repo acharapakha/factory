@@ -35,10 +35,13 @@ export function workStates(root: string, write = false): Finding[] {
         $schema: "https://json-schema.org/draft/2020-12/schema",
         $id: `urn:factory:work:${name}:1`,
         title: name,
-        description: `State of the ${machine} machine, or unknown when the reader has no reliable state.`,
+        description:
+          name === "ItemStatus"
+            ? "Item state, taken_over after an owner takeover, or unknown."
+            : `State of the ${machine} machine, or unknown when the reader has no reliable state.`,
         type: "string",
         pattern: "^[a-z][a-z0-9_]{0,63}$",
-        enum: [...data.states, "unknown"],
+        enum: [...data.states, ...(name === "ItemStatus" ? ["taken_over"] : []), "unknown"],
         "x-factory-open": true,
       });
     const path = join(root, file);

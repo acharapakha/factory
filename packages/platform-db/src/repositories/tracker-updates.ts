@@ -20,7 +20,7 @@ async function reconcile(
 ): Promise<sql.TrackerUpdate | undefined> {
   const { update, source, intakeId, previous, expectedStateId } = facts;
   // A possibly sent start has to be read back first. Its result determines the expected state of the end.
-  const desired = decide(facts);
+  const desired = facts.takenOver ? null : decide(facts);
   if (!missing && (update?.state === "sending" || update?.state === "verifying"))
     return update.desired === desired ? update : { ...update, verifyOnly: true };
   if (missing && (!desired || desired === "pause")) return update;

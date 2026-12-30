@@ -467,7 +467,7 @@ function readStatus(
           step = "The factory could not check for a step that needs you.";
       }
     }
-    const open = (await openApprovals(scope, call))(id);
+    const open = work.status === "taken_over" ? [] : (await openApprovals(scope, call))(id);
     // The approval's mark names a spending refusal. The review alone only says that no answer counted.
     let reviewReason: string | undefined;
     const pending = open?.[0];
@@ -502,7 +502,12 @@ function readStatus(
         earlier = "Its finished change could not be merged. This one goes on with it if that can be applied.";
       return { result, earlier, costs: showCosts ? (report ? statusCosts(report, id) : ["Cost unavailable."]) : [] };
     };
-    const given = operations.includes("GetInbox") ? await givenApprovals(client, id, call) : null;
+    const given =
+      work.status === "taken_over"
+        ? []
+        : operations.includes("GetInbox")
+          ? await givenApprovals(client, id, call)
+          : null;
     const givenLines = (given ?? []).map(
       ({ approvalId, title, canTakeBack }) =>
         `Approved: ${approvalId} ${JSON.stringify(title)}${canTakeBack ? `. Take it back with: ${commandLine(project, "withdraw", approvalId)}` : ""}`,
@@ -697,6 +702,29 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     stopVerb(commands),
     resumeVerb(commands),
     cancelVerb(commands),
+    {
+      name: "take-over",
+      summary: "Record that the owner took over a cancelled or failed item.",
+      options: commandOption,
+      async run({ args, options, project }) {
+        const [id] = args;
+        const commandId = options["command-id"] ?? randomUUID();
+        if (args.length !== 1 || !id || !ID.test(id) || typeof commandId !== "string")
+          return {
+            status: "usage",
+            message: `use ${PROGRAM} take-over <item> [--command-id <id>]`,
+          };
+        const outcome = await commands.submit({
+          commandId,
+          project,
+          operation: "TakeOverWork",
+          input: { id },
+          send: (client, commandId, { id }, call) =>
+            client.takeOverWork(id, { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: {} }, call),
+        });
+        return outcome.status === "applied" ? { ...outcome, note: "Taken over." } : outcome;
+      },
+    },
     diffVerb(commands),
     resultVerb(commands),
     directionVerb(commands),

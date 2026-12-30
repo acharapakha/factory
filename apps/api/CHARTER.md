@@ -97,7 +97,7 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   Until something supplies a project's setup, each start is declined with `project_not_set_up`.
 - `GetWorkPath` gives a verified owner the item's stage visits, their queue and release times and the untrusted steps reported by its agents. Chat logins cannot read them.
 - `GetWorkStatus` answers what is stored and says `unknown` for the rest.
-  `lastTransitionAt` gives the latest recorded change of the item or any of its runs, or the start while there is none.
+  Unless the owner has taken over, `lastTransitionAt` gives the latest recorded change of the item or any of its runs, or the start while there is none.
   A run whose turn reservation has ended is shown as idle until the next phase is recorded.
   A finished launch under a current reservation is shown as collecting the result until the turn advances or a correction launches.
   `GetWorkReason` has why the item ended and until when it waits for CI.
@@ -108,6 +108,9 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   A review is over once the item has left its stage, also when its run broke.
   Once the change was sent back, its answer counts as none (`unanswered`), because it is about an earlier change, until the next review starts or the item moves on without one.
   At shipping, a pass without a reviewer turn or a recorded spending refusal reports `none`.
+- A verified owner can use `TakeOverWork` on a cancelled or failed item once any shipment has settled.
+  Status and list then give `taken_over` with the first takeover time in `lastTransitionAt`.
+  The reason and waits disappear, and timing keeps the original end.
 - `GetWorkReason` and each `ListWork` row report a scheduled round retry in the existing open reason code, with the time and the reason the last round ended.
 - For the verified owner and the owner's chats, `ListWork` and `GetWorkStatus` can include a `Factory-Agent-Reports` response header.
   It holds a JSON array with entries for visible working runs.

@@ -154,8 +154,14 @@ The machine definitions live in `machines/` and their generated tables live in `
   A merged item that already gave its delivery turn back is only inspected and reported when its workflow is gone.
   It takes no ticket place while it waits for the target branch or its repair, and it never asks for one again.
 
+- `takeOverWork` records a verified owner's first takeover of a failed or cancelled item with the command key and time.
+  It refuses takeover while a shipment is unsettled.
+  It leaves the item state and transition time intact.
+  It supersedes pending tracker moves under the start lock and prevents new ones.
+  A write already sent can still be checked.
+
 - The same sweep passes verified opening operations of failed or cancelled items to the probe callback after their shipments settle.
-  It excludes items with a merge that may have applied.
+  It excludes items with a merge that may have applied or a recorded takeover.
   A completed cleanup has an activity receipt and is excluded from subsequent sweeps.
   This cleanup does not retain a turn.
 

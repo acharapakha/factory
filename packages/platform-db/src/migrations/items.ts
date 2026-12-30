@@ -2,6 +2,16 @@ import type { Expansion } from "../schema.ts";
 import { id, key, scoped } from "./scoped.ts";
 
 const item = key("item_id");
+
+export const takeovers: Expansion = {
+  tables: {
+    item_takeovers: scoped("platform", { item_id: id, command_key: "uuid", taken_at: "instant" }, ["item_id"], {
+      references: { items_projection: item },
+      foreignKeys: [{ table: "command_receipts", columns: key("command_key"), target: key("command_key") }],
+    }),
+  },
+};
+
 export const items: Expansion = {
   tables: {
     items_projection: scoped(

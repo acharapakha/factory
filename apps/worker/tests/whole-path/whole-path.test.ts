@@ -410,6 +410,7 @@ describe("the whole path", () => {
       let seenReviewed: Awaited<ReturnType<ReturnType<typeof shipping>["reviewed"]>>;
       function makeReads(itemId: string): Reads {
         const current = routeSteps.at(-1);
+        const currentRun = current && stageRuns.get(current.traversalId);
         const itemRow = { ...fixtureItem, workType: pinned.definition.typeId, route: routeSteps };
         const intakeRow = {
           ...storedIntake,
@@ -422,7 +423,7 @@ describe("the whole path", () => {
             item: itemRow,
             intake: intakeRow,
             ...(current && { traversal: { stageId: current.stageId, traversalId: current.traversalId } }),
-            runs: current ? [stageRuns.get(current.traversalId)].filter((r) => r !== undefined) : [],
+            runs: currentRun ? [{ ...currentRun, reserved: false }] : [],
           }),
           itemWorkType: async () => ({ entry: pinned, own: true }),
           item: async () => itemRow,

@@ -3,6 +3,7 @@ import { openRepositories } from "@acharapakha/factory-platform-db";
 import { Pool } from "pg";
 import {
   type RetroItem,
+  readRetroNumbers,
   readRetroObjective,
   retroNumbers,
   retroObjective,
@@ -312,6 +313,7 @@ describe("retro", () => {
 
   it("readRetroObjective collects the objections and labels of every review across rounds and tries", async () => {
     const projectId = "11111111-aaaa-4111-8111-111111111111";
+    let takenAt: Date | null = null;
     const firstTry = "item-1";
     const secondTry = "item-2";
     const run = (n: number) => `run-${n}`;
@@ -416,6 +418,7 @@ describe("retro", () => {
               {
                 item_id: secondTry,
                 last_run_change_at: null,
+                taken_at: takenAt,
                 status: "failed",
                 depth: 0,
                 work_type: "ticket_with_review",
@@ -432,7 +435,8 @@ describe("retro", () => {
               {
                 item_id: firstTry,
                 last_run_change_at: null,
-                status: "failed",
+                taken_at: takenAt,
+                status: takenAt ? "cancelled" : "failed",
                 depth: 0,
                 work_type: "ticket_with_review",
                 cohort: { variant: "stable" },
@@ -595,5 +599,10 @@ describe("retro", () => {
       uSources: ["retro-0", "rev-1", "rev-2", "rev-3", "ticket"],
       sSources: ["secret-review"],
     });
+
+    // A later takeover changes both outcomes but keeps the work in its original week.
+    takenAt = new Date(MONDAY + WEEK + 1000);
+    const numbers = await readRetroNumbers(scope.value, MONDAY, MONDAY + WEEK);
+    expect(numbers).toMatchObject({ tries: 2, cancelled: 0, failed: [], delivered: 0 });
   });
 });
