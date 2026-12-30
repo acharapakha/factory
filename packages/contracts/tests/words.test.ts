@@ -66,7 +66,9 @@ describe("words", () => {
         reason: { endReason },
         openApprovals: 0,
       };
-      expect(statusSentence(received, 0).now).toContain("retries automatically");
+      const { now, next } = statusSentence(received, 0);
+      expect(now).not.toContain("automatically");
+      expect(next).toContain("continues automatically");
     }
     expect(notMoving(facts, Date.parse(work.lastTransitionAt) + 30 * 60_000)).toEqual({
       since: work.lastTransitionAt,

@@ -14,6 +14,7 @@ interface Claim {
   nonce: string;
   attempt: number;
   age: number;
+  retryAge: number;
   ended: boolean;
   neverSent: boolean;
   openStart: boolean;
@@ -42,6 +43,10 @@ export const claim = declare<[string, number, number | null], Claim>(
     claim_until=clock_timestamp()+$2*interval '1 millisecond',attempt_count=attempt_count+1
   from due where o.project_id=due.project_id and o.id=due.id
   returning o.id,claim_id,attempt_count,due.delivery_outcome,extract(epoch from (statement_timestamp()-created_at))::float8 age,
+    case when contract='urn:factory:pipeline:OwnerCommand:1' and payload->>'variant'='cancel' and not payload ? 'runId'
+      then extract(epoch from (statement_timestamp()-(select max(s.delivered_at) from public.outbox s
+        where s.project_id=o.project_id and s.target_ref=o.target_ref and s.delivered_at>o.created_at
+          and s.contract='urn:factory:pipeline:BoundIntakeSignal:1')))::float8 end as cancel_age,
     kind,topic,event_id,target_ref,contract,payload,preconditions,dedupe_key,receipt_key,
     contract in ('urn:factory:pipeline:BoundIntakeSignal:1','urn:factory:session:RunStart:1') and exists (
       select from public.items_projection i where i.project_id=o.project_id
@@ -59,6 +64,7 @@ export const claim = declare<[string, number, number | null], Claim>(
     attempt_count: attempt,
     delivery_outcome: outcome,
     age,
+    cancel_age,
     ended,
     open_start,
     kind,
@@ -81,7 +87,8 @@ export const claim = declare<[string, number, number | null], Claim>(
       const neverSent =
         contract === "urn:factory:pipeline:BoundIntakeSignal:1" && (attempt === 1 || outcome === "never_sent");
       const openStart = !ended && open_start === true;
-      const base = { id, nonce, attempt, age, receiptKey, ended: ended === true, neverSent, openStart };
+      const retryAge = typeof cancel_age === "number" ? cancel_age : age;
+      const base = { id, nonce, attempt, age, retryAge, receiptKey, ended: ended === true, neverSent, openStart };
       if (kind === 1 && typeof target === "string" && typeof contract === "string" && typeof dedupeKey === "string")
         return { ...base, intent: { kind: "dispatch", id, target, contract, payload, preconditions, dedupeKey } };
       if (kind === 2 && typeof topic === "string" && typeof eventId === "string")

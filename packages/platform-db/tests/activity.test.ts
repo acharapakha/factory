@@ -963,24 +963,38 @@ describe("activity", () => {
     if (sends !== 0) expect.unreachable();
   });
 
+  const intakeRow = {
+    ...dispatch,
+    contract: "urn:factory:pipeline:BoundIntakeSignal:1",
+    payload: {
+      projectId,
+      intakeId: "intake",
+      bindingRef: "binding",
+      sourceEvent: {
+        connectorInstanceId: "connector",
+        sourceEventId: "one",
+        observedAt: "2026-01-01T00:00:00.000Z",
+        provenanceRef: "prov",
+      },
+    },
+  };
+  it("after six days only a provably unsent open start can still be sent", async () => {
+    const row = { ...intakeRow, open_start: true, age: 6 * 86400, attempt_count: 2, delivery_outcome: "" };
+    const ctx = await session((sql) => answer(sql, row));
+    expect((await relayOnce(ctx, targets))?.state).toBe("pending");
+    expect((await relayOnce(ctx, { ...targets, check: async () => "duplicate" }))?.outcome).toBe("duplicate");
+    row.age--;
+    expect((await relayOnce(ctx, targets))?.state).toBe("delivered");
+    row.age *= 2;
+    row.delivery_outcome = "never_sent";
+    const refused = await relayOnce(ctx, { ...targets, dispatch: async () => "target_rejected" });
+    expect(refused?.outcome).toBe("never_sent");
+    expect((await relayOnce(ctx, targets))?.state).toBe("delivered");
+  });
+
   // The projection may already be final while the workflow still waits for handlers.
   it("ended intake uses only evidence for its own row and exposes rejection on first send and retry", async () => {
-    const row = {
-      ...dispatch,
-      contract: "urn:factory:pipeline:BoundIntakeSignal:1",
-      ended: true,
-      payload: {
-        projectId,
-        intakeId: "intake",
-        bindingRef: "binding",
-        sourceEvent: {
-          connectorInstanceId: "connector",
-          sourceEventId: "one",
-          observedAt: "2026-01-01T00:00:00.000Z",
-          provenanceRef: "prov",
-        },
-      },
-    };
+    const row = { ...intakeRow, ended: true };
     const ctx = await session((sql) => answer(sql, row));
     for (const attempt of [1, 2]) {
       row.attempt_count = attempt;

@@ -57,7 +57,7 @@ export interface RelayTargets {
 
 // Leave ample margin before Temporal drops history after seven days.
 const maxAgeSeconds = 24 * 60 * 60;
-const expired = (row: Claim) => !row.openStart && row.age >= maxAgeSeconds;
+const expired = (row: Claim) => !row.openStart && row.retryAge >= maxAgeSeconds;
 type Result = RelayAnswer | "publication_rejected" | "retry_exhausted" | typeof WORKFLOW_MISSING;
 const invalid = "invalid_dispatch_contract";
 interface Lost {
@@ -94,6 +94,7 @@ async function deliver(
   // A completed item can still have an open workflow settling its last handlers.
   if (row.ended) return prior === "duplicate" ? prior : "target_rejected";
   if (prior === "absent" && expired(row)) return "retry_exhausted";
+  if (prior === "absent" && row.openStart && !row.neverSent && row.age >= 6 * maxAgeSeconds) return "uncertain";
   // The timeout can win while dispatch is still in flight. Drop the proof before calling it.
   if (prior === "absent") row.neverSent = false;
   const result = prior === "absent" ? await targets.dispatch(intent, limit) : prior;
@@ -241,7 +242,8 @@ export async function relayOnce(
     })
     .finally(() => clearTimeout(timer));
   const settled = (given: Result) => {
-    if (row.openStart && (given === "target_rejected" || given === "target_not_found")) given = "uncertain";
+    const rejected = row.openStart && (given === "target_rejected" || given === "target_not_found");
+    if (rejected) given = "uncertain";
     const result = given === "uncertain" && expired(row) ? "retry_exhausted" : given;
     const next = transition(intent.kind, result);
     if (!next) throw new Error("Invalid relay transition");
@@ -251,7 +253,7 @@ export async function relayOnce(
     const outcome =
       typeof result === "object" ? result.variant : state === "pending" || state === "published" ? null : result;
     // A refusal rules out this send alone. A timeout or lost reply rules out nothing.
-    const refused = state === "dead" && result !== "retry_exhausted";
+    const refused = rejected || (state === "dead" && result !== "retry_exhausted");
     const undelivered = row.neverSent || (noEarlierSend && refused);
     // A dead first claim already proves non-delivery. Keep its specific refusal.
     const mark = undelivered && (state === "pending" || (state === "dead" && attempt > 1));

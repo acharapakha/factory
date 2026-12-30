@@ -481,12 +481,16 @@ export async function finishMerge(
   const { approvalId } = acceptance;
   run.merged = { operationId, evidence };
   run.state.merge ??= { operationId };
-  run.state.merge.acceptance = acceptance;
-  const accepted = await run.finish(orNull(run.call.recordAccepted(acceptance)));
-  // A stored revision proves this ship only when it names the approval just used.
-  if (accepted?.integrityDecisionRef !== approvalId)
-    return leave(run, "acceptance_missing", escalated("acceptance_not_recorded", approvalId));
-  const { revisionRef } = accepted;
+  const { merge } = run.state;
+  merge.acceptance = acceptance;
+  if (!merge.acceptedRevisionRef || !itemEndEnabled()) {
+    const accepted = await run.finish(orNull(run.call.recordAccepted(acceptance)));
+    // A stored revision proves this ship only when it names the approval just used.
+    if (accepted?.integrityDecisionRef !== approvalId)
+      return leave(run, "acceptance_missing", escalated("acceptance_not_recorded", approvalId));
+    merge.acceptedRevisionRef = accepted.revisionRef;
+  }
+  const revisionRef = merge.acceptedRevisionRef;
   run.merged.evidence = { ...evidence, acceptedRevisionRef: revisionRef };
   return verifyMain(run, scope, revisionRef);
 }

@@ -277,7 +277,7 @@ export async function recoverStageTurns(
         turn.endReason?.split(":")[0] === WORKFLOW_END_UNPROVEN || turn.acceptedReason === acceptMissingReason(itemId);
       const ended = over(turn);
       const confirmed = await confirmClosed(ctx, turn, ended && accepted, inspect, check);
-      if (!ended)
+      if (!ended && typeof confirmed === "string")
         await run((tx) => tx.query(sql.markMissing, itemId, confirmed === WORKFLOW_MISSING ? WORKFLOW_MISSING : null));
       if (confirmed === "uncertain") continue;
       if (confirmed === WORKFLOW_MISSING) {
@@ -308,7 +308,9 @@ export async function recoverStageTurns(
         if (!held || held.unfinished.length || options.signal.aborted) return;
         if (!ended) {
           const id = confirmed.execution;
-          if (!id || !(await tx.query(sql.restart, itemId, id))[0])
+          const restartable = id && (await tx.query(sql.restart, itemId, id))[0];
+          await tx.query(sql.markMissing, itemId, restartable ? null : WORKFLOW_MISSING);
+          if (!restartable)
             reportOnce(reports, `Cannot recover ${itemId}: missing execution ID, start or position. Will retry.`);
         } else if (traversalId && !held.approvals.length && !(await tx.query(pendingShipment, itemId)).length)
           await tx.query(releaseStageTurn, itemId, traversalId);

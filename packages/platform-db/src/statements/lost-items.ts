@@ -54,6 +54,9 @@ export const restart = declare<[string, string], boolean>(
       and jsonb_typeof(input#>'{workDefinition,requiredOutputs}')='array' and input->'stagePlans' ? (input#>>'{workDefinition,initialStage}')
       and input#>>'{intake,projectId}'=project_id::text and input#>>'{intake,sourceObjectId}' is not null
       and (visit is null or (visit ? 'traversalSeq' and input->'stagePlans' ? (visit->>'stageId')))
+      and (input#>>'{workDefinition,typeId}' is distinct from 'research' or (
+        (visit is null or visit->>'stageId'=input#>>'{workDefinition,initialStage}')
+        and not exists(select from public.research_directions where item_id=$1)))
       and (status not in ('running','paused') or manifest_id is not null)
       and (status<>'stopping' or cancel->>'toState'='stopping')
   ), queued as (
@@ -63,6 +66,8 @@ export const restart = declare<[string, string], boolean>(
         'execution',$2::text,'status',status,'revision',revision,'manifestId',manifest_id,'visit',visit,
         'commandKey',cancel->>'commandKey','effectSeq',(select coalesce(max(effect_seq),0)
           from public.activity_results where workflow_id='wi/'||$1),
+        'joins',(select coalesce(max((body#>>'{request,number}')::bigint),0)
+          from public.ship_records where kind='joined' and subject_id=$1),
         'committedOutputs',array(select output_id from public.stage_outputs where item_id=$1
           and traversal_id in (select step->>'traversalId' from jsonb_array_elements(route) step)))),
       1,statement_timestamp(),statement_timestamp(),0 from valid

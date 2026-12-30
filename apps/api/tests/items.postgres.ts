@@ -2142,6 +2142,7 @@ describe("items", () => {
   // A start can reach Temporal and lose its reply before the item stores its first transition.
   it("an unacknowledged start keeps the ticket until the owner can settle it", async () => {
     const { id, relay, cancel, start, owner, context, asOwner } = await lostItem("uncertain");
+    await cancel("early");
     await asOwner("update public.outbox set created_at=now()-interval '1 day',next_try=now() where target_ref=$1", [
       id,
     ]);
@@ -2165,7 +2166,6 @@ describe("items", () => {
 
     // No fact or acknowledged delivery ties this start to a server, even after retention.
     const missing: RelayTargets["inspect"] = async () => ({ state: "missing" });
-    await cancel("early");
     if ((await relay(missing))?.outcome !== "workflow_missing") expect.unreachable();
     await asOwner("update public.outbox set next_try=now()-interval '8 days' where id=$1", [expired.id]);
     await cancel("late");

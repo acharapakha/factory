@@ -35,6 +35,7 @@ describe("main verification", () => {
         const result = await item.result();
         expect([result.item.tag, result.lastEscalation]).toStrictEqual([end, null]);
         expect(polls).toBe(answers.length);
+        expect(item.inputs("gate.recordAccepted.v1")).toHaveLength(1);
         const [accepted] = item.inputs("gate.recordAccepted.v1");
         if (!(accepted && typeof accepted === "object" && "scope" in accepted)) expect.unreachable();
         expect(item.inputs(verify)).toStrictEqual(

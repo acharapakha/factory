@@ -137,6 +137,7 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
           : { ...open, tag };
     state.revision = revision;
     state.effectSeq = effectSeq;
+    state.joins = recovery.joins ?? 0;
     state.itemManifestRef = manifestId ?? null;
     state.committedOutputs = [...committedOutputs];
     if (visit) {
