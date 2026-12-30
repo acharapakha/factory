@@ -34,6 +34,12 @@ describe("approval record", () => {
     );
   });
 
+  it("explains why the writer and reviewer used the same provider", () => {
+    expect(statement({ actor: review, reviewRunId: "run-7", sameProvider: true })).toContain(
+      "The writer and reviewer used the same provider because it was the only one available to this project. The review ran in a separate read-only session.",
+    );
+  });
+
   // The reviewer approved a commit. Only the gate named the rules.
   it("a review of a critical change names its rules without claiming the reviewer checked them", () => {
     expect(statement({ actor: review, reviewRunId: "run-7", reviewRules: ["mode_guard", "stored_data"] })).toBe(

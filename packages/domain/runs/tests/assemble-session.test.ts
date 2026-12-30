@@ -582,7 +582,7 @@ describe("assemble session", () => {
   });
 
   // A single provider can have written every part. Counting distinct providers cannot tell whether the work was split.
-  it("a validator cannot launch or resume on a provider that contributed to a split change", () => {
+  it("a validator can review delegated work on the sole provider", () => {
     const base = input();
     const validator: AssemblyInput = {
       ...base,
@@ -590,11 +590,24 @@ describe("assemble session", () => {
     };
     const writers = { delegated: true, providers: ["other"] };
     const resumeFrom = assembled({ ...validator, writers });
-    for (const providers of [["provider-1"], ["other", "provider-1"], [], ["other", ""]]) {
+    for (const providers of [["other", "provider-1"], [], ["other", ""]]) {
       const request = { ...validator, writers: { delegated: true, providers } };
       refused(request, "provider_independence_unproven");
       refused({ ...request, resumeFrom }, "provider_independence_unproven");
     }
-    assembled({ ...validator, writers: { delegated: false, providers: ["provider-1"] } });
+    const delegated = { ...validator, writers: { delegated: true, providers: ["provider-1"] } };
+    assembled(delegated);
+    const [main] = base.runtimeManifest.profiles;
+    if (!main) expect.unreachable();
+    const runtimeManifest = {
+      ...base.runtimeManifest,
+      profiles: [main, { ...main, profileId: "other-profile", provider: "other" }],
+      providerAlternatives: [main.profileId, "other-profile"],
+    };
+    refused({ ...delegated, runtimeManifest }, "provider_independence_unproven");
+    refused(
+      { ...delegated, writers: { ...delegated.writers, requireIndependent: true } },
+      "provider_independence_unproven",
+    );
   });
 });

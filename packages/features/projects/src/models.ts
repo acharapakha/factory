@@ -47,12 +47,16 @@ export function parseWorkerProfiles(text: string): WorkerProfiles | undefined {
 /** Whether the owner chose extra profiles or roles in the file. The reviewer that an earlier version added is no such choice. */
 export const choosesModels = (project: Parsed) => !project.legacy && generatedModel(project) === undefined;
 
-/** The project with these models in every role. What its file says about models then counts only as its identity. */
+/** The project with machine model chains and any provider requirements from legacy bindings. */
 export function withModels(project: Parsed, profiles: WorkerProfiles): Parsed & { readonly file: Parsed } {
+  const legacyBindings = project.legacy ? project.settings[bindingsKey] : undefined;
   const bindings = Object.fromEntries(
     Object.entries(ROLES).map(([role, modelClass]) => [
       role,
-      { chain: Object.keys(profiles).filter((id) => profiles[id]?.modelClass === modelClass) },
+      {
+        ...legacyBindings?.[role],
+        chain: Object.keys(profiles).filter((id) => profiles[id]?.modelClass === modelClass),
+      },
     ]),
   );
   return {

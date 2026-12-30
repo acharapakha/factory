@@ -45,6 +45,7 @@ export {
   type RoleBinding,
   type RuntimeCapabilityFacts,
   type SkippedProfile,
+  soleProviderForReview,
 } from "./next-profile.ts";
 export { createProgressWatch, hasProgressWarning, observeProgress } from "./progress-watch.ts";
 export {

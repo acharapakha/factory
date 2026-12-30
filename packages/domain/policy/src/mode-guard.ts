@@ -93,6 +93,7 @@ const WATCHED = new Map([
   ],
   ["packages/features/human-desk/src/api/index.ts", ["publicationApprovalHolds", "reviewApprovalHolds", "reviewMay"]],
   ["packages/domain/decisions/src/bind-facts.ts", ["review", "reviewReasons"]],
+  ["packages/domain/runs/src/next-profile.ts", ["soleProviderForReview"]],
   ["packages/platform-db/src/statements/runs.ts", ["attemptRows", "decodeAttempt", "itemAttempts", "itemAttemptUsage"]],
   ["packages/platform-db/src/directory.ts", ["active"]],
   [
@@ -282,7 +283,7 @@ export const decidesWithin = (path: string): boolean => WATCHED.has(path);
 const NOTES = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
 /** Not a comment, and no sentence for a reader: what a message says decides nothing. */
 const codeOf = (part: string) => (part.startsWith("/") ? " " : /^["'].* /.test(part) ? '""' : part);
-/** A statement's SQL and decoder both decide what counts, even when neither repeats its name. */
+/** These declarations decide what counts even in parts of their bodies that do not repeat their names. */
 const WHOLE = new Set([
   "attemptRows",
   "decodeAttempt",
@@ -291,6 +292,7 @@ const WHOLE = new Set([
   "insertSummary",
   "lastReviews",
   "selectedRun",
+  "soleProviderForReview",
   "summary",
 ]);
 /** The pieces of code that have the name, without layout, in a fixed order. */

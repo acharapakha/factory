@@ -160,7 +160,7 @@ describe("setup", () => {
     if (found.automatic !== true) expect.unreachable();
     if (asked.length !== 2) expect.unreachable();
     expect(found.lines.join("\n")).toMatch(
-      /Code: octo\/two, branch trunk\.\nTickets: Team B\.\nWork: Codex\.\nMerges: you /,
+      /Code: octo\/two, branch trunk\.\nTickets: Team B\.\nWork: Codex\.\nMerges: a passed review can approve without you.*sole enabled provider/,
     );
 
     // Without a terminal nobody is asked. The answer holds the questions.

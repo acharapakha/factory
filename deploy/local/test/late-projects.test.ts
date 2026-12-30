@@ -116,7 +116,8 @@ describe("projects that are asked for later", () => {
         .split("\n")
         .filter((line) => line.includes(project) && line.includes("reviewApproval: false"));
       expect(notices.length, up.text()).toBe(1);
-      expect(notices[0] ?? "").toMatch(/passed review by another provider approves changes without you/);
+      expect(notices[0] ?? "").toMatch(/passed review can approve changes without you/);
+      expect(notices[0] ?? "").toMatch(/sole enabled provider/);
     }
     await up.stop();
   });

@@ -106,7 +106,7 @@ export async function answerFromReview(
   eligible: () => Promise<boolean>,
   store: () => Promise<void>,
 ) {
-  if (deps.reviewApproval) await answerAutomatically(deps, approvalId, "review", eligible, store);
+  if (deps.reviewApproval) return answerAutomatically(deps, approvalId, "review", eligible, store);
 }
 
 async function storeAnswer(
@@ -139,7 +139,11 @@ async function storeAnswer(
         itemId: stored.waiter.itemId,
         scopeDigest,
         state: "approved",
-        ...(answer && { reviewRunId: answer.reviewRunId, reviewRules: answer.rules }),
+        ...(answer && {
+          reviewRunId: answer.reviewRunId,
+          reviewRules: answer.rules,
+          ...(answer.sameProvider && { sameProvider: true }),
+        }),
         actor: approver,
         labels: stored.bundle.labels,
         servingBuild: deps.servingBuild,
@@ -308,10 +312,17 @@ async function readAnswer(
   { projectId, itemId, approvalId }: ApprovalAnswerRequest,
 ): Promise<ApprovalAnswer> {
   const ctx = await deps.context(projectId);
-  const { stored, returns } = await (deps.store ?? approvalStore).readTogether(ctx, async (read) => ({
-    stored: await read.approval(approvalId),
-    returns: await read.sentBack(itemId),
-  }));
+  const answer = () =>
+    (deps.store ?? approvalStore).readTogether(ctx, async (read) => ({
+      stored: await read.approval(approvalId),
+      returns: await read.sentBack(itemId),
+    }));
+  let { stored, returns } = await answer();
+  if (stored?.state.tag === "pending" && isDeepStrictEqual(stored.waiter, { kind: "item", itemId })) {
+    const { scopeDigest } = stored.state.scope;
+    if ((await tryReview(deps, ctx, { approvalId, scopeDigest, state: "pending" })) === "answered")
+      ({ stored, returns } = await answer());
+  }
   if (!stored || !isDeepStrictEqual(stored.waiter, { kind: "item", itemId })) return { variant: "none" };
   const { state } = stored;
   if (state.tag === "pending") return { variant: "none" };

@@ -2,6 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ActorRef, ClientPrincipal } from "@acharapakha/factory-contracts";
 import { checkedRules, criticalKind, matchProtected, mayPublish } from "@acharapakha/factory-domain/policy";
+import { soleProviderForReview } from "@acharapakha/factory-domain/runs";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import type { StoredApproval } from "./card.ts";
 import { agentReview, markOf, storedMark } from "./mark.ts";
@@ -111,13 +112,15 @@ export async function programApprovalHolds(read: Reads, stored: StoredApproval, 
   return (await programHits(read, stored, paths, review)) !== null;
 }
 
-/** Scheduling may allow the same provider. Only the attempts that actually ran establish independence. */
+/** Only the attempts that actually ran establish independence. */
 async function reviewAnswer(read: Reads, stored: StoredApproval, paths: readonly string[], given: boolean) {
   const review = await agentReview(read, stored, undefined, given);
   const reviewRunId = stored.bundle?.items.find(({ ref }) => ref.kind === "agent_review")?.ref.id;
   if (review !== "approve" || !reviewRunId) return null;
   const attempts = await read.itemAttemptUsage(stored.waiter.itemId);
-  const other = (await read.review(stored.waiter.itemId, given))?.other;
+  const completed = await read.review(stored.waiter.itemId, given);
+  if (!completed) return null;
+  const { other, traversalId } = completed;
   const providers = new Set<string>();
   for (const id of other ? [reviewRunId, other.runId] : [reviewRunId]) {
     const reviewers = attempts.filter(({ runId }) => runId === id);
@@ -127,9 +130,23 @@ async function reviewAnswer(read: Reads, stored: StoredApproval, paths: readonly
   }
   // An earlier pass has left the route. What the attempt was started for still says whether it only read the change.
   const writers = attempts.filter(({ review }) => !review);
-  if (!writers.length || writers.some((writer) => !writer.provider || providers.has(writer.provider))) return null;
+  if (!writers.length || writers.some((writer) => !writer.provider)) return null;
+  const sameProvider = writers.some(({ provider }) => providers.has(provider));
+  if (sameProvider) {
+    const runtime = await read.stageRuntime(stored.waiter.itemId, traversalId);
+    if (!runtime) return null;
+    const release = await read.runtimeRelease(runtime.runtimeManifestRef);
+    const settings = await read.settingsSnapshotByRef(runtime.settingsSnapshotRef);
+    if (!release || !settings) return null;
+    const sole = soleProviderForReview(
+      release.manifest,
+      settings.values,
+      writers.map(({ provider }) => provider),
+    );
+    if (!sole || providers.size !== 1 || !providers.has(sole)) return null;
+  }
   const rules = await programHits(read, stored, paths, review);
-  return rules && { reviewRunId, rules: [...new Set(rules)] };
+  return rules && { reviewRunId, rules: [...new Set(rules)], ...(sameProvider && { sameProvider }) };
 }
 
 /** Whether the review may answer now. `paths` are those that the project calls critical now. */

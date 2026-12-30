@@ -17,6 +17,7 @@ import {
   type ProfileCandidateFacts,
   parseWireInstant,
   type ReviewWriters,
+  soleProviderForReview,
 } from "@acharapakha/factory-domain/runs";
 import {
   admitCapacitySlot,
@@ -183,8 +184,9 @@ export async function selectProfile(request: ProfileChoiceRequest, selection: Se
   const unproven =
     (reviews && (!providers.length || !providers.every(validateId))) ||
     exclusions.some((id) => id !== "lead" || !writers);
+  const sole = writers && soleProviderForReview(manifest, values, providers);
   const independent =
-    writers?.delegated ||
+    (writers?.delegated && !sole) ||
     writers?.requireIndependent ||
     exclusions.includes("lead") ||
     configured?.distinct_provider_from === "lead";
@@ -235,7 +237,12 @@ export async function selectProfile(request: ProfileChoiceRequest, selection: Se
     excludedProviders,
     clock: { now: () => instant },
   };
-  const result = reviews ? nextProfile(input) : chooseWorker(input, remaining);
+  const preferIndependent = reviews && !exact && !unproven && !independent && !sole;
+  let result = reviews
+    ? nextProfile({ ...input, excludedProviders: preferIndependent ? providers : excludedProviders })
+    : chooseWorker(input, remaining);
+  // A quota wait keeps the independent review pending. With no eligible alternative, a permissive review can still run.
+  if (preferIndependent && !result.ok && result.error.code === "no_eligible_profile") result = nextProfile(input);
   if (!result.ok) {
     const error = result.error;
     if (error.code === "no_eligible_profile") return { variant: error.code, skipped: [...error.skipped] };

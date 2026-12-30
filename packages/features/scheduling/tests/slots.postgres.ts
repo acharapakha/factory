@@ -742,7 +742,7 @@ describe("slots", () => {
   });
 
   // A newer snapshot on this machine has an empty chain. Review the actual writer with the stage's choices.
-  it("review prefers a different provider and falls back only to a checked profile", async () => {
+  it("review prefers a different provider and falls back to a checked profile", async () => {
     const { call, review, attempt, pool, writer } = await setup(["main", "other", "other2"]);
     await attempt("one");
     await pool("other");
@@ -772,7 +772,7 @@ describe("slots", () => {
     await expect(choose(review)).rejects.toMatchObject(type("attempt_superseded"));
   });
 
-  // A second profile or a retry on the same provider is still a review by a contributor.
+  // With multiple providers, each one that contributed is excluded from review.
   it("a split change excludes all its writers even with a permissive review binding", async () => {
     const { call, choice, review, attempt, pool, writer } = await setup(["main", "other"]);
     await attempt("one");
@@ -900,8 +900,8 @@ describe("slots", () => {
       if ((await admit(next)).variant !== "granted") expect.unreachable();
     });
 
-  // A limit can arrive after selection. Each plan waits for its last block, but either plan can reopen the binding.
-  it("admission rechecks quota and revocation and choice waits for the first unblocked account", async () => {
+  // Admission rechecks limits after selection. Review waits for the independent provider's account.
+  it("admission rechecks quota and revocation and review waits for the independent provider", async () => {
     const { call, context, attempt, pool, review, choice } = await setup(["main", "other"]);
     const run = await attempt("one");
     await pool("other");
@@ -944,7 +944,7 @@ describe("slots", () => {
     expect(blocked.retryAt).toBe(at(120));
     expect(blocked.skipped).toStrictEqual([
       { profileId: "other", reason: "provider_down" },
-      { profileId: "main", reason: "quota_exhausted" },
+      { profileId: "main", reason: "diversity_excluded" },
     ]);
     const alone = await choose(exact);
     if (!(alone.variant === "binding_exhausted")) expect.unreachable();

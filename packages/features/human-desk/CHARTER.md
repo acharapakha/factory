@@ -34,7 +34,7 @@ external:
     reason: reads the shipped work types in a test
 entries: ["./activities", "./api", "./workflows"]
 activities:
-  imports: [contracts, domain-handover, domain-ledger, domain-policy, kernel, platform-db, platform-scan]
+  imports: [contracts, domain-handover, domain-ledger, domain-policy, domain-runs, kernel, platform-db, platform-scan]
   implements:
     - approval.readAnswer.v1
     - approval.request.v1
@@ -47,7 +47,8 @@ activities:
     - humanDesk.requestStep.v1
     - humanDesk.withdrawWaiter.v1
 api:
-  imports: [contracts, domain-ledger, domain-policy, kernel, platform-db, ports/artifact-store, ports/step-up]
+  imports:
+    [contracts, domain-ledger, domain-policy, domain-runs, kernel, platform-db, ports/artifact-store, ports/step-up]
 workflow:
   imports: [kernel, contracts, domain-handover]
   types: [HumanStepWorkflow]
@@ -119,9 +120,18 @@ observation can prove completion. An owner decline or the final withdrawal cance
 - `approvalActivities({ context, actor, servingBuild, clock, reviewApproval?, report? })` from `./activities` implements `approval.request.v1`. A request that differs from the gate's stored assessment, or whose operation has moved on, is refused for good. A repeat returns the stored state. An item has one open request: one that a revoked runtime left behind is closed when the stage asks again. When the owner said no meanwhile and the assessment doesn't know it, or the no was to the same pass through the ship stage, nothing opens and the request is refused.
 - On opening and on a pending repeat, the desk tries the publication rule first only for a push followed by opening or updating a pull request. `publicationApprovalHolds` calls `mayPublish` with the stored scope actions, the evidence labels and the mark whose digest the evidence names. A withdrawal, uncertain history or an open question, including one opened since assessment, blocks the rule. A return or remark alone can wait for the merge. The desk checks again under lock and the worker checks before each send. The service answers via `publication-rule`. Only the waiting item gets a signal.
 - With `reviewApproval` on (off if omitted by the worker), `answerFromReview` tries directly for all other steps and when the publication rule finds a publication ineligible. A failed read or write is reported and the request stays pending until a repeat or another answer. The activity returns the state it found or opened even when the signal arrives first.
-- `reviewMay` in `src/api/who-approves.ts` requires a completed yes on this pass, commit and diff. All attempts of the review run must share one provider different from every writer, including helpers and earlier passes. The same holds for the other review run of a big change. The same mark and history checks as for programs reserve the owner's decisions. The review may approve any remaining checks. The desk verifies this under lock and records the review run and the rules that made the change critical. Both take the paths that the project calls critical now. At dispatch, `reviewApprovalHolds` repeats the test. A review whose runtime was withdrawn after the approval still counts there.
+- `reviewMay` in `src/api/who-approves.ts` requires a completed yes on this pass, commit and diff.
+  Each review run consists only of review attempts from one provider.
+  Its provider must differ from every writer's, including helpers and earlier passes, unless all used the sole enabled provider in the stage's pinned release and the binding permits it.
+  The same mark and history checks as for programs reserve the owner's decisions.
+  The review may approve any remaining checks.
+  The desk verifies this under lock and records the review run, the rules that made the change critical and why a same-provider review could approve.
+  Both take the paths that the project calls critical now.
+  At dispatch, `reviewApprovalHolds` repeats the test.
+  A review whose runtime was withdrawn after the approval still counts there.
 - `voidApproval(context, approvalId, cause)` from `./activities` withdraws an approval that no step has used up. The waiting item gets the signal.
-- The same function implements `approval.readAnswer.v1`: the stored answer to an approval of the item, in the words of its signal, or `none`.
+- The same function implements `approval.readAnswer.v1` and returns the item's stored answer in the words of its signal, or `none`.
+  Polling a pending approval also tries the review again under the same grant and checks.
 - `readAutomaticReturn(context, request)` from `./activities` finds the first answer for that traversal before any log read.
   When no finding qualifies, `declineAutomaticReturn(context, request, reason)` commits the refusal under that same identity so a late delivery gets the same answer.
   After storing the scanned finding, call `recordAutomaticReturn(context, request, finding, verify)`.

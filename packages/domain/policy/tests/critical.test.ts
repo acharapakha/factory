@@ -342,6 +342,7 @@ describe("critical", () => {
       ["apps/cli/src/terminal-commands.ts", 3],
       ["packages/features/human-desk/src/api/index.ts", 3],
       ["packages/domain/decisions/src/bind-facts.ts", 2],
+      ["packages/domain/runs/src/next-profile.ts", 1],
       ["packages/features/human-desk/src/api/approvals.ts", 18],
       ["packages/features/human-desk/src/activities/approval.ts", 10],
       ["packages/platform-db/src/repositories/approvals.ts", 16],
@@ -388,6 +389,13 @@ describe("critical", () => {
       expect(rules([changed(file, text, more)]), file).toStrictEqual([]);
       expect(rules([{ path: file, change: "changed" }])).toStrictEqual([["unreadable", file]]);
     }
+  });
+
+  it("a change inside the sole provider review rule is critical", () => {
+    const file = "packages/domain/runs/src/next-profile.ts";
+    const text = source(file);
+    const changedRule = text.replace("providers.size === 1", "providers.size >= 1");
+    expect(rules([changed(file, text, changedRule)])).toStrictEqual([["mode_guard", `${file}: soleProviderForReview`]]);
   });
 
   // These names grant approvals without the owner. Cover changes from the first use of each name.

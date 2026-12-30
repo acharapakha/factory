@@ -104,9 +104,7 @@ export async function findSetUp(
       `Code: ${code.name}, branch ${code.settings.baseRef}.`,
       `Tickets: ${tickets.name}.${tickets.note ? ` ${tickets.note}` : ""}`,
       `Work: ${ready.map(({ connector }) => connector.name).join(", ")}.`,
-      ready.length > 1
-        ? "Merges: a passed review by another provider approves a change. Without one, you approve it."
-        : "Merges: you approve each one.",
+      "Merges: a passed review can approve without you. The reviewer uses a different provider from every writer, or a separate read-only session on the sole enabled provider if the project allows it.",
     ],
   };
 }
