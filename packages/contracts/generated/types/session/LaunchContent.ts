@@ -15,9 +15,17 @@ export interface LaunchContent {
   workspace?: {
     repository: Id;
     baseRevision: string;
+    /**
+     * Another writing stage follows before review, so a failed check in this stage does not prompt a retry.
+     */
+    nextWriter?: boolean;
     start?: {
       headRevision: string;
       journalId: string;
+      /**
+       * The second writer may leave this starting commit unchanged when nothing remains to do.
+       */
+      adoptable?: boolean;
     };
     /**
      * The stored diff of the last finished change. The host applies it to the round's clone and gives the first turn any verified objection. The run takes over its labels.

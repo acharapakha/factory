@@ -27,6 +27,7 @@ interface Facts {
   reviewAmong?: string[];
   distinct?: boolean;
   delegated?: boolean;
+  twoWriters?: string[];
 }
 
 const ids = ["claude", "codex", "agy", "newcomer"].flatMap((id) => [id, `${id}-review`]);
@@ -84,6 +85,7 @@ async function choose(...cases: Facts[]) {
         reviewAmong = among,
         distinct = false,
         delegated = false,
+        twoWriters,
       }) => {
         const definition = roles[role];
         if (!definition || !validateItemId(itemId)) throw new Error(itemId);
@@ -119,7 +121,11 @@ async function choose(...cases: Facts[]) {
               ),
             },
             earlier: async () => wrote,
-            writers: async () => ({ delegated, providers: wrote ? [wrote] : [] }),
+            writers: async () => ({
+              delegated,
+              providers: twoWriters ?? (wrote ? [wrote] : []),
+              twoStages: !!twoWriters,
+            }),
             pools: async (id) => [{ provider: providerOf(id), providerAccountRef: "login", totalSlots: 2 }],
             quota: async (query) => {
               const provider = query.provider;
@@ -338,5 +344,12 @@ describe("choose profile", () => {
     expect(await choose(...all.map((wrote) => ({ wrote, empty: [wrote] })))).toStrictEqual(
       all.map(() => "binding_exhausted 60"),
     );
+  });
+
+  it("does not fall back to either writer when the review binding has no independent provider", async () => {
+    const twoWriters = ["claude", "codex"];
+    expect(await choose({ role: "validator", twoWriters, reviewAmong: twoWriters })).toStrictEqual([
+      "no_eligible_profile",
+    ]);
   });
 });

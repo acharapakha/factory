@@ -66,6 +66,8 @@ It asks the host to point out the ref when the carried summary has fewer files t
 When the diff cannot be carried, the writer starts from the refreshed base and its objective says that the earlier change and objection were left out.
 Shipping checks the pinned base of this round and retains the item's branch and pull request.
 A return or a second writer starts from the finished work of the current round.
+A second writer on its initial pass may leave the first writer's commit unchanged.
+The reviewer must be independent of both writers unless the project permits review by its sole provider.
 A later reviewer compares with the previous head only when a complete review on the same base approved that commit and its runtime still stands.
 Otherwise the reviewer sees the full change from the pinned base.
 The answer always covers the current head.

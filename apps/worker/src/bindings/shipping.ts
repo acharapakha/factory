@@ -30,7 +30,12 @@ import {
   publicationApprovalHolds,
   reviewApprovalHolds,
 } from "@acharapakha/factory-features/human-desk/api";
-import { failedChangeCheck, isBigChange, stageChange } from "@acharapakha/factory-features/pipeline/activities";
+import {
+  failedChangeCheck,
+  isBigChange,
+  keptStageRun,
+  stageChange,
+} from "@acharapakha/factory-features/pipeline/activities";
 import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
 import {
   type JoinedChange,
@@ -128,7 +133,7 @@ interface ForRuns {
   earlier(
     scope: { readonly itemId: string; readonly assignmentId: string; readonly traversalId: string },
     read: Reads,
-  ): Promise<{ readonly headRevision: string; readonly journalId: string } | undefined>;
+  ): Promise<{ readonly headRevision: string; readonly journalId: string; readonly adoptable?: true } | undefined>;
   /** The last finished change of this item, with any verifiable objection to it. */
   carry(itemId: string, headRevision: string, read: Reads): Promise<NonNullable<LaunchContent["workspace"]>["earlier"]>;
   /** What a review in this stage is about: the agent's finished change, or its last join with the target branch. */
@@ -205,7 +210,24 @@ export function shipping(
       const [prior, change] = await Promise.all(
         [first, last].map((step) => changeIn(itemId, item, [step.traversalId], read, entry)),
       );
-      return prior && change && prior.headRevision !== change.headRevision ? change : null;
+      if (!prior) return null;
+      if (change) return prior.headRevision !== change.headRevision ? change : null;
+      const runs = await read.traversalRuns(itemId, last.traversalId);
+      const kept = await keptStageRun(read, itemId, last.traversalId, runs);
+      if (
+        !kept ||
+        kept.failed ||
+        kept.start.headRevision !== prior.headRevision ||
+        kept.start.journalId !== prior.journalId ||
+        kept.run.assignmentId === prior.assignmentId
+      )
+        return null;
+      return {
+        ...prior,
+        runId: kept.run.runId,
+        assignmentId: kept.run.assignmentId,
+        providers: [kept.run.provider],
+      };
     }
     const before = item.route.slice(0, Math.max(at, 0)).reverse();
     const change = await changeIn(
@@ -330,7 +352,7 @@ export function shipping(
         return undefined;
       // A return drops the old pass from the route. Its launch still records whether the provider wrote.
       for (const attempt of attempts) providers.add(attempt.provider);
-      return { delegated, providers: [...providers] };
+      return { delegated, providers: [...providers], twoStages: true };
     }
     if (itemRound(item) || (await read.returns(itemId)).length) {
       const attempts = await read.itemAttemptUsage(itemId);
@@ -699,13 +721,15 @@ export function shipping(
         const [first, next] = item.route;
         if (first?.stageId !== "implement" || next !== stage || (!round && (await read.returns(itemId)).length))
           throw new StorageRefusal("invalid_request", "the second writer has no matching earlier pass");
+        if (first.traversalSeq !== undefined && stage.traversalSeq !== first.traversalSeq + 1)
+          throw new StorageRefusal("invalid_request", "the second writer has no commit to resume after a return");
         const prior = await changeIn(itemId, item, [first.traversalId], read, entry);
         if (!prior || prior.assignmentId === assignmentId)
           throw new StorageRefusal(
             "invalid_request",
             "implement must have one finished change with a journal on the original base",
           );
-        return { headRevision: prior.headRevision, journalId: prior.journalId };
+        return { headRevision: prior.headRevision, journalId: prior.journalId, adoptable: true };
       }
       if (!pass && !pushed) return undefined;
       const change = pass && item && (await changeIn(itemId, item, [pass], read, entry));

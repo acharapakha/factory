@@ -197,13 +197,13 @@ function rulesFor(
           : []),
     ...(workspace?.start || workspace?.continueFrom
       ? [
-          `The workspace already holds ${delegation || writingStage ? "earlier work on" : "your earlier change to"} this ticket: everything after commit ${workspace.baseRevision}. Read it with git diff ${workspace.baseRevision} HEAD. Keep what is good, and commit what you change on top of it.`,
+          `The workspace already holds ${delegation || writingStage ? "earlier work on" : "your earlier change to"} this ticket: everything after commit ${workspace.baseRevision}. Read it with git diff ${workspace.baseRevision} HEAD. Keep what is good, and commit what you change on top of it${workspace.start?.adoptable ? ", or leave HEAD unchanged when no further edit is needed" : ""}.`,
           "What the owner wrote about it is for you alone. Don't quote it or speak of it in a commit message, a file or a branch name. Describe the change itself.",
         ]
       : []),
     ...(workspace && role.writeAccess === "task_branch"
       ? [
-          delegation?.variant === "helper"
+          delegation?.variant === "helper" || workspace.start?.adoptable
             ? "Commit any code changes with Git before you end your turn. Uncommitted edits are lost."
             : "Commit the finished change with Git before you end your turn. A change that isn't committed is lost.",
           "Don't push, open a pull request or merge. The factory does that once the commit is approved.",
@@ -615,6 +615,7 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
   }
   if (research && !workspace) refuse("Research requires a clone");
   if (stageId === secondWriter && !workspace?.start) refuse("The second writer needs a finished change to start from");
+  if (workspace && secondWriter && stageId === "implement") workspace = { ...workspace, nextWriter: true };
   if (bug && (!workspace || workspace.start)) refuse("Bug work requires the original clone");
   const kind = triage ? "triage" : reproduces ? "test" : investigates ? "report" : "brief";
   const planItem =

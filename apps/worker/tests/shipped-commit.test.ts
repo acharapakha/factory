@@ -51,6 +51,7 @@ import {
   resolver,
   run,
   scope,
+  secondWriterTurn,
   stored,
   writer,
 } from "./shipping-fixture.ts";
@@ -595,7 +596,7 @@ describe("shipped commit", () => {
     const second = { ...run, assignmentId };
     const journal = (id: string) => `journal-${(id === prior.runId ? "1" : "2").repeat(64)}`;
     const attempts = [attempt(prior, "implement"), attempt(second, "document")];
-    const store = (rows: (typeof second)[], overrides: Partial<Reads> = {}) =>
+    const store = (rows: Awaited<ReturnType<Reads["traversalRuns"]>>, overrides: Partial<Reads> = {}) =>
       read({
         item: async () => ({ ...item, workType, route: route("implement", "document", "review", "ship") }),
         traversalRuns: async (_, pass) => (pass === "implement" ? [prior] : rows),
@@ -610,11 +611,12 @@ describe("shipped commit", () => {
     expect(await ship.earlier(request, db)).toEqual({
       headRevision: prior.headRevision,
       journalId: journal(prior.runId),
+      adoptable: true,
     });
     expect(await ship.reviewed(itemId, "review", db)).toEqual({
       workspace: { repository: "repo", baseRevision: headRevision },
       review: { baseRevision, journalId: journal(second.runId), diffDigest: digest(headRevision) },
-      writers: { providers: ["claude", "codex"], delegated: false },
+      writers: { providers: ["claude", "codex"], delegated: false, twoStages: true },
     });
     expect(await ship.source(stage(), db)).toMatchObject({ headRevision, baseRevision });
     for (const bad of [
@@ -669,6 +671,7 @@ describe("shipped commit", () => {
     expect(await ship.earlier(request, nextRound)).toEqual({
       headRevision: nextImplementation.headRevision,
       journalId: journal(nextImplementation.runId),
+      adoptable: true,
     });
     const dbAfterReturn = store([second], {
       ...history,
@@ -686,6 +689,42 @@ describe("shipped commit", () => {
       headRevision,
       journalId: journal(second.runId),
     });
+    const unchanged = { ...second, headRevision: null };
+    const kept: Partial<Reads> = {
+      runStart: async () => ({ headRevision: prior.headRevision, journalId: journal(prior.runId), adoptable: true }),
+      committedTurn: secondWriterTurn(prior.headRevision),
+    };
+    expect(await ship.source(stage(), store([unchanged], kept))).toMatchObject({ headRevision: prior.headRevision });
+    const red = store([unchanged], {
+      ...kept,
+      changeSummary: async (_, head) => ({
+        ...change,
+        headRevision: head,
+        checks: [{ command: "pnpm run check:changed", end: { variant: "exited", exitCode: 1 } }],
+      }),
+    });
+    expect(await ship.source(stage(), red)).toBeNull();
+    for (const failureClass of ["no_commit", "change_checks_failed"] as const) {
+      const failed = store([unchanged], {
+        ...kept,
+        committedTurn: secondWriterTurn(prior.headRevision, failureClass),
+      });
+      expect(await ship.source(stage(), failed)).toBeNull();
+      expect(await ship.reviewed(itemId, "review", failed)).toBeUndefined();
+    }
+    const again = store([unchanged], {
+      ...history,
+      item: async () => ({
+        ...item,
+        workType,
+        route: [
+          { stageId: "implement", traversalId: "implement", traversalSeq: 5, round },
+          { stageId: "document", traversalId: "document", traversalSeq: 9 },
+        ],
+      }),
+      earlierPass: async () => "implement",
+    });
+    await expect(ship.earlier(request, again)).rejects.toThrow(/no commit to resume/);
   });
 
   it("after an objection to a.ts the reviewer still sees it when only b.ts changed", async () => {

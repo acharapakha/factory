@@ -42,12 +42,13 @@ The database counts the held slots of a capacity pool under a lock and remembers
   Of the first two that can write, the one with more quota left does the writing.
   When comparing quota, an unknown remaining quota ranks last and equal quota keeps the drawn order.
   A correction goes to the provider that last wrote for that assignment so another provider can still review it.
+  When only one other provider can review, the second writer stays with the first provider.
   The worker identifies the providers that wrote the change, including earlier passes of both writers when two stages write.
   A review role request prefers providers that did no writing and waits if they are eligible but out of quota.
   Each review role request ranks candidates within that preference by remaining quota.
   A permissive review can use a writer's provider if no eligible alternative exists.
-  Exact and role requests enforce explicit separation and the review requirement for delegated work.
-  A delegated change can share its writers' provider only if it is the sole enabled provider in the pinned release and the role and binding permit it.
+  Exact and role requests enforce explicit separation and the independent review requirement for two-stage writing, plan reviews, and delegated work.
+  Delegated work and changes written in two stages can share its writers' provider when it is the sole enabled provider in the pinned release and the role and binding permit it.
   An unknown writer precludes review.
 - A blocked binding returns the first time a candidate can try again. Admission checks the release and quota again. After a refusal, an outage or a used-up window, the account can hold only one trial across its pools until a success or a newer reading. An old or missing reading alone limits nothing.
 

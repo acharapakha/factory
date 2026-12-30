@@ -14,7 +14,7 @@ import {
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import { digestBytes, readStageResult } from "@acharapakha/factory-contracts/digest";
-import { isBigChange, isPlanTitle } from "@acharapakha/factory-domain/work";
+import { isBigChange, isPlanTitle, kindOfWork } from "@acharapakha/factory-domain/work";
 import {
   endDeliveryWait,
   type ProjectContext,
@@ -29,13 +29,13 @@ import {
   takeStageTurn,
 } from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
-import { assessChangeCheck, failedChangeCheck, stageChange } from "./change.ts";
+import { assessChangeCheck, failedChangeCheck, keptStageRun, stageChange } from "./change.ts";
 import { advanceDelegation } from "./delegation.ts";
 
 export { readHelperResult } from "./delegation.ts";
 export { readInterruption } from "./interruption.ts";
 export { workflowTiming } from "./timing.ts";
-export { assessChangeCheck, failedChangeCheck, isBigChange, stageChange };
+export { assessChangeCheck, failedChangeCheck, isBigChange, keptStageRun, stageChange };
 
 export interface PipelineOptions {
   /** The one project this worker serves. */
@@ -268,21 +268,34 @@ export function pipelineActivities({
 
   async function judge(request: StageRequest): Promise<StageAssessment> {
     const { projectId, itemId, traversalId, stageId, requestId, acceptedRevisionRef, planCheck } = request;
-    const { work, change, red, type } = await readTogether(context, async (read) => {
+    const { work, change, red, kept, type } = await readTogether(context, async (read) => {
       const work = await read.work(itemId);
       if (work?.traversal?.traversalId !== traversalId || work.traversal.stageId !== stageId)
         return fail("stale_revision", "the item is not in this traversal");
       const { entry: type } = await read.itemWorkType(itemId, work.item?.workType, workTypes);
+      const kind = type && kindOfWork(type);
+      const second = kind?.ok && kind.value.variant === "change" ? kind.value.secondWriter : undefined;
       const change =
         stageId === "implement" && acceptedRevisionRef === undefined
           ? await stageChange(read, itemId, traversalId, work.runs, type)
           : undefined;
-      const candidates = change ? [change.run] : [...new Map(work.runs.map((run) => [run.assignmentId, run])).values()];
-      const red =
-        acceptedRevisionRef === undefined && writes(work.item?.workType, stageId, type)
+      const kept =
+        second && stageId === second && acceptedRevisionRef === undefined
+          ? await keptStageRun(read, itemId, traversalId, work.runs)
+          : undefined;
+      const candidates = kept
+        ? [{ phase: "completed", headRevision: kept.start.headRevision }]
+        : change
+          ? [change.run]
+          : [...new Map(work.runs.map((run) => [run.assignmentId, run])).values()];
+      const red = kept?.failed
+        ? ({ variant: "finding", findingId: requestId, kind: "local_fix", reasonRef: "change_checks_failed" } as const)
+        : acceptedRevisionRef === undefined &&
+            writes(work.item?.workType, stageId, type) &&
+            !(second && stageId === "implement")
           ? await assessChangeCheck(read, itemId, requestId, candidates)
           : undefined;
-      return { work, change, red, type };
+      return { work, change, red, kept, type };
     });
     const evidence = {
       projectId,
@@ -450,7 +463,7 @@ export function pipelineActivities({
         ? { variant: "passed", evidence: { ...evidence, acceptedRevisionRef } }
         : { variant: "escalated", findingId: requestId };
     if (red) return red;
-    if (change) return { variant: "passed", evidence };
+    if (change || kept) return { variant: "passed", evidence };
     // Only the run that began last counts: what an earlier one stored is not the result the workflow accepted.
     const last = [...new Map(work.runs.map((run) => [run.assignmentId, run])).values()];
     const changes = writes(work.item?.workType, stageId, type);

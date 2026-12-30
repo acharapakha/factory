@@ -1,7 +1,8 @@
 import { expect } from "bun:test";
-import { type ChangeSummary, validateRunId } from "@acharapakha/factory-contracts";
+import { type ChangeSummary, validateRunId, type WorkTypePackEntry } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { Reads } from "@acharapakha/factory-platform-db";
+import { aLogicalTurn } from "@acharapakha/factory-testkit";
 import { type ShippingOptions, shipping } from "../src/bindings/shipping.ts";
 import { ids, intake, service } from "./fixtures.ts";
 import { database } from "./reads.ts";
@@ -117,3 +118,46 @@ export const attempt = (
   stageId: null,
   review,
 });
+
+export function twoWriterKind(workTypes: readonly WorkTypePackEntry[], workType: string) {
+  const twoWriter = structuredClone(workTypes.find(({ definition }) => definition.typeId === "ticket_with_review"));
+  if (!twoWriter) expect.unreachable();
+  const [lead] = twoWriter.stageBindings;
+  const implPassed = twoWriter.definition.edges.find((e) => e.edgeId === "impl_passed");
+  const sentBack = twoWriter.definition.edges.find((e) => e.onOutcome === "sent_back");
+  if (!lead || !implPassed || sentBack?.to.variant !== "stage") expect.unreachable();
+  twoWriter.definition.typeId = workType;
+  twoWriter.definition.stages.splice(1, 0, { stageId: "complete" });
+  twoWriter.stageBindings.splice(1, 0, { ...structuredClone(lead), stageId: "complete" });
+  twoWriter.definition.edges.push({ ...structuredClone(implPassed), edgeId: "complete_passed", from: "complete" });
+  implPassed.to = { variant: "stage", stageId: "complete" };
+  sentBack.to.stageId = "complete";
+
+  return twoWriter;
+}
+
+export function secondWriterTurn(
+  targetId: string,
+  failureClass?: "no_commit" | "change_checks_failed",
+): Reads["committedTurn"] {
+  const logicalTurn = aLogicalTurn();
+  return async (_, resultRef) => ({
+    logicalTurn,
+    checkpointId: "checkpoint",
+    turnOutcome: "result",
+    askIds: [],
+    checkIns: [],
+    resultRef,
+    failureObservations: failureClass
+      ? [
+          {
+            logicalTurn,
+            checkId: failureClass === "no_commit" ? "workspace" : "change_checks",
+            failureClass,
+            targetId,
+            resultRef,
+          },
+        ]
+      : [],
+  });
+}
