@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
+import { isIP } from "node:net";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
+import type { SandboxHosts } from "../bindings.ts";
 import type { ScanReason } from "../scan.ts";
 import {
   type Command,
@@ -54,10 +56,17 @@ const define = (
   inputSchema: { type: "object", properties, required, additionalProperties: false },
 });
 
-const runTool = (hosts: readonly string[] = []) =>
+const network = (hosts: SandboxHosts) =>
+  hosts === "any"
+    ? "The internet is reachable over HTTP and HTTPS. This computer, the local network and cloud metadata addresses are not."
+    : hosts.length
+      ? `The network allows only HTTPS to ${hosts.join(", ")}.`
+      : "There is no network.";
+
+const runTool = (hosts: SandboxHosts = []) =>
   define(
     "run",
-    `Run a Bash command in /workspace and return its output and exit code. When it ends, every process it started ends too, so start and use a server in the same command. ${hosts.length ? `The network allows only HTTPS to ${hosts.join(", ")}.` : "There is no network."}`,
+    `Run a Bash command in /workspace and return its output and exit code. When it ends, every process it started ends too, so start and use a server in the same command. ${network(hosts)}`,
     {
       command: { type: "string", maxLength: 65_536, description: "The Bash command." },
       timeout_seconds: {
@@ -202,7 +211,7 @@ export interface ToolOptions extends Sandbox {
   /** Canonical absolute paths. Only set osSandboxed when the OS enforces the file access limits. */
   readonly fileRoots?: FileInput["fileRoots"];
   /** What the container's network allows, for the agent to know. The proxy decides. */
-  readonly hosts?: readonly string[];
+  readonly hosts?: SandboxHosts;
   readonly research?: boolean;
   /** The pinned review range and original base for generated file attributes. */
   readonly review?: {
@@ -285,6 +294,28 @@ function reviewDiff({ baseRevision, headRevision, fullBaseRevision }: NonNullabl
 
 // /tmp runs no programs, so tools get a temporary folder in the home. Without one, the command still runs.
 const writerShell = `exec 2>&1; mkdir -p "$HOME/tmp" 2>/dev/null && export TMPDIR="$HOME/tmp"; exec bash -c -- "$1"`;
+
+// The sandbox supplies these bytes. Only the proxy's fixed reasons and validated destinations belong outside the frame.
+const proxyHost = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const namedRefusals = new Set([
+  "403 Host not listed",
+  "403 Refused port",
+  "403 Refused invalid address",
+  "405 Method Not Allowed",
+  "502 Name not found",
+]);
+function proxyRefusal(line: string) {
+  if (line === "403 Refused invalid host or URL" || line === "405 Method Not Allowed") return true;
+  if (line === "403 Refused reserved name for refused.proxy.invalid") return true;
+  const [reason, host, extra] = line.split(" for ");
+  if (!reason || extra !== undefined) return false;
+  if (host !== undefined) {
+    if (host.length > 253 || !proxyHost.test(host)) return false;
+    if (namedRefusals.has(reason)) return true;
+  }
+  const prefix = host === undefined ? "403 Refused IP literal " : "403 Refused private address ";
+  return reason.startsWith(prefix) && !reason.includes("%") && isIP(reason.slice(prefix.length)) !== 0;
+}
 
 export function workspaceTools({ scan, review, research, hosts, watch, fileRoots, ...sandbox }: ToolOptions) {
   const runner = commandRunner(sandbox);
@@ -398,11 +429,25 @@ export function workspaceTools({ scan, review, research, hosts, watch, fileRoots
     return answer(note, [found], firstBytes(bytes, shownBytes), false);
   }
 
+  async function proxyNote(cancel: AbortSignal) {
+    // curl ignores uppercase HTTP_PROXY for HTTP. Disable the user's curl configuration as well.
+    const curl = 'exec curl -q -fs --max-time 2 --proxy "$HTTP_PROXY" http://refused.proxy.invalid/ 2>/dev/null';
+    const end = await runner.run(
+      { argv: ["sh", "-c", curl], workdir: "/", limitMs: 3000, keep: { head: 8192, tail: 0 } },
+      cancel,
+    );
+    if (end.kind !== "exited" || end.exitCode !== 0 || end.outOfMemory || end.output.dropped) return "";
+    const lines = end.output.head.toString().split("\n").filter(proxyRefusal).slice(0, 20).join("\n");
+    if (!lines || (await scan(Buffer.from(lines)))) return "";
+    return `\nProxy refusals\n${lines}\n`;
+  }
+
   function showOutput(
     state: string,
     { head, tail, dropped }: Output,
     isError: boolean,
     onCut: string,
+    refusals: string,
     omitted = "",
     rawNames = "",
   ) {
@@ -410,7 +455,7 @@ export function workspaceTools({ scan, review, research, hosts, watch, fileRoots
     const all = dropped === 0 ? Buffer.concat([head, tail]) : undefined;
     if (all && all.length <= budget) {
       const shown = omitted + all.toString();
-      return answer(`${state}.`, omitted ? [rawNames, shown] : [shown], shown, isError);
+      return answer(`${state}.${refusals}`, omitted ? [rawNames, shown] : [shown], shown, isError);
     }
     const first = all ?? Buffer.from(head);
     const last = all ?? Buffer.from(tail);
@@ -419,7 +464,7 @@ export function workspaceTools({ scan, review, research, hosts, watch, fileRoots
     const gap = `[about ${missing} bytes are cut here]`;
     const shown = `${omitted}${firstBytes(first, shownHead)}\n${gap}\n${lastBytes(last, budget - shownHead)}`;
     const parts = omitted ? [rawNames, omitted + first.toString(), ...scanned.slice(1)] : scanned;
-    return answer(`${state}. CUT: the middle of the output is not shown.${onCut}`, parts, shown, isError);
+    return answer(`${state}. CUT: the middle of the output is not shown.${onCut}${refusals}`, parts, shown, isError);
   }
 
   async function run(values: Arguments, cancel: AbortSignal): Promise<ToolAnswer> {
@@ -485,13 +530,25 @@ export function workspaceTools({ scan, review, research, hosts, watch, fileRoots
       }
       return page(note, bytes.toString("utf8", from, to), false);
     }
-    const end = await execute(keep);
+    // Queue the read immediately behind this command, before another call can consume its refusals.
+    const [end, refusals] = await Promise.all([
+      execute(keep),
+      !diff && hosts?.length ? proxyNote(cancel).catch(() => "") : "",
+    ]);
     if (end.kind === "container_lost") return refusal(early(end, limitMs));
     if (end.kind !== "exited")
-      return showOutput(`Error: the command was ${early(end, limitMs)}`, end.output, true, onCut, omitted, rawNames);
+      return showOutput(
+        `Error: the command was ${early(end, limitMs)}`,
+        end.output,
+        true,
+        onCut,
+        refusals,
+        omitted,
+        rawNames,
+      );
     const { exitCode, outOfMemory, output } = end;
     const memory = outOfMemory ? ". A process was ended because the memory limit was reached" : "";
-    return showOutput(`Exit code ${exitCode}${memory}`, output, exitCode !== 0, onCut, omitted, rawNames);
+    return showOutput(`Exit code ${exitCode}${memory}`, output, exitCode !== 0, onCut, refusals, omitted, rawNames);
   }
 
   return {

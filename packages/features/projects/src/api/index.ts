@@ -24,7 +24,7 @@ import { mergeWayOf } from "../merge-way.ts";
 import { namesNoModel, profilesKey, readProfiles } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { fileIdentity, gatedChanges } from "../store.ts";
-import { criticalPathsOf, helpersOf, isAllowedHost, passthroughOf, reviewApprovalOf } from "../switches.ts";
+import { criticalPathsOf, helpersOf, internetOf, isAllowedHost, passthroughOf, reviewApprovalOf } from "../switches.ts";
 import { changeFile, generatedModel, type ProjectFileChange } from "./change.ts";
 
 export type { ProjectChange } from "@acharapakha/factory-domain/policy";
@@ -88,6 +88,7 @@ const fields = [
   "settings",
   "approvalCode",
   "criticalPaths",
+  "internet",
   "allowedHosts",
   "passthrough",
   "reviewApproval",
@@ -158,7 +159,7 @@ export function parseProjectFileWithLaunch(
   if (!mapping(input)) return fail("expected_project");
   const { projectId, workType, allowedTeamIds, configuration } = input;
   // The start of the factory reads its switches each time. Setup stores none of them, so they can change.
-  const { settings = {}, approvalCode = false, allowedHosts, linearProjectId } = input;
+  const { settings = {}, approvalCode = false, linearProjectId } = input;
   for (const key of Object.keys(input)) if (!fields.includes(key)) return fail("unknown_key", key);
   // The contract allows any text without spaces. The database knows a project by this exact form only.
   if (!validateProjectId(projectId) || !UUID.test(projectId)) return fail("invalid_project", "projectId");
@@ -200,6 +201,10 @@ export function parseProjectFileWithLaunch(
     return err({ code: "unsupported_merge", line: line("merge"), message: "`merge: external` isn't supported yet." });
   const criticalPaths = criticalPathsOf(input);
   if (!criticalPaths) return fail("invalid_critical_paths", "criticalPaths");
+  const internet = internetOf(input);
+  if (!internet)
+    return err({ code: "invalid_internet", line: line("internet"), message: "internet must be open or listed." });
+  const allowedHosts = internet === "open" ? undefined : input.allowedHosts;
   if (allowedHosts !== undefined && (!Array.isArray(allowedHosts) || !allowedHosts.every(isAllowedHost)))
     return fail("invalid_allowed_hosts", "allowedHosts");
   if (linearProjectId !== undefined && !validateId(linearProjectId))
@@ -340,6 +345,8 @@ export function parseProjectFileWithLaunch(
       helpers,
       ...(environment && { environment }),
       criticalPaths,
+      ...(input.internet !== undefined && { internet }),
+      ...(internet === "open" && input.allowedHosts !== undefined && { ignoredAllowedHosts: true }),
       allowedHosts,
       ...(linearProjectId !== undefined && { linearProjectId }),
       ...(tracker &&

@@ -76,8 +76,11 @@ settings:
   # spend.hard_cap: { variant: money, limit: { amount: "<positive decimal>", currency: USD } }
   # spend.warn_thresholds: [0.5, 1, 2]
 
-# For starts that read a set of project files, list sandbox network destinations as plain lowercase hostnames.
-# An empty list allows no network. If the list is absent, only the legacy project.yaml can inherit FACTORY_ALLOWED_HOSTS.
+# Keep internet: listed (the default) if this project must not send code elsewhere. Only HTTPS to allowedHosts
+# is allowed. An empty list blocks all access. Only project.yaml can inherit FACTORY_ALLOWED_HOSTS if the list is absent.
+# With internet: open, sandboxes and environment builds ignore the list and can reach the public internet over HTTP
+# and HTTPS. This computer, the local network and cloud metadata addresses stay out of reach.
+# internet: listed
 # allowedHosts: [registry.npmjs.org]
 
 # Optional. Each ticket uses the target commit at admission. Choose at most one

@@ -454,9 +454,10 @@ describe("host workspace", () => {
   // Why: an agent that is told there is no network never installs the packages, so it can't run the repository's checks.
   for (const [hosts, says] of [
     [[], /There is no network\.$/],
+    ["any", /internet is reachable over HTTP and HTTPS.*This computer, the local network and cloud metadata/],
     [["registry.npmjs.org", "github.com"], /The network allows only HTTPS to registry\.npmjs\.org, github\.com\.$/],
   ] as const)
-    it(`the agent is told what its network allows, with ${hosts.length} hosts`, async () => {
+    it(`the agent is told what its network allows, with ${hosts === "any" ? hosts : hosts.length} hosts`, async () => {
       const f = changed();
       const settingsFile = join(f.root, "settings.json");
       f.options.proxy = { containerId: "proxy", settingsFile };
@@ -467,7 +468,7 @@ describe("host workspace", () => {
         yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
         listed = await askTools(f, "tools/list");
         granted = existsSync(settingsFile)
-          ? JSON.parse(readFileSync(settingsFile, "utf8")).runs.flatMap((run: { hosts: string[] }) => run.hosts)
+          ? JSON.parse(readFileSync(settingsFile, "utf8")).runs.map((run: { hosts: unknown }) => run.hosts)
           : [];
         yield { type: "turn.completed", stopReason: "end" };
       };
@@ -476,7 +477,7 @@ describe("host workspace", () => {
       await a.run(execution);
       const { tools } = JSON.parse(listed).result;
       expect(tools.find(({ name }: { name: string }) => name === "run").description).toMatch(says);
-      expect(granted).toStrictEqual(hosts);
+      expect(granted).toStrictEqual(hosts.length ? [hosts] : []);
       await a.end();
     });
 
