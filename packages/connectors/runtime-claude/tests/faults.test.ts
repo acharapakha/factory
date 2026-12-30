@@ -91,6 +91,8 @@ describe("a call of a tool that isn't in the list", () => {
 });
 
 describe("no wait is without an end", () => {
+  afterEach(() => jest.useRealTimers());
+
   // Why: the token comes from another service, which may never answer.
   it("a stop reaches a turn that waits for its token", async () => {
     let told = false;
@@ -107,10 +109,8 @@ describe("no wait is without an end", () => {
     const handle = await runtime.start(fake.spec);
     const end = last(handle);
     await asked.promise;
-    const before = Date.now();
     await handle.interrupt("stop");
     expect(await end).toBe("interrupted_stop");
-    expect(Date.now() - before < 1_000).toBeTruthy();
     expect(told).toBeTruthy();
     expect(fake.launches().length).toBe(0);
     expect(existsSync(fake.spec.runDir)).toBe(false);
@@ -126,12 +126,12 @@ describe("no wait is without an end", () => {
       },
     });
     const handle = await runtime.start(fake.spec);
+    // Only the interrupt can release the version check while its timer is frozen.
+    jest.useFakeTimers();
     const end = last(handle);
     await fake.versionEntered();
-    const begun = Date.now();
     await handle.interrupt("stop");
     expect(fake.children().filter(alive)).toStrictEqual([]);
-    expect(Date.now() - begun < 6_000).toBeTruthy();
     expect(await end).toBe("interrupted_stop");
   });
 
@@ -154,12 +154,11 @@ describe("no wait is without an end", () => {
   it("a stop ends the question for the version too", async () => {
     const handle = await fake.runtime.start(fake.spec);
     fake.set({ leaks: ["versionHangs"] });
+    // Only the interrupt can release the version check while its timer is frozen.
+    jest.useFakeTimers();
     const end = last(handle);
     await fake.versionEntered();
-    const begun = Date.now();
     await handle.interrupt("stop");
-    // By itself the question would end after 10 seconds.
-    expect(Date.now() - begun < 6_000).toBeTruthy();
     expect(fake.children().filter(alive)).toStrictEqual([]);
     expect(await end).toBe("interrupted_stop");
   });

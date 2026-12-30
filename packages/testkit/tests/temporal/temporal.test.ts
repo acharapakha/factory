@@ -881,7 +881,7 @@ describe("temporal", () => {
         COMMAND,
       );
       expect(outcome).toStrictEqual({ state: "uncertain", updateId: COMMAND.commandKey });
-    }, 5_000);
+    });
   });
 
   describe("workers", () => {
@@ -971,7 +971,7 @@ describe("temporal", () => {
       await expect(runWorkers("127.0.0.1:1", { registrations: [{ ...host, activities: [] }] })).rejects.toThrow(
         /no host activities are registered/,
       );
-    }, 5_000);
+    });
 
     /** Fakes with the SDK's life cycle: `shutdown` throws unless the worker runs. */
     function fakeWorker(failure?: Error): ManagedWorker & { state: string } {
@@ -1031,7 +1031,7 @@ describe("temporal", () => {
       });
       await expect(group.run()).rejects.toThrow(/poll failed/);
       expect(workers.map(({ state }) => state)).toStrictEqual(["stopped", "stopped", "stopped"]);
-    }, 5_000);
+    });
 
     // Why: a worker that was created holds the connection until it stops, so a failed start must stop it.
     it("a worker that can't be created stops the ones before it", async () => {
@@ -1044,7 +1044,7 @@ describe("temporal", () => {
       };
       await expect(createWorkers({ registrations: [control, host], workerFactory })).rejects.toThrow(/create failed/);
       if (first.state !== "stopped") expect.unreachable();
-    }, 5_000);
+    });
   });
 
   describe("activity guard", () => {

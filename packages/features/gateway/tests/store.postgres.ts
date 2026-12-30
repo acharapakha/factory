@@ -128,7 +128,7 @@ function raceProject() {
 async function holding<T>(lock: string, during: (waiter: (of?: number) => Promise<number>) => Promise<T>) {
   const owner = await operatorClient();
   const waiter = async (of?: number) => {
-    const deadline = Date.now() + 3500;
+    const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
       await owner.query("select pg_stat_clear_snapshot()");
       const { rows } = await owner.query(

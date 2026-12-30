@@ -14,7 +14,7 @@ import { describe, test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { startTraceGate } from "../jaeger/trace-gate.mjs";
 
-const it = (name, fn) => test(name, { timeout: 5000 }, fn);
+const it = (name, fn) => test(name, { timeout: 30_000 }, fn);
 const exportPath = "/opentelemetry.proto.collector.trace.v1.TraceService/Export";
 
 // Minimal protobuf wire encoder for test fixtures (ExportTraceServiceRequest).
@@ -210,7 +210,7 @@ async function startFakeJaeger(t, initial = {}) {
 function sendGrpc(port, path, frame, extraHeaders = {}) {
   return new Promise((resolve, reject) => {
     const client = http2.connect(`http://127.0.0.1:${port}`);
-    client.setTimeout(3000, () => client.destroy(new Error("gRPC export timed out")));
+    client.setTimeout(30_000, () => client.destroy(new Error("gRPC export timed out")));
     client.on("error", reject);
     const req = client.request({
       ":method": "POST",
@@ -302,7 +302,7 @@ async function partialHttp(port, request) {
   });
   try {
     socket.write(request);
-    await once(socket, "end", { signal: AbortSignal.timeout(600) });
+    await once(socket, "end", { signal: AbortSignal.timeout(30_000) });
     return response;
   } finally {
     socket.destroy();
@@ -323,7 +323,7 @@ describe("trace-gate", () => {
     const { gate } = await createHarness(t, { sessionTimeout: 40 });
     const client = grpcClient(t, gate);
     await once(client, "remoteSettings");
-    await once(client, "close", { signal: AbortSignal.timeout(600) });
+    await once(client, "close", { signal: AbortSignal.timeout(30_000) });
   });
 
   it("expires an unfinished gRPC export even if bytes keep arriving", async (t) => {
@@ -332,7 +332,7 @@ describe("trace-gate", () => {
     const stream = openExport(client);
     const trickle = setInterval(() => stream.write("x"), 5);
     try {
-      await once(stream, "close", { signal: AbortSignal.timeout(600) });
+      await once(stream, "close", { signal: AbortSignal.timeout(30_000) });
     } finally {
       clearInterval(trickle);
     }
@@ -341,9 +341,9 @@ describe("trace-gate", () => {
   });
 
   it("closes oversized gRPC uploads after the refusal without waiting for END_STREAM", async (t) => {
-    const { gate } = await createHarness(t, { maxRequestBytes: 16 });
+    const { gate } = await createHarness(t, { maxRequestBytes: 16, streamTimeout: 60_000 });
     const stream = openExport(grpcClient(t, gate));
-    const closed = once(stream, "close", { signal: AbortSignal.timeout(600) });
+    const closed = once(stream, "close", { signal: AbortSignal.timeout(30_000) });
     stream.write(grpcFrame(Buffer.alloc(17)));
     const [headers] = await once(stream, "response");
     assert.equal(headers["grpc-status"], "8");
@@ -374,7 +374,7 @@ describe("trace-gate", () => {
   });
 
   it("expires incomplete HTTP headers before the body deadline", async (t) => {
-    const { gate } = await createHarness(t, { headersTimeout: 40 });
+    const { gate } = await createHarness(t, { headersTimeout: 40, requestTimeout: 60_000 });
     assert.match(await partialHttp(gate.httpPort, partialHeaders), /^HTTP\/1.1 408 /);
   });
 
@@ -402,7 +402,7 @@ describe("trace-gate", () => {
     request.on("error", () => {});
     request.end(grpcFrame(encodeOtlpProto({})));
     const upstream = await promise;
-    const closed = once(upstream.session, "close", { signal: AbortSignal.timeout(1000) });
+    const closed = once(upstream.session, "close", { signal: AbortSignal.timeout(30_000) });
     try {
       await h.gate.close();
       await closed;

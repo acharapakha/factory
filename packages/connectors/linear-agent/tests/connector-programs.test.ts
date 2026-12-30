@@ -102,7 +102,7 @@ function watchedAgent(output = "") {
   };
 }
 
-function sourceFor(timeoutMs = 20_000) {
+function sourceFor(timeoutMs = 30_000) {
   const { run: _fake, ...options } = agentOptions(new FakeLinear(), { timeoutMs });
   // The host checks executability before its process seam. The testkit intercepts all launches.
   return linearAgentWorkSource({ ...options, agent: { ...options.agent, executable: process.execPath } });

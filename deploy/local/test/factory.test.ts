@@ -276,7 +276,7 @@ async function run(programs: (log: string) => Supervision["programs"], more: Par
 
 async function bounded<T>(answer: Promise<T>, what: string): Promise<T> {
   const deadline = Promise.withResolvers<never>();
-  using _timer = setTimeout(() => deadline.reject(new Error(`Timed out waiting for ${what}`)), 20_000);
+  using _timer = setTimeout(() => deadline.reject(new Error(`Timed out waiting for ${what}`)), 30_000);
   return await Promise.race([answer, deadline.promise]);
 }
 

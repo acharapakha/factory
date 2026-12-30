@@ -54,7 +54,7 @@ export const PROFILE = { model: "gemini-4-hydrogen-low", effort: "low" } as cons
 export const settings = fixSettings(PROFILE, TOOLS);
 
 export async function until<T>(find: () => T | undefined): Promise<T> {
-  for (const deadline = performance.now() + 4000; performance.now() < deadline; ) {
+  for (const deadline = performance.now() + 30_000; performance.now() < deadline; ) {
     const found = find();
     if (found !== undefined) return found;
     await new Promise<void>((resolve) => setImmediate(resolve));

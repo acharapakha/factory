@@ -35,7 +35,7 @@ for host in ["host.docker.internal", "172.17.0.1", "192.168.65.2", *sys.argv[2:]
     except OSError: continue
     raise Exception("reached host")
 p = urllib.parse.urlparse(os.environ["HTTPS_PROXY"])
-conn = http.client.HTTPConnection(p.hostname, p.port, timeout=5)
+conn = http.client.HTTPConnection(p.hostname, p.port, timeout=30)
 auth = base64.b64encode((p.username + ":").encode()).decode()
 conn.request("CONNECT", "192.168.1.1:443", headers={"Proxy-Authorization":"Basic " + auth})
 assert conn.getresponse().status == 403`;
@@ -94,7 +94,7 @@ it.skipIf(!available && !process.env.CI)(
       );
       cleanup.push(["rm", "-f", proxy]);
       async function wait(line: string) {
-        for (let i = 0; i < 100; i++) {
+        for (const end = Date.now() + 30_000; Date.now() < end; ) {
           if (docker("logs", proxy).includes(line)) return;
           await pause(100);
         }

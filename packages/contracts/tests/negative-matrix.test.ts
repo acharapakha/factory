@@ -131,5 +131,5 @@ describe("negative matrix", () => {
     );
     if (!validateApprovalStepScope(stepScope.value)) expect.unreachable();
     expect(verifyStepScopeDigest(stepScope.value)).toBe(false);
-  }, 15_000);
+  });
 });

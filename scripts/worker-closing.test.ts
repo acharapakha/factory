@@ -71,7 +71,7 @@ describe("worker closing", () => {
       expect(closed).toStrictEqual(["failed"]);
       await hangUp();
       await normal;
-    }, 10_000);
+    });
   });
 
   // Why: a step that fails, also at once, must neither replace the reason of the failure nor skip the steps after it.

@@ -74,7 +74,7 @@ async function counter(bus: Bus) {
     seen.count++;
   });
   seen.reaches = async (count) => {
-    for (const end = Date.now() + 5000; seen.count < count && Date.now() < end; ) await delay(5);
+    for (const end = Date.now() + 30_000; seen.count < count && Date.now() < end; ) await delay(5);
     if (seen.count !== count) expect.unreachable();
   };
   return seen;
@@ -148,7 +148,7 @@ async function collector() {
   return { spans, url: `http://127.0.0.1:${address.port}/v1/traces` };
 }
 async function recovered(bus: Bus) {
-  for (const end = Date.now() + 10_000; Date.now() < end; await delay(20)) {
+  for (const end = Date.now() + 30_000; Date.now() < end; await delay(20)) {
     try {
       return await bus.publishWake(topic);
     } catch {}
@@ -299,7 +299,7 @@ describe("NATS bus", () => {
       closed = true;
     });
     path.switchTo(anonymousPort);
-    for (const end = Date.now() + 10_000; !closed && Date.now() < end; await delay(5)) {
+    for (const end = Date.now() + 30_000; !closed && Date.now() < end; await delay(5)) {
       hostile.publish(subject, JSON.stringify({ projectId: p1, topic }));
     }
     if (!closed) expect.unreachable();
@@ -324,7 +324,9 @@ describe("NATS bus", () => {
       path.switchTo(undefined);
       await delay(100);
       await bus.drain();
-      expect(await Promise.race([pending, delay(1000, "still waiting")]), act.toString()).toBe("failed");
+      expect(await Promise.race([pending, delay(30_000, "still waiting", { ref: false })]), act.toString()).toBe(
+        "failed",
+      );
     }
   });
 

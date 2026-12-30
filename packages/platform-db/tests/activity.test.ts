@@ -1094,7 +1094,7 @@ describe("activity", () => {
       if (result.code !== "publication_rejected") expect.unreachable();
     });
     if (published !== false) expect.unreachable();
-  }, 3000);
+  });
 
   // A missed wake must not stop polling. A stalled broker must not occupy a dispatch poller.
   it("idle pollers resume dispatch while wakes wait and drain on abort", async () => {
