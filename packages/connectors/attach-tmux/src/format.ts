@@ -15,10 +15,13 @@ function record(value: unknown): value is Record<string, unknown> {
   );
 }
 
+function count(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 export function format(row: unknown): string | undefined {
   const parts: string[] = [];
   const id = (value: unknown) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/.test(value);
-  const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
   if (!record(row)) return;
   if (Object.hasOwn(row, "command") && Object.keys(row).length === 1) return command(row.command);
   for (const [name, value] of Object.entries(row)) {
@@ -73,18 +76,33 @@ const endings = {
   exited: "Exited",
   memory_limit: "Reached the memory limit",
   time_limit: "Reached the time limit",
+  idle: "Stopped for inactivity",
   output_limit: "Reached the output limit",
   cancelled: "Cancelled",
   container_lost: "Lost the container",
   unknown: "Ended for an unknown reason",
 };
 
-function statusOf(end: unknown) {
-  if (end === null) return "Running.";
+function statusOf({ end, elapsedMs, idleMs }: Record<string, unknown>) {
+  if (end === null) {
+    let running = "Running";
+    if (elapsedMs !== undefined) {
+      if (!count(elapsedMs)) return;
+      const seconds = Math.floor(elapsedMs / 1000);
+      const duration = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+      running += ` for ${duration}`;
+    }
+    if (idleMs === undefined) return `${running}. Activity unknown.`;
+    if (!count(idleMs)) return;
+    if (idleMs === 0) return `${running}. Active.`;
+    const minutes = Math.floor(idleMs / 60000);
+    const quiet = minutes === 0 ? "less than a minute" : `${minutes} minute${minutes === 1 ? "" : "s"}`;
+    return `${running}. No activity seen for ${quiet}.`;
+  }
   if (!record(end)) return;
   const { reason, exitCode, durationMs } = end;
   if (typeof reason !== "string" || !Object.hasOwn(endings, reason)) return;
-  if (typeof durationMs !== "number" || !Number.isSafeInteger(durationMs) || durationMs < 0) return;
+  if (!count(durationMs)) return;
   if (exitCode !== null && !Number.isSafeInteger(exitCode)) return;
   const code = exitCode === null ? "" : ` with code ${exitCode}`;
   return `${endings[reason as keyof typeof endings]}${code} after ${durationMs} ms.`;
@@ -98,7 +116,7 @@ function command(sample: unknown): string | undefined {
   if (sample === "unsupported") return notice("Command details are unavailable on this server.");
   if (!record(sample)) return;
   const { view, end } = sample;
-  const status = statusOf(end);
+  const status = statusOf(sample);
   if (!record(view) || !status) return;
   if (view.variant === "withheld")
     return notice("Command and output withheld. They may contain a protected value.", status);
