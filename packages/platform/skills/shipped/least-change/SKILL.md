@@ -29,7 +29,7 @@ Input from users, the network, files or other services is always real and expose
 
 ## When you review a change
 
-Name unneeded code in the summary unless it breaks a ticket promise or causes harm under the review rules.
+Name unneeded code in the summary unless the review rules make it an objection.
 Say which case it handles, which question it fails and what would be simpler.
 
 Look for retries or caches without a measured need and checks for states the types rule out.

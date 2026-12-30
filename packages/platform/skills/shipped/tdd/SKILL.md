@@ -26,7 +26,7 @@ A seam is a place where behaviour can be seen without reaching inside.
 2. **Green.** Write the least code that passes it. Run the file again.
 3. **Tidy.** Clean up only the code of this round. The tests stay as they are. If a tidy-up breaks a test, that test looked inside: write it again through the seam.
 
-Run the type check and the one file in each round, and the checks that the ticket names at the end.
+Run one command at a time. Typecheck only if you changed types. At the end, run the commands the ticket names.
 
 ## Edge cases
 
@@ -49,4 +49,4 @@ Write a test for an edge case only if the case is real and its input can reach t
 ## Done
 
 - Each new test was seen failing for the expected reason, and says which behaviour it guards.
-- The tests, the type check and the lint pass with the repository's own commands.
+- The tests for the files you touched and the checks the ticket names pass.
