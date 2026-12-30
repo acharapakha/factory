@@ -453,6 +453,8 @@ export interface MergeTarget {
   readonly enabled: boolean;
   readonly baseTip: GitObjectId | null;
   readonly current: QueueStatus;
+  /** Set only if the host says in this answer that the repository is public. Absent counts as private. */
+  readonly publicVisibility?: true;
 }
 
 export interface DequeuePrRequest extends ReadQueueRequest {

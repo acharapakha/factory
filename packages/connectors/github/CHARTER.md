@@ -83,7 +83,8 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 - `readQueue` reads the pull request, including its text, head, base, current target tip, queue availability and entry, in one query.
   It reports a conflict only when GitHub returns `CONFLICTING` on an open pull request.
   The broker checks this observation against the approval and uses `mirrorIncludes` for ancestry of the two pinned commits before a direct merge.
-  An incomplete answer fails the read.
+  It returns `publicVisibility: true` only when GitHub returns `PUBLIC` for the repository, and a missing visibility doesn't fail the read.
+  Any other incomplete answer fails the read.
   `queue_merge_unconfirmed` means the queue reports a merge that the pull request does not yet show.
 - `mergePr` sends the expected head as `sha` and `enqueuePr` sends it as `expectedHeadOid` with the observed pull request ID.
   GitHub compares the head atomically.

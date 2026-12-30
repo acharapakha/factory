@@ -172,6 +172,7 @@ The typed contracts the factory uses for any product a user might swap: trackers
 - `./code-host` exposes `MergeQueue`.
   `readQueue` returns the pull request, current target tip, queue availability and status together.
   The pull request carries `conflict` only when the host confirms a merge conflict on an open request.
+  `publicVisibility: true` means the host says in the same answer that the repository is public, and without it the repository counts as private.
   An incomplete observation is an error.
   `enqueuePr` uses that pull request ID and the approved head, and `dequeuePr` removes an entry.
   Only the merge probe proves delivery.

@@ -16,6 +16,7 @@ const fields = "id state position enqueuedAt baseCommit { oid } headCommit { oid
 const query = `query Queue($owner: String!, $name: String!, $number: Int!, $follow: Boolean!,
   $last: Int!, $types: [PullRequestTimelineItemsItemType!]!) {
   repository(owner: $owner, name: $name, followRenames: $follow) {
+    visibility
     pullRequest(number: $number) {
       id number state title body isDraft mergeable headRefName headRefOid baseRefName baseRefOid
       headRepository { full_name: nameWithOwner } baseRepository { full_name: nameWithOwner }
@@ -140,7 +141,7 @@ async function look(s: ReadSession, { repo, prNumber }: ReadQueueRequest) {
   }
   if (code !== 200 || !record(body) || "errors" in body || !record(body.data) || !record(body.data.repository))
     return incomplete();
-  const pr = body.data.repository.pullRequest;
+  const { pullRequest: pr, visibility } = body.data.repository;
   if (!record(pr) || !id(pr.id) || typeof pr.isMergeQueueEnabled !== "boolean") return incomplete();
   const current = status(pr, s.now());
   if (current === QUEUE_MERGE_UNCONFIRMED) return unavailable(current);
@@ -165,6 +166,7 @@ async function look(s: ReadSession, { repo, prNumber }: ReadQueueRequest) {
     baseTip,
     pullRequestId: pr.id,
     enabled: pr.isMergeQueueEnabled,
+    ...(visibility === "PUBLIC" && { publicVisibility: true as const }),
   });
 }
 
