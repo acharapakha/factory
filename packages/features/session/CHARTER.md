@@ -556,7 +556,7 @@ The host observes the workspace `run` command, including a review's requested Gi
 File helpers, review preparation and cleanup commands are private to the host.
 Only the latest command can send a changed snapshot, at most once per second.
 The host checks the original command and the latest output with the same exact and pattern scans as live messages.
-The output scan includes up to 256 KiB before the last 8 KiB, with the same limit on heavily indented encodings as the tool answer.
+The output scan includes up to 64 KiB before the last 8 KiB, and only deeply indented base64 lines can exceed that margin of 16 times the maximum protected value length.
 The host checks the displayed text again after replacing controls and shortening it to one command line and up to 20 output lines.
 Only complete lines appear while running.
 A normal exit completes the last line too, showing its tail if the line alone exceeds 8 KiB.

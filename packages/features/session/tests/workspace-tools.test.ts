@@ -40,6 +40,7 @@ async function serve(
   scan: WorkspaceToolsOptions["scan"] = async () => undefined,
 ) {
   const log: string[] = [];
+  const watched: string[] = [];
   let end = () => {};
   let sweeps = 0;
   const stalled = script.earlySweeps !== undefined || script.sweepExit !== undefined;
@@ -103,6 +104,10 @@ async function serve(
     scope,
     token,
     scan,
+    watch(command) {
+      watched.push(command);
+      return undefined;
+    },
     ...(script.review && { review: script.review }),
   });
   if (!server.ok) expect.unreachable();
@@ -127,7 +132,7 @@ async function serve(
     const { result, error } = JSON.parse(await reply.text());
     return error ? `${error.code} ${error.message}` : result.content[0].text;
   }
-  return { url, log, post, call, close, endCalls: server.value.endCalls };
+  return { url, log, watched, post, call, close, endCalls: server.value.endCalls };
 }
 
 describe("workspace tools", () => {
@@ -507,6 +512,13 @@ describe("workspace tools", () => {
     gate.resolve("");
     await Promise.all([one, two]);
     expect(log).toStrictEqual(["one", "sweep", "file"]);
+  });
+
+  // Why: A rejected command must not replace the last command that could have run.
+  it("observes only the first command when the container is lost", async () => {
+    const { call, watched } = await serve(cleanups, { breaks: "quietly" });
+    for (const command of ["first", "second"]) expect(await call("run", { command })).toMatch(/container is stopped/);
+    expect(watched).toEqual(["first"]);
   });
 
   it("a command that can't be ended ends the container, and no tool works afterwards", async () => {
