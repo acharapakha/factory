@@ -94,37 +94,40 @@ describe("host journal", () => {
     expect(f.errors).toStrictEqual(["usage_store_failed", "usage_store_failed"]);
   }, 5_000);
 
-  it("rereads an interrupted invocation once and adds only its own counts to the earlier invocation", async () => {
-    const f = fixtureHost();
-    const sent: unknown[] = [];
-    const read: string[] = [];
-    const createRuntime = f.options.createRuntime;
-    f.options.createRuntime = (options) => ({
-      ...createRuntime(options),
-      async readUsage(checkpoint) {
-        read.push(checkpoint);
-        return { inputTokens: 10, cachedTokens: 7, cacheWriteTokens: 2, outputTokens: 5 };
-      },
-    });
-    f.options.used = async (used) => {
-      sent.push(used);
-      return true;
-    };
-    await fs.mkdir(spool(f), { recursive: true, mode: 0o700 });
-    const running = { ...counts, newInputTokens: 6, cachedInputTokens: 14, cacheWriteTokens: 4, outputTokens: 4 };
-    await fs.writeFile(
-      join(spool(f), name("e")),
-      JSON.stringify({
-        source: { profileId: "profile", checkpoint: "native-record", before: counts },
-        total: running,
-      }),
-    );
-    const host = await f.open(false);
-    await host.retryUsage();
-    await host.retryUsage();
-    expect(read).toEqual(["native-record"]);
-    expect(sent).toEqual([{ ...running, outputTokens: 7 }]);
-  });
+  it.each([5, 1])(
+    "recovers an interrupted invocation only when the native count %i covers the snapshot",
+    async (outputTokens) => {
+      const f = fixtureHost();
+      const sent: unknown[] = [];
+      const read: string[] = [];
+      const createRuntime = f.options.createRuntime;
+      f.options.createRuntime = (options) => ({
+        ...createRuntime(options),
+        async readUsage(checkpoint) {
+          read.push(checkpoint);
+          return { inputTokens: 10, cachedTokens: 7, cacheWriteTokens: 2, outputTokens };
+        },
+      });
+      f.options.used = async (used) => {
+        sent.push(used);
+        return true;
+      };
+      await fs.mkdir(spool(f), { recursive: true, mode: 0o700 });
+      const running = { ...counts, newInputTokens: 6, cachedInputTokens: 14, cacheWriteTokens: 4, outputTokens: 4 };
+      await fs.writeFile(
+        join(spool(f), name("e")),
+        JSON.stringify({
+          source: { profileId: "profile", checkpoint: "native-record", before: counts },
+          total: running,
+        }),
+      );
+      const host = await f.open(false);
+      await host.retryUsage();
+      await host.retryUsage();
+      expect(read).toEqual(["native-record"]);
+      expect(sent).toEqual(outputTokens === 5 ? [{ ...running, outputTokens: 7 }] : []);
+    },
+  );
 
   it("never recovers the first invocation alone from an unreadable correction", async () => {
     const f = fixtureHost();

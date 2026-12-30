@@ -93,7 +93,7 @@ async function fromSource(host: UsageHost, source: Source, reread: Reread) {
   }
 }
 
-async function recoverRecord(host: UsageHost, file: string, reread: Reread): Promise<TurnUsed | undefined> {
+async function recoverRecord(host: UsageHost, file: string, reread?: Reread): Promise<TurnUsed | undefined> {
   let text: string | undefined;
   try {
     text = await read(file);
@@ -111,6 +111,7 @@ async function recoverRecord(host: UsageHost, file: string, reread: Reread): Pro
   }
   if (isUsage(used)) return used;
   if (
+    reread &&
     used &&
     typeof used === "object" &&
     "source" in used &&
@@ -120,12 +121,18 @@ async function recoverRecord(host: UsageHost, file: string, reread: Reread): Pro
   ) {
     // Older checkpoints could still hold just the preceding invocation's total.
     const previous = isDeepStrictEqual(used.total, used.source.before) ? undefined : (used.total ?? undefined);
-    const final = newer(previous, await fromSource(host, used.source, reread)) ?? previous;
-    if (final) {
-      // Retrying delivery should resend the same total without reading the session again.
-      await replace(file, JSON.stringify(final)).catch(() => report(host, "usage_checkpoint_failed"));
-      return final;
+    const measured = await fromSource(host, used.source, reread);
+    // A conflicting native report cannot establish a complete total.
+    const final = measured ? newer(previous, measured) : previous;
+    try {
+      // Close the source durably before another invocation can extend the native record.
+      await replace(file, JSON.stringify(final ?? null));
+    } catch {
+      report(host, "usage_checkpoint_failed");
+      await fs.rm(file, { force: true });
+      return;
     }
+    if (final) return final;
     await remove(host, file);
     return;
   }
@@ -140,6 +147,7 @@ export async function recoverUsage(host: UsageHost, reread: Reread) {
   const folder = pending(host);
   const files = new Set<string>();
   const discarded: string[] = [];
+  let listed = false;
   try {
     await privateParent(usage);
     await privateParent(parent);
@@ -148,6 +156,7 @@ export async function recoverUsage(host: UsageHost, reread: Reread) {
       if (record.test(name)) files.add(join(folder, name));
       else if (partial.test(name)) discarded.push(join(folder, name));
     }
+    listed = true;
     // Earlier hosts saved raw events here without a run, generation or turn.
     for (const name of await readdir(usage)) if (record.test(name)) discarded.push(join(usage, name));
   } catch {
@@ -165,13 +174,29 @@ export async function recoverUsage(host: UsageHost, reread: Reread) {
     await remove(host, file);
     return true;
   }
-  async function flush() {
-    for (const file of discarded.splice(0)) {
+  // Resolve startup sources before sending any totals. Store outages must not leave
+  // a checkpoint open across a conversation restore.
+  const closed = (async () => {
+    for (const file of discarded) {
       report(host, "usage_record_invalid");
       await remove(host, file);
     }
+    let complete = listed;
     for (const file of files) {
-      const used = await recoverRecord(host, file, reread);
+      try {
+        if (!(await recoverRecord(host, file, reread))) files.delete(file);
+      } catch {
+        report(host, "usage_checkpoint_remove_failed");
+        files.delete(file);
+        complete = false;
+      }
+    }
+    return complete;
+  })();
+  async function flush() {
+    await closed;
+    for (const file of files) {
+      const used = await recoverRecord(host, file);
       if (used && !(await send(file, used))) break;
       files.delete(file);
     }
@@ -182,7 +207,7 @@ export async function recoverUsage(host: UsageHost, reread: Reread) {
       pass = undefined;
     }));
   void retry();
-  return { retry, send };
+  return { retry, send, closed };
 }
 
 /** Checkpoint the numbers before reading the next event. Publish only once the stream is done or the host restarts. */

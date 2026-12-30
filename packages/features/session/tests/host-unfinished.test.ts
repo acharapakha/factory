@@ -336,6 +336,88 @@ describe("unfinished writer work", () => {
     });
   }
 
+  it("closes interrupted usage before restoring a conversation while delivery is blocked", async () => {
+    let nativeOutput = 2;
+    const supportRestore = (f: ReturnType<typeof writer>) => {
+      const { createRuntime } = f.options;
+      f.options.createRuntime = (options) => {
+        const runtime = createRuntime(options);
+        return {
+          ...runtime,
+          async start(spec) {
+            return {
+              ...(await runtime.start(spec)),
+              async measureUsage() {
+                return "native-record";
+              },
+            };
+          },
+          restore: (_ref, spec) => runtime.start(spec),
+          async readUsage() {
+            return { inputTokens: 10, cachedTokens: 0, outputTokens: nativeOutput };
+          },
+        };
+      };
+    };
+    const first = writer();
+    supportRestore(first);
+    const entered = Promise.withResolvers<void>();
+    const interrupted = Promise.withResolvers<void>();
+    first.state.interrupted = interrupted.resolve;
+    first.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: first.pins.cliVersion };
+      first.edit();
+      entered.resolve();
+      await interrupted.promise;
+    };
+    const host = await first.open();
+    await host.ready();
+    const running = host.run(execution);
+    await entered.promise;
+
+    const dir = join(first.root, "usage", "pending", first.options.hostId);
+    const before = {
+      runId: execution.fence.runId,
+      generation: execution.fence.generation,
+      turn: execution.logicalTurn.logicalTurnSeq,
+      newInputTokens: 0,
+      cachedInputTokens: 0,
+      outputTokens: 0,
+    };
+    writeFileSync(join(dir, `journal-${"a".repeat(64)}.json`), JSON.stringify({ ...before, runId: "another-run" }));
+    const next = writer(first.root, retry);
+    supportRestore(next);
+    next.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: next.pins.cliVersion };
+      nativeOutput += 5;
+      yield { type: "usage", quality: "exact", inputTokens: 10, cachedTokens: 0, outputTokens: 5 };
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    const blocked = Promise.withResolvers<void>();
+    const delivering = Promise.withResolvers<void>();
+    const counted: number[] = [];
+    next.options.used = async (used) => {
+      if (used.runId === "another-run") {
+        delivering.resolve();
+        await blocked.promise;
+      } else counted.push(used.outputTokens);
+      return true;
+    };
+    const reopened = await next.open();
+    try {
+      await delivering.promise;
+      await reopened.ready();
+      await reopened.run(retry);
+      expect(next.errors).toContain("conversation_resumed");
+    } finally {
+      blocked.resolve();
+      interrupted.resolve();
+      await running.catch(() => {});
+      await reopened.retryUsage();
+    }
+    expect(counted.sort((a, b) => a - b)).toEqual([2, 5]);
+  });
+
   it("takes the workspace left by a crashed host", async () => {
     const first = writer();
     await (await first.open()).ready();
