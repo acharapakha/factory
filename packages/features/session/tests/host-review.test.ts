@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { skillDigest } from "@acharapakha/factory-contracts/digest";
 import { callTool, closeHostFixtures, execution, fixtureHost, hash, secondEmail } from "./host-fixture.ts";
 
 const head = "1".repeat(40);
@@ -38,6 +39,28 @@ function reviewing(...last: string[]) {
 
 describe("host review", () => {
   afterEach(closeHostFixtures);
+
+  it("a reviewer gets only the four questions from least-change in place of the folder", async () => {
+    const questions = "## Four questions\nTrace the input.";
+    const guidance = "## When you review a change\nName the harm.";
+    const bytes = Buffer.from(`${questions}\n## Writing\nWrite first.\n${guidance}\n## Done\nFinish.`);
+    const files = [{ path: "SKILL.md", bytes, executable: false }];
+    for (const f of [reviewing(JSON.stringify(approve)), fixtureHost()]) {
+      if (!f.launch.review) f.launch.writer = true;
+      f.launch.skills = [{ skillId: "least-change", digest: skillDigest(files) }];
+      f.options.skill = async () => files;
+      const a = await f.open();
+      await a.ready();
+      await a.run(execution);
+      const prompt = f.specs[0]?.prompt ?? "";
+      expect(prompt.includes(questions)).toBe(!!f.launch.review);
+      expect(prompt).not.toContain(guidance);
+      expect(prompt.includes("/etc/factory/skills/least-change")).toBe(!f.launch.review);
+      expect(prompt).not.toMatch(/Write first|Finish\./);
+      await a.end();
+    }
+  });
+
   // Why: the reviewer must see exactly the commit that would be shipped, and be able to change or reach nothing.
   it("a review reads the sealed copy, without a network, a tool of the factory or a way to write", async () => {
     const text = JSON.stringify(approve);
