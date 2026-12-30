@@ -10,6 +10,7 @@ import type {
   AttachInteractivePayload,
   CancelWork,
   ChangeProjectCommand,
+  ChooseNewVersionInput,
   ComposeConfiguration,
   ConversationInput,
   CreateProjectRequest,
@@ -68,8 +69,11 @@ import { validateCommandReceipt, validateMachineCommandReceipt } from "../genera
 import { validateCommandId, validateId } from "../generated/validators/common.js";
 import {
   validateAddOwnInput,
+  validateChooseNewVersionInput,
+  validateChooseNewVersionResult,
   validateComposeConfiguration,
   validateEnrollmentPrepare,
+  validateNewVersion,
   validateOwnChange,
   validateOwnList,
   validateUndoOwnInput,
@@ -2079,6 +2083,29 @@ export function createClient(options: ClientOptions) {
       return request("/v1/instance/projects", "GET", 200, validateInstanceProjects, call, undefined, undefined, {
         schemaId: "urn:factory:projects:InstanceProjects:1",
       });
+    },
+    async getNewVersion(call?: CallOptions) {
+      return request("/v1/instance/new-version", "GET", 200, validateNewVersion, call, undefined, undefined, {
+        schemaId: "urn:factory:configuration:NewVersion:1",
+      });
+    },
+    async chooseNewVersion(body: ChooseNewVersionInput, call?: CallOptions) {
+      if (
+        !validateChooseNewVersionInput(body) ||
+        checkRules(body, { schemaId: "urn:factory:configuration:ChooseNewVersionInput:1" }).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        "/v1/instance/new-version",
+        "POST",
+        202,
+        validateChooseNewVersionResult,
+        call,
+        (result) => result.requestId === body.requestId,
+        body,
+        { schemaId: "urn:factory:configuration:ChooseNewVersionResult:1" },
+      );
     },
     async listOwn(call?: CallOptions) {
       return request("/v1/instance/own", "GET", 200, validateOwnList, call, undefined, undefined, {

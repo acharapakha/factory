@@ -98,11 +98,13 @@ const schema34 = {
   "x-factory-open": true,
   "x-extensible-enum": [
     "AddOwn",
+    "ChooseNewVersion",
     "CreateProject",
     "GetCapabilities",
     "GetInstanceEffectiveSettings",
     "GetInstanceSettingsChallenge",
     "GetMachineCommand",
+    "GetNewVersion",
     "GetVersions",
     "IssueInstanceSettingsChallenge",
     "ListInstanceProjects",
