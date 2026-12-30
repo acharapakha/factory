@@ -99,6 +99,7 @@ describe("item run spend", () => {
       run("run-3", "helped", "unknown-model"),
       { ...run("run-4", "planned"), task: "brief", state: "stopped", ended_at: null },
       run("run-5", null),
+      run("adopted", "wrote"), // Finished journal, no attempts in this run.
       { ...run("retry", "wrote"), item_id: "restart" },
       { ...run("other", "wrote"), item_id: "elsewhere" },
       { ...run("old", "reviewed"), item_id: "unlinked", started_at: null, ended_at: null },
@@ -200,6 +201,7 @@ describe("item run spend", () => {
         countsComplete: true,
         unpriced: false,
       },
+      { runId: "adopted", result: "change ready" },
       { runId: "retry", tryNumber: 2, purpose: "after a restart" },
     ]);
     expect(await client("chat").getItemRunSpend(item)).toEqual(report);

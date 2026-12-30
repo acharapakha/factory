@@ -133,8 +133,7 @@ function purpose(run: Run, history: { tryNumber: number | null; writers: number;
 }
 
 function result(run: Run, verdict: Verdict | undefined, noAttempts: boolean) {
-  if (noAttempts && ["completed", "failed", "cancelled", "superseded", "stopped"].includes(run.state))
-    return "never started";
+  if (noAttempts && ["failed", "cancelled", "superseded", "stopped"].includes(run.state)) return "never started";
   if (run.state === "stopped" || run.interrupt === "stop") return "cut off by a stop";
   if (run.state === "cancelled") return "cancelled";
   if (run.state === "superseded") return "replaced";
